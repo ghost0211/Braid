@@ -1,0 +1,4 @@
+{"delayMs":0,"event":{"content":[{"text":{"text":"Do not use any tools. Compute 13 * 7 + 9 briefly and give the final number."}}],"turnId":"turn-qa-1","type":"turnStarted"}}
+{"delayMs":80,"event":{"itemId":"msg_05e183be39f3974b016b12b2d99f8c87d286a205e91ea9fe0f","text":"100","type":"messageDelta"}}
+{"delayMs":80,"event":{"itemId":"msg_05e183be39f3974b016b12b2d99f8c87d286a205e91ea9fe0f","type":"messageDone"}}
+{"delayMs":80,"event":{"durationMs":5559,"stopReason":"endTurn","turnId":"turn-qa-1","type":"turnCompleted","usage":{"cached":null,"input":12861,"output":5,"reasoning":null}}}

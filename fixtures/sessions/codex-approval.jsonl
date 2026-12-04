@@ -1,0 +1,18 @@
+{"delayMs":0,"event":{"content":[{"text":{"text":"Run the command `node -e \"console.log('CODEX_APPROVAL_OK')\"` and report the exact stdout."}}],"turnId":"turn-approval-1","type":"turnStarted"}}
+{"delayMs":80,"event":{"input":{"command":"\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"node -e \\\"console.log('CODEX_APPROVAL_OK')\\\"\"","cwd":"C:\\Users\\chentao\\AppData\\Local\\Temp\\.tmpdSyVt2\\repo"},"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","kind":"execute","locations":[],"title":"执行：node -e \"console.log('CODEX_APPROVAL_OK')\"","type":"toolCallStarted"}}
+{"delayMs":15,"event":{"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","locations":null,"output":null,"status":"inProgress","title":null,"type":"toolCallUpdated"}}
+{"delayMs":15,"event":{"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","locations":null,"output":null,"status":"pending","title":null,"type":"toolCallUpdated"}}
+{"delayMs":15,"event":{"detail":"命令：\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command \"node -e \\\"console.log('CODEX_APPROVAL_OK')\\\"\"\n目录：C:\\Users\\chentao\\AppData\\Local\\Temp\\.tmpdSyVt2\\repo","itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","options":[{"id":"accept","kind":"allowOnce","label":"允许一次"},{"id":"acceptForSession","kind":"allowAlways","label":"本会话总是允许"},{"id":"decline","kind":"rejectOnce","label":"拒绝"},{"id":"cancel","kind":"rejectAlways","label":"拒绝并中止本轮"}],"requestId":"01M90GPFSCD0VCBW0FA52HGSWH","title":"执行命令：node -e \"console.log('CODEX_APPROVAL_OK')\"","type":"permissionRequested"}}
+{"await":"permission","requestId":"01M90GPFSCD0VCBW0FA52HGSWH"}
+{"delayMs":15,"event":{"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","locations":null,"output":null,"status":"inProgress","title":null,"type":"toolCallUpdated"}}
+{"delayMs":80,"event":{"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","locations":null,"output":{"terminal":{"exitCode":null,"output":"CODEX_APPROVAL_OK\n"}},"status":"inProgress","title":null,"type":"toolCallUpdated"}}
+{"delayMs":52,"event":{"itemId":"exec-28b1ed7a-628e-4937-8ada-672824025331","locations":null,"output":{"terminal":{"exitCode":0,"output":"CODEX_APPROVAL_OK\n"}},"status":"completed","title":null,"type":"toolCallUpdated"}}
+{"delayMs":80,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"`","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"CODE","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"X","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"_APPRO","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"VAL","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"_OK","type":"messageDelta"}}
+{"delayMs":15,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","text":"`","type":"messageDelta"}}
+{"delayMs":80,"event":{"itemId":"msg_0f1cf0666fac8888016b12b3053ad487d2b8f1c35af3935e78","type":"messageDone"}}
+{"delayMs":80,"event":{"durationMs":10857,"stopReason":"endTurn","turnId":"turn-approval-1","type":"turnCompleted","usage":{"cached":12672,"input":25897,"output":85,"reasoning":null}}}
