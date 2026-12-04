@@ -579,6 +579,343 @@ Command output:
 }
 `;
 
+exports[`transcript reducer > snapshots every shared fixture scenario > codex-approval 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "permission": 1,
+    "tool": 1,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "Run the command \`node -e "console.log('CODEX_APPROVAL_OK')"\` and report the exact stdout.",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "CODEX_APPROVAL_OK
+",
+        },
+      },
+      "status": "completed",
+      "title": "执行：node -e "console.log('CODEX_APPROVAL_OK')"",
+      "toolKind": "execute",
+    },
+    {
+      "detail": "命令："C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe" -Command "node -e \\"console.log('CODEX_APPROVAL_OK')\\""
+目录：C:\\Users\\chentao\\AppData\\Local\\Temp\\.tmpdSyVt2\\repo",
+      "kind": "permission",
+      "options": [
+        {
+          "id": "accept",
+          "kind": "allowOnce",
+          "label": "允许一次",
+        },
+        {
+          "id": "acceptForSession",
+          "kind": "allowAlways",
+          "label": "本会话总是允许",
+        },
+        {
+          "id": "decline",
+          "kind": "rejectOnce",
+          "label": "拒绝",
+        },
+        {
+          "id": "cancel",
+          "kind": "rejectAlways",
+          "label": "拒绝并中止本轮",
+        },
+      ],
+      "requestId": "01M90GPFSCD0VCBW0FA52HGSWH",
+      "resolution": null,
+      "title": "执行命令：node -e "console.log('CODEX_APPROVAL_OK')"",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "\`CODEX_APPROVAL_OK\`",
+    },
+    {
+      "durationMs": 10857,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 12672,
+        "input": 25897,
+        "output": 85,
+        "reasoning": null,
+      },
+    },
+  ],
+  "itemsCount": 5,
+  "lastActivityText": "本轮完成 · 10.9s",
+  "lastSeq": 17,
+  "latestPlan": [],
+  "pendingPermissions": [
+    {
+      "requestId": "01M90GPFSCD0VCBW0FA52HGSWH",
+      "title": "执行命令：node -e "console.log('CODEX_APPROVAL_OK')"",
+    },
+  ],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364001700,
+      "durationMs": 10857,
+      "id": "turn-approval-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 12672,
+        "input": 25897,
+        "output": 85,
+        "reasoning": null,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > codex-file-edit 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 2,
+    "file": 1,
+    "tool": 3,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "Add an exported function multiply(a, b) returning a * b to src/math.js.",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "I’ll inspect the existing source layout and module style, then make the smallest compatible change in \`src/math.js\`.",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "
+    目录:C:\\Users\\chentao\\AppData\\Local\\Temp\\.tmpxbhdJZ\\repo
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d--h-           2026/12/4    20:32                .git
+d----           2026/12/4    20:32                src
+src\\math.js
+
+",
+        },
+      },
+      "status": "completed",
+      "title": "执行：Get-ChildItem -Force; rg --files -g 'AGENTS.md' -g 'src/math.js' -g 'package.json'",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "export function add(a, b) {
+  return a + b;
+}
+
+    目录:C:\\Users\\chentao\\AppData\\Local\\Temp\\.tmpxbhdJZ\\repo\\src
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+-a---           2026/12/4    20:32             46 math.js
+
+",
+        },
+      },
+      "status": "completed",
+      "title": "执行：Get-Content src/math.js; Get-ChildItem src -Force",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": null,
+          "path": "src/math.js",
+        },
+      ],
+      "output": {
+        "diff": {
+          "path": "src/math.js",
+          "unifiedDiff": "@@ -3 +3,5 @@
+ }
++
++export function multiply(a, b) {
++  return a * b;
++}
+",
+        },
+      },
+      "status": "completed",
+      "title": "修改文件：src/math.js",
+      "toolKind": "edit",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "src/math.js",
+      "unifiedDiff": "@@ -3 +3,5 @@
+ }
++
++export function multiply(a, b) {
++  return a * b;
++}
+",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "Added the exported \`multiply(a, b)\` function to [src/math.js](/C:/Users/chentao/AppData/Local/Temp/.tmpxbhdJZ/repo/src/math.js).",
+    },
+    {
+      "durationMs": 28406,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 36992,
+        "input": 55784,
+        "output": 337,
+        "reasoning": null,
+      },
+    },
+  ],
+  "itemsCount": 8,
+  "lastActivityText": "本轮完成 · 28.4s",
+  "lastSeq": 108,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364010800,
+      "durationMs": 28406,
+      "id": "turn-file-edit-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 36992,
+        "input": 55784,
+        "output": 337,
+        "reasoning": null,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > codex-qa 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "Do not use any tools. Compute 13 * 7 + 9 briefly and give the final number.",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "100",
+    },
+    {
+      "durationMs": 5559,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": null,
+        "input": 12861,
+        "output": 5,
+        "reasoning": null,
+      },
+    },
+  ],
+  "itemsCount": 3,
+  "lastActivityText": "本轮完成 · 5.6s",
+  "lastSeq": 4,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364000400,
+      "durationMs": 5559,
+      "id": "turn-qa-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": null,
+        "input": 12861,
+        "output": 5,
+        "reasoning": null,
+      },
+    },
+  ],
+}
+`;
+
 exports[`transcript reducer > snapshots every shared fixture scenario > crash 1`] = `
 {
   "availableCommands": [],

@@ -637,3 +637,35 @@ M2 共 6 个工作包，为避免同时修改 `crates/braid-core/src/session.rs`
 - 回滚安全：运行中（running / starting / awaitingApproval）的任务在前端禁用回滚按钮且后端 file_revert 返回 conflict 错误；二次确认弹窗清晰展示文件路径与将丢失的 +N / -M 行数；回滚成功后发 Notice 事件进会话流，并立即刷新 Changes 与 ReviewView 文件列表。
 - 补齐后端集成测试（运行中拒绝回滚、回滚新增文件删除之、回滚修改文件恢复原内容、会话收到 Notice）与前端单测（目录树折叠、J/K/`[`/`]`/Esc 快捷键、回滚确认与禁用态）。
 ```
+
+## 11. W5-B 提示词（M2 收官工作包，直接复制）
+
+W5-A 五个工作包（WP-30、WP-31、WP-32、WP-33、WP-35）均已合并，`CodexProvider` 也已注册进桌面端。现在只需开 1 个会话做 WP-34，完成后整个 M2 里程碑即达成。
+
+### WP-34 会话恢复、崩溃恢复、并发上限（工作区 `d:\proj\Braid-wp34`）
+
+```text
+你负责 Braid 项目的工作包 WP-34（会话恢复、崩溃恢复、并发上限）。
+当前工作区是该工作包专用的 git worktree，分支 wp/34-resume，已基于最新 main（含 WP-30 Codex、WP-31 worktree、WP-32 看板/通知/搜索、WP-33 配额、WP-35 全屏审阅）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 4.2 状态机、第 5.1 进程模型 ADR-001）、docs/tasks/WP-34-resume-recovery.md。
+2. 阅读交接说明：docs/handoff/WP-11.md、docs/handoff/WP-14.md、docs/handoff/WP-30.md、docs/handoff/WP-31.md。
+3. 查看 crates/braid-core/src/{session.rs, core.rs, event_bus.rs, worktree.rs} 与 apps/desktop/src-tauri/src/state.rs。
+4. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 负责范围：crates/braid-core/src/lifecycle.rs（新增）、crates/braid-core/src/scheduler.rs（新增），以及 crates/braid-core/src/{lib.rs, session.rs, core.rs, event_bus.rs} 的接入与独立集成测试文件（如 crates/braid-core/tests/lifecycle_and_scheduler.rs）。
+- 如需在 apps/desktop/src-tauri/src/state.rs 启动空闲回收后台任务或补齐每 Provider 并发上限配置透传，可做最小改动并在 handoff 中逐条列出。
+- 不要改契约（braid-protocol、packages/protocol-ts、lib/ipc/**），Settings 中已包含 max_concurrent_tasks 与 idle_reclaim_minutes。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-34.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+1. **启动恢复**：增强现有 `recover_interrupted_tasks()`，将遗留的 Running / Starting / AwaitingApproval 任务置为 Disconnected 时，同时通过 EventBus 落盘并广播 `TaskEvent::Notice`（"应用重启，上一轮可能未完成"）。
+2. **懒恢复**：Disconnected 任务收到 prompt 时，若 Provider 支持 `load_session` 且有 `provider_session_id`，先调 `provider.resume`；不支持恢复（或 resume 失败无法恢复）时新建会话，并在首条提示前注入最近 N 条历史消息的简短上下文摘要，同时发 `Notice` 提示用户。
+3. **崩溃恢复**：会话进程意外退出时，空闲态直接转 Disconnected；运行中标 Failed 并提供 retry，记录连续崩溃次数，连续崩溃 3 次停止自动重试并明确提示；成功完成一轮后重置崩溃计数。
+4. **空闲回收**：基于 `settings.idle_reclaim_minutes`（为 0 时禁用），后台定时回收超时无活动的活跃会话（调 `session.shutdown()`，任务进入 Disconnected），注意在 `BraidCore::shutdown()` 时优雅取消后台循环。
+5. **并发调度（scheduler.rs）**：同时支持全局上限（读取最新 `settings.max_concurrent_tasks`）与每 Provider 上限（从 `provider_configs` 可选读取 `maxConcurrentTasks`，缺省不额外限制）；超限时新任务或新 prompt 进入 FIFO 队列（状态保持 Starting + 发 `Notice("排队中，前面还有 N 个")`），前序任务完成/取消/失败后自动唤醒队首；取消排队任务时立即出队并置 Cancelled。注意与 WP-31 的 worktree 创建与同目录冲突检测协同工作。
+6. **测试**：离线集成测试用 MockProvider 覆盖全部 5 项能力（重启恢复 + Notice、不支持恢复的上下文摘要降级、崩溃 3 次熔断、空闲回收、上限=2 启动 4 任务按序排队与取消排队）；另加 `#[ignore]` 真机测试验证隔离环境下真实 agy 与 Codex 强杀后重启恢复并接着上下文继续（用便宜模型、临时目录，不要改 Braid 仓库，不要登出账号）。
+```

@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1 已完成并推送远端（`776f619`）。M2 / W5-A 进行中：WP-30、WP-31、WP-32、WP-33、WP-35 共 5 个并行会话；WP-34 排在 W5-B（待 WP-30、WP-31 合并后开，避免与 WP-31 冲突 `session.rs` 并支持 agy + Codex 双机恢复验收）。
+M1 已完成并推送远端（`776f619`）。M2 / W5-A 五个工作包（WP-30、WP-31、WP-32、WP-33、WP-35）已全部零冲突合入 main。下一步开 W5-B（1 个会话做 WP-34 会话恢复、崩溃恢复、并发上限），完成后 M2 即全部完成。
 
-M1 验收关键实测：正式前端打包冷启动 822 ms（≤ 2s）、空闲私有工作集 163.10 MB（≤ 250MB）、任务切换平均 29.88 ms / 最大 39.1 ms（< 100ms）、5 并发真实 agy 任务共享 1 个进程 0 串台且退出后 0 残留。
+W5-A 合并集成记录：CodexProvider（WP-30）已接入 `src-tauri/src/state.rs`（注册、配置热更新、脱敏诊断、并发退出回收）；`<WorktreeBar />`（WP-31）已挂载到 `ChangesPanel.tsx` 替换占位 footer；补录 WP-30 三份真实 Codex 录制 fixture 的前端 transcript reducer 快照。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -31,12 +31,12 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-14 | Tauri 桥接与真实 API | W3 | 已合并 | wp/14-bridge | 43 命令 + 4 事件 + v1.1 兼容追加，真机 WebView2 + agy 验证通过 |
 | WP-18 | 审批 | W3 | 已合并 | wp/18-approvals | ApprovalCard、ApprovalBadge、ApprovalInbox 与全局审批 store |
 | WP-23 | M1 联调与验收 | W4 | 已合并 | wp/23-m1-integration | M1 35/35 P0 通过，修复 6 项跨模块问题，性能全部达标 |
-| WP-30 | Codex Provider | W5-A | 进行中 | wp/30-codex | codex-cli 0.173.0，不改 src-tauri |
-| WP-31 | worktree 隔离与合并 | W5-A | 进行中 | wp/31-worktree | 独立 WorktreeBar，不改 ChangesPanel |
-| WP-32 | 看板、全局状态、通知、搜索 | W5-A | 进行中 | wp/32-board | W5-A 唯一契约 v1.2 兼容追加 |
-| WP-33 | 配额与用量 | W5-A | 进行中 | wp/33-usage | agy usage --json（remaining_fraction 换算） |
-| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 未开始 | | 待 WP-30、WP-31 合并后启动 |
-| WP-35 | 全屏审阅与按文件回滚 | W5-A | 进行中 | wp/35-review | 补运行态校验、Notice 与 ReviewView |
+| WP-30 | Codex Provider | W5-A | 已合并 | wp/30-codex | codex-cli 0.173.0 真机 5 项全通过（含 3 agy + 3 Codex 并行），已注册进 state.rs |
+| WP-31 | worktree 隔离与合并 | W5-A | 已合并 | wp/31-worktree | git/core/WorktreeBar 已接入 ChangesPanel 与 NewTaskView |
+| WP-32 | 看板、全局状态、通知、搜索 | W5-A | 已合并 | wp/32-board | 契约 v1.2、FTS5 万条搜索 4.5–6.6ms、BoardView 与桌面通知 |
+| WP-33 | 配额与用量 | W5-A | 已合并 | wp/33-usage | agy usage --json 真机核验通过，侧栏状态点悬浮配额条 |
+| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 进行中 | wp/34-resume | worktree 已备好，完成后 M2 收官 |
+| WP-35 | 全屏审阅与按文件回滚 | W5-A | 已合并 | wp/35-review | ReviewView 键盘审阅 + 运行态守卫与 Notice |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
@@ -48,6 +48,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 ## Backlog
 （联调中发现、暂不处理的问题）
 - WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
+- WP-30 ChatGPT 订阅账号真实 rate limit 窗口采样待在 OpenAI 订阅账号环境联调 WP-33 时补测（当前本机为自定义网关 `requiresOpenaiAuth=false`）。
+- WP-31 设置页「清理孤立 worktree」（`worktree_prune`）、自定义 worktree 根目录与默认合并策略持久化配置留待后续契约版本接入（当前可通过 `BRAID_WORKTREE_DIR` 与弹窗策略选择使用）。
+- WP-32 搜索结果打开任务后的消息级滚动定位（复用返回的 `seq`）与 Windows 系统通知横幅手动实点留待后续优化。
+- WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。
 - WP-19 1000 文件修改的 `snapshot + diff_summary` 在 Windows 下约 3.0–3.3s（目标 < 2s），后续优化。
 - 远程显示适配器刷新率 32 Hz 下实测满帧 32 fps 零丢帧，本地 60 Hz 物理显示器流式 60fps 留待 M4（WP-51）补测。

@@ -18,6 +18,10 @@ use braid_protocol::{
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
 };
+use braid_provider_codex::pool::{CodexPoolConfig, ProcessMode as CodexProcessMode};
+use braid_provider_codex::{
+    CodexConfig, CodexProvider, PROVIDER_ID as CODEX_PROVIDER_ID, codex_provider_with_config,
+};
 use braid_provider_mock::MockProvider;
 use braid_store::Store;
 use serde_json::json;
@@ -34,6 +38,7 @@ const POOL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_200);
 pub(crate) struct AppState {
     core: Arc<BraidCore>,
     agy_provider: Arc<AgyProvider>,
+    codex_provider: Arc<CodexProvider>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
@@ -72,10 +77,19 @@ impl AppState {
         };
         let agy_provider = Arc::new(agy_provider_with_config(flavor_cfg, pool_cfg));
 
+        let codex_config = load_provider_config(&store, CODEX_PROVIDER_ID).await?;
+        let (codex_cfg, codex_pool_mode) = to_codex_settings(&codex_config);
+        let codex_pool_cfg = CodexPoolConfig {
+            process_mode: codex_pool_mode,
+            ..CodexPoolConfig::default()
+        };
+        let codex_provider = Arc::new(codex_provider_with_config(codex_cfg, codex_pool_cfg));
+
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&codex_provider) as Arc<dyn Provider>);
 
-        let mut registered_providers = vec![AGY_PROVIDER_ID];
+        let mut registered_providers = vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID];
         if should_register_mock(&store).await {
             let mock = Arc::new(MockProvider::new());
             core.register_provider(mock as Arc<dyn Provider>);
@@ -99,12 +113,14 @@ impl AppState {
             data_dir = %paths.data_dir().display(),
             providers = ?registered_providers,
             agy_process_mode = ?agy_config.process_mode,
+            codex_process_mode = ?codex_config.process_mode,
             "Braid desktop state initialized"
         );
 
         Ok(Self {
             core,
             agy_provider,
+            codex_provider,
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
@@ -158,6 +174,19 @@ impl AppState {
                 env_count = sanitized.env.len(),
                 "Applied updated provider_configs to AgyProvider"
             );
+        } else if id == CODEX_PROVIDER_ID {
+            let (codex_cfg, pool_mode) = to_codex_settings(&sanitized);
+            self.codex_provider.set_config(codex_cfg);
+            self.codex_provider.set_process_mode(pool_mode);
+            self.core
+                .register_provider(Arc::clone(&self.codex_provider) as Arc<dyn Provider>);
+            info!(
+                process_mode = ?sanitized.process_mode,
+                has_custom_executable = sanitized.executable.is_some(),
+                extra_arg_count = sanitized.extra_args.len(),
+                env_count = sanitized.env.len(),
+                "Applied updated provider_configs to CodexProvider"
+            );
         }
 
         Ok(sanitized)
@@ -195,6 +224,7 @@ impl AppState {
         let tasks = self.core.task_list(None).await?;
         let providers = self.core.provider_list().await?;
         let agy_cfg = self.provider_config_get(AGY_PROVIDER_ID).await?;
+        let codex_cfg = self.provider_config_get(CODEX_PROVIDER_ID).await?;
 
         let log_files = list_log_filenames(&logs_dir);
         let now = SystemTime::now();
@@ -224,6 +254,12 @@ impl AppState {
                 "hasCustomExecutable": agy_cfg.executable.is_some(),
                 "extraArgCount": agy_cfg.extra_args.len(),
                 "envEntryCount": agy_cfg.env.len(),
+            },
+            "codexConfigSummary": {
+                "processMode": codex_cfg.process_mode,
+                "hasCustomExecutable": codex_cfg.executable.is_some(),
+                "extraArgCount": codex_cfg.extra_args.len(),
+                "envEntryCount": codex_cfg.env.len(),
             },
             "logFiles": log_files,
         });
@@ -277,13 +313,18 @@ impl AppState {
             );
         }
 
-        if tokio::time::timeout(POOL_SHUTDOWN_TIMEOUT, self.agy_provider.shutdown_pool())
-            .await
-            .is_err()
+        if tokio::time::timeout(POOL_SHUTDOWN_TIMEOUT, async {
+            tokio::join!(
+                self.agy_provider.shutdown_pool(),
+                self.codex_provider.shutdown_pool(),
+            );
+        })
+        .await
+        .is_err()
         {
             warn!(
                 timeout_ms = POOL_SHUTDOWN_TIMEOUT.as_millis() as u64,
-                "AgyProvider::shutdown_pool timed out"
+                "Provider pool shutdown timed out"
             );
         }
 
@@ -366,6 +407,32 @@ pub(crate) fn to_agy_settings(
         ProviderProcessMode::PerTask => ProcessMode::PerTask,
     };
     (agy, mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into [`CodexConfig`] and [`CodexProcessMode`].
+pub(crate) fn to_codex_settings(config: &ProviderConfig) -> (CodexConfig, CodexProcessMode) {
+    let mut codex = CodexConfig::new();
+    if let Some(exe) = &config.executable {
+        codex = codex.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        codex = codex.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        codex = codex.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+
+    let mode = match config.process_mode {
+        ProviderProcessMode::Shared => CodexProcessMode::Shared,
+        ProviderProcessMode::PerTask => CodexProcessMode::PerTask,
+    };
+    (codex, mode)
 }
 
 async fn load_provider_config(store: &Store, provider_id: &str) -> Result<ProviderConfig> {

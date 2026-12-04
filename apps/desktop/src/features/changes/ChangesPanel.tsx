@@ -7,7 +7,6 @@ import type {
 import {
   ArrowUpRight,
   FileWarning,
-  GitBranch,
   Maximize2,
   RefreshCw,
   RotateCcw,
@@ -33,6 +32,7 @@ import {
   revertDisabledReason,
   setReviewEntryHint,
 } from "./review/utils";
+import { WorktreeBar } from "./WorktreeBar";
 
 const OVERSIZED_CHARS = 1_500_000;
 const OVERSIZED_LINES = 30_000;
@@ -501,23 +501,10 @@ function TaskChangesPanel({ task }: { task: Task }) {
         </>
       )}
 
-      {task.worktree && (
-        <footer className="changes-worktree-bar">
-          <GitBranch size={12} aria-hidden="true" />
-          <span className="changes-worktree-branch" title={task.worktree.path}>
-            {task.worktree.branch}
-          </span>
-          <Button variant="primary" disabled title="M2 阶段支持（WP-35）">
-            合并到 main
-          </Button>
-          <Button disabled title="M2 阶段支持（WP-35）">
-            提交
-          </Button>
-          <Button disabled title="M2 阶段支持（WP-35）">
-            丢弃
-          </Button>
-        </footer>
-      )}
+      <WorktreeBar
+        task={task}
+        onAfterAction={() => setRefreshTick((value) => value + 1)}
+      />
       <RevertConfirmDialog
         task={task}
         target={revertTarget}
