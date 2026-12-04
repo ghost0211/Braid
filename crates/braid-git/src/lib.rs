@@ -1,1 +1,11 @@
-//! Provides Git snapshots, diffs, and worktrees.
+//! Git status, tree snapshots, and diffs for Braid tasks.
+//!
+//! Snapshots use a temporary index so reading the current working tree never
+//! changes the index owned by the user.
+
+mod error;
+mod git;
+mod parse;
+
+pub use error::{GitError, Result};
+pub use git::{DiffTarget, Git, TreeId};
