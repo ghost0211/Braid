@@ -1,0 +1,20 @@
+{"delayMs":0,"event":{"type":"turnStarted","turnId":"turn-perm-1","content":[{"text":{"text":"请运行数据库迁移预检脚本，确认当前 schema 变更无破坏性冲突。"}}]}}
+{"delayMs":30,"event":{"type":"titleSuggested","title":"运行数据库迁移预检脚本"}}
+{"delayMs":35,"event":{"type":"reasoningDelta","itemId":"thought-perm-1","text":"该操作需要执行外部命令行脚本，按默认权限策略应先向用户发起审批，仅提供允许一次与拒绝两个选项。"}}
+{"delayMs":25,"event":{"type":"reasoningDone","itemId":"thought-perm-1","durationMs":380}}
+{"delayMs":35,"event":{"type":"toolCallStarted","itemId":"tool-perm-exec-1","kind":"execute","title":"node scripts/check-migration.mjs --dry-run","input":{"CommandLine":"node scripts/check-migration.mjs --dry-run","WaitMsBeforeAsync":5000,"toolSummary":"Run migration dry-run check"},"locations":[]}}
+{"delayMs":40,"event":{"type":"toolCallUpdated","itemId":"tool-perm-exec-1","status":"pending","title":null,"output":null,"locations":null}}
+{"delayMs":20,"event":{"type":"permissionRequested","requestId":"r1","itemId":"tool-perm-exec-1","title":"运行命令：node scripts/check-migration.mjs --dry-run","detail":"将在本地工作区以只读 dry-run 模式检查 12 个迁移脚本，不会写入数据库。","options":[{"id":"allow","label":"Allow","kind":"allowOnce"},{"id":"deny","label":"Deny","kind":"rejectOnce"}]}}
+{"await":"permission","requestId":"r1"}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"toolCallUpdated","itemId":"tool-perm-exec-1","status":"inProgress","title":null,"output":null,"locations":null}}
+{"await":"cancel-point","when":{"requestId":"r1","optionId":"allow"}}
+{"delayMs":90,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"toolCallUpdated","itemId":"tool-perm-exec-1","status":"completed","title":null,"output":{"terminal":{"output":"Command exited with code 0.\n\nCommand output:\nChecking 12 SQLite migrations in dry-run mode...\n  [ok] 001_init.sql\n  [ok] 002_events_index.sql\n  [ok] 003_provider_configs.sql\nAll 12 migrations validated cleanly.\n","exitCode":0}},"locations":null}}
+{"delayMs":35,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"messageDelta","itemId":"msg-perm-allow","text":"迁移预检命令已执行完成，退出码为 `0`。\n\n"}}
+{"delayMs":35,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"messageDelta","itemId":"msg-perm-allow","text":"全部 12 个迁移脚本校验通过，未发现表结构冲突或不可逆变更。"}}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"messageDone","itemId":"msg-perm-allow"}}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"allow"},"event":{"type":"turnCompleted","turnId":"turn-perm-1","stopReason":"endTurn","usage":{"input":12333,"output":146,"cached":8085,"reasoning":64},"durationMs":2850}}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"deny"},"event":{"type":"toolCallUpdated","itemId":"tool-perm-exec-1","status":"inProgress","title":null,"output":null,"locations":null}}
+{"delayMs":25,"when":{"requestId":"r1","optionId":"deny"},"event":{"type":"toolCallUpdated","itemId":"tool-perm-exec-1","status":"failed","title":null,"output":{"text":{"text":"permission check failed for unsandboxed \"node scripts/check-migration.mjs --dry-run\": user denied permission to run command:\nnode scripts/check-migration.mjs --dry-run\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts, or accessing the same target resource. Proceed without performing this action."}},"locations":null}}
+{"delayMs":30,"when":{"requestId":"r1","optionId":"deny"},"event":{"type":"messageDelta","itemId":"msg-perm-deny","text":"已收到拒绝指令，未执行 `node scripts/check-migration.mjs --dry-run`，也不会尝试绕过审批。若需继续预检，请在确认后重新发起。"}}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"deny"},"event":{"type":"messageDone","itemId":"msg-perm-deny"}}
+{"delayMs":20,"when":{"requestId":"r1","optionId":"deny"},"event":{"type":"turnCompleted","turnId":"turn-perm-1","stopReason":"endTurn","usage":{"input":2207,"output":97,"cached":8235,"reasoning":23},"durationMs":1120}}

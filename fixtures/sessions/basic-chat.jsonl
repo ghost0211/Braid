@@ -1,0 +1,19 @@
+{"delayMs":0,"event":{"type":"turnStarted","turnId":"turn-basic-1","content":[{"text":{"text":"请简要说明 Braid 的事件流转与前端断线补齐机制。"}}]}}
+{"delayMs":30,"event":{"type":"titleSuggested","title":"解释 Braid 事件流转机制"}}
+{"delayMs":40,"event":{"type":"reasoningDelta","itemId":"thought-basic-1","text":"用户希望快速了解 Braid 中 Provider、EventBus 与前端 Zustand store 之间的事件链路。"}}
+{"delayMs":45,"event":{"type":"reasoningDelta","itemId":"thought-basic-1","text":"需要覆盖四个关键环节：适配器归一化、SQLite 持久化与 seq 分配、前端订阅分发，以及断线重连后的 afterSeq 补齐。"}}
+{"await":"cancel-point"}
+{"delayMs":30,"event":{"type":"reasoningDone","itemId":"thought-basic-1","durationMs":640}}
+{"delayMs":40,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"Braid 通过**统一事件总线**将不同 coding agent 的协议解耦，核心流转分为 4 步：\n\n"}}
+{"await":"cancel-point"}
+{"delayMs":45,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"1. **协议归一化**：各家 Provider 适配器（`agy`、`codex`、`claude`、`mock`）把底层 JSON-RPC 通知转换为统一的 `TaskEvent`，写入 `EventSink`。\n"}}
+{"await":"cancel-point"}
+{"delayMs":45,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"2. **落盘与定序**：`EventBus` 先在 40ms 窗口内合并连续 `MessageDelta` / `ReasoningDelta`，写入 SQLite 并分配每任务单调递增的 `seq`。\n"}}
+{"await":"cancel-point"}
+{"delayMs":45,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"3. **实时推送**：封装成 `TaskEventEnvelope` 后通过 `braid://task-event` 推送给前端，由纯函数 `reduce(state, envelope)` 折叠为 `TranscriptItem[]`。\n"}}
+{"await":"cancel-point"}
+{"delayMs":45,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"4. **断线补齐**：前端重载或检测到 `seq` 断档时，调用 `taskEvents(taskId, afterSeq, limit)` 从本地 SQLite 增量拉取缺失事件。\n\n"}}
+{"await":"cancel-point"}
+{"delayMs":40,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"```ts\nconst missing = await api.taskEvents(taskId, lastSeq, 200);\nfor (const env of missing) {\n  state = reduce(state, env);\n}\n```\n"}}
+{"delayMs":25,"event":{"type":"messageDone","itemId":"msg-basic-1"}}
+{"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-basic-1","stopReason":"endTurn","usage":{"input":13674,"output":338,"cached":8192,"reasoning":249},"durationMs":1820}}

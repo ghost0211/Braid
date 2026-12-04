@@ -1,169 +1,1436 @@
 import type {
+  ContentBlock,
+  CreateTaskInput,
+  DiffStats,
+  FileChangeKind,
+  FileDiff,
+  FileDiffSummary,
+  FileReadResult,
+  GitStatus,
+  MergeStrategy,
+  Notification,
+  PendingApproval,
+  PermissionOption,
   ProviderId,
   ProviderInfo,
   Settings,
   Task,
+  TaskEvent,
+  TaskEventEnvelope,
+  TaskFilter,
   TaskId,
+  TaskPatch,
+  TerminalId,
+  TurnId,
   Workspace,
+  WorkspaceId,
+  WorkspaceOpenTarget,
 } from "@braid/protocol-ts";
-import type { BraidApi, Unsubscribe } from "./types";
+import { ulid } from "ulid";
+import {
+  conditionMatches,
+  type FixtureStep,
+  getDiffFixture,
+  loadScenarioSteps,
+  resolveScenarioName,
+} from "./mock/fixtures";
+import { createSeedState, type TaskDiffStore } from "./mock/seed";
+import type { BraidApi, BraidError, Unsubscribe } from "./types";
 
-function emptyProvider(id: ProviderId): ProviderInfo {
-  return {
-    id,
-    displayName: "",
-    status: "notInstalled",
-    version: null,
-    executable: null,
-    capabilities: {
-      loadSession: false,
-      setModel: false,
-      setMode: false,
-      images: false,
-      slashCommands: false,
-      plan: false,
-      usage: false,
+/** Options for customizing a browser mock API instance (primarily in tests). */
+export interface MockApiOptions {
+  /** Playback speed multiplier (`> 0`). Defaults to `VITE_BRAID_MOCK_SPEED` or `1`. */
+  speed?: number;
+}
+
+interface ActiveTurnControl {
+  turnId: TurnId;
+  cancelled: boolean;
+  aborted: boolean;
+  cancelWaiters: Set<() => void>;
+  pendingPermissions: Map<string, (optionId: string) => void>;
+  earlyPermissions: Map<string, string>;
+}
+
+interface MockTerminal {
+  id: TerminalId;
+  taskId: TaskId;
+  cols: number;
+  rows: number;
+  onOutput: (output: string) => void;
+  buffer: string;
+}
+
+interface MockDebugWindow extends Window {
+  api?: BraidApi;
+}
+
+const SETTINGS_STORAGE_KEY = "braid:mock:settings";
+
+function makeError(code: string, message: string): BraidError {
+  return { code, message };
+}
+
+function sanitizeSpeed(speed: number | undefined): number {
+  if (typeof speed === "number" && Number.isFinite(speed) && speed > 0) {
+    return speed;
+  }
+  const envVal = Number(import.meta.env?.VITE_BRAID_MOCK_SPEED);
+  if (Number.isFinite(envVal) && envVal > 0) {
+    return envVal;
+  }
+  return 1;
+}
+
+function extractWorkspaceName(rawPath: string): string {
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, "");
+  if (trimmed.length === 0) {
+    return "workspace";
+  }
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
+function isUnsafeRelativePath(path: string): boolean {
+  if (path.trim().length === 0 || path.includes("\0")) {
+    return true;
+  }
+  if (
+    /^[a-zA-Z]:[\\/]/.test(path) ||
+    path.startsWith("/") ||
+    path.startsWith("\\")
+  ) {
+    return true;
+  }
+  const segments = path.split(/[\\/]/);
+  return segments.some((segment) => segment === "..");
+}
+
+function countDiffLines(unified: string | null): {
+  additions: number;
+  deletions: number;
+} {
+  if (!unified) {
+    return { additions: 0, deletions: 0 };
+  }
+  let additions = 0;
+  let deletions = 0;
+  for (const line of unified.split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) {
+      continue;
+    }
+    if (line.startsWith("+")) {
+      additions += 1;
+    } else if (line.startsWith("-")) {
+      deletions += 1;
+    }
+  }
+  return { additions, deletions };
+}
+
+function computeDiffStats(summaries: FileDiffSummary[]): DiffStats {
+  let additions = 0;
+  let deletions = 0;
+  for (const item of summaries) {
+    additions += item.additions;
+    deletions += item.deletions;
+  }
+  return { files: summaries.length, additions, deletions };
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function loadPersistedSettings(fallback: Settings): Settings {
+  if (import.meta.env?.MODE !== "mock" || typeof localStorage === "undefined") {
+    return fallback;
+  }
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return fallback;
+    }
+    return { ...fallback, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePersistedSettings(settings: Settings): void {
+  if (import.meta.env?.MODE !== "mock" || typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore quota / privacy storage errors in browser mock mode.
+  }
+}
+
+function rewriteFixtureEvent(
+  event: TaskEvent,
+  turnId: TurnId,
+  turnNumber: number,
+  callerContent: ContentBlock[],
+  priorItemIds: Set<string>,
+  itemIdMap: Map<string, string>,
+  emittedItemIds: Set<string>,
+): TaskEvent {
+  const mapItemId = (rawId: string): string => {
+    const existing = itemIdMap.get(rawId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const mapped = priorItemIds.has(rawId) ? `${rawId}-t${turnNumber}` : rawId;
+    itemIdMap.set(rawId, mapped);
+    emittedItemIds.add(mapped);
+    return mapped;
+  };
+
+  switch (event.type) {
+    case "turnStarted":
+      return {
+        type: "turnStarted",
+        turnId,
+        content:
+          callerContent.length > 0
+            ? structuredClone(callerContent)
+            : structuredClone(event.content),
+      };
+    case "turnCompleted":
+      return {
+        ...structuredClone(event),
+        turnId,
+      };
+    case "messageDelta":
+      return {
+        type: "messageDelta",
+        itemId: mapItemId(event.itemId),
+        text: event.text,
+      };
+    case "messageDone":
+      return {
+        type: "messageDone",
+        itemId: mapItemId(event.itemId),
+      };
+    case "reasoningDelta":
+      return {
+        type: "reasoningDelta",
+        itemId: mapItemId(event.itemId),
+        text: event.text,
+      };
+    case "reasoningDone":
+      return {
+        type: "reasoningDone",
+        itemId: mapItemId(event.itemId),
+        durationMs: event.durationMs,
+      };
+    case "toolCallStarted":
+      return {
+        ...structuredClone(event),
+        itemId: mapItemId(event.itemId),
+      };
+    case "toolCallUpdated":
+      return {
+        ...structuredClone(event),
+        itemId: mapItemId(event.itemId),
+      };
+    case "fileChanged":
+      return {
+        ...structuredClone(event),
+        itemId: mapItemId(event.itemId),
+      };
+    case "permissionRequested":
+      return {
+        ...structuredClone(event),
+        itemId: event.itemId === null ? null : mapItemId(event.itemId),
+      };
+    default:
+      return structuredClone(event);
+  }
+}
+
+/** Creates an in-memory fixture-backed mock implementing the full {@link BraidApi}. */
+export function createMockApi(options?: MockApiOptions): BraidApi {
+  const speed = sanitizeSpeed(options?.speed);
+  const seed = createSeedState();
+
+  const providers = new Map<ProviderId, ProviderInfo>(
+    seed.providers.map((provider) => [provider.id, provider]),
+  );
+  const workspaces = new Map<WorkspaceId, Workspace>(
+    seed.workspaces.map((ws) => [ws.id, ws]),
+  );
+  const workspaceFiles = new Map<string, string[]>(
+    Object.entries(seed.workspaceFiles),
+  );
+  const fileContents = new Map(Object.entries(seed.fileContents));
+  const tasks = new Map<TaskId, Task>(
+    seed.tasks.map((task) => [task.id, task]),
+  );
+  const eventsByTask = new Map<TaskId, TaskEventEnvelope[]>(
+    Object.entries(seed.eventsByTask),
+  );
+  const diffsByTask = new Map<TaskId, TaskDiffStore>(
+    Object.entries(seed.diffsByTask),
+  );
+  const pendingApprovals = new Map<string, PendingApproval>(
+    seed.pendingApprovals.map((item) => [
+      `${item.taskId}:${item.requestId}`,
+      item,
+    ]),
+  );
+  const rotationByTask = new Map<TaskId, number>();
+  const turnCountByTask = new Map<TaskId, number>();
+  const usedItemIdsByTask = new Map<TaskId, Set<string>>();
+  const activeTurns = new Map<TaskId, ActiveTurnControl>();
+  const terminals = new Map<TerminalId, MockTerminal>();
+  let settings = loadPersistedSettings(seed.settings);
+
+  const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
+  const taskUpdatedListeners = new Set<(payload: Task) => void>();
+  const providerUpdatedListeners = new Set<(payload: ProviderInfo) => void>();
+  const notificationListeners = new Set<(payload: Notification) => void>();
+
+  function emitTaskEvent(
+    task: Task,
+    turnId: TurnId | null,
+    event: TaskEvent,
+  ): TaskEventEnvelope {
+    const seq = task.lastEventSeq + 1;
+    const now = Date.now();
+    task.lastEventSeq = seq;
+    task.updatedAt = now;
+    const envelope: TaskEventEnvelope = {
+      taskId: task.id,
+      seq,
+      ts: now,
+      turnId,
+      event,
+    };
+    let history = eventsByTask.get(task.id);
+    if (!history) {
+      history = [];
+      eventsByTask.set(task.id, history);
+    }
+    history.push(envelope);
+    for (const listener of taskEventListeners) {
+      listener(structuredClone(envelope));
+    }
+    return envelope;
+  }
+
+  function emitTaskUpdated(task: Task): void {
+    const snapshot = structuredClone(task);
+    for (const listener of taskUpdatedListeners) {
+      listener(snapshot);
+    }
+  }
+
+  function emitProviderUpdated(provider: ProviderInfo): void {
+    const snapshot = structuredClone(provider);
+    for (const listener of providerUpdatedListeners) {
+      listener(snapshot);
+    }
+  }
+
+  function emitNotification(notification: Notification): void {
+    const snapshot = structuredClone(notification);
+    for (const listener of notificationListeners) {
+      listener(snapshot);
+    }
+  }
+
+  function requireTask(taskId: TaskId): Task {
+    const task = tasks.get(taskId);
+    if (!task) {
+      throw makeError("not_found", `Task '${taskId}' not found`);
+    }
+    return task;
+  }
+
+  function requireWorkspace(workspaceId: WorkspaceId): Workspace {
+    const ws = workspaces.get(workspaceId);
+    if (!ws) {
+      throw makeError("not_found", `Workspace '${workspaceId}' not found`);
+    }
+    return ws;
+  }
+
+  function ensureDiffStore(taskId: TaskId): TaskDiffStore {
+    let store = diffsByTask.get(taskId);
+    if (!store) {
+      store = { summaries: [], files: {}, byTurn: {} };
+      diffsByTask.set(taskId, store);
+    }
+    return store;
+  }
+
+  function clearPendingApprovalsForTask(taskId: TaskId): void {
+    for (const [key, item] of pendingApprovals.entries()) {
+      if (item.taskId === taskId) {
+        pendingApprovals.delete(key);
+      }
+    }
+  }
+
+  function recordFileChange(
+    task: Task,
+    turnId: TurnId,
+    scenario: string,
+    path: string,
+    change: FileChangeKind,
+    unifiedDiff: string | null,
+  ): void {
+    const normalized = normalizePath(path);
+    const store = ensureDiffStore(task.id);
+    const diffFixture = getDiffFixture(scenario);
+    const fixtureSummary = diffFixture?.summaries.find(
+      (item) => normalizePath(item.path) === normalized,
+    );
+    const fixtureFile =
+      diffFixture?.files[path] ?? diffFixture?.files[normalized];
+
+    const counts = countDiffLines(unifiedDiff);
+    const summary: FileDiffSummary = fixtureSummary
+      ? structuredClone(fixtureSummary)
+      : {
+          path: normalized,
+          change: structuredClone(change),
+          additions: counts.additions,
+          deletions: counts.deletions,
+          binary: false,
+        };
+    const fileDiff: FileDiff = fixtureFile
+      ? structuredClone(fixtureFile)
+      : {
+          path: normalized,
+          oldText: null,
+          newText: unifiedDiff,
+          unified: unifiedDiff ?? "",
+          binary: false,
+        };
+
+    const existingIdx = store.summaries.findIndex(
+      (item) => normalizePath(item.path) === normalized,
+    );
+    if (existingIdx >= 0) {
+      store.summaries[existingIdx] = summary;
+    } else {
+      store.summaries.push(summary);
+    }
+    store.files[normalized] = fileDiff;
+
+    let turnDiff = store.byTurn[turnId];
+    if (!turnDiff) {
+      turnDiff = { summaries: [], files: {} };
+      store.byTurn[turnId] = turnDiff;
+    }
+    const turnIdx = turnDiff.summaries.findIndex(
+      (item) => normalizePath(item.path) === normalized,
+    );
+    if (turnIdx >= 0) {
+      turnDiff.summaries[turnIdx] = structuredClone(summary);
+    } else {
+      turnDiff.summaries.push(structuredClone(summary));
+    }
+    turnDiff.files[normalized] = structuredClone(fileDiff);
+
+    if (fileDiff.newText !== null) {
+      fileContents.set(normalized, {
+        text: fileDiff.newText,
+        binary: fileDiff.binary,
+        size: new TextEncoder().encode(fileDiff.newText).byteLength,
+      });
+    }
+
+    task.diffStats = computeDiffStats(store.summaries);
+    emitTaskUpdated(task);
+  }
+
+  function waitDelay(
+    delayMs: number,
+    control: ActiveTurnControl,
+  ): Promise<"proceed" | "cancelled" | "aborted"> {
+    if (control.aborted) {
+      return Promise.resolve("aborted");
+    }
+    if (delayMs <= 0) {
+      return Promise.resolve("proceed");
+    }
+    if (control.cancelled) {
+      return Promise.resolve("cancelled");
+    }
+    const scaledMs = delayMs / speed;
+    if (scaledMs <= 0.5) {
+      return Promise.resolve("proceed");
+    }
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        control.cancelWaiters.delete(wake);
+        resolve(control.aborted ? "aborted" : "cancelled");
+      };
+      const timer = setTimeout(() => {
+        control.cancelWaiters.delete(wake);
+        resolve("proceed");
+      }, scaledMs);
+      control.cancelWaiters.add(wake);
+    });
+  }
+
+  function waitPermission(
+    requestId: string,
+    control: ActiveTurnControl,
+  ): Promise<
+    | { kind: "responded"; optionId: string }
+    | { kind: "cancelled" }
+    | { kind: "aborted" }
+  > {
+    if (control.aborted) {
+      return Promise.resolve({ kind: "aborted" });
+    }
+    if (control.cancelled) {
+      return Promise.resolve({ kind: "cancelled" });
+    }
+    const early = control.earlyPermissions.get(requestId);
+    if (early !== undefined) {
+      control.earlyPermissions.delete(requestId);
+      return Promise.resolve({ kind: "responded", optionId: early });
+    }
+    return new Promise((resolve) => {
+      const onCancel = () => {
+        control.pendingPermissions.delete(requestId);
+        control.cancelWaiters.delete(onCancel);
+        resolve(control.aborted ? { kind: "aborted" } : { kind: "cancelled" });
+      };
+      control.cancelWaiters.add(onCancel);
+      control.pendingPermissions.set(requestId, (optionId) => {
+        control.cancelWaiters.delete(onCancel);
+        resolve({ kind: "responded", optionId });
+      });
+    });
+  }
+
+  function emitSessionStartup(task: Task): void {
+    const models =
+      seed.modelsByProvider[task.provider] ?? seed.modelsByProvider.mock;
+    const modes =
+      seed.modesByProvider[task.provider] ?? seed.modesByProvider.mock;
+    const sessionId =
+      task.providerSessionId ?? `${task.provider}-session-${ulid()}`;
+    task.providerSessionId = sessionId;
+    if (!task.model) {
+      task.model = models.find((m) => m.isDefault)?.id ?? models[0]?.id ?? null;
+    }
+    if (!task.mode) {
+      task.mode = modes[0]?.id ?? null;
+    }
+    emitTaskEvent(task, null, {
+      type: "sessionStarted",
+      providerSessionId: sessionId,
+      models: structuredClone(models),
+      modes: structuredClone(modes),
+      currentModel: task.model,
+      currentMode: task.mode,
+    });
+    emitTaskEvent(task, null, {
+      type: "commandsAvailable",
+      commands: structuredClone(seed.commands),
+    });
+  }
+
+  async function runFixtureTurn(
+    task: Task,
+    turnId: TurnId,
+    scenario: string,
+    steps: FixtureStep[],
+    callerContent: ContentBlock[],
+    control: ActiveTurnControl,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const nextTurnNumber = (turnCountByTask.get(task.id) ?? 0) + 1;
+    turnCountByTask.set(task.id, nextTurnNumber);
+
+    let priorItemIds = usedItemIdsByTask.get(task.id);
+    if (!priorItemIds) {
+      priorItemIds = new Set<string>();
+      usedItemIdsByTask.set(task.id, priorItemIds);
+    }
+    const itemIdMap = new Map<string, string>();
+    const emittedItemIds = new Set<string>();
+    const decisions = new Map<string, string>();
+    const requestOptions = new Map<string, PermissionOption[]>();
+
+    const emitCancelled = () => {
+      clearPendingApprovalsForTask(task.id);
+      emitTaskEvent(task, turnId, {
+        type: "turnCompleted",
+        turnId,
+        stopReason: "cancelled",
+        usage: null,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      });
+      task.status = "cancelled";
+      task.unread = true;
+      emitTaskUpdated(task);
+    };
+
+    try {
+      for (const step of steps) {
+        if (!conditionMatches(step.when, decisions, requestOptions)) {
+          continue;
+        }
+
+        if (step.kind === "event") {
+          const outcome = await waitDelay(step.delayMs, control);
+          if (outcome === "aborted") {
+            return;
+          }
+          if (outcome === "cancelled") {
+            emitCancelled();
+            return;
+          }
+
+          const rewritten = rewriteFixtureEvent(
+            step.event,
+            turnId,
+            nextTurnNumber,
+            callerContent,
+            priorItemIds,
+            itemIdMap,
+            emittedItemIds,
+          );
+
+          if (rewritten.type === "permissionRequested") {
+            requestOptions.set(rewritten.requestId, rewritten.options);
+          }
+
+          emitTaskEvent(task, turnId, rewritten);
+
+          switch (rewritten.type) {
+            case "titleSuggested":
+              task.title = rewritten.title;
+              emitTaskUpdated(task);
+              break;
+            case "modelChanged":
+              task.model = rewritten.model;
+              emitTaskUpdated(task);
+              break;
+            case "modeChanged":
+              task.mode = rewritten.mode;
+              emitTaskUpdated(task);
+              break;
+            case "fileChanged":
+              recordFileChange(
+                task,
+                turnId,
+                scenario,
+                rewritten.path,
+                rewritten.change,
+                rewritten.unifiedDiff,
+              );
+              break;
+            case "permissionRequested": {
+              const allowOption = rewritten.options.find(
+                (opt) => opt.kind === "allowOnce" || opt.kind === "allowAlways",
+              );
+              if (task.approvalPolicy === "fullAuto" && allowOption) {
+                control.earlyPermissions.set(
+                  rewritten.requestId,
+                  allowOption.id,
+                );
+                emitTaskEvent(task, turnId, {
+                  type: "permissionResolved",
+                  requestId: rewritten.requestId,
+                  optionId: allowOption.id,
+                  byPolicy: true,
+                });
+              } else {
+                const approval: PendingApproval = {
+                  taskId: task.id,
+                  taskTitle: task.title,
+                  provider: task.provider,
+                  requestId: rewritten.requestId,
+                  title: rewritten.title,
+                  detail: rewritten.detail,
+                  options: structuredClone(rewritten.options),
+                  requestedAt: Date.now(),
+                };
+                pendingApprovals.set(
+                  `${task.id}:${rewritten.requestId}`,
+                  approval,
+                );
+                task.status = "awaitingApproval";
+                emitTaskUpdated(task);
+                emitNotification({
+                  kind: "approval",
+                  taskId: task.id,
+                  message: rewritten.title,
+                });
+              }
+              break;
+            }
+            case "turnCompleted":
+              clearPendingApprovalsForTask(task.id);
+              task.status =
+                rewritten.stopReason === "cancelled"
+                  ? "cancelled"
+                  : rewritten.stopReason === "error"
+                    ? "failed"
+                    : "idle";
+              task.unread = true;
+              emitTaskUpdated(task);
+              break;
+            default:
+              break;
+          }
+        } else if (step.kind === "awaitCancelPoint") {
+          await Promise.resolve();
+          if (control.aborted) {
+            return;
+          }
+          if (control.cancelled) {
+            emitCancelled();
+            return;
+          }
+        } else if (step.kind === "awaitPermission") {
+          const outcome = await waitPermission(step.requestId, control);
+          if (outcome.kind === "aborted") {
+            return;
+          }
+          if (outcome.kind === "cancelled") {
+            emitCancelled();
+            return;
+          }
+          decisions.set(step.requestId, outcome.optionId);
+        } else if (step.kind === "exit") {
+          const outcome = await waitDelay(step.delayMs, control);
+          if (outcome === "aborted") {
+            return;
+          }
+          if (outcome === "cancelled") {
+            emitCancelled();
+            return;
+          }
+          clearPendingApprovalsForTask(task.id);
+          const message = `Mock provider process exited unexpectedly with code ${step.exitCode}`;
+          emitTaskEvent(task, turnId, {
+            type: "error",
+            message,
+            recoverable: true,
+            raw: `{"exit":${step.exitCode}}`,
+          });
+          task.status = "failed";
+          task.unread = true;
+          emitTaskUpdated(task);
+          emitNotification({
+            kind: "error",
+            taskId: task.id,
+            message,
+          });
+          return;
+        }
+      }
+    } finally {
+      for (const itemId of emittedItemIds) {
+        priorItemIds.add(itemId);
+      }
+      if (activeTurns.get(task.id)?.turnId === turnId) {
+        activeTurns.delete(task.id);
+      }
+    }
+  }
+
+  async function startPromptOnTask(
+    task: Task,
+    content: ContentBlock[],
+  ): Promise<TurnId> {
+    if (task.status === "running" || task.status === "awaitingApproval") {
+      throw makeError(
+        "conflict",
+        `Task '${task.id}' already has a turn in progress`,
+      );
+    }
+    if (task.status === "failed") {
+      throw makeError(
+        "conflict",
+        `Task '${task.id}' is in failed state; call taskRetry first`,
+      );
+    }
+
+    const currentRotation = rotationByTask.get(task.id) ?? 0;
+    const { scenario, nextRotationIndex } = resolveScenarioName(
+      content,
+      currentRotation,
+    );
+    const steps = await loadScenarioSteps(scenario);
+    rotationByTask.set(task.id, nextRotationIndex);
+
+    if (task.status === "disconnected") {
+      task.status = "starting";
+      emitTaskUpdated(task);
+      emitSessionStartup(task);
+    }
+
+    const turnId = ulid();
+    const control: ActiveTurnControl = {
+      turnId,
+      cancelled: false,
+      aborted: false,
+      cancelWaiters: new Set(),
+      pendingPermissions: new Map(),
+      earlyPermissions: new Map(),
+    };
+    activeTurns.set(task.id, control);
+
+    task.status = "running";
+    task.unread = false;
+    task.updatedAt = Date.now();
+    emitTaskUpdated(task);
+
+    void runFixtureTurn(task, turnId, scenario, steps, content, control);
+    return turnId;
+  }
+
+  function resolveSeededApproval(
+    task: Task,
+    requestId: string,
+    optionId: string,
+  ): void {
+    const turnId = "turn-seed-await-1";
+    const approved = optionId === "allow";
+    emitTaskEvent(task, turnId, {
+      type: "toolCallUpdated",
+      itemId: "seed-tool-await-1",
+      status: "inProgress",
+      title: null,
+      output: null,
+      locations: null,
+    });
+    if (approved) {
+      emitTaskEvent(task, turnId, {
+        type: "toolCallUpdated",
+        itemId: "seed-tool-await-1",
+        status: "completed",
+        title: null,
+        output: {
+          terminal: {
+            output:
+              "Command exited with code 0.\n\nCommand output:\nAll 12 migrations validated cleanly.\n",
+            exitCode: 0,
+          },
+        },
+        locations: null,
+      });
+      emitTaskEvent(task, turnId, {
+        type: "messageDelta",
+        itemId: "seed-msg-await-result",
+        text: "迁移预检脚本已执行完成，全部 12 个迁移脚本均通过校验。",
+      });
+    } else {
+      emitTaskEvent(task, turnId, {
+        type: "toolCallUpdated",
+        itemId: "seed-tool-await-1",
+        status: "failed",
+        title: null,
+        output: {
+          text: {
+            text: `permission check failed for request ${requestId}: user denied permission to run command.`,
+          },
+        },
+        locations: null,
+      });
+      emitTaskEvent(task, turnId, {
+        type: "messageDelta",
+        itemId: "seed-msg-await-result",
+        text: "已拒绝该命令执行，未对工作区做任何改动。",
+      });
+    }
+    emitTaskEvent(task, turnId, {
+      type: "messageDone",
+      itemId: "seed-msg-await-result",
+    });
+    emitTaskEvent(task, turnId, {
+      type: "turnCompleted",
+      turnId,
+      stopReason: "endTurn",
+      usage: { input: 6400, output: 112, cached: 4096, reasoning: 32 },
+      durationMs: 1420,
+    });
+    task.status = "idle";
+    task.unread = true;
+    emitTaskUpdated(task);
+  }
+
+  const mockApi: BraidApi = {
+    providerList: async () =>
+      [...providers.values()].map((item) => structuredClone(item)),
+
+    providerProbe: async (providerId) => {
+      const provider = providers.get(providerId);
+      if (!provider) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      emitProviderUpdated(provider);
+      return structuredClone(provider);
     },
-    statusDetail: null,
+
+    providerModels: async (providerId, _refresh) => {
+      if (!providers.has(providerId)) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      return structuredClone(seed.modelsByProvider[providerId] ?? []);
+    },
+
+    providerUsage: async (providerId) => {
+      if (!providers.has(providerId)) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      return structuredClone(seed.usageByProvider[providerId] ?? null);
+    },
+
+    workspaceList: async () =>
+      [...workspaces.values()].map((item) => structuredClone(item)),
+
+    workspaceAdd: async (path) => {
+      const trimmed = path.trim();
+      if (trimmed.length === 0) {
+        throw makeError("invalid_path", "Workspace path cannot be empty");
+      }
+      for (const existing of workspaces.values()) {
+        if (existing.path.toLowerCase() === trimmed.toLowerCase()) {
+          throw makeError(
+            "conflict",
+            `Workspace '${trimmed}' is already registered`,
+          );
+        }
+      }
+      const ws: Workspace = {
+        id: ulid(),
+        name: extractWorkspaceName(trimmed),
+        path: trimmed,
+        isGit: true,
+        defaultProvider: settings.defaultProvider,
+        createdAt: Date.now(),
+      };
+      workspaces.set(ws.id, ws);
+      workspaceFiles.set(ws.id, ["README.md", "package.json"]);
+      return structuredClone(ws);
+    },
+
+    workspaceRemove: async (workspaceId) => {
+      requireWorkspace(workspaceId);
+      workspaces.delete(workspaceId);
+      workspaceFiles.delete(workspaceId);
+      for (const [taskId, task] of tasks.entries()) {
+        if (task.workspaceId === workspaceId) {
+          await mockApi.taskDelete(taskId);
+        }
+      }
+    },
+
+    workspaceOpenExternal: async (workspaceId, target: WorkspaceOpenTarget) => {
+      const ws = requireWorkspace(workspaceId);
+      emitNotification({
+        kind: "info",
+        taskId: "",
+        message: `模拟在 ${target} 中打开工作区 ${ws.name} (${ws.path})`,
+      });
+    },
+
+    workspaceSearchFiles: async (workspaceId, query, limit) => {
+      requireWorkspace(workspaceId);
+      const allFiles = workspaceFiles.get(workspaceId) ?? [];
+      const needle = query.trim().toLowerCase();
+      const max = Math.max(0, limit);
+      if (needle.length === 0) {
+        return allFiles.slice(0, max);
+      }
+      return allFiles
+        .filter((filePath) => filePath.toLowerCase().includes(needle))
+        .slice(0, max);
+    },
+
+    taskList: async (filter?: TaskFilter) => {
+      const query = filter?.query?.trim().toLowerCase() ?? "";
+      const list = [...tasks.values()].filter((task) => {
+        if (
+          filter?.workspaceId !== undefined &&
+          filter.workspaceId !== null &&
+          task.workspaceId !== filter.workspaceId
+        ) {
+          return false;
+        }
+        if (
+          filter?.provider !== undefined &&
+          filter.provider !== null &&
+          task.provider !== filter.provider
+        ) {
+          return false;
+        }
+        if (
+          filter?.status !== undefined &&
+          filter.status !== null &&
+          task.status !== filter.status
+        ) {
+          return false;
+        }
+        if (
+          filter?.archived !== undefined &&
+          filter.archived !== null &&
+          task.archived !== filter.archived
+        ) {
+          return false;
+        }
+        if (
+          query.length > 0 &&
+          !task.title.toLowerCase().includes(query) &&
+          !task.cwd.toLowerCase().includes(query)
+        ) {
+          return false;
+        }
+        return true;
+      });
+      list.sort((a, b) => {
+        if (a.pinned !== b.pinned) {
+          return a.pinned ? -1 : 1;
+        }
+        return b.updatedAt - a.updatedAt;
+      });
+      return list.map((item) => structuredClone(item));
+    },
+
+    taskGet: async (taskId) => structuredClone(requireTask(taskId)),
+
+    taskCreate: async (input: CreateTaskInput) => {
+      const ws = requireWorkspace(input.workspaceId);
+      const id = ulid();
+      const now = Date.now();
+      const firstText = input.initialPrompt.find((block) => "text" in block);
+      const fallbackTitle =
+        firstText && "text" in firstText
+          ? firstText.text.text.trim().slice(0, 40) || "新任务"
+          : "新任务";
+      const slug = id.slice(-8).toLowerCase();
+      const worktree = input.useWorktree
+        ? {
+            path: `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
+            branch: `braid/task-${slug}`,
+            baseBranch: "main",
+            baseCommit: "a1b2c3d4",
+          }
+        : null;
+      const models =
+        seed.modelsByProvider[input.provider] ?? seed.modelsByProvider.mock;
+      const modes =
+        seed.modesByProvider[input.provider] ?? seed.modesByProvider.mock;
+
+      const task: Task = {
+        id,
+        workspaceId: ws.id,
+        title: input.title?.trim() || fallbackTitle,
+        provider: input.provider,
+        model:
+          input.model ??
+          models.find((m) => m.isDefault)?.id ??
+          models[0]?.id ??
+          null,
+        mode: input.mode ?? modes[0]?.id ?? null,
+        effort: input.effort ?? null,
+        approvalPolicy: input.approvalPolicy,
+        status: input.initialPrompt.length > 0 ? "starting" : "idle",
+        unread: false,
+        cwd: worktree ? worktree.path : ws.path,
+        worktree,
+        providerSessionId: null,
+        diffStats: { files: 0, additions: 0, deletions: 0 },
+        pinned: false,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        lastEventSeq: 0,
+      };
+      tasks.set(id, task);
+      eventsByTask.set(id, []);
+      emitSessionStartup(task);
+      emitTaskUpdated(task);
+
+      if (input.initialPrompt.length > 0) {
+        await startPromptOnTask(task, input.initialPrompt);
+      }
+      return structuredClone(task);
+    },
+
+    taskEvents: async (taskId, afterSeq, limit) => {
+      requireTask(taskId);
+      const history = eventsByTask.get(taskId) ?? [];
+      const max = Math.max(0, limit);
+      return history
+        .filter((env) => env.seq > afterSeq)
+        .slice(0, max)
+        .map((env) => structuredClone(env));
+    },
+
+    taskPrompt: async (taskId, content) => {
+      const task = requireTask(taskId);
+      return startPromptOnTask(task, content);
+    },
+
+    taskCancel: async (taskId) => {
+      const task = requireTask(taskId);
+      const control = activeTurns.get(taskId);
+      if (control) {
+        control.cancelled = true;
+        for (const wake of [...control.cancelWaiters]) {
+          wake();
+        }
+        return;
+      }
+      if (task.status === "running" || task.status === "awaitingApproval") {
+        clearPendingApprovalsForTask(taskId);
+        const turnId = ulid();
+        emitTaskEvent(task, turnId, {
+          type: "turnCompleted",
+          turnId,
+          stopReason: "cancelled",
+          usage: null,
+          durationMs: 0,
+        });
+        task.status = "cancelled";
+        task.unread = true;
+        emitTaskUpdated(task);
+      }
+    },
+
+    taskSetModel: async (taskId, value) => {
+      const task = requireTask(taskId);
+      task.model = value;
+      emitTaskEvent(task, null, { type: "modelChanged", model: value });
+      emitTaskUpdated(task);
+    },
+
+    taskSetMode: async (taskId, value) => {
+      const task = requireTask(taskId);
+      task.mode = value;
+      emitTaskEvent(task, null, { type: "modeChanged", mode: value });
+      emitTaskUpdated(task);
+    },
+
+    taskUpdate: async (taskId, patch: TaskPatch) => {
+      const task = requireTask(taskId);
+      if (patch.title !== undefined && patch.title !== null) {
+        task.title = patch.title;
+      }
+      if (patch.pinned !== undefined && patch.pinned !== null) {
+        task.pinned = patch.pinned;
+      }
+      if (patch.archived !== undefined && patch.archived !== null) {
+        task.archived = patch.archived;
+      }
+      if (patch.unread !== undefined && patch.unread !== null) {
+        task.unread = patch.unread;
+      }
+      task.updatedAt = Date.now();
+      emitTaskUpdated(task);
+      return structuredClone(task);
+    },
+
+    taskDelete: async (taskId) => {
+      requireTask(taskId);
+      const control = activeTurns.get(taskId);
+      if (control) {
+        control.aborted = true;
+        for (const wake of [...control.cancelWaiters]) {
+          wake();
+        }
+        activeTurns.delete(taskId);
+      }
+      clearPendingApprovalsForTask(taskId);
+      tasks.delete(taskId);
+      eventsByTask.delete(taskId);
+      diffsByTask.delete(taskId);
+      rotationByTask.delete(taskId);
+      turnCountByTask.delete(taskId);
+      usedItemIdsByTask.delete(taskId);
+    },
+
+    taskRetry: async (taskId) => {
+      const task = requireTask(taskId);
+      clearPendingApprovalsForTask(taskId);
+      task.status = "starting";
+      emitTaskUpdated(task);
+      emitSessionStartup(task);
+      emitTaskEvent(task, null, {
+        type: "notice",
+        level: "info",
+        message: "已重新启动会话，可继续发送消息。",
+      });
+      task.status = "idle";
+      task.unread = false;
+      emitTaskUpdated(task);
+    },
+
+    approvalRespond: async (taskId, requestId, optionId) => {
+      const task = requireTask(taskId);
+      const key = `${taskId}:${requestId}`;
+      const hadPending = pendingApprovals.delete(key);
+      const control = activeTurns.get(taskId);
+
+      if (!hadPending && !control) {
+        throw makeError(
+          "not_found",
+          `Pending approval '${requestId}' not found for task '${taskId}'`,
+        );
+      }
+
+      const turnId = control?.turnId ?? "turn-seed-await-1";
+      emitTaskEvent(task, turnId, {
+        type: "permissionResolved",
+        requestId,
+        optionId,
+        byPolicy: false,
+      });
+
+      const hasOtherPending = [...pendingApprovals.values()].some(
+        (item) => item.taskId === taskId,
+      );
+      if (!hasOtherPending && task.status === "awaitingApproval") {
+        task.status = "running";
+        emitTaskUpdated(task);
+      }
+
+      if (control) {
+        const waiter = control.pendingPermissions.get(requestId);
+        if (waiter) {
+          control.pendingPermissions.delete(requestId);
+          waiter(optionId);
+        } else {
+          control.earlyPermissions.set(requestId, optionId);
+        }
+      } else if (taskId === "task-awaiting" && requestId === "r-seed-1") {
+        resolveSeededApproval(task, requestId, optionId);
+      }
+    },
+
+    approvalListPending: async () =>
+      [...pendingApprovals.values()].map((item) => structuredClone(item)),
+
+    gitStatus: async (taskId): Promise<GitStatus> => {
+      const task = requireTask(taskId);
+      const store = diffsByTask.get(taskId);
+      const summaries = store?.summaries ?? [];
+      const untracked = summaries.filter((s) => s.change === "added").length;
+      const changed = summaries.length - untracked;
+      return {
+        branch: task.worktree?.branch ?? "main",
+        ahead: task.worktree ? 1 : 0,
+        behind: 0,
+        changed,
+        untracked,
+        isWorktree: task.worktree !== null,
+      };
+    },
+
+    diffTask: async (taskId) => {
+      requireTask(taskId);
+      const store = diffsByTask.get(taskId);
+      return structuredClone(store?.summaries ?? []);
+    },
+
+    diffTurn: async (taskId, turnId) => {
+      requireTask(taskId);
+      const store = diffsByTask.get(taskId);
+      return structuredClone(store?.byTurn[turnId]?.summaries ?? []);
+    },
+
+    diffFile: async (taskId, path, scope) => {
+      requireTask(taskId);
+      if (isUnsafeRelativePath(path)) {
+        throw makeError("invalid_path", `Path escapes workspace: '${path}'`);
+      }
+      const normalized = normalizePath(path);
+      const store = diffsByTask.get(taskId);
+      const found =
+        scope === "task"
+          ? (store?.files[normalized] ?? store?.files[path])
+          : (store?.byTurn[scope]?.files[normalized] ??
+            store?.byTurn[scope]?.files[path] ??
+            store?.files[normalized]);
+      if (!found) {
+        throw makeError(
+          "not_found",
+          `Diff for '${path}' not found in scope '${scope}'`,
+        );
+      }
+      return structuredClone(found);
+    },
+
+    fileRead: async (taskId, path): Promise<FileReadResult> => {
+      requireTask(taskId);
+      if (isUnsafeRelativePath(path)) {
+        throw makeError("invalid_path", `Path escapes workspace: '${path}'`);
+      }
+      const normalized = normalizePath(path);
+      const entry = fileContents.get(normalized) ?? fileContents.get(path);
+      if (!entry) {
+        throw makeError("not_found", `File '${path}' not found`);
+      }
+      if (entry.binary) {
+        return { binary: true, size: entry.size };
+      }
+      return { text: entry.text ?? "", binary: false, size: entry.size };
+    },
+
+    fileRevert: async (taskId, path) => {
+      const task = requireTask(taskId);
+      if (isUnsafeRelativePath(path)) {
+        throw makeError("invalid_path", `Path escapes workspace: '${path}'`);
+      }
+      const normalized = normalizePath(path);
+      const store = diffsByTask.get(taskId);
+      if (!store) {
+        return;
+      }
+      store.summaries = store.summaries.filter(
+        (item) => normalizePath(item.path) !== normalized,
+      );
+      delete store.files[normalized];
+      task.diffStats = computeDiffStats(store.summaries);
+      emitTaskUpdated(task);
+    },
+
+    worktreeMerge: async (taskId, strategy?: MergeStrategy) => {
+      const task = requireTask(taskId);
+      if (!task.worktree) {
+        throw makeError("conflict", `Task '${taskId}' does not use a worktree`);
+      }
+      emitNotification({
+        kind: "info",
+        taskId,
+        message: `模拟合并分支 ${task.worktree.branch}（策略：${strategy ?? "noFf"}）`,
+      });
+    },
+
+    worktreeDiscard: async (taskId, _deleteBranch?: boolean) => {
+      const task = requireTask(taskId);
+      const ws = workspaces.get(task.workspaceId);
+      task.worktree = null;
+      if (ws) {
+        task.cwd = ws.path;
+      }
+      diffsByTask.delete(taskId);
+      task.diffStats = { files: 0, additions: 0, deletions: 0 };
+      emitTaskUpdated(task);
+    },
+
+    worktreeCommit: async (taskId, message) => {
+      const task = requireTask(taskId);
+      diffsByTask.delete(taskId);
+      task.diffStats = { files: 0, additions: 0, deletions: 0 };
+      emitTaskUpdated(task);
+      emitNotification({
+        kind: "info",
+        taskId,
+        message: `模拟提交改动：${message}`,
+      });
+    },
+
+    settingsGet: async () => structuredClone(settings),
+
+    settingsSet: async (nextSettings) => {
+      settings = structuredClone(nextSettings);
+      savePersistedSettings(settings);
+      return structuredClone(settings);
+    },
+
+    diagnosticsRawLog: async (taskId) => {
+      requireTask(taskId);
+      return `C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs\\raw\\${taskId}.jsonl`;
+    },
+
+    terminalOpen: async (taskId, cols, rows, onOutput) => {
+      const task = requireTask(taskId);
+      const id = ulid();
+      const term: MockTerminal = {
+        id,
+        taskId,
+        cols,
+        rows,
+        onOutput,
+        buffer: "",
+      };
+      terminals.set(id, term);
+      onOutput(`PS ${task.cwd}> `);
+      return id;
+    },
+
+    terminalWrite: async (terminalId, data) => {
+      const term = terminals.get(terminalId);
+      if (!term) {
+        throw makeError("not_found", `Terminal '${terminalId}' not found`);
+      }
+      term.onOutput(data);
+      term.buffer += data;
+      if (data.includes("\r") || data.includes("\n")) {
+        const cmd = term.buffer.trim();
+        term.buffer = "";
+        const task = tasks.get(term.taskId);
+        const cwd = task?.cwd ?? "D:\\proj\\Braid";
+        if (cmd.length > 0) {
+          term.onOutput(`\r\n[mock-shell] executed: ${cmd}\r\nPS ${cwd}> `);
+        } else {
+          term.onOutput(`\r\nPS ${cwd}> `);
+        }
+      }
+    },
+
+    terminalResize: async (terminalId, cols, rows) => {
+      const term = terminals.get(terminalId);
+      if (!term) {
+        throw makeError("not_found", `Terminal '${terminalId}' not found`);
+      }
+      term.cols = cols;
+      term.rows = rows;
+    },
+
+    terminalClose: async (terminalId) => {
+      terminals.delete(terminalId);
+    },
+
+    onTaskEvent: (callback): Unsubscribe => {
+      taskEventListeners.add(callback);
+      return () => {
+        taskEventListeners.delete(callback);
+      };
+    },
+
+    onTaskUpdated: (callback): Unsubscribe => {
+      taskUpdatedListeners.add(callback);
+      return () => {
+        taskUpdatedListeners.delete(callback);
+      };
+    },
+
+    onProviderUpdated: (callback): Unsubscribe => {
+      providerUpdatedListeners.add(callback);
+      return () => {
+        providerUpdatedListeners.delete(callback);
+      };
+    },
+
+    onNotification: (callback): Unsubscribe => {
+      notificationListeners.add(callback);
+      return () => {
+        notificationListeners.delete(callback);
+      };
+    },
   };
-}
 
-function emptyWorkspace(path: string): Workspace {
-  return {
-    id: "",
-    name: "",
-    path,
-    isGit: false,
-    defaultProvider: null,
-    createdAt: 0,
-  };
-}
+  if (import.meta.env?.MODE === "mock" && typeof window !== "undefined") {
+    (window as MockDebugWindow).api = mockApi;
+  }
 
-function emptyTask(id: TaskId): Task {
-  return {
-    id,
-    workspaceId: "",
-    title: "",
-    provider: "",
-    model: null,
-    mode: null,
-    effort: null,
-    approvalPolicy: "ask",
-    status: "idle",
-    unread: false,
-    cwd: "",
-    worktree: null,
-    providerSessionId: null,
-    diffStats: { files: 0, additions: 0, deletions: 0 },
-    pinned: false,
-    archived: false,
-    createdAt: 0,
-    updatedAt: 0,
-    lastEventSeq: 0,
-  };
-}
-
-function emptySettings(): Settings {
-  return {
-    theme: "dark",
-    density: "compact",
-    fontSize: 13,
-    enterToSend: true,
-    defaultProvider: null,
-    defaultApprovalPolicy: "ask",
-    maxConcurrentTasks: 0,
-    idleReclaimMinutes: 30,
-    externalEditor: null,
-    rawLogRetentionDays: 0,
-    locale: "zh-CN",
-    onboarded: false,
-  };
-}
-
-const emptySubscription = (): Unsubscribe => () => undefined;
-
-/** Creates the stateless mock used before WP-02 adds fixture playback. */
-export function createMockApi(): BraidApi {
-  return {
-    providerList: async () => [],
-    providerProbe: async (id) => emptyProvider(id),
-    providerModels: async () => [],
-    providerUsage: async () => null,
-
-    workspaceList: async () => [],
-    workspaceAdd: async (path) => emptyWorkspace(path),
-    workspaceRemove: async () => undefined,
-    workspaceOpenExternal: async () => undefined,
-    workspaceSearchFiles: async () => [],
-
-    taskList: async () => [],
-    taskGet: async (id) => emptyTask(id),
-    taskCreate: async (input) => ({
-      ...emptyTask(""),
-      workspaceId: input.workspaceId,
-      provider: input.provider,
-      title: input.title ?? "",
-      model: input.model ?? null,
-      mode: input.mode ?? null,
-      effort: input.effort ?? null,
-      approvalPolicy: input.approvalPolicy,
-    }),
-    taskEvents: async () => [],
-    taskPrompt: async () => "",
-    taskCancel: async () => undefined,
-    taskSetModel: async () => undefined,
-    taskSetMode: async () => undefined,
-    taskUpdate: async (id, patch) => ({
-      ...emptyTask(id),
-      title: patch.title ?? "",
-      pinned: patch.pinned ?? false,
-      archived: patch.archived ?? false,
-      unread: patch.unread ?? false,
-    }),
-    taskDelete: async () => undefined,
-    taskRetry: async () => undefined,
-
-    approvalRespond: async () => undefined,
-    approvalListPending: async () => [],
-
-    gitStatus: async () => ({
-      branch: null,
-      ahead: 0,
-      behind: 0,
-      changed: 0,
-      untracked: 0,
-      isWorktree: false,
-    }),
-
-    diffTask: async () => [],
-    diffTurn: async () => [],
-    diffFile: async (_id, path) => ({
-      path,
-      oldText: null,
-      newText: null,
-      unified: "",
-      binary: false,
-    }),
-
-    fileRead: async () => ({ binary: false, size: 0 }),
-    fileRevert: async () => undefined,
-
-    worktreeMerge: async () => undefined,
-    worktreeDiscard: async () => undefined,
-    worktreeCommit: async () => undefined,
-
-    settingsGet: async () => emptySettings(),
-    settingsSet: async (settings) => settings,
-    diagnosticsRawLog: async () => "",
-
-    terminalOpen: async () => "",
-    terminalWrite: async () => undefined,
-    terminalResize: async () => undefined,
-    terminalClose: async () => undefined,
-
-    onTaskEvent: emptySubscription,
-    onTaskUpdated: emptySubscription,
-    onProviderUpdated: emptySubscription,
-    onNotification: emptySubscription,
-  };
+  return mockApi;
 }
