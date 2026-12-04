@@ -1,0 +1,1295 @@
+import type {
+  FileChangeKind,
+  FileLocation,
+  PlanEntry,
+  Task,
+  ToolKind,
+  ToolOutput,
+  ToolStatus,
+} from "@braid/protocol-ts";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowDown,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  CircleCheck,
+  CircleDot,
+  CircleX,
+  Clock3,
+  Copy,
+  FileDiff,
+  FilePlus2,
+  FileSymlink,
+  FileText,
+  FileX2,
+  Globe2,
+  Image as ImageIcon,
+  Info,
+  ListChecks,
+  LoaderCircle,
+  type LucideIcon,
+  MessageSquare,
+  Plug,
+  Search,
+  SquareTerminal,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import {
+  type ComponentType,
+  type MouseEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Markdown } from "../../components/markdown";
+import { Button, EmptyState, Skeleton, toast } from "../../components/ui";
+import { api } from "../../lib/ipc";
+import { useTasksStore } from "../../stores/tasks";
+import {
+  type PendingPermissionItem,
+  type TranscriptAgentItem,
+  type TranscriptErrorItem,
+  type TranscriptFileItem,
+  type TranscriptItem,
+  type TranscriptNoticeItem,
+  type TranscriptPermissionItem,
+  type TranscriptPlanItem,
+  type TranscriptReasoningItem,
+  type TranscriptToolItem,
+  type TranscriptTurnSeparatorItem,
+  type TranscriptUserItem,
+  useTranscript,
+  useTranscriptStore,
+} from "../../stores/transcript";
+import { useSelectedTask, useUiStore } from "../../stores/ui";
+import { ApprovalCard } from "../approvals";
+import { buildConversationRows, type ConversationRow } from "./rows";
+import "./conversation.css";
+
+export interface ApprovalCardProps {
+  taskId: string;
+  taskTitle: string;
+  provider: string;
+  requestId: string;
+  itemId: string | null;
+  title: string;
+  detail: string | null;
+  options: TranscriptPermissionItem["options"];
+  requestedAt: number;
+  resolution: TranscriptPermissionItem["resolution"];
+}
+
+const ApprovalCardView =
+  ApprovalCard as unknown as ComponentType<ApprovalCardProps>;
+
+interface ScrollSnapshot {
+  top: number;
+  following: boolean;
+  atSeq: number;
+}
+
+interface RestoreSnapshot extends ScrollSnapshot {
+  taskId: string;
+}
+
+const taskScrollPositions = new Map<string, ScrollSnapshot>();
+const FOLLOW_THRESHOLD_PX = 80;
+const COPY_CONFIRM_MS = 900;
+const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function useTaskForView(taskId: string | undefined): Task | undefined {
+  const selected = useSelectedTask();
+  const override = useTasksStore((state) =>
+    taskId ? state.tasks.find((task) => task.id === taskId) : undefined,
+  );
+  return taskId ? override : selected;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function basename(path: string): string {
+  const parts = path.split(/[/\\]/);
+  return parts.at(-1) ?? path;
+}
+
+function relativeWorkspacePath(cwd: string, path: string): string {
+  const cleanPath = path.replace(/^file:\/\//, "").replace(/\\/g, "/");
+  const cleanCwd = cwd.replace(/\\/g, "/").replace(/\/$/, "");
+  if (cleanPath === cleanCwd) return ".";
+  if (cleanPath.startsWith(`${cleanCwd}/`))
+    return cleanPath.slice(cleanCwd.length + 1);
+  return path.replace(/\\/g, "/");
+}
+
+function changeLetter(change: FileChangeKind): string {
+  if (change === "added") return "A";
+  if (change === "deleted") return "D";
+  if (change === "modified") return "M";
+  return "R";
+}
+
+function changeIcon(change: FileChangeKind): LucideIcon {
+  if (change === "added") return FilePlus2;
+  if (change === "deleted") return FileX2;
+  if (change === "modified") return FileDiff;
+  return FileSymlink;
+}
+
+function diffCounts(diff: string | null): {
+  additions: number;
+  deletions: number;
+} {
+  if (!diff) return { additions: 0, deletions: 0 };
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+
+function formatTime(timestamp: number): string {
+  return timeFormatter.format(timestamp);
+}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${durationMs}ms`;
+  if (durationMs < 60_000) return `${(durationMs / 1000).toFixed(1)}s`;
+  return `${Math.floor(durationMs / 60_000)}m ${Math.round(
+    (durationMs % 60_000) / 1000,
+  )}s`;
+}
+
+function formatTokenCount(value: number): string {
+  if (value < 1000) return String(value);
+  return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1)}k`;
+}
+
+function rowEstimate(row: ConversationRow | undefined): number {
+  if (!row) return 40;
+  if (row.grouped) return 32;
+  const item = row.items[0];
+  switch (item.kind) {
+    case "user":
+      return 76;
+    case "agent":
+      // Most streamed messages are one or two lines; dynamic measurement
+      // corrects unusually long Markdown after it mounts.
+      return 38;
+    case "reasoning":
+      return 28;
+    case "tool":
+      return item.toolKind === "execute" ? 34 : 30;
+    case "file":
+      return 32;
+    case "plan":
+      return 118;
+    case "permission":
+      return 150;
+    case "error":
+      return 74;
+    case "notice":
+      return 28;
+    case "turnSeparator":
+      return 28;
+  }
+}
+
+async function copyToClipboard(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    toast("复制失败，请检查剪贴板权限", "error");
+  }
+}
+
+function UserContent({
+  item,
+  openFiles,
+  openExternal,
+}: {
+  item: TranscriptUserItem;
+  openFiles: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  const [textBlocks, attachments] = useMemo(() => {
+    const text: string[] = [];
+    const other: TranscriptUserItem["content"] = [];
+    for (const block of item.content) {
+      if ("text" in block) text.push(block.text.text);
+      else other.push(block);
+    }
+    return [text.join("\n"), other] as const;
+  }, [item.content]);
+
+  return (
+    <>
+      <div className="conversation-user-text">
+        {(() => {
+          let offset = 0;
+          return textBlocks.split(/(@[^\s，。；、]+)/g).map((segment) => {
+            const key = `${offset}:${segment}`;
+            offset += segment.length;
+            return segment.startsWith("@") ? (
+              <button
+                type="button"
+                className="conversation-user-path"
+                key={key}
+                title={`${segment.slice(1)}（Ctrl+点击在编辑器中打开）`}
+                onClick={(event) => {
+                  const path = segment.slice(1);
+                  if (event.ctrlKey || event.metaKey) openExternal(path);
+                  else openFiles(path);
+                }}
+              >
+                {segment}
+              </button>
+            ) : (
+              <span key={key}>{segment}</span>
+            );
+          });
+        })()}
+      </div>
+      {attachments.length > 0 && (
+        <div className="conversation-attachments">
+          {attachments.map((block) =>
+            "fileRef" in block ? (
+              <button
+                type="button"
+                className="conversation-attachment"
+                key={`file:${block.fileRef.path}:${block.fileRef.range?.join("-") ?? ""}`}
+                title={`${block.fileRef.path}（Ctrl+点击在编辑器中打开）`}
+                onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey)
+                    openExternal(block.fileRef.path);
+                  else openFiles(block.fileRef.path);
+                }}
+              >
+                <FileText size={12} />
+                {block.fileRef.path}
+              </button>
+            ) : "image" in block ? (
+              <span
+                className="conversation-attachment"
+                key={`image:${block.image.mimeType}:${block.image.dataBase64.slice(0, 24)}`}
+              >
+                <ImageIcon size={12} />
+                图片附件
+              </span>
+            ) : null,
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+const UserRow = memo(function UserRow({
+  item,
+  openFiles,
+  openExternal,
+}: {
+  item: TranscriptUserItem;
+  openFiles: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  return (
+    <article className="conversation-user">
+      <div className="conversation-user-meta">
+        <span>你</span>
+        <span>{formatTime(item.ts)}</span>
+      </div>
+      <UserContent
+        item={item}
+        openFiles={openFiles}
+        openExternal={openExternal}
+      />
+    </article>
+  );
+});
+
+const AgentRow = memo(function AgentRow({
+  item,
+  workspaceId,
+  cwd,
+  openFiles,
+}: {
+  item: TranscriptAgentItem;
+  workspaceId: string;
+  cwd: string;
+  openFiles: (path: string) => void;
+}) {
+  const [copied, setCopied] = useState<"text" | "markdown" | null>(null);
+  const openExternal = useCallback(
+    () =>
+      void api
+        .workspaceOpenExternal(workspaceId, "editor")
+        .catch((error: unknown) =>
+          toast(`无法打开编辑器：${errorText(error)}`, "error"),
+        ),
+    [workspaceId],
+  );
+
+  const copy = (mode: "text" | "markdown") => {
+    setCopied(mode);
+    void copyToClipboard(
+      item.text,
+      mode === "markdown" ? "已复制 Markdown" : "已复制消息",
+    ).finally(() => window.setTimeout(() => setCopied(null), COPY_CONFIRM_MS));
+  };
+
+  return (
+    <article className="conversation-agent" data-streaming={item.streaming}>
+      <Markdown
+        onOpenFile={(path) => openFiles(relativeWorkspacePath(cwd, path))}
+        onOpenExternal={openExternal}
+      >
+        {item.text}
+      </Markdown>
+      {item.streaming && (
+        <span
+          className="conversation-stream-caret"
+          role="status"
+          aria-label="正在输出"
+        />
+      )}
+      <div className="conversation-message-actions">
+        <button
+          type="button"
+          className="conversation-row-icon-button"
+          title="复制"
+          aria-label="复制"
+          onClick={() => copy("text")}
+        >
+          {copied === "text" ? <Check size={14} /> : <Copy size={14} />}
+        </button>
+        <Button
+          variant="ghost"
+          className="conversation-copy-markdown"
+          onClick={() => copy("markdown")}
+        >
+          复制为 Markdown
+        </Button>
+      </div>
+    </article>
+  );
+});
+
+function ReasoningRow({ item }: { item: TranscriptReasoningItem }) {
+  const [expanded, setExpanded] = useState(false);
+  const label = item.streaming
+    ? "思考中…"
+    : `思考 ${
+        item.durationMs === null ? "" : formatDuration(item.durationMs)
+      }`.trim();
+  return (
+    <div className="conversation-reasoning" data-streaming={item.streaming}>
+      <button
+        type="button"
+        className="conversation-reasoning-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <ChevronRight size={13} />
+        {label}
+        {item.streaming && <span className="conversation-thinking-dots" />}
+      </button>
+      {expanded && (
+        <div className="conversation-reasoning-body">
+          <Markdown compact>{item.text}</Markdown>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const toolIcons: Record<ToolKind, LucideIcon> = {
+  read: FileText,
+  edit: FileDiff,
+  delete: Trash2,
+  move: FileSymlink,
+  search: Search,
+  execute: SquareTerminal,
+  fetch: Globe2,
+  think: MessageSquare,
+  mcp: Plug,
+  other: Wrench,
+};
+
+function toolLabel(kind: ToolKind): string {
+  switch (kind) {
+    case "read":
+      return "读取";
+    case "edit":
+      return "编辑";
+    case "delete":
+      return "删除";
+    case "move":
+      return "移动";
+    case "search":
+      return "搜索";
+    case "execute":
+      return "执行";
+    case "fetch":
+      return "获取";
+    case "think":
+      return "思考";
+    case "mcp":
+      return "MCP";
+    case "other":
+      return "工具";
+  }
+}
+
+function toolPath(item: TranscriptToolItem): string | null {
+  const location = item.locations[0];
+  if (location) return location.path;
+  const title = item.title
+    .replace(/^File\s+/i, "")
+    .replace(/^Search\s+.+?\s+in\s+/i, "");
+  return /[/\\]/.test(title) ? title : null;
+}
+
+function toolTarget(item: TranscriptToolItem): string {
+  if (item.toolKind === "execute") {
+    if (
+      item.input &&
+      typeof item.input === "object" &&
+      "CommandLine" in item.input &&
+      typeof item.input.CommandLine === "string"
+    )
+      return item.input.CommandLine;
+    return item.title;
+  }
+  const path = toolPath(item);
+  if (path) return path;
+  return item.title;
+}
+
+function ToolStatusIcon({ status }: { status: ToolStatus }) {
+  if (status === "inProgress")
+    return <LoaderCircle size={13} className="spin" aria-label="进行中" />;
+  if (status === "completed")
+    return <CheckCircle2 size={13} aria-label="已完成" />;
+  if (status === "failed") return <CircleX size={13} aria-label="失败" />;
+  return <Clock3 size={13} aria-label="等待中" />;
+}
+
+function TerminalOutput({
+  output,
+  exitCode,
+}: {
+  output: string;
+  exitCode: number | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const lines = output.split("\n");
+  const collapsible = lines.length > 20;
+  const visible = collapsible && !expanded ? lines.slice(0, 20) : lines;
+  return (
+    <div className="conversation-terminal-wrap">
+      <div className="conversation-terminal-head">
+        <span>终端输出</span>
+        {exitCode !== null && (
+          <span data-exit={exitCode === 0 ? "ok" : "fail"}>
+            退出码 {exitCode}
+          </span>
+        )}
+      </div>
+      <pre className="conversation-terminal">{visible.join("\n")}</pre>
+      {collapsible && (
+        <button
+          type="button"
+          className="conversation-terminal-expand"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <ChevronDown size={13} />
+          {expanded ? "收起输出" : `展开全部 ${lines.length} 行`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ToolOutputView({ output }: { output: ToolOutput }) {
+  if ("terminal" in output)
+    return (
+      <TerminalOutput
+        output={output.terminal.output}
+        exitCode={output.terminal.exitCode}
+      />
+    );
+  return (
+    <pre className="conversation-tool-output">
+      {"text" in output ? output.text.text : output.diff.unifiedDiff}
+    </pre>
+  );
+}
+
+function ToolRow({
+  item,
+  openFiles,
+  openExternal,
+}: {
+  item: TranscriptToolItem;
+  openFiles: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const Icon = toolIcons[item.toolKind];
+  const path = toolPath(item);
+  const target = toolTarget(item);
+
+  const openPathClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      openExternal(path ?? "");
+    } else {
+      event.preventDefault();
+      if (path) openFiles(path);
+      else setExpanded((value) => !value);
+    }
+  };
+
+  return (
+    <div
+      className="conversation-tool"
+      data-tool-kind={item.toolKind}
+      data-status={item.status}
+      data-expanded={expanded}
+    >
+      <div className="conversation-tool-summary">
+        <Icon size={14} className="conversation-tool-icon" />
+        <span className="conversation-tool-action">
+          {toolLabel(item.toolKind)}
+        </span>
+        {path ? (
+          <button
+            type="button"
+            className="conversation-tool-target conversation-file-link"
+            title={`${path}（Ctrl+点击在编辑器中打开）`}
+            onClick={openPathClick}
+          >
+            {target}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="conversation-tool-target"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+          >
+            {target}
+          </button>
+        )}
+        <span className="conversation-tool-status">
+          <ToolStatusIcon status={item.status} />
+        </span>
+        <button
+          type="button"
+          aria-label={expanded ? "收起工具详情" : "展开工具详情"}
+          title={expanded ? "收起工具详情" : "展开工具详情"}
+          className="conversation-tool-chevron"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          <ChevronRight size={14} />
+        </button>
+      </div>
+      {expanded && (
+        <div className="conversation-tool-details">
+          {item.input != null && (
+            <details>
+              <summary>输入</summary>
+              <pre>{JSON.stringify(item.input, null, 2)}</pre>
+            </details>
+          )}
+          {item.output && <ToolOutputView output={item.output} />}
+          {item.locations.length > 0 && (
+            <div className="conversation-tool-locations">
+              {item.locations.map((location) => (
+                <FileLocationLink
+                  key={`${location.path}:${location.line ?? ""}`}
+                  location={location}
+                  onOpen={openFiles}
+                  onOpenExternal={openExternal}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FileLocationLink({
+  location,
+  onOpen,
+  onOpenExternal,
+}: {
+  location: FileLocation;
+  onOpen: (path: string) => void;
+  onOpenExternal: (path: string) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className="conversation-file-link"
+      title={`${location.path}${
+        location.line ? `:${location.line}` : ""
+      }（Ctrl+点击在编辑器中打开）`}
+      onClick={(event) => {
+        event.preventDefault();
+        if (event.ctrlKey || event.metaKey) onOpenExternal(location.path);
+        else onOpen(location.path);
+      }}
+    >
+      {location.path}
+      {location.line !== null && <span>:{location.line}</span>}
+    </button>
+  );
+}
+
+function groupLabel(group: TranscriptToolItem[]): string {
+  const kind = group[0]?.toolKind;
+  if (kind === "search") return `搜索了 ${group.length} 次`;
+  return `读取了 ${group.length} 个文件`;
+}
+
+const GroupedToolRow = memo(function GroupedToolRow({
+  items,
+  openFiles,
+  openExternal,
+}: {
+  items: TranscriptToolItem[];
+  openFiles: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const names = items
+    .map((item) => toolPath(item))
+    .filter((path): path is string => Boolean(path))
+    .map(basename)
+    .join(", ");
+  const Icon = items[0]?.toolKind === "search" ? Search : FileText;
+  return (
+    <div className="conversation-tool-group">
+      <button
+        type="button"
+        className="conversation-tool-group-summary"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <Icon size={14} />
+        <span>{groupLabel(items)}</span>
+        <span className="conversation-tool-group-names">{names}</span>
+        <ChevronRight size={14} />
+      </button>
+      {expanded && (
+        <ul className="conversation-tool-group-list">
+          {items.map((item) => {
+            const path = toolPath(item);
+            return (
+              <li key={item.id}>
+                {path ? (
+                  <FileLocationLink
+                    location={{ path, line: item.locations[0]?.line ?? null }}
+                    onOpen={openFiles}
+                    onOpenExternal={openExternal}
+                  />
+                ) : (
+                  <span>{item.title}</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+});
+
+function FileChangeRow({
+  item,
+  openChanges,
+  openExternal,
+}: {
+  item: TranscriptFileItem;
+  openChanges: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  const Icon = changeIcon(item.change);
+  const counts = diffCounts(item.unifiedDiff);
+  return (
+    <button
+      type="button"
+      className="conversation-file-change"
+      title={`${item.path}（Ctrl+点击在编辑器中打开）`}
+      onClick={(event) => {
+        event.preventDefault();
+        if (event.ctrlKey || event.metaKey) openExternal(item.path);
+        else openChanges(item.path);
+      }}
+    >
+      <Icon size={14} />
+      <span
+        className="conversation-change-letter"
+        data-change={changeLetter(item.change)}
+      >
+        {changeLetter(item.change)}
+      </span>
+      <span className="conversation-file-change-path">{item.path}</span>
+      {(counts.additions > 0 || counts.deletions > 0) && (
+        <span className="conversation-diff-stats">
+          <span className="diff-add">+{counts.additions}</span>
+          <span className="diff-del">−{counts.deletions}</span>
+        </span>
+      )}
+    </button>
+  );
+}
+
+function PlanStatusIcon({ entry }: { entry: PlanEntry }) {
+  if (entry.status === "completed") return <CircleCheck size={14} />;
+  if (entry.status === "inProgress") return <CircleDot size={14} />;
+  return <Circle size={14} />;
+}
+
+function PlanRow({ item }: { item: TranscriptPlanItem }) {
+  return (
+    <section className="conversation-plan" aria-label="计划">
+      <h3>
+        <ListChecks size={14} />
+        计划
+      </h3>
+      <ol>
+        {item.entries.map((entry) => (
+          <li
+            key={`${entry.content}:${entry.priority ?? ""}`}
+            data-status={entry.status}
+          >
+            <PlanStatusIcon entry={entry} />
+            <span>{entry.content}</span>
+            {entry.priority && (
+              <small data-priority={entry.priority}>{entry.priority}</small>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function PermissionRow({
+  item,
+  task,
+}: {
+  item: TranscriptPermissionItem;
+  task: Task;
+}) {
+  if (item.resolution) {
+    const option = item.options.find(
+      (candidate) => candidate.id === item.resolution?.optionId,
+    );
+    return (
+      <div className="conversation-permission-resolved">
+        {item.resolution.byPolicy ? (
+          <CheckCircle2 size={14} />
+        ) : (
+          <Check size={14} />
+        )}
+        <span>
+          {option?.label ?? item.resolution.optionId} · {item.title}
+        </span>
+        <small>
+          {item.resolution.byPolicy ? "由审批策略自动处理" : "审批已处理"}
+        </small>
+      </div>
+    );
+  }
+
+  return (
+    <div className="conversation-approval">
+      <ApprovalCardView
+        taskId={task.id}
+        taskTitle={task.title}
+        provider={task.provider}
+        requestId={item.requestId}
+        itemId={item.itemId}
+        title={item.title}
+        detail={item.detail}
+        options={item.options}
+        requestedAt={item.ts}
+        resolution={item.resolution}
+      />
+    </div>
+  );
+}
+
+function ErrorRow({ item, task }: { item: TranscriptErrorItem; task: Task }) {
+  const [retrying, setRetrying] = useState(false);
+  const [showRaw, setShowRaw] = useState(false);
+
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await api.taskRetry(task.id);
+      const updated = await api.taskGet(task.id);
+      useTasksStore.getState().upsert(updated);
+      toast("已请求重试");
+    } catch (error) {
+      toast(`重试失败：${errorText(error)}`, "error");
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  const openLog = async () => {
+    try {
+      toast(await api.diagnosticsRawLog(task.id));
+    } catch (error) {
+      toast(`无法读取原始日志：${errorText(error)}`, "error");
+    }
+  };
+
+  return (
+    <article className="conversation-error">
+      <AlertCircle size={15} />
+      <div className="conversation-error-body">
+        <strong>任务执行失败</strong>
+        <p>{item.message}</p>
+        <div className="conversation-error-actions">
+          {item.recoverable && (
+            <Button
+              variant="danger"
+              disabled={retrying}
+              onClick={() => void retry()}
+            >
+              {retrying && <LoaderCircle size={13} className="spin" />}
+              重试
+            </Button>
+          )}
+          <Button onClick={() => void openLog()}>查看日志</Button>
+          {item.raw && (
+            <Button
+              variant="ghost"
+              onClick={() => setShowRaw((value) => !value)}
+            >
+              {showRaw ? "隐藏原始错误" : "原始错误"}
+            </Button>
+          )}
+        </div>
+        {showRaw && item.raw && <pre>{item.raw}</pre>}
+      </div>
+    </article>
+  );
+}
+
+function NoticeRow({ item }: { item: TranscriptNoticeItem }) {
+  const Icon =
+    item.level === "error"
+      ? AlertCircle
+      : item.level === "warning"
+        ? AlertTriangle
+        : Info;
+  return (
+    <div className="conversation-notice" data-level={item.level}>
+      <Icon size={13} />
+      <span>{item.message}</span>
+    </div>
+  );
+}
+
+function TurnSeparatorRow({ item }: { item: TranscriptTurnSeparatorItem }) {
+  const usage = item.usage;
+  return (
+    <div className="conversation-turn-separator">
+      <span>
+        本轮{item.stopReason === "cancelled" ? "已取消" : "完成"} ·{" "}
+        {formatDuration(item.durationMs)}
+        {usage &&
+          ` · ${formatTokenCount(usage.input)} → ${formatTokenCount(
+            usage.output,
+          )} tokens`}
+      </span>
+    </div>
+  );
+}
+
+const SingleItemRow = memo(
+  function SingleItemRow({
+    item,
+    task,
+    openFiles,
+    openChanges,
+    openExternal,
+  }: {
+    item: TranscriptItem;
+    task: Task;
+    openFiles: (path: string) => void;
+    openChanges: (path: string) => void;
+    openExternal: (path: string) => void;
+  }) {
+    switch (item.kind) {
+      case "user":
+        return (
+          <UserRow
+            item={item}
+            openFiles={openFiles}
+            openExternal={openExternal}
+          />
+        );
+      case "agent":
+        return (
+          <AgentRow
+            item={item}
+            workspaceId={task.workspaceId}
+            cwd={task.cwd}
+            openFiles={openFiles}
+          />
+        );
+      case "reasoning":
+        return <ReasoningRow item={item} />;
+      case "tool":
+        return (
+          <ToolRow
+            item={item}
+            openFiles={openFiles}
+            openExternal={openExternal}
+          />
+        );
+      case "file":
+        return (
+          <FileChangeRow
+            item={item}
+            openChanges={openChanges}
+            openExternal={openExternal}
+          />
+        );
+      case "plan":
+        return <PlanRow item={item} />;
+      case "permission":
+        return <PermissionRow item={item} task={task} />;
+      case "error":
+        return <ErrorRow item={item} task={task} />;
+      case "notice":
+        return <NoticeRow item={item} />;
+      case "turnSeparator":
+        return <TurnSeparatorRow item={item} />;
+    }
+  },
+  (previous, next) => {
+    if (
+      previous.item !== next.item ||
+      previous.openFiles !== next.openFiles ||
+      previous.openChanges !== next.openChanges ||
+      previous.openExternal !== next.openExternal
+    )
+      return false;
+    if (previous.item.kind === "permission" || previous.item.kind === "error")
+      return (
+        previous.task.id === next.task.id &&
+        previous.task.title === next.task.title &&
+        previous.task.provider === next.task.provider
+      );
+    return true;
+  },
+);
+
+function ConversationSkeleton({ label }: { label: string }) {
+  return (
+    <div className="conversation-skeleton" role="status" aria-label={label}>
+      <Skeleton />
+      <Skeleton />
+      <Skeleton />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function EmptyConversation({ task }: { task: Task }) {
+  if (task.status === "starting") {
+    return <ConversationSkeleton label={`正在启动 ${task.provider}…`} />;
+  }
+  return (
+    <EmptyState icon={<MessageSquare size={24} />} title="还没有会话内容">
+      <p>在下方输入消息，开始这个任务。</p>
+    </EmptyState>
+  );
+}
+
+/** Virtualized conversation timeline for one task. */
+export function ConversationView({ taskId }: { taskId?: string } = {}) {
+  const task = useTaskForView(taskId);
+  const transcript = useTranscript(task?.id, task?.lastEventSeq);
+  const items = transcript?.items;
+  const rows = useMemo(() => buildConversationRows(items ?? []), [items]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const activeTaskRef = useRef<string | undefined>(undefined);
+  const followingRef = useRef(true);
+  const unseenBaseRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
+  const restoreRef = useRef<RestoreSnapshot | null>(null);
+  const [following, setFollowing] = useState(true);
+  const [unseen, setUnseen] = useState(0);
+
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (index) => rowEstimate(rows[index]),
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 4,
+    paddingStart: 20,
+    paddingEnd: 20,
+    // Scroll-only updates are applied by the virtualizer directly to row
+    // transforms; React only re-renders when the visible range changes.
+    directDomUpdates: true,
+    directDomUpdatesMode: "transform",
+    useFlushSync: false,
+  });
+
+  const openFiles = useCallback(
+    (path: string) => {
+      useUiStore.getState().openRightPanel("files", {
+        path: task?.cwd ? relativeWorkspacePath(task.cwd, path) : path,
+      });
+    },
+    [task?.cwd],
+  );
+  const openChanges = useCallback((path: string) => {
+    useUiStore.getState().openRightPanel("changes", { path });
+  }, []);
+  const openExternal = useCallback(
+    (path: string) => {
+      if (!task?.workspaceId) return;
+      void api
+        .workspaceOpenExternal(task.workspaceId, "editor")
+        .catch((error: unknown) =>
+          toast(`无法打开编辑器：${errorText(error)}`, "error"),
+        );
+      void path;
+    },
+    [task?.workspaceId],
+  );
+
+  useLayoutEffect(() => {
+    const activeTaskId = task?.id;
+    if (!activeTaskId) return;
+    if (activeTaskRef.current !== activeTaskId) {
+      activeTaskRef.current = activeTaskId;
+      const saved = taskScrollPositions.get(activeTaskId);
+      restoreRef.current = saved
+        ? { taskId: activeTaskId, ...saved }
+        : {
+            taskId: activeTaskId,
+            top: 0,
+            following: true,
+            atSeq: transcript?.lastSeq ?? 0,
+          };
+      followingRef.current = saved?.following ?? true;
+      unseenBaseRef.current = saved?.atSeq ?? transcript?.lastSeq ?? 0;
+    }
+    const pending = restoreRef.current;
+    if (!pending || pending.taskId !== activeTaskId) return;
+    if (!items?.length && !transcript?.ready) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    restoreRef.current = null;
+    followingRef.current = pending.following;
+    const frame = requestAnimationFrame(() => {
+      if (pending.following) element.scrollTop = element.scrollHeight;
+      else element.scrollTop = pending.top;
+      lastScrollTopRef.current = element.scrollTop;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [items?.length, task?.id, transcript?.lastSeq, transcript?.ready]);
+
+  useEffect(() => {
+    if (!task?.id) return;
+    setFollowing(followingRef.current);
+    setUnseen(0);
+  }, [task?.id]);
+
+  useLayoutEffect(() => {
+    if (!followingRef.current) return;
+    void rows.length;
+    void transcript?.lastSeq;
+    const element = scrollRef.current;
+    if (!element) return;
+    const frame = requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [rows.length, transcript?.lastSeq]);
+
+  useEffect(() => {
+    if (following) {
+      setUnseen(0);
+      return;
+    }
+    const lastSeq = transcript?.lastSeq ?? 0;
+    setUnseen(Math.max(0, lastSeq - unseenBaseRef.current));
+  }, [following, transcript?.lastSeq]);
+
+  const handleScroll = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const scrollTop = element.scrollTop;
+    const moved = Math.abs(scrollTop - lastScrollTopRef.current) > 0.5;
+    lastScrollTopRef.current = scrollTop;
+    const distance = element.scrollHeight - scrollTop - element.clientHeight;
+    const atBottom = distance <= FOLLOW_THRESHOLD_PX;
+    if (followingRef.current && !moved) {
+      // Content grew while the user was already at the bottom. Keep following
+      // instead of treating the increased scrollHeight as a manual scroll-up.
+      return;
+    }
+    if (atBottom === followingRef.current) {
+      if (task?.id) {
+        taskScrollPositions.set(task.id, {
+          top: scrollTop,
+          following: atBottom,
+          atSeq: unseenBaseRef.current,
+        });
+      }
+      return;
+    }
+    followingRef.current = atBottom;
+    setFollowing(atBottom);
+    if (atBottom) {
+      unseenBaseRef.current = transcript?.lastSeq ?? 0;
+      setUnseen(0);
+    } else {
+      unseenBaseRef.current = transcript?.lastSeq ?? 0;
+      setUnseen(0);
+    }
+    if (task?.id) {
+      taskScrollPositions.set(task.id, {
+        top: scrollTop,
+        following: atBottom,
+        atSeq: unseenBaseRef.current,
+      });
+    }
+  };
+
+  const scrollToBottom = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    unseenBaseRef.current = transcript?.lastSeq ?? 0;
+    followingRef.current = true;
+    setFollowing(true);
+    setUnseen(0);
+    // Jumping is deliberate: a smooth scroll across thousands of virtual rows
+    // can monopolize the main thread for several seconds.
+    element.scrollTop = element.scrollHeight;
+    lastScrollTopRef.current = element.scrollTop;
+  };
+
+  if (!task) return null;
+
+  const initialLoading =
+    (!transcript || transcript.loading) && !(items?.length ?? 0);
+  const empty = transcript?.ready && rows.length === 0;
+
+  return (
+    <div
+      className="conversation-view"
+      data-task-id={task.id}
+      data-disconnected={task.status === "disconnected"}
+    >
+      <div
+        ref={scrollRef}
+        className="conversation-scroll"
+        onScroll={handleScroll}
+        data-testid="conversation-scroll"
+      >
+        {initialLoading ? (
+          <ConversationSkeleton label="加载会话历史…" />
+        ) : transcript?.error && !items?.length ? (
+          <div className="conversation-load-error">
+            <AlertCircle size={16} />
+            <span>加载会话失败：{transcript.error}</span>
+            <Button
+              onClick={() => useTranscriptStore.getState().retry(task.id)}
+            >
+              重试
+            </Button>
+          </div>
+        ) : empty ? (
+          <EmptyConversation task={task} />
+        ) : (
+          <div className="conversation-virtual" ref={virtualizer.containerRef}>
+            {virtualizer.getVirtualItems().map((virtualRow) => {
+              const row = rows[virtualRow.index];
+              if (!row) return null;
+              return (
+                <div
+                  key={virtualRow.key}
+                  ref={virtualizer.measureElement}
+                  data-index={virtualRow.index}
+                  className="conversation-row"
+                >
+                  <div className="conversation-row-content">
+                    {row.grouped ? (
+                      <GroupedToolRow
+                        items={row.items as TranscriptToolItem[]}
+                        openFiles={openFiles}
+                        openExternal={openExternal}
+                      />
+                    ) : (
+                      <SingleItemRow
+                        item={row.items[0]}
+                        task={task}
+                        openFiles={openFiles}
+                        openChanges={openChanges}
+                        openExternal={openExternal}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {task.status === "disconnected" && (
+        <div className="conversation-session-banner">
+          会话已休眠，发送消息将自动恢复。
+        </div>
+      )}
+      {!following && (
+        <button
+          type="button"
+          className="conversation-scroll-bottom"
+          aria-label={unseen > 0 ? `回到底部，${unseen} 条新内容` : "回到底部"}
+          onClick={scrollToBottom}
+        >
+          <ArrowDown size={14} />
+          {unseen > 0 ? `${unseen > 99 ? "99+" : unseen} 条新内容` : "回到底部"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export type { PendingPermissionItem };

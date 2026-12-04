@@ -1,0 +1,245 @@
+/* biome-ignore-all lint/style/noDescendingSpecificity: Selector order follows the rendered Markdown structure. */
+.markdown {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown p {
+  margin: 0 0 8px;
+}
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: 16px 0 8px;
+  line-height: 1.35;
+}
+.markdown h1 {
+  font-size: 20px;
+}
+.markdown h2 {
+  font-size: 17px;
+}
+.markdown h3 {
+  font-size: 15px;
+}
+.markdown h4 {
+  font-size: 14px;
+}
+.markdown ul,
+.markdown ol {
+  margin: 6px 0 10px;
+  padding-left: 24px;
+}
+.markdown li {
+  margin: 2px 0;
+}
+.markdown li > p {
+  margin: 0;
+}
+.markdown blockquote {
+  margin: 10px 0;
+  padding: 2px 12px;
+  border-left: 2px solid var(--border);
+  color: var(--text-secondary);
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+.markdown a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.markdown a:hover {
+  text-decoration: underline;
+}
+.markdown table {
+  width: max-content;
+  max-width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+  display: block;
+  overflow: auto;
+  font-size: 13px;
+}
+.markdown th,
+.markdown td {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+}
+.markdown th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+}
+.markdown tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--bg-elevated) 45%, transparent);
+}
+.markdown .md-inline-code {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: 12px / 1.5 var(--font-mono);
+}
+.markdown button.md-inline-code {
+  cursor: pointer;
+}
+.markdown button.md-inline-code:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.markdown .md-link.md-path {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+}
+.markdown .md-task-checkbox {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+}
+.markdown--compact {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.md-code {
+  position: relative;
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-code);
+  overflow: hidden;
+}
+.md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-tertiary);
+  font: 11px / 1 var(--font-mono);
+  text-transform: lowercase;
+}
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+}
+.md-code-actions .ui-icon-button {
+  width: 25px;
+  min-height: 23px;
+}
+.md-code-scroll {
+  position: relative;
+  overflow-x: auto;
+  overflow-y: visible;
+}
+.md-code-scroll[data-collapsed="true"] {
+  max-height: calc(25 * 1.45em + 20px);
+  overflow-y: hidden;
+}
+.md-code-scroll[data-collapsed="true"]::after {
+  content: "";
+  position: sticky;
+  bottom: 0;
+  display: block;
+  height: 38px;
+  margin-top: -38px;
+  background: linear-gradient(transparent, var(--bg-code));
+  pointer-events: none;
+}
+.md-code-highlight pre,
+.md-code-plain {
+  margin: 0;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--text-code);
+  font: 12px / 1.45 var(--font-mono);
+  white-space: pre;
+}
+.md-code-highlight code {
+  font: inherit;
+}
+.md-code-expand {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 28px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.md-code-expand:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.md-code-expand[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.md-mermaid {
+  min-height: 120px;
+  margin: 10px 0;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+}
+.md-mermaid svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+}
+.md-mermaid-loading {
+  display: grid;
+  gap: 8px;
+  width: min(420px, 100%);
+  margin: 16px auto;
+}
+.md-mermaid-loading > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.md-mermaid-loading svg {
+  animation: ui-spin 1s linear infinite;
+}
+.md-mermaid-error {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--status-error) 45%, var(--border));
+  border-left: 3px solid var(--status-error);
+  border-radius: var(--radius-control);
+  color: var(--status-error);
+}
+.md-mermaid-error details {
+  margin-top: 6px;
+  color: var(--text-secondary);
+}
+.md-mermaid-error pre {
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+}

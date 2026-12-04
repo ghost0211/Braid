@@ -1,0 +1,74 @@
+{
+  "benchmark": {
+    "text": "53.5 fps · avg 18.7ms · p95 23.0ms · worst 105.0ms",
+    "elapsedMs": 3420
+  },
+  "domMetrics": {
+    "renderedRows": 25,
+    "scrollHeight": 163628,
+    "clientHeight": 698,
+    "visibility": "visible"
+  },
+  "switchMeasurement": {
+    "savedTop": 60527,
+    "toSecond": {
+      "elapsedMs": 218.39999997615814,
+      "label": "128.1ms · scrollTop 162879",
+      "scrollTop": 162879
+    },
+    "toFirst": {
+      "elapsedMs": 145.7999999821186,
+      "label": "33.8ms · scrollTop 60527",
+      "scrollTop": 60527
+    },
+    "toSecondAgain": {
+      "elapsedMs": 143.59999999403954,
+      "label": "39.0ms · scrollTop 162879",
+      "scrollTop": 162879
+    },
+    "toFirstAgain": {
+      "elapsedMs": 147.40000000596046,
+      "label": "36.5ms · scrollTop 60527",
+      "scrollTop": 60527
+    }
+  },
+  "metrics": {
+    "Timestamp": 238450.09124,
+    "AudioHandlers": 0,
+    "AudioWorkletProcessors": 0,
+    "Documents": 37,
+    "Frames": 5,
+    "JSEventListeners": 613,
+    "LayoutObjects": 1712,
+    "MediaKeySessions": 0,
+    "MediaKeys": 0,
+    "Nodes": 2825,
+    "Resources": 117,
+    "ContextLifecycleStateObservers": 56,
+    "V8PerContextDatas": 3,
+    "WorkerGlobalScopes": 0,
+    "UACSSResources": 0,
+    "RTCPeerConnections": 0,
+    "ResourceFetchers": 37,
+    "AdSubframes": 0,
+    "DetachedScriptStates": 0,
+    "ArrayBufferContents": 13,
+    "LayoutCount": 35,
+    "RecalcStyleCount": 44,
+    "LayoutDuration": 0.009418,
+    "RecalcStyleDuration": 0.012482,
+    "DevToolsCommandDuration": 0.001472,
+    "ScriptDuration": 0.634456,
+    "V8CompileDuration": 0,
+    "TaskDuration": 1.080579,
+    "TaskOtherDuration": 0.422751,
+    "ThreadTime": 1.073318,
+    "ProcessTime": 127.5416,
+    "JSHeapUsedSize": 58664356,
+    "JSHeapTotalSize": 101560320,
+    "FirstMeaningfulPaint": 238445.32035,
+    "DomContentLoaded": 238445.11305,
+    "NavigationStart": 238444.952636
+  },
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36"
+}

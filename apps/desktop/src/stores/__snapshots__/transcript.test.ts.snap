@@ -1,0 +1,1494 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`transcript reducer > snapshots every shared fixture scenario > basic-chat 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "reasoning": 1,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "请简要说明 Braid 的事件流转与前端断线补齐机制。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "durationMs": 640,
+      "kind": "reasoning",
+      "streaming": false,
+      "text": "用户希望快速了解 Braid 中 Provider、EventBus 与前端 Zustand store 之间的事件链路。需要覆盖四个关键环节：适配器归一化、SQLite 持久化与 seq 分配、前端订阅分发，以及断线重连后的 afterSeq 补齐。",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "Braid 通过**统一事件总线**将不同 coding agent 的协议解耦，核心流转分为 4 步：
+
+1. **协议归一化**：各家 Provider 适配器（\`agy\`、\`codex\`、\`claude\`、\`mock\`）把底层 JSON-RPC 通知转换为统一的 \`TaskEvent\`，写入 \`EventSink\`。
+2. **落盘与定序**：\`EventBus\` 先在 40ms 窗口内合并连续 \`MessageDelta\` / \`ReasoningDelta\`，写入 SQLite 并分配每任务单调递增的 \`seq\`。
+3. **实时推送**：封装成 \`TaskEventEnvelope\` 后通过 \`braid://task-event\` 推送给前端，由纯函数 \`reduce(state, envelope)\` 折叠为 \`TranscriptItem[]\`。
+4. **断线补齐**：前端重载或检测到 \`seq\` 断档时，调用 \`taskEvents(taskId, afterSeq, limit)\` 从本地 SQLite 增量拉取缺失事件。
+
+\`\`\`ts
+const missing = await api.taskEvents(taskId, lastSeq, 200);
+for (const env of missing) {
+  state = reduce(state, env);
+}
+\`\`\`
+",
+    },
+    {
+      "durationMs": 1820,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 8192,
+        "input": 13674,
+        "output": 338,
+        "reasoning": 249,
+      },
+    },
+  ],
+  "itemsCount": 4,
+  "lastActivityText": "本轮完成 · 1.8s",
+  "lastSeq": 13,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364001300,
+      "durationMs": 1820,
+      "id": "turn-basic-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 8192,
+        "input": 13674,
+        "output": 338,
+        "reasoning": 249,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > cjk-paths 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "file": 2,
+    "tool": 4,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "读取"文档/设计 规范/说明 文档.txt"，将"状态=草稿"改为"状态=已完成"，归档旧草稿并执行中文 UTF-8 输出检查。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "文档/设计 规范/说明 文档.txt",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Showing lines 1-3 of 3
+1: 标题=逸舟测试
+2: 状态=草稿
+3: 备注=包含中文与空格路径",
+        },
+      },
+      "status": "completed",
+      "title": "File 文档/设计 规范/说明 文档.txt",
+      "toolKind": "read",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 2,
+          "path": "文档/设计 规范/说明 文档.txt",
+        },
+      ],
+      "output": {
+        "diff": {
+          "path": "文档/设计 规范/说明 文档.txt",
+          "unifiedDiff": "--- a/文档/设计 规范/说明 文档.txt
++++ b/文档/设计 规范/说明 文档.txt
+@@ -1,3 +1,3 @@
+ 标题=逸舟测试
+-状态=草稿
++状态=已完成
+ 备注=包含中文与空格路径
+",
+        },
+      },
+      "status": "completed",
+      "title": "File 文档/设计 规范/说明 文档.txt",
+      "toolKind": "edit",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "文档/设计 规范/说明 文档.txt",
+      "unifiedDiff": "--- a/文档/设计 规范/说明 文档.txt
++++ b/文档/设计 规范/说明 文档.txt
+@@ -1,3 +1,3 @@
+ 标题=逸舟测试
+-状态=草稿
++状态=已完成
+ 备注=包含中文与空格路径
+",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": null,
+          "path": "文档/设计 规范/归档 记录.md",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Renamed 旧 文件/草稿 记录.md to 文档/设计 规范/归档 记录.md",
+        },
+      },
+      "status": "completed",
+      "title": "Rename 旧 文件/草稿 记录.md -> 文档/设计 规范/归档 记录.md",
+      "toolKind": "move",
+    },
+    {
+      "change": {
+        "renamed": {
+          "from": "旧 文件/草稿 记录.md",
+        },
+      },
+      "kind": "file",
+      "path": "文档/设计 规范/归档 记录.md",
+      "unifiedDiff": "--- a/旧 文件/草稿 记录.md
++++ b/文档/设计 规范/归档 记录.md
+@@ -1,2 +1,2 @@
+ # 归档记录
+-状态：待归档
++状态：已归档（Windows 中文路径校验通过）
+",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "Command exited with code 0.
+
+Command output:
+中文输出验证_OK_🚀
+",
+        },
+      },
+      "status": "completed",
+      "title": "node -e "console.log('中文输出验证_OK_🚀')"",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "已完成中文与空格路径操作验证：
+
+1. 已将 \`文档/设计 规范/说明 文档.txt\` 第 2 行的 \`状态=草稿\` 修改为 \`状态=已完成\`。
+2. 已将 \`旧 文件/草稿 记录.md\` 重命名为 \`文档/设计 规范/归档 记录.md\`。
+3. 终端 UTF-8 输出：\`中文输出验证_OK_🚀\`。",
+    },
+    {
+      "durationMs": 2310,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 16406,
+        "input": 14654,
+        "output": 486,
+        "reasoning": 183,
+      },
+    },
+  ],
+  "itemsCount": 9,
+  "lastActivityText": "本轮完成 · 2.3s",
+  "lastSeq": 16,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364001600,
+      "durationMs": 2310,
+      "id": "turn-cjk-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 16406,
+        "input": 14654,
+        "output": 486,
+        "reasoning": 183,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > crash 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "error": 1,
+    "reasoning": 1,
+    "tool": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "请分析 logs/slow-query.log 中的慢查询并给出索引建议。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "durationMs": 310,
+      "kind": "reasoning",
+      "streaming": false,
+      "text": "先读取慢查询日志尾部样本，统计耗时 Top 5 SQL 与表扫描情况。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "logs/slow-query.log",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Showing lines 1-4 of 4
+1: [14:02:11] 842ms SELECT * FROM events WHERE task_id = ? ORDER BY seq
+2: [14:02:14] 615ms SELECT * FROM tasks WHERE workspace_id = ? AND archived = 0
+3: [14:02:19] 531ms SELECT * FROM turns WHERE task_id = ? ORDER BY idx DESC
+4: [14:02:25] 498ms SELECT count(*) FROM events WHERE type = 'toolCallStarted'",
+        },
+      },
+      "status": "completed",
+      "title": "File logs/slow-query.log",
+      "toolKind": "read",
+    },
+    {
+      "kind": "agent",
+      "streaming": true,
+      "text": "已读取 \`logs/slow-query.log\`，初步发现 2 条高频慢查询缺少复合索引：
+
+1. \`tasks(workspace_id, archived, updated_at)\` —— ",
+    },
+    {
+      "kind": "error",
+      "message": "Mock provider process exited unexpectedly with code 1",
+      "raw": "{"exit":1}",
+      "recoverable": true,
+    },
+  ],
+  "itemsCount": 5,
+  "lastActivityText": "Mock provider process exited unexpectedly with code 1",
+  "lastSeq": 8,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": null,
+      "durationMs": null,
+      "id": "turn-crash-1",
+      "startedAt": 1796364000100,
+      "stopReason": null,
+      "usage": null,
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > long 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1666,
+    "file": 333,
+    "notice": 1333,
+    "tool": 1666,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "/mock long 请遍历全仓库模块并输出详细巡检日志（压力测试场景）。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 2,
+          "path": "src/modules/mod-02/handler-0001.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-02/handler-0001.ts: ok (batch #0001)",
+        },
+      },
+      "status": "completed",
+      "title": "File src/modules/mod-02/handler-0001.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #0001 检查（src/modules/mod-02/handler-0001.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1 / 1666 项巡检完成：\`src/modules/mod-02/handler-0001.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 3,
+          "path": "src/modules/mod-03/handler-0002.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-03/handler-0002.ts: ok (batch #0002)",
+        },
+      },
+      "status": "completed",
+      "title": "Search handler_0002 in src/modules/mod-03",
+      "toolKind": "search",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #0002 检查（src/modules/mod-03/handler-0002.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 2 / 1666 项巡检完成：\`src/modules/mod-03/handler-0002.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "PASS src/modules/mod-04/handler-0003.ts (3 tests, 4ms)
+",
+        },
+      },
+      "status": "completed",
+      "title": "pnpm test src/modules/mod-04/handler-0003.ts",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #0003 检查（src/modules/mod-04/handler-0003.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 3 / 1666 项巡检完成：\`src/modules/mod-04/handler-0003.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 5,
+          "path": "src/modules/mod-05/handler-0004.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-05/handler-0004.ts: ok (batch #0004)",
+        },
+      },
+      "status": "completed",
+      "title": "Search handler_0004 in src/modules/mod-05",
+      "toolKind": "search",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #0004 检查（src/modules/mod-05/handler-0004.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 4 / 1666 项巡检完成：\`src/modules/mod-05/handler-0004.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 6,
+          "path": "src/modules/mod-06/handler-0005.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-06/handler-0005.ts: ok (batch #0005)",
+        },
+      },
+      "status": "completed",
+      "title": "File src/modules/mod-06/handler-0005.ts",
+      "toolKind": "read",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "src/modules/mod-06/handler-0005.ts",
+      "unifiedDiff": "--- a/src/modules/mod-06/handler-0005.ts
++++ b/src/modules/mod-06/handler-0005.ts
+@@ -1,2 +1,2 @@
+-export const version = 4;
++export const version = 5;",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 5 / 1666 项巡检完成：\`src/modules/mod-06/handler-0005.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "PASS src/modules/mod-07/handler-0006.ts (3 tests, 4ms)
+",
+        },
+      },
+      "status": "completed",
+      "title": "pnpm test src/modules/mod-07/handler-0006.ts",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #0006 检查（src/modules/mod-07/handler-0006.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 6 / 1666 项巡检完成：\`src/modules/mod-07/handler-0006.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 8,
+          "path": "src/modules/mod-08/handler-0007.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-08/handler-0007.ts: ok (batch #0007)",
+        },
+      },
+      "status": "completed",
+      "title": "File src/modules/mod-08/handler-0007.ts",
+      "toolKind": "read",
+    },
+    {
+      "omitted": 4960,
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1660 / 1666 项巡检完成：\`src/modules/mod-05/handler-1660.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 62,
+          "path": "src/modules/mod-06/handler-1661.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-06/handler-1661.ts: ok (batch #1661)",
+        },
+      },
+      "status": "completed",
+      "title": "File src/modules/mod-06/handler-1661.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #1661 检查（src/modules/mod-06/handler-1661.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1661 / 1666 项巡检完成：\`src/modules/mod-06/handler-1661.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "PASS src/modules/mod-07/handler-1662.ts (3 tests, 4ms)
+",
+        },
+      },
+      "status": "completed",
+      "title": "pnpm test src/modules/mod-07/handler-1662.ts",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #1662 检查（src/modules/mod-07/handler-1662.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1662 / 1666 项巡检完成：\`src/modules/mod-07/handler-1662.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 64,
+          "path": "src/modules/mod-08/handler-1663.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-08/handler-1663.ts: ok (batch #1663)",
+        },
+      },
+      "status": "completed",
+      "title": "File src/modules/mod-08/handler-1663.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #1663 检查（src/modules/mod-08/handler-1663.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1663 / 1666 项巡检完成：\`src/modules/mod-08/handler-1663.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 65,
+          "path": "src/modules/mod-09/handler-1664.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-09/handler-1664.ts: ok (batch #1664)",
+        },
+      },
+      "status": "completed",
+      "title": "Search handler_1664 in src/modules/mod-09",
+      "toolKind": "search",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #1664 检查（src/modules/mod-09/handler-1664.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1664 / 1666 项巡检完成：\`src/modules/mod-09/handler-1664.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "PASS src/modules/mod-10/handler-1665.ts (3 tests, 4ms)
+",
+        },
+      },
+      "status": "completed",
+      "title": "pnpm test src/modules/mod-10/handler-1665.ts",
+      "toolKind": "execute",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "src/modules/mod-10/handler-1665.ts",
+      "unifiedDiff": "--- a/src/modules/mod-10/handler-1665.ts
++++ b/src/modules/mod-10/handler-1665.ts
+@@ -1,2 +1,2 @@
+-export const version = 1664;
++export const version = 1665;",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1665 / 1666 项巡检完成：\`src/modules/mod-10/handler-1665.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 67,
+          "path": "src/modules/mod-11/handler-1666.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Inspect src/modules/mod-11/handler-1666.ts: ok (batch #1666)",
+        },
+      },
+      "status": "completed",
+      "title": "Search handler_1666 in src/modules/mod-11",
+      "toolKind": "search",
+    },
+    {
+      "kind": "notice",
+      "level": "info",
+      "message": "已完成模块批次 #1666 检查（src/modules/mod-11/handler-1666.ts）",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "第 1666 / 1666 项巡检完成：\`src/modules/mod-11/handler-1666.ts\` 接口签名、边界校验与错误码均符合规范。",
+    },
+    {
+      "durationMs": 12480,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 32000,
+        "input": 48200,
+        "output": 96400,
+        "reasoning": 4200,
+      },
+    },
+  ],
+  "itemsCount": 5000,
+  "lastActivityText": "本轮完成 · 12.5s",
+  "lastSeq": 8332,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364833200,
+      "durationMs": 12480,
+      "id": "turn-long-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 32000,
+        "input": 48200,
+        "output": 96400,
+        "reasoning": 4200,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > markdown-showcase 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "输出一份完整的 Markdown 渲染能力验收样例，包含标题、表格、长代码块、Mermaid 图、行内代码与链接。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "# Braid Markdown 渲染验收文档
+
+## 1. 基础格式与链接
+
+本样例覆盖行内代码 \`TaskEventEnvelope\`、粗体 **严格契约**、斜体 *增量折叠*、删除线 ~~旧方案~~，以及外部文档链接 [Agent Client Protocol](https://agentclientprotocol.com/) 与工作区文件引用 [src/auth/login.ts](file:///D:/proj/Braid/src/auth/login.ts#L1-L24)。
+
+> 提示：会话流最大宽度为 \`820px\`，长代码块超过 25 行时默认折叠，并提供一键复制按钮。
+
+## 2. 协议映射对比表
+
+| 层级 | 组件 | 协议格式 | 备注 |
+|:---|:---|:---:|---:|
+| 桌面壳 | \`Tauri 2\` | IPC JSON | \`camelCase\` |
+| 核心层 | \`braid-core\` | Rust Trait | 40ms Delta 合并 |
+| 适配器 | \`braid-acp\` | JSON-RPC 2.0 | 共享进程池 |
+| 测试替身 | \`braid-provider-mock\` | JSONL Fixture | \`BRAID_MOCK_SPEED\` |
+
+### 任务清单
+
+- [x] \`TaskEvent\` 全部 20 个变体往返测试通过
+- [x] \`agy\` 实测 6 份原始报文录制完成
+- [ ] 完成虚拟滚动 5000 item 帧率采样
+
+## 3. 架构流程图（Mermaid）
+
+\`\`\`mermaid
+flowchart LR
+  UI[ConversationView] --> Store[Zustand Transcript Store]
+  Store --> IPC[BraidApi / mockApi]
+  IPC --> Core[SessionManager & EventBus]
+  Core --> Mock[braid-provider-mock]
+  Core --> ACP[braid-acp Pool]
+  ACP --> AGY[agy acp]
+\`\`\`
+
+## 4. 长代码块（用于测试折叠与 Shiki 语法高亮）
+
+\`\`\`typescript
+import type { TaskEvent, TaskEventEnvelope } from "@braid/protocol-ts";
+
+export interface TranscriptMessage {
+  id: string;
+  kind: "user" | "agent" | "reasoning" | "tool" | "file" | "notice";
+  text: string;
+  done: boolean;
+}
+
+export interface TranscriptState {
+  lastSeq: number;
+  items: TranscriptMessage[];
+  indexById: Record<string, number>;
+}
+
+export function createInitialTranscript(): TranscriptState {
+  return { lastSeq: 0, items: [], indexById: {} };
+}
+
+export function reduceEnvelope(
+  state: TranscriptState,
+  envelope: TaskEventEnvelope,
+): TranscriptState {
+  if (envelope.seq <= state.lastSeq) {
+    return state;
+  }
+  const nextItems = [...state.items];
+  const nextIndex = { ...state.indexById };
+  const event: TaskEvent = envelope.event;
+
+  if (event.type === "messageDelta") {
+    const existingIdx = nextIndex[event.itemId];
+    if (existingIdx !== undefined) {
+      const prev = nextItems[existingIdx];
+      nextItems[existingIdx] = { ...prev, text: prev.text + event.text };
+    } else {
+      nextIndex[event.itemId] = nextItems.length;
+      nextItems.push({
+        id: event.itemId,
+        kind: "agent",
+        text: event.text,
+        done: false,
+      });
+    }
+  } else if (event.type === "messageDone") {
+    const existingIdx = nextIndex[event.itemId];
+    if (existingIdx !== undefined) {
+      nextItems[existingIdx] = { ...nextItems[existingIdx], done: true };
+    }
+  }
+
+  return { lastSeq: envelope.seq, items: nextItems, indexById: nextIndex };
+}
+\`\`\`
+
+以上样例可用于核验 GFM 表格对齐、Mermaid 懒加载与长代码块折叠交互。",
+    },
+    {
+      "durationMs": 1540,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 2048,
+        "input": 4120,
+        "output": 685,
+        "reasoning": null,
+      },
+    },
+  ],
+  "itemsCount": 3,
+  "lastActivityText": "本轮完成 · 1.5s",
+  "lastSeq": 8,
+  "latestPlan": [],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364000800,
+      "durationMs": 1540,
+      "id": "turn-md-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 2048,
+        "input": 4120,
+        "output": 685,
+        "reasoning": null,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > permission 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "permission": 1,
+    "reasoning": 1,
+    "tool": 1,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "请运行数据库迁移预检脚本，确认当前 schema 变更无破坏性冲突。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "durationMs": 380,
+      "kind": "reasoning",
+      "streaming": false,
+      "text": "该操作需要执行外部命令行脚本，按默认权限策略应先向用户发起审批，仅提供允许一次与拒绝两个选项。",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "Command exited with code 0.
+
+Command output:
+Checking 12 SQLite migrations in dry-run mode...
+  [ok] 001_init.sql
+  [ok] 002_events_index.sql
+  [ok] 003_provider_configs.sql
+All 12 migrations validated cleanly.
+",
+        },
+      },
+      "status": "completed",
+      "title": "node scripts/check-migration.mjs --dry-run",
+      "toolKind": "execute",
+    },
+    {
+      "detail": "将在本地工作区以只读 dry-run 模式检查 12 个迁移脚本，不会写入数据库。",
+      "kind": "permission",
+      "options": [
+        {
+          "id": "allow",
+          "kind": "allowOnce",
+          "label": "Allow",
+        },
+        {
+          "id": "deny",
+          "kind": "rejectOnce",
+          "label": "Deny",
+        },
+      ],
+      "requestId": "r1",
+      "resolution": null,
+      "title": "运行命令：node scripts/check-migration.mjs --dry-run",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "迁移预检命令已执行完成，退出码为 \`0\`。
+
+全部 12 个迁移脚本校验通过，未发现表结构冲突或不可逆变更。",
+    },
+    {
+      "durationMs": 2850,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 8085,
+        "input": 12333,
+        "output": 146,
+        "reasoning": 64,
+      },
+    },
+  ],
+  "itemsCount": 6,
+  "lastActivityText": "本轮完成 · 2.9s",
+  "lastSeq": 13,
+  "latestPlan": [],
+  "pendingPermissions": [
+    {
+      "requestId": "r1",
+      "title": "运行命令：node scripts/check-migration.mjs --dry-run",
+    },
+  ],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364001300,
+      "durationMs": 2850,
+      "id": "turn-perm-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 8085,
+        "input": 12333,
+        "output": 146,
+        "reasoning": 64,
+      },
+    },
+  ],
+}
+`;
+
+exports[`transcript reducer > snapshots every shared fixture scenario > tool-heavy 1`] = `
+{
+  "availableCommands": [],
+  "itemKinds": {
+    "agent": 1,
+    "file": 3,
+    "plan": 1,
+    "reasoning": 1,
+    "tool": 8,
+    "turnSeparator": 1,
+    "user": 1,
+  },
+  "items": [
+    {
+      "content": [
+        {
+          "text": {
+            "text": "为登录流程补充 OTP 一次性验证码校验，补齐对应单元测试并运行验证。",
+          },
+        },
+      ],
+      "kind": "user",
+    },
+    {
+      "durationMs": 460,
+      "kind": "reasoning",
+      "streaming": false,
+      "text": "先检索现有登录实现与测试，确认 LoginRequest 类型字段与 verifyPassword 调用点，再拆分独立的 otp 校验模块。",
+    },
+    {
+      "entries": [
+        {
+          "content": "排查登录入口、类型定义与现有测试",
+          "priority": "high",
+          "status": "completed",
+        },
+        {
+          "content": "新增 OTP 校验模块并接入 login 流程",
+          "priority": "high",
+          "status": "completed",
+        },
+        {
+          "content": "补充过期与成功用例",
+          "priority": "medium",
+          "status": "completed",
+        },
+        {
+          "content": "运行单元测试并汇总结果",
+          "priority": "medium",
+          "status": "completed",
+        },
+      ],
+      "kind": "plan",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 5,
+          "path": "src/auth/login.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "src/auth/login.ts:1: import { verifyPassword } from "./password";
+src/auth/login.ts:5: const user = await verifyPassword(req.username, req.password);",
+        },
+      },
+      "status": "completed",
+      "title": "Search verifyPassword in src/auth",
+      "toolKind": "search",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "src/auth/login.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Showing lines 1-14 of 14
+1: import { verifyPassword } from "./password";
+2: import type { LoginRequest, LoginResult } from "./types";
+4: export async function login(req: LoginRequest): Promise<LoginResult> {",
+        },
+      },
+      "status": "completed",
+      "title": "File src/auth/login.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "src/auth/types.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Showing lines 1-16 of 16
+1: export interface LoginRequest { username: string; password: string; otpCode?: string; }
+2: export type LoginResult = { ok: true; userId: string; token: string } | { ok: false; reason: "invalid_credentials" | "invalid_otp" };",
+        },
+      },
+      "status": "completed",
+      "title": "File src/auth/types.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "tests/login.spec.ts",
+        },
+      ],
+      "output": {
+        "text": {
+          "text": "Showing lines 1-9 of 9
+1: import { describe, expect, test } from "vitest";
+4: describe("login", () => {",
+        },
+      },
+      "status": "completed",
+      "title": "File tests/login.spec.ts",
+      "toolKind": "read",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 1,
+          "path": "src/auth/otp.ts",
+        },
+      ],
+      "output": {
+        "diff": {
+          "path": "src/auth/otp.ts",
+          "unifiedDiff": "--- /dev/null
++++ b/src/auth/otp.ts
+@@ -0,0 +1,21 @@
++export interface OtpChallenge {
++  userId: string;
++  code: string;
++  expiresAt: number;
++}
++
++export function generateOtpCode(seed: number): string {
++  const normalized = Math.abs(Math.floor(seed)) % 1_000_000;
++  return String(normalized).padStart(6, "0");
++}
++
++export function verifyOtpChallenge(
++  challenge: OtpChallenge | null,
++  inputCode: string,
++  nowMs: number,
++): boolean {
++  if (!challenge || nowMs > challenge.expiresAt) {
++    return false;
++  }
++  return challenge.code === inputCode.trim();
++}
+",
+        },
+      },
+      "status": "completed",
+      "title": "File src/auth/otp.ts",
+      "toolKind": "edit",
+    },
+    {
+      "change": "added",
+      "kind": "file",
+      "path": "src/auth/otp.ts",
+      "unifiedDiff": "--- /dev/null
++++ b/src/auth/otp.ts
+@@ -0,0 +1,21 @@
++export interface OtpChallenge {
++  userId: string;
++  code: string;
++  expiresAt: number;
++}
++
++export function generateOtpCode(seed: number): string {
++  const normalized = Math.abs(Math.floor(seed)) % 1_000_000;
++  return String(normalized).padStart(6, "0");
++}
++
++export function verifyOtpChallenge(
++  challenge: OtpChallenge | null,
++  inputCode: string,
++  nowMs: number,
++): boolean {
++  if (!challenge || nowMs > challenge.expiresAt) {
++    return false;
++  }
++  return challenge.code === inputCode.trim();
++}
+",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 5,
+          "path": "src/auth/login.ts",
+        },
+      ],
+      "output": {
+        "diff": {
+          "path": "src/auth/login.ts",
+          "unifiedDiff": "--- a/src/auth/login.ts
++++ b/src/auth/login.ts
+@@ -1,14 +1,24 @@
++import { verifyOtpChallenge } from "./otp";
+ import { verifyPassword } from "./password";
+ import type { LoginRequest, LoginResult } from "./types";
+ 
+-export async function login(req: LoginRequest): Promise<LoginResult> {
++export async function login(
++  req: LoginRequest,
++  nowMs = Date.now(),
++): Promise<LoginResult> {
+   const user = await verifyPassword(req.username, req.password);
+   if (!user) {
+     return { ok: false, reason: "invalid_credentials" };
+   }
++  if (user.otpEnabled) {
++    const verified = verifyOtpChallenge(user.activeOtp, req.otpCode ?? "", nowMs);
++    if (!verified) {
++      return { ok: false, reason: "invalid_otp" };
++    }
++  }
+   return {
+     ok: true,
+     userId: user.id,
+     token: \`tok_\${user.id}\`,
+   };
+ }
+",
+        },
+      },
+      "status": "completed",
+      "title": "File src/auth/login.ts",
+      "toolKind": "edit",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "src/auth/login.ts",
+      "unifiedDiff": "--- a/src/auth/login.ts
++++ b/src/auth/login.ts
+@@ -1,14 +1,24 @@
++import { verifyOtpChallenge } from "./otp";
+ import { verifyPassword } from "./password";
+ import type { LoginRequest, LoginResult } from "./types";
+ 
+-export async function login(req: LoginRequest): Promise<LoginResult> {
++export async function login(
++  req: LoginRequest,
++  nowMs = Date.now(),
++): Promise<LoginResult> {
+   const user = await verifyPassword(req.username, req.password);
+   if (!user) {
+     return { ok: false, reason: "invalid_credentials" };
+   }
++  if (user.otpEnabled) {
++    const verified = verifyOtpChallenge(user.activeOtp, req.otpCode ?? "", nowMs);
++    if (!verified) {
++      return { ok: false, reason: "invalid_otp" };
++    }
++  }
+   return {
+     ok: true,
+     userId: user.id,
+     token: \`tok_\${user.id}\`,
+   };
+ }
+",
+    },
+    {
+      "kind": "tool",
+      "locations": [
+        {
+          "line": 9,
+          "path": "tests/login.spec.ts",
+        },
+      ],
+      "output": {
+        "diff": {
+          "path": "tests/login.spec.ts",
+          "unifiedDiff": "--- a/tests/login.spec.ts
++++ b/tests/login.spec.ts
+@@ -6,4 +6,14 @@
+     const res = await login({ username: "alice", password: "wrong" });
+     expect(res).toEqual({ ok: false, reason: "invalid_credentials" });
+   });
++
++  test("rejects expired or mismatched OTP code", async () => {
++    const res = await login({ username: "otp-user", password: "secret", otpCode: "000000" }, 10_000);
++    expect(res).toEqual({ ok: false, reason: "invalid_otp" });
++  });
++
++  test("accepts valid OTP code before expiration", async () => {
++    const res = await login({ username: "otp-user", password: "secret", otpCode: "482910" }, 10_000);
++    expect(res.ok).toBe(true);
++  });
+ });
+",
+        },
+      },
+      "status": "completed",
+      "title": "File tests/login.spec.ts",
+      "toolKind": "edit",
+    },
+    {
+      "change": "modified",
+      "kind": "file",
+      "path": "tests/login.spec.ts",
+      "unifiedDiff": "--- a/tests/login.spec.ts
++++ b/tests/login.spec.ts
+@@ -6,4 +6,14 @@
+     const res = await login({ username: "alice", password: "wrong" });
+     expect(res).toEqual({ ok: false, reason: "invalid_credentials" });
+   });
++
++  test("rejects expired or mismatched OTP code", async () => {
++    const res = await login({ username: "otp-user", password: "secret", otpCode: "000000" }, 10_000);
++    expect(res).toEqual({ ok: false, reason: "invalid_otp" });
++  });
++
++  test("accepts valid OTP code before expiration", async () => {
++    const res = await login({ username: "otp-user", password: "secret", otpCode: "482910" }, 10_000);
++    expect(res.ok).toBe(true);
++  });
+ });
+",
+    },
+    {
+      "kind": "tool",
+      "locations": [],
+      "output": {
+        "terminal": {
+          "exitCode": 0,
+          "output": "Command exited with code 0.
+
+Command output:
+ RUN  v5.1.2 D:/proj/Braid
+
+ stdout | tests/login.spec.ts > login > rejects wrong password
+ [auth] password verification failed for user=alice
+
+ stdout | tests/login.spec.ts > login > rejects expired or mismatched OTP code
+ [auth] otp challenge mismatch for user=otp-user
+
+ stdout | tests/login.spec.ts > login > accepts valid OTP code before expiration
+ [auth] otp verified for user=otp-user
+
+ ✓ tests/login.spec.ts (3 tests) 14ms
+   ✓ login > rejects wrong password 3ms
+   ✓ login > rejects expired or mismatched OTP code 4ms
+   ✓ login > accepts valid OTP code before expiration 5ms
+
+ Test Files  1 passed (1)
+      Tests  3 passed (3)
+   Start at  14:32:10
+   Duration  318ms (transform 42ms, setup 0ms, collect 118ms, tests 14ms)
+",
+        },
+      },
+      "status": "completed",
+      "title": "pnpm test tests/login.spec.ts",
+      "toolKind": "execute",
+    },
+    {
+      "kind": "agent",
+      "streaming": false,
+      "text": "已完成登录流程的 OTP 校验改造并通过全部单元测试：
+
+- 新增 \`src/auth/otp.ts\`，提供 \`generateOtpCode\` 与 \`verifyOtpChallenge\`（校验过期时间与 6 位验证码）。
+- 更新 \`src/auth/login.ts\`，在启用 OTP 的账户上执行二次校验，失败返回 \`invalid_otp\`。
+- 更新 \`tests/login.spec.ts\`，补充过期/不匹配与正常通过两条用例，\`pnpm test tests/login.spec.ts\` 3/3 通过。",
+    },
+    {
+      "durationMs": 6420,
+      "kind": "turnSeparator",
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 23364,
+        "input": 18118,
+        "output": 412,
+        "reasoning": 115,
+      },
+    },
+  ],
+  "itemsCount": 16,
+  "lastActivityText": "本轮完成 · 6.4s",
+  "lastSeq": 35,
+  "latestPlan": [
+    {
+      "content": "排查登录入口、类型定义与现有测试",
+      "priority": "high",
+      "status": "completed",
+    },
+    {
+      "content": "新增 OTP 校验模块并接入 login 流程",
+      "priority": "high",
+      "status": "completed",
+    },
+    {
+      "content": "补充过期与成功用例",
+      "priority": "medium",
+      "status": "completed",
+    },
+    {
+      "content": "运行单元测试并汇总结果",
+      "priority": "medium",
+      "status": "completed",
+    },
+  ],
+  "pendingPermissions": [],
+  "session": {
+    "currentMode": null,
+    "currentModel": null,
+    "models": [],
+    "modes": [],
+    "providerSessionId": null,
+  },
+  "turns": [
+    {
+      "completedAt": 1796364003500,
+      "durationMs": 6420,
+      "id": "turn-tool-1",
+      "startedAt": 1796364000100,
+      "stopReason": "endTurn",
+      "usage": {
+        "cached": 23364,
+        "input": 18118,
+        "output": 412,
+        "reasoning": 115,
+      },
+    },
+  ],
+}
+`;

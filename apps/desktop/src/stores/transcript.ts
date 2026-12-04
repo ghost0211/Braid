@@ -1,0 +1,917 @@
+import type {
+  ContentBlock,
+  FileChangeKind,
+  FileLocation,
+  ModeInfo,
+  ModelInfo,
+  NoticeLevel,
+  PermissionOption,
+  PlanEntry,
+  SlashCommand,
+  StopReason,
+  TaskEventEnvelope,
+  TokenUsage,
+  ToolKind,
+  ToolOutput,
+  ToolStatus,
+} from "@braid/protocol-ts";
+import { useEffect } from "react";
+import { create } from "zustand";
+import { api } from "../lib/ipc";
+
+interface TranscriptItemBase {
+  /** Stable key used by both the reducer index and virtual rows. */
+  id: string;
+  /** Last event sequence that changed this item. */
+  seq: number;
+  /** Timestamp of the event that created or last updated this item. */
+  ts: number;
+  turnId: string | null;
+}
+
+export interface TranscriptUserItem extends TranscriptItemBase {
+  kind: "user";
+  content: ContentBlock[];
+}
+
+export interface TranscriptAgentItem extends TranscriptItemBase {
+  kind: "agent";
+  itemId: string;
+  text: string;
+  streaming: boolean;
+}
+
+export interface TranscriptReasoningItem extends TranscriptItemBase {
+  kind: "reasoning";
+  itemId: string;
+  text: string;
+  streaming: boolean;
+  durationMs: number | null;
+}
+
+export interface TranscriptToolItem extends TranscriptItemBase {
+  kind: "tool";
+  itemId: string;
+  toolKind: ToolKind;
+  title: string;
+  input: unknown;
+  locations: FileLocation[];
+  status: ToolStatus;
+  output: ToolOutput | null;
+}
+
+export interface TranscriptFileItem extends TranscriptItemBase {
+  kind: "file";
+  itemId: string;
+  path: string;
+  change: FileChangeKind;
+  unifiedDiff: string | null;
+}
+
+export interface TranscriptPlanItem extends TranscriptItemBase {
+  kind: "plan";
+  entries: PlanEntry[];
+}
+
+export interface PermissionResolution {
+  optionId: string;
+  byPolicy: boolean;
+}
+
+export interface TranscriptPermissionItem extends TranscriptItemBase {
+  kind: "permission";
+  requestId: string;
+  itemId: string | null;
+  title: string;
+  detail: string | null;
+  options: PermissionOption[];
+  resolution: PermissionResolution | null;
+}
+
+export type PendingPermissionItem = TranscriptPermissionItem & {
+  resolution: null;
+};
+
+export interface TranscriptErrorItem extends TranscriptItemBase {
+  kind: "error";
+  message: string;
+  recoverable: boolean;
+  raw: string | null;
+}
+
+export interface TranscriptNoticeItem extends TranscriptItemBase {
+  kind: "notice";
+  level: NoticeLevel;
+  message: string;
+}
+
+export interface TranscriptTurnSeparatorItem extends TranscriptItemBase {
+  kind: "turnSeparator";
+  stopReason: StopReason;
+  usage: TokenUsage | null;
+  durationMs: number;
+}
+
+/** A persisted event already folded into the shape rendered by ConversationView. */
+export type TranscriptItem =
+  | TranscriptUserItem
+  | TranscriptAgentItem
+  | TranscriptReasoningItem
+  | TranscriptToolItem
+  | TranscriptFileItem
+  | TranscriptPlanItem
+  | TranscriptPermissionItem
+  | TranscriptErrorItem
+  | TranscriptNoticeItem
+  | TranscriptTurnSeparatorItem;
+
+export interface TranscriptTurn {
+  id: string;
+  startedAt: number;
+  completedAt: number | null;
+  stopReason: StopReason | null;
+  usage: TokenUsage | null;
+  durationMs: number | null;
+}
+
+export interface TranscriptSession {
+  providerSessionId: string | null;
+  models: ModelInfo[];
+  modes: ModeInfo[];
+  currentModel: string | null;
+  currentMode: string | null;
+}
+
+export interface TranscriptState {
+  taskId: string;
+  items: TranscriptItem[];
+  index: Record<string, number>;
+  lastSeq: number;
+  turns: TranscriptTurn[];
+  availableCommands: SlashCommand[];
+  latestPlan: PlanEntry[];
+  pendingPermissions: PendingPermissionItem[];
+  session: TranscriptSession;
+  lastActivityText: string;
+  loading: boolean;
+  ready: boolean;
+  error: string | null;
+}
+
+const EMPTY_ITEMS: TranscriptItem[] = [];
+const EMPTY_PLAN: PlanEntry[] = [];
+const EMPTY_COMMANDS: SlashCommand[] = [];
+const EMPTY_TURNS: TranscriptTurn[] = [];
+const EMPTY_PERMISSIONS: PendingPermissionItem[] = [];
+
+const EMPTY_SESSION: TranscriptSession = {
+  providerSessionId: null,
+  models: [],
+  modes: [],
+  currentModel: null,
+  currentMode: null,
+};
+
+function emptyState(taskId: string): TranscriptState {
+  return {
+    taskId,
+    items: [],
+    index: {},
+    lastSeq: 0,
+    turns: [],
+    availableCommands: [],
+    latestPlan: [],
+    pendingPermissions: [],
+    session: EMPTY_SESSION,
+    lastActivityText: "",
+    loading: false,
+    ready: false,
+    error: null,
+  };
+}
+
+/** Creates the empty transcript snapshot for one task. */
+export function createTranscriptState(taskId: string): TranscriptState {
+  return emptyState(taskId);
+}
+
+function cloneForFold(state: TranscriptState): TranscriptState {
+  return {
+    ...state,
+    items: [...state.items],
+    index: { ...state.index },
+    turns: [...state.turns],
+    availableCommands: [...state.availableCommands],
+    latestPlan: [...state.latestPlan],
+    pendingPermissions: [...state.pendingPermissions],
+    session: { ...state.session },
+  };
+}
+
+function compactActivity(text: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= 160) return normalized;
+  return `${normalized.slice(0, 157)}…`;
+}
+
+function contentText(content: ContentBlock[]): string {
+  return content
+    .map((block) => {
+      if ("text" in block) return block.text.text;
+      if ("fileRef" in block) return `@${block.fileRef.path}`;
+      return "[图片]";
+    })
+    .join(" ");
+}
+
+function lastTurnId(state: TranscriptState): string | null {
+  return state.turns.at(-1)?.id ?? null;
+}
+
+function appendOrReplace(
+  state: TranscriptState,
+  key: string,
+  item: TranscriptItem,
+): void {
+  const existing = state.index[key];
+  if (existing === undefined) {
+    state.index[key] = state.items.length;
+    state.items.push(item);
+    return;
+  }
+  state.items[existing] = item;
+}
+
+function updateTurn(
+  state: TranscriptState,
+  turn: TranscriptTurn,
+): TranscriptState["turns"] {
+  const index = state.turns.findIndex((item) => item.id === turn.id);
+  const turns = [...state.turns];
+  if (index === -1) turns.push(turn);
+  else turns[index] = turn;
+  return turns;
+}
+
+function toPending(
+  item: TranscriptPermissionItem,
+): PendingPermissionItem | null {
+  return item.resolution === null ? (item as PendingPermissionItem) : null;
+}
+
+function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
+  const event = envelope.event;
+  const turnId = envelope.turnId ?? lastTurnId(state);
+  const base = {
+    seq: envelope.seq,
+    ts: envelope.ts,
+    turnId,
+  };
+
+  switch (event.type) {
+    case "sessionStarted": {
+      state.session = {
+        providerSessionId: event.providerSessionId,
+        models: event.models,
+        modes: event.modes,
+        currentModel: event.currentModel,
+        currentMode: event.currentMode,
+      };
+      break;
+    }
+    case "turnStarted": {
+      const id = `user:${event.turnId}`;
+      appendOrReplace(state, id, {
+        ...base,
+        id,
+        kind: "user",
+        content: event.content,
+      });
+      state.turns = updateTurn(state, {
+        id: event.turnId,
+        startedAt: envelope.ts,
+        completedAt: null,
+        stopReason: null,
+        usage: null,
+        durationMs: null,
+      });
+      state.lastActivityText = compactActivity(
+        `你：${contentText(event.content)}`,
+      );
+      break;
+    }
+    case "turnCompleted": {
+      const existing = state.turns.find((turn) => turn.id === event.turnId);
+      state.turns = updateTurn(state, {
+        id: event.turnId,
+        startedAt: existing?.startedAt ?? envelope.ts,
+        completedAt: envelope.ts,
+        stopReason: event.stopReason,
+        usage: event.usage,
+        durationMs: event.durationMs,
+      });
+      const id = `separator:${event.turnId}`;
+      appendOrReplace(state, id, {
+        ...base,
+        id,
+        turnId: event.turnId,
+        kind: "turnSeparator",
+        stopReason: event.stopReason,
+        usage: event.usage,
+        durationMs: event.durationMs,
+      });
+      state.lastActivityText = compactActivity(
+        `本轮完成 · ${formatDuration(event.durationMs)}`,
+      );
+      break;
+    }
+    case "messageDelta": {
+      const id = `agent:${event.itemId}`;
+      const existingIndex = state.index[id];
+      const existing =
+        existingIndex === undefined ? undefined : state.items[existingIndex];
+      const text =
+        existing?.kind === "agent" ? existing.text + event.text : event.text;
+      const item: TranscriptAgentItem = {
+        ...base,
+        id,
+        kind: "agent",
+        itemId: event.itemId,
+        text,
+        streaming: true,
+      };
+      appendOrReplace(state, id, item);
+      state.lastActivityText = compactActivity(text.split("\n").at(-1) ?? text);
+      break;
+    }
+    case "messageDone": {
+      const id = `agent:${event.itemId}`;
+      const itemIndex = state.index[id];
+      const item = itemIndex === undefined ? undefined : state.items[itemIndex];
+      if (item?.kind === "agent") {
+        state.items[itemIndex] = {
+          ...item,
+          ...base,
+          streaming: false,
+        };
+      }
+      break;
+    }
+    case "reasoningDelta": {
+      const id = `reasoning:${event.itemId}`;
+      const existingIndex = state.index[id];
+      const existing =
+        existingIndex === undefined ? undefined : state.items[existingIndex];
+      const text =
+        existing?.kind === "reasoning"
+          ? existing.text + event.text
+          : event.text;
+      const item: TranscriptReasoningItem = {
+        ...base,
+        id,
+        kind: "reasoning",
+        itemId: event.itemId,
+        text,
+        streaming: true,
+        durationMs: null,
+      };
+      appendOrReplace(state, id, item);
+      state.lastActivityText = "正在思考…";
+      break;
+    }
+    case "reasoningDone": {
+      const id = `reasoning:${event.itemId}`;
+      const itemIndex = state.index[id];
+      const item = itemIndex === undefined ? undefined : state.items[itemIndex];
+      if (item?.kind === "reasoning") {
+        state.items[itemIndex] = {
+          ...item,
+          ...base,
+          streaming: false,
+          durationMs: event.durationMs,
+        };
+      }
+      break;
+    }
+    case "toolCallStarted": {
+      const id = `tool:${event.itemId}`;
+      const item: TranscriptToolItem = {
+        ...base,
+        id,
+        kind: "tool",
+        itemId: event.itemId,
+        toolKind: event.kind,
+        title: event.title,
+        input: event.input,
+        locations: event.locations,
+        status: "pending",
+        output: null,
+      };
+      appendOrReplace(state, id, item);
+      state.lastActivityText = compactActivity(event.title);
+      break;
+    }
+    case "toolCallUpdated": {
+      const id = `tool:${event.itemId}`;
+      const itemIndex = state.index[id];
+      const item = itemIndex === undefined ? undefined : state.items[itemIndex];
+      if (item?.kind === "tool") {
+        const updated: TranscriptToolItem = {
+          ...item,
+          ...base,
+          status: event.status,
+          title: event.title ?? item.title,
+          output: event.output ?? item.output,
+          locations: event.locations ?? item.locations,
+        };
+        state.items[itemIndex] = updated;
+        state.lastActivityText = compactActivity(
+          event.title ?? toolActivity(updated),
+        );
+      }
+      break;
+    }
+    case "fileChanged": {
+      const id = `file:${event.itemId}`;
+      const item: TranscriptFileItem = {
+        ...base,
+        id,
+        kind: "file",
+        itemId: event.itemId,
+        path: event.path,
+        change: event.change,
+        unifiedDiff: event.unifiedDiff,
+      };
+      appendOrReplace(state, id, item);
+      state.lastActivityText = compactActivity(`改动 ${event.path}`);
+      break;
+    }
+    case "planUpdated": {
+      const planTurnId = turnId ?? "global";
+      const id = `plan:${planTurnId}`;
+      const item: TranscriptPlanItem = {
+        ...base,
+        id,
+        kind: "plan",
+        entries: event.entries,
+      };
+      appendOrReplace(state, id, item);
+      state.latestPlan = event.entries;
+      const active = event.entries.find(
+        (entry) => entry.status === "inProgress",
+      );
+      state.lastActivityText = compactActivity(active?.content ?? "计划已更新");
+      break;
+    }
+    case "permissionRequested": {
+      const id = `permission:${event.requestId}`;
+      const item: TranscriptPermissionItem = {
+        ...base,
+        id,
+        kind: "permission",
+        requestId: event.requestId,
+        itemId: event.itemId,
+        title: event.title,
+        detail: event.detail,
+        options: event.options,
+        resolution: null,
+      };
+      appendOrReplace(state, id, item);
+      const pending = toPending(item);
+      state.pendingPermissions = [
+        ...state.pendingPermissions.filter(
+          (permission) => permission.requestId !== event.requestId,
+        ),
+        ...(pending ? [pending] : []),
+      ];
+      state.lastActivityText = compactActivity(`等待审批：${event.title}`);
+      break;
+    }
+    case "permissionResolved": {
+      const id = `permission:${event.requestId}`;
+      const itemIndex = state.index[id];
+      const item = itemIndex === undefined ? undefined : state.items[itemIndex];
+      if (item?.kind === "permission") {
+        state.items[itemIndex] = {
+          ...item,
+          ...base,
+          resolution: {
+            optionId: event.optionId,
+            byPolicy: event.byPolicy,
+          },
+        };
+      }
+      state.pendingPermissions = state.pendingPermissions.filter(
+        (permission) => permission.requestId !== event.requestId,
+      );
+      state.lastActivityText = event.byPolicy
+        ? "已按审批策略自动允许"
+        : "审批已处理";
+      break;
+    }
+    case "modelChanged": {
+      state.session = {
+        ...state.session,
+        currentModel: event.model,
+      };
+      break;
+    }
+    case "modeChanged": {
+      state.session = {
+        ...state.session,
+        currentMode: event.mode,
+      };
+      break;
+    }
+    case "commandsAvailable": {
+      state.availableCommands = event.commands;
+      break;
+    }
+    case "titleSuggested": {
+      break;
+    }
+    case "usageUpdated": {
+      break;
+    }
+    case "error": {
+      const id = `error:${envelope.seq}`;
+      appendOrReplace(state, id, {
+        ...base,
+        id,
+        kind: "error",
+        message: event.message,
+        recoverable: event.recoverable,
+        raw: event.raw,
+      });
+      state.lastActivityText = compactActivity(event.message);
+      break;
+    }
+    case "notice": {
+      const id = `notice:${envelope.seq}`;
+      appendOrReplace(state, id, {
+        ...base,
+        id,
+        kind: "notice",
+        level: event.level,
+        message: event.message,
+      });
+      state.lastActivityText = compactActivity(event.message);
+      break;
+    }
+  }
+
+  state.lastSeq = envelope.seq;
+}
+
+function formatDuration(durationMs: number): string {
+  return durationMs < 1000
+    ? `${durationMs}ms`
+    : `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+function toolActivity(item: TranscriptToolItem): string {
+  switch (item.status) {
+    case "pending":
+      return `${item.title} · 等待中`;
+    case "inProgress":
+      return `${item.title} · 进行中`;
+    case "completed":
+      return `${item.title} · 已完成`;
+    case "failed":
+      return `${item.title} · 失败`;
+  }
+}
+
+/**
+ * Pure event fold. Duplicate and stale envelopes are ignored. A future
+ * envelope is ignored until the missing sequence has been backfilled.
+ */
+export function reduce(
+  state: TranscriptState,
+  envelope: TaskEventEnvelope,
+): TranscriptState {
+  if (envelope.taskId !== state.taskId) return state;
+  if (envelope.seq !== state.lastSeq + 1) return state;
+  const next = cloneForFold(state);
+  foldEvent(next, envelope);
+  return next;
+}
+
+/**
+ * Sorts a page, drops duplicates, and applies only the contiguous suffix.
+ * The store calls this after every `taskEvents` page.
+ */
+export function applySequentialEvents(
+  state: TranscriptState,
+  envelopes: readonly TaskEventEnvelope[],
+): TranscriptState {
+  const ordered = [...envelopes]
+    .filter((envelope) => envelope.taskId === state.taskId)
+    .sort((left, right) => left.seq - right.seq);
+  const next = cloneForFold(state);
+  let changed = false;
+
+  for (const envelope of ordered) {
+    if (envelope.seq <= next.lastSeq) continue;
+    if (envelope.seq !== next.lastSeq + 1) break;
+    foldEvent(next, envelope);
+    changed = true;
+  }
+
+  return changed ? next : state;
+}
+
+/** Returns true when an envelope leaves a hole after the current state. */
+export function hasSequenceGap(
+  state: TranscriptState,
+  envelope: TaskEventEnvelope,
+): boolean {
+  return envelope.taskId === state.taskId && envelope.seq > state.lastSeq + 1;
+}
+
+/** Finds the first missing sequence (the next expected value). */
+export function nextExpectedSeq(state: TranscriptState): number {
+  return state.lastSeq + 1;
+}
+
+const PAGE_SIZE = 1000;
+
+interface TranscriptStore {
+  tasks: Record<string, TranscriptState>;
+  ensureTask: (taskId: string, expectedLastSeq?: number) => void;
+  retry: (taskId: string) => void;
+}
+
+const inflight = new Map<string, Promise<void>>();
+const queuedCatchUp = new Set<string>();
+let connected = false;
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function loadTask(
+  taskId: string,
+  set: (updater: (state: TranscriptStore) => Partial<TranscriptStore>) => void,
+  get: () => TranscriptStore,
+  initial: boolean,
+): Promise<void> {
+  const existing = inflight.get(taskId);
+  if (existing) {
+    queuedCatchUp.add(taskId);
+    return existing;
+  }
+
+  const operation = (async () => {
+    const before = get().tasks[taskId] ?? emptyState(taskId);
+    set((store) => ({
+      tasks: {
+        ...store.tasks,
+        [taskId]: {
+          ...(store.tasks[taskId] ?? before),
+          loading: initial && before.items.length === 0,
+          ready: false,
+          error: null,
+        },
+      },
+    }));
+
+    try {
+      while (true) {
+        const current = get().tasks[taskId] ?? emptyState(taskId);
+        const page = await api.taskEvents(taskId, current.lastSeq, PAGE_SIZE);
+        if (page.length === 0) break;
+
+        const cursor = current.lastSeq;
+        const applied = applySequentialEvents(current, page);
+        set((store) => ({
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...applied,
+              loading: false,
+              ready: false,
+              error: null,
+            },
+          },
+        }));
+        if (applied.lastSeq === cursor) break;
+        if (page.length < PAGE_SIZE) break;
+      }
+
+      set((store) => {
+        const current = store.tasks[taskId];
+        if (!current) return {};
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...current,
+              loading: false,
+              ready: true,
+              error: null,
+            },
+          },
+        };
+      });
+    } catch (error) {
+      set((store) => {
+        const current = store.tasks[taskId] ?? emptyState(taskId);
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...current,
+              loading: false,
+              ready: false,
+              error: errorMessage(error),
+            },
+          },
+        };
+      });
+    } finally {
+      inflight.delete(taskId);
+      if (queuedCatchUp.delete(taskId)) {
+        const state = get().tasks[taskId];
+        if (state && !state.error) {
+          void loadTask(taskId, set, get, false);
+        }
+      }
+    }
+  })();
+
+  inflight.set(taskId, operation);
+  return operation;
+}
+
+function connect(): void {
+  if (connected) return;
+  connected = true;
+  api.onTaskEvent((envelope) => {
+    const { tasks, ensureTask } = useTranscriptStore.getState();
+    const current = tasks[envelope.taskId];
+    if (!current) return;
+
+    if (envelope.seq <= current.lastSeq) return;
+    if (envelope.seq === current.lastSeq + 1) {
+      const next = reduce(current, envelope);
+      useTranscriptStore.setState((store) => ({
+        tasks: {
+          ...store.tasks,
+          [envelope.taskId]: {
+            ...next,
+            loading: false,
+            ready: true,
+            error: null,
+          },
+        },
+      }));
+      return;
+    }
+
+    queuedCatchUp.add(envelope.taskId);
+    ensureTask(envelope.taskId);
+    void loadTask(
+      envelope.taskId,
+      useTranscriptStore.setState,
+      useTranscriptStore.getState,
+      false,
+    );
+  });
+}
+
+/** Per-task transcript cache and IPC catch-up coordinator. */
+export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
+  tasks: {},
+  ensureTask: (taskId, expectedLastSeq) => {
+    connect();
+    const current = get().tasks[taskId];
+    if (!current) {
+      set((store) => ({
+        tasks: {
+          ...store.tasks,
+          [taskId]: emptyState(taskId),
+        },
+      }));
+    }
+    const state = get().tasks[taskId];
+    if (!state) return;
+    const stale =
+      expectedLastSeq !== undefined && state.lastSeq < expectedLastSeq;
+    if (state.loading || (state.ready && !stale) || state.error) return;
+    void loadTask(taskId, set, get, state.items.length === 0);
+  },
+  retry: (taskId) => {
+    connect();
+    set((store) => {
+      const current = store.tasks[taskId] ?? emptyState(taskId);
+      return {
+        tasks: {
+          ...store.tasks,
+          [taskId]: { ...current, error: null },
+        },
+      };
+    });
+    void loadTask(taskId, set, get, get().tasks[taskId]?.items.length === 0);
+  },
+}));
+
+function useTranscriptState(
+  taskId: string | null | undefined,
+  expectedLastSeq?: number,
+): TranscriptState | undefined {
+  useEffect(() => {
+    if (taskId) {
+      useTranscriptStore.getState().ensureTask(taskId, expectedLastSeq);
+    }
+  }, [taskId, expectedLastSeq]);
+  return useTranscriptStore((store) =>
+    taskId ? store.tasks[taskId] : undefined,
+  );
+}
+
+/** Full transcript snapshot for advanced consumers. */
+export function useTranscript(
+  taskId: string | null | undefined,
+  expectedLastSeq?: number,
+): TranscriptState | undefined {
+  return useTranscriptState(taskId, expectedLastSeq);
+}
+
+/** Folded transcript items in display order. */
+export function useTranscriptItems(
+  taskId: string | null | undefined,
+): TranscriptItem[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId ? (store.tasks[taskId]?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS,
+  );
+}
+
+/** Latest agent slash-command catalog. */
+export function useAvailableCommands(
+  taskId: string | null | undefined,
+): SlashCommand[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId
+      ? (store.tasks[taskId]?.availableCommands ?? EMPTY_COMMANDS)
+      : EMPTY_COMMANDS,
+  );
+}
+
+/** Latest plan update; consumers must treat the returned array as read-only. */
+export function useLatestPlan(taskId: string | null | undefined): PlanEntry[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId ? (store.tasks[taskId]?.latestPlan ?? EMPTY_PLAN) : EMPTY_PLAN,
+  );
+}
+
+/** Turn summaries used by the board and review views. */
+export function useTurns(taskId: string | null | undefined): TranscriptTurn[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId ? (store.tasks[taskId]?.turns ?? EMPTY_TURNS) : EMPTY_TURNS,
+  );
+}
+
+/** Unresolved permission items, in request order. */
+export function usePendingPermissions(
+  taskId: string | null | undefined,
+): PendingPermissionItem[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId
+      ? (store.tasks[taskId]?.pendingPermissions ?? EMPTY_PERMISSIONS)
+      : EMPTY_PERMISSIONS,
+  );
+}
+
+/** One-line latest progress text for the board and task overlays. */
+export function useLastActivityText(taskId: string | null | undefined): string {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId ? (store.tasks[taskId]?.lastActivityText ?? "") : "",
+  );
+}
+
+/** Current model reported by the provider session, falling back to the task. */
+export function useCurrentModel(
+  taskId: string | null | undefined,
+): string | null {
+  useTranscriptState(taskId);
+  return useTranscriptStore(
+    (store) => store.tasks[taskId ?? ""]?.session.currentModel ?? null,
+  );
+}
+
+/** Current provider mode reported by the provider session. */
+export function useCurrentMode(
+  taskId: string | null | undefined,
+): string | null {
+  useTranscriptState(taskId);
+  return useTranscriptStore(
+    (store) => store.tasks[taskId ?? ""]?.session.currentMode ?? null,
+  );
+}
