@@ -1,0 +1,846 @@
+//! Multi-thread fake `codex` CLI & `codex app-server` test double for offline tests.
+
+use std::collections::HashMap;
+use std::io::{BufRead, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Clone, Debug)]
+struct ThreadRecord {
+    cwd: String,
+    model: String,
+    mode: String,
+    approval_policy: String,
+    effort: String,
+    turn_count: u64,
+    cumulative_input: i64,
+    cumulative_output: i64,
+}
+
+struct ServerState {
+    next_thread_num: AtomicI64,
+    next_turn_num: AtomicI64,
+    next_server_req_id: AtomicI64,
+    threads: Mutex<HashMap<String, ThreadRecord>>,
+    pending_server_reqs: Mutex<HashMap<i64, oneshot::Sender<Value>>>,
+    cancel_tokens: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    out_tx: mpsc::UnboundedSender<Value>,
+}
+
+impl ServerState {
+    fn send(&self, msg: Value) {
+        let _ = self.out_tx.send(msg);
+    }
+
+    async fn send_server_request(&self, method: &str, params: Value) -> Option<Value> {
+        let id = self.next_server_req_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending_server_reqs.lock().insert(id, tx);
+        // Deliberately omit `"jsonrpc": "2.0"` to mirror real `codex-cli 0.173.0` wire frames.
+        self.send(json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }));
+        rx.await.ok()
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--version") {
+        let ver = std::env::var("FAKE_CODEX_VERSION").unwrap_or_else(|_| "0.173.0".to_string());
+        println!("codex-cli {ver}");
+        return;
+    }
+
+    if args.first().map(String::as_str) != Some("app-server") {
+        eprintln!("fake_codex: unexpected arguments: {args:?}");
+        std::process::exit(2);
+    }
+
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    tokio::task::spawn_blocking(move || {
+        let mut stdout = std::io::stdout().lock();
+        while let Some(msg) = out_rx.blocking_recv() {
+            if let Ok(line) = serde_json::to_string(&msg) {
+                if writeln!(stdout, "{line}").is_err() {
+                    break;
+                }
+                let _ = stdout.flush();
+            }
+        }
+    });
+
+    let state = Arc::new(ServerState {
+        next_thread_num: AtomicI64::new(1),
+        next_turn_num: AtomicI64::new(1),
+        // Start at 0 just like real codex app-server!
+        next_server_req_id: AtomicI64::new(0),
+        threads: Mutex::new(HashMap::new()),
+        pending_server_reqs: Mutex::new(HashMap::new()),
+        cancel_tokens: Mutex::new(HashMap::new()),
+        out_tx,
+    });
+
+    let (in_tx, mut in_rx) = mpsc::unbounded_channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            if in_tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(line) = in_rx.recv().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        // Client response to a server->client approval request.
+        if msg.get("method").is_none()
+            && let Some(id) = msg.get("id").and_then(Value::as_i64)
+        {
+            if let Some(tx) = state.pending_server_reqs.lock().remove(&id) {
+                let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                let _ = tx.send(result);
+            }
+            continue;
+        }
+
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        match method {
+            "initialized" => {}
+            "initialize" => {
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "userAgent": "fake-codex/0.173.0",
+                            "codexHome": "C:\\fake\\.codex",
+                            "platformFamily": "windows",
+                            "platformOs": "windows",
+                        }
+                    }));
+                }
+            }
+            "account/read" => {
+                let auth_mode =
+                    std::env::var("FAKE_CODEX_AUTH").unwrap_or_else(|_| "chatgpt".to_string());
+                let result = match auth_mode.as_str() {
+                    "unauthenticated" => json!({
+                        "account": null,
+                        "requiresOpenaiAuth": true,
+                    }),
+                    "custom" => json!({
+                        "account": null,
+                        "requiresOpenaiAuth": false,
+                    }),
+                    _ => json!({
+                        "account": {
+                            "type": "chatgpt",
+                            "email": "dev@example.com",
+                            "planType": "plus"
+                        },
+                        "requiresOpenaiAuth": true,
+                    }),
+                };
+                if let Some(req_id) = id {
+                    state.send(json!({ "id": req_id, "result": result }));
+                }
+            }
+            "model/list" => {
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "data": [
+                                {
+                                    "id": "codex/gpt-6-luna",
+                                    "model": "codex/gpt-6-luna",
+                                    "displayName": "GPT-6-Luna",
+                                    "hidden": false,
+                                    "supportedReasoningEfforts": [
+                                        {"reasoningEffort": "none", "description": "Off"},
+                                        {"reasoningEffort": "low", "description": "Low"},
+                                        {"reasoningEffort": "medium", "description": "Medium"},
+                                        {"reasoningEffort": "high", "description": "High"},
+                                        {"reasoningEffort": "ultra", "description": "Ultra"}
+                                    ],
+                                    "defaultReasoningEffort": "low",
+                                    "isDefault": true
+                                },
+                                {
+                                    "id": "codex/gpt-6.2-sol",
+                                    "model": "codex/gpt-6.2-sol",
+                                    "displayName": "GPT-6.2-Sol",
+                                    "hidden": false,
+                                    "supportedReasoningEfforts": [
+                                        {"reasoningEffort": "low", "description": "Low"},
+                                        {"reasoningEffort": "xhigh", "description": "XHigh"},
+                                        {"reasoningEffort": "max", "description": "Max"}
+                                    ],
+                                    "defaultReasoningEffort": "medium",
+                                    "isDefault": false
+                                },
+                                {
+                                    "id": "codex/hidden-internal",
+                                    "model": "codex/hidden-internal",
+                                    "displayName": "Hidden",
+                                    "hidden": true,
+                                    "supportedReasoningEfforts": [],
+                                    "isDefault": false
+                                }
+                            ],
+                            "nextCursor": null
+                        }
+                    }));
+                }
+            }
+            "account/rateLimits/read" => {
+                let auth_mode =
+                    std::env::var("FAKE_CODEX_AUTH").unwrap_or_else(|_| "chatgpt".to_string());
+                if let Some(req_id) = id {
+                    if auth_mode == "custom" || auth_mode == "unauthenticated" {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": {
+                                "code": -32600,
+                                "message": "codex account authentication required to read rate limits"
+                            }
+                        }));
+                    } else {
+                        state.send(json!({
+                            "id": req_id,
+                            "result": {
+                                "rateLimits": {
+                                    "limitId": "codex",
+                                    "primary": {
+                                        "usedPercent": 24,
+                                        "windowDurationMins": 300,
+                                        "resetsAt": 1796400000
+                                    },
+                                    "secondary": {
+                                        "usedPercent": 61,
+                                        "windowDurationMins": 10080,
+                                        "resetsAt": 1796900000
+                                    },
+                                    "credits": {
+                                        "hasCredits": true,
+                                        "unlimited": false,
+                                        "balance": "$18.40"
+                                    }
+                                }
+                            }
+                        }));
+                    }
+                }
+            }
+            "skills/list" => {
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "data": [{
+                                "cwd": ".",
+                                "skills": [
+                                    {
+                                        "name": "review-pr",
+                                        "description": "Review pull requests thoroughly.",
+                                        "enabled": true,
+                                        "path": "C:\\fake\\SKILL.md",
+                                        "scope": "user"
+                                    },
+                                    {
+                                        "name": "disabled-skill",
+                                        "description": "Should be skipped.",
+                                        "enabled": false,
+                                        "path": "C:\\fake\\DISABLED.md",
+                                        "scope": "user"
+                                    }
+                                ]
+                            }]
+                        }
+                    }));
+                }
+            }
+            "thread/start" => {
+                let n = state.next_thread_num.fetch_add(1, Ordering::Relaxed);
+                let tid = format!("thr-fake-{}-{n}", std::process::id());
+                let cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or(".")
+                    .to_string();
+                let model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("codex/gpt-6-luna")
+                    .to_string();
+                let approval_policy = params
+                    .get("approvalPolicy")
+                    .and_then(Value::as_str)
+                    .unwrap_or("untrusted")
+                    .to_string();
+                state.threads.lock().insert(
+                    tid.clone(),
+                    ThreadRecord {
+                        cwd: cwd.clone(),
+                        model: model.clone(),
+                        mode: "default".into(),
+                        approval_policy: approval_policy.clone(),
+                        effort: "low".into(),
+                        turn_count: 0,
+                        cumulative_input: 0,
+                        cumulative_output: 0,
+                    },
+                );
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "thread": {
+                                "id": tid,
+                                "cwd": cwd,
+                                "model": model,
+                                "reasoningEffort": "low",
+                            },
+                            "model": model,
+                            "modelProvider": "openai",
+                            "reasoningEffort": "low",
+                            "approvalPolicy": approval_policy,
+                            "cwd": cwd,
+                        }
+                    }));
+                }
+            }
+            "thread/resume" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("thr-resumed")
+                    .to_string();
+                let cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .unwrap_or(".")
+                    .to_string();
+                let model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .unwrap_or("codex/gpt-6-luna")
+                    .to_string();
+                let approval_policy = params
+                    .get("approvalPolicy")
+                    .and_then(Value::as_str)
+                    .unwrap_or("untrusted")
+                    .to_string();
+                state
+                    .threads
+                    .lock()
+                    .entry(tid.clone())
+                    .and_modify(|r| {
+                        r.cwd = cwd.clone();
+                        r.model = model.clone();
+                        r.approval_policy = approval_policy.clone();
+                    })
+                    .or_insert(ThreadRecord {
+                        cwd: cwd.clone(),
+                        model: model.clone(),
+                        mode: "default".into(),
+                        approval_policy: approval_policy.clone(),
+                        effort: "low".into(),
+                        turn_count: 0,
+                        cumulative_input: 0,
+                        cumulative_output: 0,
+                    });
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "thread": {
+                                "id": tid,
+                                "cwd": cwd,
+                                "model": model,
+                                "reasoningEffort": "low",
+                            },
+                            "model": model,
+                            "modelProvider": "openai",
+                            "reasoningEffort": "low",
+                            "approvalPolicy": approval_policy,
+                            "cwd": cwd,
+                        }
+                    }));
+                }
+            }
+            "thread/settings/update" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut updated_model = None;
+                let mut updated_mode = None;
+                if let Some(rec) = state.threads.lock().get_mut(&tid) {
+                    if let Some(m) = params.get("model").and_then(Value::as_str) {
+                        rec.model = m.to_string();
+                        updated_model = Some(m.to_string());
+                    }
+                    if let Some(e) = params.get("effort").and_then(Value::as_str) {
+                        rec.effort = e.to_string();
+                    }
+                    if let Some(p) = params.get("approvalPolicy").and_then(Value::as_str) {
+                        rec.approval_policy = p.to_string();
+                    }
+                    if let Some(cm) = params
+                        .pointer("/collaborationMode/mode")
+                        .and_then(Value::as_str)
+                    {
+                        rec.mode = cm.to_string();
+                        updated_mode = Some(cm.to_string());
+                    }
+                }
+                if let Some(req_id) = id {
+                    state.send(json!({ "id": req_id, "result": {} }));
+                }
+                if updated_model.is_some() || updated_mode.is_some() {
+                    state.send(json!({
+                        "method": "thread/settings/updated",
+                        "params": {
+                            "threadId": tid,
+                            "threadSettings": {
+                                "model": updated_model,
+                                "collaborationMode": updated_mode.map(|m| json!({"mode": m})),
+                            }
+                        }
+                    }));
+                }
+            }
+            "thread/unsubscribe" => {
+                if let Some(tid) = params.get("threadId").and_then(Value::as_str) {
+                    state.threads.lock().remove(tid);
+                }
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": { "status": "unsubscribed" }
+                    }));
+                }
+            }
+            "turn/interrupt" => {
+                if let Some(tid) = params.get("threadId").and_then(Value::as_str)
+                    && let Some(tx) = state.cancel_tokens.lock().remove(tid)
+                {
+                    let _ = tx.send(());
+                }
+                if let Some(req_id) = id {
+                    state.send(json!({ "id": req_id, "result": {} }));
+                }
+            }
+            "turn/start" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let turn_num = state.next_turn_num.fetch_add(1, Ordering::Relaxed);
+                let codex_turn_id = format!("codex-turn-{turn_num}");
+                let prompt_text = params
+                    .pointer("/input/0/text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                let rec = {
+                    let mut map = state.threads.lock();
+                    let entry = map.entry(tid.clone()).or_insert_with(|| ThreadRecord {
+                        cwd: ".".into(),
+                        model: "codex/gpt-6-luna".into(),
+                        mode: "default".into(),
+                        approval_policy: "untrusted".into(),
+                        effort: "low".into(),
+                        turn_count: 0,
+                        cumulative_input: 0,
+                        cumulative_output: 0,
+                    });
+                    if let Some(m) = params.get("model").and_then(Value::as_str) {
+                        entry.model = m.to_string();
+                    }
+                    if let Some(e) = params.get("effort").and_then(Value::as_str) {
+                        entry.effort = e.to_string();
+                    }
+                    if let Some(ap) = params.get("approvalPolicy").and_then(Value::as_str) {
+                        entry.approval_policy = ap.to_string();
+                    }
+                    if let Some(cm) = params
+                        .pointer("/collaborationMode/mode")
+                        .and_then(Value::as_str)
+                    {
+                        entry.mode = cm.to_string();
+                    }
+                    entry.turn_count += 1;
+                    entry.clone()
+                };
+
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "turn": {
+                                "id": codex_turn_id,
+                                "status": "inProgress",
+                                "items": []
+                            }
+                        }
+                    }));
+                }
+
+                let (cancel_tx, cancel_rx) = oneshot::channel();
+                state.cancel_tokens.lock().insert(tid.clone(), cancel_tx);
+                let state_clone = Arc::clone(&state);
+                tokio::spawn(async move {
+                    run_turn(state_clone, tid, codex_turn_id, prompt_text, rec, cancel_rx).await;
+                });
+            }
+            _ => {
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "error": { "code": -32601, "message": format!("Method not found: {method}") }
+                    }));
+                }
+            }
+        }
+    }
+}
+
+async fn run_turn(
+    state: Arc<ServerState>,
+    tid: String,
+    codex_turn_id: String,
+    prompt: String,
+    rec: ThreadRecord,
+    mut cancel_rx: oneshot::Receiver<()>,
+) {
+    let pid = std::process::id();
+    state.send(json!({
+        "method": "turn/started",
+        "params": {
+            "threadId": tid,
+            "turn": { "id": codex_turn_id, "status": "inProgress", "items": [] }
+        }
+    }));
+
+    if prompt.contains("crash") {
+        std::process::exit(42);
+    }
+
+    if prompt.contains("slow-cancel") {
+        let item_id = format!("msg-{codex_turn_id}");
+        state.send(json!({
+            "method": "item/started",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1000,
+                "item": { "type": "agentMessage", "id": item_id, "text": "" }
+            }
+        }));
+        state.send(json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": item_id, "delta": "Starting long work..." }
+        }));
+
+        let cancelled = tokio::select! {
+            _ = &mut cancel_rx => true,
+            _ = tokio::time::sleep(Duration::from_secs(10)) => false,
+        };
+        state.send(json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": tid,
+                "turn": {
+                    "id": codex_turn_id,
+                    "status": if cancelled { "interrupted" } else { "completed" },
+                    "items": [],
+                    "durationMs": 120
+                }
+            }
+        }));
+        state.cancel_tokens.lock().remove(&tid);
+        return;
+    }
+
+    if prompt.contains("approval") {
+        let cmd_id = format!("cmd-{codex_turn_id}");
+        state.send(json!({
+            "method": "item/started",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1000,
+                "item": {
+                    "type": "commandExecution",
+                    "id": cmd_id,
+                    "command": "node -e \"console.log('FAKE_OK')\"",
+                    "cwd": rec.cwd,
+                    "status": "inProgress",
+                    "commandActions": [{"type": "unknown", "command": "node -e \"console.log('FAKE_OK')\""}]
+                }
+            }
+        }));
+
+        let decision = if rec.approval_policy == "never" {
+            "accept".to_string()
+        } else {
+            let resp = state
+                .send_server_request(
+                    "item/commandExecution/requestApproval",
+                    json!({
+                        "threadId": tid,
+                        "turnId": codex_turn_id,
+                        "itemId": cmd_id,
+                        "startedAtMs": 1005,
+                        "command": "node -e \"console.log('FAKE_OK')\"",
+                        "cwd": rec.cwd,
+                        "commandActions": [{"type": "unknown", "command": "node -e \"console.log('FAKE_OK')\""}]
+                    }),
+                )
+                .await;
+            resp.and_then(|v| {
+                v.get("decision")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+            })
+            .unwrap_or_else(|| "decline".to_string())
+        };
+
+        if decision == "accept" || decision == "acceptForSession" {
+            state.send(json!({
+                "method": "item/commandExecution/outputDelta",
+                "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": cmd_id, "delta": "FAKE_OK\n" }
+            }));
+            state.send(json!({
+                "method": "item/completed",
+                "params": {
+                    "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1100,
+                    "item": {
+                        "type": "commandExecution",
+                        "id": cmd_id,
+                        "command": "node -e \"console.log('FAKE_OK')\"",
+                        "cwd": rec.cwd,
+                        "status": "completed",
+                        "exitCode": 0,
+                        "aggregatedOutput": "FAKE_OK\n",
+                        "commandActions": []
+                    }
+                }
+            }));
+        } else {
+            state.send(json!({
+                "method": "item/completed",
+                "params": {
+                    "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1100,
+                    "item": {
+                        "type": "commandExecution",
+                        "id": cmd_id,
+                        "command": "node -e \"console.log('FAKE_OK')\"",
+                        "cwd": rec.cwd,
+                        "status": "declined",
+                        "exitCode": null,
+                        "aggregatedOutput": "",
+                        "commandActions": []
+                    }
+                }
+            }));
+        }
+
+        let status = if decision == "cancel" {
+            "interrupted"
+        } else {
+            "completed"
+        };
+        let msg_id = format!("msg-{codex_turn_id}");
+        state.send(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1150,
+                "item": {
+                    "type": "agentMessage",
+                    "id": msg_id,
+                    "text": format!("approval_decision={decision} pid={pid}")
+                }
+            }
+        }));
+        state.send(json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": tid,
+                "turn": { "id": codex_turn_id, "status": status, "items": [], "durationMs": 150 }
+            }
+        }));
+        state.cancel_tokens.lock().remove(&tid);
+        return;
+    }
+
+    if prompt.contains("file-edit") {
+        let fc_id = format!("fc-{codex_turn_id}");
+        let file_path = format!("{}\\src\\math.js", rec.cwd);
+        let diff = "@@ -1,3 +1,6 @@\n export function add(a, b) { return a + b; }\n+export function multiply(a, b) { return a * b; }\n";
+        state.send(json!({
+            "method": "item/started",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1000,
+                "item": {
+                    "type": "fileChange",
+                    "id": fc_id,
+                    "status": "inProgress",
+                    "changes": [{"path": file_path, "kind": {"type": "update", "move_path": null}, "diff": diff}]
+                }
+            }
+        }));
+        state.send(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1080,
+                "item": {
+                    "type": "fileChange",
+                    "id": fc_id,
+                    "status": "completed",
+                    "changes": [{"path": file_path, "kind": {"type": "update", "move_path": null}, "diff": diff}]
+                }
+            }
+        }));
+    }
+
+    if prompt.contains("plan") {
+        state.send(json!({
+            "method": "turn/plan/updated",
+            "params": {
+                "threadId": tid,
+                "turnId": codex_turn_id,
+                "plan": [
+                    {"step": "Inspect workspace", "status": "completed"},
+                    {"step": "Implement changes", "status": "inProgress"}
+                ]
+            }
+        }));
+    }
+
+    // Standard reasoning + streaming agent message + token usage + rate limits.
+    let r_id = format!("reason-{codex_turn_id}");
+    state.send(json!({
+        "method": "item/started",
+        "params": {
+            "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1000,
+            "item": { "type": "reasoning", "id": r_id }
+        }
+    }));
+    state.send(json!({
+        "method": "item/reasoning/summaryTextDelta",
+        "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": r_id, "summaryIndex": 0, "delta": "Thinking briefly." }
+    }));
+    state.send(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1040,
+            "item": { "type": "reasoning", "id": r_id, "summary": ["Thinking briefly."] }
+        }
+    }));
+
+    let msg_id = format!("msg-{codex_turn_id}");
+    state.send(json!({
+        "method": "item/started",
+        "params": {
+            "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1050,
+            "item": { "type": "agentMessage", "id": msg_id, "text": "" }
+        }
+    }));
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let body = format!(
+        "reply tid={tid} pid={pid} model={} mode={} effort={} policy={} prompt={prompt}",
+        rec.model, rec.mode, rec.effort, rec.approval_policy
+    );
+    state.send(json!({
+        "method": "item/agentMessage/delta",
+        "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": msg_id, "delta": body }
+    }));
+    state.send(json!({
+        "method": "item/completed",
+        "params": {
+            "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1090,
+            "item": { "type": "agentMessage", "id": msg_id, "text": body }
+        }
+    }));
+
+    let (tot_in, tot_out) = {
+        let mut map = state.threads.lock();
+        let entry = map.get_mut(&tid).unwrap();
+        entry.cumulative_input += 120;
+        entry.cumulative_output += 35;
+        (entry.cumulative_input, entry.cumulative_output)
+    };
+    state.send(json!({
+        "method": "thread/tokenUsage/updated",
+        "params": {
+            "threadId": tid,
+            "turnId": codex_turn_id,
+            "tokenUsage": {
+                "total": {
+                    "totalTokens": tot_in + tot_out,
+                    "inputTokens": tot_in,
+                    "cachedInputTokens": 20,
+                    "outputTokens": tot_out,
+                    "reasoningOutputTokens": 10
+                },
+                "last": {
+                    "totalTokens": 155,
+                    "inputTokens": 120,
+                    "cachedInputTokens": 20,
+                    "outputTokens": 35,
+                    "reasoningOutputTokens": 10
+                }
+            }
+        }
+    }));
+
+    let auth_mode = std::env::var("FAKE_CODEX_AUTH").unwrap_or_else(|_| "chatgpt".to_string());
+    if auth_mode == "chatgpt" {
+        state.send(json!({
+            "method": "account/rateLimits/updated",
+            "params": {
+                "rateLimits": {
+                    "limitId": "codex",
+                    "primary": { "usedPercent": 28, "windowDurationMins": 300, "resetsAt": 1796400000 },
+                    "secondary": { "usedPercent": 62, "windowDurationMins": 10080, "resetsAt": 1796900000 }
+                }
+            }
+        }));
+    }
+
+    state.send(json!({
+        "method": "thread/name/updated",
+        "params": { "threadId": tid, "threadName": "Fake Codex Task" }
+    }));
+
+    state.send(json!({
+        "method": "turn/completed",
+        "params": {
+            "threadId": tid,
+            "turn": { "id": codex_turn_id, "status": "completed", "items": [], "durationMs": 90 }
+        }
+    }));
+    state.cancel_tokens.lock().remove(&tid);
+}

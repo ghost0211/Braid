@@ -1,0 +1,1220 @@
+//! Shared `codex app-server` process pool (ADR-001) and multiplexed thread connection.
+//!
+//! Tasks sharing the same `(provider_id, launch_signature)` share a single
+//! `codex app-server --stdio` child process; each task owns a distinct thread
+//! routed by `threadId`. In [`ProcessMode::PerTask`], `task_id` is mixed into
+//! the pool key so each task gets its own isolated process.
+//!
+//! Features:
+//! - Windows `CREATE_NO_WINDOW` + Job Object tree containment via [`braid_core::process`]
+//! - Pooled processes spawn in `std::env::temp_dir()` so warm idle processes never
+//!   lock a task's worktree or temporary repository directory on Windows
+//! - Singleflight initialization lock guarantees `initialize` + `initialized` run
+//!   exactly once per process
+//! - Idle reclaim after the last thread closes (`idle_timeout`, default 60s)
+//! - Crash broadcast delivering `TaskEvent::Error { recoverable: true }` to every
+//!   active thread on an unexpectedly exited process
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use braid_core::error::{BraidError, Result};
+use braid_core::process::{SpawnOptions, spawn_agent_with_options};
+use braid_core::provider::EventSink;
+use braid_protocol::{ModelInfo, ProviderId, ProviderUsage, SlashCommand, TaskEvent, TurnId};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tracing::{debug, info, warn};
+use ulid::Ulid;
+
+use crate::error::CodexError;
+use crate::mapper::{ApprovalRequestKind, CodexMapper, PendingApprovalMeta};
+use crate::models::convert_codex_models;
+use crate::raw_log::{LogTarget, RawLogRouter};
+use crate::transport::{
+    CodexTransport, InboundNotification, InboundRequest, InboundRequestAction,
+    JSONRPC_METHOD_NOT_FOUND, TransportHandler, extract_thread_id,
+};
+use crate::types::{
+    AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, InitializeResponse,
+    ModelListResponse, ServerRequestResolvedNotification, SkillsListResponse, ThreadSetupResponse,
+    TurnLifecycleNotification, TurnStartResponse,
+};
+use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provider_usage};
+
+/// Default idle reclaim delay after the last active thread closes (ADR-001: 60s).
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default timeout for control-plane RPC requests (`initialize`, `thread/start`, etc.).
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default graceful shutdown window before forcibly terminating the process tree.
+pub const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+/// Process-level launch specification for `codex app-server`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexLaunch {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Process pooling strategy (mirrors `provider_configs.config_json.processMode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProcessMode {
+    /// Share one `codex app-server` child process across tasks with identical launch signatures.
+    #[default]
+    Shared,
+    /// Spawn a dedicated child process per task (mixes `task_id` into pool key).
+    PerTask,
+}
+
+/// Runtime tuning options for [`CodexProcessPool`].
+#[derive(Debug, Clone)]
+pub struct CodexPoolConfig {
+    pub process_mode: ProcessMode,
+    pub idle_timeout: Duration,
+    pub request_timeout: Duration,
+    pub shutdown_grace: Duration,
+    /// Optional directory for process-level raw JSONL logs (`initialize`, etc.).
+    /// When `None`, derived from the spawning task's `SessionSpec.raw_log_path` directory.
+    pub process_log_dir: Option<PathBuf>,
+}
+
+impl Default for CodexPoolConfig {
+    fn default() -> Self {
+        Self {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+            request_timeout: DEFAULT_REQUEST_TIMEOUT,
+            shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
+            process_log_dir: None,
+        }
+    }
+}
+
+/// Callback invoked whenever `account/rateLimits/updated` produces a non-empty [`ProviderUsage`].
+pub type UsageCallback = Arc<dyn Fn(ProviderUsage) + Send + Sync>;
+
+/// Composite pool key `(provider_id, launch_signature)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PoolKey {
+    pub provider_id: ProviderId,
+    pub signature: String,
+}
+
+impl PoolKey {
+    /// Computes a deterministic pool key from provider ID, launch config, `process_mode`,
+    /// and (when in [`ProcessMode::PerTask`]) `task_id`.
+    pub fn compute(
+        provider_id: &str,
+        launch: &CodexLaunch,
+        process_mode: ProcessMode,
+        task_id: &str,
+    ) -> Self {
+        let mut sorted_env = launch.env.clone();
+        sorted_env.sort();
+
+        let mut hasher = DefaultHasher::new();
+        launch.program.to_string_lossy().hash(&mut hasher);
+        launch.args.hash(&mut hasher);
+        sorted_env.hash(&mut hasher);
+        if process_mode == ProcessMode::PerTask {
+            "per_task".hash(&mut hasher);
+            task_id.hash(&mut hasher);
+        }
+        let signature = format!("{:016x}", hasher.finish());
+
+        Self {
+            provider_id: provider_id.to_string(),
+            signature,
+        }
+    }
+}
+
+/// Per-thread state stored inside a [`CodexConnection`].
+pub(crate) struct ThreadSessionState {
+    pub(crate) sink: EventSink,
+    pub(crate) mapper: CodexMapper,
+    pub(crate) active_braid_turn_id: Option<TurnId>,
+    pub(crate) active_codex_turn_id: Option<String>,
+    pub(crate) turn_started_at: Option<Instant>,
+    pub(crate) cancel_requested: bool,
+    pub(crate) buffering_startup: bool,
+    pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
+    pub(crate) pending_approvals: HashMap<String, PendingApprovalMeta>,
+    pub(crate) last_emitted_usage: Option<ProviderUsage>,
+}
+
+impl ThreadSessionState {
+    pub(crate) fn new(sink: EventSink, cwd: PathBuf) -> Self {
+        Self {
+            sink,
+            mapper: CodexMapper::new(cwd),
+            active_braid_turn_id: None,
+            active_codex_turn_id: None,
+            turn_started_at: None,
+            cancel_requested: false,
+            buffering_startup: true,
+            startup_buffer: Vec::new(),
+            pending_approvals: HashMap::new(),
+            last_emitted_usage: None,
+        }
+    }
+
+    pub(crate) fn emit(&mut self, turn_id: Option<TurnId>, event: TaskEvent) {
+        if self.buffering_startup {
+            self.startup_buffer.push((turn_id, event));
+        } else {
+            self.sink.emit(turn_id, event);
+        }
+    }
+
+    pub(crate) fn flush_startup_with_session_started(&mut self, started: TaskEvent) {
+        self.buffering_startup = false;
+        self.sink.emit(None, started);
+        for (turn_id, ev) in self.startup_buffer.drain(..) {
+            self.sink.emit(turn_id, ev);
+        }
+    }
+}
+
+struct LeaseState {
+    active_leases: usize,
+    idle_generation: u64,
+    shutting_down: bool,
+}
+
+/// Live connection to one `codex app-server` child process multiplexing multiple threads.
+pub struct CodexConnection {
+    key: PoolKey,
+    transport: CodexTransport,
+    initialize_response: OnceLock<InitializeResponse>,
+    request_timeout: Duration,
+    idle_timeout: Duration,
+    shutdown_grace: Duration,
+    dispatcher: Arc<ConnectionDispatcher>,
+    leases: Mutex<LeaseState>,
+    pool: Weak<PoolInner>,
+}
+
+struct ConnectionDispatcher {
+    threads: Mutex<HashMap<String, Arc<Mutex<ThreadSessionState>>>>,
+    raw_log: RawLogRouter,
+    connection: OnceLock<Weak<CodexConnection>>,
+    on_usage: Option<UsageCallback>,
+}
+
+impl TransportHandler for ConnectionDispatcher {
+    fn on_notification(&self, notification: InboundNotification) {
+        // Account-level rate-limit updates have no threadId: cache globally and broadcast
+        // deduplicated `UsageUpdated` to active threads.
+        if notification.method == "account/rateLimits/updated" {
+            if let Ok(parsed) =
+                serde_json::from_value::<AccountRateLimitsUpdatedNotification>(notification.params)
+                && let Some(usage) = snapshot_to_provider_usage(&parsed.rate_limits, now_epoch_ms())
+            {
+                if let Some(cb) = &self.on_usage {
+                    cb(usage.clone());
+                }
+                let active: Vec<Arc<Mutex<ThreadSessionState>>> =
+                    self.threads.lock().values().cloned().collect();
+                for session_arc in active {
+                    let mut state = session_arc.lock();
+                    let same_items = state
+                        .last_emitted_usage
+                        .as_ref()
+                        .is_some_and(|prev| prev.items == usage.items);
+                    if !same_items {
+                        state.last_emitted_usage = Some(usage.clone());
+                        let turn_id = state.active_braid_turn_id.clone();
+                        state.emit(
+                            turn_id,
+                            TaskEvent::UsageUpdated {
+                                usage: usage.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        if notification.method == "configWarning" {
+            if let Some(summary) = notification.params.get("summary").and_then(Value::as_str) {
+                warn!(summary = %summary, "Codex reported configWarning");
+            }
+            return;
+        }
+
+        let Some(thread_id) = extract_thread_id(&notification.params).map(str::to_string) else {
+            debug!(method = %notification.method, "Ignoring process-level Codex notification");
+            return;
+        };
+
+        let session_arc = { self.threads.lock().get(&thread_id).cloned() };
+        let Some(session_arc) = session_arc else {
+            debug!(
+                thread_id = %thread_id,
+                method = %notification.method,
+                "Ignoring Codex notification for unregistered thread"
+            );
+            return;
+        };
+
+        match notification.method.as_str() {
+            "turn/started" => {
+                if let Ok(parsed) =
+                    serde_json::from_value::<TurnLifecycleNotification>(notification.params)
+                {
+                    let mut state = session_arc.lock();
+                    if state.active_codex_turn_id.is_none() {
+                        state.active_codex_turn_id = Some(parsed.turn.id);
+                    }
+                }
+            }
+            "turn/completed" => {
+                let Ok(parsed) =
+                    serde_json::from_value::<TurnLifecycleNotification>(notification.params)
+                else {
+                    warn!(thread_id = %thread_id, "Failed to parse turn/completed notification");
+                    return;
+                };
+                let mut state = session_arc.lock();
+                let Some(braid_turn_id) = state.active_braid_turn_id.take() else {
+                    debug!(
+                        thread_id = %thread_id,
+                        codex_turn_id = %parsed.turn.id,
+                        "Ignoring turn/completed with no active Braid turn"
+                    );
+                    return;
+                };
+                let fallback_ms = state
+                    .turn_started_at
+                    .take()
+                    .map(|started| started.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
+                state.active_codex_turn_id = None;
+                state.cancel_requested = false;
+                state.pending_approvals.clear();
+
+                let events =
+                    state
+                        .mapper
+                        .map_turn_completed(braid_turn_id.clone(), &parsed, fallback_ms);
+                for ev in events {
+                    state.emit(Some(braid_turn_id.clone()), ev);
+                }
+            }
+            "serverRequest/resolved" => {
+                if let Ok(parsed) =
+                    serde_json::from_value::<ServerRequestResolvedNotification>(notification.params)
+                {
+                    let mut state = session_arc.lock();
+                    state
+                        .pending_approvals
+                        .retain(|_, meta| meta.wire_id != parsed.request_id);
+                }
+            }
+            method => {
+                let mut state = session_arc.lock();
+                let turn_id = state.active_braid_turn_id.clone();
+                let events = state.mapper.map_notification(method, &notification.params);
+                for ev in events {
+                    state.emit(turn_id.clone(), ev);
+                }
+            }
+        }
+    }
+
+    fn on_request(&self, request: InboundRequest) -> InboundRequestAction {
+        let Some(thread_id) = extract_thread_id(&request.params) else {
+            return InboundRequestAction::ReplyError {
+                code: JSONRPC_METHOD_NOT_FOUND,
+                message: format!("Unsupported server request: {}", request.method),
+            };
+        };
+
+        let session_arc = { self.threads.lock().get(thread_id).cloned() };
+        let Some(session_arc) = session_arc else {
+            return match request.method.as_str() {
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    InboundRequestAction::ReplyResult(json!({ "decision": "cancel" }))
+                }
+                "item/permissions/requestApproval" => {
+                    InboundRequestAction::ReplyResult(json!({ "permissions": {}, "scope": "turn" }))
+                }
+                "execCommandApproval" | "applyPatchApproval" => {
+                    InboundRequestAction::ReplyResult(json!({ "decision": "abort" }))
+                }
+                _ => InboundRequestAction::ReplyError {
+                    code: JSONRPC_METHOD_NOT_FOUND,
+                    message: format!("Unsupported server request: {}", request.method),
+                },
+            };
+        };
+
+        let mut state = session_arc.lock();
+        let Some((request_id, events, meta)) =
+            state
+                .mapper
+                .map_approval_request(request.id, &request.method, &request.params)
+        else {
+            return InboundRequestAction::ReplyError {
+                code: JSONRPC_METHOD_NOT_FOUND,
+                message: format!("Unsupported server request: {}", request.method),
+            };
+        };
+
+        if state.cancel_requested {
+            return InboundRequestAction::ReplyResult(meta.kind.build_cancel_reply());
+        }
+
+        state.pending_approvals.insert(request_id, meta);
+        let turn_id = state.active_braid_turn_id.clone();
+        for ev in events {
+            state.emit(turn_id.clone(), ev);
+        }
+
+        InboundRequestAction::Deferred
+    }
+
+    fn on_closed(&self, reason: String, intentional: bool) {
+        if let Some(conn) = self.connection.get().and_then(Weak::upgrade) {
+            conn.mark_shutting_down();
+            if let Some(pool) = conn.pool.upgrade() {
+                pool.evict_if_same(&conn.key, &conn);
+            }
+        }
+
+        let drained: Vec<(String, Arc<Mutex<ThreadSessionState>>)> =
+            self.threads.lock().drain().collect();
+        for (thread_id, session_arc) in drained {
+            self.raw_log.unregister_thread(&thread_id);
+            if !intentional {
+                let mut state = session_arc.lock();
+                let turn_id = state.active_braid_turn_id.take();
+                state.active_codex_turn_id = None;
+                state.pending_approvals.clear();
+                let close_events = state.mapper.finish_open_streams();
+                for ev in close_events {
+                    state.sink.emit(turn_id.clone(), ev);
+                }
+                state.sink.emit(
+                    turn_id,
+                    TaskEvent::Error {
+                        message: reason.clone(),
+                        recoverable: true,
+                        raw: None,
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// RAII lease tying one active task thread to a pooled [`CodexConnection`].
+pub struct ConnectionLease {
+    conn: Arc<CodexConnection>,
+    released: bool,
+}
+
+impl ConnectionLease {
+    /// Returns a reference to the leased connection.
+    pub fn connection(&self) -> &Arc<CodexConnection> {
+        &self.conn
+    }
+
+    /// Explicitly releases this lease early.
+    pub fn release(mut self) {
+        if !self.released {
+            self.released = true;
+            self.conn.release_lease();
+        }
+    }
+}
+
+impl Drop for ConnectionLease {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.conn.release_lease();
+        }
+    }
+}
+
+impl CodexConnection {
+    /// Returns the OS PID of the underlying `codex app-server` child process.
+    pub fn pid(&self) -> Option<u32> {
+        self.transport.pid()
+    }
+
+    /// Returns the cached `initialize` response for this process.
+    pub fn initialize_response(&self) -> &InitializeResponse {
+        self.initialize_response
+            .get()
+            .expect("CodexConnection initialized before exposure")
+    }
+
+    /// Returns `true` if the underlying process/transport has closed.
+    pub fn is_closed(&self) -> bool {
+        self.transport.is_closed()
+    }
+
+    /// Returns the process-level raw JSONL log path.
+    pub fn process_log_path(&self) -> &Path {
+        self.transport.raw_log().process_log_path()
+    }
+
+    /// Returns recent stderr lines collected from the process.
+    pub fn recent_stderr(&self) -> Vec<String> {
+        self.transport.recent_stderr()
+    }
+
+    /// Fetches all visible models via `model/list` on this live connection.
+    pub async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        let mut raw_models = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        for _ in 0..16 {
+            let mut params = serde_json::Map::new();
+            params.insert("includeHidden".to_string(), Value::Bool(false));
+            if let Some(c) = cursor.take() {
+                params.insert("cursor".to_string(), Value::String(c));
+            }
+            let val = self
+                .transport
+                .request(
+                    "model/list",
+                    Value::Object(params),
+                    Some(self.request_timeout),
+                    Some(LogTarget::Process),
+                )
+                .await
+                .map_err(BraidError::from)?;
+            let page: ModelListResponse = serde_json::from_value(val).map_err(|e| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("Invalid model/list response: {e}"),
+                )
+            })?;
+            raw_models.extend(page.data);
+            match page.next_cursor {
+                Some(next) if !next.is_empty() => cursor = Some(next),
+                _ => break,
+            }
+        }
+        Ok(convert_codex_models(&raw_models))
+    }
+
+    /// Queries `account/rateLimits/read` on this live connection.
+    pub async fn read_rate_limits(&self) -> Result<Option<ProviderUsage>> {
+        match self
+            .transport
+            .request(
+                "account/rateLimits/read",
+                json!({}),
+                Some(self.request_timeout),
+                Some(LogTarget::Process),
+            )
+            .await
+        {
+            Ok(val) => {
+                let parsed: GetAccountRateLimitsResponse =
+                    serde_json::from_value(val).unwrap_or_default();
+                Ok(response_to_provider_usage(&parsed, now_epoch_ms()))
+            }
+            Err(err) if err.is_auth_required() || err.is_method_not_found() => Ok(None),
+            Err(err) => Err(BraidError::from(err)),
+        }
+    }
+
+    /// Queries enabled Codex skills for `cwd` and converts them to [`SlashCommand`]s.
+    pub async fn list_skills_as_commands(&self, cwd: &Path) -> Vec<SlashCommand> {
+        let params = json!({
+            "cwds": [cwd.to_string_lossy().into_owned()],
+            "forceReload": false,
+        });
+        let timeout = self.request_timeout.min(Duration::from_secs(10));
+        let Ok(val) = self
+            .transport
+            .request(
+                "skills/list",
+                params,
+                Some(timeout),
+                Some(LogTarget::Process),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        let Ok(resp) = serde_json::from_value::<SkillsListResponse>(val) else {
+            return Vec::new();
+        };
+
+        let mut seen = std::collections::HashSet::new();
+        let mut commands = Vec::new();
+        for entry in resp.data {
+            for skill in entry.skills {
+                if !skill.enabled || skill.name.trim().is_empty() {
+                    continue;
+                }
+                if !seen.insert(skill.name.clone()) {
+                    continue;
+                }
+                let raw_desc = skill
+                    .interface
+                    .as_ref()
+                    .and_then(|i| i.short_description.as_deref())
+                    .or(skill.short_description.as_deref())
+                    .unwrap_or(skill.description.as_str());
+                let description = summarize_skill_description(raw_desc, 160);
+                let input_hint = skill
+                    .interface
+                    .as_ref()
+                    .and_then(|i| i.default_prompt.clone());
+                commands.push(SlashCommand {
+                    name: skill.name,
+                    description,
+                    input_hint,
+                });
+            }
+        }
+        commands
+    }
+
+    /// Starts a new persistent thread (`thread/start`).
+    pub(crate) async fn thread_start(
+        &self,
+        params: Value,
+        raw_log_path: &Path,
+    ) -> std::result::Result<ThreadSetupResponse, CodexError> {
+        let raw = self
+            .transport
+            .request(
+                "thread/start",
+                params,
+                Some(self.request_timeout),
+                Some(LogTarget::Path(raw_log_path.to_path_buf())),
+            )
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|e| CodexError::Protocol(format!("Invalid thread/start response: {e}")))
+    }
+
+    /// Resumes an existing thread (`thread/resume`).
+    pub(crate) async fn thread_resume(
+        &self,
+        thread_id: &str,
+        params: Value,
+    ) -> std::result::Result<ThreadSetupResponse, CodexError> {
+        let raw = self
+            .transport
+            .request(
+                "thread/resume",
+                params,
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|e| CodexError::Protocol(format!("Invalid thread/resume response: {e}")))
+    }
+
+    /// Best-effort live thread settings update (`thread/settings/update`, experimental).
+    pub(crate) async fn thread_settings_update(
+        &self,
+        thread_id: &str,
+        params: Value,
+    ) -> std::result::Result<(), CodexError> {
+        let timeout = self.request_timeout.min(Duration::from_secs(10));
+        match self
+            .transport
+            .request(
+                "thread/settings/update",
+                params,
+                Some(timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) if err.is_method_not_found() => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Starts a new turn (`turn/start`) and returns Codex's assigned turn handle.
+    pub(crate) async fn turn_start(
+        &self,
+        thread_id: &str,
+        params: Value,
+    ) -> std::result::Result<TurnStartResponse, CodexError> {
+        let raw = self
+            .transport
+            .request(
+                "turn/start",
+                params,
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|e| CodexError::Protocol(format!("Invalid turn/start response: {e}")))
+    }
+
+    /// Interrupts an in-flight turn (`turn/interrupt`).
+    pub(crate) async fn turn_interrupt(
+        &self,
+        thread_id: &str,
+        codex_turn_id: &str,
+    ) -> std::result::Result<(), CodexError> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        let timeout = self.request_timeout.min(Duration::from_secs(10));
+        match self
+            .transport
+            .request(
+                "turn/interrupt",
+                json!({
+                    "threadId": thread_id,
+                    "turnId": codex_turn_id,
+                }),
+                Some(timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(CodexError::TransportClosed { .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Unsubscribes from a thread (`thread/unsubscribe`).
+    pub(crate) async fn thread_unsubscribe(
+        &self,
+        thread_id: &str,
+    ) -> std::result::Result<(), CodexError> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        let timeout = self.request_timeout.min(Duration::from_secs(5));
+        match self
+            .transport
+            .request(
+                "thread/unsubscribe",
+                json!({ "threadId": thread_id }),
+                Some(timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) if err.is_method_not_found() => Ok(()),
+            Err(CodexError::TransportClosed { .. }) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Replies to a deferred server approval request for `request_id` on `thread_id`.
+    pub(crate) fn respond_approval(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        option_id: &str,
+    ) -> Result<()> {
+        let Some(session_arc) = self.get_thread(thread_id) else {
+            return Err(BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("Codex thread `{thread_id}` is not active"),
+            ));
+        };
+
+        let meta = {
+            let mut state = session_arc.lock();
+            let meta = state.pending_approvals.remove(request_id).ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Pending Codex approval `{request_id}` not found"),
+                )
+            })?;
+            if ApprovalRequestKind::is_allow_option(option_id)
+                && let Some(item_id) = &meta.item_id
+            {
+                let turn_id = state.active_braid_turn_id.clone();
+                state.emit(
+                    turn_id,
+                    TaskEvent::ToolCallUpdated {
+                        item_id: item_id.clone(),
+                        status: braid_protocol::ToolStatus::InProgress,
+                        title: None,
+                        output: None,
+                        locations: None,
+                    },
+                );
+            }
+            meta
+        };
+
+        let reply = meta.kind.build_reply(option_id);
+        self.transport
+            .reply_result(meta.wire_id, reply)
+            .map_err(BraidError::from)
+    }
+
+    /// Replies with cancellation to all pending approvals on `thread_id`.
+    pub(crate) fn cancel_all_pending_approvals(&self, thread_id: &str) {
+        let Some(session_arc) = self.get_thread(thread_id) else {
+            return;
+        };
+        let drained: Vec<PendingApprovalMeta> = {
+            let mut state = session_arc.lock();
+            state
+                .pending_approvals
+                .drain()
+                .map(|(_, meta)| meta)
+                .collect()
+        };
+        for meta in drained {
+            let _ = self
+                .transport
+                .reply_result(meta.wire_id, meta.kind.build_cancel_reply());
+        }
+    }
+
+    pub(crate) fn register_thread(
+        &self,
+        thread_id: &str,
+        raw_log_path: PathBuf,
+        state: ThreadSessionState,
+    ) -> Arc<Mutex<ThreadSessionState>> {
+        self.transport
+            .raw_log()
+            .register_thread(thread_id, raw_log_path);
+        let arc = Arc::new(Mutex::new(state));
+        self.dispatcher
+            .threads
+            .lock()
+            .insert(thread_id.to_string(), Arc::clone(&arc));
+        arc
+    }
+
+    pub(crate) fn get_thread(&self, thread_id: &str) -> Option<Arc<Mutex<ThreadSessionState>>> {
+        self.dispatcher.threads.lock().get(thread_id).cloned()
+    }
+
+    pub(crate) fn unregister_thread(&self, thread_id: &str) {
+        self.dispatcher.threads.lock().remove(thread_id);
+        self.transport.raw_log().unregister_thread(thread_id);
+    }
+
+    /// Flushes all queued raw wire logs to disk.
+    pub async fn flush_raw_logs(&self) {
+        self.transport.raw_log().flush().await;
+    }
+
+    fn try_acquire_lease(self: &Arc<Self>) -> Option<ConnectionLease> {
+        if self.is_closed() {
+            return None;
+        }
+        let mut guard = self.leases.lock();
+        if guard.shutting_down {
+            return None;
+        }
+        guard.active_leases += 1;
+        guard.idle_generation = guard.idle_generation.wrapping_add(1);
+        Some(ConnectionLease {
+            conn: Arc::clone(self),
+            released: false,
+        })
+    }
+
+    fn release_lease(self: &Arc<Self>) {
+        let maybe_reclaim = {
+            let mut guard = self.leases.lock();
+            guard.active_leases = guard.active_leases.saturating_sub(1);
+            if guard.active_leases == 0 && !guard.shutting_down {
+                guard.idle_generation = guard.idle_generation.wrapping_add(1);
+                Some(guard.idle_generation)
+            } else {
+                None
+            }
+        };
+
+        if let Some(expected_gen) = maybe_reclaim {
+            let conn = Arc::clone(self);
+            let delay = self.idle_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let should_shutdown = {
+                    let mut guard = conn.leases.lock();
+                    if guard.active_leases == 0
+                        && guard.idle_generation == expected_gen
+                        && !guard.shutting_down
+                    {
+                        guard.shutting_down = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_shutdown {
+                    if let Some(pool) = conn.pool.upgrade() {
+                        pool.evict_if_same(&conn.key, &conn);
+                    }
+                    info!(
+                        provider = %conn.key.provider_id,
+                        pid = ?conn.pid(),
+                        idle_ms = delay.as_millis() as u64,
+                        "Reclaiming idle Codex app-server process"
+                    );
+                    conn.transport.shutdown(conn.shutdown_grace).await;
+                }
+            });
+        }
+    }
+
+    fn mark_shutting_down(&self) {
+        self.leases.lock().shutting_down = true;
+    }
+
+    async fn shutdown_now(&self) {
+        self.mark_shutting_down();
+        self.transport.shutdown(self.shutdown_grace).await;
+    }
+}
+
+struct PoolInner {
+    config: Mutex<CodexPoolConfig>,
+    connections: Mutex<HashMap<PoolKey, Arc<CodexConnection>>>,
+    init_locks: Mutex<HashMap<PoolKey, Arc<tokio::sync::Mutex<()>>>>,
+    on_usage: Option<UsageCallback>,
+}
+
+impl PoolInner {
+    fn init_lock_for(&self, key: &PoolKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.init_locks.lock();
+        locks
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    fn evict_if_same(&self, key: &PoolKey, conn: &Arc<CodexConnection>) {
+        let mut map = self.connections.lock();
+        if let Some(existing) = map.get(key)
+            && Arc::ptr_eq(existing, conn)
+        {
+            map.remove(key);
+        }
+    }
+}
+
+/// Shared process pool managing live [`CodexConnection`]s according to ADR-001.
+#[derive(Clone)]
+pub struct CodexProcessPool {
+    inner: Arc<PoolInner>,
+}
+
+impl Default for CodexProcessPool {
+    fn default() -> Self {
+        Self::new(CodexPoolConfig::default())
+    }
+}
+
+impl CodexProcessPool {
+    /// Creates a process pool with the given configuration.
+    pub fn new(config: CodexPoolConfig) -> Self {
+        Self::with_usage_callback(config, None)
+    }
+
+    /// Creates a process pool with an optional callback invoked on rate-limit updates.
+    pub fn with_usage_callback(config: CodexPoolConfig, on_usage: Option<UsageCallback>) -> Self {
+        Self {
+            inner: Arc::new(PoolInner {
+                config: Mutex::new(config),
+                connections: Mutex::new(HashMap::new()),
+                init_locks: Mutex::new(HashMap::new()),
+                on_usage,
+            }),
+        }
+    }
+
+    /// Returns a snapshot of the current pool configuration.
+    pub fn config(&self) -> CodexPoolConfig {
+        self.inner.config.lock().clone()
+    }
+
+    /// Updates [`ProcessMode`] at runtime (`shared` <-> `perTask`) for subsequent sessions.
+    pub fn set_process_mode(&self, mode: ProcessMode) {
+        self.inner.config.lock().process_mode = mode;
+    }
+
+    /// Returns the number of live child processes currently tracked in the pool.
+    pub fn active_process_count(&self) -> usize {
+        self.inner
+            .connections
+            .lock()
+            .values()
+            .filter(|c| !c.is_closed())
+            .count()
+    }
+
+    /// Returns the first healthy live connection currently in the pool, if any.
+    pub fn any_live_connection(&self) -> Option<Arc<CodexConnection>> {
+        self.inner
+            .connections
+            .lock()
+            .values()
+            .find(|c| !c.is_closed())
+            .cloned()
+    }
+
+    /// Acquires a [`ConnectionLease`] for `(provider_id, launch, task_id)`, spawning and
+    /// initializing a new `codex app-server` child process when no matching healthy
+    /// connection exists.
+    pub async fn acquire(
+        &self,
+        provider_id: &str,
+        launch: &CodexLaunch,
+        task_id: &str,
+        raw_log_hint: &Path,
+    ) -> Result<ConnectionLease> {
+        let cfg = self.config();
+        let key = PoolKey::compute(provider_id, launch, cfg.process_mode, task_id);
+
+        if let Some(existing) = self.inner.connections.lock().get(&key).cloned()
+            && let Some(lease) = existing.try_acquire_lease()
+        {
+            return Ok(lease);
+        }
+
+        let init_lock = self.inner.init_lock_for(&key);
+        let _guard = init_lock.lock().await;
+
+        if let Some(existing) = self.inner.connections.lock().get(&key).cloned()
+            && let Some(lease) = existing.try_acquire_lease()
+        {
+            return Ok(lease);
+        }
+
+        let conn = self
+            .spawn_and_initialize(&key, launch, &cfg, raw_log_hint)
+            .await?;
+        let lease = conn.try_acquire_lease().ok_or_else(|| {
+            BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                "Newly spawned Codex process closed during startup",
+            )
+        })?;
+        self.inner.connections.lock().insert(key, Arc::clone(&conn));
+        Ok(lease)
+    }
+
+    /// Shuts down every pooled `codex app-server` child process and its process tree.
+    pub async fn shutdown_all(&self) {
+        let conns: Vec<Arc<CodexConnection>> = self
+            .inner
+            .connections
+            .lock()
+            .drain()
+            .map(|(_, c)| c)
+            .collect();
+        for conn in conns {
+            conn.shutdown_now().await;
+        }
+    }
+
+    async fn spawn_and_initialize(
+        &self,
+        key: &PoolKey,
+        launch: &CodexLaunch,
+        cfg: &CodexPoolConfig,
+        raw_log_hint: &Path,
+    ) -> Result<Arc<CodexConnection>> {
+        let process_log_path = derive_process_log_path(cfg, key, raw_log_hint);
+        let raw_log = RawLogRouter::new(process_log_path);
+
+        // Spawn pooled app-server in temp_dir rather than a task repo cwd so warm idle
+        // processes never hold Windows directory locks on temporary worktrees/repos.
+        let spawn_opts = SpawnOptions::new(
+            launch.program.clone(),
+            launch.args.clone(),
+            std::env::temp_dir(),
+            launch.env.clone(),
+        );
+        let process = spawn_agent_with_options(&spawn_opts)?;
+
+        let dispatcher = Arc::new(ConnectionDispatcher {
+            threads: Mutex::new(HashMap::new()),
+            raw_log: raw_log.clone(),
+            connection: OnceLock::new(),
+            on_usage: self.inner.on_usage.clone(),
+        });
+
+        let transport = CodexTransport::spawn(
+            process,
+            raw_log,
+            Arc::clone(&dispatcher) as Arc<dyn TransportHandler>,
+        )
+        .map_err(BraidError::from)?;
+
+        let conn = Arc::new(CodexConnection {
+            key: key.clone(),
+            transport,
+            initialize_response: OnceLock::new(),
+            request_timeout: cfg.request_timeout,
+            idle_timeout: cfg.idle_timeout,
+            shutdown_grace: cfg.shutdown_grace,
+            dispatcher: Arc::clone(&dispatcher),
+            leases: Mutex::new(LeaseState {
+                active_leases: 0,
+                idle_generation: 0,
+                shutting_down: false,
+            }),
+            pool: Arc::downgrade(&self.inner),
+        });
+        let _ = dispatcher.connection.set(Arc::downgrade(&conn));
+
+        let init_params = json!({
+            "clientInfo": {
+                "name": "braid",
+                "title": "Braid",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": {
+                "experimentalApi": true
+            }
+        });
+        let init_val = match conn
+            .transport
+            .request(
+                "initialize",
+                init_params,
+                Some(cfg.request_timeout),
+                Some(LogTarget::Process),
+            )
+            .await
+        {
+            Ok(val) => val,
+            Err(err) => {
+                conn.shutdown_now().await;
+                return Err(BraidError::from(err));
+            }
+        };
+
+        let init_resp: InitializeResponse = serde_json::from_value(init_val).unwrap_or_default();
+        if let Err(err) = conn
+            .transport
+            .notify("initialized", json!({}), Some(LogTarget::Process))
+        {
+            conn.shutdown_now().await;
+            return Err(BraidError::from(err));
+        }
+        let _ = conn.initialize_response.set(init_resp);
+
+        info!(
+            provider = %key.provider_id,
+            signature = %key.signature,
+            pid = ?conn.pid(),
+            "Initialized pooled Codex app-server process"
+        );
+        Ok(conn)
+    }
+}
+
+fn derive_process_log_path(cfg: &CodexPoolConfig, key: &PoolKey, raw_log_hint: &Path) -> PathBuf {
+    let dir = cfg
+        .process_log_dir
+        .clone()
+        .or_else(|| {
+            raw_log_hint
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    let safe_provider: String = key
+        .provider_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let suffix = Ulid::generate();
+    dir.join(format!(
+        "_process-{safe_provider}-{}-{suffix}.jsonl",
+        &key.signature[..8.min(key.signature.len())]
+    ))
+}
+
+fn summarize_skill_description(raw: &str, max_chars: usize) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out = String::new();
+    for (idx, ch) in first_line.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pool_key_shares_identical_launches_and_isolates_full_auto_and_per_task() {
+        let base = CodexLaunch {
+            program: PathBuf::from("codex.exe"),
+            args: vec!["app-server".into(), "--stdio".into()],
+            env: vec![("A".into(), "1".into()), ("B".into(), "2".into())],
+        };
+        let reordered_env = CodexLaunch {
+            program: PathBuf::from("codex.exe"),
+            args: vec!["app-server".into(), "--stdio".into()],
+            env: vec![("B".into(), "2".into()), ("A".into(), "1".into())],
+        };
+        let full_auto = CodexLaunch {
+            program: PathBuf::from("codex.exe"),
+            args: vec![
+                "app-server".into(),
+                "--stdio".into(),
+                "-c".into(),
+                "approval_policy=\"never\"".into(),
+                "-c".into(),
+                "sandbox_mode=\"danger-full-access\"".into(),
+            ],
+            env: vec![("A".into(), "1".into()), ("B".into(), "2".into())],
+        };
+
+        assert_eq!(
+            PoolKey::compute("codex", &base, ProcessMode::Shared, "t1"),
+            PoolKey::compute("codex", &reordered_env, ProcessMode::Shared, "t2")
+        );
+        assert_ne!(
+            PoolKey::compute("codex", &base, ProcessMode::Shared, "t1"),
+            PoolKey::compute("codex", &full_auto, ProcessMode::Shared, "t3")
+        );
+        assert_ne!(
+            PoolKey::compute("codex", &base, ProcessMode::PerTask, "t1"),
+            PoolKey::compute("codex", &base, ProcessMode::PerTask, "t2")
+        );
+    }
+}
