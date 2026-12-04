@@ -11,7 +11,9 @@
 | W1 | 5 | WP-02、WP-10、WP-12、WP-15、WP-19 | W0 两个分支合并到 main |
 | W2 | 6（可分两批，每批 3 个） | WP-11、WP-13、WP-16、WP-17、WP-20、WP-21 | W1 全部合并 |
 | W3 | 2 | WP-14、WP-18 | W2 全部合并 |
-| W4 | 1 | WP-23 | W3 全部合并 |
+| W4 | 1 | WP-23 | W3 全部合并（M1 已完成） |
+| W5-A | 5 | WP-30、WP-31、WP-32、WP-33、WP-35 | M1 已合并 |
+| W5-B | 1 | WP-34 | WP-30、WP-31 合并后（避免与 WP-31 冲突 session.rs，且需 agy+Codex 双机恢复验收） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -47,6 +49,12 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-14 | `d:\proj\Braid-wp14` | `wp/14-bridge` |
 | WP-18 | `d:\proj\Braid-wp18` | `wp/18-approvals` |
 | WP-23 | `d:\proj\Braid-wp23` | `wp/23-m1-integration` |
+| WP-30 | `d:\proj\Braid-wp30` | `wp/30-codex` |
+| WP-31 | `d:\proj\Braid-wp31` | `wp/31-worktree` |
+| WP-32 | `d:\proj\Braid-wp32` | `wp/32-board` |
+| WP-33 | `d:\proj\Braid-wp33` | `wp/33-usage` |
+| WP-34 | `d:\proj\Braid-wp34` | `wp/34-resume` |
+| WP-35 | `d:\proj\Braid-wp35` | `wp/35-review` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -496,4 +504,136 @@ M1 全部功能工作包（W0–W3）均已合并，只开这 1 个会话完成 
 3. 真实场景回归：至少在 2 个真实仓库（其中 1 个为本仓库的临时克隆副本，另 1 个为含中文空格路径的临时仓库）各完成 1 个真实开发任务。
 4. 5 并发 agy 任务压力测试：验证共享进程池行为，实测记录 CPU、Braid 自身内存（不含 agent 进程，目标空闲 ≤ 250MB）、任务切换耗时（目标 < 100ms）与 UI 帧率。
 5. 核对 WP-13 的 agy fixtures 与本次实测是否一致，如有漂移用录制工具更新并同步确认 mock 回放与 reducer 快照通过。
+```
+
+## 10. W5-A 提示词（M2 首批 5 个并行会话，直接复制）
+
+M2 共 6 个工作包，为避免同时修改 `crates/braid-core/src/session.rs` 且保证并发数不超过 5，分两批推进：
+- **W5-A（现在开这 5 个）**：WP-30、WP-31、WP-32、WP-33、WP-35，文件边界已完全切开。
+- **W5-B（等 WP-30、WP-31 合并后开）**：WP-34（会话恢复、崩溃恢复、并发上限，顺带做 agy + Codex 双机恢复验收）。
+
+### WP-30 Codex Provider（工作区 `d:\proj\Braid-wp30`）
+
+```text
+你负责 Braid 项目的工作包 WP-30（Codex Provider）。
+当前工作区是该工作包专用的 git worktree，分支 wp/30-codex，已基于最新 main（M1 已验收通过）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 5 节：5.1 共享进程池 ADR-001、5.2、5.3）、docs/tasks/WP-30-provider-codex.md。
+2. 阅读参考实现与交接说明：docs/handoff/WP-12.md、docs/handoff/WP-13.md、docs/handoff/WP-14.md，浏览 crates/braid-core/src/process.rs 与 crates/braid-provider-agy/src/。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件（crates/braid-provider-codex/**、fixtures/sessions/codex-*.jsonl、fixtures/raw/codex-*.jsonl）。
+- 不要改 braid-protocol、packages/protocol-ts、任何前端文件、或 apps/desktop/src-tauri/**（W5 另有 4 个会话并行）。把 src-tauri/src/state.rs 注册 CodexProvider 与退出清理的代码片段写进 handoff，由合并者统一接入。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 crates/braid-provider-codex/MAPPING.md 与 docs/handoff/WP-30.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 本机已核实安装 codex-cli 0.173.0（%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe）。第一步先运行 `codex app-server generate-json-schema --out crates/braid-provider-codex/schema` 入库，再据此写 MAPPING.md 并锁定最低兼容版本。
+- 复用 braid_core::process（Windows CREATE_NO_WINDOW + Job Object 整棵进程树回收）与共享进程池思路（ADR-001，支持 processMode: "shared" | "perTask" 及 running-time set_config）。
+- 按 WP-33 约定，Codex 的 rate limit / 配额通过已有 TaskEvent::UsageUpdated（与 Provider::usage()）输出，供 WP-33 统一展示。
+- 真机测试标 #[ignore]，使用系统临时目录的一次性 git 仓库与便宜模型控制配额；不要改 Braid 仓库，不要登出我的 Codex 账号。
+- 录制的 fixtures/sessions/codex-*.jsonl 必须符合 fixtures/README.md 的 FixtureStep 格式，且能被 braid-provider-mock 与前端 transcript reducer 反序列化。
+```
+
+### WP-31 worktree 隔离与合并（工作区 `d:\proj\Braid-wp31`）
+
+```text
+你负责 Braid 项目的工作包 WP-31（worktree 隔离与合并）。
+当前工作区是该工作包专用的 git worktree，分支 wp/31-worktree，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 8.2 节 worktree 与第 6.1 节 worktree_* 命令）、docs/03-ui-design.md（4.3、4.6、4.7）、docs/tasks/WP-31-worktree.md。
+2. 阅读交接说明：docs/handoff/WP-11.md、docs/handoff/WP-14.md、docs/handoff/WP-17.md、docs/handoff/WP-19.md、docs/handoff/WP-20.md。
+3. 查看 crates/braid-core/src/core.rs 中已有的 worktree_merge/discard/commit 存根（apps/desktop/src-tauri/src/commands/worktree.rs 已委托给 BraidCore）及 apps/desktop/src/features/changes/ChangesPanel.tsx 第 449–463 行。
+4. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 负责范围：crates/braid-git/src/worktree.rs（及 lib.rs 导出）、crates/braid-core/src/worktree.rs（及 lib.rs、session.rs 中 create_task/delete_task 与同目录冲突 Notice 接入、core.rs 中 370–390 行 worktree_* 实现）、apps/desktop/src/features/changes/WorktreeBar.tsx（及 worktree 相关测试/样式）、apps/desktop/src/features/composer/NewTaskView.tsx（打开独立 worktree 开关）、apps/desktop/src/features/conversation/ConversationHeader.tsx（分支胶囊展示 worktree 详情）。
+- 严禁修改 braid-protocol、packages/protocol-ts、lib/ipc/**（WP-32 正在做 v1.2 契约追加）；不要改 ChangesPanel.tsx（WP-35 正在改它，请将 WorktreeBar 写为独立组件并在 handoff 给出替换 ChangesPanel.tsx 449–463 行的 3 行接入代码）；不要改 braid-core/src/diff.rs（WP-35 负责）。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-31.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 合并策略（noFf / squash）由 WorktreeBar 合并确认弹窗中让用户选择并直接传入已冻结的 api.worktreeMerge(taskId, strategy)，提交信息在提交弹窗填写并传入 api.worktreeCommit(taskId, message)，无需改动 Settings 契约。
+- worktree 目录落在 %LOCALAPPDATA%\Braid\worktrees\<repo名>-<hash8>\<task-slug>（Windows 兼容中文与空格路径），分支名 braid/<task-slug>。
+- 同一目录同时存在多个非 worktree 运行中任务时，通过 EventBus 发出 TaskEvent::Notice 提醒（FR-PAR-02）。
+- 重点单测/集成测试：3 个 worktree 并行修改同一文件互不污染；无冲突合并与有冲突安全停止（不破坏源工作区）；丢弃清理目录与分支；中文空格路径。
+```
+
+### WP-32 看板、全局状态、通知、搜索（工作区 `d:\proj\Braid-wp32`）
+
+```text
+你负责 Braid 项目的工作包 WP-32（看板、全局状态、通知、搜索）。
+当前工作区是该工作包专用的 git worktree，分支 wp/32-board，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 6、7、10 节）、docs/03-ui-design.md（重点 4.8 看板、4.12 命令面板、8 通知）、docs/tasks/WP-32-board.md，并打开 docs/ui/mockup.html 对照「看板」视图。
+2. 阅读交接说明：docs/handoff/WP-10.md、docs/handoff/WP-14.md、docs/handoff/WP-15.md、docs/handoff/WP-16.md、docs/handoff/WP-18.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 本工作包是 W5-A 中**唯一**允许做契约兼容追加的工作包（按 02-architecture.md 第 10 节记录 docs/contracts/CHANGELOG.md v1.2，并运行 pnpm gen:types 保持绑定一致）：
+  - 可兼容追加：Task.last_activity: Option<String>（带 #[serde(default)]）、SearchHit DTO 与 task_search(query, workspaceId?, limit?) IPC 命令（同步补齐 lib/ipc/{types,tauri,mock}.ts）。
+  - 不要修改 Settings 契约；通知按类型开关先在 features/notifications 内使用 localStorage 持久化并提供开关 UI/API。
+- 负责范围：crates/braid-store/{migrations/0002_search_fts.sql, src/search.rs, src/lib.rs, src/tasks.rs, src/events.rs}、crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src-tauri/src/commands/{search.rs, mod.rs}、apps/desktop/src/lib/ipc/**、apps/desktop/src/features/{board/**, notifications/**, palette/**}。
+- 严禁修改 crates/braid-core/src/{session.rs, core.rs, diff.rs}（WP-31 与 WP-35 正在改）和 apps/desktop/src/features/{changes, composer, sidebar, conversation}/**；commands/search.rs 直接调用 state.core().store().search(...) 即可。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-32.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- BoardView 按列（运行中 / 待审批 / 待查看 / 空闲 / 失败）与紧凑表格视图切换，支持 Workspace 与 Provider 筛选；待审批卡片复用 useApprovalsStore，卡片最新进度优先取 transcript store 的 useLastActivityText(taskId)，未加载时回退 Task.lastActivity。
+- 桌面通知监听任务完成 / 需审批 / 失败且窗口失焦（注意核对 apps/desktop/src-tauri/src/events.rs 已有失焦通知逻辑，避免重复弹出，可在前端负责点击通知/窗口聚焦与任务跳转以及类型开关）。
+- FTS5 索引覆盖任务标题、用户输入与 agent 消息文本；补齐 1 万条消息搜索 < 100ms 性能单测并在 handoff 记录实测值。
+- 命令面板 `#` 前缀下同时匹配任务标题与内容搜索结果，选中后打开对应任务。
+```
+
+### WP-33 配额与用量（工作区 `d:\proj\Braid-wp33`）
+
+```text
+你负责 Braid 项目的工作包 WP-33（配额与用量）。
+当前工作区是该工作包专用的 git worktree，分支 wp/33-usage，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点 ProviderUsage、UsageItem、UsageUpdated、provider_usage）、docs/03-ui-design.md（4.2 侧栏底部 Provider 状态点、4.4 轮次分隔 token）、docs/tasks/WP-33-usage.md。
+2. 阅读交接说明：docs/handoff/WP-13.md（特别看 WP-33 说明）、docs/handoff/WP-15.md、docs/handoff/WP-16.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 负责范围：crates/braid-provider-agy/src/usage.rs（新增）与 crates/braid-provider-agy/src/lib.rs（接入 usage() 并将 capabilities.usage 置 true）、fixtures/raw/agy-usage.json（新增）、apps/desktop/src/features/usage/**（新增）、apps/desktop/src/features/sidebar/Sidebar.tsx（底部 Provider 状态点接入配额悬浮卡片与阈值色）。
+- 严禁修改 braid-protocol、packages/protocol-ts、crates/braid-core/**、crates/braid-provider-codex/**、apps/desktop/src/app/**（所需 ProviderUsage / UsageUpdated / providerUsage 契约与 useProvidersStore.loadUsage 已全部就绪）。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-33.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 已在本机核实 `agy usage --json` 可直接返回结构化 JSON：`command.data.groups[].buckets[]`，每个 bucket 包含 `id`、`name`、`window`（`weekly`/`5h`）、`remaining_fraction`（0..1）、`reset_time`（ISO8601）与 `description`。
+- **关键换算**：`remaining_fraction` 是剩余比例，不是已用比例！请换算 `used_percent = ((1.0 - remaining_fraction) * 100.0).clamp(0.0, 100.0)`，避免把高余量误判成告警。先录制一份脱敏样例到 fixtures/raw/agy-usage.json 再写解析单测。
+- Codex 的 rate limit 由 WP-30 通过 TaskEvent::UsageUpdated 与 provider_usage 产出，前端订阅 onTaskEvent 的 usageUpdated 与定时刷新（每 5 分钟及任意任务 turnCompleted 后触发，节流避免风暴）统一更新 useProvidersStore 的 usage 即可。
+- 用量阈值视觉：任意 bucket usedPercent ≥ 80% 状态点变黄（--status-approval），≥ 95% 变红（--status-error）；悬浮卡片展示各组配额进度条与重置倒计时。
+- 核对 WP-16 会话轮次分隔中的 token 显示是否满足 FR-CNV-08，无需改动则记录核对结论即可。
+```
+
+### WP-35 全屏审阅与按文件回滚（工作区 `d:\proj\Braid-wp35`）
+
+```text
+你负责 Braid 项目的工作包 WP-35（全屏审阅与按文件回滚）。
+当前工作区是该工作包专用的 git worktree，分支 wp/35-review，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 6.1 节 file_revert、第 8.1 节）、docs/03-ui-design.md（4.6 Changes 面板、4.8/第 6 节快捷键 J/K 与 Ctrl+Shift+R）、docs/tasks/WP-35-review-revert.md。
+2. 阅读交接说明：docs/handoff/WP-11.md、docs/handoff/WP-14.md、docs/handoff/WP-15.md、docs/handoff/WP-20.md（重点 CodeViewer / DiffViewer 用法）。
+3. 查看 crates/braid-core/src/diff.rs（第 231 行已有 file_revert 基础实现）、apps/desktop/src-tauri/src/commands/file.rs（已桥接 file_revert）与 apps/desktop/src/features/changes/ChangesPanel.tsx。
+4. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 负责范围：apps/desktop/src/features/changes/ReviewView.tsx、apps/desktop/src/features/changes/review/**（新增）、apps/desktop/src/features/changes/ChangesPanel.tsx（在文件行悬浮添加回滚按钮与二次确认弹窗）、crates/braid-core/src/diff.rs（补齐运行中禁止回滚校验，及在 core.rs 第 361–363 行或 diff.rs 中回滚成功后发 TaskEvent::Notice）。
+- 严禁修改 ChangesPanel.tsx 第 449–463 行的 worktree footer 区域（留给 WP-31 合并接入），不要修改 crates/braid-core/src/session.rs、core.rs 第 365 行之后的 worktree 存根、braid-protocol 或 packages/protocol-ts。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-35.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- ReviewView：左侧按目录折叠的文件树（显示 A/M/D/R 状态与 +/- 行数）、右侧大尺寸 DiffViewer（支持统一/并排切换，直接复用 components/code）；顶部「整个任务 / 第 N 轮」切换（用 stores/transcript 的 useTurns）与「回滚此文件」「返回」按钮；快捷键 J/K 切换文件、`[`/`]` 切换轮次范围、Esc 返回主界面（注意在弹窗打开或输入焦点时避免误触）。
+- 回滚安全：运行中（running / starting / awaitingApproval）的任务在前端禁用回滚按钮且后端 file_revert 返回 conflict 错误；二次确认弹窗清晰展示文件路径与将丢失的 +N / -M 行数；回滚成功后发 Notice 事件进会话流，并立即刷新 Changes 与 ReviewView 文件列表。
+- 补齐后端集成测试（运行中拒绝回滚、回滚新增文件删除之、回滚修改文件恢复原内容、会话收到 Notice）与前端单测（目录树折叠、J/K/`[`/`]`/Esc 快捷键、回滚确认与禁用态）。
 ```

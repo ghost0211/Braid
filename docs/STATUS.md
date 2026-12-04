@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1 已完成并验收通过（2026-12-04），W0–W4 共 16 个工作包全部合入 main，M1 全部 35 项 P0 需求通过（详情见 [handoff/WP-23.md](./handoff/WP-23.md)）。下一步待用户确认：推送 M1 到远端，或进入 M2（W5：WP-30 ~ WP-35）。
+M1 已完成并推送远端（`776f619`）。M2 / W5-A 进行中：WP-30、WP-31、WP-32、WP-33、WP-35 共 5 个并行会话；WP-34 排在 W5-B（待 WP-30、WP-31 合并后开，避免与 WP-31 冲突 `session.rs` 并支持 agy + Codex 双机恢复验收）。
 
 M1 验收关键实测：正式前端打包冷启动 822 ms（≤ 2s）、空闲私有工作集 163.10 MB（≤ 250MB）、任务切换平均 29.88 ms / 最大 39.1 ms（< 100ms）、5 并发真实 agy 任务共享 1 个进程 0 串台且退出后 0 残留。
 
@@ -31,12 +31,12 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-14 | Tauri 桥接与真实 API | W3 | 已合并 | wp/14-bridge | 43 命令 + 4 事件 + v1.1 兼容追加，真机 WebView2 + agy 验证通过 |
 | WP-18 | 审批 | W3 | 已合并 | wp/18-approvals | ApprovalCard、ApprovalBadge、ApprovalInbox 与全局审批 store |
 | WP-23 | M1 联调与验收 | W4 | 已合并 | wp/23-m1-integration | M1 35/35 P0 通过，修复 6 项跨模块问题，性能全部达标 |
-| WP-30 | Codex Provider | W5 | 未开始 | | |
-| WP-31 | worktree 隔离与合并 | W5 | 未开始 | | |
-| WP-32 | 看板、全局状态、通知、搜索 | W5 | 未开始 | | |
-| WP-33 | 配额与用量 | W5 | 未开始 | | |
-| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5 | 未开始 | | |
-| WP-35 | 全屏审阅与按文件回滚 | W5 | 未开始 | | |
+| WP-30 | Codex Provider | W5-A | 进行中 | wp/30-codex | codex-cli 0.173.0，不改 src-tauri |
+| WP-31 | worktree 隔离与合并 | W5-A | 进行中 | wp/31-worktree | 独立 WorktreeBar，不改 ChangesPanel |
+| WP-32 | 看板、全局状态、通知、搜索 | W5-A | 进行中 | wp/32-board | W5-A 唯一契约 v1.2 兼容追加 |
+| WP-33 | 配额与用量 | W5-A | 进行中 | wp/33-usage | agy usage --json（remaining_fraction 换算） |
+| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 未开始 | | 待 WP-30、WP-31 合并后启动 |
+| WP-35 | 全屏审阅与按文件回滚 | W5-A | 进行中 | wp/35-review | 补运行态校验、Notice 与 ReviewView |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
