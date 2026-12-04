@@ -42,10 +42,13 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   const main = screen.getByRole("main");
   expect(main.dataset.ipc).toBe("mock");
   const sidebar = screen.getByRole("complementary", { name: "任务侧栏" });
-  const login = await within(sidebar).findByRole("button", {
-    name: "重构登录流程支持 OTP",
+  // 数据来自 WP-02 mockApi 预置：置顶任务排在侧栏第一位。
+  const pinned = await within(sidebar).findByRole("button", {
+    name: "登录流程补充 OTP 校验",
   });
-  expect(login.getAttribute("aria-current")).toBe("true");
+  const migration = within(sidebar).getByRole("button", {
+    name: "运行数据库迁移预检脚本",
+  });
   expect(
     screen.getByRole("tab", { name: "Changes" }).getAttribute("aria-selected"),
   ).toBe("true");
@@ -62,18 +65,18 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   });
   expect(screen.getByRole("tabpanel").textContent).toContain("FilesPanel");
   fireEvent.keyDown(window, { key: "1", ctrlKey: true });
-  expect(
-    within(sidebar)
-      .getByRole("button", { name: "修复 CI 构建失败" })
-      .getAttribute("aria-current"),
-  ).toBe("true");
+  await waitFor(() => expect(pinned.getAttribute("aria-current")).toBe("true"));
 
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   const dialog = await screen.findByRole("dialog", { name: "命令面板" });
   const search = within(dialog).getByRole("combobox");
-  fireEvent.change(search, { target: { value: "#登录" } });
-  fireEvent.click(within(dialog).getByRole("option", { name: /重构登录流程/ }));
-  await waitFor(() => expect(login.getAttribute("aria-current")).toBe("true"));
+  fireEvent.change(search, { target: { value: "#数据库" } });
+  fireEvent.click(
+    within(dialog).getByRole("option", { name: /运行数据库迁移预检脚本/ }),
+  );
+  await waitFor(() =>
+    expect(migration.getAttribute("aria-current")).toBe("true"),
+  );
 
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   const commands = await screen.findByRole("dialog", { name: "命令面板" });

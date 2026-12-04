@@ -269,3 +269,147 @@ W1 的完整提示词已展开在第 6 节，可直接复制。其他波次按�
 - 断言快照前后用户的 index 与 git status 完全不变。
 - WP-12 与你同时开发 braid-core::process，你这里先在本 crate 内设置 CREATE_NO_WINDOW，不要依赖它。
 ```
+
+## 7. W2 提示词（直接复制）
+
+六个会话互不依赖，可以同时开。WP-11、WP-13 是 Rust，其余四个是前端。
+
+前端三个会话（WP-16、WP-17、WP-20）有一处交叉：Composer 的 `/` 命令、Plan 面板、Changes 的轮次列表都需要读会话事件，而 transcript store 由 WP-16 同时开发。约定如下：
+- WP-16 在 `stores/transcript.ts` 导出这几个 hook：`useAvailableCommands(taskId)`、`useLatestPlan(taskId)`、`useTurns(taskId)`、`usePendingPermissions(taskId)`、`useLastActivityText(taskId)`。
+- WP-17、WP-20 在自己的 feature 目录里写同名的临时实现（文件名 `transcript-shim.ts`，直接用 `api.taskEvents` 与 `api.onTaskEvent` 做最小实现），合并时由协调会话替换成 WP-16 的正式实现。
+
+### WP-11 Core（工作区 `d:\proj\Braid-wp11`）
+
+```text
+你负责 Braid 项目的工作包 WP-11（核心会话管理）。
+当前工作区是该工作包专用的 git worktree，分支 wp/11-core，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 4.2、5、7、8 节）、docs/tasks/WP-11-core.md。
+2. 阅读交接说明：docs/handoff/WP-01.md、docs/handoff/WP-02.md、docs/handoff/WP-10.md、docs/handoff/WP-19.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型、Provider trait）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-11.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- braid-core 不依赖 braid-acp 或任何具体 Provider，只面向 Provider trait；集成测试用 MockProvider::new().with_speed(1000.0)。
+- 事件先 store.events().append 拿到信封，再广播；任务运行时字段用 tasks().update_runtime（见 WP-10 handoff）。
+- 每轮开始 snapshot 记 baseline，结束 snapshot 记 end_tree；同一操作里需要多次 diff 时先 snapshot 再传 DiffTarget::Tree（见 WP-19 handoff）。
+- MockProvider 的 respond_permission 不会发 PermissionResolved，由 ApprovalBroker 统一发出。
+- BraidCore 门面方法与 02-architecture.md 第 6.1 节一一对应，方便 WP-14 薄桥接。
+```
+
+### WP-13 agy（工作区 `d:\proj\Braid-wp13`）
+
+```text
+你负责 Braid 项目的工作包 WP-13（agy Provider）。
+当前工作区是该工作包专用的 git worktree，分支 wp/13-agy，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 第 5 节、docs/tasks/WP-13-provider-agy.md、docs/research/agy-acp.md。
+2. 阅读交接说明：docs/handoff/SP-01.md、docs/handoff/WP-12.md（重点 AcpFlavor、configure_session、env_remove、进程池用法）。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；需要改 braid-acp 时先停下来告诉我，不要直接改。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-13.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 本机 agy 已更新到 1.5.24，开工时先 agy --version 确认，任务卡中的事实若与实测不符以实测为准并记录。
+- 真机测试标 #[ignore]；在系统临时目录的一次性 git 仓库中运行，使用便宜模型和简短提示控制配额。
+- 不要登出我的 agy 账号。
+```
+
+### WP-16 会话视图（工作区 `d:\proj\Braid-wp16`）
+
+```text
+你负责 Braid 项目的工作包 WP-16（会话视图）。
+当前工作区是该工作包专用的 git worktree，分支 wp/16-conversation，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md（重点 4.3、4.4）、docs/tasks/WP-16-conversation.md，并在浏览器打开 docs/ui/mockup.html 对照。
+2. 阅读交接说明：docs/handoff/WP-02.md、docs/handoff/WP-15.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-16.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 这是用户停留最久的界面，优先保证 long.jsonl（5000 条）的滚动性能与流式跟随体验；reducer 必须是纯函数并有充分单测。
+- stores/transcript.ts 必须导出 useAvailableCommands、useLatestPlan、useTurns、usePendingPermissions、useLastActivityText 五个 hook，WP-17、WP-20、WP-18、WP-32 会用到，签名写进 handoff。
+- 审批条目渲染 features/approvals 导出的 ApprovalCard（目前是占位，WP-18 实现），把需要传入的 props 写进 handoff。
+- 基础组件与 ui store 用法见 WP-15 handoff；不要改 app/ 下的文件。
+```
+
+### WP-17 输入框（工作区 `d:\proj\Braid-wp17`）
+
+```text
+你负责 Braid 项目的工作包 WP-17（输入框与新建任务页）。
+当前工作区是该工作包专用的 git worktree，分支 wp/17-composer，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md（重点 4.5、4.7）、docs/tasks/WP-17-composer.md，并在浏览器打开 docs/ui/mockup.html 的"新建任务"视图对照。
+2. 阅读交接说明：docs/handoff/WP-02.md、docs/handoff/WP-15.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-17.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- `/` 命令列表需要 useAvailableCommands(taskId)，该 hook 由 WP-16 同时开发。请在 features/composer/transcript-shim.ts 写同名临时实现（用 api.taskEvents 与 api.onTaskEvent 找最新的 commandsAvailable 事件），合并时会替换。
+- worktree 开关在 M1 隐藏；队列与草稿逻辑要有单测。
+- 基础组件与 store 用法见 WP-15 handoff；不要改 app/ 下的文件。
+```
+
+### WP-20 右面板（工作区 `d:\proj\Braid-wp20`）
+
+```text
+你负责 Braid 项目的工作包 WP-20（右面板 Changes / Plan / Files / Info）。
+当前工作区是该工作包专用的 git worktree，分支 wp/20-panels，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md（重点 4.6）、docs/tasks/WP-20-changes-panel.md，并在浏览器打开 docs/ui/mockup.html 对照右侧面板。
+2. 阅读交接说明：docs/handoff/WP-02.md、docs/handoff/WP-15.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-20.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- Plan 面板需要 useLatestPlan(taskId)，Changes 的轮次切换需要 useTurns(taskId)，这两个 hook 由 WP-16 同时开发。请在 features/changes/transcript-shim.ts 写同名临时实现（用 api.taskEvents 与 api.onTaskEvent），PlanPanel 从这里导入，合并时会替换。
+- CodeViewer 与 DiffViewer 封装成可复用组件放 components/code/，用法写进 handoff。
+- mock 数据：task-idle-unread 与 /mock tool-heavy 关联 3 个文件的 diff，fileRead 支持文本、二进制与越界报错（见 WP-02 handoff）。
+- 不要改 app/ 下的文件。
+```
+
+### WP-21 设置与引导（工作区 `d:\proj\Braid-wp21`）
+
+```text
+你负责 Braid 项目的工作包 WP-21（设置与首次启动引导）。
+当前工作区是该工作包专用的 git worktree，分支 wp/21-settings，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md（重点 4.10、4.11、5、6）、docs/tasks/WP-21-settings-onboarding.md。
+2. 阅读交接说明：docs/handoff/WP-01.md、docs/handoff/WP-02.md、docs/handoff/WP-15.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-21.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 设置读写走 WP-15 的 useSettingsStore；Provider 卡片里的"进程模式（共享 / 每任务独立）"读写 provider_configs.config_json.processMode（见 02-architecture.md 5.1）。
+- 后端尚未提供的 command（如 provider 配置读写）不要自己加到契约里，列在 handoff 中交给 WP-14；mock 下先用本地状态模拟。
+- 启动是否进入引导的判断导出为 shouldShowOnboarding()，WP-15 的 bootstrap 会在合并时接入，不要改 app/ 下的文件。
+```
