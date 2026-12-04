@@ -1,0 +1,649 @@
+//! Workspace registration, cached `.gitignore`-aware file search, and external launchers.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use braid_git::Git;
+use braid_protocol::{TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget};
+use braid_store::Store;
+use ignore::WalkBuilder;
+use parking_lot::RwLock;
+use ulid::Ulid;
+
+use crate::error::{BraidError, Result};
+use crate::session::SessionManager;
+use crate::support::{map_store_error, now_ms, paths_equal, strip_windows_verbatim};
+
+/// Maximum number of files indexed per workspace for `@` file search.
+pub const MAX_INDEXED_FILES: usize = 50_000;
+/// In-memory file list cache TTL.
+const FILE_INDEX_TTL: Duration = Duration::from_secs(30);
+
+struct CachedFileIndex {
+    files: Arc<Vec<String>>,
+    indexed_at: Instant,
+}
+
+/// Manages local project workspaces, file search indexing, and external app launchers.
+pub struct WorkspaceService {
+    store: Store,
+    git: Option<Git>,
+    file_cache: RwLock<HashMap<WorkspaceId, CachedFileIndex>>,
+}
+
+impl WorkspaceService {
+    /// Creates a workspace service backed by `store` and optional `git`.
+    pub(crate) fn new(store: Store, git: Option<Git>) -> Self {
+        Self {
+            store,
+            git,
+            file_cache: RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Lists all registered workspaces in creation order.
+    pub async fn list(&self) -> Result<Vec<Workspace>> {
+        self.store
+            .workspaces()
+            .list()
+            .await
+            .map_err(map_store_error)
+    }
+
+    /// Validates a local directory, detects whether it is a Git repository, and registers it.
+    pub async fn add(&self, raw_path: &str) -> Result<Workspace> {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                "Workspace path cannot be empty",
+            ));
+        }
+
+        let metadata = tokio::fs::metadata(trimmed).await.map_err(|err| {
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Workspace path '{trimmed}' does not exist: {err}"),
+            )
+        })?;
+        if !metadata.is_dir() {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Workspace path '{trimmed}' is not a directory"),
+            ));
+        }
+
+        let canonical = tokio::fs::canonicalize(trimmed).await.map_err(|err| {
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Failed to resolve workspace path '{trimmed}': {err}"),
+            )
+        })?;
+        let normalized = strip_windows_verbatim(canonical);
+
+        let existing = self.list().await?;
+        if existing
+            .iter()
+            .any(|ws| paths_equal(Path::new(&ws.path), &normalized))
+        {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("Workspace '{}' is already registered", normalized.display()),
+            ));
+        }
+
+        let is_git = match &self.git {
+            Some(git) => git.is_repo(&normalized).await,
+            None => normalized.join(".git").exists(),
+        };
+
+        let name = normalized
+            .file_name()
+            .map(|os| os.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| normalized.to_string_lossy().into_owned());
+
+        let default_provider = self
+            .store
+            .settings()
+            .get()
+            .await
+            .map_err(map_store_error)?
+            .default_provider;
+
+        let workspace = Workspace {
+            id: Ulid::generate().to_string(),
+            name,
+            path: normalized.to_string_lossy().into_owned(),
+            is_git,
+            default_provider,
+            created_at: now_ms(),
+        };
+
+        self.store
+            .workspaces()
+            .insert(&workspace)
+            .await
+            .map_err(map_store_error)?;
+        Ok(workspace)
+    }
+
+    /// Removes a workspace after shutting down and deleting all tasks belonging to it.
+    pub async fn remove(&self, workspace_id: &str, sessions: &SessionManager) -> Result<()> {
+        let _ = self.get(workspace_id).await?;
+
+        let tasks = sessions
+            .list_tasks(Some(TaskFilter {
+                workspace_id: Some(workspace_id.to_owned()),
+                provider: None,
+                status: None,
+                archived: None,
+                query: None,
+            }))
+            .await?;
+
+        for task in tasks {
+            sessions.delete_task(&task.id).await?;
+        }
+
+        self.file_cache.write().remove(workspace_id);
+        self.store
+            .workspaces()
+            .delete(workspace_id)
+            .await
+            .map_err(map_store_error)?;
+        Ok(())
+    }
+
+    /// Searches workspace files respecting `.gitignore`, with an in-memory index capped at 50k files.
+    pub async fn search_files(
+        &self,
+        workspace_id: &str,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        let workspace = self.get(workspace_id).await?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let files = self.get_or_index_files(&workspace).await?;
+        let needle = query.trim();
+        let max = limit as usize;
+
+        if needle.is_empty() {
+            return Ok(files.iter().take(max).cloned().collect());
+        }
+
+        let mut scored: Vec<(i32, &str)> = files
+            .iter()
+            .filter_map(|path| fuzzy_score(path, needle).map(|score| (score, path.as_str())))
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.len().cmp(&b.1.len()))
+                .then_with(|| a.1.cmp(b.1))
+        });
+
+        Ok(scored
+            .into_iter()
+            .take(max)
+            .map(|(_, path)| path.to_owned())
+            .collect())
+    }
+
+    /// Invalidates the cached file index for a workspace.
+    pub fn invalidate_file_cache(&self, workspace_id: &str) {
+        self.file_cache.write().remove(workspace_id);
+    }
+
+    /// Opens the workspace directory in an external editor, file explorer, or terminal.
+    pub async fn open_external(
+        &self,
+        workspace_id: &str,
+        target: WorkspaceOpenTarget,
+    ) -> Result<()> {
+        let workspace = self.get(workspace_id).await?;
+        let path = PathBuf::from(&workspace.path);
+        let metadata = tokio::fs::metadata(&path).await.map_err(|err| {
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                format!(
+                    "Workspace directory '{}' is unavailable: {err}",
+                    workspace.path
+                ),
+            )
+        })?;
+        if !metadata.is_dir() {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Workspace path '{}' is not a directory", workspace.path),
+            ));
+        }
+
+        let editor_pref = if target == WorkspaceOpenTarget::Editor {
+            self.store
+                .settings()
+                .get()
+                .await
+                .map_err(map_store_error)?
+                .external_editor
+        } else {
+            None
+        };
+
+        tokio::task::spawn_blocking(move || spawn_external(&path, target, editor_pref))
+            .await
+            .map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("External launcher task panicked: {err}"),
+                )
+            })?
+    }
+
+    async fn get(&self, workspace_id: &str) -> Result<Workspace> {
+        self.store
+            .workspaces()
+            .get(workspace_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Workspace '{workspace_id}' not found"),
+                )
+            })
+    }
+
+    async fn get_or_index_files(&self, workspace: &Workspace) -> Result<Arc<Vec<String>>> {
+        if let Some(cached) = self.file_cache.read().get(&workspace.id)
+            && cached.indexed_at.elapsed() < FILE_INDEX_TTL
+        {
+            return Ok(Arc::clone(&cached.files));
+        }
+
+        let root = PathBuf::from(&workspace.path);
+        let files = tokio::task::spawn_blocking(move || scan_workspace_files(&root))
+            .await
+            .map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("File indexing task failed: {err}"),
+                )
+            })??;
+
+        let files = Arc::new(files);
+        self.file_cache.write().insert(
+            workspace.id.clone(),
+            CachedFileIndex {
+                files: Arc::clone(&files),
+                indexed_at: Instant::now(),
+            },
+        );
+        Ok(files)
+    }
+}
+
+fn scan_workspace_files(root: &Path) -> Result<Vec<String>> {
+    if !root.is_dir() {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Workspace directory '{}' does not exist", root.display()),
+        ));
+    }
+
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .hidden(false)
+        .require_git(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .parents(true)
+        .filter_entry(|entry| !is_git_metadata_dir(entry));
+
+    let mut files = Vec::new();
+    for entry in builder.build() {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        if entry.depth() == 0 {
+            continue;
+        }
+        let Some(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(root) {
+            let normalized = normalize_rel_posix(rel);
+            if !normalized.is_empty() {
+                files.push(normalized);
+                if files.len() >= MAX_INDEXED_FILES {
+                    break;
+                }
+            }
+        }
+    }
+
+    files.sort();
+    Ok(files)
+}
+
+fn is_git_metadata_dir(entry: &ignore::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return false;
+    }
+    let is_dir = entry.file_type().is_some_and(|ft| ft.is_dir());
+    if !is_dir {
+        return false;
+    }
+    let name = entry.file_name().to_string_lossy();
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case(".git")
+    } else {
+        name == ".git"
+    }
+}
+
+fn normalize_rel_posix(rel: &Path) -> String {
+    rel.components()
+        .filter_map(|comp| match comp {
+            std::path::Component::Normal(seg) => Some(seg.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Scores a fuzzy subsequence match of `query` against `candidate` (higher is better).
+///
+/// Evaluates both the full path and the basename alone (with a basename bonus and camelCase
+/// boundary recognition) so typing `"tct"` prefers `src/components/TaskCard.tsx` over
+/// scattered directory matches.
+pub(crate) fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
+    let q_chars: Vec<char> = query.to_lowercase().chars().collect();
+    if q_chars.is_empty() {
+        return Some(0);
+    }
+
+    let basename = candidate
+        .rsplit_once('/')
+        .map_or(candidate, |(_, name)| name);
+    let query_lower = query.to_lowercase();
+    let basename_lower = basename.to_lowercase();
+    let candidate_lower = candidate.to_lowercase();
+
+    let full_score = score_subsequence(candidate, &q_chars);
+    let base_score = score_subsequence(basename, &q_chars).map(|s| s + 40);
+
+    let mut score = match (full_score, base_score) {
+        (Some(a), Some(b)) => a.max(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+
+    if basename_lower == query_lower {
+        score += 120;
+    } else if basename_lower.starts_with(&query_lower) {
+        score += 60;
+    } else if basename_lower.contains(&query_lower) {
+        score += 35;
+    } else if candidate_lower.contains(&query_lower) {
+        score += 15;
+    }
+
+    // Prefer shallower/shorter paths as a mild tiebreaker.
+    score -= (candidate.chars().count().min(500) as i32) / 10;
+    Some(score)
+}
+
+fn score_subsequence(text: &str, query_lower: &[char]) -> Option<i32> {
+    let orig_chars: Vec<char> = text.chars().collect();
+    let lower_chars: Vec<char> = text.to_lowercase().chars().collect();
+    let same_len = orig_chars.len() == lower_chars.len();
+
+    let mut qi = 0usize;
+    let mut score: i32 = 0;
+    let mut consecutive: i32 = 0;
+
+    for (ci, &ch) in lower_chars.iter().enumerate() {
+        if qi < query_lower.len() && ch == query_lower[qi] {
+            score += 10;
+            consecutive += 1;
+            if consecutive > 1 {
+                score += consecutive * 6;
+            }
+            if ci == 0 {
+                score += 20;
+            } else if matches!(lower_chars[ci - 1], '/' | '_' | '-' | '.' | ' ') {
+                score += 14;
+            } else if same_len && orig_chars[ci].is_uppercase() && orig_chars[ci - 1].is_lowercase()
+            {
+                // CamelCase word boundary (e.g. `C` in `TaskCard`).
+                score += 14;
+            }
+            qi += 1;
+        } else {
+            consecutive = 0;
+        }
+    }
+
+    (qi == query_lower.len()).then_some(score)
+}
+
+fn spawn_external(
+    path: &Path,
+    target: WorkspaceOpenTarget,
+    editor_pref: Option<String>,
+) -> Result<()> {
+    match target {
+        WorkspaceOpenTarget::Explorer => spawn_explorer(path),
+        WorkspaceOpenTarget::Editor => spawn_editor(path, editor_pref),
+        WorkspaceOpenTarget::Terminal => spawn_terminal(path),
+    }
+}
+
+fn spawn_explorer(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        spawn_detached("explorer.exe", &[path.as_os_str()], None, false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn_detached("open", &[path.as_os_str()], None, false)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        spawn_detached("xdg-open", &[path.as_os_str()], None, false)
+    }
+}
+
+fn spawn_editor(path: &Path, editor_pref: Option<String>) -> Result<()> {
+    let editor = editor_pref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("code")
+        .to_owned();
+
+    #[cfg(windows)]
+    {
+        // Resolve `.exe` / `.cmd` / `.bat` cleanly so VS Code / Antigravity batch shims launch without flashing cmd.
+        if let Some(resolved) = resolve_windows_executable(&editor) {
+            let ext = resolved
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            if matches!(ext.as_deref(), Some("cmd" | "bat")) {
+                return spawn_detached(
+                    "cmd.exe",
+                    &[
+                        std::ffi::OsStr::new("/C"),
+                        resolved.as_os_str(),
+                        path.as_os_str(),
+                    ],
+                    Some(path),
+                    true,
+                );
+            }
+            return spawn_detached(&resolved, &[path.as_os_str()], Some(path), true);
+        }
+        spawn_detached(
+            "cmd.exe",
+            &[
+                std::ffi::OsStr::new("/C"),
+                std::ffi::OsStr::new(&editor),
+                path.as_os_str(),
+            ],
+            Some(path),
+            true,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        spawn_detached(&editor, &[path.as_os_str()], Some(path), false)
+    }
+}
+
+fn spawn_terminal(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if let Some(wt) = resolve_windows_executable("wt") {
+            return spawn_detached(
+                &wt,
+                &[std::ffi::OsStr::new("-d"), path.as_os_str()],
+                Some(path),
+                false,
+            );
+        }
+        spawn_detached(
+            "cmd.exe",
+            &[
+                std::ffi::OsStr::new("/C"),
+                std::ffi::OsStr::new("start"),
+                std::ffi::OsStr::new(""),
+                std::ffi::OsStr::new("/D"),
+                path.as_os_str(),
+                std::ffi::OsStr::new("powershell.exe"),
+            ],
+            Some(path),
+            true,
+        )
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn_detached(
+            "open",
+            &[
+                std::ffi::OsStr::new("-a"),
+                std::ffi::OsStr::new("Terminal"),
+                path.as_os_str(),
+            ],
+            None,
+            false,
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for candidate in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
+            if spawn_detached(candidate, &[], Some(path), false).is_ok() {
+                return Ok(());
+            }
+        }
+        Err(BraidError::new(
+            BraidError::PROVIDER_UNAVAILABLE,
+            "No supported terminal emulator found on PATH",
+        ))
+    }
+}
+
+fn spawn_detached<P: AsRef<std::ffi::OsStr>>(
+    program: P,
+    args: &[&std::ffi::OsStr],
+    cwd: Option<&Path>,
+    hide_console: bool,
+) -> Result<()> {
+    let mut cmd = std::process::Command::new(program.as_ref());
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    #[cfg(windows)]
+    if hide_console {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = hide_console;
+
+    cmd.spawn().map(|_| ()).map_err(|err| {
+        let code = if err.kind() == std::io::ErrorKind::NotFound {
+            BraidError::PROVIDER_UNAVAILABLE
+        } else {
+            BraidError::INTERNAL
+        };
+        BraidError::new(
+            code,
+            format!(
+                "Failed to launch '{}': {err}",
+                program.as_ref().to_string_lossy()
+            ),
+        )
+    })
+}
+
+#[cfg(windows)]
+fn resolve_windows_executable(program: &str) -> Option<PathBuf> {
+    let direct = PathBuf::from(program);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let has_ext = direct.extension().is_some();
+    let exts: &[&str] = if has_ext {
+        &[""]
+    } else {
+        &[".exe", ".cmd", ".bat"]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for ext in exts {
+            let candidate = dir.join(format!("{program}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_score_ranks_basename_and_exact_matches_highest() {
+        let exact = fuzzy_score("src/components/TaskCard.tsx", "TaskCard.tsx").unwrap();
+        let prefix = fuzzy_score("src/components/TaskCard.tsx", "taskcard").unwrap();
+        let subseq = fuzzy_score("src/components/TaskCard.tsx", "tct").unwrap();
+        let distant = fuzzy_score("src/tools/cache/README.txt", "tct").unwrap();
+
+        assert!(exact > prefix);
+        assert!(prefix > subseq);
+        assert!(subseq > distant);
+        assert!(fuzzy_score("src/main.rs", "zzz").is_none());
+        assert!(fuzzy_score("文档/中文 指南.md", "指南").is_some());
+    }
+}

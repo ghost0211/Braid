@@ -1,0 +1,982 @@
+//! Central event bus: delta coalescing, store-first persistence, state machine, and broadcast.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use braid_git::{DiffTarget, Git};
+use braid_protocol::{
+    DiffStats, ItemId, Notification, PendingApproval, ProviderInfo, StopReason, Task, TaskEvent,
+    TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage, TurnId,
+};
+use braid_store::{EventInput, Store, TaskRuntimePatch};
+use parking_lot::{Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use tracing::{debug, warn};
+
+use crate::approval::ApprovalBroker;
+use crate::error::{BraidError, Result};
+use crate::provider::{EventSink, ProviderSession, SinkMessage};
+use crate::support::{extract_fallback_title, map_store_error, now_ms};
+
+/// Default broadcast channel capacity for [`CoreEvent`] subscribers.
+pub const DEFAULT_BROADCAST_CAPACITY: usize = 4096;
+/// Default delta coalescing window (40ms).
+pub const DEFAULT_DELTA_WINDOW: Duration = Duration::from_millis(40);
+
+/// High-level events pushed from [`crate::BraidCore`] to UI / IPC subscribers.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoreEvent {
+    /// A persisted task event with store-assigned sequence number and timestamp.
+    TaskEvent(TaskEventEnvelope),
+    /// Task metadata or lifecycle state changed.
+    TaskUpdated(Task),
+    /// Provider probe information or status changed.
+    ProviderUpdated(ProviderInfo),
+    /// User-facing notification toast payload.
+    Notification(Notification),
+}
+
+/// Per-task ephemeral metadata tracked across turns for title fallback and crash handling.
+#[derive(Debug, Default)]
+pub(crate) struct TaskTrackingMeta {
+    pub has_explicit_title: bool,
+    pub has_suggested_title: bool,
+    pub first_prompt_fallback: Option<String>,
+    pub active_turn_id: Option<TurnId>,
+}
+
+/// Shared session map held by both `SessionManager` and `EventBus`.
+pub(crate) type SessionMap = Arc<RwLock<HashMap<TaskId, Arc<dyn ProviderSession>>>>;
+/// Shared per-task metadata map.
+pub(crate) type TaskMetaMap = Arc<Mutex<HashMap<TaskId, TaskTrackingMeta>>>;
+
+enum BusCommand {
+    PublishImmediate {
+        task_id: TaskId,
+        turn_id: Option<TurnId>,
+        event: TaskEvent,
+        reply: oneshot::Sender<Result<TaskEventEnvelope>>,
+    },
+    DiscardPending {
+        task_id: TaskId,
+        reply: oneshot::Sender<()>,
+    },
+    FlushAll {
+        reply: oneshot::Sender<()>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingDeltaKind {
+    Message,
+    Reasoning,
+}
+
+struct PendingDelta {
+    turn_id: Option<TurnId>,
+    item_id: ItemId,
+    kind: PendingDeltaKind,
+    text: String,
+    ts: i64,
+    deadline: Instant,
+}
+
+impl PendingDelta {
+    fn into_event_input(self) -> EventInput {
+        let event = match self.kind {
+            PendingDeltaKind::Message => TaskEvent::MessageDelta {
+                item_id: self.item_id,
+                text: self.text,
+            },
+            PendingDeltaKind::Reasoning => TaskEvent::ReasoningDelta {
+                item_id: self.item_id,
+                text: self.text,
+            },
+        };
+        (self.turn_id, event, self.ts)
+    }
+}
+
+/// Coordinates all incoming provider [`SinkMessage`]s, coalesces high-frequency deltas,
+/// persists events to [`Store`] before broadcasting [`CoreEvent`]s, and drives the task state machine.
+pub struct EventBus {
+    sink_tx: mpsc::UnboundedSender<SinkMessage>,
+    cmd_tx: mpsc::UnboundedSender<BusCommand>,
+    broadcast_tx: broadcast::Sender<CoreEvent>,
+    task_meta: TaskMetaMap,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl EventBus {
+    /// Spawns a new `EventBus` with a configurable delta coalescing window.
+    pub(crate) fn spawn_with_window(
+        store: Store,
+        git: Option<Git>,
+        approvals: Arc<ApprovalBroker>,
+        sessions: SessionMap,
+        broadcast_tx: broadcast::Sender<CoreEvent>,
+        delta_window: Duration,
+    ) -> Self {
+        let (sink_tx, sink_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let task_meta: TaskMetaMap = Arc::new(Mutex::new(HashMap::new()));
+
+        let worker_ctx = WorkerContext {
+            store,
+            git,
+            approvals,
+            sessions,
+            broadcast_tx: broadcast_tx.clone(),
+            task_meta: Arc::clone(&task_meta),
+            delta_window,
+            pending_deltas: HashMap::new(),
+        };
+
+        let handle = tokio::spawn(worker_ctx.run(sink_rx, cmd_rx));
+
+        Self {
+            sink_tx,
+            cmd_tx,
+            broadcast_tx,
+            task_meta,
+            worker: Mutex::new(Some(handle)),
+        }
+    }
+
+    /// Creates an [`EventSink`] bound to a specific task ID.
+    pub fn create_sink(&self, task_id: TaskId) -> EventSink {
+        EventSink::new(task_id, self.sink_tx.clone())
+    }
+
+    /// Subscribes to the [`CoreEvent`] broadcast stream.
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.broadcast_tx.subscribe()
+    }
+
+    /// Broadcasts a [`CoreEvent::TaskUpdated`] directly (used for synchronous metadata updates).
+    pub(crate) fn broadcast_task_updated(&self, task: Task) {
+        let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+    }
+
+    /// Records initial title metadata when a task is created.
+    pub(crate) fn init_task_meta(&self, task_id: &str, has_explicit_title: bool) {
+        let mut map = self.task_meta.lock();
+        map.insert(
+            task_id.to_owned(),
+            TaskTrackingMeta {
+                has_explicit_title,
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Marks that the user explicitly updated the task's title.
+    pub(crate) fn mark_explicit_title(&self, task_id: &str) {
+        let mut map = self.task_meta.lock();
+        map.entry(task_id.to_owned())
+            .or_default()
+            .has_explicit_title = true;
+    }
+
+    /// Records the active turn and captures the first prompt's fallback title candidate.
+    pub(crate) fn note_turn_started(
+        &self,
+        task_id: &str,
+        turn_id: TurnId,
+        turn_idx: u32,
+        fallback_title: Option<String>,
+    ) {
+        let mut map = self.task_meta.lock();
+        let entry = map.entry(task_id.to_owned()).or_default();
+        entry.active_turn_id = Some(turn_id);
+        if turn_idx == 0 {
+            if entry.first_prompt_fallback.is_none() {
+                entry.first_prompt_fallback = fallback_title;
+            }
+        } else {
+            // Only the first turn can populate the fallback title.
+            entry.has_explicit_title = true;
+        }
+    }
+
+    /// Clears the active turn marker for a task.
+    pub(crate) fn clear_active_turn(&self, task_id: &str) {
+        if let Some(entry) = self.task_meta.lock().get_mut(task_id) {
+            entry.active_turn_id = None;
+        }
+    }
+
+    /// Removes all tracked metadata for a deleted task.
+    pub(crate) fn remove_task_meta(&self, task_id: &str) {
+        self.task_meta.lock().remove(task_id);
+    }
+
+    /// Flushes any pending deltas for `task_id`, persists `event`, applies state-machine
+    /// transitions, broadcasts the resulting [`CoreEvent`]s, and returns the persisted envelope.
+    pub(crate) async fn publish_immediate(
+        &self,
+        task_id: TaskId,
+        turn_id: Option<TurnId>,
+        event: TaskEvent,
+    ) -> Result<TaskEventEnvelope> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(BusCommand::PublishImmediate {
+                task_id,
+                turn_id,
+                event,
+                reply: tx,
+            })
+            .map_err(|_| BraidError::new(BraidError::INTERNAL, "EventBus worker has stopped"))?;
+        rx.await
+            .map_err(|_| BraidError::new(BraidError::INTERNAL, "EventBus worker dropped reply"))?
+    }
+
+    /// Drops buffered deltas for a task about to be deleted so stale flushes do not race delete.
+    pub(crate) async fn discard_pending(&self, task_id: TaskId) {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(BusCommand::DiscardPending { task_id, reply: tx })
+            .is_ok()
+        {
+            let _ = rx.await;
+        }
+    }
+
+    /// Flushes all currently buffered delta events to the store and broadcast stream.
+    pub async fn flush(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(BusCommand::FlushAll { reply: tx }).is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// Gracefully flushes remaining events and stops the background worker task.
+    pub async fn shutdown(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(BusCommand::Shutdown { reply: tx }).is_ok() {
+            let _ = rx.await;
+        }
+        let handle = self.worker.lock().take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+}
+
+struct WorkerContext {
+    store: Store,
+    git: Option<Git>,
+    approvals: Arc<ApprovalBroker>,
+    sessions: SessionMap,
+    broadcast_tx: broadcast::Sender<CoreEvent>,
+    task_meta: TaskMetaMap,
+    delta_window: Duration,
+    pending_deltas: HashMap<TaskId, PendingDelta>,
+}
+
+impl WorkerContext {
+    async fn run(
+        mut self,
+        mut sink_rx: mpsc::UnboundedReceiver<SinkMessage>,
+        mut cmd_rx: mpsc::UnboundedReceiver<BusCommand>,
+    ) {
+        let mut sink_open = true;
+        let mut cmd_open = true;
+
+        while sink_open || cmd_open {
+            let next_deadline = self.earliest_deadline();
+
+            tokio::select! {
+                cmd = cmd_rx.recv(), if cmd_open => {
+                    match cmd {
+                        Some(BusCommand::PublishImmediate { task_id, turn_id, event, reply }) => {
+                            let res = self.process_event(task_id, turn_id, event).await;
+                            let _ = reply.send(res);
+                        }
+                        Some(BusCommand::DiscardPending { task_id, reply }) => {
+                            self.pending_deltas.remove(&task_id);
+                            let _ = reply.send(());
+                        }
+                        Some(BusCommand::FlushAll { reply }) => {
+                            self.flush_all_deltas().await;
+                            let _ = reply.send(());
+                        }
+                        Some(BusCommand::Shutdown { reply }) => {
+                            while let Ok(msg) = sink_rx.try_recv() {
+                                self.handle_sink_message(msg).await;
+                            }
+                            self.flush_all_deltas().await;
+                            let _ = reply.send(());
+                            return;
+                        }
+                        None => {
+                            cmd_open = false;
+                        }
+                    }
+                }
+                msg = sink_rx.recv(), if sink_open => {
+                    match msg {
+                        Some(msg) => {
+                            self.handle_sink_message(msg).await;
+                        }
+                        None => {
+                            sink_open = false;
+                        }
+                    }
+                }
+                () = async {
+                    if let Some(deadline) = next_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                }, if next_deadline.is_some() => {
+                    self.flush_expired_deltas().await;
+                }
+            }
+        }
+
+        self.flush_all_deltas().await;
+    }
+
+    fn earliest_deadline(&self) -> Option<Instant> {
+        self.pending_deltas.values().map(|d| d.deadline).min()
+    }
+
+    async fn handle_sink_message(&mut self, msg: SinkMessage) {
+        let SinkMessage {
+            task_id,
+            turn_id,
+            event,
+        } = msg;
+
+        match event {
+            TaskEvent::MessageDelta { item_id, text } => {
+                self.buffer_delta(task_id, turn_id, item_id, PendingDeltaKind::Message, text)
+                    .await;
+            }
+            TaskEvent::ReasoningDelta { item_id, text } => {
+                self.buffer_delta(task_id, turn_id, item_id, PendingDeltaKind::Reasoning, text)
+                    .await;
+            }
+            other => {
+                if let Err(err) = self.process_event(task_id.clone(), turn_id, other).await {
+                    debug!(task_id = %task_id, error = %err, "Failed to persist task event");
+                }
+            }
+        }
+    }
+
+    async fn buffer_delta(
+        &mut self,
+        task_id: TaskId,
+        turn_id: Option<TurnId>,
+        item_id: ItemId,
+        kind: PendingDeltaKind,
+        text: String,
+    ) {
+        let now = Instant::now();
+        let should_flush_existing = match self.pending_deltas.get(&task_id) {
+            Some(existing) => {
+                existing.kind != kind
+                    || existing.item_id != item_id
+                    || existing.turn_id != turn_id
+                    || now >= existing.deadline
+            }
+            None => false,
+        };
+
+        if should_flush_existing {
+            self.flush_task_delta(&task_id).await;
+        }
+
+        if let Some(existing) = self.pending_deltas.get_mut(&task_id) {
+            existing.text.push_str(&text);
+            return;
+        }
+
+        let deadline = Instant::now() + self.delta_window;
+        self.pending_deltas.insert(
+            task_id,
+            PendingDelta {
+                turn_id,
+                item_id,
+                kind,
+                text,
+                ts: now_ms(),
+                deadline,
+            },
+        );
+    }
+
+    async fn flush_expired_deltas(&mut self) {
+        let now = Instant::now();
+        let expired: Vec<TaskId> = self
+            .pending_deltas
+            .iter()
+            .filter(|(_, delta)| delta.deadline <= now)
+            .map(|(task_id, _)| task_id.clone())
+            .collect();
+        for task_id in expired {
+            self.flush_task_delta(&task_id).await;
+        }
+    }
+
+    async fn flush_all_deltas(&mut self) {
+        let keys: Vec<TaskId> = self.pending_deltas.keys().cloned().collect();
+        for task_id in keys {
+            self.flush_task_delta(&task_id).await;
+        }
+    }
+
+    async fn flush_task_delta(&mut self, task_id: &str) {
+        let Some(delta) = self.pending_deltas.remove(task_id) else {
+            return;
+        };
+        let input = delta.into_event_input();
+        match self.store.events().append(task_id, vec![input]).await {
+            Ok(envelopes) => {
+                for env in envelopes {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env));
+                }
+            }
+            Err(err) => {
+                debug!(task_id = %task_id, error = %err, "Failed to flush coalesced delta");
+            }
+        }
+    }
+
+    /// Flushes any pending delta for `task_id`, appends `event` to the store, updates
+    /// state machine / side effects before broadcasting `CoreEvent::TaskEvent` so readers
+    /// observing the event see consistent DB state, and then broadcasts all resulting events.
+    async fn process_event(
+        &mut self,
+        task_id: TaskId,
+        turn_id: Option<TurnId>,
+        event: TaskEvent,
+    ) -> Result<TaskEventEnvelope> {
+        let ts = now_ms();
+        let mut batch: Vec<EventInput> = Vec::with_capacity(2);
+        let has_flushed_delta = if let Some(delta) = self.pending_deltas.remove(&task_id) {
+            batch.push(delta.into_event_input());
+            true
+        } else {
+            false
+        };
+        batch.push((turn_id, event, ts));
+
+        let mut envelopes = self
+            .store
+            .events()
+            .append(&task_id, batch)
+            .await
+            .map_err(map_store_error)?;
+
+        let primary_env = envelopes.pop().ok_or_else(|| {
+            BraidError::new(BraidError::INTERNAL, "Store returned empty event batch")
+        })?;
+
+        if has_flushed_delta {
+            for delta_env in envelopes {
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(delta_env));
+            }
+        }
+
+        // Apply state transitions and side effects before broadcasting `primary_env`
+        // so subscribers reacting to the event immediately observe up-to-date task/approval state.
+        self.apply_side_effects(&primary_env).await;
+        Ok(primary_env)
+    }
+
+    async fn apply_side_effects(&mut self, env: &TaskEventEnvelope) {
+        let task_id = &env.task_id;
+
+        match &env.event {
+            TaskEvent::SessionStarted {
+                provider_session_id,
+                current_model,
+                current_mode,
+                ..
+            } => {
+                let patch = TaskRuntimePatch {
+                    provider_session_id: Some(Some(provider_session_id.clone())),
+                    model: current_model.clone().map(Some),
+                    mode: current_mode.clone().map(Some),
+                    ..Default::default()
+                };
+                let updated = self.store.tasks().update_runtime(task_id, patch).await.ok();
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::TurnStarted { turn_id, content } => {
+                {
+                    let mut meta = self.task_meta.lock();
+                    let entry = meta.entry(task_id.clone()).or_default();
+                    entry.active_turn_id = Some(turn_id.clone());
+                    if !entry.has_explicit_title
+                        && !entry.has_suggested_title
+                        && entry.first_prompt_fallback.is_none()
+                    {
+                        entry.first_prompt_fallback = extract_fallback_title(content);
+                    }
+                }
+
+                let updated = match self.store.tasks().get(task_id).await {
+                    Ok(Some(task))
+                        if matches!(
+                            task.status,
+                            TaskStatus::Starting | TaskStatus::Idle | TaskStatus::Cancelled
+                        ) =>
+                    {
+                        self.store
+                            .tasks()
+                            .update_runtime(
+                                task_id,
+                                TaskRuntimePatch {
+                                    status: Some(TaskStatus::Running),
+                                    unread: Some(false),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .ok()
+                    }
+                    _ => None,
+                };
+
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::ToolCallStarted { item_id, kind, .. } => {
+                self.approvals
+                    .record_tool_kind(task_id, item_id, kind.clone());
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            }
+
+            TaskEvent::PermissionRequested {
+                request_id,
+                item_id,
+                title,
+                detail,
+                options,
+            } => {
+                self.handle_permission_requested(
+                    env,
+                    request_id,
+                    item_id.as_deref(),
+                    title,
+                    detail.as_deref(),
+                    options,
+                )
+                .await;
+            }
+
+            TaskEvent::TitleSuggested { title } => {
+                let trimmed = title.trim();
+                let updated = if !trimmed.is_empty() {
+                    self.task_meta
+                        .lock()
+                        .entry(task_id.clone())
+                        .or_default()
+                        .has_suggested_title = true;
+                    self.store
+                        .tasks()
+                        .update(
+                            task_id,
+                            TaskPatch {
+                                title: Some(trimmed.to_owned()),
+                                pinned: None,
+                                archived: None,
+                                unread: None,
+                            },
+                        )
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::ModelChanged { model } => {
+                let updated = match self.store.tasks().get(task_id).await {
+                    Ok(Some(task)) if task.model.as_deref() != Some(model.as_str()) => self
+                        .store
+                        .tasks()
+                        .update_runtime(
+                            task_id,
+                            TaskRuntimePatch {
+                                model: Some(Some(model.clone())),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .ok(),
+                    _ => None,
+                };
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::ModeChanged { mode } => {
+                let updated = match self.store.tasks().get(task_id).await {
+                    Ok(Some(task)) if task.mode.as_deref() != Some(mode.as_str()) => self
+                        .store
+                        .tasks()
+                        .update_runtime(
+                            task_id,
+                            TaskRuntimePatch {
+                                mode: Some(Some(mode.clone())),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .ok(),
+                    _ => None,
+                };
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason,
+                usage,
+                ..
+            } => {
+                let updated = self
+                    .handle_turn_completed(task_id, turn_id, stop_reason, usage.clone(), env.ts)
+                    .await;
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+            }
+
+            TaskEvent::Error { message, .. } => {
+                let updated = self.handle_error(task_id, env.ts).await;
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                if let Some(task) = updated {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                }
+                let _ = self
+                    .broadcast_tx
+                    .send(CoreEvent::Notification(Notification {
+                        kind: "error".into(),
+                        task_id: task_id.clone(),
+                        message: message.clone(),
+                    }));
+            }
+
+            _ => {
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            }
+        }
+    }
+
+    async fn handle_permission_requested(
+        &mut self,
+        env: &TaskEventEnvelope,
+        request_id: &str,
+        item_id: Option<&str>,
+        title: &str,
+        detail: Option<&str>,
+        options: &[braid_protocol::PermissionOption],
+    ) {
+        let task_id = &env.task_id;
+        let Ok(Some(task)) = self.store.tasks().get(task_id).await else {
+            let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            return;
+        };
+
+        if let Some(option_id) = self
+            .approvals
+            .evaluate_auto_approve(&task, item_id, title, options)
+        {
+            let resolved_event = TaskEvent::PermissionResolved {
+                request_id: request_id.to_owned(),
+                option_id: option_id.clone(),
+                by_policy: true,
+            };
+            let resolved_env = self
+                .store
+                .events()
+                .append(
+                    task_id,
+                    vec![(env.turn_id.clone(), resolved_event, now_ms())],
+                )
+                .await
+                .ok()
+                .and_then(|mut batch| batch.pop());
+
+            let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            if let Some(resolved_env) = resolved_env {
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(resolved_env));
+            }
+
+            if let Some(session) = self.sessions.read().get(task_id).cloned() {
+                let req_id = request_id.to_owned();
+                let opt_id = option_id;
+                let tid = task_id.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = session.respond_permission(&req_id, &opt_id).await {
+                        warn!(
+                            task_id = %tid,
+                            request_id = %req_id,
+                            error = %err,
+                            "Auto-approved permission response failed"
+                        );
+                    }
+                });
+            }
+            return;
+        }
+
+        let pending = PendingApproval {
+            task_id: task.id.clone(),
+            task_title: task.title.clone(),
+            provider: task.provider.clone(),
+            request_id: request_id.to_owned(),
+            title: title.to_owned(),
+            detail: detail.map(str::to_owned),
+            options: options.to_vec(),
+            requested_at: env.ts,
+        };
+        self.approvals.add_pending(pending, env.turn_id.clone());
+
+        let updated = self
+            .store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::AwaitingApproval),
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok();
+
+        let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+        if let Some(updated_task) = updated {
+            let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(updated_task));
+        }
+        let _ = self
+            .broadcast_tx
+            .send(CoreEvent::Notification(Notification {
+                kind: "approval".into(),
+                task_id: task.id,
+                message: title.to_owned(),
+            }));
+    }
+
+    async fn handle_turn_completed(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        stop_reason: &StopReason,
+        usage: Option<TokenUsage>,
+        ts: i64,
+    ) -> Option<Task> {
+        self.approvals.clear_task_pending(task_id);
+        {
+            if let Some(entry) = self.task_meta.lock().get_mut(task_id) {
+                entry.active_turn_id = None;
+            }
+        }
+
+        if let Err(err) = self
+            .store
+            .turns()
+            .finish(turn_id, ts, stop_reason.clone(), usage)
+            .await
+        {
+            debug!(task_id = %task_id, turn_id = %turn_id, error = %err, "Failed to finish turn row");
+        }
+
+        let task = self.store.tasks().get(task_id).await.ok().flatten()?;
+
+        // Snapshot end_tree and compute cumulative task DiffStats reusing end_tree (WP-19 guidance).
+        let diff_stats = self.snapshot_and_compute_diff(&task, turn_id).await;
+
+        // Apply fallback title after the first turn if neither explicit nor suggested title exists.
+        let fallback_title = {
+            let mut meta = self.task_meta.lock();
+            let entry = meta.entry(task_id.to_owned()).or_default();
+            if !entry.has_explicit_title && !entry.has_suggested_title {
+                let title = entry.first_prompt_fallback.take();
+                if title.is_some() {
+                    entry.has_explicit_title = true;
+                }
+                title
+            } else {
+                None
+            }
+        };
+        if let Some(title) = fallback_title {
+            let _ = self
+                .store
+                .tasks()
+                .update(
+                    task_id,
+                    TaskPatch {
+                        title: Some(title),
+                        pinned: None,
+                        archived: None,
+                        unread: None,
+                    },
+                )
+                .await;
+        }
+
+        let next_status = match stop_reason {
+            StopReason::Cancelled => TaskStatus::Cancelled,
+            StopReason::Error => TaskStatus::Failed,
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal => TaskStatus::Idle,
+        };
+
+        self.store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    status: Some(next_status),
+                    diff_stats,
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()
+    }
+
+    async fn snapshot_and_compute_diff(&self, task: &Task, turn_id: &str) -> Option<DiffStats> {
+        let git = self.git.as_ref()?;
+        let is_git_workspace = task.worktree.is_some()
+            || self
+                .store
+                .workspaces()
+                .get(&task.workspace_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|ws| ws.is_git);
+        if !is_git_workspace {
+            return None;
+        }
+
+        let cwd = Path::new(&task.cwd);
+        let end_tree = match git.snapshot(cwd).await {
+            Ok(tree) => tree,
+            Err(err) => {
+                warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot end_tree");
+                return None;
+            }
+        };
+
+        if let Err(err) = self
+            .store
+            .turns()
+            .set_trees(turn_id, None, Some(&end_tree))
+            .await
+        {
+            debug!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist end_tree");
+        }
+
+        let turns = self.store.turns().list_by_task(&task.id).await.ok()?;
+        let first_baseline = turns.iter().find_map(|turn| turn.baseline_tree.as_ref())?;
+
+        match git
+            .diff_summary(cwd, first_baseline, DiffTarget::Tree(end_tree))
+            .await
+        {
+            Ok(summaries) => {
+                let mut additions: u32 = 0;
+                let mut deletions: u32 = 0;
+                for item in &summaries {
+                    additions = additions.saturating_add(item.additions);
+                    deletions = deletions.saturating_add(item.deletions);
+                }
+                Some(DiffStats {
+                    files: summaries.len() as u32,
+                    additions,
+                    deletions,
+                })
+            }
+            Err(err) => {
+                warn!(task_id = %task.id, error = %err, "Failed to compute cumulative diff stats");
+                None
+            }
+        }
+    }
+
+    async fn handle_error(&self, task_id: &str, ts: i64) -> Option<Task> {
+        self.approvals.clear_task_pending(task_id);
+        let active_turn = self
+            .task_meta
+            .lock()
+            .get_mut(task_id)
+            .and_then(|entry| entry.active_turn_id.take());
+
+        let task = self.store.tasks().get(task_id).await.ok().flatten()?;
+
+        if task.status == TaskStatus::Idle && active_turn.is_none() {
+            // Idle process exit transitions Idle -> Disconnected and drops stale session handle.
+            self.sessions.write().remove(task_id);
+            return self
+                .store
+                .tasks()
+                .update_runtime(
+                    task_id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::Disconnected),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .ok();
+        }
+
+        if let Some(turn_id) = active_turn {
+            let _ = self
+                .store
+                .turns()
+                .finish(&turn_id, ts, StopReason::Error, None)
+                .await;
+        }
+
+        self.store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::Failed),
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()
+    }
+}
