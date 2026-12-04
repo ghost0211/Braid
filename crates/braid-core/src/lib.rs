@@ -11,6 +11,7 @@ pub mod registry;
 pub mod session;
 mod support;
 pub mod workspace;
+pub mod worktree;
 
 pub use approval::ApprovalBroker;
 pub use core::BraidCore;
@@ -19,3 +20,4 @@ pub use event_bus::{CoreEvent, EventBus};
 pub use registry::ProviderRegistry;
 pub use session::SessionManager;
 pub use workspace::WorkspaceService;
+pub use worktree::{PreparedWorktree, WorktreeService};

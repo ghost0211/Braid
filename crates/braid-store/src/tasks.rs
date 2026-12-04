@@ -156,6 +156,33 @@ impl Tasks<'_> {
             .run(move |db| Ok(db.execute("DELETE FROM tasks WHERE id = ?1", [id])? > 0))
             .await
     }
+
+    /// Clears a task's worktree metadata after discard, resets `cwd` to `cwd`,
+    /// clears `provider_session_id`, and resets `diff_json` to zero stats.
+    pub async fn clear_worktree(&self, id: &str, cwd: &str) -> Result<Task> {
+        let id = id.to_owned();
+        let cwd = cwd.to_owned();
+        let empty_diff = serde_json::to_string(&DiffStats {
+            files: 0,
+            additions: 0,
+            deletions: 0,
+        })?;
+        self.0
+            .run(move |db| {
+                let updated = db
+                    .query_row(
+                        "UPDATE tasks SET cwd = ?2, worktree_json = NULL,
+                            provider_session_id = NULL, diff_json = ?3,
+                            updated_at = max(updated_at, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+                         WHERE id = ?1 RETURNING *",
+                        params![id, cwd, empty_diff],
+                        task_from_row,
+                    )
+                    .optional()?;
+                updated.ok_or(StoreError::NotFound { entity: "task", id })
+            })
+            .await
+    }
 }
 
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
