@@ -1,0 +1,50 @@
+{
+  "command": {
+    "data": {
+      "groups": [
+        {
+          "name": "Quota group 1",
+          "buckets": [
+            {
+              "id": "group-1-bucket-1",
+              "name": "Quota bucket 1",
+              "window": "weekly",
+              "remaining_fraction": 0.5825764536857605,
+              "reset_time": "2027-12-08T06:21:17.000+00:00",
+              "description": "Quota bucket 1 in group 1"
+            },
+            {
+              "id": "group-1-bucket-2",
+              "name": "Quota bucket 2",
+              "window": "5h",
+              "remaining_fraction": 0.9003907442092896,
+              "reset_time": "2027-12-04T16:09:07.000+00:00",
+              "description": "Quota bucket 2 in group 1"
+            }
+          ]
+        },
+        {
+          "name": "Quota group 2",
+          "buckets": [
+            {
+              "id": "group-2-bucket-1",
+              "name": "Quota bucket 1",
+              "window": "weekly",
+              "remaining_fraction": 0.03725532814860344,
+              "reset_time": "2027-12-10T01:54:34.000+00:00",
+              "description": "Quota bucket 1 in group 2"
+            },
+            {
+              "id": "group-2-bucket-2",
+              "name": "Quota bucket 2",
+              "window": "5h",
+              "remaining_fraction": 0.7607210874557495,
+              "reset_time": "2027-12-04T12:25:48.000+00:00",
+              "description": "Quota bucket 2 in group 2"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

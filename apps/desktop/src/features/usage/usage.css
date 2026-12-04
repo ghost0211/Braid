@@ -1,0 +1,66 @@
+.provider-usage-card {
+  width: min(260px, calc(100vw - 32px));
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.provider-quota {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.provider-quota-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.provider-quota-heading > :nth-child(2) {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-quota progress {
+  --quota-color: var(--accent);
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin: 5px 0;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.provider-quota progress::-webkit-progress-bar {
+  background: var(--border);
+}
+
+.provider-quota progress::-webkit-progress-value {
+  background: var(--quota-color);
+}
+
+.provider-quota progress::-moz-progress-bar {
+  background: var(--quota-color);
+}
+
+.provider-quota progress[data-quota-level="approval"] {
+  --quota-color: var(--status-approval);
+}
+
+.provider-quota progress[data-quota-level="error"] {
+  --quota-color: var(--status-error);
+}
+
+.sidebar-provider[data-quota-level="approval"] .ui-provider-dot {
+  background: var(--status-approval);
+}
+
+.sidebar-provider[data-quota-level="error"] .ui-provider-dot {
+  background: var(--status-error);
+}
