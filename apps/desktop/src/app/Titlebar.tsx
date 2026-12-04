@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Button, DropdownMenu, IconButton, Kbd } from "../components/ui";
 import { ApprovalBadge } from "../features/approvals";
+import { isTaskRunning } from "../features/board";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
@@ -110,7 +111,9 @@ export function Titlebar() {
     toggleRightPanel,
   } = useUiStore();
   const tasks = useTasksStore((state) => state.tasks);
-  const running = tasks.filter((task) => task.status === "running").length;
+  const running = tasks.filter(
+    (task) => !task.archived && isTaskRunning(task.status),
+  ).length;
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-logo" data-tauri-drag-region>

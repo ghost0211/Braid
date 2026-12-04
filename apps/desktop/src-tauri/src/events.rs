@@ -1,12 +1,10 @@
-//! Broadcast bridge forwarding [`CoreEvent`] to Tauri frontend events (`braid://*`)
-//! and optional unfocused desktop notifications.
+//! Broadcast bridge forwarding [`CoreEvent`] to Tauri frontend events (`braid://*`).
 
 use std::sync::Arc;
 
 use braid_core::{BraidCore, CoreEvent};
-use braid_protocol::Notification;
-use tauri::{AppHandle, Emitter, Manager, Runtime};
-use tauri_plugin_notification::NotificationExt;
+use braid_protocol::TaskSnapshot;
+use tauri::{AppHandle, Emitter, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, warn};
 
@@ -31,7 +29,16 @@ pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidC
                     }
                 }
                 Ok(CoreEvent::TaskUpdated(task)) => {
-                    if let Err(err) = app.emit(EVENT_TASK_UPDATED, &task) {
+                    let snapshot = core
+                        .store()
+                        .tasks()
+                        .with_activity(task.clone())
+                        .await
+                        .unwrap_or(TaskSnapshot {
+                            task,
+                            last_activity: None,
+                        });
+                    if let Err(err) = app.emit(EVENT_TASK_UPDATED, &snapshot) {
                         debug!(error = %err, "Failed to emit braid://task-updated");
                     }
                 }
@@ -44,7 +51,6 @@ pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidC
                     if let Err(err) = app.emit(EVENT_NOTIFICATION, &note) {
                         debug!(error = %err, "Failed to emit braid://notification");
                     }
-                    maybe_send_desktop_notification(&app, &note);
                 }
                 Err(RecvError::Lagged(skipped)) => {
                     warn!(
@@ -59,30 +65,4 @@ pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidC
             }
         }
     });
-}
-
-fn maybe_send_desktop_notification<R: Runtime>(app: &AppHandle<R>, note: &Notification) {
-    let title = match note.kind.as_str() {
-        "approval" => "Braid · 需要审批",
-        "error" => "Braid · 任务异常",
-        _ => return,
-    };
-
-    let main_focused = app
-        .get_webview_window("main")
-        .and_then(|win| win.is_focused().ok())
-        .unwrap_or(true);
-    if main_focused {
-        return;
-    }
-
-    if let Err(err) = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(&note.message)
-        .show()
-    {
-        debug!(error = %err, kind = %note.kind, "Failed to show OS notification");
-    }
 }

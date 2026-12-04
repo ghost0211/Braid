@@ -1,0 +1,20 @@
+.palette-message-result {
+  min-width: 0;
+}
+
+.palette-message-result strong,
+.palette-message-result small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-message-result small,
+.palette-search-status {
+  color: var(--text-secondary);
+}
+
+.palette-search-status {
+  padding: 8px;
+}
