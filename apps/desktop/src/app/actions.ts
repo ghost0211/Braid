@@ -4,7 +4,7 @@ import { toast } from "../components/ui";
 import { api, isMockApi } from "../lib/ipc";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
-import { useWorkspacesStore } from "../stores/workspaces";
+import { isScratchWorkspace, useWorkspacesStore } from "../stores/workspaces";
 
 export function reportError(error: unknown) {
   const message =
@@ -14,10 +14,13 @@ export function reportError(error: unknown) {
   toast(String(message), "error");
 }
 
-export function newTask(workspaceId?: string) {
-  if (workspaceId)
+export function newTask(workspaceId?: string | null) {
+  if (workspaceId && !isScratchWorkspace(workspaceId)) {
     useWorkspacesStore.getState().setActiveWorkspace(workspaceId);
-  useUiStore.getState().setView("newTask");
+    useUiStore.getState().openNewTask(workspaceId);
+    return;
+  }
+  useUiStore.getState().openNewTask(null);
 }
 
 export function selectWorkspace(id: string) {
@@ -51,5 +54,6 @@ export async function addWorkspace() {
 
 /** Opens the task's workspace through the frozen IPC command. */
 export async function openInEditor(task: Task) {
+  if (isScratchWorkspace(task.workspaceId)) return;
   await api.workspaceOpenExternal(task.workspaceId, "editor");
 }

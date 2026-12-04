@@ -8,9 +8,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
-import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
+import { SCRATCH_WORKSPACE_ID } from "../../stores/workspaces";
 import { ConversationHeader } from "./ConversationHeader";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
@@ -33,7 +33,7 @@ function makeTask(overrides: Partial<Task> = {}): Task {
       baseCommit: "98765432abcdef00",
     },
     providerSessionId: "sess-wt",
-    diffStats: { files: 0, additions: 0, deletions: 0 },
+    diffStats: { files: 2, additions: 14, deletions: 3 },
     pinned: false,
     archived: false,
     createdAt: 1_700_000_000_000,
@@ -46,21 +46,13 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
 });
 
-describe("ConversationHeader worktree capsule", () => {
-  test("displays worktree branch badge, details popover, and opens Changes panel", async () => {
+describe("ConversationHeader minimalist WP-36 layout", () => {
+  test("displays lightweight worktree branch popover and only 3 monochrome action icons", async () => {
     const task = makeTask();
     useTasksStore.getState().upsert(task);
-    vi.spyOn(api, "providerModels").mockResolvedValue([]);
-    vi.spyOn(api, "gitStatus").mockResolvedValue({
-      branch: "braid/fix-login",
-      ahead: 1,
-      behind: 0,
-      changed: 0,
-      untracked: 0,
-      isWorktree: true,
-    });
 
     render(
       <TooltipProvider>
@@ -68,13 +60,23 @@ describe("ConversationHeader worktree capsule", () => {
       </TooltipProvider>,
     );
 
-    const capsule = await screen.findByRole("button", {
+    // No duplicate Provider/Model/Mode/FullAuto/Editor capsules in header.
+    expect(screen.queryByRole("button", { name: "切换模型" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "切换模式" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "编辑器" })).toBeNull();
+    expect(screen.queryByText("全自动")).toBeNull();
+
+    // Right side has strictly 3 monochrome icon buttons for project tasks.
+    expect(screen.getByRole("button", { name: "更多任务操作" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /切换右面板/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "全屏审阅" })).toBeTruthy();
+
+    const trigger = screen.getByRole("button", {
       name: "Worktree 分支 braid/fix-login",
     });
-    expect(capsule.getAttribute("data-worktree")).toBe("true");
-    expect(capsule.textContent).toContain("WT");
+    expect(trigger.getAttribute("data-worktree")).toBe("true");
 
-    fireEvent.click(capsule);
+    fireEvent.click(trigger);
 
     expect(await screen.findByText("独立 Git Worktree")).toBeTruthy();
     expect(screen.getByText("main")).toBeTruthy();
@@ -88,30 +90,48 @@ describe("ConversationHeader worktree capsule", () => {
     });
   });
 
-  test("renders plain branch chip without worktree trigger for normal tasks", async () => {
+  test("omits worktree link for normal project tasks and hides right panel / review icons for scratch tasks", () => {
     const normalTask = makeTask({
       id: "task-header-plain",
       cwd: "D:\\proj\\Braid",
       worktree: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
     });
     useTasksStore.getState().upsert(normalTask);
-    vi.spyOn(api, "providerModels").mockResolvedValue([]);
-    vi.spyOn(api, "gitStatus").mockResolvedValue({
-      branch: "main",
-      ahead: 0,
-      behind: 0,
-      changed: 0,
-      untracked: 0,
-      isWorktree: false,
-    });
 
-    render(
+    const { rerender } = render(
       <TooltipProvider>
         <ConversationHeader taskId={normalTask.id} />
       </TooltipProvider>,
     );
 
-    expect(await screen.findByText("main")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: /全屏审阅/,
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    const scratchTask = makeTask({
+      id: "task-header-scratch",
+      workspaceId: SCRATCH_WORKSPACE_ID,
+      title: "无项目自由聊",
+      worktree: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+    });
+    useTasksStore.getState().upsert(scratchTask);
+
+    rerender(
+      <TooltipProvider>
+        <ConversationHeader taskId={scratchTask.id} />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "更多任务操作" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /切换右面板/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /全屏审阅/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
   });
 });

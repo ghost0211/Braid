@@ -1,14 +1,53 @@
 .provider-usage-card {
   width: min(260px, calc(100vw - 32px));
-  padding: 4px 0;
+  padding: 2px 0;
   overflow-wrap: anywhere;
 }
 
+.provider-usage-list {
+  display: grid;
+  gap: 10px;
+  max-height: min(360px, 60vh);
+  overflow-y: auto;
+}
+
+.provider-usage-list > .provider-usage-card + .provider-usage-card {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.provider-usage-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.provider-usage-head > strong {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.provider-usage-status {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.provider-usage-detail {
+  margin-top: 3px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
 .provider-quota {
-  margin-top: 8px;
-  padding-top: 8px;
+  margin-top: 7px;
+  padding-top: 7px;
   border-top: 1px solid var(--border);
   color: var(--text-secondary);
+  font-size: 11.5px;
 }
 
 .provider-quota-heading {
@@ -63,4 +102,39 @@
 
 .sidebar-provider[data-quota-level="error"] .ui-provider-dot {
   background: var(--status-error);
+}
+
+/* Compact quota micro-ring in composer */
+.composer-quota-ring {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-control);
+  color: var(--text-tertiary);
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.composer-quota-ring:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-quota-track {
+  stroke: var(--border-strong);
+}
+
+.composer-quota-fill {
+  stroke: var(--text-secondary);
+  transition: stroke-dashoffset var(--motion-standard);
+}
+
+.composer-quota-ring[data-quota-level="approval"] .composer-quota-fill {
+  stroke: var(--status-approval);
+}
+
+.composer-quota-ring[data-quota-level="error"] .composer-quota-fill {
+  stroke: var(--status-error);
 }

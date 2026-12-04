@@ -3,7 +3,7 @@
   min-width: 0;
   color: var(--text-primary);
   font-size: 14px;
-  line-height: 1.58;
+  line-height: var(--line-height);
   overflow-wrap: anywhere;
 }
 .markdown > :first-child {
@@ -64,9 +64,8 @@
   text-decoration: underline;
 }
 .markdown table {
-  width: max-content;
-  max-width: 100%;
-  margin: 10px 0;
+  width: 100%;
+  margin: 12px 0;
   border-collapse: collapse;
   display: block;
   overflow: auto;
@@ -74,24 +73,20 @@
 }
 .markdown th,
 .markdown td {
-  padding: 5px 10px;
-  border: 1px solid var(--border);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
   text-align: left;
 }
 .markdown th {
-  background: var(--bg-elevated);
+  color: var(--text-secondary);
   font-weight: 600;
 }
-.markdown tr:nth-child(even) td {
-  background: color-mix(in srgb, var(--bg-elevated) 45%, transparent);
-}
 .markdown .md-inline-code {
-  padding: 1px 4px;
-  border: 1px solid var(--border);
+  padding: 1px 5px;
   border-radius: var(--radius-chip);
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   color: var(--text-primary);
-  font: 12px / 1.5 var(--font-mono);
+  font: 12.5px / 1.5 var(--font-mono);
 }
 .markdown button.md-inline-code {
   cursor: pointer;

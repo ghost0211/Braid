@@ -48,6 +48,11 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   const migration = within(sidebar).getByRole("button", {
     name: "运行数据库迁移预检脚本",
   });
+  // WP-36: 右面板默认收起，避免空闲态占屏。
+  expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  expect(useUiStore.getState().rightPanelOpen).toBe(false);
+
+  act(() => useUiStore.getState().toggleRightPanel());
   expect(
     screen.getByRole("tab", { name: "Changes" }).getAttribute("aria-selected"),
   ).toBe("true");

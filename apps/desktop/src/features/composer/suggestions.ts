@@ -1,6 +1,7 @@
 import type { SlashCommand, WorkspaceId } from "@braid/protocol-ts";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
+import { isScratchWorkspace } from "../../stores/workspaces";
 import { fileMention } from "./prompt";
 
 export function suggestionAt(text: string, caret: number) {
@@ -42,12 +43,15 @@ export interface Suggestion {
 }
 
 export function useSuggestions(
-  workspaceId: WorkspaceId,
+  workspaceId: WorkspaceId | null,
   trigger: ReturnType<typeof suggestionAt>,
   commands: readonly SlashCommand[],
 ) {
+  const hasWorkspace = !isScratchWorkspace(workspaceId);
   const query =
-    trigger?.kind === "file" ? trigger.query.replaceAll("\\", "/") : null;
+    trigger?.kind === "file" && hasWorkspace
+      ? trigger.query.replaceAll("\\", "/")
+      : null;
   const [files, setFiles] = useState<{
     query: string;
     workspaceId: WorkspaceId;
@@ -56,7 +60,7 @@ export function useSuggestions(
   }>();
 
   useEffect(() => {
-    if (query === null) return;
+    if (query === null || !workspaceId || !hasWorkspace) return;
     let active = true;
     const timeout = window.setTimeout(() => {
       void api.workspaceSearchFiles(workspaceId, query, 12).then(
@@ -86,7 +90,7 @@ export function useSuggestions(
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [query, workspaceId]);
+  }, [query, workspaceId, hasWorkspace]);
 
   if (trigger?.kind === "command") {
     const options = commands.flatMap(({ name, description, inputHint }) => {

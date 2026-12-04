@@ -1,14 +1,15 @@
-import { X } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { Home, Inbox, LayoutGrid, Settings, X } from "lucide-react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
-  Button,
-  EmptyState,
   IconButton,
+  Popover,
   ResizablePanels,
   Skeleton,
   Tabs,
+  Tooltip,
 } from "../components/ui";
-import { BoardView } from "../features/board";
+import { ApprovalInbox } from "../features/approvals";
+import { BoardView, isTaskRunning } from "../features/board";
 import {
   ChangesPanel,
   FilesPanel,
@@ -21,10 +22,12 @@ import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
 import { SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
+import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
+import { useApprovalsStore } from "../stores/approvals";
 import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
-import { useWorkspacesStore } from "../stores/workspaces";
-import { addWorkspace, reportError } from "./actions";
+import { isScratchWorkspace } from "../stores/workspaces";
+import { registerCommand } from "./commands";
 import { Titlebar } from "./Titlebar";
 
 const rightTabs = ["changes", "plan", "files", "info"] as const;
@@ -50,21 +53,141 @@ function windowWidth() {
   return window.innerWidth;
 }
 
-function NewTaskPage() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
-  if (!workspaces.length)
-    return (
-      <EmptyState title="添加工作区">
-        <Button
-          variant="primary"
-          onClick={() => {
-            void addWorkspace().catch(reportError);
-          }}
+function AppIconRail({ narrow }: { narrow: boolean }) {
+  const view = useUiStore((state) => state.view);
+  const selectedTaskId = useUiStore((state) => state.selectedTaskId);
+  const setView = useUiStore((state) => state.setView);
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const tasks = useTasksStore((state) => state.tasks);
+  const pendingCount = useApprovalsStore((state) => state.pending.length);
+  const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
+  const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
+
+  useEffect(() => {
+    const disconnect = useApprovalsStore.getState().connect();
+    const unregister = registerCommand({
+      id: "approvals.inbox",
+      title: "打开审批收件箱",
+      keywords: ["approval", "inbox", "permission", "审批"],
+      run: () => useApprovalsStore.getState().setInboxOpen(true),
+    });
+    return () => {
+      unregister();
+      disconnect();
+    };
+  }, []);
+
+  const runningCount = tasks.filter(
+    (task) => !task.archived && isTaskRunning(task.status),
+  ).length;
+  const isChatView = view === "main" || view === "newTask";
+
+  return (
+    <nav className="app-rail" aria-label="主导航">
+      <div className="app-rail-group">
+        <Tooltip content="聊天" side="right">
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="聊天"
+            aria-current={isChatView ? "page" : undefined}
+            data-active={isChatView || undefined}
+            onClick={() => {
+              if (!isChatView) {
+                setView(selectedTaskId ? "main" : "newTask");
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
+          >
+            <Home size={17} strokeWidth={isChatView ? 2.1 : 1.75} />
+          </button>
+        </Tooltip>
+
+        <Tooltip
+          content={runningCount > 0 ? `看板 · ${runningCount} 运行中` : "看板"}
+          side="right"
         >
-          添加文件夹
-        </Button>
-      </EmptyState>
-    );
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="看板"
+            aria-current={view === "board" ? "page" : undefined}
+            data-active={view === "board" || undefined}
+            onClick={() => setView("board")}
+          >
+            <LayoutGrid size={17} strokeWidth={view === "board" ? 2.1 : 1.75} />
+            {runningCount > 0 && (
+              <span
+                className="app-rail-dot app-rail-dot--running"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        </Tooltip>
+
+        <Popover.Root open={inboxOpen} onOpenChange={setInboxOpen}>
+          <Tooltip
+            content={
+              pendingCount > 0
+                ? `审批收件箱 · ${pendingCount} 待审批`
+                : "审批收件箱"
+            }
+            side="right"
+          >
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className="app-rail-btn"
+                aria-label={
+                  pendingCount > 0
+                    ? `审批收件箱（${pendingCount} 条待审批）`
+                    : "审批收件箱"
+                }
+                data-active={inboxOpen || undefined}
+              >
+                <Inbox size={17} strokeWidth={inboxOpen ? 2.1 : 1.75} />
+                {pendingCount > 0 && (
+                  <span
+                    className="app-rail-dot app-rail-dot--approval"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            </Popover.Trigger>
+          </Tooltip>
+          <Popover.Content
+            side="right"
+            align="start"
+            sideOffset={8}
+            className="approval-inbox-popover"
+            onOpenAutoFocus={(event) => event.preventDefault()}
+          >
+            <ApprovalInbox onClose={() => setInboxOpen(false)} />
+          </Popover.Content>
+        </Popover.Root>
+
+        <Tooltip content="设置" side="right">
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="设置"
+            aria-current={view === "settings" ? "page" : undefined}
+            data-active={view === "settings" || undefined}
+            onClick={() => setView("settings")}
+          >
+            <Settings
+              size={17}
+              strokeWidth={view === "settings" ? 2.1 : 1.75}
+            />
+          </button>
+        </Tooltip>
+      </div>
+    </nav>
+  );
+}
+
+function NewTaskPage() {
   return (
     <div className="feature-page" data-braid-composer>
       <NewTaskView />
@@ -136,11 +259,13 @@ function RightPanel() {
 }
 
 export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
+  useProviderUsageRefresh();
+
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
   const narrow = width < 860;
   const drawer = width < 1200;
-  const [sidebarWidth, setSidebarWidth] = useState(260);
-  const [panelWidth, setPanelWidth] = useState(400);
+  const [sidebarWidth, setSidebarWidth] = useState(236);
+  const [panelWidth, setPanelWidth] = useState(380);
   const {
     view,
     sidebarCollapsed,
@@ -150,51 +275,68 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     toggleSidebar,
   } = useUiStore();
   const task = useSelectedTask();
-  const showRight = view === "main" && Boolean(task) && rightPanelOpen;
-  const rail = narrow || sidebarCollapsed;
-  const mobileSidebar = narrow && sidebarMobileOpen;
-  const maxSidebar = Math.min(
-    400,
-    width - 480 - (showRight && !drawer ? 320 : 0),
+  const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
+  const showRight =
+    view === "main" && Boolean(task) && !isScratch && rightPanelOpen;
+  const showDesktopSidebar = !narrow && !sidebarCollapsed;
+  const showMobileSidebar = narrow && sidebarMobileOpen;
+  const maxSidebar = Math.max(
+    190,
+    Math.min(360, width - 48 - 420 - (showRight && !drawer ? 320 : 0)),
   );
   const sidebar = Math.min(sidebarWidth, maxSidebar);
-  const maxPanel = Math.min(
-    Math.floor(width / 2),
-    drawer ? width : width - 480 - (rail ? 48 : sidebar),
+  const maxPanel = Math.max(
+    320,
+    Math.min(
+      Math.floor(width / 2),
+      drawer
+        ? width - 48
+        : width - 48 - (showDesktopSidebar ? sidebar : 0) - 420,
+    ),
   );
   const panel = Math.min(panelWidth, maxPanel);
   const Page = view === "main" || view === "newTask" ? null : pageViews[view];
+
   return (
     <div className="app-shell">
       <Titlebar />
       <div
         className="shell-body"
-        data-rail={rail}
-        data-mobile-sidebar={mobileSidebar}
+        data-narrow={narrow}
+        data-mobile-sidebar={showMobileSidebar}
         data-drawer={drawer}
       >
-        <div className="sidebar-frame" style={{ width: rail ? 48 : sidebar }}>
-          <Sidebar />
-          {mobileSidebar && (
+        <AppIconRail narrow={narrow} />
+        {showDesktopSidebar && (
+          <div className="sidebar-frame" style={{ width: sidebar }}>
+            <Sidebar />
+            <ResizablePanels
+              label="调整侧栏宽度"
+              controls="braid-sidebar"
+              side="left"
+              value={sidebar}
+              min={190}
+              max={maxSidebar}
+              onResize={setSidebarWidth}
+            />
+          </div>
+        )}
+        {showMobileSidebar && (
+          <>
             <button
               type="button"
               className="shell-backdrop sidebar-backdrop"
               aria-label="收起任务侧栏"
               onClick={toggleSidebar}
             />
-          )}
-          {!rail && (
-            <ResizablePanels
-              label="调整侧栏宽度"
-              controls="braid-sidebar"
-              side="left"
-              value={sidebar}
-              min={200}
-              max={maxSidebar}
-              onResize={setSidebarWidth}
-            />
-          )}
-        </div>
+            <div
+              className="sidebar-frame sidebar-frame--mobile"
+              style={{ width: 236 }}
+            >
+              <Sidebar />
+            </div>
+          </>
+        )}
         <main className="shell-main" data-ipc={ipc} data-view={view}>
           {view === "main" ? (
             <Conversation />

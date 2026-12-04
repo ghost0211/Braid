@@ -1,35 +1,30 @@
 import {
+  Bell,
   Check,
-  ChevronRight,
-  Columns3,
-  FolderPlus,
+  Folder,
+  FolderOpen,
   ListFilter,
   Plus,
   Search,
-  Settings,
+  SquarePen,
 } from "lucide-react";
-import { useEffect, useState } from "react";
 import { addWorkspace, newTask, reportError } from "../../app/actions";
 import {
-  Button,
   DropdownMenu,
   IconButton,
-  Input,
-  Kbd,
   ProviderDot,
   ScrollArea,
   taskStatusLabels,
 } from "../../components/ui";
+import { useApprovalsStore } from "../../stores/approvals";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
-import { ProviderUsageIndicator } from "../usage/ProviderUsageIndicator";
-import { useProviderUsageRefresh } from "../usage/useProviderUsageRefresh";
 import { TaskRow } from "./TaskRow";
-import { groupTasks, pinnedGroupId } from "./task-groups";
+import { groupTasks, pinnedGroupId, scratchGroupId } from "./task-groups";
 
-function TaskFilters() {
+function FilterMenuButton() {
   const filters = useUiStore((state) => state.sidebarFilters);
   const setFilters = useUiStore((state) => state.setSidebarFilters);
   const providers = useProvidersStore((state) => state.providers);
@@ -45,224 +40,288 @@ function TaskFilters() {
   );
 
   return (
-    <div className="sidebar-filter">
-      <Search size={14} aria-hidden="true" />
-      <Input
-        aria-label="筛选任务"
-        placeholder="筛选任务"
-        value={filters.query}
-        onChange={(event) => setFilters({ query: event.target.value })}
-      />
-      <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild>
-          <IconButton label="任务筛选选项" data-active={active}>
-            <ListFilter size={15} />
-          </IconButton>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="end">
-          <DropdownMenu.Label className="ui-menu-label">
-            Provider
-          </DropdownMenu.Label>
-          <DropdownMenu.RadioGroup
-            value={filters.provider ?? ""}
-            onValueChange={(provider) =>
-              setFilters({ provider: provider || null })
-            }
-          >
-            <DropdownMenu.RadioItem
-              className="ui-menu-item ui-menu-check"
-              value=""
-            >
-              <DropdownMenu.ItemIndicator>
-                <Check size={13} />
-              </DropdownMenu.ItemIndicator>
-              全部 Provider
-            </DropdownMenu.RadioItem>
-            {[...providerNames].map(([id, name]) => (
-              <DropdownMenu.RadioItem
-                className="ui-menu-item ui-menu-check"
-                value={id}
-                key={id}
-              >
-                <DropdownMenu.ItemIndicator>
-                  <Check size={13} />
-                </DropdownMenu.ItemIndicator>
-                <ProviderDot provider={id} />
-                {name}
-              </DropdownMenu.RadioItem>
-            ))}
-          </DropdownMenu.RadioGroup>
-          <DropdownMenu.Separator className="ui-menu-separator" />
-          <DropdownMenu.Label className="ui-menu-label">
-            状态
-          </DropdownMenu.Label>
-          <DropdownMenu.RadioGroup
-            value={filters.status ?? ""}
-            onValueChange={(status) =>
-              setFilters({ status: (status || null) as typeof filters.status })
-            }
-          >
-            <DropdownMenu.RadioItem
-              className="ui-menu-item ui-menu-check"
-              value=""
-            >
-              <DropdownMenu.ItemIndicator>
-                <Check size={13} />
-              </DropdownMenu.ItemIndicator>
-              全部状态
-            </DropdownMenu.RadioItem>
-            {Object.entries(taskStatusLabels).map(([value, label]) => (
-              <DropdownMenu.RadioItem
-                className="ui-menu-item ui-menu-check"
-                value={value}
-                key={value}
-              >
-                <DropdownMenu.ItemIndicator>
-                  <Check size={13} />
-                </DropdownMenu.ItemIndicator>
-                {label}
-              </DropdownMenu.RadioItem>
-            ))}
-          </DropdownMenu.RadioGroup>
-          <DropdownMenu.Separator className="ui-menu-separator" />
-          <DropdownMenu.CheckboxItem
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <IconButton
+          label="任务筛选选项"
+          className="sidebar-section-icon"
+          data-active={active || undefined}
+        >
+          <ListFilter size={13} />
+        </IconButton>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Content align="end">
+        <DropdownMenu.Label className="ui-menu-label">
+          Provider
+        </DropdownMenu.Label>
+        <DropdownMenu.RadioGroup
+          value={filters.provider ?? ""}
+          onValueChange={(provider) =>
+            setFilters({ provider: provider || null })
+          }
+        >
+          <DropdownMenu.RadioItem
             className="ui-menu-item ui-menu-check"
-            checked={filters.showArchived}
-            onCheckedChange={(showArchived) => setFilters({ showArchived })}
+            value=""
           >
             <DropdownMenu.ItemIndicator>
               <Check size={13} />
             </DropdownMenu.ItemIndicator>
-            显示归档
-          </DropdownMenu.CheckboxItem>
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
-    </div>
+            全部 Provider
+          </DropdownMenu.RadioItem>
+          {[...providerNames].map(([id, name]) => (
+            <DropdownMenu.RadioItem
+              className="ui-menu-item ui-menu-check"
+              value={id}
+              key={id}
+            >
+              <DropdownMenu.ItemIndicator>
+                <Check size={13} />
+              </DropdownMenu.ItemIndicator>
+              <ProviderDot provider={id} />
+              {name}
+            </DropdownMenu.RadioItem>
+          ))}
+        </DropdownMenu.RadioGroup>
+        <DropdownMenu.Separator className="ui-menu-separator" />
+        <DropdownMenu.Label className="ui-menu-label">状态</DropdownMenu.Label>
+        <DropdownMenu.RadioGroup
+          value={filters.status ?? ""}
+          onValueChange={(status) =>
+            setFilters({ status: (status || null) as typeof filters.status })
+          }
+        >
+          <DropdownMenu.RadioItem
+            className="ui-menu-item ui-menu-check"
+            value=""
+          >
+            <DropdownMenu.ItemIndicator>
+              <Check size={13} />
+            </DropdownMenu.ItemIndicator>
+            全部状态
+          </DropdownMenu.RadioItem>
+          {Object.entries(taskStatusLabels).map(([value, label]) => (
+            <DropdownMenu.RadioItem
+              className="ui-menu-item ui-menu-check"
+              value={value}
+              key={value}
+            >
+              <DropdownMenu.ItemIndicator>
+                <Check size={13} />
+              </DropdownMenu.ItemIndicator>
+              {label}
+            </DropdownMenu.RadioItem>
+          ))}
+        </DropdownMenu.RadioGroup>
+        <DropdownMenu.Separator className="ui-menu-separator" />
+        <DropdownMenu.CheckboxItem
+          className="ui-menu-item ui-menu-check"
+          checked={filters.showArchived}
+          onCheckedChange={(showArchived) => setFilters({ showArchived })}
+        >
+          <DropdownMenu.ItemIndicator>
+            <Check size={13} />
+          </DropdownMenu.ItemIndicator>
+          显示归档
+        </DropdownMenu.CheckboxItem>
+      </DropdownMenu.Content>
+    </DropdownMenu.Root>
   );
 }
 
-function ProviderIndicators() {
-  const providers = useProvidersStore((state) => state.providers);
-  useProviderUsageRefresh();
-
-  return (
-    <div className="sidebar-providers">
-      {providers.map((provider) => (
-        <ProviderUsageIndicator key={provider.id} provider={provider} />
-      ))}
-    </div>
-  );
-}
-
-/** Task navigation and workspace groups. */
+/** Codex-style minimalist sidebar with free-chat sessions above and project folders below. */
 export function Sidebar() {
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const pendingCount = useApprovalsStore((state) => state.pending.length);
+  const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
+  const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
   const {
+    view,
     selectedTaskId,
     sidebarFilters,
     collapsedGroups,
     selectTask,
     toggleGroup,
-    setView,
+    setSidebarFilters,
+    setPaletteOpen,
   } = useUiStore();
+
   const groups = groupTasks(tasks, workspaces, sidebarFilters);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
+  const pinnedGroup = groups.find((group) => group.id === pinnedGroupId);
+  const scratchGroup = groups.find((group) => group.id === scratchGroupId);
+  const projectGroups = groups.filter(
+    (group) => group.kind === "workspace" || group.kind === "other",
+  );
+  const hasActiveFilter = Boolean(
+    sidebarFilters.query ||
+      sidebarFilters.provider ||
+      sidebarFilters.status ||
+      sidebarFilters.showArchived,
+  );
 
   return (
     <aside id="braid-sidebar" className="sidebar" aria-label="任务侧栏">
-      <div className="sidebar-full">
-        <Button className="sidebar-new" onClick={() => newTask()}>
-          <span>
-            <Plus size={15} />
-            新建任务
-          </span>
-          <Kbd>Ctrl N</Kbd>
-        </Button>
-        <TaskFilters />
-        <ScrollArea className="sidebar-task-list">
-          {groups.map((group) => {
-            const expanded =
-              group.id === pinnedGroupId || !collapsedGroups.includes(group.id);
-            return (
-              <section key={group.id} aria-label={group.label}>
-                <div className="sidebar-group">
-                  {group.id === pinnedGroupId ? (
-                    <span>{group.label}</span>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      onClick={() => toggleGroup(group.id)}
-                    >
-                      <ChevronRight size={12} />
-                      {group.label}
-                    </button>
-                  )}
-                  {group.workspace && (
-                    <IconButton
-                      label={`在 ${group.label} 新建任务`}
-                      className="sidebar-group-add"
-                      onClick={() => newTask(group.id)}
-                    >
-                      <Plus size={13} />
-                    </IconButton>
-                  )}
-                </div>
-                {expanded &&
-                  group.tasks.map((task) => (
+      <div className="sidebar-head">
+        <span className="sidebar-brand">Braid</span>
+        <div className="sidebar-head-actions">
+          <IconButton
+            label={
+              pendingCount > 0
+                ? `通知与审批（${pendingCount} 待审批）`
+                : "通知与审批"
+            }
+            className="sidebar-head-icon"
+            onClick={() => setInboxOpen(!inboxOpen)}
+          >
+            <Bell size={15} />
+            {pendingCount > 0 && (
+              <span className="sidebar-bell-dot" aria-hidden="true" />
+            )}
+          </IconButton>
+          <IconButton
+            id="braid-palette-trigger"
+            label="搜索任务或执行命令"
+            className="sidebar-head-icon"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Search size={15} />
+          </IconButton>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        className="sidebar-new-chat"
+        data-active={view === "newTask" || undefined}
+        onClick={() => newTask()}
+      >
+        <SquarePen size={15} aria-hidden="true" />
+        <span>新聊天</span>
+      </button>
+
+      <ScrollArea className="sidebar-task-list">
+        {pinnedGroup && (
+          <section className="sidebar-section-list" aria-label="置顶">
+            <div className="sidebar-section-header">
+              <span>置顶</span>
+            </div>
+            {pinnedGroup.tasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                selected={view === "main" && selectedTaskId === task.id}
+                onSelect={() => selectTask(task.id)}
+              />
+            ))}
+          </section>
+        )}
+
+        {scratchGroup && (
+          <section className="sidebar-section-list" aria-label="自由会话">
+            {scratchGroup.tasks.map((task) => (
+              <TaskRow
+                key={task.id}
+                task={task}
+                selected={view === "main" && selectedTaskId === task.id}
+                onSelect={() => selectTask(task.id)}
+              />
+            ))}
+          </section>
+        )}
+
+        <div className="sidebar-section-header">
+          <span>项目</span>
+          <div className="sidebar-section-actions">
+            <FilterMenuButton />
+            <IconButton
+              label="添加工作区"
+              className="sidebar-section-icon"
+              onClick={() => {
+                void addWorkspace().catch(reportError);
+              }}
+            >
+              <Plus size={14} />
+            </IconButton>
+          </div>
+        </div>
+
+        {hasActiveFilter && (
+          <div className="sidebar-filter-banner" role="status">
+            <span>已启用筛选</span>
+            <button
+              type="button"
+              className="sidebar-filter-clear"
+              onClick={() =>
+                setSidebarFilters({
+                  query: "",
+                  provider: null,
+                  status: null,
+                  showArchived: false,
+                })
+              }
+            >
+              清除
+            </button>
+          </div>
+        )}
+
+        {projectGroups.map((group) => {
+          const expanded = !collapsedGroups.includes(group.id);
+          const FolderIcon =
+            expanded && group.tasks.length > 0 ? FolderOpen : Folder;
+          return (
+            <section
+              key={group.id}
+              className="sidebar-project-group"
+              aria-label={group.label}
+            >
+              <div className="sidebar-project-row">
+                <button
+                  type="button"
+                  className="sidebar-project-toggle"
+                  aria-expanded={expanded}
+                  title={group.workspace?.path ?? group.label}
+                  onClick={() => toggleGroup(group.id)}
+                >
+                  <FolderIcon size={14} aria-hidden="true" />
+                  <span className="sidebar-project-name">{group.label}</span>
+                </button>
+                {group.workspace && (
+                  <IconButton
+                    label={`在 ${group.label} 新建任务`}
+                    className="sidebar-project-add"
+                    onClick={() => newTask(group.id)}
+                  >
+                    <Plus size={13} />
+                  </IconButton>
+                )}
+              </div>
+              {expanded && group.tasks.length > 0 && (
+                <div className="sidebar-project-tasks">
+                  {group.tasks.map((task) => (
                     <TaskRow
                       key={task.id}
                       task={task}
-                      selected={selectedTaskId === task.id}
+                      indented
+                      selected={view === "main" && selectedTaskId === task.id}
                       onSelect={() => selectTask(task.id)}
-                      now={now}
                     />
                   ))}
-              </section>
-            );
-          })}
-          {!groups.length && (
-            <p className="sidebar-empty">
-              {tasks.length ? "没有匹配的任务" : "暂无任务"}
-            </p>
-          )}
-        </ScrollArea>
-        <footer className="sidebar-footer">
-          <Button variant="ghost" onClick={() => setView("settings")}>
-            <Settings size={13} />
-            设置
-          </Button>
-          <Button variant="ghost" onClick={() => setView("board")}>
-            <Columns3 size={13} />
-            看板
-          </Button>
-          <ProviderIndicators />
-        </footer>
-      </div>
-      <nav className="sidebar-rail" aria-label="应用导航">
-        <IconButton label="新建任务" onClick={() => newTask()}>
-          <Plus size={17} />
-        </IconButton>
-        <IconButton
-          label="添加文件夹"
-          onClick={() => {
-            void addWorkspace().catch(reportError);
-          }}
-        >
-          <FolderPlus size={17} />
-        </IconButton>
-        <IconButton label="看板" onClick={() => setView("board")}>
-          <Columns3 size={17} />
-        </IconButton>
-        <IconButton label="设置" onClick={() => setView("settings")}>
-          <Settings size={17} />
-        </IconButton>
-      </nav>
+                </div>
+              )}
+            </section>
+          );
+        })}
+
+        {!projectGroups.length && !scratchGroup && !pinnedGroup && (
+          <p className="sidebar-empty">
+            {hasActiveFilter
+              ? "没有匹配的会话"
+              : "直接点上方「新聊天」即可对话，或点 + 添加项目"}
+          </p>
+        )}
+      </ScrollArea>
     </aside>
   );
 }

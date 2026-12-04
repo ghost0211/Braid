@@ -1,10 +1,11 @@
-import type { ApprovalPolicy, Effort, Workspace } from "@braid/protocol-ts";
-import { Folder } from "lucide-react";
+import type { ApprovalPolicy, Effort } from "@braid/protocol-ts";
+import { Check, Folder, FolderPlus, MessageSquare } from "lucide-react";
 import { useRef, useState } from "react";
+import { addWorkspace, reportError } from "../../app/actions";
 import {
-  Button,
+  DropdownMenu,
+  Popover,
   ProviderDot,
-  Select,
   Switch,
   Tooltip,
 } from "../../components/ui";
@@ -14,10 +15,16 @@ import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
-import { useWorkspacesStore } from "../../stores/workspaces";
 import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import { ProviderUsageRing } from "../usage/ProviderUsageIndicator";
+import {
+  approvalLabels,
   approvalOptions,
   effortLabels,
+  effortShortLabels,
   providerLabel,
   providerUnavailable,
   useProviderModels,
@@ -33,19 +40,24 @@ import {
 // Enabled in WP-31: git workspaces can run tasks in an isolated worktree.
 const worktreeEnabled = true;
 
-function NewTaskForm({
-  workspace,
-  workspaces,
-}: {
-  workspace: Workspace;
-  workspaces: Workspace[];
-}) {
+/** Codex-style minimalist New Chat view supporting both project-free and project-bound sessions. */
+export function NewTaskView() {
+  const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const setActiveWorkspace = useWorkspacesStore(
+    (state) => state.setActiveWorkspace,
+  );
+  const selectedWorkspaceId = useUiStore((state) => state.newTaskWorkspaceId);
+  const setNewTaskWorkspaceId = useUiStore(
+    (state) => state.setNewTaskWorkspaceId,
+  );
   const providers = useProvidersStore((state) => state.providers);
-  const tasks = useTasksStore((state) => state.tasks);
   const settings = useSettingsStore((state) => state.settings);
-  const setWorkspace = useWorkspacesStore((state) => state.setActiveWorkspace);
-  const draftId = `new:${workspace.id}`;
+
+  const workspace =
+    workspaces.find(({ id }) => id === selectedWorkspaceId) ?? null;
+  const draftId = `new:${workspace?.id ?? SCRATCH_WORKSPACE_ID}`;
   const draft = useDraftsStore((state) => state.drafts[draftId] ?? emptyDraft);
+
   const creating = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -54,9 +66,11 @@ function NewTaskForm({
   const [effort, setEffort] = useState<Effort>();
   const [approval, setApproval] = useState<ApprovalPolicy>();
   const [worktree, setWorktree] = useState(false);
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+
   const ready = providers.filter(({ status }) => status === "ready");
   const provider =
-    [providerId, workspace.defaultProvider, settings.defaultProvider]
+    [providerId, workspace?.defaultProvider, settings.defaultProvider]
       .map((preferred) => ready.find(({ id }) => id === preferred))
       .find(Boolean) ?? ready[0];
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
@@ -67,17 +81,19 @@ function NewTaskForm({
   const activeEffort =
     effort && model?.efforts.includes(effort) ? effort : null;
   const policy = approval ?? settings.defaultApprovalPolicy;
-  const recentIds = new Set([
-    workspace.id,
-    ...[...tasks]
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map(({ workspaceId }) => workspaceId),
-    ...workspaces.map(({ id }) => id),
-  ]);
-  const recent = [...recentIds]
-    .flatMap((id) => workspaces.find((workspace) => workspace.id === id) ?? [])
-    .slice(0, 3);
   const enterLabel = settings.enterToSend ? "Enter" : "Shift+Enter";
+
+  function selectProject(id: string | null) {
+    setNewTaskWorkspaceId(id);
+    if (id) {
+      setActiveWorkspace(id);
+    } else {
+      setWorktree(false);
+    }
+    setProviderId(undefined);
+    setModelId(undefined);
+    setEffort(undefined);
+  }
 
   async function submit(next: PromptDraft, keepOpen: boolean) {
     if (!provider || creating.current) return;
@@ -87,14 +103,15 @@ function NewTaskForm({
     setPending(true);
     setError("");
     const before = useUiStore.getState();
+    const targetWorkspaceId = workspace?.id ?? "";
     try {
       const task = await api.taskCreate({
-        workspaceId: workspace.id,
+        workspaceId: targetWorkspaceId,
         provider: provider.id,
         model: model?.id ?? null,
         effort: activeEffort,
         approvalPolicy: policy,
-        useWorktree: worktreeEnabled && workspace.isGit && worktree,
+        useWorktree: Boolean(worktreeEnabled && workspace?.isGit && worktree),
         initialPrompt,
       });
       useTasksStore.getState().upsert(task);
@@ -104,7 +121,7 @@ function NewTaskForm({
         !keepOpen &&
         ui.view === before.view &&
         ui.selectedTaskId === before.selectedTaskId &&
-        useWorkspacesStore.getState().activeWorkspaceId === workspace.id
+        ui.newTaskWorkspaceId === before.newTaskWorkspaceId
       )
         ui.selectTask(task.id);
     } catch (failure) {
@@ -115,130 +132,300 @@ function NewTaskForm({
     }
   }
 
+  const providerName = provider ? providerLabel(provider) : "未就绪";
+  const modelName = model?.displayName ?? "默认模型";
+  const effortText = activeEffort ? effortShortLabels[activeEffort] : null;
+  const policyLabel = approvalLabels[policy];
+
   return (
     <section className="new-task-view" aria-labelledby="new-task-heading">
       <h1 id="new-task-heading">要做点什么？</h1>
-      {providers.length > 0 && (
-        <fieldset className="new-task-providers" aria-label="Provider">
-          {providers.map((choice) => {
-            const reason = providerUnavailable(choice);
-            const label = providerLabel(choice);
-            const button = (
-              <Button
-                key={choice.id}
-                variant="ghost"
-                className="new-task-provider"
-                aria-pressed={choice.id === provider?.id}
-                aria-disabled={Boolean(reason) || pending}
-                aria-label={reason ? `${label}，${reason}` : label}
-                onClick={() => {
-                  if (pending || reason || choice.id === provider?.id) return;
-                  setProviderId(choice.id);
-                  setModelId(undefined);
-                  setEffort(undefined);
-                }}
-              >
-                <ProviderDot provider={choice.id} muted={Boolean(reason)} />
-                {label}
-              </Button>
-            );
-            return reason ? (
-              <Tooltip key={choice.id} content={reason}>
-                {button}
-              </Tooltip>
-            ) : (
-              <span key={choice.id}>{button}</span>
-            );
-          })}
-        </fieldset>
-      )}
       <div className="new-task-input">
         <PromptEditor
           kind="new"
           label="描述任务"
-          placeholder="描述任务，@ 引用文件"
+          placeholder={
+            workspace
+              ? `在 ${workspace.name} 中工作，@ 引用文件`
+              : "输入任何问题，直接开始自由对话"
+          }
           submitLabel="创建并打开任务"
-          workspaceId={workspace.id}
+          workspaceId={workspace?.id ?? null}
           imageSupport={provider?.capabilities.images === true}
           draft={draft}
           update={(change) => useDraftsStore.getState().update(draftId, change)}
           disabled={!provider}
           readOnly={pending}
           onSubmit={(next, keepOpen) => void submit(next, keepOpen)}
-          controls={
+          leftControls={
             <>
-              <Select
-                label="工作区"
-                value={workspace.id}
-                onValueChange={setWorkspace}
-                disabled={pending}
-                options={workspaces.map(({ id, name }) => ({
-                  value: id,
-                  label: name,
-                }))}
-              />
-              <Select
-                label="模型"
-                value={model?.id ?? ""}
-                placeholder="默认模型"
-                disabled={pending || !models.length}
-                options={models.map(({ id, displayName }) => ({
-                  value: id,
-                  label: displayName,
-                }))}
-                onValueChange={(value) => {
-                  setModelId(value);
-                  setEffort(undefined);
-                }}
-              />
-              {Boolean(model?.efforts.length) && (
-                <Select
-                  label="强度"
-                  value={activeEffort ?? "default"}
-                  disabled={pending}
-                  options={[
-                    { value: "default", label: "默认强度" },
-                    ...(model?.efforts ?? []).map((value) => ({
-                      value,
-                      label: `强度 ${effortLabels[value]}`,
-                    })),
-                  ]}
-                  onValueChange={(value) =>
-                    setEffort(
-                      value === "default" ? undefined : (value as Effort),
-                    )
-                  }
-                />
-              )}
-              <Select
-                label="审批策略"
-                value={policy}
-                options={approvalOptions}
-                disabled={pending}
-                onValueChange={(value) => setApproval(value as ApprovalPolicy)}
-              />
-              {worktreeEnabled && workspace.isGit && (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-ghost-trigger prompt-policy-label"
+                    data-policy={policy}
+                    aria-label="审批策略"
+                    disabled={pending}
+                  >
+                    {policy === "fullAuto" && (
+                      <span className="prompt-policy-dot" aria-hidden="true" />
+                    )}
+                    {policyLabel}
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+                  <DropdownMenu.Label className="ui-menu-label">
+                    审批策略
+                  </DropdownMenu.Label>
+                  {approvalOptions.map((option) => (
+                    <DropdownMenu.Item
+                      key={option.value}
+                      className="ui-menu-item"
+                      data-danger={option.value === "fullAuto" || undefined}
+                      onSelect={() => setApproval(option.value)}
+                    >
+                      <span>{option.label}</span>
+                      {option.value === policy && (
+                        <Check size={14} className="prompt-menu-check" />
+                      )}
+                    </DropdownMenu.Item>
+                  ))}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-ghost-trigger prompt-project-trigger"
+                    aria-label="选择项目"
+                    disabled={pending}
+                  >
+                    {workspace ? (
+                      <Folder size={13} aria-hidden="true" />
+                    ) : (
+                      <MessageSquare size={13} aria-hidden="true" />
+                    )}
+                    <span>{workspace ? workspace.name : "无项目"}</span>
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+                  <DropdownMenu.Item
+                    className="ui-menu-item"
+                    onSelect={() => selectProject(null)}
+                  >
+                    <MessageSquare size={14} />
+                    <span>无项目（自由聊天）</span>
+                    {workspace === null && (
+                      <Check size={14} className="prompt-menu-check" />
+                    )}
+                  </DropdownMenu.Item>
+                  {workspaces.length > 0 && (
+                    <>
+                      <DropdownMenu.Separator className="ui-menu-separator" />
+                      <DropdownMenu.Label className="ui-menu-label">
+                        项目目录
+                      </DropdownMenu.Label>
+                      {workspaces.map((ws) => (
+                        <DropdownMenu.Item
+                          key={ws.id}
+                          className="ui-menu-item"
+                          title={ws.path}
+                          onSelect={() => selectProject(ws.id)}
+                        >
+                          <Folder size={14} />
+                          <span>{ws.name}</span>
+                          {workspace?.id === ws.id && (
+                            <Check size={14} className="prompt-menu-check" />
+                          )}
+                        </DropdownMenu.Item>
+                      ))}
+                    </>
+                  )}
+                  <DropdownMenu.Separator className="ui-menu-separator" />
+                  <DropdownMenu.Item
+                    className="ui-menu-item"
+                    onSelect={() => {
+                      void addWorkspace().catch(reportError);
+                    }}
+                  >
+                    <FolderPlus size={14} />
+                    添加项目目录…
+                  </DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
+
+              {worktreeEnabled && workspace?.isGit && (
                 <div className="prompt-worktree">
                   <Switch
                     aria-label="独立 worktree"
                     checked={worktree}
                     onCheckedChange={setWorktree}
                     disabled={pending}
-                  />{" "}
-                  独立 worktree
+                  />
+                  <span>Worktree</span>
                 </div>
               )}
             </>
           }
+          rightControls={
+            <>
+              <ProviderUsageRing activeProviderId={provider?.id} />
+              <Popover.Root
+                open={modelPopoverOpen}
+                onOpenChange={setModelPopoverOpen}
+              >
+                <Popover.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-ghost-trigger prompt-model-trigger"
+                    aria-label="选择 Provider 与模型"
+                    disabled={pending || providers.length === 0}
+                  >
+                    <span className="prompt-model-name">
+                      {providerName} · {modelName}
+                    </span>
+                    {effortText && (
+                      <span className="prompt-model-effort">{effortText}</span>
+                    )}
+                  </button>
+                </Popover.Trigger>
+                <Popover.Content
+                  align="end"
+                  side="top"
+                  sideOffset={8}
+                  className="composer-model-popover"
+                >
+                  <div className="composer-model-section">
+                    <div className="composer-model-section-title">Provider</div>
+                    <div className="composer-provider-list">
+                      {providers.map((choice) => {
+                        const reason = providerUnavailable(choice);
+                        const label = providerLabel(choice);
+                        const active = choice.id === provider?.id;
+                        const btn = (
+                          <button
+                            type="button"
+                            key={choice.id}
+                            className="composer-model-option"
+                            aria-pressed={active}
+                            aria-disabled={Boolean(reason) || pending}
+                            aria-label={reason ? `${label}，${reason}` : label}
+                            onClick={() => {
+                              if (pending || reason || active) return;
+                              setProviderId(choice.id);
+                              setModelId(undefined);
+                              setEffort(undefined);
+                            }}
+                          >
+                            <ProviderDot
+                              provider={choice.id}
+                              muted={Boolean(reason)}
+                            />
+                            <span>{label}</span>
+                            {reason ? (
+                              <small className="composer-option-muted">
+                                {choice.status === "notLoggedIn"
+                                  ? "未登录"
+                                  : choice.status === "notInstalled"
+                                    ? "未安装"
+                                    : "不可用"}
+                              </small>
+                            ) : (
+                              active && (
+                                <Check
+                                  size={13}
+                                  className="prompt-menu-check"
+                                />
+                              )
+                            )}
+                          </button>
+                        );
+                        return reason ? (
+                          <Tooltip key={choice.id} content={reason} side="left">
+                            {btn}
+                          </Tooltip>
+                        ) : (
+                          btn
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {models.length > 0 && (
+                    <div className="composer-model-section">
+                      <div className="composer-model-section-title">模型</div>
+                      <div className="composer-model-list">
+                        {models.map((item) => {
+                          const active = item.id === model?.id;
+                          return (
+                            <button
+                              type="button"
+                              key={item.id}
+                              className="composer-model-option"
+                              aria-pressed={active}
+                              onClick={() => {
+                                setModelId(item.id);
+                                setEffort(undefined);
+                              }}
+                            >
+                              <span>{item.displayName}</span>
+                              {active && (
+                                <Check
+                                  size={13}
+                                  className="prompt-menu-check"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {Boolean(model?.efforts.length) && (
+                    <div className="composer-model-section">
+                      <div className="composer-model-section-title">
+                        思考强度
+                      </div>
+                      <div className="composer-effort-pills">
+                        <button
+                          type="button"
+                          className="composer-effort-pill"
+                          aria-pressed={activeEffort === null}
+                          onClick={() => setEffort(undefined)}
+                        >
+                          默认
+                        </button>
+                        {(model?.efforts ?? []).map((value) => (
+                          <button
+                            type="button"
+                            key={value}
+                            className="composer-effort-pill"
+                            aria-pressed={activeEffort === value}
+                            onClick={() => setEffort(value)}
+                          >
+                            {effortLabels[value]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </Popover.Content>
+              </Popover.Root>
+            </>
+          }
         />
         <div className="new-task-shortcuts">
-          <span>{enterLabel} 创建并打开</span>
+          <span>{enterLabel} 发送</span>
+          <span>·</span>
           <span>Ctrl+Enter 创建并继续新建</span>
         </div>
         {(pending || error || !provider || modelListFailed) && (
           <div className="prompt-feedback" role="status">
             {pending
-              ? "正在创建任务…"
+              ? "正在创建会话…"
               : error ||
                 (!provider
                   ? "当前没有可用的 Provider。"
@@ -246,36 +433,6 @@ function NewTaskForm({
           </div>
         )}
       </div>
-      {recent.length > 0 && (
-        <section className="new-task-recent" aria-label="最近工作区">
-          <span>最近</span>
-          {recent.map(({ id, name, path }) => (
-            <Button
-              key={id}
-              title={path}
-              onClick={() => setWorkspace(id)}
-              disabled={pending}
-              aria-pressed={id === workspace.id}
-            >
-              <Folder size={13} /> {name}
-            </Button>
-          ))}
-        </section>
-      )}
     </section>
   );
-}
-
-/** New task page for the application shell's active workspace. */
-export function NewTaskView() {
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
-  const active = useWorkspacesStore((state) => state.activeWorkspaceId);
-  const workspace = workspaces.find(({ id }) => id === active) ?? workspaces[0];
-  return workspace ? (
-    <NewTaskForm
-      key={workspace.id}
-      workspace={workspace}
-      workspaces={workspaces}
-    />
-  ) : null;
 }

@@ -12,8 +12,13 @@ import { TooltipProvider } from "../../components/ui";
 import { api, type BraidApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
-import { Sidebar } from "../sidebar/Sidebar";
+import { ProviderUsageRing } from "./ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "./useProviderUsageRefresh";
+
+function UsageRingHarness() {
+  useProviderUsageRefresh();
+  return <ProviderUsageRing activeProviderId="codex" />;
+}
 
 function captureTaskEvents() {
   let listener: Parameters<BraidApi["onTaskEvent"]>[0] | undefined;
@@ -71,7 +76,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("shows mock Codex quotas, live thresholds and the reset countdown in the sidebar", async () => {
+test("shows mock Codex quotas, live thresholds and the reset countdown in the composer quota ring", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -87,7 +92,7 @@ test("shows mock Codex quotas, live thresholds and the reset countdown in the si
   useTasksStore.setState({ tasks: [task] });
   render(
     <TooltipProvider>
-      <Sidebar />
+      <UsageRingHarness />
     </TooltipProvider>,
   );
   await act(() => useProvidersStore.getState().load());

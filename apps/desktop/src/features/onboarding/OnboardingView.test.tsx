@@ -95,13 +95,14 @@ test("shouldShowOnboarding covers first run, missing workspace, no ready provide
     }),
   ).toBe(true);
 
+  // WP-36: Empty workspace list does not force onboarding once onboarded.
   expect(
     shouldShowOnboarding({
       settings: { onboarded: true },
       workspaces: [],
       providers: [readyProvider],
     }),
-  ).toBe(true);
+  ).toBe(false);
 
   expect(
     shouldShowOnboarding({

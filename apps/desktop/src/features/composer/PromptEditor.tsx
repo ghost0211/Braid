@@ -2,9 +2,10 @@ import type { SlashCommand, WorkspaceId } from "@braid/protocol-ts";
 import clsx from "clsx";
 import {
   ArrowUp,
+  AtSign,
   File as FileIcon,
   Image,
-  Paperclip,
+  Plus,
   Square,
   X,
 } from "lucide-react";
@@ -17,8 +18,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { Chip, IconButton, Textarea } from "../../components/ui";
+import {
+  Chip,
+  DropdownMenu,
+  IconButton,
+  Textarea,
+  Tooltip,
+} from "../../components/ui";
 import { useSettingsStore } from "../../stores/settings";
+import { isScratchWorkspace } from "../../stores/workspaces";
 import { droppedFilePath, readImage } from "./attachments";
 import {
   fileMention,
@@ -33,7 +41,7 @@ import { type Suggestion, suggestionAt, useSuggestions } from "./suggestions";
 interface PromptEditorProps {
   draft: PromptDraft;
   update: (change: (draft: PromptDraft) => PromptDraft) => void;
-  workspaceId: WorkspaceId;
+  workspaceId: WorkspaceId | null;
   imageSupport: boolean;
   commands?: readonly SlashCommand[];
   kind: "task" | "new" | "edit";
@@ -43,6 +51,8 @@ interface PromptEditorProps {
   disabled?: boolean;
   readOnly?: boolean;
   controls?: ReactNode;
+  leftControls?: ReactNode;
+  rightControls?: ReactNode;
   onSubmit: (draft: PromptDraft, keepOpen: boolean) => void;
   onStop?: () => void;
 }
@@ -66,6 +76,8 @@ export function PromptEditor({
   disabled,
   readOnly,
   controls,
+  leftControls,
+  rightControls,
   onSubmit,
   onStop,
 }: PromptEditorProps) {
@@ -84,6 +96,7 @@ export function PromptEditor({
   const [composing, setComposing] = useState(false);
   const listId = useId();
   const noticeId = useId();
+  const isScratch = isScratchWorkspace(workspaceId);
   const trigger =
     focused && !dismissed && !readOnly && !composing
       ? suggestionAt(draft.text, caret)
@@ -94,7 +107,9 @@ export function PromptEditor({
     commands,
   );
   const expanded = Boolean(
-    trigger && (trigger.kind === "file" || commands.length),
+    trigger &&
+      ((trigger.kind === "file" && !isScratch) ||
+        (trigger.kind === "command" && commands.length > 0)),
   );
   const selected = options[highlight] ? highlight : 0;
   const mentions = findFileMentions(draft.text).filter(
@@ -123,8 +138,12 @@ export function PromptEditor({
     setFileCount(pendingFiles.current);
     const results = await Promise.allSettled(
       files.map(async (file) => {
-        if (!file.type.startsWith("image/"))
+        if (!file.type.startsWith("image/")) {
+          if (isScratch || !workspaceId) {
+            throw new Error("无项目会话不支持引用工作区文件，请先选择项目。");
+          }
           return { path: await droppedFilePath(workspaceId, file) };
+        }
         if (!imageSupport) throw new Error("当前 Provider 不支持图片附件。");
         return { image: await readImage(file) };
       }),
@@ -148,6 +167,24 @@ export function PromptEditor({
     setNotice([...errors].join(" "));
     pendingFiles.current -= 1;
     setFileCount(pendingFiles.current);
+  }
+
+  function insertFileTrigger() {
+    if (readOnly || isScratch) return;
+    const position = input.current?.selectionStart ?? draft.text.length;
+    const before = draft.text.slice(0, position);
+    const after = draft.text.slice(position);
+    const prefix = before && !/[\s([{（【]$/.test(before) ? " @" : "@";
+    const nextPos = position + prefix.length;
+    nextSelection.current = nextPos;
+    update((current) => ({
+      ...current,
+      text: `${before}${prefix}${after}`,
+    }));
+    setCaret(nextPos);
+    setFocused(true);
+    setDismissed(false);
+    setHighlight(0);
   }
 
   const addDroppedFiles = useRef(addFiles);
@@ -267,6 +304,13 @@ export function PromptEditor({
       submit(kind === "new" && shortcut);
   }
 
+  const submitDisabled =
+    disabled ||
+    readOnly ||
+    incompatibleImages ||
+    fileCount > 0 ||
+    !hasPrompt(draft);
+
   return (
     <div
       className={clsx("prompt-editor", `prompt-editor--${kind}`)}
@@ -276,7 +320,7 @@ export function PromptEditor({
         <div className="prompt-attachments">
           {mentions.map(({ path, start, end }) => (
             <Chip key={start} className="prompt-attachment" title={path}>
-              <FileIcon size={13} /> <span>{path.split("/").at(-1)}</span>
+              <FileIcon size={12} /> <span>{path.split("/").at(-1)}</span>
               <IconButton
                 label={`移除引用 ${path}`}
                 disabled={readOnly}
@@ -288,13 +332,13 @@ export function PromptEditor({
                   }))
                 }
               >
-                <X size={13} />
+                <X size={12} />
               </IconButton>
             </Chip>
           ))}
           {draft.images.map(({ id, name }) => (
             <Chip key={id} className="prompt-attachment" title={name}>
-              <Image size={13} /> <span>{name}</span>
+              <Image size={12} /> <span>{name}</span>
               <IconButton
                 label={`移除图片 ${name}`}
                 disabled={readOnly}
@@ -306,7 +350,7 @@ export function PromptEditor({
                   }));
                 }}
               >
-                <X size={13} />
+                <X size={12} />
               </IconButton>
             </Chip>
           ))}
@@ -359,53 +403,86 @@ export function PromptEditor({
         </div>
       )}
       <div className="prompt-toolbar">
-        <div className="prompt-controls">{controls}</div>
-        <input
-          ref={picker}
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          onChange={(event) => {
-            void addFiles(Array.from(event.currentTarget.files ?? []));
-            event.currentTarget.value = "";
-          }}
-        />
-        <IconButton
-          label="添加图片"
-          disabled={readOnly}
-          onClick={() => {
-            if (imageSupport) picker.current?.click();
-            else setNotice("当前 Provider 不支持图片附件。");
-          }}
-        >
-          <Paperclip size={16} />
-        </IconButton>
-        {onStop ? (
-          <IconButton
-            label="停止"
-            variant="danger"
-            data-braid-stop=""
-            onClick={onStop}
-          >
-            <Square size={14} fill="currentColor" />
-          </IconButton>
-        ) : (
-          <IconButton
-            label={submitLabel}
-            variant="primary"
-            disabled={
-              disabled ||
-              readOnly ||
-              incompatibleImages ||
-              fileCount > 0 ||
-              !hasPrompt(draft)
-            }
-            onClick={() => submit()}
-          >
-            <ArrowUp size={16} />
-          </IconButton>
-        )}
+        <div className="prompt-toolbar-left">
+          <input
+            ref={picker}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(event) => {
+              void addFiles(Array.from(event.currentTarget.files ?? []));
+              event.currentTarget.value = "";
+            }}
+          />
+          {kind !== "edit" && (
+            <DropdownMenu.Root>
+              <Tooltip content="添加附件或 @ 引用文件" side="top">
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-plus-btn"
+                    aria-label="添加附件或引用文件"
+                    disabled={readOnly}
+                  >
+                    <Plus size={16} />
+                  </button>
+                </DropdownMenu.Trigger>
+              </Tooltip>
+              <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+                <DropdownMenu.Item
+                  className="ui-menu-item"
+                  onSelect={() => {
+                    if (imageSupport) picker.current?.click();
+                    else setNotice("当前 Provider 不支持图片附件。");
+                  }}
+                >
+                  <Image size={14} />
+                  添加图片附件
+                </DropdownMenu.Item>
+                {!isScratch && (
+                  <DropdownMenu.Item
+                    className="ui-menu-item"
+                    onSelect={insertFileTrigger}
+                  >
+                    <AtSign size={14} />
+                    引用工作区文件 (@)
+                  </DropdownMenu.Item>
+                )}
+              </DropdownMenu.Content>
+            </DropdownMenu.Root>
+          )}
+          {leftControls ?? controls}
+        </div>
+
+        <div className="prompt-toolbar-right">
+          {rightControls}
+          {onStop ? (
+            <Tooltip content="停止运行" side="top">
+              <button
+                type="button"
+                className="prompt-send-btn prompt-send-btn--stop"
+                aria-label="停止"
+                data-braid-stop=""
+                onClick={onStop}
+              >
+                <Square size={11} fill="currentColor" />
+              </button>
+            </Tooltip>
+          ) : (
+            <Tooltip content={submitLabel} side="top">
+              <button
+                type="button"
+                className="prompt-send-btn"
+                aria-label={submitLabel}
+                disabled={submitDisabled}
+                onClick={() => submit()}
+              >
+                <ArrowUp size={15} strokeWidth={2.2} />
+              </button>
+            </Tooltip>
+          )}
+        </div>
       </div>
       {expanded && (
         <div className="prompt-suggestions">
