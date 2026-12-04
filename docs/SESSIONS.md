@@ -115,7 +115,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 
 ## 4. 后续波次的补充说明
 
-按第 2 节模板填写，再把下面对应段落贴在末尾。
+W1 的完整提示词已展开在第 6 节，可直接复制。其他波次按第 2 节模板填写，再把下面对应段落贴在末尾。
 
 ### W1
 
@@ -123,7 +123,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 |---|---|---|
 | WP-02 Mock | WP-00、WP-01 | fixtures 中的事件必须能被 braid-protocol 反序列化；前端 mockApi 与 Rust mock 使用同一份 fixture 文件，不要复制。参考 docs/research/agy-acp.md 让假数据贴近 agy 真实行为。 |
 | WP-10 Store | WP-00、WP-01 | 先给出 rusqlite 与 sqlx 的选型理由再实现；并发追加与性能数字写进 handoff。 |
-| WP-12 ACP | WP-00、WP-01、SP-01 | 以 docs/research/agy-acp.md 与 fixtures/raw/spike-agy-*.jsonl 为第一依据，规范与 agy 实际行为不一致时以实际行为为准并记录差异。先评估官方 crate `agent-client-protocol`。 |
+| WP-12 ACP | WP-00、WP-01、SP-01 | 先读 docs/02-architecture.md 5.1 节的共享进程池决定。以 docs/research/agy-acp.md 与 fixtures/raw/spike-agy-*.jsonl 为第一依据，规范与 agy 实际行为不一致时以实际行为为准并记录差异。先评估官方 crate `agent-client-protocol`。 |
 | WP-15 应用壳 | WP-00、WP-01 | 视觉以 docs/ui/mockup.html 为准，做完截图对比放 docs/handoff/assets/。WP-02 未合并时 mockApi 返回空数据，可在本工作包内临时造少量假数据，但不要提交到 lib/ipc/mock*。 |
 | WP-19 git | WP-00、WP-01 | 所有测试在临时仓库里跑，必须覆盖中文与空格路径；断言快照前后用户 index 不变。 |
 
@@ -153,3 +153,119 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 2. 按"先 Rust 后前端"的顺序合并到本地 main，解决冲突，运行 `pnpm check`。
 3. 更新 STATUS.md，展示结果，等你确认后再推送。
 4. 清理已合并的 worktree，并为下一波次创建新的 worktree。
+
+## 6. W1 提示词（直接复制）
+
+五个会话互不依赖，可以同时开。WP-15 是前端，其余四个是 Rust。
+
+### WP-02 Mock（工作区 `d:\proj\Braid-wp02`）
+
+```text
+你负责 Braid 项目的工作包 WP-02（Mock Provider、fixtures、前端 mockApi）。
+当前工作区是该工作包专用的 git worktree，分支 wp/02-mock，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/tasks/WP-02-mock-provider.md、docs/research/agy-acp.md。
+2. 阅读交接说明：docs/handoff/WP-00.md、docs/handoff/WP-01.md、docs/handoff/SP-01.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-02.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- fixtures 中的事件必须能被 braid-protocol 反序列化，可参考 crates/braid-protocol/tests/samples/。
+- 前端 mockApi 与 Rust mock 使用同一份 fixture 文件，不要复制。
+- 参考 docs/research/agy-acp.md 与 fixtures/raw/spike-agy-*.jsonl，让假数据的节奏和内容贴近 agy 真实行为（如工具调用先 in_progress、审批前转 pending、只有允许一次和拒绝两个审批选项）。
+```
+
+### WP-10 Store（工作区 `d:\proj\Braid-wp10`）
+
+```text
+你负责 Braid 项目的工作包 WP-10（SQLite 持久化）。
+当前工作区是该工作包专用的 git worktree，分支 wp/10-store，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/tasks/WP-10-store.md。
+2. 阅读交接说明：docs/handoff/WP-00.md、docs/handoff/WP-01.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-10.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 先给出 rusqlite 与 sqlx 的选型理由再实现。
+- provider_configs 的 config_json 中会存放 processMode 等 Provider 级配置（见 02-architecture.md 5.1），保持为自由 JSON。
+- 并发追加与性能实测数字写进 handoff。
+```
+
+### WP-12 ACP（工作区 `d:\proj\Braid-wp12`）
+
+```text
+你负责 Braid 项目的工作包 WP-12（通用 ACP 客户端与共享进程池）。
+当前工作区是该工作包专用的 git worktree，分支 wp/12-acp，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 5 节，5.1 是共享进程池决定）、docs/tasks/WP-12-acp-client.md、docs/research/agy-acp.md。
+2. 阅读交接说明：docs/handoff/WP-00.md、docs/handoff/WP-01.md、docs/handoff/SP-01.md；浏览 fixtures/raw/spike-agy-*.jsonl 与 spikes/agy-acp/acp-client.mjs。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型、Provider trait）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-12.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 以 SP-01 的实测报文为第一依据，规范与 agy 实际行为不一致时以实际行为为准，并在 handoff 中列出差异。
+- 先评估官方 crate agent-client-protocol 能否容忍 agy 的非标准字段，再决定是否自写类型。
+- 本工作包不接真实 agy（那是 WP-13），测试全部用假 agent 与 spike 报文回放。
+- 子进程清理要覆盖整棵进程树，验收时检查 conhost 与 MCP 子进程也被结束。
+```
+
+### WP-15 应用壳（工作区 `d:\proj\Braid-wp15`）
+
+```text
+你负责 Braid 项目的工作包 WP-15（应用壳、设计系统、侧栏、命令面板）。
+当前工作区是该工作包专用的 git worktree，分支 wp/15-shell，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md、docs/tasks/WP-15-app-shell.md，并在浏览器打开 docs/ui/mockup.html 对照。
+2. 阅读交接说明：docs/handoff/WP-00.md、docs/handoff/WP-01.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-15.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 视觉以 docs/ui/mockup.html 为准，做完截图对比放 docs/handoff/assets/。
+- WP-02（mockApi）与你同时开发，当前 mockApi 返回空数据。需要演示数据时在你的负责范围内放临时假数据（如 app/dev-fixtures.ts），不要改 lib/ipc/mock*，合并 WP-02 后再切换。
+- ui store 的对外 API（selectTask、setView、openRightPanel 等）会被其他前端工作包依赖，签名按任务卡写，不要随意改。
+- 替换占位应用时同步更新 apps/desktop/src/App.test.tsx。
+```
+
+### WP-19 git（工作区 `d:\proj\Braid-wp19`）
+
+```text
+你负责 Braid 项目的工作包 WP-19（git 状态、轮次快照与 diff）。
+当前工作区是该工作包专用的 git worktree，分支 wp/19-git，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 8 节）、docs/tasks/WP-19-git.md。
+2. 阅读交接说明：docs/handoff/WP-00.md、docs/handoff/WP-01.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；发现契约（braid-protocol、IPC 类型）需要改动时，先停下来告诉我。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-19.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 所有测试在临时仓库里跑，必须覆盖中文与空格路径、空仓库、二进制文件。
+- 断言快照前后用户的 index 与 git status 完全不变。
+- WP-12 与你同时开发 braid-core::process，你这里先在本 crate 内设置 CREATE_NO_WINDOW，不要依赖它。
+```

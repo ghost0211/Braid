@@ -26,11 +26,11 @@
 | [WP-01](./tasks/WP-01-contracts.md) | 领域模型与接口契约 | RF | M0 | W0 | 00 | 1.5 |
 | [WP-02](./tasks/WP-02-mock-provider.md) | Mock Provider、fixtures、前端 mockApi | RF | M0 | W1 | 01 | 1.5 |
 | [WP-10](./tasks/WP-10-store.md) | SQLite 持久化 | R | M1 | W1 | 01 | 1.5 |
-| [WP-12](./tasks/WP-12-acp-client.md) | 通用 ACP 客户端 | R | M1 | W1 | 01 | 2 |
+| [WP-12](./tasks/WP-12-acp-client.md) | 通用 ACP 客户端与共享进程池 | R | M1 | W1 | 01, SP-01 | 2.5 |
 | [WP-15](./tasks/WP-15-app-shell.md) | 应用壳、设计系统、侧栏、命令面板 | F | M1 | W1 | 01 | 2.5 |
 | [WP-19](./tasks/WP-19-git.md) | git 状态、轮次快照与 diff | R | M1 | W1 | 01 | 1.5 |
 | [WP-11](./tasks/WP-11-core.md) | 核心会话管理 | R | M1 | W2 | 02, 10, 19 | 2.5 |
-| [WP-13](./tasks/WP-13-provider-agy.md) | agy Provider | R | M1 | W2 | 12 | 1.5 |
+| [WP-13](./tasks/WP-13-provider-agy.md) | agy Provider | R | M1 | W2 | 12, SP-01 | 1.5 |
 | [WP-16](./tasks/WP-16-conversation.md) | 会话视图 | F | M1 | W2 | 02, 15 | 3 |
 | [WP-17](./tasks/WP-17-composer.md) | 输入框与新建任务页 | F | M1 | W2 | 02, 15 | 2 |
 | [WP-20](./tasks/WP-20-changes-panel.md) | 右面板 Changes / Plan / Files / Info | F | M1 | W2 | 02, 15 | 2 |

@@ -4,20 +4,22 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-W0 进行中：会话 A 做 WP-00 → WP-01，会话 B 做 SP-01。
+W0 已合并（2026-12-04）。W1 进行中：WP-02、WP-10、WP-12、WP-15、WP-19 共 5 个会话。
+
+SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
 ## 工作包状态
 
 | WP | 名称 | 波次 | 状态 | 会话 / 分支 | 备注 |
 |---|---|---|---|---|---|
-| WP-00 | 工程脚手架与骨架占位 | W0 | 进行中 | A / wp/00-01-foundation | |
-| WP-01 | 领域模型与接口契约 | W0 | 进行中 | A / wp/00-01-foundation | |
-| SP-01 | agy ACP 侦察 | W0 | 进行中 | B / sp/01-agy-acp | |
-| WP-02 | Mock Provider、fixtures、mockApi | W1 | 未开始 | | |
-| WP-10 | SQLite 持久化 | W1 | 未开始 | | |
-| WP-12 | 通用 ACP 客户端 | W1 | 未开始 | | |
-| WP-15 | 应用壳、设计系统、侧栏、命令面板 | W1 | 未开始 | | |
-| WP-19 | git 状态、轮次快照与 diff | W1 | 未开始 | | |
+| WP-00 | 工程脚手架与骨架占位 | W0 | 已合并 | wp/00-01-foundation | |
+| WP-01 | 领域模型与接口契约 | W0 | 已合并 | wp/00-01-foundation | 契约 v1 冻结 |
+| SP-01 | agy ACP 侦察 | W0 | 已合并 | sp/01-agy-acp | 未登录报错样本待 WP-13 补测 |
+| WP-02 | Mock Provider、fixtures、mockApi | W1 | 进行中 | wp/02-mock | |
+| WP-10 | SQLite 持久化 | W1 | 进行中 | wp/10-store | |
+| WP-12 | 通用 ACP 客户端与共享进程池 | W1 | 进行中 | wp/12-acp | |
+| WP-15 | 应用壳、设计系统、侧栏、命令面板 | W1 | 进行中 | wp/15-shell | |
+| WP-19 | git 状态、轮次快照与 diff | W1 | 进行中 | wp/19-git | |
 | WP-11 | 核心会话管理 | W2 | 未开始 | | |
 | WP-13 | agy Provider | W2 | 未开始 | | |
 | WP-16 | 会话视图 | W2 | 未开始 | | |

@@ -219,6 +219,6 @@ Braid 是一个**本地桌面端多 agent 编排工具**。它不自己实现 ag
 | 编号 | 问题 | 当前倾向 |
 |---|---|---|
 | Q1 | Codex 是否提前到 M1 与 agy 同步上线 | 已决定（2026-12-04）：先只接 agy，M1 跑通后再做 Codex（M2），其他 Provider 放到 M3 及以后 |
-| Q2 | agent 进程模型：每任务一进程，还是每 Provider 一进程多会话 | 已决定（2026-12-04）：每任务一进程 + 空闲回收，见 02-architecture.md ADR-001 |
+| Q2 | agent 进程模型：每任务一进程，还是每 Provider 一进程多会话 | 已决定（2026-12-04，依据 SP-01 实测修订）：默认共享进程池，同一 Provider、同样启动参数的任务共用一个进程，可按 Provider 切换为每任务独立进程，见 02-architecture.md ADR-001 |
 | Q3 | Braid 是否作为 ACP client 向 agent 暴露 fs/terminal 能力 | MVP 不暴露，由 agent 自行读写文件 |
 | Q4 | 是否读取 Antigravity / Codex 桌面版已有的历史会话 | 暂不做，列入 P2 调研 |

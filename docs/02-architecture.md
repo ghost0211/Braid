@@ -412,14 +412,30 @@ impl EventSink {
 
 两个 trait 的 `Result<T>` 为 `Result<T, BraidError>`。Core 从无界通道接收事件，再补齐时间戳和序号。
 
-### 5.1 进程模型（ADR-001，2026-12-04 确认）
-- **每个 Task 启动一个独立的 agent 子进程**。同一项目里同时开 3 个 agy 任务、2 个 Codex 任务，就是 5 个互不相干的子进程，可同时运行。
-- 选择理由：一个进程崩溃或卡死只影响一个任务；每个任务的 cwd（worktree）、启动参数（审批策略）、环境变量可以不同；实现最简单。
-- 代价：内存。本机实测空闲进程占用（未建会话，工作集）：`agy acp` 约 140MB，`codex app-server` 约 58MB。
-- 缓解：空闲超过 N 分钟（默认 30）回收进程，任务进入 `Disconnected`，下次发送时用 `resume` 恢复；并发上限可配（WP-34）。
-- 备选：agy 与 codex 都支持一个进程承载多个会话。若内存成为问题，可在单个 Provider 内部改为"每 Provider 一个进程、多会话复用"，`Provider` trait 不变，上层无感知。
+### 5.1 进程模型（ADR-001，2026-12-04 按 SP-01 实测修订）
+
+**决定：默认共享进程池，可切换为每任务独立进程。**
+
+- 进程池以 `(provider, 启动参数签名)` 为键。同一 Provider、启动参数相同的任务共用一个子进程，每个任务是该进程内的一个会话（ACP `session/new`，各自的 cwd）。
+- 启动参数签名由 Provider 的 `launch` 结果（程序、参数、环境变量）计算。例如 agy 的 FullAuto 需要 `--dangerously-skip-permissions` 启动参数，因此 FullAuto 任务自动落在另一个进程。
+- 每个 Provider 在 `provider_configs.config_json` 中有 `processMode: "shared" | "perTask"`，默认 `shared`。`perTask` 时签名额外包含 task_id，即退化为每任务一进程。不改 `Settings` 契约。
+- 任务中途切换审批策略导致签名变化时（如 Ask → FullAuto），在本轮结束后关闭旧会话，在新进程中 `resume` 同一 provider_session_id。
+- 进程内最后一个会话关闭（`session/close`）后，进程空闲 60 秒即退出。
+- 进程崩溃时，该进程内所有会话的任务：空闲的进入 `Disconnected`，运行中的进入 `Failed`；下次发送或 retry 时拉起新进程并 `resume`。
+- `Provider` trait 不变。进程池实现在 `braid-acp` 的 `AcpProvider` 内部，Codex Provider（WP-30）参照同一模式。
+
+决策依据（SP-01 实测，详见 [research/agy-acp.md](./research/agy-acp.md) 问题 10、11）：
+
+| 场景 | 进程树工作集 |
+|---|---|
+| 单个 agy 进程 + 1 个会话（含用户配置的本地 MCP server） | 约 287–313MB |
+| 同一进程内第 2 个会话 | 仅增加约 15MB，并行执行且按 sessionId 路由，无串台 |
+| `--process-per-session` 模式 | 每会话约 310MB + 前端进程 107MB，不采用 |
+
+其他约定：
 - 一个 Task 的 Provider 固定，不支持会话中途切换 Provider；跨 Provider 接力通过"转交"新建任务实现（FR-HND-01，P2）。
-- 子进程在 Windows 上使用 `CREATE_NO_WINDOW`，并挂到 Job Object，Braid 退出时一并结束。
+- 子进程在 Windows 上使用 `CREATE_NO_WINDOW`，并挂到 Job Object，Braid 退出时整棵进程树（含 conhost、MCP server）一并结束。
+- 任务级空闲回收（默认 30 分钟）与并发上限由 WP-34 实现。
 
 ### 5.2 协议映射参考
 
@@ -428,8 +444,12 @@ impl EventSink {
 | ACP | Braid |
 |---|---|
 | `initialize` 返回的 agentCapabilities.loadSession | `ProviderCapabilities.load_session` |
-| `session/new` → sessionId，modes / models | `SessionStarted` |
-| `session/load` | `Provider::resume` |
+| `session/new` → sessionId，modes / models / configOptions | `SessionStarted` |
+| `session/resume`（优先，不回放历史），降级 `session/load` | `Provider::resume`，恢复后重新应用任务保存的模型、强度、模式 |
+| `session/close` | `ProviderSession::shutdown` |
+| `session/update` session_info_update | `TitleSuggested` |
+| `session/prompt` 响应中的 usage | `TurnCompleted.usage` |
+| `session/update` usage_update、config_option_update | M1 识别后忽略或转 `ModelChanged`/`ModeChanged`，不当作错误 |
 | `session/prompt` 请求 | `TurnStarted`；响应的 stopReason → `TurnCompleted` |
 | `session/update` agent_message_chunk | `MessageDelta` |
 | `session/update` agent_thought_chunk | `ReasoningDelta` |
@@ -439,9 +459,9 @@ impl EventSink {
 | `session/update` current_mode_update | `ModeChanged` |
 | `session/request_permission`（agent→client 请求） | `PermissionRequested`，用户选择后回复 outcome |
 | `session/cancel` 通知 | `ProviderSession::cancel` |
-| `session/set_mode`、模型切换接口 | `set_mode`、`set_model` |
+| `session/set_mode`、`session/set_config_option`（model / thought_level / mode） | `set_mode`、`set_model` |
 
-ACP 的字段细节以官方 schema 与 Rust SDK（crate `agent-client-protocol`）为准，WP-12 实施时核对版本。
+ACP 的字段细节以官方 schema 与 Rust SDK（crate `agent-client-protocol`）为准，WP-12 实施时核对版本。agy 的实际行与规范差异见 [research/agy-acp.md](./research/agy-acp.md)，以实测为准。
 
 **Codex app-server → Braid**
 
@@ -457,9 +477,11 @@ codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
 ### 5.3 审批策略映射
 | Braid ApprovalPolicy | agy | codex | 说明 |
 |---|---|---|---|
-| Ask | 默认模式 | 按需审批 | 所有请求进 UI |
-| AutoEdit | `--mode accept-edits` | 自动批准文件改动 | |
-| FullAuto | `--dangerously-skip-permissions` 或 auto 模式 | 全自动 | UI 中必须有醒目标识 |
+| Ask | `session/set_mode("default")` | 按需审批 | 请求进 UI。agy 默认模式下工作区内编辑本身不弹审批，只有执行命令弹 |
+| AutoEdit | `session/set_mode("accept-edits")`（`agy acp` 不接受 `--mode` 启动参数） | 自动批准文件改动 | |
+| FullAuto | 启动参数 `--dangerously-skip-permissions` | 全自动 | 启动参数不同，落在独立进程；UI 中必须有醒目标识 |
+
+agy 的 `session/request_permission` 只提供 `allow_once` 与 `reject_once`，“总是允许”完全由 `ApprovalBroker` 在 Braid 侧实现。
 
 具体参数名由各 Provider 工作包核实后在其 README 中记录。`ApprovalBroker` 还负责"总是允许"的本地记忆（按任务）。
 
