@@ -21,7 +21,7 @@ async fn open_temp() -> Result<(TempDir, Store)> {
     Ok((directory, store))
 }
 
-fn workspace(id: &str) -> Workspace {
+pub(crate) fn workspace(id: &str) -> Workspace {
     Workspace {
         id: id.into(),
         name: format!("项目 {id}"),
@@ -32,7 +32,7 @@ fn workspace(id: &str) -> Workspace {
     }
 }
 
-fn task(id: &str, workspace_id: &str) -> Task {
+pub(crate) fn task(id: &str, workspace_id: &str) -> Task {
     Task {
         id: id.into(),
         workspace_id: workspace_id.into(),
@@ -412,7 +412,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    2
+                    3
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -485,7 +485,7 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 2
+            supported: 3
         })
     ));
     assert_eq!(

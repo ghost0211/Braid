@@ -15,6 +15,7 @@ import type {
   ProviderId,
   ProviderInfo,
   ProviderUsage,
+  SearchHit,
   Settings,
   Task,
   TaskEventEnvelope,
@@ -66,6 +67,11 @@ export interface BraidApi {
   ): Promise<string[]>;
 
   taskList(filter?: TaskFilter): Promise<Task[]>;
+  taskSearch(
+    query: string,
+    workspaceId?: WorkspaceId,
+    limit?: number,
+  ): Promise<SearchHit[]>;
   taskGet(taskId: TaskId): Promise<Task>;
   taskCreate(input: CreateTaskInput): Promise<Task>;
   taskEvents(

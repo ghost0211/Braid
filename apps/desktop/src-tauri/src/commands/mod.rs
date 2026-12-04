@@ -1,4 +1,4 @@
-//! Tauri command registration for the Braid IPC contract (v1 + v1.1 compatible additions).
+//! Tauri command registration for the Braid IPC contract.
 
 mod approval;
 mod diagnostics;
@@ -6,6 +6,7 @@ mod diff;
 mod file;
 mod git;
 mod provider;
+mod search;
 mod settings;
 mod task;
 mod terminal;
@@ -32,6 +33,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_get,
         task::task_create,
         task::task_events,
+        search::task_search,
         task::task_prompt,
         task::task_cancel,
         task::task_set_model,

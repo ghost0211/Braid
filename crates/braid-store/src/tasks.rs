@@ -1,4 +1,4 @@
-use braid_protocol::{DiffStats, Task, TaskFilter, TaskPatch, TaskStatus};
+use braid_protocol::{DiffStats, Task, TaskFilter, TaskPatch, TaskSnapshot, TaskStatus};
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
@@ -24,6 +24,19 @@ impl Tasks<'_> {
     /// Lists tasks matching all supplied filters, with pinned and recently updated tasks first.
     /// The query matches a literal substring of the title with ASCII case folding.
     pub async fn list(&self, filter: Option<TaskFilter>) -> Result<Vec<Task>> {
+        Ok(self
+            .list_with_activity(filter)
+            .await?
+            .into_iter()
+            .map(|snapshot| snapshot.task)
+            .collect())
+    }
+
+    /// Lists matching tasks with their latest activity in the same database read.
+    pub async fn list_with_activity(
+        &self,
+        filter: Option<TaskFilter>,
+    ) -> Result<Vec<TaskSnapshot>> {
         self.0
             .run(move |db| {
                 let filter = filter.unwrap_or(TaskFilter {
@@ -49,7 +62,7 @@ impl Tasks<'_> {
                         filter.archived,
                         filter.query
                     ],
-                    task_from_row,
+                    snapshot_from_row,
                 )?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             })
@@ -58,12 +71,40 @@ impl Tasks<'_> {
 
     /// Returns the task if it exists.
     pub async fn get(&self, id: &str) -> Result<Option<Task>> {
+        Ok(self
+            .get_with_activity(id)
+            .await?
+            .map(|snapshot| snapshot.task))
+    }
+
+    /// Returns a task snapshot with its latest activity, if it exists.
+    pub async fn get_with_activity(&self, id: &str) -> Result<Option<TaskSnapshot>> {
         let id = id.to_owned();
         self.0
             .run(move |db| {
                 Ok(db
-                    .query_row("SELECT * FROM tasks WHERE id = ?1", [id], task_from_row)
+                    .query_row("SELECT * FROM tasks WHERE id = ?1", [id], snapshot_from_row)
                     .optional()?)
+            })
+            .await
+    }
+
+    /// Adds stored activity to task metadata without changing the metadata or event cursor.
+    pub async fn with_activity(&self, task: Task) -> Result<TaskSnapshot> {
+        self.0
+            .run(move |db| {
+                let last_activity = db
+                    .query_row(
+                        "SELECT last_activity FROM tasks WHERE id = ?1",
+                        [&task.id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                Ok(TaskSnapshot {
+                    task,
+                    last_activity,
+                })
             })
             .await
     }
@@ -156,6 +197,13 @@ impl Tasks<'_> {
             .run(move |db| Ok(db.execute("DELETE FROM tasks WHERE id = ?1", [id])? > 0))
             .await
     }
+}
+
+fn snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<TaskSnapshot> {
+    Ok(TaskSnapshot {
+        task: task_from_row(row)?,
+        last_activity: row.get("last_activity")?,
+    })
 }
 
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {

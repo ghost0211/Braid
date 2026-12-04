@@ -9,6 +9,7 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_task_indexes.sql")),
+    (3, include_str!("../migrations/0003_search_fts.sql")),
 ];
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -82,6 +83,9 @@ fn migrate(connection: &mut Connection) -> Result<()> {
     for &(version, sql) in MIGRATIONS {
         if version > current {
             transaction.execute_batch(sql)?;
+            if version == 3 {
+                crate::search::backfill(&transaction)?;
+            }
             transaction.pragma_update(None, "user_version", version)?;
         }
     }

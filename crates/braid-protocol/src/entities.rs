@@ -94,6 +94,7 @@ pub struct Workspace {
 /// Persisted metadata for a task and its session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(rename = "TaskRecord")]
 pub struct Task {
     pub id: TaskId,
     pub workspace_id: WorkspaceId,
@@ -114,6 +115,18 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub last_event_seq: u64,
+}
+
+/// Task metadata and its latest persisted activity on the desktop IPC boundary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "Task")]
+pub struct TaskSnapshot {
+    #[serde(flatten)]
+    pub task: Task,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub last_activity: Option<String>,
 }
 
 /// Current state of a task.

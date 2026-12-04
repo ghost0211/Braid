@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
-use braid_core::error::Result;
+use braid_core::error::{BraidError, Result};
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TurnId,
+    ContentBlock, CreateTaskInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
+    TaskSnapshot, TurnId,
 };
 use tauri::State;
 
@@ -12,21 +13,40 @@ use crate::state::AppState;
 pub(super) async fn task_list(
     state: State<'_, Arc<AppState>>,
     filter: Option<TaskFilter>,
-) -> Result<Vec<Task>> {
-    state.core().task_list(filter).await
+) -> Result<Vec<TaskSnapshot>> {
+    state
+        .core()
+        .store()
+        .tasks()
+        .list_with_activity(filter)
+        .await
+        .map_err(store_error)
 }
 
 #[tauri::command]
-pub(super) async fn task_get(state: State<'_, Arc<AppState>>, task_id: TaskId) -> Result<Task> {
-    state.core().task_get(&task_id).await
+pub(super) async fn task_get(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+) -> Result<TaskSnapshot> {
+    state
+        .core()
+        .store()
+        .tasks()
+        .get_with_activity(&task_id)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            BraidError::new(BraidError::NOT_FOUND, format!("Task '{task_id}' not found"))
+        })
 }
 
 #[tauri::command]
 pub(super) async fn task_create(
     state: State<'_, Arc<AppState>>,
     input: CreateTaskInput,
-) -> Result<Task> {
-    state.core().task_create(input).await
+) -> Result<TaskSnapshot> {
+    let task = state.core().task_create(input).await?;
+    Ok(snapshot(&state, task).await)
 }
 
 #[tauri::command]
@@ -76,8 +96,9 @@ pub(super) async fn task_update(
     state: State<'_, Arc<AppState>>,
     task_id: TaskId,
     patch: TaskPatch,
-) -> Result<Task> {
-    state.core().task_update(&task_id, patch).await
+) -> Result<TaskSnapshot> {
+    let task = state.core().task_update(&task_id, patch).await?;
+    Ok(snapshot(&state, task).await)
 }
 
 #[tauri::command]
@@ -88,4 +109,21 @@ pub(super) async fn task_delete(state: State<'_, Arc<AppState>>, task_id: TaskId
 #[tauri::command]
 pub(super) async fn task_retry(state: State<'_, Arc<AppState>>, task_id: TaskId) -> Result<()> {
     state.core().task_retry(&task_id).await
+}
+
+async fn snapshot(state: &AppState, task: Task) -> TaskSnapshot {
+    state
+        .core()
+        .store()
+        .tasks()
+        .with_activity(task.clone())
+        .await
+        .unwrap_or(TaskSnapshot {
+            task,
+            last_activity: None,
+        })
+}
+
+fn store_error(err: braid_store::StoreError) -> BraidError {
+    BraidError::new(BraidError::INTERNAL, err.to_string())
 }
