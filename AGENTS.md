@@ -30,4 +30,4 @@ Braid 是一个 Tauri 2 + React 的本地桌面应用，用统一界面并行驱
 1. 任务卡验收标准逐条通过，并在 handoff 中给出证据。
 2. `pnpm check` 全绿。
 3. 写 `docs/handoff/WP-xx.md`（模板见 [docs/handoff/TEMPLATE.md](docs/handoff/TEMPLATE.md)）。
-4. 在 [docs/STATUS.md](docs/STATUS.md) 中把自己的工作包状态改为"待合并"。
+4. 不要改 [docs/STATUS.md](docs/STATUS.md)，由合并者统一更新。完成后在本分支提交，并向用户报告分支名与验收结果摘要。

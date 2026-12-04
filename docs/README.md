@@ -10,6 +10,7 @@ Braid：本地桌面多 agent 编排工具，在一个窗口里并行驱动 agy�
 | [ui/mockup.html](./ui/mockup.html) | 静态高保真原型（主界面 / 看板 / 新建任务），浏览器打开 | 所有人 |
 | [04-dev-plan.md](./04-dev-plan.md) | 里程碑、工作包清单、依赖图、并行规则、Git 流程、会话启动模板 | 用户、所有开发会话 |
 | [tasks/](./tasks/) | 每个工作包的独立任务卡 | 对应开发会话 |
+| [SESSIONS.md](./SESSIONS.md) | 各波次开几个会话、worktree 准备命令、每个会话的提示词 | 用户 |
 | [STATUS.md](./STATUS.md) | 进度看板 | 用户、所有开发会话 |
 | [handoff/](./handoff/) | 每个工作包的交接说明 | 下游开发会话 |
 | [../AGENTS.md](../AGENTS.md) | 开发会话共同约定 | 所有开发会话 |

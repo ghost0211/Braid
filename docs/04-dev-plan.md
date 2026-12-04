@@ -22,6 +22,7 @@
 | WP | 名称 | 类型 | 里程碑 | 波次 | 依赖 | 预估 |
 |---|---|---|---|---|---|---|
 | [WP-00](./tasks/WP-00-scaffold.md) | 工程脚手架与骨架占位 | RF | M0 | W0 | – | 1 |
+| [SP-01](./tasks/SP-01-agy-acp-spike.md) | agy ACP 侦察 | 调研 | M0 | W0 | – | 0.5–1 |
 | [WP-01](./tasks/WP-01-contracts.md) | 领域模型与接口契约 | RF | M0 | W0 | 00 | 1.5 |
 | [WP-02](./tasks/WP-02-mock-provider.md) | Mock Provider、fixtures、前端 mockApi | RF | M0 | W1 | 01 | 1.5 |
 | [WP-10](./tasks/WP-10-store.md) | SQLite 持久化 | R | M1 | W1 | 01 | 1.5 |
@@ -84,7 +85,7 @@ flowchart LR
 
 | 波次 | 可并行会话数 | 工作包 | 说明 |
 |---|---|---|---|
-| W0 | 1 | WP-00 → WP-01 | 必须串行，由同一会话完成最好 |
+| W0 | 2 | WP-00 → WP-01；SP-01 | WP-00、WP-01 由同一会话串行完成；SP-01 另开一个会话并行 |
 | W1 | 5 | WP-02、WP-10、WP-12、WP-15、WP-19 | 契约冻结后全部独立 |
 | W2 | 6 | WP-11、WP-13、WP-16、WP-17、WP-20、WP-21 | 前端全部基于 mockApi |
 | W3 | 2 | WP-14、WP-18 | 真实链路打通 |
@@ -122,7 +123,9 @@ WP-00 预先创建**所有** crate、feature 目录与占位导出，WP-01 预�
 2. 开工前 `git pull` 到最新 main。
 3. 完成后自测通过（见任务卡验收标准），写 handoff，提交到自己的分支，不推送远端（由用户决定）。
 4. 合并顺序按波次；同一波次内先合并 Rust 再合并前端。合并者跑 `pnpm check`（lint + typecheck + test + cargo test）全绿后才算完成。
-5. 合并后在 [STATUS.md](./STATUS.md) 更新状态。
+5. 合并后由合并者在 [STATUS.md](./STATUS.md) 更新状态。开发会话不改 STATUS.md，避免并行分支在同一张表上冲突。
+
+各会话的完整提示词与 worktree 准备命令见 [SESSIONS.md](./SESSIONS.md)。
 
 ## 6. 开发会话启动模板
 
