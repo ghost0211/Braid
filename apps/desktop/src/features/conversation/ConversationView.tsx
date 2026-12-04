@@ -128,13 +128,32 @@ function basename(path: string): string {
   return parts.at(-1) ?? path;
 }
 
-function relativeWorkspacePath(cwd: string, path: string): string {
-  const cleanPath = path.replace(/^file:\/\//, "").replace(/\\/g, "/");
-  const cleanCwd = cwd.replace(/\\/g, "/").replace(/\/$/, "");
-  if (cleanPath === cleanCwd) return ".";
-  if (cleanPath.startsWith(`${cleanCwd}/`))
-    return cleanPath.slice(cleanCwd.length + 1);
-  return path.replace(/\\/g, "/");
+export function relativeWorkspacePath(cwd: string, path: string): string {
+  let cleanPath = path.trim();
+  if (cleanPath.toLowerCase().startsWith("file:")) {
+    try {
+      cleanPath = decodeURIComponent(new URL(cleanPath).pathname);
+    } catch {
+      cleanPath = cleanPath.replace(/^file:\/\//i, "");
+    }
+  }
+  cleanPath = cleanPath
+    .replace(/[#?].*$/, "")
+    .replace(/\\/g, "/")
+    .replace(/^\/([A-Za-z]:\/)/, "$1");
+  const cleanCwd = cwd
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/([A-Za-z]:\/)/, "$1")
+    .replace(/\/+$/, "");
+  if (!cleanCwd) return cleanPath;
+  const isWindows =
+    /^[A-Za-z]:\//.test(cleanCwd) || /^[A-Za-z]:\//.test(cleanPath);
+  const lhs = isWindows ? cleanPath.toLowerCase() : cleanPath;
+  const rhs = isWindows ? cleanCwd.toLowerCase() : cleanCwd;
+  if (lhs === rhs) return ".";
+  if (lhs.startsWith(`${rhs}/`)) return cleanPath.slice(cleanCwd.length + 1);
+  return cleanPath;
 }
 
 function changeLetter(change: FileChangeKind): string {
@@ -468,7 +487,7 @@ function toolPath(item: TranscriptToolItem): string | null {
   return /[/\\]/.test(title) ? title : null;
 }
 
-function toolTarget(item: TranscriptToolItem): string {
+function toolTarget(item: TranscriptToolItem, cwd: string): string {
   if (item.toolKind === "execute") {
     if (
       item.input &&
@@ -480,7 +499,7 @@ function toolTarget(item: TranscriptToolItem): string {
     return item.title;
   }
   const path = toolPath(item);
-  if (path) return path;
+  if (path) return cwd ? relativeWorkspacePath(cwd, path) : path;
   return item.title;
 }
 
@@ -547,17 +566,19 @@ function ToolOutputView({ output }: { output: ToolOutput }) {
 
 function ToolRow({
   item,
+  cwd,
   openFiles,
   openExternal,
 }: {
   item: TranscriptToolItem;
+  cwd: string;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const Icon = toolIcons[item.toolKind];
   const path = toolPath(item);
-  const target = toolTarget(item);
+  const target = toolTarget(item, cwd);
 
   const openPathClick = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.ctrlKey || event.metaKey) {
@@ -974,6 +995,7 @@ const SingleItemRow = memo(
         return (
           <ToolRow
             item={item}
+            cwd={task.cwd}
             openFiles={openFiles}
             openExternal={openExternal}
           />

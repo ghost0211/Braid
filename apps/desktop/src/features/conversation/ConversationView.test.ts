@@ -1,6 +1,7 @@
 import type { ToolKind, ToolStatus } from "@braid/protocol-ts";
 import { describe, expect, test } from "vitest";
 import type { TranscriptItem } from "../../stores/transcript";
+import { relativeWorkspacePath } from "./ConversationView";
 import { buildConversationRows } from "./rows";
 
 function tool(
@@ -73,5 +74,25 @@ describe("buildConversationRows", () => {
       true,
     ]);
     expect(rows.at(-1)?.items).toHaveLength(3);
+  });
+});
+
+describe("relativeWorkspacePath", () => {
+  test("normalizes Windows drive casing, file URIs, leading slashes, and line anchors", () => {
+    expect(
+      relativeWorkspacePath(
+        "C:\\Users\\demo\\测试 工作区\\repo",
+        "file:///c:/Users/demo/%E6%B5%8B%E8%AF%95%20%E5%B7%A5%E4%BD%9C%E5%8C%BA/repo/src/math.js#L5-L7",
+      ),
+    ).toBe("src/math.js");
+    expect(
+      relativeWorkspacePath("C:\\repo", "/C:/repo/src/auth/login.ts"),
+    ).toBe("src/auth/login.ts");
+    expect(relativeWorkspacePath("C:\\repo", "src/auth/login.ts#L10")).toBe(
+      "src/auth/login.ts",
+    );
+    expect(relativeWorkspacePath("C:\\repo", "C:\\other\\secret.txt")).toBe(
+      "C:/other/secret.txt",
+    );
   });
 });

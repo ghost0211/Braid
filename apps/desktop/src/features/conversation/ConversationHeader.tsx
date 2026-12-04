@@ -152,11 +152,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     ? session.modes
     : [fallbackMode(task)].filter((mode): mode is ModeInfo => Boolean(mode));
   const currentModel =
-    session?.currentModel ??
     task.model ??
+    session?.currentModel ??
     models.find((m) => m.isDefault)?.id ??
     null;
-  const currentMode = session?.currentMode ?? task.mode;
+  const currentMode = task.mode ?? session?.currentMode ?? null;
   const currentModelLabel = `${modelName(models, currentModel)}${
     task.effort ? ` (${effortLabels[task.effort] ?? task.effort})` : ""
   }`;

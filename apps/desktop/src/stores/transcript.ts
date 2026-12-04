@@ -259,6 +259,18 @@ function toPending(
   return item.resolution === null ? (item as PendingPermissionItem) : null;
 }
 
+function finalizeStreaming(state: TranscriptState): void {
+  for (let i = 0; i < state.items.length; i += 1) {
+    const item = state.items[i];
+    if (
+      (item.kind === "agent" || item.kind === "reasoning") &&
+      item.streaming
+    ) {
+      state.items[i] = { ...item, streaming: false };
+    }
+  }
+}
+
 function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
   const event = envelope.event;
   const turnId = envelope.turnId ?? lastTurnId(state);
@@ -301,6 +313,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "turnCompleted": {
+      finalizeStreaming(state);
       const existing = state.turns.find((turn) => turn.id === event.turnId);
       state.turns = updateTurn(state, {
         id: event.turnId,
@@ -320,8 +333,14 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         usage: event.usage,
         durationMs: event.durationMs,
       });
+      const turnLabel =
+        event.stopReason === "cancelled"
+          ? "本轮已取消"
+          : event.stopReason === "error"
+            ? "本轮出错"
+            : "本轮完成";
       state.lastActivityText = compactActivity(
-        `本轮完成 · ${formatDuration(event.durationMs)}`,
+        `${turnLabel} · ${formatDuration(event.durationMs)}`,
       );
       break;
     }
@@ -534,6 +553,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "error": {
+      finalizeStreaming(state);
       const id = `error:${envelope.seq}`;
       appendOrReplace(state, id, {
         ...base,

@@ -442,4 +442,107 @@ describe("transcript reducer", () => {
         byPolicy: false,
       });
   });
+
+  test("finalizes open agent and reasoning streaming items on turnCompleted and error", async () => {
+    // 1. Cancelled turn without explicit messageDone / reasoningDone
+    let cancelled = createTranscriptState(TASK_ID);
+    cancelled = applySequentialEvents(cancelled, [
+      envelope(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-cancel",
+          content: [{ text: { text: "list items" } }],
+        },
+        "turn-cancel",
+      ),
+      envelope(
+        2,
+        {
+          type: "reasoningDelta",
+          itemId: "reason-1",
+          text: "planning...",
+        },
+        "turn-cancel",
+      ),
+      envelope(
+        3,
+        {
+          type: "messageDelta",
+          itemId: "msg-1",
+          text: "1. partial output",
+        },
+        "turn-cancel",
+      ),
+      envelope(
+        4,
+        {
+          type: "turnCompleted",
+          turnId: "turn-cancel",
+          stopReason: "cancelled",
+          usage: null,
+          durationMs: 1200,
+        },
+        "turn-cancel",
+      ),
+    ]);
+
+    const reasoning = cancelled.items.find((item) => item.kind === "reasoning");
+    const agent = cancelled.items.find((item) => item.kind === "agent");
+    expect(reasoning?.kind === "reasoning" && reasoning.streaming).toBe(false);
+    expect(agent?.kind === "agent" && agent.streaming).toBe(false);
+    expect(cancelled.lastActivityText).toContain("本轮已取消");
+
+    // 2. Process crash / error event without explicit done events
+    let errored = createTranscriptState(TASK_ID);
+    errored = applySequentialEvents(errored, [
+      envelope(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-err",
+          content: [{ text: { text: "analyze logs" } }],
+        },
+        "turn-err",
+      ),
+      envelope(
+        2,
+        {
+          type: "messageDelta",
+          itemId: "msg-err",
+          text: "reading log...",
+        },
+        "turn-err",
+      ),
+      envelope(
+        3,
+        {
+          type: "error",
+          message: "process exited",
+          recoverable: true,
+          raw: null,
+        },
+        "turn-err",
+      ),
+    ]);
+    const errAgent = errored.items.find((item) => item.kind === "agent");
+    expect(errAgent?.kind === "agent" && errAgent.streaming).toBe(false);
+
+    // 3. Seeded mock tasks task-cancelled & task-failed leave no streaming items
+    const { createMockApi } = await import("../lib/ipc/mock");
+    const mockApi = createMockApi({ speed: 1000 });
+    for (const seededId of ["task-cancelled", "task-failed"]) {
+      const seededEvents = await mockApi.taskEvents(seededId, 0, 100);
+      const seededState = applySequentialEvents(
+        createTranscriptState(seededId),
+        seededEvents,
+      );
+      const openStreaming = seededState.items.filter(
+        (item) =>
+          (item.kind === "agent" || item.kind === "reasoning") &&
+          item.streaming,
+      );
+      expect(openStreaming).toEqual([]);
+    }
+  });
 });
