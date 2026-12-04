@@ -1,0 +1,98 @@
+use std::{fs, thread, time::Duration};
+
+use rusqlite::{Connection, TransactionBehavior};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::{DataPaths, Result, StoreError};
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_task_indexes.sql")),
+];
+
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+#[derive(Clone)]
+pub(crate) struct Database {
+    jobs: mpsc::Sender<Job>,
+}
+
+impl Database {
+    pub(crate) async fn open(paths: DataPaths) -> Result<Self> {
+        let (jobs, mut receiver) = mpsc::channel::<Job>(128);
+        let (ready, opened) = oneshot::channel();
+        thread::Builder::new()
+            .name("braid-store".into())
+            .spawn(move || {
+                let mut connection = match open_connection(&paths) {
+                    Ok(connection) => connection,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                if ready.send(Ok(())).is_ok() {
+                    while let Some(job) = receiver.blocking_recv() {
+                        job(&mut connection);
+                    }
+                }
+            })?;
+        opened.await.map_err(|_| StoreError::WorkerClosed)??;
+        Ok(Self { jobs })
+    }
+
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (reply, result) = oneshot::channel();
+        self.jobs
+            .send(Box::new(move |connection| {
+                let _ = reply.send(operation(connection));
+            }))
+            .await
+            .map_err(|_| StoreError::WorkerClosed)?;
+        result.await.map_err(|_| StoreError::WorkerClosed)?
+    }
+}
+
+fn open_connection(paths: &DataPaths) -> Result<Connection> {
+    fs::create_dir_all(paths.data_dir())?;
+    let mut connection = Connection::open(paths.database())?;
+    connection.busy_timeout(BUSY_TIMEOUT)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
+    migrate(&mut connection)?;
+    let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::WalUnavailable(mode));
+    }
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    Ok(connection)
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    // Lock before reading the version so simultaneous opens cannot apply a migration twice.
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: u32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let supported = MIGRATIONS.last().map_or(0, |&(version, _)| version);
+    if current > supported {
+        return Err(StoreError::FutureSchema { current, supported });
+    }
+    for &(version, sql) in MIGRATIONS {
+        if version > current {
+            transaction.execute_batch(sql)?;
+            transaction.pragma_update(None, "user_version", version)?;
+        }
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn open_version_one(path: &std::path::Path) -> rusqlite::Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.execute_batch(MIGRATIONS[0].1)?;
+    connection.pragma_update(None, "user_version", 1)?;
+    Ok(connection)
+}
