@@ -20,6 +20,9 @@ importers:
       '@braid/protocol-ts':
         specifier: workspace:*
         version: link:../../packages/protocol-ts
+      '@codemirror/language':
+        specifier: 6.13.1
+        version: 6.13.1
       '@codemirror/language-data':
         specifier: 6.5.2
         version: 6.5.2
@@ -32,6 +35,9 @@ importers:
       '@codemirror/view':
         specifier: 6.44.2
         version: 6.44.2
+      '@lezer/highlight':
+        specifier: 1.2.5
+        version: 1.2.5
       '@radix-ui/react-context-menu':
         specifier: 2.4.1
         version: 2.4.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
