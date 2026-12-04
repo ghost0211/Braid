@@ -203,3 +203,51 @@ pub struct Notification {
     pub task_id: TaskId,
     pub message: String,
 }
+
+/// Process execution mode persisted under `provider_configs.config_json.processMode`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ProviderProcessMode {
+    #[default]
+    Shared,
+    PerTask,
+}
+
+/// Key-value environment override persisted in `provider_configs.config_json.env`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderEnvEntry {
+    pub key: String,
+    pub value: String,
+}
+
+/// Per-provider launch and process pooling configuration stored in `provider_configs.config_json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfig {
+    #[serde(default)]
+    pub process_mode: ProviderProcessMode,
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<ProviderEnvEntry>,
+}
+
+/// Local filesystem directories used by Braid for storage and logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsPaths {
+    pub data_dir: String,
+    pub logs_dir: String,
+    pub raw_logs_dir: String,
+}
+
+/// Directory target that can be opened in the system file manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DiagnosticsDirTarget {
+    Data,
+    Logs,
+}

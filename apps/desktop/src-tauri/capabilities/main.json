@@ -1,6 +1,21 @@
 {
+  "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Allows the Braid window to subscribe to backend events.",
+  "description": "Least-privilege capabilities for the Braid main window (custom IPC commands, events, frameless window controls, directory picker, notifications, and safe external URL opener; shell and fs plugins are disabled).",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-is-maximized",
+    "dialog:allow-open",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "opener:allow-open-url"
+  ]
 }

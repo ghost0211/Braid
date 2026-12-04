@@ -105,6 +105,9 @@ function ProviderCard({
   const config = useProviderConfigsStore(
     (state) => state.configs[provider.id] ?? defaultProviderConfig,
   );
+  const configLoaded = useProviderConfigsStore(
+    (state) => state.loaded[provider.id] ?? false,
+  );
   const updateConfig = useProviderConfigsStore((state) => state.updateConfig);
 
   const [expanded, setExpanded] = useState(false);
@@ -121,6 +124,22 @@ function ProviderCard({
     })),
   );
   const [nextRowSeq, setNextRowSeq] = useState(config.env.length);
+
+  useEffect(() => {
+    if (!configLoaded) return;
+    const loadedConfig = useProviderConfigsStore
+      .getState()
+      .getConfig(provider.id);
+    setExecutableDraft(loadedConfig.executable ?? "");
+    setArgsDraft(loadedConfig.extraArgs.join("\n"));
+    setEnvRows(
+      loadedConfig.env.map((entry, index) => ({
+        ...entry,
+        rowId: `${provider.id}-env-${index}`,
+      })),
+    );
+    setNextRowSeq(loadedConfig.env.length);
+  }, [configLoaded, provider.id]);
 
   useEffect(() => {
     setExecutableDraft(config.executable ?? "");
@@ -279,7 +298,9 @@ function ProviderCard({
           <span>启动配置与进程模式</span>
         </button>
         <span className="provider-config-note">
-          写入 provider_configs.config_json（当前本地暂存）
+          {isMockApi
+            ? "写入 provider_configs.config_json（Mock 本地暂存）"
+            : "持久化到 SQLite provider_configs.config_json，保存后作用于后续检测与会话"}
         </span>
       </div>
 
@@ -451,20 +472,30 @@ export function ProvidersSection() {
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
   const [probingAll, setProbingAll] = useState(false);
 
-  const fetchModelCount = useCallback(async (providerId: string) => {
-    try {
-      const models = await api.providerModels(providerId);
-      setModelCounts((prev) => ({ ...prev, [providerId]: models.length }));
-    } catch {
-      setModelCounts((prev) => ({ ...prev, [providerId]: 0 }));
-    }
-  }, []);
+  const fetchModelCount = useCallback(
+    async (providerId: string, refresh = false) => {
+      try {
+        const models = await api.providerModels(providerId, refresh);
+        setModelCounts((prev) => ({ ...prev, [providerId]: models.length }));
+      } catch {
+        setModelCounts((prev) => ({ ...prev, [providerId]: 0 }));
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (providers.length === 0) {
       void loadProviders().catch(reportError);
     }
   }, [providers.length, loadProviders]);
+
+  useEffect(() => {
+    if (providers.length === 0) return;
+    void useProviderConfigsStore
+      .getState()
+      .loadConfigs(providers.map((provider) => provider.id));
+  }, [providers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -495,7 +526,7 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      await fetchModelCount(providerId);
+      await fetchModelCount(providerId, true);
       toast(
         `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
       );

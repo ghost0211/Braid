@@ -1,3 +1,4 @@
+import type { DiagnosticsPaths } from "@braid/protocol-ts";
 import {
   Copy,
   FileArchive,
@@ -9,22 +10,34 @@ import {
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, toast } from "../../components/ui";
-import { isMockApi } from "../../lib/ipc";
-import { useProvidersStore } from "../../stores/providers";
+import { api, isMockApi } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
-import { useWorkspacesStore } from "../../stores/workspaces";
 import { copyTextToClipboard } from "./provider-meta";
 
 const retentionPresets = [0, 7, 14, 30] as const;
 
-function resolveDataDirDisplay(): string {
-  if (isMockApi) return "C:\\Users\\demo\\AppData\\Roaming\\Braid";
+function resolveFallbackPaths(): DiagnosticsPaths {
+  if (isMockApi) {
+    return {
+      dataDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid",
+      logsDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs",
+      rawLogsDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs\\raw",
+    };
+  }
   const platform = navigator.platform?.toLowerCase() ?? "";
   if (platform.includes("mac")) {
-    return "~/Library/Application Support/Braid";
+    return {
+      dataDir: "~/Library/Application Support/Braid",
+      logsDir: "~/Library/Application Support/Braid/logs",
+      rawLogsDir: "~/Library/Application Support/Braid/logs/raw",
+    };
   }
-  return "%APPDATA%\\Braid";
+  return {
+    dataDir: "%APPDATA%\\Braid",
+    logsDir: "%APPDATA%\\Braid\\logs",
+    rawLogsDir: "%APPDATA%\\Braid\\logs\\raw",
+  };
 }
 
 function clampDays(value: number): number {
@@ -35,14 +48,29 @@ function clampDays(value: number): number {
 export function AdvancedSection() {
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
-  const providers = useProvidersStore((state) => state.providers);
-  const workspaces = useWorkspacesStore((state) => state.workspaces);
   const setView = useUiStore((state) => state.setView);
 
-  const dataDir = resolveDataDirDisplay();
-  const logsDir = dataDir.includes("/")
-    ? `${dataDir}/logs`
-    : `${dataDir}\\logs`;
+  const [paths, setPaths] = useState<DiagnosticsPaths>(() =>
+    resolveFallbackPaths(),
+  );
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .diagnosticsPaths()
+      .then((resolved) => {
+        if (!cancelled) setPaths(resolved);
+      })
+      .catch(() => {
+        // Keep platform fallback paths when diagnosticsPaths is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const { dataDir, logsDir } = paths;
 
   const [retentionDraft, setRetentionDraft] = useState(
     String(settings.rawLogRetentionDays),
@@ -64,33 +92,34 @@ export function AdvancedSection() {
     else toast("复制路径失败", "error");
   };
 
-  const handleOpenDataDir = () => {
-    toast(
-      `待 WP-14 接入 diagnostics_open_dir 后自动在系统文件管理器打开：${dataDir}`,
-    );
+  const handleOpenDir = async (target: "data" | "logs") => {
+    try {
+      await api.diagnosticsOpenDir(target);
+      if (isMockApi) {
+        const dir = target === "logs" ? logsDir : dataDir;
+        toast(
+          `Mock 模式模拟打开${target === "logs" ? "日志" : "数据"}目录：${dir}`,
+        );
+      }
+    } catch (error) {
+      reportError(error);
+    }
   };
 
   const handleExportDiagnostics = async () => {
-    const summary = {
-      exportedAt: new Date().toISOString(),
-      mode: isMockApi ? "mock" : "tauri",
-      dataDir,
-      logsDir,
-      settings,
-      workspaceCount: workspaces.length,
-      providers: providers.map((provider) => ({
-        id: provider.id,
-        status: provider.status,
-        version: provider.version,
-      })),
-    };
-    const ok = await copyTextToClipboard(JSON.stringify(summary, null, 2));
-    if (ok) {
-      toast(
-        `已复制诊断摘要（不含凭据）；完整诊断包与日志目录打开待 WP-14 接入（${logsDir}）`,
-      );
-    } else {
-      toast(`日志目录：${logsDir}（完整诊断包导出待 WP-14 接入）`);
+    setExporting(true);
+    try {
+      const exportPath = await api.diagnosticsExport();
+      const copied = await copyTextToClipboard(exportPath);
+      if (copied) {
+        toast(`已导出脱敏诊断报告并复制路径（不含凭据）：${exportPath}`);
+      } else {
+        toast(`已导出脱敏诊断报告（不含凭据）：${exportPath}`);
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -135,9 +164,16 @@ export function AdvancedSection() {
                 <Copy size={13} aria-hidden="true" />
                 复制路径
               </Button>
-              <Button onClick={handleOpenDataDir}>
+              <Button onClick={() => void handleOpenDir("data")}>
                 <FolderOpen size={13} aria-hidden="true" />
                 打开目录
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => void handleOpenDir("logs")}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                日志目录
               </Button>
             </div>
           </div>
@@ -215,14 +251,17 @@ export function AdvancedSection() {
           <div className="settings-row-info">
             <span className="settings-row-label">导出诊断包</span>
             <span className="settings-row-desc">
-              收集设置、Provider 检测结果与日志目录信息用于排查问题（M1
-              先复制摘要 / 打开日志目录）。
+              导出包含设置、Provider
+              状态与日志路径的脱敏诊断报告（不含任何凭据或环境变量值）。
             </span>
           </div>
           <div className="settings-row-control">
-            <Button onClick={() => void handleExportDiagnostics()}>
+            <Button
+              disabled={exporting}
+              onClick={() => void handleExportDiagnostics()}
+            >
               <FileArchive size={13} aria-hidden="true" />
-              导出诊断包
+              {exporting ? "导出中…" : "导出诊断包"}
             </Button>
           </div>
         </div>

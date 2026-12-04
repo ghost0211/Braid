@@ -1,18 +1,27 @@
+use std::sync::Arc;
+
 use braid_core::error::Result;
 use braid_protocol::{PendingApproval, TaskId};
+use tauri::State;
 
-use super::not_implemented;
+use crate::state::AppState;
 
 #[tauri::command]
-pub(super) fn approval_respond(
+pub(super) async fn approval_respond(
+    state: State<'_, Arc<AppState>>,
     task_id: TaskId,
     request_id: String,
     option_id: String,
 ) -> Result<()> {
-    not_implemented("approval_respond")
+    state
+        .core()
+        .approval_respond(&task_id, &request_id, &option_id)
+        .await
 }
 
 #[tauri::command]
-pub(super) fn approval_list_pending() -> Result<Vec<PendingApproval>> {
-    not_implemented("approval_list_pending")
+pub(super) async fn approval_list_pending(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<PendingApproval>> {
+    state.core().approval_list_pending().await
 }

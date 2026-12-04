@@ -1,19 +1,34 @@
+use std::sync::Arc;
+
 use braid_core::error::Result;
 use braid_protocol::{MergeStrategy, TaskId};
+use tauri::State;
 
-use super::not_implemented;
+use crate::state::AppState;
 
 #[tauri::command]
-pub(super) fn worktree_merge(task_id: TaskId, strategy: Option<MergeStrategy>) -> Result<()> {
-    not_implemented("worktree_merge")
+pub(super) async fn worktree_merge(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    strategy: Option<MergeStrategy>,
+) -> Result<()> {
+    state.core().worktree_merge(&task_id, strategy).await
 }
 
 #[tauri::command]
-pub(super) fn worktree_discard(task_id: TaskId, delete_branch: Option<bool>) -> Result<()> {
-    not_implemented("worktree_discard")
+pub(super) async fn worktree_discard(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    delete_branch: Option<bool>,
+) -> Result<()> {
+    state.core().worktree_discard(&task_id, delete_branch).await
 }
 
 #[tauri::command]
-pub(super) fn worktree_commit(task_id: TaskId, message: String) -> Result<()> {
-    not_implemented("worktree_commit")
+pub(super) async fn worktree_commit(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    message: String,
+) -> Result<()> {
+    state.core().worktree_commit(&task_id, &message).await
 }

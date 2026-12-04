@@ -8,7 +8,18 @@ publish.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-notification.workspace = true
+tauri-plugin-opener.workspace = true
+tauri-plugin-window-state.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 braid-protocol = { path = "../../../crates/braid-protocol" }
 braid-store = { path = "../../../crates/braid-store" }
 braid-core = { path = "../../../crates/braid-core" }
@@ -19,3 +30,6 @@ braid-provider-codex = { path = "../../../crates/braid-provider-codex" }
 braid-provider-claude = { path = "../../../crates/braid-provider-claude" }
 braid-git = { path = "../../../crates/braid-git" }
 braid-pty = { path = "../../../crates/braid-pty" }
+
+[dev-dependencies]
+tempfile.workspace = true

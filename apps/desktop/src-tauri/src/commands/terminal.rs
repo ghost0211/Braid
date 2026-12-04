@@ -1,3 +1,8 @@
+#![allow(
+    unused_variables,
+    reason = "Terminal commands are scheduled for M3 (WP-41)"
+)]
+
 use braid_core::error::Result;
 use braid_protocol::{TaskId, TerminalId};
 use tauri::ipc::Channel;

@@ -10,3 +10,22 @@
 - 依据 WP-31 和 WP-41 的任务卡补齐 worktree 与 terminal 的命令签名。终端输出使用 Tauri Channel，前端提供回调。
 - 补全 `EventSink` 的构造器和 `SinkMessage`，明确 Provider 的结构化错误类型。
 - 受影响的下游工作包包括 WP-02、WP-10、WP-11、WP-13、WP-14、WP-15、WP-16、WP-17、WP-18、WP-19、WP-20、WP-21、WP-30、WP-31、WP-32、WP-40、WP-41。Mock fixture 以 `crates/braid-protocol/tests/samples/` 的事件 JSON 为准。
+
+## v1.1 · 2026-12-04 · WP-14（兼容追加）
+
+依据 WP-21 交接提案与 `02-architecture.md` 第 5.1、10 节流程，兼容追加 Provider 配置读写与诊断目录命令及配套 DTO，不修改既有类型或命令语义。
+
+- **动机**：将设置页「Providers」的进程模式与启动参数持久化到 SQLite `provider_configs.config_json` 并实时注入 `AgyProvider`；将设置页「高级」的数据/日志目录展示、外部打开与脱敏诊断导出接入真实桌面端。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ProviderProcessMode`（`"shared" | "perTask"`，默认 `"shared"`）
+  - `ProviderEnvEntry`（`{ key: string, value: string }`）
+  - `ProviderConfig`（`{ processMode, executable, extraArgs, env }`，反序列化字段均带缺省值）
+  - `DiagnosticsPaths`（`{ dataDir: string, logsDir: string, rawLogsDir: string }`）
+  - `DiagnosticsDirTarget`（`"data" | "logs"`）
+- **新增 IPC Commands**：
+  - `provider_config_get(providerId) -> ProviderConfig`
+  - `provider_config_set(providerId, config: ProviderConfig) -> ProviderConfig`
+  - `diagnostics_paths() -> DiagnosticsPaths`
+  - `diagnostics_open_dir(target: DiagnosticsDirTarget) -> ()`
+  - `diagnostics_export() -> string`（输出脱敏诊断 JSON 路径，严禁包含任何凭据或环境变量值）
+- **影响的工作包**：WP-14、WP-21、前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）与后续多 Provider 工作包（WP-30、WP-32）。均为向后兼容追加。

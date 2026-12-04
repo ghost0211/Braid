@@ -128,6 +128,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
     value: { writeText },
   });
   const probeSpy = vi.spyOn(api, "providerProbe");
+  const configSetSpy = vi.spyOn(api, "providerConfigSet");
 
   renderSettings("providers");
 
@@ -198,6 +199,15 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
   });
   const storedRaw = localStorage.getItem("braid:provider-configs");
   expect(storedRaw).toContain("perTask");
+  await waitFor(() =>
+    expect(configSetSpy).toHaveBeenCalledWith(
+      "agy",
+      expect.objectContaining({
+        processMode: "perTask",
+        executable: "D:\\工具 目录\\agy.exe",
+      }),
+    ),
+  );
 });
 
 test("shortcuts section lists built-in and registered commands with search filtering", () => {
@@ -226,10 +236,22 @@ test("shortcuts section lists built-in and registered commands with search filte
   }
 });
 
-test("advanced section updates log retention and opens onboarding", async () => {
+test("advanced section updates log retention, invokes diagnostics IPC, and opens onboarding", async () => {
+  const openDirSpy = vi.spyOn(api, "diagnosticsOpenDir");
+  const exportSpy = vi.spyOn(api, "diagnosticsExport");
+
   renderSettings("advanced");
 
   expect(screen.getByText(/Braid/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "打开目录" }));
+  await waitFor(() => expect(openDirSpy).toHaveBeenCalledWith("data"));
+
+  fireEvent.click(screen.getByRole("button", { name: "日志目录" }));
+  await waitFor(() => expect(openDirSpy).toHaveBeenCalledWith("logs"));
+
+  fireEvent.click(screen.getByRole("button", { name: "导出诊断包" }));
+  await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1));
+
   fireEvent.click(screen.getByRole("button", { name: "30 天" }));
   await waitFor(() =>
     expect(useSettingsStore.getState().settings.rawLogRetentionDays).toBe(30),

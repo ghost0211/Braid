@@ -1,4 +1,7 @@
-use braid_protocol::{FileReadResult, TaskEvent, TaskEventEnvelope, TaskFilter, TaskPatch};
+use braid_protocol::{
+    DiagnosticsDirTarget, DiagnosticsPaths, FileReadResult, ProviderConfig, ProviderEnvEntry,
+    ProviderProcessMode, TaskEvent, TaskEventEnvelope, TaskFilter, TaskPatch,
+};
 use serde_json::{Value, json};
 
 macro_rules! round_trip {
@@ -65,5 +68,66 @@ fn absent_filter_and_patch_fields_are_omitted_on_the_wire() {
     assert_eq!(
         serde_json::to_value(patch).unwrap(),
         json!({"unread": false})
+    );
+}
+
+#[test]
+fn provider_config_and_diagnostics_round_trip() {
+    let default_cfg: ProviderConfig = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(default_cfg.process_mode, ProviderProcessMode::Shared);
+    assert_eq!(default_cfg.executable, None);
+    assert!(default_cfg.extra_args.is_empty());
+    assert!(default_cfg.env.is_empty());
+
+    let custom = ProviderConfig {
+        process_mode: ProviderProcessMode::PerTask,
+        executable: Some(r"D:\工具 目录\agy.exe".into()),
+        extra_args: vec!["--verbose".into()],
+        env: vec![ProviderEnvEntry {
+            key: "BRAID_LOG".into(),
+            value: "debug".into(),
+        }],
+    };
+    let wire = serde_json::to_value(&custom).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "processMode": "perTask",
+            "executable": r"D:\工具 目录\agy.exe",
+            "extraArgs": ["--verbose"],
+            "env": [{ "key": "BRAID_LOG", "value": "debug" }]
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ProviderConfig>(wire).unwrap(),
+        custom
+    );
+
+    let paths = DiagnosticsPaths {
+        data_dir: r"C:\Users\demo\AppData\Roaming\Braid".into(),
+        logs_dir: r"C:\Users\demo\AppData\Roaming\Braid\logs".into(),
+        raw_logs_dir: r"C:\Users\demo\AppData\Roaming\Braid\logs\raw".into(),
+    };
+    let paths_wire = serde_json::to_value(&paths).unwrap();
+    assert_eq!(
+        paths_wire,
+        json!({
+            "dataDir": r"C:\Users\demo\AppData\Roaming\Braid",
+            "logsDir": r"C:\Users\demo\AppData\Roaming\Braid\logs",
+            "rawLogsDir": r"C:\Users\demo\AppData\Roaming\Braid\logs\raw"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<DiagnosticsPaths>(paths_wire).unwrap(),
+        paths
+    );
+
+    assert_eq!(
+        serde_json::to_value(DiagnosticsDirTarget::Data).unwrap(),
+        json!("data")
+    );
+    assert_eq!(
+        serde_json::to_value(DiagnosticsDirTarget::Logs).unwrap(),
+        json!("logs")
     );
 }

@@ -1,36 +1,53 @@
+use std::sync::Arc;
+
 use braid_core::error::Result;
 use braid_protocol::{Workspace, WorkspaceId, WorkspaceOpenTarget};
+use tauri::State;
 
-use super::not_implemented;
+use crate::state::AppState;
 
 #[tauri::command]
-pub(super) fn workspace_list() -> Result<Vec<Workspace>> {
-    not_implemented("workspace_list")
+pub(super) async fn workspace_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Workspace>> {
+    state.core().workspace_list().await
 }
 
 #[tauri::command]
-pub(super) fn workspace_add(path: String) -> Result<Workspace> {
-    not_implemented("workspace_add")
+pub(super) async fn workspace_add(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<Workspace> {
+    state.core().workspace_add(&path).await
 }
 
 #[tauri::command]
-pub(super) fn workspace_remove(workspace_id: WorkspaceId) -> Result<()> {
-    not_implemented("workspace_remove")
+pub(super) async fn workspace_remove(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: WorkspaceId,
+) -> Result<()> {
+    state.core().workspace_remove(&workspace_id).await
 }
 
 #[tauri::command]
-pub(super) fn workspace_open_external(
+pub(super) async fn workspace_open_external(
+    state: State<'_, Arc<AppState>>,
     workspace_id: WorkspaceId,
     target: WorkspaceOpenTarget,
 ) -> Result<()> {
-    not_implemented("workspace_open_external")
+    state
+        .core()
+        .workspace_open_external(&workspace_id, target)
+        .await
 }
 
 #[tauri::command]
-pub(super) fn workspace_search_files(
+pub(super) async fn workspace_search_files(
+    state: State<'_, Arc<AppState>>,
     workspace_id: WorkspaceId,
     query: String,
     limit: u32,
 ) -> Result<Vec<String>> {
-    not_implemented("workspace_search_files")
+    state
+        .core()
+        .workspace_search_files(&workspace_id, &query, limit)
+        .await
 }

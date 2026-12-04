@@ -1,14 +1,25 @@
+use std::sync::Arc;
+
 use braid_core::error::Result;
 use braid_protocol::{FileReadResult, TaskId};
+use tauri::State;
 
-use super::not_implemented;
+use crate::state::AppState;
 
 #[tauri::command]
-pub(super) fn file_read(task_id: TaskId, path: String) -> Result<FileReadResult> {
-    not_implemented("file_read")
+pub(super) async fn file_read(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    path: String,
+) -> Result<FileReadResult> {
+    state.core().file_read(&task_id, &path).await
 }
 
 #[tauri::command]
-pub(super) fn file_revert(task_id: TaskId, path: String) -> Result<()> {
-    not_implemented("file_revert")
+pub(super) async fn file_revert(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    path: String,
+) -> Result<()> {
+    state.core().file_revert(&task_id, &path).await
 }

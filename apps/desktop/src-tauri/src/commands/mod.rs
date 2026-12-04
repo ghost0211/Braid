@@ -1,9 +1,4 @@
-//! Tauri command registration for the v1 IPC contract.
-
-#![allow(
-    unused_variables,
-    reason = "Command stubs preserve the IPC argument names"
-)]
+//! Tauri command registration for the Braid IPC contract (v1 + v1.1 compatible additions).
 
 mod approval;
 mod diagnostics;
@@ -26,6 +21,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         provider::provider_probe,
         provider::provider_models,
         provider::provider_usage,
+        provider::provider_config_get,
+        provider::provider_config_set,
         workspace::workspace_list,
         workspace::workspace_add,
         workspace::workspace_remove,
@@ -56,6 +53,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         settings::settings_get,
         settings::settings_set,
         diagnostics::diagnostics_raw_log,
+        diagnostics::diagnostics_paths,
+        diagnostics::diagnostics_open_dir,
+        diagnostics::diagnostics_export,
         terminal::terminal_open,
         terminal::terminal_write,
         terminal::terminal_resize,
@@ -63,6 +63,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     ])
 }
 
-fn not_implemented<T>(command: &str) -> Result<T> {
+pub(super) fn not_implemented<T>(command: &str) -> Result<T> {
     Err(BraidError::not_implemented(command))
 }
