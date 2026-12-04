@@ -60,7 +60,8 @@ test("creates three tasks with Ctrl+Enter, then opens a fourth and replays its m
       .getByRole("button", { name: /Claude，未登录/ })
       .getAttribute("aria-disabled"),
   ).toBe("true");
-  expect(screen.queryByRole("switch", { name: "独立 worktree" })).toBeNull();
+  const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
+  expect(worktreeSwitch.getAttribute("aria-checked")).toBe("false");
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "描述任务",
   });
@@ -267,4 +268,26 @@ test("respects the enter-to-send setting and leaves IME confirmation in the inpu
   } finally {
     act(() => useSettingsStore.setState({ settings }));
   }
+}, 20_000);
+
+test("enables isolated worktree toggle on NewTaskView and creates a worktree task", async () => {
+  useUiStore.getState().setView("newTask");
+  render(<App />);
+  await screen.findByRole("button", { name: "agy" }, waitOptions);
+  const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
+  expect(worktreeSwitch.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(worktreeSwitch);
+  expect(worktreeSwitch.getAttribute("aria-checked")).toBe("true");
+
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "描述任务",
+  });
+  type(input, "/mock basic-chat 在隔离分支开发");
+  enter(input);
+
+  await screen.findByRole("textbox", { name: "继续输入" }, waitOptions);
+  const created = await selectedTask();
+  expect(created.worktree).not.toBeNull();
+  expect(created.worktree?.branch).toMatch(/^braid\//);
+  expect(created.cwd).toBe(created.worktree?.path);
 }, 20_000);

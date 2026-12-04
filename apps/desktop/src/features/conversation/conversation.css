@@ -120,6 +120,76 @@
 .conversation-branch svg {
   flex: none;
 }
+.conversation-branch--worktree {
+  max-width: 220px;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--text-primary);
+}
+.conversation-branch--worktree:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.conversation-branch--worktree > svg {
+  color: var(--accent);
+}
+.conversation-worktree-tag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: var(--radius-chip);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: var(--accent);
+  font: 600 10px / 1.4 var(--font-mono);
+}
+.conversation-worktree-pop {
+  width: min(340px, calc(100vw - 32px));
+  display: grid;
+  gap: 10px;
+}
+.conversation-worktree-pop-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.conversation-worktree-pop-list {
+  margin: 0;
+  display: grid;
+  gap: 8px;
+}
+.conversation-worktree-pop-list > div {
+  display: grid;
+  gap: 2px;
+}
+.conversation-worktree-pop-list dt {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.conversation-worktree-pop-list dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+.conversation-worktree-sha {
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  color: var(--text-secondary);
+  font: 11px / 1.4 var(--font-mono);
+}
+.conversation-worktree-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.conversation-worktree-pop-actions .ui-button {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
 .conversation-header-actions {
   display: flex;
   flex: none;

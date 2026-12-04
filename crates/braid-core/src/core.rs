@@ -1,6 +1,7 @@
 //! Top-level [`BraidCore`] facade exposing a 1-to-1 API for Tauri IPC commands.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use tracing::warn;
 
 use crate::approval::ApprovalBroker;
 use crate::diff::DiffService;
-use crate::error::{BraidError, Result};
+use crate::error::Result;
 use crate::event_bus::{
     CoreEvent, DEFAULT_BROADCAST_CAPACITY, DEFAULT_DELTA_WINDOW, EventBus, SessionMap,
 };
@@ -26,6 +27,7 @@ use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
 use crate::session::SessionManager;
 use crate::support::map_store_error;
 use crate::workspace::WorkspaceService;
+use crate::worktree::WorktreeService;
 
 /// Application core facade matching the IPC command table in `docs/02-architecture.md` §6.1.
 pub struct BraidCore {
@@ -36,6 +38,7 @@ pub struct BraidCore {
     sessions: Arc<SessionManager>,
     workspaces: Arc<WorkspaceService>,
     diffs: Arc<DiffService>,
+    worktrees: Arc<WorktreeService>,
     live_sessions: SessionMap,
 }
 
@@ -57,12 +60,33 @@ impl BraidCore {
         Self::with_options(store, git, DEFAULT_DELTA_WINDOW, DEFAULT_CACHE_TTL)
     }
 
+    /// Constructs a `BraidCore` with an explicit optional [`Git`] handle and custom worktree root.
+    pub fn with_worktree_root(store: Store, git: Option<Git>, worktree_root: PathBuf) -> Self {
+        Self::build(
+            store,
+            git,
+            DEFAULT_DELTA_WINDOW,
+            DEFAULT_CACHE_TTL,
+            Some(worktree_root),
+        )
+    }
+
     /// Constructs a `BraidCore` with custom delta coalescing window and provider cache TTL.
     pub fn with_options(
         store: Store,
         git: Option<Git>,
         delta_window: Duration,
         provider_cache_ttl: Duration,
+    ) -> Self {
+        Self::build(store, git, delta_window, provider_cache_ttl, None)
+    }
+
+    fn build(
+        store: Store,
+        git: Option<Git>,
+        delta_window: Duration,
+        provider_cache_ttl: Duration,
+        worktree_root_override: Option<PathBuf>,
     ) -> Self {
         let (broadcast_tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let live_sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
@@ -79,12 +103,21 @@ impl BraidCore {
             broadcast_tx,
             delta_window,
         ));
+        let worktrees = Arc::new(WorktreeService::new(
+            store.clone(),
+            git.clone(),
+            Arc::clone(&event_bus),
+            Arc::clone(&approvals),
+            Arc::clone(&live_sessions),
+            worktree_root_override,
+        ));
         let sessions = Arc::new(SessionManager::new(
             store.clone(),
             Arc::clone(&registry),
             Arc::clone(&event_bus),
             Arc::clone(&approvals),
             git.clone(),
+            Arc::clone(&worktrees),
             Arc::clone(&live_sessions),
         ));
         let workspaces = Arc::new(WorkspaceService::new(store.clone(), git.clone()));
@@ -98,6 +131,7 @@ impl BraidCore {
             sessions,
             workspaces,
             diffs,
+            worktrees,
             live_sessions,
         }
     }
@@ -130,6 +164,11 @@ impl BraidCore {
     /// Returns a reference to the [`EventBus`].
     pub fn event_bus(&self) -> &EventBus {
         &self.event_bus
+    }
+
+    /// Returns a reference to the [`WorktreeService`].
+    pub fn worktrees(&self) -> &WorktreeService {
+        &self.worktrees
     }
 
     /// Marks any persisted tasks left in active states (`Starting`, `Running`, `AwaitingApproval`)
@@ -363,30 +402,32 @@ impl BraidCore {
     }
 
     // -------------------------------------------------------------------------
-    // Worktrees (IPC §6.1 — scheduled for M2 / WP-22)
+    // Worktrees (IPC §6.1 — WP-31)
     // -------------------------------------------------------------------------
 
-    /// Merges a task's worktree branch back into the source workspace (M2).
+    /// Merges a task's worktree branch back into the source workspace.
     pub async fn worktree_merge(
         &self,
-        _task_id: &str,
-        _strategy: Option<MergeStrategy>,
+        task_id: &str,
+        strategy: Option<MergeStrategy>,
     ) -> Result<()> {
-        Err(BraidError::not_implemented("worktree_merge"))
+        let lock = self.sessions.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.worktrees.merge(task_id, strategy).await
     }
 
-    /// Discards a task's worktree and optionally deletes its branch (M2).
-    pub async fn worktree_discard(
-        &self,
-        _task_id: &str,
-        _delete_branch: Option<bool>,
-    ) -> Result<()> {
-        Err(BraidError::not_implemented("worktree_discard"))
+    /// Discards a task's worktree and optionally deletes its branch (defaults to `true`).
+    pub async fn worktree_discard(&self, task_id: &str, delete_branch: Option<bool>) -> Result<()> {
+        let lock = self.sessions.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.worktrees.discard(task_id, delete_branch).await
     }
 
-    /// Commits changes inside a task's worktree (M2).
-    pub async fn worktree_commit(&self, _task_id: &str, _message: &str) -> Result<()> {
-        Err(BraidError::not_implemented("worktree_commit"))
+    /// Commits changes inside a task's worktree.
+    pub async fn worktree_commit(&self, task_id: &str, message: &str) -> Result<()> {
+        let lock = self.sessions.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.worktrees.commit(task_id, message).await
     }
 
     // -------------------------------------------------------------------------

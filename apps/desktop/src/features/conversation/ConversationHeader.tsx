@@ -2,6 +2,7 @@ import type { ModeInfo, ModelInfo, Task } from "@braid/protocol-ts";
 import {
   Check,
   ChevronDown,
+  Copy,
   ExternalLink,
   FileJson,
   GitBranch,
@@ -17,6 +18,7 @@ import {
   Dialog,
   DropdownMenu,
   IconButton,
+  Popover,
   ProviderDot,
   Tooltip,
   toast,
@@ -25,7 +27,7 @@ import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useTranscript } from "../../stores/transcript";
-import { useSelectedTask } from "../../stores/ui";
+import { useSelectedTask, useUiStore } from "../../stores/ui";
 
 const modeLabels: Record<string, string> = {
   default: "询问",
@@ -96,12 +98,14 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [busy, setBusy] = useState<"stop" | "delete" | "title" | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleEditingRef = useRef(false);
 
   const taskIdValue = task?.id;
   const providerId = task?.provider;
+  const worktreeBranch = task?.worktree?.branch;
 
   useEffect(() => {
     if (!editingTitle) return;
@@ -130,19 +134,22 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       setBranch(null);
       return;
     }
+    if (worktreeBranch) {
+      setBranch(worktreeBranch);
+    }
     let cancelled = false;
     void api
       .gitStatus(taskIdValue)
       .then((status) => {
-        if (!cancelled) setBranch(status.branch);
+        if (!cancelled) setBranch(status.branch ?? worktreeBranch ?? null);
       })
       .catch(() => {
-        if (!cancelled) setBranch(null);
+        if (!cancelled) setBranch(worktreeBranch ?? null);
       });
     return () => {
       cancelled = true;
     };
-  }, [taskIdValue]);
+  }, [taskIdValue, worktreeBranch]);
 
   if (!task) return null;
 
@@ -373,17 +380,86 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           </span>
         )}
 
-        {branch && (
-          <Tooltip
-            content={
-              task.worktree?.path ?? task.cwd ?? task.worktree?.branch ?? branch
-            }
-          >
-            <Chip className="conversation-branch">
-              <GitBranch size={12} />
-              <span>{branch}</span>
-            </Chip>
-          </Tooltip>
+        {task.worktree ? (
+          <Popover.Root open={worktreeOpen} onOpenChange={setWorktreeOpen}>
+            <Tooltip
+              content={`独立 worktree · 基于 ${task.worktree.baseBranch} (${task.worktree.baseCommit.slice(0, 8)})\n${task.worktree.path}`}
+            >
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className="ui-chip conversation-branch conversation-branch--worktree"
+                  data-worktree="true"
+                  aria-label={`Worktree 分支 ${task.worktree.branch}`}
+                >
+                  <GitBranch size={12} aria-hidden="true" />
+                  <span>{task.worktree.branch}</span>
+                  <small className="conversation-worktree-tag">WT</small>
+                </button>
+              </Popover.Trigger>
+            </Tooltip>
+            <Popover.Content align="end" className="conversation-worktree-pop">
+              <div className="conversation-worktree-pop-title">
+                独立 Git Worktree
+              </div>
+              <dl className="conversation-worktree-pop-list">
+                <div>
+                  <dt>当前分支</dt>
+                  <dd>
+                    <code>{task.worktree.branch}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>基线分支</dt>
+                  <dd>
+                    <code>{task.worktree.baseBranch}</code>
+                    <span className="conversation-worktree-sha">
+                      {task.worktree.baseCommit.slice(0, 8)}
+                    </span>
+                  </dd>
+                </div>
+                <div>
+                  <dt>隔离目录</dt>
+                  <dd>
+                    <code>{task.worktree.path}</code>
+                  </dd>
+                </div>
+              </dl>
+              <div className="conversation-worktree-pop-actions">
+                <Button
+                  onClick={() => {
+                    const wtPath = task.worktree?.path;
+                    if (!wtPath) return;
+                    void navigator.clipboard
+                      ?.writeText(wtPath)
+                      .then(() => toast("已复制 worktree 路径"))
+                      .catch(() => toast("复制路径失败", "error"));
+                  }}
+                >
+                  <Copy size={12} aria-hidden="true" />
+                  复制路径
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    useUiStore.getState().openRightPanel("changes");
+                    setWorktreeOpen(false);
+                  }}
+                >
+                  合并与管理
+                </Button>
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+        ) : (
+          branch && (
+            <Tooltip content={task.cwd || branch}>
+              <Chip className="conversation-branch">
+                <GitBranch size={12} />
+                <span>{branch}</span>
+              </Chip>
+            </Tooltip>
+          )
         )}
       </div>
 

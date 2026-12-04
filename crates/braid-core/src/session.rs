@@ -19,7 +19,8 @@ use crate::error::{BraidError, Result};
 use crate::event_bus::{EventBus, SessionMap};
 use crate::provider::{ProviderSession, SessionSpec};
 use crate::registry::ProviderRegistry;
-use crate::support::{extract_fallback_title, map_store_error, now_ms};
+use crate::support::{extract_fallback_title, map_store_error, now_ms, paths_equal};
+use crate::worktree::WorktreeService;
 
 const DEFAULT_TASK_TITLE: &str = "新任务";
 
@@ -30,6 +31,7 @@ pub struct SessionManager {
     event_bus: Arc<EventBus>,
     approvals: Arc<ApprovalBroker>,
     git: Option<Git>,
+    worktrees: Arc<WorktreeService>,
     sessions: SessionMap,
     task_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -42,6 +44,7 @@ impl SessionManager {
         event_bus: Arc<EventBus>,
         approvals: Arc<ApprovalBroker>,
         git: Option<Git>,
+        worktrees: Arc<WorktreeService>,
         sessions: SessionMap,
     ) -> Self {
         Self {
@@ -50,6 +53,7 @@ impl SessionManager {
             event_bus,
             approvals,
             git,
+            worktrees,
             sessions,
             task_locks: Mutex::new(HashMap::new()),
         }
@@ -108,8 +112,6 @@ impl SessionManager {
 
         let provider = self.registry.get(&input.provider)?;
 
-        // M1 does not create git worktrees yet; cwd is always the workspace path.
-        let cwd = workspace.path.clone();
         let explicit_title = input
             .title
             .as_deref()
@@ -117,9 +119,22 @@ impl SessionManager {
             .filter(|title| !title.is_empty())
             .map(str::to_owned);
         let has_explicit_title = explicit_title.is_some();
+        let fallback_title = extract_fallback_title(&input.initial_prompt);
 
         let task_id = Ulid::generate().to_string();
+        let (cwd, worktree) = if input.use_worktree {
+            let title_hint = explicit_title.as_deref().or(fallback_title.as_deref());
+            let prepared = self
+                .worktrees
+                .prepare_for_task(&workspace, &task_id, title_hint)
+                .await?;
+            (prepared.cwd, Some(prepared.info))
+        } else {
+            (workspace.path.clone(), None)
+        };
+
         let now = now_ms();
+        let workspace_path = workspace.path.clone();
         let task = Task {
             id: task_id.clone(),
             workspace_id: workspace.id,
@@ -132,7 +147,7 @@ impl SessionManager {
             status: TaskStatus::Starting,
             unread: false,
             cwd,
-            worktree: None,
+            worktree,
             provider_session_id: None,
             diff_stats: DiffStats {
                 files: 0,
@@ -146,11 +161,14 @@ impl SessionManager {
             last_event_seq: 0,
         };
 
-        self.store
-            .tasks()
-            .insert(&task)
-            .await
-            .map_err(map_store_error)?;
+        if let Err(err) = self.store.tasks().insert(&task).await {
+            if let Some(wt) = &task.worktree {
+                self.worktrees
+                    .rollback_prepared(Path::new(&workspace_path), wt)
+                    .await;
+            }
+            return Err(map_store_error(err));
+        }
         self.event_bus.init_task_meta(&task_id, has_explicit_title);
         self.event_bus.broadcast_task_updated(task.clone());
 
@@ -352,6 +370,7 @@ impl SessionManager {
 
     /// Applies an IPC metadata patch to a task and broadcasts [`crate::CoreEvent::TaskUpdated`].
     pub async fn update_task(&self, task_id: &str, patch: TaskPatch) -> Result<Task> {
+        let archiving = patch.archived == Some(true);
         if patch.title.is_some() {
             self.event_bus.mark_explicit_title(task_id);
         }
@@ -361,16 +380,35 @@ impl SessionManager {
             .update(task_id, patch)
             .await
             .map_err(map_store_error)?;
+        if archiving && let Some(wt) = &updated.worktree {
+            let _ = self
+                .event_bus
+                .publish_immediate(
+                    updated.id.clone(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: format!(
+                            "任务已归档，关联的 worktree 分支 {} 仍保留；如需释放空间可在 Changes 面板丢弃该 worktree。",
+                            wt.branch
+                        ),
+                    },
+                )
+                .await;
+            let refreshed = self.get_task(task_id).await.unwrap_or(updated);
+            self.event_bus.broadcast_task_updated(refreshed.clone());
+            return Ok(refreshed);
+        }
         self.event_bus.broadcast_task_updated(updated.clone());
         Ok(updated)
     }
 
-    /// Shuts down any live provider session, clears in-memory state, and deletes the task.
+    /// Shuts down any live provider session, cleans up any attached worktree, clears in-memory state, and deletes the task.
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
         let task_lock = self.task_lock(task_id);
         let guard = task_lock.lock().await;
 
-        let _ = self.get_task(task_id).await?;
+        let task = self.get_task(task_id).await?;
 
         let old_session = self.sessions.write().remove(task_id);
         if let Some(session) = old_session
@@ -378,6 +416,8 @@ impl SessionManager {
         {
             warn!(task_id = %task_id, error = %err, "Failed to shut down provider session during delete");
         }
+
+        self.worktrees.cleanup_deleted_task(&task).await;
 
         self.approvals.clear_task_all(task_id);
         self.event_bus.discard_pending(task_id.to_owned()).await;
@@ -651,6 +691,8 @@ impl SessionManager {
             .map_err(map_store_error)?;
         self.event_bus.broadcast_task_updated(running);
 
+        self.notify_same_dir_conflict(task, &turn_id).await;
+
         if let Err(err) = session.prompt(turn_id.clone(), content).await {
             self.event_bus.clear_active_turn(&task.id);
             let _ = self
@@ -713,7 +755,72 @@ impl SessionManager {
             .join(format!("{task_id}.jsonl"))
     }
 
-    fn task_lock(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    async fn notify_same_dir_conflict(&self, task: &Task, turn_id: &str) {
+        if task.worktree.is_some() {
+            return;
+        }
+        let Ok(tasks) = self
+            .store
+            .tasks()
+            .list(Some(TaskFilter {
+                workspace_id: Some(task.workspace_id.clone()),
+                provider: None,
+                status: None,
+                archived: Some(false),
+                query: None,
+            }))
+            .await
+        else {
+            return;
+        };
+
+        let current_cwd = Path::new(&task.cwd);
+        let conflicting: Vec<&Task> = tasks
+            .iter()
+            .filter(|other| {
+                other.id != task.id
+                    && other.worktree.is_none()
+                    && paths_equal(Path::new(&other.cwd), current_cwd)
+                    && matches!(
+                        other.status,
+                        TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
+                    )
+            })
+            .collect();
+
+        if conflicting.is_empty() {
+            return;
+        }
+
+        let names = conflicting
+            .iter()
+            .take(3)
+            .map(|other| format!("「{}」", other.title))
+            .collect::<Vec<_>>()
+            .join("、");
+        let suffix = if conflicting.len() > 3 {
+            format!(" 等 {} 个任务", conflicting.len())
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "同一目录已有非 worktree 任务正在运行（{names}{suffix}），并行修改可能互相覆盖且 diff 会混杂，建议为并行任务开启「独立 worktree」。"
+        );
+
+        let _ = self
+            .event_bus
+            .publish_immediate(
+                task.id.clone(),
+                Some(turn_id.to_owned()),
+                TaskEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    message,
+                },
+            )
+            .await;
+    }
+
+    pub(crate) fn task_lock(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.task_locks.lock();
         locks
             .entry(task_id.to_owned())

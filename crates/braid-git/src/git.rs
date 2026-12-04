@@ -496,7 +496,7 @@ impl Git {
         Ok(!paths_equal(&git_dir, &common_dir))
     }
 
-    async fn output_raw(
+    pub(crate) async fn output_raw(
         &self,
         dir: &Path,
         args: &[&str],
@@ -513,7 +513,24 @@ impl Git {
         })
     }
 
-    async fn output_checked(
+    pub(crate) async fn output_raw_os(
+        &self,
+        dir: &Path,
+        args: &[&OsStr],
+        index_file: Option<&Path>,
+    ) -> Result<Output> {
+        let mut command = self.command(dir, index_file);
+        command.args(args);
+        command.output().await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
+            } else {
+                GitError::Io(error)
+            }
+        })
+    }
+
+    pub(crate) async fn output_checked(
         &self,
         dir: &Path,
         args: &[&str],
@@ -525,6 +542,23 @@ impl Git {
         } else {
             Err(GitError::Command {
                 command: format_args(args),
+                message: command_message(&output),
+            })
+        }
+    }
+
+    pub(crate) async fn output_checked_os(
+        &self,
+        dir: &Path,
+        args: &[&OsStr],
+        index_file: Option<&Path>,
+    ) -> Result<Output> {
+        let output = self.output_raw_os(dir, args, index_file).await?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Command {
+                command: format_os_args(args),
                 message: command_message(&output),
             })
         }
@@ -683,7 +717,7 @@ fn unique_restore_path(parent: &Path) -> PathBuf {
     }
 }
 
-fn git_path(bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn git_path(bytes: &[u8]) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
@@ -697,12 +731,12 @@ fn git_path(bytes: &[u8]) -> Result<PathBuf> {
     }
 }
 
-fn trim_line(bytes: &[u8]) -> &[u8] {
+pub(crate) fn trim_line(bytes: &[u8]) -> &[u8] {
     let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
     bytes.strip_suffix(b"\r").unwrap_or(bytes)
 }
 
-fn command_message(output: &Output) -> String {
+pub(crate) fn command_message(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stderr = stderr.trim();
     if stderr.is_empty() {
@@ -720,6 +754,15 @@ fn format_args(args: &[&str]) -> String {
     for arg in args {
         message.push(' ');
         message.push_str(&format!("{arg:?}"));
+    }
+    message
+}
+
+fn format_os_args(args: &[&OsStr]) -> String {
+    let mut message = String::from("git");
+    for arg in args {
+        message.push(' ');
+        message.push_str(&format!("{:?}", arg.to_string_lossy()));
     }
     message
 }
@@ -778,7 +821,7 @@ fn hide_window(command: &mut Command) {
     }
 }
 
-fn paths_equal(left: &Path, right: &Path) -> bool {
+pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
     if cfg!(windows) {
         left.to_string_lossy()
             .eq_ignore_ascii_case(&right.to_string_lossy())

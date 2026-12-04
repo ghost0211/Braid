@@ -1307,10 +1307,10 @@ async fn cancel_model_mode_and_disconnected_auto_reconnect() {
         vec![TaskStatus::Starting, TaskStatus::Running, TaskStatus::Idle]
     );
 
-    // M2 worktree stubs return not_implemented.
+    // Calling worktree_merge on a non-worktree task returns conflict.
     assert_eq!(
         core.worktree_merge(&task.id, None).await.unwrap_err().code,
-        BraidError::NOT_IMPLEMENTED
+        BraidError::CONFLICT
     );
 
     core.shutdown().await;

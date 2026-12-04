@@ -55,8 +55,58 @@ pub(crate) fn map_git_error(err: GitError) -> BraidError {
             BraidError::INVALID_PATH,
             format!("Path is a directory: '{}'", path.display()),
         ),
+        GitError::EmptyRepository(path) => BraidError::new(
+            BraidError::CONFLICT,
+            format!(
+                "仓库 '{}' 尚无提交记录，无法创建独立 worktree，请先提交一次初始版本。",
+                path.display()
+            ),
+        ),
+        GitError::InvalidBranch(branch) => BraidError::new(
+            BraidError::CONFLICT,
+            format!("无效的 Git 分支名：'{branch}'"),
+        ),
+        GitError::WorktreeExists(path) => BraidError::new(
+            BraidError::CONFLICT,
+            format!("worktree 目录已存在：'{}'", path.display()),
+        ),
+        GitError::NothingToCommit => {
+            BraidError::new(BraidError::CONFLICT, "当前 worktree 没有可提交的改动。")
+        }
+        GitError::DirtyWorkingTree(path) => BraidError::new(
+            BraidError::CONFLICT,
+            format!(
+                "源工作区 '{}' 存在未提交改动或进行中的合并操作，请先提交或清理后再合并。",
+                path.display()
+            ),
+        ),
+        GitError::MergeConflict {
+            branch,
+            target,
+            files,
+        } => BraidError::new(
+            BraidError::CONFLICT,
+            format_merge_conflict_message(&branch, &target, &files),
+        ),
         other => BraidError::new(BraidError::INTERNAL, other.to_string()),
     }
+}
+
+/// Formats a user-facing merge conflict message that also supports structured UI parsing.
+pub(crate) fn format_merge_conflict_message(
+    branch: &str,
+    target: &str,
+    files: &[String],
+) -> String {
+    let mut msg = format!(
+        "合并存在冲突（目标分支 {target}，来源分支 {branch}），已安全停止且未修改源工作区。冲突文件："
+    );
+    for file in files {
+        msg.push('\n');
+        msg.push_str("- ");
+        msg.push_str(file);
+    }
+    msg
 }
 
 /// Strips Windows verbatim prefixes (`\\?\` / `\\?\UNC\`) produced by `canonicalize`.

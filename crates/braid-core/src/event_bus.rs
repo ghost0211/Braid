@@ -165,6 +165,13 @@ impl EventBus {
         let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
     }
 
+    /// Broadcasts a [`CoreEvent::Notification`] directly (for worktree/lifecycle user feedback).
+    pub(crate) fn broadcast_notification(&self, notification: Notification) {
+        let _ = self
+            .broadcast_tx
+            .send(CoreEvent::Notification(notification));
+    }
+
     /// Records initial title metadata when a task is created.
     pub(crate) fn init_task_meta(&self, task_id: &str, has_explicit_title: bool) {
         let mut map = self.task_meta.lock();
