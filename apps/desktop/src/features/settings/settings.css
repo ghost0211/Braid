@@ -291,6 +291,8 @@
 .settings-unit {
   color: var(--text-secondary);
   font-size: 12px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .settings-readonly-value {
