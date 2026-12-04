@@ -1,0 +1,19 @@
+{
+  "name": "braid",
+  "private": true,
+  "packageManager": "pnpm@10.27.0",
+  "scripts": {
+    "dev": "pnpm --filter @braid/desktop dev",
+    "dev:web": "pnpm --filter @braid/desktop dev:web",
+    "build": "pnpm --filter @braid/desktop build",
+    "gen:types": "pnpm --filter @braid/protocol-ts gen:types",
+    "lint": "biome ci .",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm --filter @braid/desktop test",
+    "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm --filter @braid/protocol-ts check:types && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm build --debug"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "7.0.2"
+  }
+}

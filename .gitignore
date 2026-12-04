@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+target/
+apps/desktop/src-tauri/gen/
+*.tsbuildinfo
+.env.local
+.env.*.local
