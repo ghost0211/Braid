@@ -1,0 +1,234 @@
+import type { FileDiffSummary } from "@braid/protocol-ts";
+import { ChevronRight, Folder, FolderOpen, RotateCcw } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { IconButton } from "../../../components/ui";
+import type { ReviewDirNode, ReviewFileNode, ReviewTreeNode } from "./fileTree";
+import { formatChangeKind, normalizePath } from "./utils";
+
+export interface ReviewFileTreeProps {
+  nodes: readonly ReviewTreeNode[];
+  collapsedDirs: ReadonlySet<string>;
+  selectedPath: string | null;
+  revertDisabled: boolean;
+  revertDisabledReason: string | null;
+  onToggleDir: (dirId: string) => void;
+  onSelectFile: (path: string) => void;
+  onRequestRevert: (summary: FileDiffSummary) => void;
+}
+
+function DirBranch({
+  node,
+  collapsedDirs,
+  selectedPath,
+  revertDisabled,
+  revertDisabledReason,
+  onToggleDir,
+  onSelectFile,
+  onRequestRevert,
+}: {
+  node: ReviewDirNode;
+  collapsedDirs: ReadonlySet<string>;
+  selectedPath: string | null;
+  revertDisabled: boolean;
+  revertDisabledReason: string | null;
+  onToggleDir: (dirId: string) => void;
+  onSelectFile: (path: string) => void;
+  onRequestRevert: (summary: FileDiffSummary) => void;
+}) {
+  const expanded = !collapsedDirs.has(node.id);
+  const indent = 10 + node.depth * 14;
+
+  return (
+    <li>
+      <button
+        type="button"
+        className="review-tree-dir-btn"
+        style={{ paddingLeft: `${indent}px` }}
+        aria-expanded={expanded}
+        title={node.id}
+        onClick={() => onToggleDir(node.id)}
+      >
+        <ChevronRight
+          size={12}
+          className="review-tree-chevron"
+          aria-hidden="true"
+        />
+        {expanded ? (
+          <FolderOpen
+            size={13}
+            className="review-tree-dir-icon"
+            aria-hidden="true"
+          />
+        ) : (
+          <Folder
+            size={13}
+            className="review-tree-dir-icon"
+            aria-hidden="true"
+          />
+        )}
+        <span className="review-tree-dir-name">{node.name}</span>
+        <span className="review-tree-dir-count">{node.fileCount}</span>
+      </button>
+      {expanded && (
+        <ul className="review-tree-group">
+          {node.children.map((child) =>
+            child.kind === "dir" ? (
+              <DirBranch
+                key={`dir:${child.id}`}
+                node={child}
+                collapsedDirs={collapsedDirs}
+                selectedPath={selectedPath}
+                revertDisabled={revertDisabled}
+                revertDisabledReason={revertDisabledReason}
+                onToggleDir={onToggleDir}
+                onSelectFile={onSelectFile}
+                onRequestRevert={onRequestRevert}
+              />
+            ) : (
+              <FileLeaf
+                key={`file:${child.id}`}
+                node={child}
+                selected={
+                  selectedPath !== null &&
+                  normalizePath(selectedPath) === child.id
+                }
+                revertDisabled={revertDisabled}
+                revertDisabledReason={revertDisabledReason}
+                onSelectFile={onSelectFile}
+                onRequestRevert={onRequestRevert}
+              />
+            ),
+          )}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function FileLeaf({
+  node,
+  selected,
+  revertDisabled,
+  revertDisabledReason,
+  onSelectFile,
+  onRequestRevert,
+}: {
+  node: ReviewFileNode;
+  selected: boolean;
+  revertDisabled: boolean;
+  revertDisabledReason: string | null;
+  onSelectFile: (path: string) => void;
+  onRequestRevert: (summary: FileDiffSummary) => void;
+}) {
+  const rowRef = useRef<HTMLLIElement>(null);
+  const kind = formatChangeKind(node.summary.change);
+  const indent = 10 + node.depth * 14 + (node.depth > 0 ? 14 : 0);
+  const pathTitle = kind.from ? `${kind.from} → ${node.path}` : node.path;
+  const revertLabel = revertDisabledReason
+    ? `回滚文件（${revertDisabledReason}）`
+    : "回滚文件";
+
+  useEffect(() => {
+    if (selected && rowRef.current?.scrollIntoView) {
+      rowRef.current.scrollIntoView({ block: "nearest" });
+    }
+  }, [selected]);
+
+  return (
+    <li
+      ref={rowRef}
+      className="review-tree-file-row"
+      data-selected={selected}
+      style={{ paddingLeft: `${indent}px` }}
+    >
+      <button
+        type="button"
+        className="review-tree-file-btn"
+        aria-current={selected ? "true" : undefined}
+        title={pathTitle}
+        onClick={() => onSelectFile(node.path)}
+      >
+        <span
+          className="changes-kind"
+          data-kind={kind.letter}
+          aria-hidden="true"
+        >
+          {kind.letter}
+        </span>
+        <span className="sr-only">{kind.label}</span>
+        <span className="review-tree-file-name">{node.name}</span>
+        <span className="changes-file-stats">
+          {node.summary.binary ? (
+            <span>二进制</span>
+          ) : (
+            <>
+              {node.summary.additions > 0 && (
+                <span className="diff-add">+{node.summary.additions}</span>
+              )}
+              {node.summary.deletions > 0 && (
+                <span className="diff-del">−{node.summary.deletions}</span>
+              )}
+            </>
+          )}
+        </span>
+      </button>
+      <div className="review-tree-file-hover">
+        <IconButton
+          label={revertLabel}
+          title={revertDisabledReason ?? `回滚 ${node.path}`}
+          disabled={revertDisabled}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRequestRevert(node.summary);
+          }}
+        >
+          <RotateCcw size={12} />
+        </IconButton>
+      </div>
+    </li>
+  );
+}
+
+/** Collapsible directory tree for full-screen change review. */
+export function ReviewFileTree({
+  nodes,
+  collapsedDirs,
+  selectedPath,
+  revertDisabled,
+  revertDisabledReason,
+  onToggleDir,
+  onSelectFile,
+  onRequestRevert,
+}: ReviewFileTreeProps) {
+  return (
+    <ul className="review-tree" aria-label="改动文件树">
+      {nodes.map((node) =>
+        node.kind === "dir" ? (
+          <DirBranch
+            key={`dir:${node.id}`}
+            node={node}
+            collapsedDirs={collapsedDirs}
+            selectedPath={selectedPath}
+            revertDisabled={revertDisabled}
+            revertDisabledReason={revertDisabledReason}
+            onToggleDir={onToggleDir}
+            onSelectFile={onSelectFile}
+            onRequestRevert={onRequestRevert}
+          />
+        ) : (
+          <FileLeaf
+            key={`file:${node.id}`}
+            node={node}
+            selected={
+              selectedPath !== null && normalizePath(selectedPath) === node.id
+            }
+            revertDisabled={revertDisabled}
+            revertDisabledReason={revertDisabledReason}
+            onSelectFile={onSelectFile}
+            onRequestRevert={onRequestRevert}
+          />
+        ),
+      )}
+    </ul>
+  );
+}

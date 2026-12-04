@@ -10,6 +10,7 @@ import {
   GitBranch,
   Maximize2,
   RefreshCw,
+  RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type DiffMode, DiffViewer } from "../../components/code";
@@ -25,6 +26,13 @@ import { api } from "../../lib/ipc";
 import { useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import "./changes.css";
+import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
+import {
+  isTaskActiveForRevert,
+  pickNextPathAfterRevert,
+  revertDisabledReason,
+  setReviewEntryHint,
+} from "./review/utils";
 
 const OVERSIZED_CHARS = 1_500_000;
 const OVERSIZED_LINES = 30_000;
@@ -86,6 +94,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const [diffError, setDiffError] = useState<string | null>(null);
   const [forceLargeDiff, setForceLargeDiff] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
+    null,
+  );
 
   // Apply openRightPanel("changes", { path, turnId }) payloads.
   useEffect(() => {
@@ -265,6 +276,28 @@ function TaskChangesPanel({ task }: { task: Task }) {
       .catch((err) => toast(errorMessage(err), "error"));
   }, [task.workspaceId]);
 
+  const revertBlocked = isTaskActiveForRevert(task.status);
+  const revertDisabledTooltip = revertDisabledReason(task.status);
+
+  const handleReverted = useCallback(
+    (revertedPath: string) => {
+      const nextPath = pickNextPathAfterRevert(
+        summaries.map((item) => item.path),
+        selectedPath,
+        revertedPath,
+      );
+      if (scope === "task") {
+        const targetNorm = normalizePath(revertedPath);
+        setSummaries((prev) =>
+          prev.filter((item) => normalizePath(item.path) !== targetNorm),
+        );
+        setSelectedPath(nextPath);
+      }
+      setRefreshTick((tick) => tick + 1);
+    },
+    [summaries, selectedPath, scope],
+  );
+
   const showOversizedDegrade =
     fileDiff !== null &&
     !fileDiff.binary &&
@@ -287,7 +320,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
         </span>
         <Button
           className="changes-review-btn"
-          onClick={() => setView("review")}
+          onClick={() => {
+            setReviewEntryHint({
+              taskId: task.id,
+              scope: activeScopeValue,
+              path: selectedPath,
+            });
+            setView("review");
+          }}
         >
           <Maximize2 size={12} aria-hidden="true" />
           全屏审阅
@@ -365,6 +405,21 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   <div className="changes-file-hover">
                     <IconButton label="在编辑器打开" onClick={openInEditor}>
                       <ArrowUpRight size={13} />
+                    </IconButton>
+                    <IconButton
+                      label={
+                        revertDisabledTooltip
+                          ? `回滚此文件（${revertDisabledTooltip}）`
+                          : "回滚此文件"
+                      }
+                      title={revertDisabledTooltip ?? "回滚此文件"}
+                      disabled={revertBlocked}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setRevertTarget(item);
+                      }}
+                    >
+                      <RotateCcw size={13} />
                     </IconButton>
                   </div>
                 </li>
@@ -463,6 +518,13 @@ function TaskChangesPanel({ task }: { task: Task }) {
           </Button>
         </footer>
       )}
+      <RevertConfirmDialog
+        task={task}
+        target={revertTarget}
+        scope={activeScopeValue}
+        onClose={() => setRevertTarget(null)}
+        onReverted={handleReverted}
+      />
     </section>
   );
 }
