@@ -1,1 +1,54 @@
-//! Communicates with Agent Client Protocol servers.
+//! Reusable Agent Client Protocol (ACP v1) client, shared process pool,
+//! protocol mapper, and generic [`AcpProvider`].
+//!
+//! Downstream providers (such as `braid-provider-agy` or `braid-provider-claude`)
+//! implement [`AcpFlavor`] and wrap it in [`AcpProvider`] to get:
+//! - Managed child process spawning with Windows Job Object process-tree cleanup
+//! - Newline-delimited JSON-RPC 2.0 transport supporting both string and integer
+//!   inbound request IDs in an isolated ID space
+//! - Shared process pooling (`ProcessMode::Shared` / `ProcessMode::PerTask`) with
+//!   cached `initialize`, `sessionId` routing, idle reclaim, and crash fan-out
+//! - Per-task raw JSONL wire logging (`{"dir":"in|out","ts":...,"msg":...}`)
+//! - Pure [`AcpMapper`] with Windows path normalization, workspace-filtered unified
+//!   diffs, and slash-command deduplication
+
+pub mod error;
+pub mod mapper;
+pub mod path;
+pub mod pool;
+pub mod provider;
+pub mod raw_log;
+pub mod transport;
+pub mod types;
+
+pub use error::AcpError;
+pub use mapper::{
+    AcpMapper, build_session_started_event, extract_models_from_setup, extract_modes_from_setup,
+    generate_unified_diff, map_permission_request, map_prompt_result, map_stop_reason,
+    map_turn_usage,
+};
+pub use path::{normalize_acp_path, percent_decode_utf8, workspace_relative_path};
+pub use pool::{
+    AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, ConnectionLease, DEFAULT_IDLE_TIMEOUT,
+    DEFAULT_REQUEST_TIMEOUT, DEFAULT_SHUTDOWN_GRACE, PoolKey, ProcessMode,
+};
+pub use provider::{AcpFlavor, AcpProvider, AcpSession};
+pub use raw_log::{LogDirection, LogTarget, RawLogRouter};
+pub use transport::{
+    AcpTransport, InboundNotification, InboundRequest, InboundRequestAction,
+    JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, JsonRpcError, JsonRpcId, PendingRpcCall,
+    TransportHandler,
+};
+pub use types::{
+    ACP_PROTOCOL_VERSION, AcpAvailableCommand, AcpCommandInput, AcpContentBlock, AcpModeDescriptor,
+    AcpModelDescriptor, AcpPermissionOption, AcpPlan, AcpPlanEntry, AcpPlanUpdate, AcpToolCall,
+    AcpToolCallContent, AcpToolCallLocation, AcpToolCallUpdate, AcpTurnUsage, AgentCapabilities,
+    AuthMethod, AvailableCommandsUpdate, ClientCapabilities, ConfigOptionUpdate, ContentChunk,
+    CurrentModeUpdate, FsCapabilities, ImplementationInfo, InitializeParams, InitializeResult,
+    PromptCapabilities, PromptParams, PromptResult, RequestPermissionParams, SessionCapabilities,
+    SessionConfigChoice, SessionConfigOption, SessionConfigOptionGroup, SessionConfigSelectOption,
+    SessionIdParams, SessionInfoUpdate, SessionListEntry, SessionListResult, SessionModeState,
+    SessionModelState, SessionNewParams, SessionRestoreParams, SessionSetupResult, SessionUpdate,
+    SessionUpdateNotification, SetConfigOptionParams, SetConfigOptionResult, SetModeParams,
+    SetModelParams, UsageUpdate,
+};
