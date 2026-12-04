@@ -1,16 +1,19 @@
-import { createElement } from "react";
-
-/** Placeholder for the ApprovalCard component. */
-export function ApprovalCard() {
-  return createElement("li", null, "ApprovalCard");
-}
-
-/** Placeholder for the ApprovalBadge component. */
-export function ApprovalBadge() {
-  return createElement("li", null, "ApprovalBadge");
-}
-
-/** Placeholder for the ApprovalInbox component. */
-export function ApprovalInbox() {
-  return createElement("li", null, "ApprovalInbox");
-}
+export { ApprovalBadge } from "./ApprovalBadge";
+export { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard";
+export { ApprovalInbox, type ApprovalInboxProps } from "./ApprovalInbox";
+export {
+  type ApprovalDiffInfo,
+  countUnifiedDiffLines,
+  type ParsedApprovalDetail,
+  parseApprovalDetail,
+} from "./detail";
+export {
+  type ApprovalShortcutKey,
+  fallbackOptionLabel,
+  formatResolutionLabel,
+  isEditableTarget,
+  matchApprovalShortcutEvent,
+  resolveShortcutOption,
+  shortcutHintsForOptions,
+  shortcutKeyForKind,
+} from "./shortcuts";
