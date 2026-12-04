@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1 已完成并推送远端（`776f619`）。M2 / W5-A 五个工作包（WP-30、WP-31、WP-32、WP-33、WP-35）已全部零冲突合入 main。下一步开 W5-B（1 个会话做 WP-34 会话恢复、崩溃恢复、并发上限），完成后 M2 即全部完成。
+M1 与 M2（WP-30 ~ WP-35）已全部合入 main。下一步开 W5-C（WP-36 Codex 风格极简 UI 重构与无项目自由会话），完成后再进入 M3（W6：WP-40 ~ WP-43）。
 
 W5-A 合并集成记录：CodexProvider（WP-30）已接入 `src-tauri/src/state.rs`（注册、配置热更新、脱敏诊断、并发退出回收）；`<WorktreeBar />`（WP-31）已挂载到 `ChangesPanel.tsx` 替换占位 footer；补录 WP-30 三份真实 Codex 录制 fixture 的前端 transcript reducer 快照。
 
@@ -35,8 +35,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-31 | worktree 隔离与合并 | W5-A | 已合并 | wp/31-worktree | git/core/WorktreeBar 已接入 ChangesPanel 与 NewTaskView |
 | WP-32 | 看板、全局状态、通知、搜索 | W5-A | 已合并 | wp/32-board | 契约 v1.2、FTS5 万条搜索 4.5–6.6ms、BoardView 与桌面通知 |
 | WP-33 | 配额与用量 | W5-A | 已合并 | wp/33-usage | agy usage --json 真机核验通过，侧栏状态点悬浮配额条 |
-| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 进行中 | wp/34-resume | worktree 已备好，完成后 M2 收官 |
+| WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 已合并 | wp/34-resume | 启动恢复+Notice、上下文摘要降级、3次崩溃熔断、空闲回收、并发FIFO调度；真机 agy+Codex 恢复通过 |
 | WP-35 | 全屏审阅与按文件回滚 | W5-A | 已合并 | wp/35-review | ReviewView 键盘审阅 + 运行态守卫与 Notice |
+| WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 进行中 | wp/36-ui-codex | worktree 已备好（d:\proj\Braid-wp36），参考 Codex 极简布局 + 支持无项目自由会话 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
