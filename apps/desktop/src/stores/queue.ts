@@ -96,14 +96,16 @@ export const useQueueStore = create<QueueState>((set, get) => {
 
   useTasksStore.subscribe(({ tasks }, previous) => {
     if (tasks === previous.tasks) return;
-    for (const task of previous.tasks) {
-      if (tasks.some(({ id }) => id === task.id)) continue;
-      acceptedAfter.delete(task.id);
-      if (get().queues[task.id]) write(task.id);
+    const live = new Map(tasks.map((task) => [task.id, task]));
+    for (const [taskId, seq] of acceptedAfter) {
+      const task = live.get(taskId);
+      if (!task || (canPrompt(task.status) && task.lastEventSeq > seq))
+        acceptedAfter.delete(taskId);
     }
-    for (const task of tasks) {
-      if (get().queues[task.id] && task.status === "idle")
-        void dispatch(task.id);
+    for (const taskId of Object.keys(get().queues)) {
+      const task = live.get(taskId);
+      if (!task) write(taskId);
+      else if (task.status === "idle") void dispatch(task.id);
     }
   });
 
