@@ -530,4 +530,42 @@ describe("createMockApi", () => {
       code: "not_found",
     });
   });
+
+  test("supports project-free scratch sessions without exposing __scratch__ in workspaceList", async () => {
+    const api = createMockApi({ speed: 1000 });
+    for (const ws of await api.workspaceList()) {
+      await api.workspaceRemove(ws.id);
+    }
+    expect(await api.workspaceList()).toHaveLength(0);
+
+    const scratchTask = await api.taskCreate({
+      workspaceId: "",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: true,
+      initialPrompt: [],
+    });
+    expect(scratchTask.workspaceId).toBe("__scratch__");
+    expect(scratchTask.worktree).toBeNull();
+    expect(scratchTask.cwd).toMatch(/scratch$/i);
+    expect(await api.workspaceList()).toHaveLength(0);
+    await expect(api.workspaceRemove("__scratch__")).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await api.workspaceSearchFiles("__scratch__", "", 10)).toEqual([]);
+    const git = await api.gitStatus(scratchTask.id);
+    expect(git.branch).toBeNull();
+    expect(git.isWorktree).toBe(false);
+
+    const done = waitForEvent(
+      api,
+      scratchTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.taskPrompt(scratchTask.id, [
+      { text: { text: "/mock basic-chat 自由对话" } },
+    ]);
+    await done;
+    await api.taskDelete(scratchTask.id);
+  });
 });
