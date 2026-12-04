@@ -4,7 +4,7 @@
 //!
 //! Run with:
 //! ```powershell
-//! cargo run -p braid-provider-codex --example record
+//! cargo run -p braid-provider-codex --example record_codex
 //! ```
 //!
 //! Uses `codex/gpt-6-luna` with `Effort::Low` and `-c mcp_servers={}` to keep quota usage
