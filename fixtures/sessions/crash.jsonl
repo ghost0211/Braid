@@ -1,0 +1,9 @@
+{"delayMs":0,"event":{"type":"turnStarted","turnId":"turn-crash-1","content":[{"text":{"text":"请分析 logs/slow-query.log 中的慢查询并给出索引建议。"}}]}}
+{"delayMs":25,"event":{"type":"titleSuggested","title":"分析慢查询日志"}}
+{"delayMs":35,"event":{"type":"reasoningDelta","itemId":"thought-crash-1","text":"先读取慢查询日志尾部样本，统计耗时 Top 5 SQL 与表扫描情况。"}}
+{"delayMs":25,"event":{"type":"reasoningDone","itemId":"thought-crash-1","durationMs":310}}
+{"delayMs":35,"event":{"type":"toolCallStarted","itemId":"tool-crash-read-1","kind":"read","title":"File logs/slow-query.log","input":{"Path":"logs/slow-query.log","StartLine":1,"EndLine":80},"locations":[{"path":"logs/slow-query.log","line":1}]}}
+{"delayMs":40,"event":{"type":"toolCallUpdated","itemId":"tool-crash-read-1","status":"completed","title":null,"output":{"text":{"text":"Showing lines 1-4 of 4\n1: [14:02:11] 842ms SELECT * FROM events WHERE task_id = ? ORDER BY seq\n2: [14:02:14] 615ms SELECT * FROM tasks WHERE workspace_id = ? AND archived = 0\n3: [14:02:19] 531ms SELECT * FROM turns WHERE task_id = ? ORDER BY idx DESC\n4: [14:02:25] 498ms SELECT count(*) FROM events WHERE type = 'toolCallStarted'"}},"locations":null}}
+{"delayMs":40,"event":{"type":"messageDelta","itemId":"msg-crash-1","text":"已读取 `logs/slow-query.log`，初步发现 2 条高频慢查询缺少复合索引：\n\n1. `tasks(workspace_id, archived, updated_at)` —— "}}
+{"await":"cancel-point"}
+{"delayMs":50,"exit":1}

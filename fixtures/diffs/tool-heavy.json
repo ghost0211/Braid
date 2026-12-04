@@ -1,0 +1,49 @@
+{
+  "scenario": "tool-heavy",
+  "summaries": [
+    {
+      "path": "src/auth/otp.ts",
+      "change": "added",
+      "additions": 21,
+      "deletions": 0,
+      "binary": false
+    },
+    {
+      "path": "src/auth/login.ts",
+      "change": "modified",
+      "additions": 11,
+      "deletions": 1,
+      "binary": false
+    },
+    {
+      "path": "tests/login.spec.ts",
+      "change": "modified",
+      "additions": 10,
+      "deletions": 0,
+      "binary": false
+    }
+  ],
+  "files": {
+    "src/auth/otp.ts": {
+      "path": "src/auth/otp.ts",
+      "oldText": null,
+      "newText": "export interface OtpChallenge {\n  userId: string;\n  code: string;\n  expiresAt: number;\n}\n\nexport function generateOtpCode(seed: number): string {\n  const normalized = Math.abs(Math.floor(seed)) % 1_000_000;\n  return String(normalized).padStart(6, \"0\");\n}\n\nexport function verifyOtpChallenge(\n  challenge: OtpChallenge | null,\n  inputCode: string,\n  nowMs: number,\n): boolean {\n  if (!challenge || nowMs > challenge.expiresAt) {\n    return false;\n  }\n  return challenge.code === inputCode.trim();\n}\n",
+      "unified": "--- /dev/null\n+++ b/src/auth/otp.ts\n@@ -0,0 +1,21 @@\n+export interface OtpChallenge {\n+  userId: string;\n+  code: string;\n+  expiresAt: number;\n+}\n+\n+export function generateOtpCode(seed: number): string {\n+  const normalized = Math.abs(Math.floor(seed)) % 1_000_000;\n+  return String(normalized).padStart(6, \"0\");\n+}\n+\n+export function verifyOtpChallenge(\n+  challenge: OtpChallenge | null,\n+  inputCode: string,\n+  nowMs: number,\n+): boolean {\n+  if (!challenge || nowMs > challenge.expiresAt) {\n+    return false;\n+  }\n+  return challenge.code === inputCode.trim();\n+}\n",
+      "binary": false
+    },
+    "src/auth/login.ts": {
+      "path": "src/auth/login.ts",
+      "oldText": "import { verifyPassword } from \"./password\";\nimport type { LoginRequest, LoginResult } from \"./types\";\n\nexport async function login(req: LoginRequest): Promise<LoginResult> {\n  const user = await verifyPassword(req.username, req.password);\n  if (!user) {\n    return { ok: false, reason: \"invalid_credentials\" };\n  }\n  return {\n    ok: true,\n    userId: user.id,\n    token: `tok_${user.id}`,\n  };\n}\n",
+      "newText": "import { verifyOtpChallenge } from \"./otp\";\nimport { verifyPassword } from \"./password\";\nimport type { LoginRequest, LoginResult } from \"./types\";\n\nexport async function login(\n  req: LoginRequest,\n  nowMs = Date.now(),\n): Promise<LoginResult> {\n  const user = await verifyPassword(req.username, req.password);\n  if (!user) {\n    return { ok: false, reason: \"invalid_credentials\" };\n  }\n  if (user.otpEnabled) {\n    const verified = verifyOtpChallenge(user.activeOtp, req.otpCode ?? \"\", nowMs);\n    if (!verified) {\n      return { ok: false, reason: \"invalid_otp\" };\n    }\n  }\n  return {\n    ok: true,\n    userId: user.id,\n    token: `tok_${user.id}`,\n  };\n}\n",
+      "unified": "--- a/src/auth/login.ts\n+++ b/src/auth/login.ts\n@@ -1,14 +1,24 @@\n+import { verifyOtpChallenge } from \"./otp\";\n import { verifyPassword } from \"./password\";\n import type { LoginRequest, LoginResult } from \"./types\";\n \n-export async function login(req: LoginRequest): Promise<LoginResult> {\n+export async function login(\n+  req: LoginRequest,\n+  nowMs = Date.now(),\n+): Promise<LoginResult> {\n   const user = await verifyPassword(req.username, req.password);\n   if (!user) {\n     return { ok: false, reason: \"invalid_credentials\" };\n   }\n+  if (user.otpEnabled) {\n+    const verified = verifyOtpChallenge(user.activeOtp, req.otpCode ?? \"\", nowMs);\n+    if (!verified) {\n+      return { ok: false, reason: \"invalid_otp\" };\n+    }\n+  }\n   return {\n     ok: true,\n     userId: user.id,\n     token: `tok_${user.id}`,\n   };\n }\n",
+      "binary": false
+    },
+    "tests/login.spec.ts": {
+      "path": "tests/login.spec.ts",
+      "oldText": "import { describe, expect, test } from \"vitest\";\nimport { login } from \"../src/auth/login\";\n\ndescribe(\"login\", () => {\n  test(\"rejects wrong password\", async () => {\n    const res = await login({ username: \"alice\", password: \"wrong\" });\n    expect(res).toEqual({ ok: false, reason: \"invalid_credentials\" });\n  });\n});\n",
+      "newText": "import { describe, expect, test } from \"vitest\";\nimport { login } from \"../src/auth/login\";\n\ndescribe(\"login\", () => {\n  test(\"rejects wrong password\", async () => {\n    const res = await login({ username: \"alice\", password: \"wrong\" });\n    expect(res).toEqual({ ok: false, reason: \"invalid_credentials\" });\n  });\n\n  test(\"rejects expired or mismatched OTP code\", async () => {\n    const res = await login({ username: \"otp-user\", password: \"secret\", otpCode: \"000000\" }, 10_000);\n    expect(res).toEqual({ ok: false, reason: \"invalid_otp\" });\n  });\n\n  test(\"accepts valid OTP code before expiration\", async () => {\n    const res = await login({ username: \"otp-user\", password: \"secret\", otpCode: \"482910\" }, 10_000);\n    expect(res.ok).toBe(true);\n  });\n});\n",
+      "unified": "--- a/tests/login.spec.ts\n+++ b/tests/login.spec.ts\n@@ -6,4 +6,14 @@\n     const res = await login({ username: \"alice\", password: \"wrong\" });\n     expect(res).toEqual({ ok: false, reason: \"invalid_credentials\" });\n   });\n+\n+  test(\"rejects expired or mismatched OTP code\", async () => {\n+    const res = await login({ username: \"otp-user\", password: \"secret\", otpCode: \"000000\" }, 10_000);\n+    expect(res).toEqual({ ok: false, reason: \"invalid_otp\" });\n+  });\n+\n+  test(\"accepts valid OTP code before expiration\", async () => {\n+    const res = await login({ username: \"otp-user\", password: \"secret\", otpCode: \"482910\" }, 10_000);\n+    expect(res.ok).toBe(true);\n+  });\n });\n",
+      "binary": false
+    }
+  }
+}
