@@ -84,7 +84,21 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   });
   fireEvent.click(within(commands).getByRole("option", { name: /打开看板/ }));
   await waitFor(() => expect(main.dataset.view).toBe("board"));
-  expect(within(main).getByText("BoardView")).toBeTruthy();
+  expect(within(main).getByRole("heading", { name: "看板" })).toBeTruthy();
+
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const content = await screen.findByRole("dialog", { name: "命令面板" });
+  fireEvent.change(within(content).getByRole("combobox"), {
+    target: { value: "#tests/login.spec.ts" },
+  });
+  fireEvent.click(
+    await within(content).findByRole("option", {
+      name: /tests\/login\.spec\.ts/,
+    }),
+  );
+  await waitFor(() => expect(pinned.getAttribute("aria-current")).toBe("true"));
+  fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true });
+  await waitFor(() => expect(main.dataset.view).toBe("board"));
 
   await act(async () => {
     await useSettingsStore.getState().setTheme("light");

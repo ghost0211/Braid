@@ -36,6 +36,7 @@ export type { ProviderInfo } from "./ProviderInfo.js";
 export type { ProviderProcessMode } from "./ProviderProcessMode.js";
 export type { ProviderStatus } from "./ProviderStatus.js";
 export type { ProviderUsage } from "./ProviderUsage.js";
+export type { SearchHit } from "./SearchHit.js";
 export type { Settings } from "./Settings.js";
 export type { SlashCommand } from "./SlashCommand.js";
 export type { StopReason } from "./StopReason.js";

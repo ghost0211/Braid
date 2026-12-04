@@ -38,6 +38,7 @@ import {
   loadScenarioSteps,
   resolveScenarioName,
 } from "./mock/fixtures";
+import { compactActivity, eventText, searchMockTasks } from "./mock/search";
 import { createSeedState, type TaskDiffStore } from "./mock/seed";
 import type { BraidApi, BraidError, Unsubscribe } from "./types";
 
@@ -362,6 +363,13 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const eventsByTask = new Map<TaskId, TaskEventEnvelope[]>(
     Object.entries(seed.eventsByTask),
   );
+  for (const task of tasks.values()) {
+    const history = eventsByTask.get(task.id) ?? [];
+    task.lastActivity = history.reduce<string | undefined>(
+      (activity, { event }) => compactActivity(eventText(event)) ?? activity,
+      undefined,
+    );
+  }
   const diffsByTask = new Map<TaskId, TaskDiffStore>(
     Object.entries(seed.diffsByTask),
   );
@@ -406,6 +414,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       eventsByTask.set(task.id, history);
     }
     history.push(envelope);
+    task.lastActivity = compactActivity(eventText(event)) ?? task.lastActivity;
     for (const listener of taskEventListeners) {
       listener(structuredClone(envelope));
     }
@@ -1065,6 +1074,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         .slice(0, max);
     },
 
+    taskSearch: async (query, workspaceId, limit) =>
+      searchMockTasks(tasks.values(), eventsByTask, query, workspaceId, limit),
     taskList: async (filter?: TaskFilter) => {
       const query = filter?.query?.trim().toLowerCase() ?? "";
       const list = [...tasks.values()].filter((task) => {
@@ -1200,7 +1211,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         }
         return;
       }
-      if (task.status === "running" || task.status === "awaitingApproval") {
+      if (
+        task.status === "starting" ||
+        task.status === "running" ||
+        task.status === "awaitingApproval"
+      ) {
         clearPendingApprovalsForTask(taskId);
         const turnId = ulid();
         emitTaskEvent(task, turnId, {

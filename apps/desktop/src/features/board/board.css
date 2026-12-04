@@ -1,0 +1,242 @@
+.board {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.board-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.board-header h1 {
+  margin: 0 8px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.board-header select {
+  min-height: var(--row-height);
+  max-width: 180px;
+  padding-inline: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font: inherit;
+}
+
+.board-layout {
+  display: flex;
+  gap: 4px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.board-layout button[aria-pressed="true"] {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+}
+
+.board-columns {
+  display: flex;
+  flex: 1;
+  gap: 12px;
+  overflow: auto;
+  padding: 12px 16px;
+}
+
+.board-column {
+  flex: 0 0 280px;
+  min-width: 0;
+}
+
+.board-column h2 {
+  display: flex;
+  align-items: center;
+  margin: 0 0 10px;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: var(--font-size);
+  font-weight: 600;
+}
+
+.board-column h2 > span:last-child {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.board-card {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  margin-bottom: 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+
+.board-card:hover,
+.board-card:focus-within {
+  background: var(--bg-elevated);
+}
+
+.board-card[data-column="approval"] {
+  border-inline-start: 3px solid var(--status-approval);
+}
+
+.board-card[data-column="failed"] {
+  border-inline-start: 3px solid var(--status-error);
+}
+
+.board-card-top,
+.board-card-footer,
+.board-row-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.board-card-top,
+.board-card-footer {
+  justify-content: space-between;
+}
+
+.board-provider,
+.board-context,
+.board-progress,
+.board-diff,
+.board time {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.board-provider,
+.board-context,
+.board-progress {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board time,
+.board-diff {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.board-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  text-align: start;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-open:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+
+.board-context,
+.board-progress {
+  font-weight: 400;
+}
+
+.board-open .board-progress {
+  margin-top: 5px;
+}
+
+.board-add {
+  color: var(--status-done);
+}
+
+.board-del,
+.board .board-stop {
+  color: var(--status-error);
+}
+
+.board-card[data-column="failed"] .board-progress {
+  color: var(--status-error);
+}
+
+.board-approval .approval-card {
+  gap: 5px;
+  padding: 6px;
+  margin: 0;
+  min-width: 0;
+}
+
+.board-approval .approval-focus-hint {
+  display: none;
+}
+
+.board-approval .approval-card .approval-command {
+  max-height: 3.25em;
+  overflow: auto;
+  padding: 4px 6px;
+  white-space: pre;
+}
+
+.board-approval .approval-card .approval-actions {
+  flex-wrap: wrap;
+}
+
+.board-empty {
+  padding: 8px;
+  color: var(--text-secondary);
+}
+
+.board-table-scroll {
+  flex: 1;
+  overflow: auto;
+}
+
+.board-table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.board-table th,
+.board-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  text-align: start;
+}
+
+.board-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.board-table td:nth-child(2),
+.board-table td:nth-child(4) {
+  min-width: 140px;
+  max-width: 260px;
+}
+
+.board-table tbody tr:hover {
+  background: var(--bg-panel);
+}
+
+.board-row-actions .board-approval {
+  min-width: 200px;
+  margin-bottom: 4px;
+}

@@ -6,6 +6,6 @@ import type { TaskStatus } from "./TaskStatus.js";
 import type { WorktreeInfo } from "./WorktreeInfo.js";
 
 /**
- * Persisted metadata for a task and its session.
+ * Task metadata and its latest persisted activity on the desktop IPC boundary.
  */
-export type Task = { id: string, workspaceId: string, title: string, provider: string, model: string | null, mode: string | null, effort: Effort | null, approvalPolicy: ApprovalPolicy, status: TaskStatus, unread: boolean, cwd: string, worktree: WorktreeInfo | null, providerSessionId: string | null, diffStats: DiffStats, pinned: boolean, archived: boolean, createdAt: number, updatedAt: number, lastEventSeq: number, };
+export type Task = { lastActivity?: string | null, id: string, workspaceId: string, title: string, provider: string, model: string | null, mode: string | null, effort: Effort | null, approvalPolicy: ApprovalPolicy, status: TaskStatus, unread: boolean, cwd: string, worktree: WorktreeInfo | null, providerSessionId: string | null, diffStats: DiffStats, pinned: boolean, archived: boolean, createdAt: number, updatedAt: number, lastEventSeq: number, };

@@ -1,7 +1,7 @@
 use braid_protocol::{TaskEvent, TaskEventEnvelope, TurnId};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
-use crate::{Database, Result, StoreError, json_column};
+use crate::{Database, Result, StoreError, json_column, search};
 
 const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
@@ -73,9 +73,15 @@ impl Events<'_> {
                         });
                     }
                 }
+                let activity = search::index_events(
+                    &transaction,
+                    &task_id,
+                    appended.iter().map(|entry| (entry.seq, &entry.event)),
+                )?;
                 transaction.execute(
-                    "UPDATE tasks SET last_event_seq = ?2 WHERE id = ?1",
-                    params![task_id, last],
+                    "UPDATE tasks SET last_event_seq = ?2,
+                        last_activity = coalesce(?3, last_activity) WHERE id = ?1",
+                    params![task_id, last, activity],
                 )?;
                 transaction.commit()?;
                 Ok(appended)

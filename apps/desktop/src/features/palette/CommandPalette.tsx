@@ -1,5 +1,6 @@
+import type { SearchHit } from "@braid/protocol-ts";
 import { Command } from "cmdk";
-import { Folder, Search, Terminal } from "lucide-react";
+import { Folder, MessageSquare, Search, Terminal } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { reportError, selectWorkspace } from "../../app/actions";
 import {
@@ -10,9 +11,43 @@ import {
   subscribeCommands,
 } from "../../app/commands";
 import { Dialog, Kbd, StatusIcon } from "../../components/ui";
+import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import "./search.css";
+
+interface ContentSearch {
+  query: string;
+  hits: SearchHit[];
+  failed?: boolean;
+}
+
+function useContentSearch(query: string) {
+  const [result, setResult] = useState<ContentSearch>();
+  useEffect(() => {
+    if (!query) {
+      setResult(undefined);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void api.taskSearch(query).then(
+        (hits) => {
+          if (active) setResult({ query, hits });
+        },
+        () => {
+          if (active) setResult({ query, hits: [], failed: true });
+        },
+      );
+    }, 150);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+  return result?.query === query ? result : undefined;
+}
 
 function ranked<T>(
   items: readonly T[],
@@ -39,6 +74,12 @@ export function CommandPalette() {
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const recent = useUiStore((state) => state.recentTaskIds);
   const { scope, query } = parsePaletteQuery(input);
+  const contentQuery = open && scope === "task" ? query : "";
+  const content = useContentSearch(contentQuery);
+  const indexedTitles = new Set(
+    content?.hits.filter(({ seq }) => seq === null).map(({ taskId }) => taskId),
+  );
+  const messages = content?.hits.filter(({ seq }) => seq !== null) ?? [];
   const show = (category: typeof scope) =>
     scope === category || scope === "all";
   const recentOrder = new Map(recent.map((id, index) => [id, index]));
@@ -49,6 +90,18 @@ export function CommandPalette() {
         (recentOrder.get(a.id) ?? Infinity) -
           (recentOrder.get(b.id) ?? Infinity) || b.updatedAt - a.updatedAt,
     );
+  const titleMatches = ranked(candidates, query, (task) => [
+    task.title,
+    task.provider,
+  ]);
+  const titleMatchIds = new Set(titleMatches.map(({ id }) => id));
+  if (indexedTitles.size) {
+    titleMatches.push(
+      ...candidates.filter(
+        ({ id }) => indexedTitles.has(id) && !titleMatchIds.has(id),
+      ),
+    );
+  }
 
   function run(action: RegisteredCommand["run"]) {
     setOpen(false);
@@ -86,15 +139,14 @@ export function CommandPalette() {
             <Kbd>Esc</Kbd>
           </div>
           <Command.List className="palette-results">
-            <Command.Empty>没有匹配的结果</Command.Empty>
+            {(!contentQuery || (content && !content.failed)) && (
+              <Command.Empty>没有匹配的结果</Command.Empty>
+            )}
             {show("task") && (
               <Command.Group
                 heading={query || scope === "task" ? "任务" : "最近任务"}
               >
-                {ranked(candidates, query, (task) => [
-                  task.title,
-                  task.provider,
-                ])
+                {titleMatches
                   .slice(0, !input.trim() ? 5 : undefined)
                   .map((task) => (
                     <Command.Item
@@ -109,6 +161,30 @@ export function CommandPalette() {
                     </Command.Item>
                   ))}
               </Command.Group>
+            )}
+            {messages.length > 0 && (
+              <Command.Group heading="消息内容">
+                {messages.map((hit) => (
+                  <Command.Item
+                    key={`${hit.taskId}:${hit.seq}`}
+                    value={`message:${hit.taskId}:${hit.seq}`}
+                    onSelect={() =>
+                      run(() => useUiStore.getState().selectTask(hit.taskId))
+                    }
+                  >
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span className="palette-message-result">
+                      <strong>{hit.taskTitle}</strong>
+                      <small>{hit.snippet}</small>
+                    </span>
+                  </Command.Item>
+                ))}
+              </Command.Group>
+            )}
+            {contentQuery && (!content || content.failed) && (
+              <div className="palette-search-status" role="status">
+                {content?.failed ? "暂时无法搜索消息内容" : "正在搜索消息内容…"}
+              </div>
             )}
             {show("command") && (
               <Command.Group heading="命令">
@@ -153,7 +229,7 @@ export function CommandPalette() {
               <Kbd>&gt;</Kbd> 命令
             </span>
             <span>
-              <Kbd>#</Kbd> 任务
+              <Kbd>#</Kbd> 任务与消息
             </span>
             <span>
               <Kbd>@</Kbd> 工作区

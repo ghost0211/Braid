@@ -29,3 +29,9 @@
   - `diagnostics_open_dir(target: DiagnosticsDirTarget) -> ()`
   - `diagnostics_export() -> string`（输出脱敏诊断 JSON 路径，严禁包含任何凭据或环境变量值）
 - **影响的工作包**：WP-14、WP-21、前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）与后续多 Provider 工作包（WP-30、WP-32）。均为向后兼容追加。
+
+## v1.2 · 2026-12-04 · WP-32（兼容追加）
+
+- 看板需要在对话记录尚未载入时显示最近进度。IPC 的 `Task` 追加可缺省、可空的 `lastActivity` 文本。Rust 在扁平化的 `TaskSnapshot` 中提供该字段，缺省反序列化为 `None`。
+- 新增 `SearchHit { taskId, taskTitle, seq, snippet }` 与 `task_search(query, workspaceId?, limit?) -> SearchHit[]`。标题命中的 `seq` 为 null，内容命中的 `seq` 为用户提示或 agent 消息首个事件的序号。默认 30 条，上限 100 条。
+- 影响 WP-10 的持久化、WP-14 的 Tauri 桥接、WP-15 的命令面板和 WP-32 的看板。Rust、生成的 TypeScript 绑定与前端 mock 同步更新。

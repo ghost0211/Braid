@@ -3,12 +3,15 @@
 mod db;
 mod events;
 pub mod paths;
+mod search;
 mod settings;
 mod tasks;
 mod turns;
 mod workspaces;
 
 use std::path::Path;
+
+use braid_protocol::SearchHit;
 
 use rusqlite::{Row, types::Type};
 use serde::{Serialize, de::DeserializeOwned};
@@ -100,6 +103,16 @@ impl Store {
     /// Accesses the append-only task event log.
     pub fn events(&self) -> Events<'_> {
         Events(&self.db)
+    }
+
+    /// Searches task titles, user prompts and agent messages in the local database.
+    pub async fn search(
+        &self,
+        query: &str,
+        workspace_id: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<SearchHit>> {
+        search::find(&self.db, query, workspace_id, limit).await
     }
 
     /// Accesses application-wide settings.

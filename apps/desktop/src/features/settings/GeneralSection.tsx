@@ -5,6 +5,7 @@ import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
+import { NotificationSettings } from "../notifications/NotificationSettings";
 import { providerStatusLabels } from "./provider-meta";
 
 const AUTO_PROVIDER_VALUE = "__auto__";
@@ -369,6 +370,7 @@ export function GeneralSection() {
           </div>
         </div>
       </div>
+      <NotificationSettings />
     </section>
   );
 }

@@ -128,6 +128,17 @@ pub enum Density {
     Comfortable,
 }
 
+/// A matching task title or a text message in its transcript.
+/// The sequence is null for titles and identifies the first event for messages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub task_id: TaskId,
+    pub task_title: String,
+    pub seq: Option<u64>,
+    pub snippet: String,
+}
+
 /// Filters applied when listing tasks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

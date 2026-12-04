@@ -60,6 +60,8 @@ export const tauriApi: BraidApi = {
     invoke("workspace_search_files", { workspaceId, query, limit }),
 
   taskList: (filter) => invoke("task_list", { filter }),
+  taskSearch: (query, workspaceId, limit) =>
+    invoke("task_search", { query, workspaceId, limit }),
   taskGet: (taskId) => invoke("task_get", { taskId }),
   taskCreate: (input) => invoke("task_create", { input }),
   taskEvents: (taskId, afterSeq, limit) =>
