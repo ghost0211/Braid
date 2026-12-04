@@ -1,0 +1,296 @@
+//! Process launch specification and host environment isolation for `agy acp`.
+//!
+//! Important `agy` 1.5.x constraints verified in SP-01:
+//! - `agy acp` rejects `--model`, `--mode`, and `--effort` flags with exit code 1;
+//!   those settings are always applied post-setup inside [`crate::AgyFlavor::configure_session`].
+//! - Only process-level arguments (`acp`, `--dangerously-skip-permissions`,
+//!   `--log-file`, user `extra_args`) belong in [`AcpLaunch`], so tasks with the
+//!   same process profile share a single pooled `agy acp` process (ADR-001).
+//! - Passing a `--log-file` whose parent directory does not exist causes `agy` to
+//!   dump glog lines onto stderr; we always create the parent directory first.
+//! - Host shells inside Antigravity/agy inject `AGY_*`, `ANTIGRAVITY_*`, and
+//!   `JETSKI_*` environment variables that pollute spawned child processes; these
+//!   are stripped via `env_remove`.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use braid_acp::AcpLaunch;
+use braid_core::provider::SessionSpec;
+use braid_protocol::ApprovalPolicy;
+use tracing::warn;
+
+use crate::AgyConfig;
+use crate::probe::find_agy_executable;
+
+/// Environment variable prefixes stripped from inherited host environments.
+pub const STRIPPED_ENV_PREFIXES: &[&str] = &["AGY_", "ANTIGRAVITY_", "JETSKI_"];
+
+/// Returns `true` if `key` matches one of the host prefixes stripped before spawning `agy`.
+pub fn is_stripped_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    STRIPPED_ENV_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+}
+
+/// Filters an iterator of `(key, value)` environment entries and returns the sorted,
+/// deduplicated list of variable names that should be stripped from child processes.
+pub fn collect_env_remove_from<I, K, V>(vars: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Into<String>,
+{
+    let mut keys: Vec<String> = vars
+        .into_iter()
+        .map(|(k, _)| k.into())
+        .filter(|k| is_stripped_env_key(k))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Collects all `AGY_*`, `ANTIGRAVITY_*`, and `JETSKI_*` variable names from the
+/// current process environment.
+pub fn collect_host_env_remove() -> Vec<String> {
+    collect_env_remove_from(std::env::vars())
+}
+
+/// Resolves the default Braid log directory (`%APPDATA%\Braid\logs` on Windows,
+/// `~/Library/Application Support/Braid/logs` on macOS, `$XDG_CONFIG_HOME/Braid/logs`
+/// on Linux, falling back to `<temp>/braid/logs`).
+pub fn default_braid_log_dir() -> PathBuf {
+    if let Some(base) = directories::BaseDirs::new() {
+        return base.config_dir().join("Braid").join("logs");
+    }
+    std::env::temp_dir().join("braid").join("logs")
+}
+
+/// Builds the process-level [`AcpLaunch`] for `agy acp`.
+///
+/// Ensures the parent directory of `--log-file` exists before returning.
+/// The derived `--log-file` path depends strictly on process-level parameters
+/// (never `spec.task_id` or `spec.cwd`) so identical launch profiles share a
+/// pooled `agy` process.
+pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
+    let program = find_agy_executable(config.executable.as_deref()).unwrap_or_else(|| {
+        config
+            .executable
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(default_executable_name()))
+    });
+
+    let mut args = vec!["acp".to_string()];
+    if spec.approval_policy == ApprovalPolicy::FullAuto {
+        args.push("--dangerously-skip-permissions".to_string());
+    }
+
+    let mut combined_extra = config.extra_args.clone();
+    combined_extra.extend(spec.extra_args.iter().cloned());
+
+    if let Some(user_log_path) = find_explicit_log_file(&combined_extra) {
+        ensure_parent_dir(&user_log_path);
+    } else {
+        let log_dir = config.log_dir.clone().unwrap_or_else(default_braid_log_dir);
+        let log_file = deterministic_log_file_path(
+            &log_dir,
+            spec.approval_policy == ApprovalPolicy::FullAuto,
+            &combined_extra,
+        );
+        ensure_parent_dir(&log_file);
+        args.push("--log-file".to_string());
+        args.push(log_file.to_string_lossy().into_owned());
+    }
+
+    args.extend(combined_extra);
+
+    let env = merge_env(&config.env, &spec.env);
+
+    AcpLaunch { program, args, env }
+}
+
+fn default_executable_name() -> &'static str {
+    if cfg!(windows) { "agy.exe" } else { "agy" }
+}
+
+fn deterministic_log_file_path(log_dir: &Path, full_auto: bool, extra_args: &[String]) -> PathBuf {
+    let profile = if full_auto { "full-auto" } else { "default" };
+    if extra_args.is_empty() {
+        return log_dir.join(format!("agy-acp-{profile}.log"));
+    }
+
+    let mut hasher = DefaultHasher::new();
+    extra_args.hash(&mut hasher);
+    let sig = format!("{:08x}", hasher.finish() & 0xffff_ffff);
+    log_dir.join(format!("agy-acp-{profile}-{sig}.log"))
+}
+
+fn find_explicit_log_file(args: &[String]) -> Option<PathBuf> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if matches!(arg.as_str(), "--log-file" | "--cli_log_file") {
+            return iter.next().map(PathBuf::from);
+        }
+        if let Some(val) = arg
+            .strip_prefix("--log-file=")
+            .or_else(|| arg.strip_prefix("--cli_log_file="))
+        {
+            return Some(PathBuf::from(val));
+        }
+    }
+    None
+}
+
+fn ensure_parent_dir(file_path: &Path) {
+    if let Some(parent) = file_path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        warn!(
+            path = %parent.display(),
+            error = %err,
+            "Failed to create parent directory for agy --log-file"
+        );
+    }
+}
+
+fn merge_env(base: &[(String, String)], overrides: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = base.to_vec();
+    for (k, v) in overrides {
+        let same_key = |existing: &(String, String)| {
+            if cfg!(windows) {
+                existing.0.eq_ignore_ascii_case(k)
+            } else {
+                existing.0 == *k
+            }
+        };
+        if let Some(entry) = out.iter_mut().find(|e| same_key(e)) {
+            entry.1 = v.clone();
+        } else {
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use braid_acp::{PoolKey, ProcessMode};
+    use braid_protocol::Effort;
+
+    fn dummy_spec(task_id: &str, cwd: &str, policy: ApprovalPolicy) -> SessionSpec {
+        SessionSpec {
+            task_id: task_id.into(),
+            cwd: PathBuf::from(cwd),
+            model: Some("gemini-4-hydrogen".into()),
+            mode: Some("plan".into()),
+            effort: Some(Effort::Low),
+            approval_policy: policy,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: PathBuf::from(format!("logs/raw/{task_id}.jsonl")),
+        }
+    }
+
+    #[test]
+    fn strips_agy_antigravity_and_jetski_env_vars_case_insensitively() {
+        let vars = vec![
+            ("PATH", "C:\\Windows"),
+            ("AGY_SESSION_ID", "123"),
+            ("agy_account", "work"),
+            ("ANTIGRAVITY_PORT", "9000"),
+            ("JETSKI_TOKEN", "abc"),
+            ("RUST_LOG", "debug"),
+        ];
+        let removed = collect_env_remove_from(vars);
+        assert_eq!(
+            removed,
+            vec![
+                "AGY_SESSION_ID",
+                "ANTIGRAVITY_PORT",
+                "JETSKI_TOKEN",
+                "agy_account",
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_omits_session_flags_creates_log_dir_and_shares_pool_key_for_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("nested").join("agy-logs");
+        let cfg = AgyConfig::new()
+            .with_executable(dir.path().join("fake-agy.exe"))
+            .with_log_dir(&log_dir);
+
+        let ask1 = build_launch(&cfg, &dummy_spec("t1", "C:\\repo-a", ApprovalPolicy::Ask));
+        let ask2 = build_launch(&cfg, &dummy_spec("t2", "C:\\repo-b", ApprovalPolicy::Ask));
+        let auto_edit = build_launch(
+            &cfg,
+            &dummy_spec("t3", "C:\\repo-c", ApprovalPolicy::AutoEdit),
+        );
+        let full_auto = build_launch(
+            &cfg,
+            &dummy_spec("t4", "C:\\repo-d", ApprovalPolicy::FullAuto),
+        );
+
+        assert!(log_dir.is_dir(), "--log-file parent dir must be created");
+        assert_eq!(ask1.args[0], "acp");
+        assert!(
+            !ask1
+                .args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+        assert!(
+            !ask1
+                .args
+                .iter()
+                .any(|a| a == "--model" || a == "--mode" || a == "--effort")
+        );
+        assert!(ask1.args.iter().any(|a| a == "--log-file"));
+
+        assert!(
+            full_auto
+                .args
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
+
+        let k1 = PoolKey::compute("agy", &ask1, &[], ProcessMode::Shared, "t1");
+        let k2 = PoolKey::compute("agy", &ask2, &[], ProcessMode::Shared, "t2");
+        let k3 = PoolKey::compute("agy", &auto_edit, &[], ProcessMode::Shared, "t3");
+        let k4 = PoolKey::compute("agy", &full_auto, &[], ProcessMode::Shared, "t4");
+
+        assert_eq!(k1, k2, "Ask tasks share the same pool key");
+        assert_eq!(k1, k3, "AutoEdit shares the default agy process pool");
+        assert_ne!(k1, k4, "FullAuto uses a separate process pool");
+    }
+
+    #[test]
+    fn launch_respects_user_log_file_and_creates_its_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom_log = dir.path().join("custom").join("my.log");
+        let cfg = AgyConfig::new().with_executable(dir.path().join("fake-agy.exe"));
+        let mut spec = dummy_spec("t1", "C:\\repo", ApprovalPolicy::Ask);
+        spec.extra_args = vec![
+            "--log-file".into(),
+            custom_log.to_string_lossy().into_owned(),
+            "--disable-telemetry".into(),
+        ];
+
+        let launch = build_launch(&cfg, &spec);
+        assert!(custom_log.parent().unwrap().is_dir());
+        assert_eq!(
+            launch
+                .args
+                .iter()
+                .filter(|a| a.as_str() == "--log-file")
+                .count(),
+            1
+        );
+        assert!(launch.args.iter().any(|a| a == "--disable-telemetry"));
+    }
+}
