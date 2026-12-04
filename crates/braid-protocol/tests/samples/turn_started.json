@@ -1,0 +1,32 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 2,
+  "ts": 1796364000010,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "turnStarted",
+    "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+    "content": [
+      {
+        "text": {
+          "text": "检查此文件"
+        }
+      },
+      {
+        "image": {
+          "mimeType": "image/png",
+          "dataBase64": "AA=="
+        }
+      },
+      {
+        "fileRef": {
+          "path": "src/测试 文件.ts",
+          "range": [
+            1,
+            3
+          ]
+        }
+      }
+    ]
+  }
+}

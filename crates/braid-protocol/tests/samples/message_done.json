@@ -1,0 +1,10 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 5,
+  "ts": 1796364000040,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "messageDone",
+    "itemId": "01JEN8WF2FA9EGCTK641D1582Q"
+  }
+}

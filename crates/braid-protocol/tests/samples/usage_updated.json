@@ -1,0 +1,20 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 18,
+  "ts": 1796364000170,
+  "turnId": null,
+  "event": {
+    "type": "usageUpdated",
+    "usage": {
+      "items": [
+        {
+          "label": "Daily",
+          "usedPercent": 37.5,
+          "resetsAt": 1796385600000,
+          "detail": null
+        }
+      ],
+      "fetchedAt": 1796364010000
+    }
+  }
+}

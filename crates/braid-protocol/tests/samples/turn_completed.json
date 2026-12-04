@@ -1,0 +1,18 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 3,
+  "ts": 1796364000020,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "turnCompleted",
+    "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+    "stopReason": "endTurn",
+    "usage": {
+      "input": 100,
+      "output": 50,
+      "cached": 20,
+      "reasoning": null
+    },
+    "durationMs": 650
+  }
+}

@@ -1,0 +1,115 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { BraidApi, Unsubscribe } from "./types";
+
+function subscribe<T>(
+  event: string,
+  callback: (payload: T) => void,
+): Unsubscribe {
+  let active = true;
+  let unlisten: UnlistenFn | undefined;
+
+  function stopListening(stop: UnlistenFn) {
+    void Promise.resolve()
+      .then(stop)
+      .catch((error) =>
+        console.error(`Could not unsubscribe from ${event}`, error),
+      );
+  }
+
+  void listen<T>(event, ({ payload }) => {
+    if (active) callback(payload);
+  }).then(
+    (stop) => {
+      if (active) {
+        unlisten = stop;
+      } else {
+        stopListening(stop);
+      }
+    },
+    (error) => {
+      if (active) console.error(`Could not subscribe to ${event}`, error);
+    },
+  );
+
+  return () => {
+    if (!active) return;
+    active = false;
+    if (unlisten) stopListening(unlisten);
+  };
+}
+
+/** Desktop IPC client. */
+export const tauriApi: BraidApi = {
+  providerList: () => invoke("provider_list"),
+  providerProbe: (providerId) => invoke("provider_probe", { providerId }),
+  providerModels: (providerId, refresh) =>
+    invoke("provider_models", { providerId, refresh }),
+  providerUsage: (providerId) => invoke("provider_usage", { providerId }),
+
+  workspaceList: () => invoke("workspace_list"),
+  workspaceAdd: (path) => invoke("workspace_add", { path }),
+  workspaceRemove: (workspaceId) => invoke("workspace_remove", { workspaceId }),
+  workspaceOpenExternal: (workspaceId, target) =>
+    invoke("workspace_open_external", { workspaceId, target }),
+  workspaceSearchFiles: (workspaceId, query, limit) =>
+    invoke("workspace_search_files", { workspaceId, query, limit }),
+
+  taskList: (filter) => invoke("task_list", { filter }),
+  taskGet: (taskId) => invoke("task_get", { taskId }),
+  taskCreate: (input) => invoke("task_create", { input }),
+  taskEvents: (taskId, afterSeq, limit) =>
+    invoke("task_events", { taskId, afterSeq, limit }),
+  taskPrompt: (taskId, content) => invoke("task_prompt", { taskId, content }),
+  taskCancel: (taskId) => invoke("task_cancel", { taskId }),
+  taskSetModel: (taskId, value) => invoke("task_set_model", { taskId, value }),
+  taskSetMode: (taskId, value) => invoke("task_set_mode", { taskId, value }),
+  taskUpdate: (taskId, patch) => invoke("task_update", { taskId, patch }),
+  taskDelete: (taskId) => invoke("task_delete", { taskId }),
+  taskRetry: (taskId) => invoke("task_retry", { taskId }),
+
+  approvalRespond: (taskId, requestId, optionId) =>
+    invoke("approval_respond", { taskId, requestId, optionId }),
+  approvalListPending: () => invoke("approval_list_pending"),
+
+  gitStatus: (taskId) => invoke("git_status", { taskId }),
+
+  diffTask: (taskId) => invoke("diff_task", { taskId }),
+  diffTurn: (taskId, turnId) => invoke("diff_turn", { taskId, turnId }),
+  diffFile: (taskId, path, scope) =>
+    invoke("diff_file", { taskId, path, scope }),
+
+  fileRead: (taskId, path) => invoke("file_read", { taskId, path }),
+  fileRevert: (taskId, path) => invoke("file_revert", { taskId, path }),
+
+  worktreeMerge: (taskId, strategy) =>
+    invoke("worktree_merge", { taskId, strategy }),
+  worktreeDiscard: (taskId, deleteBranch) =>
+    invoke("worktree_discard", { taskId, deleteBranch }),
+  worktreeCommit: (taskId, message) =>
+    invoke("worktree_commit", { taskId, message }),
+
+  settingsGet: () => invoke("settings_get"),
+  settingsSet: (settings) => invoke("settings_set", { settings }),
+
+  diagnosticsRawLog: (taskId) => invoke("diagnostics_raw_log", { taskId }),
+
+  terminalOpen: (taskId, cols, rows, onOutput) =>
+    invoke("terminal_open", {
+      taskId,
+      cols,
+      rows,
+      onOutput: new Channel(onOutput),
+    }),
+  terminalWrite: (terminalId, data) =>
+    invoke("terminal_write", { terminalId, data }),
+  terminalResize: (terminalId, cols, rows) =>
+    invoke("terminal_resize", { terminalId, cols, rows }),
+  terminalClose: (terminalId) => invoke("terminal_close", { terminalId }),
+
+  onTaskEvent: (callback) => subscribe("braid://task-event", callback),
+  onTaskUpdated: (callback) => subscribe("braid://task-updated", callback),
+  onProviderUpdated: (callback) =>
+    subscribe("braid://provider-updated", callback),
+  onNotification: (callback) => subscribe("braid://notification", callback),
+};

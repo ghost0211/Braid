@@ -1,0 +1,17 @@
+{
+  "name": "@braid/protocol-ts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "gen:types": "cargo run --locked -p braid-protocol --bin export-types",
+    "check:types": "cargo run --locked -p braid-protocol --bin export-types -- --check",
+    "typecheck": "tsc --noEmit"
+  }
+}

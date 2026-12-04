@@ -1,0 +1,119 @@
+import type {
+  ContentBlock,
+  CreateTaskInput,
+  FileDiff,
+  FileDiffSummary,
+  FileReadResult,
+  GitStatus,
+  MergeStrategy,
+  ModelInfo,
+  Notification,
+  PendingApproval,
+  ProviderId,
+  ProviderInfo,
+  ProviderUsage,
+  Settings,
+  Task,
+  TaskEventEnvelope,
+  TaskFilter,
+  TaskId,
+  TaskPatch,
+  TerminalId,
+  TurnId,
+  Workspace,
+  WorkspaceId,
+  WorkspaceOpenTarget,
+} from "@braid/protocol-ts";
+
+/** Error payload returned by a failed desktop command. */
+export interface BraidError {
+  code: string;
+  message: string;
+}
+
+/** Stops delivery to the subscribed callback. */
+export type Unsubscribe = () => void;
+
+/** Commands and event subscriptions shared by the mock and the desktop bridge. */
+export interface BraidApi {
+  providerList(): Promise<ProviderInfo[]>;
+  providerProbe(providerId: ProviderId): Promise<ProviderInfo>;
+  providerModels(
+    providerId: ProviderId,
+    refresh?: boolean,
+  ): Promise<ModelInfo[]>;
+  providerUsage(providerId: ProviderId): Promise<ProviderUsage | null>;
+
+  workspaceList(): Promise<Workspace[]>;
+  workspaceAdd(path: string): Promise<Workspace>;
+  workspaceRemove(workspaceId: WorkspaceId): Promise<void>;
+  workspaceOpenExternal(
+    workspaceId: WorkspaceId,
+    target: WorkspaceOpenTarget,
+  ): Promise<void>;
+  workspaceSearchFiles(
+    workspaceId: WorkspaceId,
+    query: string,
+    limit: number,
+  ): Promise<string[]>;
+
+  taskList(filter?: TaskFilter): Promise<Task[]>;
+  taskGet(taskId: TaskId): Promise<Task>;
+  taskCreate(input: CreateTaskInput): Promise<Task>;
+  taskEvents(
+    taskId: TaskId,
+    afterSeq: number,
+    limit: number,
+  ): Promise<TaskEventEnvelope[]>;
+  taskPrompt(taskId: TaskId, content: ContentBlock[]): Promise<TurnId>;
+  taskCancel(taskId: TaskId): Promise<void>;
+  taskSetModel(taskId: TaskId, value: string): Promise<void>;
+  taskSetMode(taskId: TaskId, value: string): Promise<void>;
+  taskUpdate(taskId: TaskId, patch: TaskPatch): Promise<Task>;
+  taskDelete(taskId: TaskId): Promise<void>;
+  taskRetry(taskId: TaskId): Promise<void>;
+
+  approvalRespond(
+    taskId: TaskId,
+    requestId: string,
+    optionId: string,
+  ): Promise<void>;
+  approvalListPending(): Promise<PendingApproval[]>;
+
+  gitStatus(taskId: TaskId): Promise<GitStatus>;
+
+  diffTask(taskId: TaskId): Promise<FileDiffSummary[]>;
+  diffTurn(taskId: TaskId, turnId: TurnId): Promise<FileDiffSummary[]>;
+  diffFile(taskId: TaskId, path: string, scope: string): Promise<FileDiff>;
+
+  fileRead(taskId: TaskId, path: string): Promise<FileReadResult>;
+  fileRevert(taskId: TaskId, path: string): Promise<void>;
+
+  worktreeMerge(taskId: TaskId, strategy?: MergeStrategy): Promise<void>;
+  worktreeDiscard(taskId: TaskId, deleteBranch?: boolean): Promise<void>;
+  worktreeCommit(taskId: TaskId, message: string): Promise<void>;
+
+  settingsGet(): Promise<Settings>;
+  settingsSet(settings: Settings): Promise<Settings>;
+
+  diagnosticsRawLog(taskId: TaskId): Promise<string>;
+
+  terminalOpen(
+    taskId: TaskId,
+    cols: number,
+    rows: number,
+    onOutput: (output: string) => void,
+  ): Promise<TerminalId>;
+  terminalWrite(terminalId: TerminalId, data: string): Promise<void>;
+  terminalResize(
+    terminalId: TerminalId,
+    cols: number,
+    rows: number,
+  ): Promise<void>;
+  terminalClose(terminalId: TerminalId): Promise<void>;
+
+  onTaskEvent(callback: (payload: TaskEventEnvelope) => void): Unsubscribe;
+  onTaskUpdated(callback: (payload: Task) => void): Unsubscribe;
+  onProviderUpdated(callback: (payload: ProviderInfo) => void): Unsubscribe;
+  onNotification(callback: (payload: Notification) => void): Unsubscribe;
+}

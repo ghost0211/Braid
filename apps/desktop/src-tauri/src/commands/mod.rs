@@ -1,0 +1,68 @@
+//! Tauri command registration for the v1 IPC contract.
+
+#![allow(
+    unused_variables,
+    reason = "Command stubs preserve the IPC argument names"
+)]
+
+mod approval;
+mod diagnostics;
+mod diff;
+mod file;
+mod git;
+mod provider;
+mod settings;
+mod task;
+mod terminal;
+mod workspace;
+mod worktree;
+
+use braid_core::error::{BraidError, Result};
+use tauri::{Builder, Runtime};
+
+pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![
+        provider::provider_list,
+        provider::provider_probe,
+        provider::provider_models,
+        provider::provider_usage,
+        workspace::workspace_list,
+        workspace::workspace_add,
+        workspace::workspace_remove,
+        workspace::workspace_open_external,
+        workspace::workspace_search_files,
+        task::task_list,
+        task::task_get,
+        task::task_create,
+        task::task_events,
+        task::task_prompt,
+        task::task_cancel,
+        task::task_set_model,
+        task::task_set_mode,
+        task::task_update,
+        task::task_delete,
+        task::task_retry,
+        approval::approval_respond,
+        approval::approval_list_pending,
+        git::git_status,
+        diff::diff_task,
+        diff::diff_turn,
+        diff::diff_file,
+        file::file_read,
+        file::file_revert,
+        worktree::worktree_merge,
+        worktree::worktree_discard,
+        worktree::worktree_commit,
+        settings::settings_get,
+        settings::settings_set,
+        diagnostics::diagnostics_raw_log,
+        terminal::terminal_open,
+        terminal::terminal_write,
+        terminal::terminal_resize,
+        terminal::terminal_close,
+    ])
+}
+
+fn not_implemented<T>(command: &str) -> Result<T> {
+    Err(BraidError::not_implemented(command))
+}
