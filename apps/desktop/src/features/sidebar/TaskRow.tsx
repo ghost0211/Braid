@@ -18,29 +18,46 @@ import {
   DropdownMenu,
   IconButton,
   Input,
-  ProviderDot,
-  StatusIcon,
+  taskStatusLabels,
 } from "../../components/ui";
 import { useTasksStore } from "../../stores/tasks";
+import { isScratchWorkspace } from "../../stores/workspaces";
 
-function relativeTime(timestamp: number, now: number) {
-  const minutes = Math.max(0, Math.floor((now - timestamp) / 60_000));
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  if (minutes < 2880) return "昨天";
-  return `${Math.floor(minutes / 1440)} 天`;
+function activeStatusIndicator(task: Task): {
+  kind: "running" | "starting" | "awaitingApproval" | "unread" | "failed";
+  label: string;
+} | null {
+  if (task.status === "running") {
+    return { kind: "running", label: taskStatusLabels.running };
+  }
+  if (task.status === "starting") {
+    return { kind: "starting", label: taskStatusLabels.starting };
+  }
+  if (task.status === "awaitingApproval") {
+    return {
+      kind: "awaitingApproval",
+      label: taskStatusLabels.awaitingApproval,
+    };
+  }
+  if (task.status === "failed") {
+    return { kind: "failed", label: taskStatusLabels.failed };
+  }
+  if (task.status === "idle" && task.unread) {
+    return { kind: "unread", label: "未读完成" };
+  }
+  return null;
 }
 
-/** Sidebar row with shared actions in the context and overflow menus. */
+/** Minimal single-line sidebar row with subtle active status dot and hover/context menu. */
 export function TaskRow({
   task,
   selected,
+  indented = false,
   onSelect,
-  now = Date.now(),
 }: {
   task: Task;
   selected: boolean;
+  indented?: boolean;
   onSelect: () => void;
   now?: number;
 }) {
@@ -49,7 +66,9 @@ export function TaskRow({
   const [busy, setBusy] = useState(false);
   const update = useTasksStore((state) => state.update);
   const remove = useTasksStore((state) => state.remove);
-  const { additions, deletions } = task.diffStats;
+  const isScratch = isScratchWorkspace(task.workspaceId);
+  const indicator = activeStatusIndicator(task);
+
   const pinLabel = task.pinned ? "取消置顶" : "置顶";
   const archiveLabel = task.archived ? "取消归档" : "归档";
   const PinIcon = task.pinned ? PinOff : Pin;
@@ -71,13 +90,17 @@ export function TaskRow({
     },
     { label: pinLabel, icon: PinIcon, run: togglePin },
     { label: archiveLabel, icon: ArchiveIcon, run: toggleArchive },
-    {
-      label: "在编辑器打开",
-      icon: ExternalLink,
-      run: () => {
-        void openInEditor(task).catch(reportError);
-      },
-    },
+    ...(!isScratch
+      ? [
+          {
+            label: "在编辑器打开",
+            icon: ExternalLink,
+            run: () => {
+              void openInEditor(task).catch(reportError);
+            },
+          },
+        ]
+      : []),
     {
       label: "删除",
       icon: Trash2,
@@ -108,6 +131,7 @@ export function TaskRow({
           <div
             className="task-row"
             data-selected={selected}
+            data-indented={indented || undefined}
             data-archived={task.archived}
             data-task-id={task.id}
           >
@@ -119,29 +143,19 @@ export function TaskRow({
               title={task.title}
               onClick={onSelect}
             >
-              <StatusIcon status={task.status} unread={task.unread} />
-              <ProviderDot provider={task.provider} label={task.provider} />
+              {indicator && (
+                <span
+                  className="task-row-status-dot"
+                  data-kind={indicator.kind}
+                  role="img"
+                  aria-label={indicator.label}
+                >
+                  <span aria-hidden="true" />
+                </span>
+              )}
               <span className="task-row-title">{task.title}</span>
-              <span className="task-row-meta">
-                {additions > 0 && (
-                  <span className="diff-add">+{additions}</span>
-                )}
-                {deletions > 0 && (
-                  <span className="diff-del">−{deletions}</span>
-                )}
-                {(additions > 0 || deletions > 0) && " · "}
-                <time dateTime={new Date(task.updatedAt).toISOString()}>
-                  {relativeTime(task.updatedAt, now)}
-                </time>
-              </span>
             </button>
             <div className="task-row-actions">
-              <IconButton label={pinLabel} onClick={togglePin}>
-                <PinIcon size={14} />
-              </IconButton>
-              <IconButton label={archiveLabel} onClick={toggleArchive}>
-                <ArchiveIcon size={14} />
-              </IconButton>
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
                   <IconButton label="更多任务操作">

@@ -72,6 +72,7 @@ import {
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
+import { isScratchWorkspace } from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
 import { buildConversationRows, type ConversationRow } from "./rows";
 import "./conversation.css";
@@ -331,11 +332,10 @@ const UserRow = memo(function UserRow({
   openExternal: (path: string) => void;
 }) {
   return (
-    <article className="conversation-user">
-      <div className="conversation-user-meta">
-        <span>你</span>
-        <span>{formatTime(item.ts)}</span>
-      </div>
+    <article
+      className="conversation-user"
+      title={`发送于 ${formatTime(item.ts)}`}
+    >
       <UserContent
         item={item}
         openFiles={openFiles}
@@ -357,15 +357,14 @@ const AgentRow = memo(function AgentRow({
   openFiles: (path: string) => void;
 }) {
   const [copied, setCopied] = useState<"text" | "markdown" | null>(null);
-  const openExternal = useCallback(
-    () =>
-      void api
-        .workspaceOpenExternal(workspaceId, "editor")
-        .catch((error: unknown) =>
-          toast(`无法打开编辑器：${errorText(error)}`, "error"),
-        ),
-    [workspaceId],
-  );
+  const openExternal = useCallback(() => {
+    if (isScratchWorkspace(workspaceId)) return;
+    void api
+      .workspaceOpenExternal(workspaceId, "editor")
+      .catch((error: unknown) =>
+        toast(`无法打开编辑器：${errorText(error)}`, "error"),
+      );
+  }, [workspaceId]);
 
   const copy = (mode: "text" | "markdown") => {
     setCopied(mode);
@@ -453,22 +452,22 @@ const toolIcons: Record<ToolKind, LucideIcon> = {
   other: Wrench,
 };
 
-function toolLabel(kind: ToolKind): string {
+function toolLabel(kind: ToolKind, status?: ToolStatus): string {
   switch (kind) {
     case "read":
-      return "读取";
+      return status === "completed" ? "已读取" : "读取";
     case "edit":
-      return "编辑";
+      return status === "completed" ? "已编辑" : "编辑";
     case "delete":
-      return "删除";
+      return status === "completed" ? "已删除" : "删除";
     case "move":
-      return "移动";
+      return status === "completed" ? "已移动" : "移动";
     case "search":
-      return "搜索";
+      return status === "completed" ? "已搜索" : "搜索";
     case "execute":
-      return "执行";
+      return status === "completed" ? "已运行" : "执行";
     case "fetch":
-      return "获取";
+      return status === "completed" ? "已获取" : "获取";
     case "think":
       return "思考";
     case "mcp":
@@ -479,6 +478,7 @@ function toolLabel(kind: ToolKind): string {
 }
 
 function toolPath(item: TranscriptToolItem): string | null {
+  if (item.toolKind === "execute") return null;
   const location = item.locations[0];
   if (location) return location.path;
   const title = item.title
@@ -599,9 +599,9 @@ function ToolRow({
       data-expanded={expanded}
     >
       <div className="conversation-tool-summary">
-        <Icon size={14} className="conversation-tool-icon" />
+        <Icon size={13} className="conversation-tool-icon" />
         <span className="conversation-tool-action">
-          {toolLabel(item.toolKind)}
+          {toolLabel(item.toolKind, item.status)}
         </span>
         {path ? (
           <button
@@ -622,9 +622,11 @@ function ToolRow({
             {target}
           </button>
         )}
-        <span className="conversation-tool-status">
-          <ToolStatusIcon status={item.status} />
-        </span>
+        {item.status !== "completed" && (
+          <span className="conversation-tool-status">
+            <ToolStatusIcon status={item.status} />
+          </span>
+        )}
         <button
           type="button"
           aria-label={expanded ? "收起工具详情" : "展开工具详情"}
@@ -633,7 +635,7 @@ function ToolRow({
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
-          <ChevronRight size={14} />
+          <ChevronRight size={13} />
         </button>
       </div>
       {expanded && (
@@ -927,17 +929,36 @@ function ErrorRow({ item, task }: { item: TranscriptErrorItem; task: Task }) {
 }
 
 function NoticeRow({ item }: { item: TranscriptNoticeItem }) {
+  const [expanded, setExpanded] = useState(false);
   const Icon =
     item.level === "error"
       ? AlertCircle
       : item.level === "warning"
         ? AlertTriangle
         : Info;
+  const collapsible = item.message.length > 88 || item.message.includes("\n");
+  if (!collapsible) {
+    return (
+      <div className="conversation-notice" data-level={item.level}>
+        <Icon size={13} />
+        <span>{item.message}</span>
+      </div>
+    );
+  }
   return (
-    <div className="conversation-notice" data-level={item.level}>
+    <button
+      type="button"
+      className="conversation-notice conversation-notice--collapsible"
+      data-level={item.level}
+      data-expanded={expanded || undefined}
+      aria-expanded={expanded}
+      title={expanded ? "点击收起提示" : item.message}
+      onClick={() => setExpanded((value) => !value)}
+    >
       <Icon size={13} />
-      <span>{item.message}</span>
-    </div>
+      <span className="conversation-notice-text">{item.message}</span>
+      <ChevronRight size={12} className="conversation-notice-chevron" />
+    </button>
   );
 }
 
@@ -1090,20 +1111,27 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     useFlushSync: false,
   });
 
+  const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
+
   const openFiles = useCallback(
     (path: string) => {
+      if (isScratch) return;
       useUiStore.getState().openRightPanel("files", {
         path: task?.cwd ? relativeWorkspacePath(task.cwd, path) : path,
       });
     },
-    [task?.cwd],
+    [isScratch, task?.cwd],
   );
-  const openChanges = useCallback((path: string) => {
-    useUiStore.getState().openRightPanel("changes", { path });
-  }, []);
+  const openChanges = useCallback(
+    (path: string) => {
+      if (isScratch) return;
+      useUiStore.getState().openRightPanel("changes", { path });
+    },
+    [isScratch],
+  );
   const openExternal = useCallback(
     (path: string) => {
-      if (!task?.workspaceId) return;
+      if (!task?.workspaceId || isScratch) return;
       void api
         .workspaceOpenExternal(task.workspaceId, "editor")
         .catch((error: unknown) =>
@@ -1111,7 +1139,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
         );
       void path;
     },
-    [task?.workspaceId],
+    [isScratch, task?.workspaceId],
   );
 
   useLayoutEffect(() => {

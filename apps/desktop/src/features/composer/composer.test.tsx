@@ -16,6 +16,10 @@ import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
+import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 
 const waitOptions = { timeout: 5_000 };
 
@@ -51,17 +55,38 @@ async function selectedTask() {
   return api.taskGet(id);
 }
 
-test("creates three tasks with Ctrl+Enter, then opens a fourth and replays its mock events", async () => {
-  useUiStore.getState().setView("newTask");
+test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter, then binds a project with @file and image", async () => {
+  useUiStore.getState().openNewTask(null);
   render(<App />);
-  await screen.findByRole("button", { name: "agy" }, waitOptions);
-  expect(
-    screen
-      .getByRole("button", { name: /Claude，未登录/ })
-      .getAttribute("aria-disabled"),
-  ).toBe("true");
-  const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
-  expect(worktreeSwitch.getAttribute("aria-checked")).toBe("false");
+
+  // New Chat defaults to 无项目, hiding the Git worktree switch.
+  const projectTrigger = await screen.findByRole(
+    "button",
+    { name: "选择项目" },
+    waitOptions,
+  );
+  expect(projectTrigger.textContent).toContain("无项目");
+  expect(screen.queryByRole("switch", { name: "独立 worktree" })).toBeNull();
+
+  // Unified Provider/Model popover shows disabled state for notLoggedIn Claude.
+  const modelTrigger = await screen.findByRole(
+    "button",
+    { name: "选择 Provider 与模型" },
+    waitOptions,
+  );
+  await waitFor(
+    () => expect((modelTrigger as HTMLButtonElement).disabled).toBe(false),
+    waitOptions,
+  );
+  fireEvent.click(modelTrigger);
+  const claudeBtn = await screen.findByRole(
+    "button",
+    { name: /Claude，未登录/ },
+    waitOptions,
+  );
+  expect(claudeBtn.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(modelTrigger);
+
   const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "描述任务",
   });
@@ -72,16 +97,26 @@ test("creates three tasks with Ctrl+Enter, then opens a fourth and replays its m
     enter(input, { ctrlKey: true });
     await waitFor(() => expect(input.value).toBe(""), waitOptions);
     expect(useUiStore.getState().view).toBe("newTask");
-    expect(
-      (await api.taskList()).filter(({ id }) => !initial.has(id)),
-    ).toHaveLength(count);
+    const created = (await api.taskList()).filter(({ id }) => !initial.has(id));
+    expect(created).toHaveLength(count);
+    expect(created.every((t) => t.workspaceId === SCRATCH_WORKSPACE_ID)).toBe(
+      true,
+    );
+    expect(created.every((t) => t.worktree === null)).toBe(true);
   }
 
-  const recent = screen.getByRole("region", { name: "最近工作区" });
-  fireEvent.click(within(recent).getByRole("button", { name: "erow-api" }));
-  expect(
-    screen.getByRole("button", { name: "Codex" }).getAttribute("aria-pressed"),
-  ).toBe("true");
+  // Bind erow-api project (whose defaultProvider is codex) and test @ file + image.
+  act(() => {
+    useUiStore.getState().openNewTask("ws-erow-api");
+  });
+  await waitFor(
+    () => expect(projectTrigger.textContent).toContain("erow-api"),
+    waitOptions,
+  );
+  await waitFor(
+    () => expect(modelTrigger.textContent).toContain("Codex"),
+    waitOptions,
+  );
   const next = screen.getByRole<HTMLTextAreaElement>("textbox", {
     name: "描述任务",
   });
@@ -119,6 +154,27 @@ test("creates three tasks with Ctrl+Enter, then opens a fourth and replays its m
     expect(live.some(({ event }) => event.type === "messageDelta")).toBe(true);
     expect(live.some(({ event }) => event.type === "turnCompleted")).toBe(true);
   }, waitOptions);
+}, 20_000);
+
+test("allows immediate free-chat creation even when workspaces list is completely empty", async () => {
+  await useProvidersStore.getState().load();
+  useWorkspacesStore.setState({ workspaces: [], activeWorkspaceId: null });
+  useUiStore.getState().openNewTask(null);
+
+  render(<App />);
+  // Never blocked by an "添加工作区" empty state.
+  expect(screen.queryByRole("heading", { name: "添加工作区" })).toBeNull();
+  const input = await screen.findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "描述任务" },
+    waitOptions,
+  );
+  type(input, "/mock basic-chat 无工作区自由聊");
+  enter(input);
+  await screen.findByRole("textbox", { name: "继续输入" }, waitOptions);
+  const created = await selectedTask();
+  expect(created.workspaceId).toBe(SCRATCH_WORKSPACE_ID);
+  expect(created.worktree).toBeNull();
 }, 20_000);
 
 test("uses task history for slash commands, preserves drafts, and drains an edited queue after approval", async () => {
@@ -270,11 +326,15 @@ test("respects the enter-to-send setting and leaves IME confirmation in the inpu
   }
 }, 20_000);
 
-test("enables isolated worktree toggle on NewTaskView and creates a worktree task", async () => {
-  useUiStore.getState().setView("newTask");
+test("enables isolated worktree toggle when a Git project is selected and creates a worktree task", async () => {
+  await useWorkspacesStore.getState().load();
+  useUiStore.getState().openNewTask("ws-braid");
   render(<App />);
-  await screen.findByRole("button", { name: "agy" }, waitOptions);
-  const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
+  const worktreeSwitch = await screen.findByRole(
+    "switch",
+    { name: "独立 worktree" },
+    waitOptions,
+  );
   expect(worktreeSwitch.getAttribute("aria-checked")).toBe("false");
   fireEvent.click(worktreeSwitch);
   expect(worktreeSwitch.getAttribute("aria-checked")).toBe("true");

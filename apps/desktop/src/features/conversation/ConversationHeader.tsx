@@ -1,25 +1,27 @@
-import type { ModeInfo, ModelInfo, Task } from "@braid/protocol-ts";
+import type { ModeInfo, Task } from "@braid/protocol-ts";
 import {
   Check,
-  ChevronDown,
   Copy,
   ExternalLink,
   FileJson,
+  Folder,
   GitBranch,
   LoaderCircle,
+  Maximize2,
+  MessageSquare,
   MoreHorizontal,
+  PanelRight,
+  SlidersHorizontal,
   Square,
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   Button,
-  Chip,
   Dialog,
   DropdownMenu,
   IconButton,
   Popover,
-  ProviderDot,
   Tooltip,
   toast,
 } from "../../components/ui";
@@ -28,19 +30,14 @@ import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useTranscript } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
+import { isScratchWorkspace } from "../../stores/workspaces";
+import { setReviewEntryHint } from "../changes/review/utils";
 
 const modeLabels: Record<string, string> = {
   default: "询问",
   "accept-edits": "接受编辑",
   auto: "自动",
   plan: "规划",
-};
-const effortLabels: Record<string, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xHigh: "XHigh",
-  max: "Max",
 };
 
 function useHeaderTask(taskId: string | undefined): Task | undefined {
@@ -59,20 +56,6 @@ function providerLabel(provider: string): string {
   return provider.startsWith("acp:") ? provider.slice(4) : provider;
 }
 
-function modelName(models: ModelInfo[], model: string | null): string {
-  if (!model) return "默认模型";
-  return models.find((item) => item.id === model)?.displayName ?? model;
-}
-
-function modeName(modes: ModeInfo[], mode: string | null): string {
-  if (!mode) return "默认模式";
-  return (
-    modes.find((item) => item.id === mode)?.displayName ??
-    modeLabels[mode] ??
-    mode
-  );
-}
-
 function fallbackMode(task: Task): ModeInfo | null {
   if (!task.mode) return null;
   return {
@@ -86,15 +69,17 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Conversation title and provider/session controls for one task. */
+/** Pure 44px single-line conversation header with title, optional worktree link, and 3 quiet icons. */
 export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const task = useHeaderTask(taskId);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
   const providerInfo = useProvidersStore((state) =>
     state.providers.find((provider) => provider.id === task?.provider),
   );
-  const [providerModels, setProviderModels] = useState<ModelInfo[]>([]);
-  const [branch, setBranch] = useState<string | null>(null);
+  const rightPanelOpen = useUiStore((state) => state.rightPanelOpen);
+  const toggleRightPanel = useUiStore((state) => state.toggleRightPanel);
+  const setView = useUiStore((state) => state.setView);
+
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -103,81 +88,29 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleEditingRef = useRef(false);
 
-  const taskIdValue = task?.id;
-  const providerId = task?.provider;
-  const worktreeBranch = task?.worktree?.branch;
-
   useEffect(() => {
     if (!editingTitle) return;
     titleInputRef.current?.focus();
     titleInputRef.current?.select();
   }, [editingTitle]);
 
-  useEffect(() => {
-    if (!providerId) return;
-    let cancelled = false;
-    void api
-      .providerModels(providerId)
-      .then((models) => {
-        if (!cancelled) setProviderModels(models);
-      })
-      .catch(() => {
-        if (!cancelled) setProviderModels([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [providerId]);
-
-  useEffect(() => {
-    if (!taskIdValue) {
-      setBranch(null);
-      return;
-    }
-    if (worktreeBranch) {
-      setBranch(worktreeBranch);
-    }
-    let cancelled = false;
-    void api
-      .gitStatus(taskIdValue)
-      .then((status) => {
-        if (!cancelled) setBranch(status.branch ?? worktreeBranch ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setBranch(worktreeBranch ?? null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [taskIdValue, worktreeBranch]);
-
   if (!task) return null;
 
+  const isScratch = isScratchWorkspace(task.workspaceId);
   const session = transcript?.session;
-  const models = session?.models.length ? session.models : providerModels;
   const modes = session?.modes.length
     ? session.modes
     : [fallbackMode(task)].filter((mode): mode is ModeInfo => Boolean(mode));
-  const currentModel =
-    task.model ??
-    session?.currentModel ??
-    models.find((m) => m.isDefault)?.id ??
-    null;
   const currentMode = task.mode ?? session?.currentMode ?? null;
-  const currentModelLabel = `${modelName(models, currentModel)}${
-    task.effort ? ` (${effortLabels[task.effort] ?? task.effort})` : ""
-  }`;
   const isRunning =
     task.status === "running" ||
     task.status === "starting" ||
     task.status === "awaitingApproval";
-  const canSetModel =
-    providerInfo?.status === "ready" &&
-    providerInfo.capabilities.setModel !== false;
   const canSetMode =
     providerInfo?.status === "ready" &&
     providerInfo.capabilities.setMode !== false &&
     modes.length > 0;
+  const hasChanges = task.diffStats.files > 0;
 
   const commitTitle = async () => {
     if (!titleEditingRef.current) return;
@@ -192,17 +125,6 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       toast(`重命名失败：${errorText(error)}`, "error");
     } finally {
       setBusy(null);
-    }
-  };
-
-  const changeModel = async (model: string) => {
-    if (model === currentModel) return;
-    try {
-      await api.taskSetModel(task.id, model);
-      const updated = await api.taskGet(task.id);
-      useTasksStore.getState().upsert(updated);
-    } catch (error) {
-      toast(`切换模型失败：${errorText(error)}`, "error");
     }
   };
 
@@ -254,12 +176,10 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   return (
     <header className="conversation-head" data-task-id={task.id}>
       <div className="conversation-title-wrap">
-        {task.status === "starting" && (
-          <span className="conversation-starting" role="status">
-            <LoaderCircle size={13} />
-            正在启动 {providerLabel(task.provider)}…
-          </span>
-        )}
+        <span className="conversation-kind-icon" aria-hidden="true">
+          {isScratch ? <MessageSquare size={15} /> : <Folder size={15} />}
+        </span>
+
         {editingTitle ? (
           <input
             ref={titleInputRef}
@@ -292,95 +212,17 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
             {task.title}
           </h1>
         )}
+
         {busy === "title" && <LoaderCircle size={12} className="spin" />}
-      </div>
 
-      <div className="conversation-header-controls">
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              className="conversation-pill"
-              disabled={!canSetModel}
-              aria-label="切换模型"
-            >
-              <ProviderDot provider={task.provider} muted={!canSetModel} />
-              <span>
-                {providerLabel(task.provider)} · {currentModelLabel}
-              </span>
-              <ChevronDown size={12} />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content align="end" className="conversation-menu">
-            <DropdownMenu.Label className="ui-menu-label">
-              选择模型
-            </DropdownMenu.Label>
-            {models.length ? (
-              models.map((model) => (
-                <DropdownMenu.Item
-                  key={model.id}
-                  className="ui-menu-item"
-                  onSelect={() => void changeModel(model.id)}
-                >
-                  <span>{model.displayName}</span>
-                  {model.id === currentModel && (
-                    <Check size={14} className="menu-trailing" />
-                  )}
-                </DropdownMenu.Item>
-              ))
-            ) : (
-              <DropdownMenu.Item className="ui-menu-item" disabled>
-                当前 Provider 未上报模型
-              </DropdownMenu.Item>
-            )}
-          </DropdownMenu.Content>
-        </DropdownMenu.Root>
-
-        <DropdownMenu.Root>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              className="conversation-pill"
-              disabled={!canSetMode}
-              aria-label="切换模式"
-            >
-              <span>{modeName(modes, currentMode)}</span>
-              <ChevronDown size={12} />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Content align="end" className="conversation-menu">
-            <DropdownMenu.Label className="ui-menu-label">
-              会话模式
-            </DropdownMenu.Label>
-            {modes.map((mode) => (
-              <DropdownMenu.Item
-                key={mode.id}
-                className="ui-menu-item"
-                onSelect={() => void changeMode(mode.id)}
-              >
-                <span>
-                  {mode.displayName}
-                  {mode.description && (
-                    <small className="menu-description">
-                      {mode.description}
-                    </small>
-                  )}
-                </span>
-                {mode.id === currentMode && (
-                  <Check size={14} className="menu-trailing" />
-                )}
-              </DropdownMenu.Item>
-            ))}
-          </DropdownMenu.Content>
-        </DropdownMenu.Root>
-
-        {task.approvalPolicy === "fullAuto" && (
-          <span className="conversation-full-auto" title="所有操作自动执行">
-            全自动
+        {task.status === "starting" && (
+          <span className="conversation-starting" role="status">
+            <LoaderCircle size={12} />
+            正在启动 {providerLabel(task.provider)}…
           </span>
         )}
 
-        {task.worktree ? (
+        {!isScratch && task.worktree && (
           <Popover.Root open={worktreeOpen} onOpenChange={setWorktreeOpen}>
             <Tooltip
               content={`独立 worktree · 基于 ${task.worktree.baseBranch} (${task.worktree.baseCommit.slice(0, 8)})\n${task.worktree.path}`}
@@ -388,17 +230,19 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               <Popover.Trigger asChild>
                 <button
                   type="button"
-                  className="ui-chip conversation-branch conversation-branch--worktree"
+                  className="conversation-worktree-link"
                   data-worktree="true"
                   aria-label={`Worktree 分支 ${task.worktree.branch}`}
                 >
                   <GitBranch size={12} aria-hidden="true" />
                   <span>{task.worktree.branch}</span>
-                  <small className="conversation-worktree-tag">WT</small>
                 </button>
               </Popover.Trigger>
             </Tooltip>
-            <Popover.Content align="end" className="conversation-worktree-pop">
+            <Popover.Content
+              align="start"
+              className="conversation-worktree-pop"
+            >
               <div className="conversation-worktree-pop-title">
                 独立 Git Worktree
               </div>
@@ -451,55 +295,62 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               </div>
             </Popover.Content>
           </Popover.Root>
-        ) : (
-          branch && (
-            <Tooltip content={task.cwd || branch}>
-              <Chip className="conversation-branch">
-                <GitBranch size={12} />
-                <span>{branch}</span>
-              </Chip>
-            </Tooltip>
-          )
         )}
       </div>
 
       <div className="conversation-header-actions">
-        {isRunning && (
-          <Button
-            variant="danger"
-            className="conversation-stop"
-            data-braid-stop
-            disabled={busy === "stop"}
-            onClick={() => void stopTask()}
-          >
-            {busy === "stop" ? (
-              <LoaderCircle size={13} className="spin" />
-            ) : (
-              <Square size={12} fill="currentColor" />
-            )}
-            停止
-          </Button>
-        )}
-        <Button
-          className="conversation-editor"
-          onClick={() => {
-            void api
-              .workspaceOpenExternal(task.workspaceId, "editor")
-              .catch((error: unknown) =>
-                toast(`无法打开编辑器：${errorText(error)}`, "error"),
-              );
-          }}
-        >
-          <ExternalLink size={13} />
-          编辑器
-        </Button>
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <IconButton label="更多任务操作">
+            <IconButton label="更多任务操作" className="conversation-head-icon">
               <MoreHorizontal size={16} />
             </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="conversation-menu">
+            {canSetMode && (
+              <>
+                <DropdownMenu.Label className="ui-menu-label">
+                  会话模式
+                </DropdownMenu.Label>
+                {modes.map((mode) => (
+                  <DropdownMenu.Item
+                    key={mode.id}
+                    className="ui-menu-item"
+                    onSelect={() => void changeMode(mode.id)}
+                  >
+                    <SlidersHorizontal size={13} />
+                    <span>
+                      {mode.displayName}
+                      {mode.description && (
+                        <small className="menu-description">
+                          {mode.description}
+                        </small>
+                      )}
+                    </span>
+                    {mode.id === currentMode && (
+                      <Check size={14} className="menu-trailing" />
+                    )}
+                  </DropdownMenu.Item>
+                ))}
+                <DropdownMenu.Separator className="ui-menu-separator" />
+              </>
+            )}
+
+            {!isScratch && (
+              <DropdownMenu.Item
+                className="ui-menu-item"
+                onSelect={() => {
+                  void api
+                    .workspaceOpenExternal(task.workspaceId, "editor")
+                    .catch((error: unknown) =>
+                      toast(`无法打开编辑器：${errorText(error)}`, "error"),
+                    );
+                }}
+              >
+                <ExternalLink size={14} />
+                在编辑器中打开
+              </DropdownMenu.Item>
+            )}
+
             <DropdownMenu.Item
               className="ui-menu-item"
               onSelect={() => void openRawLog()}
@@ -507,6 +358,19 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               <FileJson size={14} />
               查看原始日志
             </DropdownMenu.Item>
+
+            {isRunning && (
+              <DropdownMenu.Item
+                className="ui-menu-item"
+                data-danger="true"
+                disabled={busy === "stop"}
+                onSelect={() => void stopTask()}
+              >
+                <Square size={13} fill="currentColor" />
+                停止当前轮次
+              </DropdownMenu.Item>
+            )}
+
             <DropdownMenu.Separator className="ui-menu-separator" />
             <DropdownMenu.Item
               className="ui-menu-item"
@@ -514,15 +378,52 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               onSelect={() => setConfirmDelete(true)}
             >
               <Trash2 size={14} />
-              删除任务
+              删除会话
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
+
+        {!isScratch && (
+          <IconButton
+            label={
+              hasChanges
+                ? `切换右面板（${task.diffStats.files} 个改动文件）`
+                : "切换右面板"
+            }
+            className="conversation-head-icon"
+            data-active={rightPanelOpen || undefined}
+            onClick={toggleRightPanel}
+          >
+            <PanelRight size={16} />
+            {hasChanges && (
+              <span className="conversation-head-dot" aria-hidden="true" />
+            )}
+          </IconButton>
+        )}
+
+        {!isScratch && (
+          <IconButton
+            label={hasChanges ? "全屏审阅" : "全屏审阅（暂无改动）"}
+            className="conversation-head-icon"
+            data-has-changes={hasChanges || undefined}
+            disabled={!hasChanges}
+            onClick={() => {
+              setReviewEntryHint({
+                taskId: task.id,
+                scope: "task",
+                path: null,
+              });
+              setView("review");
+            }}
+          >
+            <Maximize2 size={15} />
+          </IconButton>
+        )}
       </div>
 
       <Dialog.Root open={confirmDelete} onOpenChange={setConfirmDelete}>
         <Dialog.Content aria-describedby={undefined}>
-          <Dialog.Title>删除任务？</Dialog.Title>
+          <Dialog.Title>删除会话？</Dialog.Title>
           <Dialog.Description>
             “{task.title}”的事件、原始日志与关联元数据会被删除，此操作不可撤销。
           </Dialog.Description>

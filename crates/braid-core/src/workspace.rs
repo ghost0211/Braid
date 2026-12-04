@@ -17,10 +17,73 @@ use crate::error::{BraidError, Result};
 use crate::session::SessionManager;
 use crate::support::{map_store_error, now_ms, paths_equal, strip_windows_verbatim};
 
+/// Built-in hidden workspace ID used for project-free ("scratch") sessions.
+pub const SCRATCH_WORKSPACE_ID: &str = "__scratch__";
+/// Display name persisted for the hidden scratch workspace row.
+const SCRATCH_WORKSPACE_NAME: &str = "自由会话";
 /// Maximum number of files indexed per workspace for `@` file search.
 pub const MAX_INDEXED_FILES: usize = 50_000;
 /// In-memory file list cache TTL.
 const FILE_INDEX_TTL: Duration = Duration::from_secs(30);
+
+/// Returns whether `workspace_id` refers to the built-in hidden scratch workspace.
+pub fn is_scratch_workspace_id(workspace_id: &str) -> bool {
+    let trimmed = workspace_id.trim();
+    trimmed.is_empty() || trimmed == SCRATCH_WORKSPACE_ID
+}
+
+/// Ensures the isolated `<dataDir>/scratch` directory and its hidden SQLite workspace row exist.
+pub async fn ensure_scratch_workspace(store: &Store) -> Result<Workspace> {
+    let scratch_dir = store.paths().data_dir().join("scratch");
+    tokio::fs::create_dir_all(&scratch_dir)
+        .await
+        .map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!(
+                    "Failed to create scratch workspace directory '{}': {err}",
+                    scratch_dir.display()
+                ),
+            )
+        })?;
+
+    if let Some(existing) = store
+        .workspaces()
+        .get(SCRATCH_WORKSPACE_ID)
+        .await
+        .map_err(map_store_error)?
+    {
+        let existing_dir = PathBuf::from(&existing.path);
+        if !existing_dir.exists() {
+            let _ = tokio::fs::create_dir_all(&existing_dir).await;
+        }
+        return Ok(existing);
+    }
+
+    let normalized = tokio::fs::canonicalize(&scratch_dir)
+        .await
+        .map(strip_windows_verbatim)
+        .unwrap_or(scratch_dir);
+    let workspace = Workspace {
+        id: SCRATCH_WORKSPACE_ID.to_owned(),
+        name: SCRATCH_WORKSPACE_NAME.to_owned(),
+        path: normalized.to_string_lossy().into_owned(),
+        is_git: false,
+        default_provider: None,
+        created_at: 0,
+    };
+
+    match store.workspaces().insert(&workspace).await {
+        Ok(()) => Ok(workspace),
+        Err(err) => {
+            // Handle concurrent idempotent creation cleanly.
+            if let Ok(Some(existing)) = store.workspaces().get(SCRATCH_WORKSPACE_ID).await {
+                return Ok(existing);
+            }
+            Err(map_store_error(err))
+        }
+    }
+}
 
 struct CachedFileIndex {
     files: Arc<Vec<String>>,
@@ -44,13 +107,23 @@ impl WorkspaceService {
         }
     }
 
-    /// Lists all registered workspaces in creation order.
+    /// Ensures the built-in hidden scratch workspace exists for project-free sessions.
+    pub async fn ensure_scratch_workspace(&self) -> Result<Workspace> {
+        ensure_scratch_workspace(&self.store).await
+    }
+
+    /// Lists all user-registered workspaces in creation order (hiding the internal scratch workspace).
     pub async fn list(&self) -> Result<Vec<Workspace>> {
-        self.store
+        let all = self
+            .store
             .workspaces()
             .list()
             .await
-            .map_err(map_store_error)
+            .map_err(map_store_error)?;
+        Ok(all
+            .into_iter()
+            .filter(|ws| ws.id != SCRATCH_WORKSPACE_ID)
+            .collect())
     }
 
     /// Validates a local directory, detects whether it is a Git repository, and registers it.
@@ -84,7 +157,19 @@ impl WorkspaceService {
         })?;
         let normalized = strip_windows_verbatim(canonical);
 
-        let existing = self.list().await?;
+        let existing = self
+            .store
+            .workspaces()
+            .list()
+            .await
+            .map_err(map_store_error)?;
+        let scratch_dir = self.store.paths().data_dir().join("scratch");
+        if paths_equal(&scratch_dir, &normalized) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Cannot register Braid's internal scratch directory as a workspace",
+            ));
+        }
         if existing
             .iter()
             .any(|ws| paths_equal(Path::new(&ws.path), &normalized))
@@ -133,6 +218,12 @@ impl WorkspaceService {
 
     /// Removes a workspace after shutting down and deleting all tasks belonging to it.
     pub async fn remove(&self, workspace_id: &str, sessions: &SessionManager) -> Result<()> {
+        if workspace_id == SCRATCH_WORKSPACE_ID {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Cannot remove the built-in scratch workspace",
+            ));
+        }
         let _ = self.get(workspace_id).await?;
 
         let tasks = sessions
@@ -165,6 +256,9 @@ impl WorkspaceService {
         query: &str,
         limit: u32,
     ) -> Result<Vec<String>> {
+        if is_scratch_workspace_id(workspace_id) {
+            return Ok(Vec::new());
+        }
         let workspace = self.get(workspace_id).await?;
         if limit == 0 {
             return Ok(Vec::new());

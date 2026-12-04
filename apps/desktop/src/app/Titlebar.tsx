@@ -1,73 +1,10 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  Check,
-  ChevronDown,
-  FolderPlus,
-  Minus,
-  PanelLeft,
-  PanelRight,
-  Search,
-  Square,
-  X,
-} from "lucide-react";
-import { Button, DropdownMenu, IconButton, Kbd } from "../components/ui";
-import { ApprovalBadge } from "../features/approvals";
-import { isTaskRunning } from "../features/board";
-import { useTasksStore } from "../stores/tasks";
+import { Minus, PanelLeft, Square, X } from "lucide-react";
+import { IconButton } from "../components/ui";
+import { useApprovalsStore } from "../stores/approvals";
 import { useUiStore } from "../stores/ui";
-import { useWorkspacesStore } from "../stores/workspaces";
-import { addWorkspace, reportError, selectWorkspace } from "./actions";
-
-function WorkspaceSwitcher() {
-  const { activeWorkspaceId, workspaces } = useWorkspacesStore();
-  const current = workspaces.find(
-    (workspace) => workspace.id === activeWorkspaceId,
-  );
-  return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <Button
-          variant="ghost"
-          className="workspace-trigger"
-          aria-label="切换工作区"
-        >
-          <span>{current?.name ?? "工作区"}</span>
-          <ChevronDown size={12} />
-        </Button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Content align="start">
-        {workspaces.map((workspace) => (
-          <DropdownMenu.Item
-            className="ui-menu-item"
-            key={workspace.id}
-            title={workspace.path}
-            onSelect={() => selectWorkspace(workspace.id)}
-          >
-            {workspace.id === activeWorkspaceId ? (
-              <Check size={14} />
-            ) : (
-              <span className="workspace-marker" />
-            )}
-            {workspace.name}
-          </DropdownMenu.Item>
-        ))}
-        {workspaces.length > 0 && (
-          <DropdownMenu.Separator className="ui-menu-separator" />
-        )}
-        <DropdownMenu.Item
-          className="ui-menu-item"
-          onSelect={() => {
-            void addWorkspace().catch(reportError);
-          }}
-        >
-          <FolderPlus size={14} />
-          添加文件夹
-        </DropdownMenu.Item>
-      </DropdownMenu.Content>
-    </DropdownMenu.Root>
-  );
-}
+import { reportError } from "./actions";
 
 function WindowControls() {
   const native = isTauri();
@@ -88,7 +25,7 @@ function WindowControls() {
         aria-disabled={!native}
         onClick={() => act("toggleMaximize")}
       >
-        <Square size={12} />
+        <Square size={11} />
       </IconButton>
       <IconButton
         label="关闭窗口"
@@ -102,51 +39,36 @@ function WindowControls() {
   );
 }
 
+/** Minimal 36px draggable top window bar with sidebar toggle and window controls. */
 export function Titlebar() {
-  const {
-    selectedTaskId,
-    view,
-    setPaletteOpen,
-    toggleSidebar,
-    toggleRightPanel,
-  } = useUiStore();
-  const tasks = useTasksStore((state) => state.tasks);
-  const running = tasks.filter(
-    (task) => !task.archived && isTaskRunning(task.status),
-  ).length;
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
+  const pendingCount = useApprovalsStore((state) => state.pending.length);
+  const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
+
   return (
     <header className="titlebar" data-tauri-drag-region>
-      <div className="titlebar-logo" data-tauri-drag-region>
-        <span data-tauri-drag-region />
-        Braid
-      </div>
-      <WorkspaceSwitcher />
-      <IconButton label="切换任务侧栏" onClick={toggleSidebar}>
-        <PanelLeft size={15} />
-      </IconButton>
-      <Button
-        id="braid-palette-trigger"
-        className="titlebar-search"
-        onClick={() => setPaletteOpen(true)}
-      >
-        <Search size={14} />
-        <span>搜索任务或执行命令</span>
-        <Kbd>Ctrl K</Kbd>
-      </Button>
-      <div className="titlebar-status">
-        <span className="titlebar-pill" title={`${running} 运行中`}>
-          <span className="running-dot" />
-          {running}
-          <span className="titlebar-status-label">运行中</span>
-        </span>
-        <div className="titlebar-approval-slot">
-          <ApprovalBadge />
-        </div>
-      </div>
-      {view === "main" && selectedTaskId && (
-        <IconButton label="切换右面板" onClick={toggleRightPanel}>
-          <PanelRight size={15} />
+      <div className="titlebar-rail-slot" data-tauri-drag-region>
+        <IconButton
+          label="切换任务侧栏"
+          className="titlebar-toggle"
+          onClick={toggleSidebar}
+        >
+          <PanelLeft size={15} />
         </IconButton>
+      </div>
+      <div className="titlebar-drag-space" data-tauri-drag-region />
+      {pendingCount > 0 && (
+        <button
+          type="button"
+          className="titlebar-approval-alert"
+          aria-label={`${pendingCount} 条待审批，点击打开审批收件箱`}
+          title={`${pendingCount} 条待审批`}
+          data-tauri-drag-region="false"
+          onClick={() => setInboxOpen(true)}
+        >
+          <span className="titlebar-approval-dot" aria-hidden="true" />
+          <span>{pendingCount} 待审批</span>
+        </button>
       )}
       <WindowControls />
     </header>

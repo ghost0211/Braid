@@ -72,6 +72,12 @@ interface MockDebugWindow extends Window {
 
 const SETTINGS_STORAGE_KEY = "braid:mock:settings";
 const PROVIDER_CONFIGS_STORAGE_KEY = "braid:provider-configs";
+const SCRATCH_WORKSPACE_ID = "__scratch__";
+
+function isScratchWorkspaceId(workspaceId: string | null | undefined): boolean {
+  const trimmed = workspaceId?.trim() ?? "";
+  return trimmed.length === 0 || trimmed === SCRATCH_WORKSPACE_ID;
+}
 
 const MOCK_DIAGNOSTICS_PATHS: DiagnosticsPaths = {
   dataDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid",
@@ -353,6 +359,14 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const workspaces = new Map<WorkspaceId, Workspace>(
     seed.workspaces.map((ws) => [ws.id, ws]),
   );
+  const scratchWorkspace: Workspace = {
+    id: SCRATCH_WORKSPACE_ID,
+    name: "自由会话",
+    path: `${MOCK_DIAGNOSTICS_PATHS.dataDir}\\scratch`,
+    isGit: false,
+    defaultProvider: null,
+    createdAt: 0,
+  };
   const workspaceFiles = new Map<string, string[]>(
     Object.entries(seed.workspaceFiles),
   );
@@ -1013,7 +1027,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     workspaceList: async () =>
-      [...workspaces.values()].map((item) => structuredClone(item)),
+      [...workspaces.values()]
+        .filter((item) => item.id !== SCRATCH_WORKSPACE_ID)
+        .map((item) => structuredClone(item)),
 
     workspaceAdd: async (path) => {
       const trimmed = path.trim();
@@ -1042,6 +1058,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     workspaceRemove: async (workspaceId) => {
+      if (workspaceId === SCRATCH_WORKSPACE_ID) {
+        throw makeError(
+          "conflict",
+          "Cannot remove the built-in scratch workspace",
+        );
+      }
       requireWorkspace(workspaceId);
       workspaces.delete(workspaceId);
       workspaceFiles.delete(workspaceId);
@@ -1053,7 +1075,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     workspaceOpenExternal: async (workspaceId, target: WorkspaceOpenTarget) => {
-      const ws = requireWorkspace(workspaceId);
+      const ws = isScratchWorkspaceId(workspaceId)
+        ? scratchWorkspace
+        : requireWorkspace(workspaceId);
       emitNotification({
         kind: "info",
         taskId: "",
@@ -1062,6 +1086,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     workspaceSearchFiles: async (workspaceId, query, limit) => {
+      if (isScratchWorkspaceId(workspaceId)) {
+        return [];
+      }
       requireWorkspace(workspaceId);
       const allFiles = workspaceFiles.get(workspaceId) ?? [];
       const needle = query.trim().toLowerCase();
@@ -1128,7 +1155,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     taskGet: async (taskId) => structuredClone(requireTask(taskId)),
 
     taskCreate: async (input: CreateTaskInput) => {
-      const ws = requireWorkspace(input.workspaceId);
+      const isScratch = isScratchWorkspaceId(input.workspaceId);
+      const ws = isScratch
+        ? scratchWorkspace
+        : requireWorkspace(input.workspaceId);
       const id = ulid();
       const now = Date.now();
       const firstText = input.initialPrompt.find((block) => "text" in block);
@@ -1137,14 +1167,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           ? firstText.text.text.trim().slice(0, 40) || "新任务"
           : "新任务";
       const slug = id.slice(-8).toLowerCase();
-      const worktree = input.useWorktree
-        ? {
-            path: `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
-            branch: `braid/task-${slug}`,
-            baseBranch: "main",
-            baseCommit: "a1b2c3d4",
-          }
-        : null;
+      const worktree =
+        !isScratch && input.useWorktree
+          ? {
+              path: `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
+              branch: `braid/task-${slug}`,
+              baseBranch: "main",
+              baseCommit: "a1b2c3d4",
+            }
+          : null;
       const models =
         seed.modelsByProvider[input.provider] ?? seed.modelsByProvider.mock;
       const modes =
@@ -1346,6 +1377,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     gitStatus: async (taskId): Promise<GitStatus> => {
       const task = requireTask(taskId);
+      if (isScratchWorkspaceId(task.workspaceId)) {
+        return {
+          branch: null,
+          ahead: 0,
+          behind: 0,
+          changed: 0,
+          untracked: 0,
+          isWorktree: false,
+        };
+      }
       const store = diffsByTask.get(taskId);
       const summaries = store?.summaries ?? [];
       const untracked = summaries.filter((s) => s.change === "added").length;

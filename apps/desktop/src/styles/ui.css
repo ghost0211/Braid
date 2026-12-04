@@ -13,8 +13,9 @@ body,
 body {
   background: var(--bg-app);
   color: var(--text-primary);
-  font: var(--font-size) / 1.5 var(--font-sans);
+  font: var(--font-size) / var(--line-height) var(--font-sans);
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
 button,
@@ -330,20 +331,26 @@ pre {
 
 .ui-tabs-list {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   align-items: center;
 }
 .ui-tabs-trigger {
-  padding: 4px 10px;
+  padding: 4px 9px;
   border-radius: var(--radius-control);
   color: var(--text-secondary);
+  font-size: 13px;
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
 }
 .ui-tabs-trigger:hover {
   background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .ui-tabs-trigger[data-state="active"] {
   color: var(--text-primary);
   background: var(--bg-selected);
+  font-weight: 500;
 }
 
 .ui-scroll {

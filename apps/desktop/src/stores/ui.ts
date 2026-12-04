@@ -2,7 +2,7 @@ import type { TaskStatus } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { toast } from "../components/ui";
 import { useTasksStore } from "./tasks";
-import { useWorkspacesStore } from "./workspaces";
+import { isScratchWorkspace, useWorkspacesStore } from "./workspaces";
 
 export type View =
   | "main"
@@ -23,6 +23,7 @@ export type SidebarFilters = {
 interface UiState {
   view: View;
   selectedTaskId: string | null;
+  newTaskWorkspaceId: string | null;
   recentTaskIds: string[];
   sidebarCollapsed: boolean;
   sidebarMobileOpen: boolean;
@@ -34,6 +35,8 @@ interface UiState {
   paletteOpen: boolean;
   selectTask: (id: string) => void;
   setView: (v: View) => void;
+  openNewTask: (workspaceId?: string | null) => void;
+  setNewTaskWorkspaceId: (workspaceId: string | null) => void;
   openRightPanel: (tab: RightTab, payload?: RightPanelPayload) => void;
   toggleSidebar: () => void;
   toggleRightPanel: () => void;
@@ -49,6 +52,7 @@ export const drawerMediaQuery = "(width < 1200px)";
 export const useUiStore = create<UiState>((set) => ({
   view: "main",
   selectedTaskId: null,
+  newTaskWorkspaceId: null,
   recentTaskIds: [],
   sidebarCollapsed: false,
   sidebarMobileOpen: false,
@@ -59,12 +63,12 @@ export const useUiStore = create<UiState>((set) => ({
     showArchived: false,
   },
   collapsedGroups: [],
-  rightPanelOpen: !window.matchMedia?.(drawerMediaQuery).matches,
+  rightPanelOpen: false,
   rightTab: "changes",
   paletteOpen: false,
   selectTask: (id) => {
     const task = useTasksStore.getState().tasks.find((item) => item.id === id);
-    if (task)
+    if (task && !isScratchWorkspace(task.workspaceId))
       useWorkspacesStore.getState().setActiveWorkspace(task.workspaceId);
     set((state) => ({
       selectedTaskId: id,
@@ -80,7 +84,22 @@ export const useUiStore = create<UiState>((set) => ({
         .update(id, { unread: false })
         .catch(() => toast("无法标记任务为已读", "error"));
   },
-  setView: (view) => set({ view, sidebarMobileOpen: false }),
+  setView: (view) =>
+    set((state) => ({
+      view,
+      sidebarMobileOpen: false,
+      newTaskWorkspaceId:
+        view === "newTask" && state.view !== "newTask"
+          ? null
+          : state.newTaskWorkspaceId,
+    })),
+  openNewTask: (workspaceId = null) =>
+    set({
+      view: "newTask",
+      newTaskWorkspaceId: workspaceId,
+      sidebarMobileOpen: false,
+    }),
+  setNewTaskWorkspaceId: (newTaskWorkspaceId) => set({ newTaskWorkspaceId }),
   openRightPanel: (tab, payload) =>
     set({
       rightTab: tab,

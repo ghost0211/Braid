@@ -16,14 +16,22 @@ export const effortLabels: Record<Effort, string> = {
   max: "最高",
 };
 
+export const effortShortLabels: Record<Effort, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xHigh: "XHigh",
+  max: "Max",
+};
+
 export const approvalLabels: Record<ApprovalPolicy, string> = {
-  ask: "询问",
+  ask: "帮我批准",
   autoEdit: "自动编辑",
   fullAuto: "全自动",
 };
 
 export const approvalOptions = Object.entries(approvalLabels).map(
-  ([value, label]) => ({ value, label }),
+  ([value, label]) => ({ value: value as ApprovalPolicy, label }),
 );
 
 export function providerLabel(provider: ProviderInfo) {

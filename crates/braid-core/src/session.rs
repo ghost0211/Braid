@@ -22,6 +22,7 @@ use crate::provider::{ProviderSession, SessionSpec};
 use crate::registry::ProviderRegistry;
 use crate::scheduler::{AcquireOutcome, QueuedTask, TaskScheduler};
 use crate::support::{extract_fallback_title, map_store_error, now_ms, paths_equal};
+use crate::workspace::{SCRATCH_WORKSPACE_ID, ensure_scratch_workspace, is_scratch_workspace_id};
 use crate::worktree::WorktreeService;
 
 const DEFAULT_TASK_TITLE: &str = "新任务";
@@ -106,18 +107,22 @@ impl SessionManager {
 
     /// Creates a task, starts its provider session, and dispatches `initial_prompt` when non-empty.
     pub async fn create_task(&self, input: CreateTaskInput) -> Result<Task> {
-        let workspace = self
-            .store
-            .workspaces()
-            .get(&input.workspace_id)
-            .await
-            .map_err(map_store_error)?
-            .ok_or_else(|| {
-                BraidError::new(
-                    BraidError::NOT_FOUND,
-                    format!("Workspace '{}' not found", input.workspace_id),
-                )
-            })?;
+        let is_scratch = is_scratch_workspace_id(&input.workspace_id);
+        let workspace = if is_scratch {
+            ensure_scratch_workspace(&self.store).await?
+        } else {
+            self.store
+                .workspaces()
+                .get(&input.workspace_id)
+                .await
+                .map_err(map_store_error)?
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::NOT_FOUND,
+                        format!("Workspace '{}' not found", input.workspace_id),
+                    )
+                })?
+        };
 
         let provider = self.registry.get(&input.provider)?;
 
@@ -131,7 +136,8 @@ impl SessionManager {
         let fallback_title = extract_fallback_title(&input.initial_prompt);
 
         let task_id = Ulid::generate().to_string();
-        let (cwd, worktree) = if input.use_worktree {
+        let use_worktree = !is_scratch && input.use_worktree;
+        let (cwd, worktree) = if use_worktree {
             let title_hint = explicit_title.as_deref().or(fallback_title.as_deref());
             let prepared = self
                 .worktrees
@@ -1228,7 +1234,7 @@ impl SessionManager {
     }
 
     async fn notify_same_dir_conflict(&self, task: &Task, turn_id: &str) {
-        if task.worktree.is_some() {
+        if task.worktree.is_some() || task.workspace_id == SCRATCH_WORKSPACE_ID {
             return;
         }
         let Ok(tasks) = self

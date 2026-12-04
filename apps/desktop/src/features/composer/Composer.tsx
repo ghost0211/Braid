@@ -1,13 +1,7 @@
 import type { Task } from "@braid/protocol-ts";
-import { Clock3, Pencil, X } from "lucide-react";
+import { Check, Clock3, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-  Button,
-  Chip,
-  IconButton,
-  ProviderDot,
-  Select,
-} from "../../components/ui";
+import { Button, DropdownMenu, IconButton, Tooltip } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -19,7 +13,14 @@ import {
 import { useTasksStore } from "../../stores/tasks";
 import { useAvailableCommands } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
-import { approvalLabels, effortLabels, useProviderModels } from "./options";
+import { isScratchWorkspace } from "../../stores/workspaces";
+import { ProviderUsageRing } from "../usage/ProviderUsageIndicator";
+import {
+  approvalLabels,
+  effortShortLabels,
+  providerLabel,
+  useProviderModels,
+} from "./options";
 import { PromptEditor } from "./PromptEditor";
 import { emptyDraft, type PromptDraft, promptError } from "./prompt";
 
@@ -32,12 +33,15 @@ interface QueueEditorProps {
 
 function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
   const [draft, setDraft] = useState(item.draft);
+  const workspaceId = isScratchWorkspace(task.workspaceId)
+    ? null
+    : task.workspaceId;
   return (
     <PromptEditor
       label="编辑排队消息"
       submitLabel="保存排队消息"
       kind="edit"
-      workspaceId={task.workspaceId}
+      workspaceId={workspaceId}
       imageSupport={imageSupport}
       commands={commands}
       draft={draft}
@@ -69,12 +73,21 @@ function TaskComposer({ task }: { task: Task }) {
   const canSend = canPrompt(task.status);
   const running = !canSend && task.status !== "failed";
   const editable = !task.archived && task.status !== "failed";
+  const isScratch = isScratchWorkspace(task.workspaceId);
   const model = models.find(({ id }) => id === task.model);
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
+  const canSwitchModel =
+    Boolean(provider?.capabilities.setModel) &&
+    models.length > 0 &&
+    canSend &&
+    !task.archived &&
+    !changingModel &&
+    !queue?.sendingId;
 
   useEffect(() => () => useQueueStore.getState().endEdit(task.id), [task.id]);
 
   async function setModel(value: string) {
+    if (value === task.model) return;
     setChangingModel(true);
     setError("");
     try {
@@ -90,6 +103,11 @@ function TaskComposer({ task }: { task: Task }) {
     if (useQueueStore.getState().enqueue(task.id, next))
       useDraftsStore.getState().clear(task.id, next);
   }
+
+  const providerName = provider ? providerLabel(provider) : task.provider;
+  const modelName = model?.displayName ?? task.model ?? "默认模型";
+  const effortText = task.effort ? effortShortLabels[task.effort] : null;
+  const policyLabel = approvalLabels[task.approvalPolicy];
 
   return (
     <section className="task-composer" aria-label="任务输入">
@@ -166,12 +184,16 @@ function TaskComposer({ task }: { task: Task }) {
       )}
       <PromptEditor
         label="继续输入"
-        placeholder="继续输入，@ 引用文件，/ 使用命令"
+        placeholder={
+          isScratch
+            ? "继续对话，/ 使用命令"
+            : "继续输入，@ 引用文件，/ 使用命令"
+        }
         submitLabel="发送消息"
         kind="task"
         draft={draft}
         update={(change) => useDraftsStore.getState().update(task.id, change)}
-        workspaceId={task.workspaceId}
+        workspaceId={isScratch ? null : task.workspaceId}
         imageSupport={imageSupport}
         commands={commands}
         disabled={!editable || changingModel}
@@ -189,43 +211,76 @@ function TaskComposer({ task }: { task: Task }) {
               }
             : undefined
         }
-        controls={
+        leftControls={
+          <Tooltip
+            content={
+              task.approvalPolicy === "fullAuto"
+                ? "全自动模式：所有操作将自动执行（创建会话时设定）"
+                : `审批策略：${policyLabel}（创建会话时设定）`
+            }
+            side="top"
+          >
+            <span
+              className="prompt-ghost-text prompt-policy-label"
+              data-policy={task.approvalPolicy}
+            >
+              {task.approvalPolicy === "fullAuto" && (
+                <span className="prompt-policy-dot" aria-hidden="true" />
+              )}
+              {policyLabel}
+            </span>
+          </Tooltip>
+        }
+        rightControls={
           <>
-            <Chip className="prompt-meta">
-              <ProviderDot provider={task.provider} />{" "}
-              {provider?.displayName ?? task.provider}
-            </Chip>
-            {provider?.capabilities.setModel && models.length ? (
-              <Select
-                label="模型"
-                placeholder={task.model ?? "默认模型"}
-                options={models.map(({ id, displayName }) => ({
-                  value: id,
-                  label: displayName,
-                }))}
-                value={model?.id ?? ""}
-                onValueChange={(value) => void setModel(value)}
-                disabled={
-                  !canSend ||
-                  task.archived ||
-                  changingModel ||
-                  Boolean(queue?.sendingId)
-                }
-              />
+            <ProviderUsageRing activeProviderId={task.provider} />
+            {provider?.capabilities.setModel && models.length > 0 ? (
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-ghost-trigger prompt-model-trigger"
+                    aria-label="切换模型"
+                    disabled={!canSwitchModel}
+                  >
+                    <span className="prompt-model-name">
+                      {providerName} · {modelName}
+                    </span>
+                    {effortText && (
+                      <span className="prompt-model-effort">{effortText}</span>
+                    )}
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Content align="end" side="top" sideOffset={8}>
+                  <DropdownMenu.Label className="ui-menu-label">
+                    {providerName} 模型
+                  </DropdownMenu.Label>
+                  {models.map((item) => (
+                    <DropdownMenu.Item
+                      key={item.id}
+                      className="ui-menu-item"
+                      onSelect={() => void setModel(item.id)}
+                    >
+                      <span>{item.displayName}</span>
+                      {item.id === (model?.id ?? task.model) && (
+                        <Check size={14} className="prompt-menu-check" />
+                      )}
+                    </DropdownMenu.Item>
+                  ))}
+                </DropdownMenu.Content>
+              </DropdownMenu.Root>
             ) : (
-              <Chip
-                className="prompt-meta"
-                title="模型由当前任务使用的 Provider 设置"
-              >
-                {model?.displayName ?? task.model ?? "默认模型"}
-              </Chip>
+              <Tooltip content="当前会话模型与思考强度" side="top">
+                <span className="prompt-ghost-text prompt-model-trigger">
+                  <span className="prompt-model-name">
+                    {providerName} · {modelName}
+                  </span>
+                  {effortText && (
+                    <span className="prompt-model-effort">{effortText}</span>
+                  )}
+                </span>
+              </Tooltip>
             )}
-            <Chip className="prompt-meta" title="创建任务时设置强度">
-              强度 {task.effort ? effortLabels[task.effort] : "默认"}
-            </Chip>
-            <Chip className="prompt-meta" title="创建任务时设置审批策略">
-              {approvalLabels[task.approvalPolicy]}
-            </Chip>
           </>
         }
       />
