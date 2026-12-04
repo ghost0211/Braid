@@ -1,27 +1,54 @@
+use std::sync::Arc;
+
 use braid_core::error::Result;
-use braid_protocol::{ModelInfo, ProviderId, ProviderInfo, ProviderUsage};
+use braid_protocol::{ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage};
+use tauri::State;
 
-use super::not_implemented;
+use crate::state::AppState;
 
 #[tauri::command]
-pub(super) fn provider_list() -> Result<Vec<ProviderInfo>> {
-    not_implemented("provider_list")
+pub(super) async fn provider_list(state: State<'_, Arc<AppState>>) -> Result<Vec<ProviderInfo>> {
+    state.core().provider_list().await
 }
 
 #[tauri::command]
-pub(super) fn provider_probe(provider_id: ProviderId) -> Result<ProviderInfo> {
-    not_implemented("provider_probe")
+pub(super) async fn provider_probe(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+) -> Result<ProviderInfo> {
+    state.core().provider_probe(&provider_id).await
 }
 
 #[tauri::command]
-pub(super) fn provider_models(
+pub(super) async fn provider_models(
+    state: State<'_, Arc<AppState>>,
     provider_id: ProviderId,
     refresh: Option<bool>,
 ) -> Result<Vec<ModelInfo>> {
-    not_implemented("provider_models")
+    state.core().provider_models(&provider_id, refresh).await
 }
 
 #[tauri::command]
-pub(super) fn provider_usage(provider_id: ProviderId) -> Result<Option<ProviderUsage>> {
-    not_implemented("provider_usage")
+pub(super) async fn provider_usage(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+) -> Result<Option<ProviderUsage>> {
+    state.core().provider_usage(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_config_get(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+) -> Result<ProviderConfig> {
+    state.provider_config_get(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_config_set(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+    config: ProviderConfig,
+) -> Result<ProviderConfig> {
+    state.provider_config_set(&provider_id, config).await
 }

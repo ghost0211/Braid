@@ -1,28 +1,16 @@
 import type {
+  ProviderConfig,
+  ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
+  ProviderProcessMode,
   ProviderStatus,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
-import { isMockApi } from "../../lib/ipc";
+import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 
-/** Process execution mode persisted under provider_configs.config_json.processMode. */
-export type ProviderProcessMode = "shared" | "perTask";
-
-/** Key-value environment override stored in provider_configs.config_json.env. */
-export interface ProviderEnvEntry {
-  key: string;
-  value: string;
-}
-
-/** Local representation of a row in the provider_configs table. */
-export interface ProviderConfig {
-  processMode: ProviderProcessMode;
-  executable: string | null;
-  extraArgs: string[];
-  env: ProviderEnvEntry[];
-}
+export type { ProviderConfig, ProviderEnvEntry, ProviderProcessMode };
 
 const PROVIDER_CONFIGS_KEY = "braid:provider-configs";
 
@@ -165,13 +153,14 @@ function sanitizeConfig(raw: unknown): ProviderConfig {
             typeof (item as ProviderEnvEntry).key === "string" &&
             typeof (item as ProviderEnvEntry).value === "string",
         )
-        .map((item) => ({ key: item.key, value: item.value }))
+        .map((item) => ({ key: item.key.trim(), value: item.value }))
+        .filter((item) => item.key.length > 0)
     : [];
   return { processMode, executable, extraArgs, env };
 }
 
 function loadStoredConfigs(): Record<ProviderId, ProviderConfig> {
-  if (typeof localStorage === "undefined") return {};
+  if (!isMockApi || typeof localStorage === "undefined") return {};
   try {
     const raw = localStorage.getItem(PROVIDER_CONFIGS_KEY);
     if (!raw) return {};
@@ -187,8 +176,10 @@ function loadStoredConfigs(): Record<ProviderId, ProviderConfig> {
   }
 }
 
-function persistConfigs(configs: Record<ProviderId, ProviderConfig>): void {
-  if (typeof localStorage === "undefined") return;
+function persistLocalConfigs(
+  configs: Record<ProviderId, ProviderConfig>,
+): void {
+  if (!isMockApi || typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(PROVIDER_CONFIGS_KEY, JSON.stringify(configs));
   } catch {
@@ -196,9 +187,43 @@ function persistConfigs(configs: Record<ProviderId, ProviderConfig>): void {
   }
 }
 
+const pendingWrites = new Map<ProviderId, Promise<void>>();
+const writeGenerations = new Map<ProviderId, number>();
+
+function enqueuePersist(providerId: ProviderId, config: ProviderConfig): void {
+  const gen = (writeGenerations.get(providerId) ?? 0) + 1;
+  writeGenerations.set(providerId, gen);
+  const previous = pendingWrites.get(providerId) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const saved = await api.providerConfigSet(providerId, config);
+      if (writeGenerations.get(providerId) === gen) {
+        useProviderConfigsStore.setState((state) => {
+          const updated = {
+            ...state.configs,
+            [providerId]: sanitizeConfig(saved),
+          };
+          persistLocalConfigs(updated);
+          return { configs: updated };
+        });
+      }
+    })
+    .catch((error) => {
+      console.error(
+        `Could not persist provider config for ${providerId}`,
+        error,
+      );
+    });
+  pendingWrites.set(providerId, next);
+}
+
 interface ProviderConfigsState {
   configs: Record<ProviderId, ProviderConfig>;
+  loaded: Record<ProviderId, boolean>;
   getConfig: (providerId: ProviderId) => ProviderConfig;
+  loadConfig: (providerId: ProviderId) => Promise<ProviderConfig>;
+  loadConfigs: (providerIds: ProviderId[]) => Promise<void>;
   updateConfig: (
     providerId: ProviderId,
     patch: Partial<ProviderConfig>,
@@ -207,25 +232,58 @@ interface ProviderConfigsState {
 }
 
 /**
- * Local state backing provider_configs.config_json until WP-14 exposes
- * provider_config_get / provider_config_set IPC commands.
+ * Zustand store backed by `provider_config_get` / `provider_config_set` IPC commands
+ * (`provider_configs.config_json` in SQLite on desktop, localStorage mirror in mock mode).
  */
 export const useProviderConfigsStore = create<ProviderConfigsState>(
   (set, get) => ({
     configs: loadStoredConfigs(),
+    loaded: {},
     getConfig: (providerId) =>
       get().configs[providerId] ?? defaultProviderConfig,
+    loadConfig: async (providerId) => {
+      const startGen = writeGenerations.get(providerId) ?? 0;
+      const remote = sanitizeConfig(await api.providerConfigGet(providerId));
+      // Do not overwrite an optimistic local edit that started while loading.
+      if ((writeGenerations.get(providerId) ?? 0) === startGen) {
+        set((state) => {
+          const next = { ...state.configs, [providerId]: remote };
+          persistLocalConfigs(next);
+          return {
+            configs: next,
+            loaded: { ...state.loaded, [providerId]: true },
+          };
+        });
+        return remote;
+      }
+      set((state) => ({
+        loaded: { ...state.loaded, [providerId]: true },
+      }));
+      return get().configs[providerId] ?? remote;
+    },
+    loadConfigs: async (providerIds) => {
+      await Promise.all(
+        providerIds.map((providerId) =>
+          get()
+            .loadConfig(providerId)
+            .catch(() => undefined),
+        ),
+      );
+    },
     updateConfig: (providerId, patch) => {
       const current = get().configs[providerId] ?? defaultProviderConfig;
       const merged = sanitizeConfig({ ...current, ...patch });
       const next = { ...get().configs, [providerId]: merged };
       set({ configs: next });
-      persistConfigs(next);
+      persistLocalConfigs(next);
+      enqueuePersist(providerId, merged);
       return merged;
     },
     resetAll: () => {
-      set({ configs: {} });
-      persistConfigs({});
+      pendingWrites.clear();
+      writeGenerations.clear();
+      set({ configs: {}, loaded: {} });
+      persistLocalConfigs({});
     },
   }),
 );

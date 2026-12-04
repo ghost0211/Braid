@@ -46,6 +46,10 @@ export const tauriApi: BraidApi = {
   providerModels: (providerId, refresh) =>
     invoke("provider_models", { providerId, refresh }),
   providerUsage: (providerId) => invoke("provider_usage", { providerId }),
+  providerConfigGet: (providerId) =>
+    invoke("provider_config_get", { providerId }),
+  providerConfigSet: (providerId, config) =>
+    invoke("provider_config_set", { providerId, config }),
 
   workspaceList: () => invoke("workspace_list"),
   workspaceAdd: (path) => invoke("workspace_add", { path }),
@@ -93,6 +97,9 @@ export const tauriApi: BraidApi = {
   settingsSet: (settings) => invoke("settings_set", { settings }),
 
   diagnosticsRawLog: (taskId) => invoke("diagnostics_raw_log", { taskId }),
+  diagnosticsPaths: () => invoke("diagnostics_paths"),
+  diagnosticsOpenDir: (target) => invoke("diagnostics_open_dir", { target }),
+  diagnosticsExport: () => invoke("diagnostics_export"),
 
   terminalOpen: (taskId, cols, rows, onOutput) =>
     invoke("terminal_open", {
@@ -113,3 +120,16 @@ export const tauriApi: BraidApi = {
     subscribe("braid://provider-updated", callback),
   onNotification: (callback) => subscribe("braid://notification", callback),
 };
+
+interface TauriDebugWindow extends Window {
+  api?: BraidApi;
+}
+
+if (
+  import.meta.env?.DEV &&
+  typeof window !== "undefined" &&
+  "__TAURI_INTERNALS__" in window &&
+  window.__TAURI_INTERNALS__ !== undefined
+) {
+  (window as TauriDebugWindow).api = tauriApi;
+}

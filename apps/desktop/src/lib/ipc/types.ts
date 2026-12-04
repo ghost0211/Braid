@@ -1,6 +1,8 @@
 import type {
   ContentBlock,
   CreateTaskInput,
+  DiagnosticsDirTarget,
+  DiagnosticsPaths,
   FileDiff,
   FileDiffSummary,
   FileReadResult,
@@ -9,6 +11,7 @@ import type {
   ModelInfo,
   Notification,
   PendingApproval,
+  ProviderConfig,
   ProviderId,
   ProviderInfo,
   ProviderUsage,
@@ -43,6 +46,11 @@ export interface BraidApi {
     refresh?: boolean,
   ): Promise<ModelInfo[]>;
   providerUsage(providerId: ProviderId): Promise<ProviderUsage | null>;
+  providerConfigGet(providerId: ProviderId): Promise<ProviderConfig>;
+  providerConfigSet(
+    providerId: ProviderId,
+    config: ProviderConfig,
+  ): Promise<ProviderConfig>;
 
   workspaceList(): Promise<Workspace[]>;
   workspaceAdd(path: string): Promise<Workspace>;
@@ -97,6 +105,9 @@ export interface BraidApi {
   settingsSet(settings: Settings): Promise<Settings>;
 
   diagnosticsRawLog(taskId: TaskId): Promise<string>;
+  diagnosticsPaths(): Promise<DiagnosticsPaths>;
+  diagnosticsOpenDir(target: DiagnosticsDirTarget): Promise<void>;
+  diagnosticsExport(): Promise<string>;
 
   terminalOpen(
     taskId: TaskId,

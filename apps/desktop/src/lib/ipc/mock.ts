@@ -1,6 +1,8 @@
 import type {
   ContentBlock,
   CreateTaskInput,
+  DiagnosticsDirTarget,
+  DiagnosticsPaths,
   DiffStats,
   FileChangeKind,
   FileDiff,
@@ -11,6 +13,8 @@ import type {
   Notification,
   PendingApproval,
   PermissionOption,
+  ProviderConfig,
+  ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
   Settings,
@@ -66,6 +70,92 @@ interface MockDebugWindow extends Window {
 }
 
 const SETTINGS_STORAGE_KEY = "braid:mock:settings";
+const PROVIDER_CONFIGS_STORAGE_KEY = "braid:provider-configs";
+
+const MOCK_DIAGNOSTICS_PATHS: DiagnosticsPaths = {
+  dataDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid",
+  logsDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs",
+  rawLogsDir: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs\\raw",
+};
+
+function defaultProviderConfig(): ProviderConfig {
+  return {
+    processMode: "shared",
+    executable: null,
+    extraArgs: [],
+    env: [],
+  };
+}
+
+function sanitizeProviderConfig(raw: unknown): ProviderConfig {
+  if (!raw || typeof raw !== "object") {
+    return defaultProviderConfig();
+  }
+  const record = raw as Record<string, unknown>;
+  const processMode = record.processMode === "perTask" ? "perTask" : "shared";
+  const executable =
+    typeof record.executable === "string" && record.executable.trim().length > 0
+      ? record.executable.trim()
+      : null;
+  const extraArgs = Array.isArray(record.extraArgs)
+    ? record.extraArgs
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    : [];
+  const env = Array.isArray(record.env)
+    ? record.env
+        .filter(
+          (item): item is ProviderEnvEntry =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as ProviderEnvEntry).key === "string" &&
+            typeof (item as ProviderEnvEntry).value === "string",
+        )
+        .map((item) => ({ key: item.key.trim(), value: item.value }))
+        .filter((item) => item.key.length > 0)
+    : [];
+  return { processMode, executable, extraArgs, env };
+}
+
+function loadPersistedProviderConfigs(): Map<ProviderId, ProviderConfig> {
+  const result = new Map<ProviderId, ProviderConfig>();
+  if (import.meta.env?.MODE !== "mock" || typeof localStorage === "undefined") {
+    return result;
+  }
+  try {
+    const raw = localStorage.getItem(PROVIDER_CONFIGS_STORAGE_KEY);
+    if (!raw) {
+      return result;
+    }
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return result;
+    }
+    for (const [id, value] of Object.entries(parsed)) {
+      result.set(id, sanitizeProviderConfig(value));
+    }
+  } catch {
+    // Ignore corrupt localStorage entries in browser mock mode.
+  }
+  return result;
+}
+
+function savePersistedProviderConfigs(
+  configs: Map<ProviderId, ProviderConfig>,
+): void {
+  if (import.meta.env?.MODE !== "mock" || typeof localStorage === "undefined") {
+    return;
+  }
+  try {
+    localStorage.setItem(
+      PROVIDER_CONFIGS_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(configs.entries())),
+    );
+  } catch {
+    // Ignore quota / privacy storage errors in browser mock mode.
+  }
+}
 
 function makeError(code: string, message: string): BraidError {
   return { code, message };
@@ -286,6 +376,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const usedItemIdsByTask = new Map<TaskId, Set<string>>();
   const activeTurns = new Map<TaskId, ActiveTurnControl>();
   const terminals = new Map<TerminalId, MockTerminal>();
+  const providerConfigs = loadPersistedProviderConfigs();
   let settings = loadPersistedSettings(seed.settings);
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
@@ -891,6 +982,27 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(seed.usageByProvider[providerId] ?? null);
     },
 
+    providerConfigGet: async (providerId) => {
+      const id = providerId.trim();
+      if (id.length === 0) {
+        throw makeError("invalid_path", "Provider ID cannot be empty");
+      }
+      return structuredClone(
+        providerConfigs.get(id) ?? defaultProviderConfig(),
+      );
+    },
+
+    providerConfigSet: async (providerId, config) => {
+      const id = providerId.trim();
+      if (id.length === 0) {
+        throw makeError("invalid_path", "Provider ID cannot be empty");
+      }
+      const sanitized = sanitizeProviderConfig(config);
+      providerConfigs.set(id, sanitized);
+      savePersistedProviderConfigs(providerConfigs);
+      return structuredClone(sanitized);
+    },
+
     workspaceList: async () =>
       [...workspaces.values()].map((item) => structuredClone(item)),
 
@@ -1347,8 +1459,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     diagnosticsRawLog: async (taskId) => {
       requireTask(taskId);
-      return `C:\\Users\\demo\\AppData\\Roaming\\Braid\\logs\\raw\\${taskId}.jsonl`;
+      return `${MOCK_DIAGNOSTICS_PATHS.rawLogsDir}\\${taskId}.jsonl`;
     },
+
+    diagnosticsPaths: async () => structuredClone(MOCK_DIAGNOSTICS_PATHS),
+
+    diagnosticsOpenDir: async (target: DiagnosticsDirTarget) => {
+      const dir =
+        target === "logs"
+          ? MOCK_DIAGNOSTICS_PATHS.logsDir
+          : MOCK_DIAGNOSTICS_PATHS.dataDir;
+      emitNotification({
+        kind: "info",
+        taskId: "",
+        message: `模拟打开${target === "logs" ? "日志" : "数据"}目录：${dir}`,
+      });
+    },
+
+    diagnosticsExport: async () =>
+      `${MOCK_DIAGNOSTICS_PATHS.logsDir}\\diagnostics-mock.json`,
 
     terminalOpen: async (taskId, cols, rows, onOutput) => {
       const task = requireTask(taskId);

@@ -26,7 +26,7 @@ use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPo
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
 use braid_protocol::{ApprovalPolicy, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, TaskEvent};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use tracing::{debug, warn};
 
@@ -100,7 +100,7 @@ impl AgyConfig {
 
 /// [`AcpFlavor`] implementation for Antigravity CLI (`agy`).
 pub struct AgyFlavor {
-    config: AgyConfig,
+    config: RwLock<AgyConfig>,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
 }
 
@@ -119,14 +119,20 @@ impl AgyFlavor {
     /// Creates an [`AgyFlavor`] with custom [`AgyConfig`].
     pub fn with_config(config: AgyConfig) -> Self {
         Self {
-            config,
+            config: RwLock::new(config),
             cached_models: Mutex::new(None),
         }
     }
 
-    /// Returns a reference to this flavor's configuration.
-    pub fn config(&self) -> &AgyConfig {
-        &self.config
+    /// Returns a snapshot of this flavor's current configuration.
+    pub fn config(&self) -> AgyConfig {
+        self.config.read().clone()
+    }
+
+    /// Replaces this flavor's runtime configuration and clears cached models.
+    pub fn set_config(&self, config: AgyConfig) {
+        *self.config.write() = config;
+        self.clear_model_cache();
     }
 
     /// Returns cached models populated by a previous [`Self::probe`] or
@@ -142,7 +148,8 @@ impl AgyFlavor {
 
     /// Bypasses cache, runs `agy models`, and updates the in-memory model cache.
     pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
-        let models = fetch_agy_models(&self.config).await?;
+        let config = self.config();
+        let models = fetch_agy_models(&config).await?;
         *self.cached_models.lock() = Some(models.clone());
         Ok(models)
     }
@@ -200,7 +207,8 @@ impl AcpFlavor for AgyFlavor {
     }
 
     fn launch(&self, spec: &SessionSpec) -> AcpLaunch {
-        build_launch(&self.config, spec)
+        let config = self.config();
+        build_launch(&config, spec)
     }
 
     fn env_remove(&self, _spec: &SessionSpec) -> Vec<String> {
@@ -208,7 +216,8 @@ impl AcpFlavor for AgyFlavor {
     }
 
     async fn probe(&self) -> ProviderInfo {
-        let outcome = probe_agy(&self.config).await;
+        let config = self.config();
+        let outcome = probe_agy(&config).await;
         if let Some(models) = outcome.models {
             *self.cached_models.lock() = Some(models);
         }
@@ -406,5 +415,32 @@ mod tests {
             target_mode_for_spec(&spec_with(ApprovalPolicy::FullAuto, Some("plan"))),
             MODE_PLAN
         );
+    }
+
+    #[test]
+    fn set_config_updates_launch_and_clears_model_cache() {
+        let flavor = AgyFlavor::new();
+        *flavor.cached_models.lock() = Some(vec![ModelInfo {
+            id: "test-model".into(),
+            display_name: "Test".into(),
+            efforts: vec![],
+            is_default: true,
+        }]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let custom_exe = dir.path().join("custom-agy.exe");
+        flavor.set_config(
+            AgyConfig::new()
+                .with_executable(&custom_exe)
+                .with_log_dir(dir.path())
+                .with_extra_args(vec!["--verbose".into()])
+                .with_env(vec![("BRAID_TEST".into(), "1".into())]),
+        );
+
+        assert!(flavor.cached_models().is_none());
+        let launch = flavor.launch(&spec_with(ApprovalPolicy::Ask, None));
+        assert_eq!(launch.program, custom_exe);
+        assert!(launch.args.iter().any(|arg| arg == "--verbose"));
+        assert_eq!(launch.env, vec![("BRAID_TEST".into(), "1".into())]);
     }
 }

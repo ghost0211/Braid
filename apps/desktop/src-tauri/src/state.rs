@@ -1,0 +1,763 @@
+//! Desktop application state, startup assembly, provider configuration injection,
+//! diagnostics export, and graceful shutdown coordination.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
+
+use braid_acp::{AcpPoolConfig, ProcessMode};
+use braid_core::BraidCore;
+use braid_core::error::{BraidError, Result};
+use braid_core::provider::Provider;
+use braid_git::Git;
+use braid_protocol::{
+    DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+};
+use braid_provider_agy::{
+    AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
+};
+use braid_provider_mock::MockProvider;
+use braid_store::Store;
+use serde_json::json;
+use tracing::{info, warn};
+
+use crate::logging::{utc_timestamp_compact, utc_timestamp_iso};
+
+/// Budget for shutting down active sessions and flushing EventBus on app exit.
+const CORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_800);
+/// Budget for draining and terminating pooled ACP child processes on app exit.
+const POOL_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_200);
+
+/// Managed desktop application state shared across all Tauri commands and lifecycle hooks.
+pub(crate) struct AppState {
+    core: Arc<BraidCore>,
+    agy_provider: Arc<AgyProvider>,
+    shutdown_started: AtomicBool,
+    shutdown_completed: AtomicBool,
+}
+
+impl AppState {
+    /// Runs the WP-14 startup assembly sequence against an opened [`Store`]:
+    ///
+    /// 1. Ensure log directories exist & apply best-effort raw log retention cleanup.
+    /// 2. Detect the system Git executable.
+    /// 3. Load persisted `agy` configuration (`provider_configs.config_json`) and build `AgyProvider`.
+    /// 4. Construct `BraidCore` and register `agy` (plus `mock` in debug builds or when enabled).
+    /// 5. Recover any tasks interrupted before the previous exit (`Starting`/`Running`/`AwaitingApproval` -> `Disconnected`).
+    pub(crate) async fn initialize(store: Store) -> Result<Self> {
+        let paths = store.paths().clone();
+        ensure_dir(&paths.logs()).await?;
+        ensure_dir(&paths.raw_logs()).await?;
+
+        cleanup_expired_raw_logs(&store).await;
+
+        let git = match Git::detect().await {
+            Ok(git) => {
+                info!("Git detected for desktop runtime");
+                Some(git)
+            }
+            Err(err) => {
+                warn!(error = %err, "Git executable not detected; Git features will be unavailable");
+                None
+            }
+        };
+
+        let agy_config = load_provider_config(&store, AGY_PROVIDER_ID).await?;
+        let (flavor_cfg, pool_mode) = to_agy_settings(&agy_config, &paths.logs());
+        let pool_cfg = AcpPoolConfig {
+            process_mode: pool_mode,
+            ..AcpPoolConfig::default()
+        };
+        let agy_provider = Arc::new(agy_provider_with_config(flavor_cfg, pool_cfg));
+
+        let core = Arc::new(BraidCore::with_git(store.clone(), git));
+        core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
+
+        let mut registered_providers = vec![AGY_PROVIDER_ID];
+        if should_register_mock(&store).await {
+            let mock = Arc::new(MockProvider::new());
+            core.register_provider(mock as Arc<dyn Provider>);
+            registered_providers.push(braid_provider_mock::PROVIDER_ID);
+        }
+
+        match core.recover_interrupted_tasks().await {
+            Ok(recovered) if !recovered.is_empty() => {
+                info!(
+                    count = recovered.len(),
+                    "Recovered interrupted tasks from previous session as Disconnected"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(error = %err, "Failed to recover interrupted tasks during startup");
+            }
+        }
+
+        info!(
+            data_dir = %paths.data_dir().display(),
+            providers = ?registered_providers,
+            agy_process_mode = ?agy_config.process_mode,
+            "Braid desktop state initialized"
+        );
+
+        Ok(Self {
+            core,
+            agy_provider,
+            shutdown_started: AtomicBool::new(false),
+            shutdown_completed: AtomicBool::new(false),
+        })
+    }
+
+    /// Returns the underlying [`BraidCore`] facade.
+    pub(crate) fn core(&self) -> &Arc<BraidCore> {
+        &self.core
+    }
+
+    /// Reads persisted per-provider configuration (`provider_configs.config_json`).
+    pub(crate) async fn provider_config_get(&self, provider_id: &str) -> Result<ProviderConfig> {
+        let id = normalize_provider_id(provider_id)?;
+        load_provider_config(self.core.store(), id).await
+    }
+
+    /// Saves per-provider configuration to SQLite and applies runtime updates to live providers.
+    pub(crate) async fn provider_config_set(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+    ) -> Result<ProviderConfig> {
+        let id = normalize_provider_id(provider_id)?;
+        let sanitized = sanitize_provider_config(config);
+        let value = serde_json::to_value(&sanitized).map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("Failed to serialize provider config: {err}"),
+            )
+        })?;
+
+        self.core
+            .store()
+            .provider_configs()
+            .set(id, &value)
+            .await
+            .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+
+        if id == AGY_PROVIDER_ID {
+            let (flavor_cfg, pool_mode) =
+                to_agy_settings(&sanitized, &self.core.store().paths().logs());
+            self.agy_provider.flavor().set_config(flavor_cfg);
+            self.agy_provider.set_process_mode(pool_mode);
+            // Re-registering in-place clears stale probe/model caches in ProviderRegistry.
+            self.core
+                .register_provider(Arc::clone(&self.agy_provider) as Arc<dyn Provider>);
+            info!(
+                process_mode = ?sanitized.process_mode,
+                has_custom_executable = sanitized.executable.is_some(),
+                extra_arg_count = sanitized.extra_args.len(),
+                env_count = sanitized.env.len(),
+                "Applied updated provider_configs to AgyProvider"
+            );
+        }
+
+        Ok(sanitized)
+    }
+
+    /// Returns real platform data, logs, and raw protocol log paths.
+    pub(crate) fn diagnostics_paths(&self) -> DiagnosticsPaths {
+        let paths = self.core.store().paths();
+        DiagnosticsPaths {
+            data_dir: paths.data_dir().to_string_lossy().into_owned(),
+            logs_dir: paths.logs().to_string_lossy().into_owned(),
+            raw_logs_dir: paths.raw_logs().to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Resolves the absolute directory path for [`DiagnosticsDirTarget`].
+    pub(crate) fn diagnostics_dir_path(&self, target: DiagnosticsDirTarget) -> PathBuf {
+        let paths = self.core.store().paths();
+        match target {
+            DiagnosticsDirTarget::Data => paths.data_dir().to_path_buf(),
+            DiagnosticsDirTarget::Logs => paths.logs(),
+        }
+    }
+
+    /// Writes a sanitized diagnostic summary JSON file inside `<logs_dir>` and returns its path.
+    ///
+    /// Strictly excludes credentials, environment variable values, and user prompt transcripts.
+    pub(crate) async fn diagnostics_export(&self) -> Result<String> {
+        let paths = self.diagnostics_paths();
+        let logs_dir = self.core.store().paths().logs();
+        ensure_dir(&logs_dir).await?;
+
+        let settings = self.core.settings_get().await?;
+        let workspaces = self.core.workspace_list().await?;
+        let tasks = self.core.task_list(None).await?;
+        let providers = self.core.provider_list().await?;
+        let agy_cfg = self.provider_config_get(AGY_PROVIDER_ID).await?;
+
+        let log_files = list_log_filenames(&logs_dir);
+        let now = SystemTime::now();
+        let filename = format!("diagnostics-{}.json", utc_timestamp_compact(now));
+        let export_path = logs_dir.join(filename);
+
+        let payload = json!({
+            "exportedAt": utc_timestamp_iso(now),
+            "appVersion": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "paths": paths,
+            "settings": settings,
+            "workspaceCount": workspaces.len(),
+            "taskCount": tasks.len(),
+            "providers": providers.iter().map(|p| json!({
+                "id": p.id,
+                "displayName": p.display_name,
+                "status": p.status,
+                "version": p.version,
+                "executable": p.executable,
+                "capabilities": p.capabilities,
+                "statusDetail": p.status_detail,
+            })).collect::<Vec<_>>(),
+            "agyConfigSummary": {
+                "processMode": agy_cfg.process_mode,
+                "hasCustomExecutable": agy_cfg.executable.is_some(),
+                "extraArgCount": agy_cfg.extra_args.len(),
+                "envEntryCount": agy_cfg.env.len(),
+            },
+            "logFiles": log_files,
+        });
+
+        let formatted = serde_json::to_string_pretty(&payload).map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("Failed to format diagnostics report: {err}"),
+            )
+        })?;
+
+        tokio::fs::write(&export_path, formatted)
+            .await
+            .map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!(
+                        "Failed to write diagnostics report '{}': {err}",
+                        export_path.display()
+                    ),
+                )
+            })?;
+
+        let path_str = export_path.to_string_lossy().into_owned();
+        info!(path = %path_str, "Exported sanitized diagnostics summary");
+        Ok(path_str)
+    }
+
+    /// Marks shutdown as started, returning `true` only for the first caller.
+    pub(crate) fn try_begin_shutdown(&self) -> bool {
+        !self.shutdown_started.swap(true, Ordering::AcqRel)
+    }
+
+    /// Returns `true` once shutdown has completed.
+    pub(crate) fn is_shutdown_completed(&self) -> bool {
+        self.shutdown_completed.load(Ordering::Acquire)
+    }
+
+    /// Gracefully shuts down active sessions (`core.shutdown()`) and then drains the
+    /// `AgyProvider` process pool (`agy_provider.shutdown_pool()`) within a combined 3s cap.
+    pub(crate) async fn run_shutdown(&self) {
+        info!("Shutting down Braid desktop runtime (3s cap)");
+
+        if tokio::time::timeout(CORE_SHUTDOWN_TIMEOUT, self.core.shutdown())
+            .await
+            .is_err()
+        {
+            warn!(
+                timeout_ms = CORE_SHUTDOWN_TIMEOUT.as_millis() as u64,
+                "BraidCore::shutdown timed out; continuing to provider pool teardown"
+            );
+        }
+
+        if tokio::time::timeout(POOL_SHUTDOWN_TIMEOUT, self.agy_provider.shutdown_pool())
+            .await
+            .is_err()
+        {
+            warn!(
+                timeout_ms = POOL_SHUTDOWN_TIMEOUT.as_millis() as u64,
+                "AgyProvider::shutdown_pool timed out"
+            );
+        }
+
+        self.shutdown_completed.store(true, Ordering::Release);
+        info!("Braid desktop shutdown complete");
+    }
+}
+
+fn normalize_provider_id(provider_id: &str) -> Result<&str> {
+    let trimmed = provider_id.trim();
+    if trimmed.is_empty() {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "Provider ID cannot be empty",
+        ));
+    }
+    Ok(trimmed)
+}
+
+/// Normalizes user-provided [`ProviderConfig`] fields before persisting or applying.
+pub(crate) fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig {
+    let executable = config
+        .executable
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let extra_args = config
+        .extra_args
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let env = config
+        .env
+        .into_iter()
+        .filter_map(|entry| {
+            let key = entry.key.trim().to_owned();
+            if key.is_empty() {
+                None
+            } else {
+                Some(ProviderEnvEntry {
+                    key,
+                    value: entry.value,
+                })
+            }
+        })
+        .collect();
+
+    ProviderConfig {
+        process_mode: config.process_mode,
+        executable,
+        extra_args,
+        env,
+    }
+}
+
+/// Converts persisted [`ProviderConfig`] into [`AgyConfig`] and [`ProcessMode`].
+pub(crate) fn to_agy_settings(
+    config: &ProviderConfig,
+    logs_dir: &Path,
+) -> (AgyConfig, ProcessMode) {
+    let mut agy = AgyConfig::new().with_log_dir(logs_dir.to_path_buf());
+    if let Some(exe) = &config.executable {
+        agy = agy.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        agy = agy.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        agy = agy.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+
+    let mode = match config.process_mode {
+        ProviderProcessMode::Shared => ProcessMode::Shared,
+        ProviderProcessMode::PerTask => ProcessMode::PerTask,
+    };
+    (agy, mode)
+}
+
+async fn load_provider_config(store: &Store, provider_id: &str) -> Result<ProviderConfig> {
+    let raw = store
+        .provider_configs()
+        .get(provider_id)
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+
+    let Some(value) = raw else {
+        return Ok(ProviderConfig::default());
+    };
+
+    match serde_json::from_value::<ProviderConfig>(value) {
+        Ok(parsed) => Ok(sanitize_provider_config(parsed)),
+        Err(err) => {
+            warn!(
+                provider_id = %provider_id,
+                error = %err,
+                "Stored provider_configs.config_json had unexpected shape; falling back to defaults"
+            );
+            Ok(ProviderConfig::default())
+        }
+    }
+}
+
+async fn should_register_mock(store: &Store) -> bool {
+    if env_flag_enabled("BRAID_DISABLE_MOCK") {
+        return false;
+    }
+    if cfg!(debug_assertions) || env_flag_enabled("BRAID_ENABLE_MOCK") {
+        return true;
+    }
+    matches!(
+        store
+            .provider_configs()
+            .get(braid_provider_mock::PROVIDER_ID)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|val| val.get("enabled").and_then(|v| v.as_bool())),
+        Some(true)
+    )
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        let trimmed = value.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+async fn ensure_dir(dir: &Path) -> Result<()> {
+    tokio::fs::create_dir_all(dir).await.map_err(|err| {
+        BraidError::new(
+            BraidError::INTERNAL,
+            format!("Failed to create directory '{}': {err}", dir.display()),
+        )
+    })
+}
+
+async fn cleanup_expired_raw_logs(store: &Store) {
+    let retention_days = match store.settings().get().await {
+        Ok(settings) => settings.raw_log_retention_days,
+        Err(_) => return,
+    };
+    if retention_days == 0 {
+        return;
+    }
+
+    let raw_dir = store.paths().raw_logs();
+    let max_age = Duration::from_secs(u64::from(retention_days) * 86_400);
+    let now = SystemTime::now();
+
+    let Ok(entries) = fs::read_dir(&raw_dir) else {
+        return;
+    };
+
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).is_ok_and(|age| age > max_age)
+            && fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        info!(
+            removed,
+            retention_days, "Cleaned up expired raw protocol logs"
+        );
+    }
+}
+
+fn list_log_filenames(logs_dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(logs_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".log") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use braid_protocol::{ApprovalPolicy, CreateTaskInput, ProviderStatus};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn initializes_injects_provider_config_and_exports_sanitized_diagnostics() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+
+        let state = AppState::initialize(store).await.unwrap();
+
+        // Default agy config is shared with no overrides.
+        let initial = state.provider_config_get("agy").await.unwrap();
+        assert_eq!(initial, ProviderConfig::default());
+
+        // Update agy config with a nonexistent executable, perTask mode, extra args, and secret env.
+        let fake_exe = data_dir.path().join("missing-agy").join("agy.exe");
+        let saved = state
+            .provider_config_set(
+                "agy",
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(format!("  {}  ", fake_exe.display())),
+                    extra_args: vec![" --verbose ".into(), "".into()],
+                    env: vec![
+                        ProviderEnvEntry {
+                            key: " SUPER_SECRET_KEY ".into(),
+                            value: "top-secret-value-123".into(),
+                        },
+                        ProviderEnvEntry {
+                            key: "   ".into(),
+                            value: "ignored".into(),
+                        },
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(saved.process_mode, ProviderProcessMode::PerTask);
+        assert_eq!(
+            saved.executable.as_deref(),
+            Some(fake_exe.to_string_lossy().as_ref())
+        );
+        assert_eq!(saved.extra_args, vec!["--verbose"]);
+        assert_eq!(
+            saved.env,
+            vec![ProviderEnvEntry {
+                key: "SUPER_SECRET_KEY".into(),
+                value: "top-secret-value-123".into(),
+            }]
+        );
+
+        // Verify AgyProvider immediately received the new config & pool mode.
+        assert_eq!(
+            state.agy_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        let live_cfg = state.agy_provider.flavor().config();
+        assert_eq!(live_cfg.executable, Some(fake_exe.clone()));
+        assert_eq!(live_cfg.extra_args, vec!["--verbose"]);
+        assert_eq!(
+            live_cfg.env,
+            vec![("SUPER_SECRET_KEY".into(), "top-secret-value-123".into())]
+        );
+
+        // Probing agy with the overridden nonexistent executable reports NotInstalled.
+        let probe = state.core().provider_probe("agy").await.unwrap();
+        assert_eq!(probe.status, ProviderStatus::NotInstalled);
+
+        // Diagnostics paths match the overridden store directory.
+        let diag_paths = state.diagnostics_paths();
+        assert_eq!(PathBuf::from(&diag_paths.data_dir), data_dir.path());
+        assert_eq!(
+            PathBuf::from(&diag_paths.logs_dir),
+            data_dir.path().join("logs")
+        );
+        assert_eq!(
+            PathBuf::from(&diag_paths.raw_logs_dir),
+            data_dir.path().join("logs").join("raw")
+        );
+
+        // Exported diagnostics must NEVER leak env values or keys.
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains("top-secret-value-123"));
+        assert!(!exported.contains("SUPER_SECRET_KEY"));
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["agyConfigSummary"]["processMode"], "perTask");
+        assert_eq!(parsed["agyConfigSummary"]["hasCustomExecutable"], true);
+        assert_eq!(parsed["agyConfigSummary"]["envEntryCount"], 1);
+
+        // Verify MockProvider is registered in debug builds and works through BraidCore.
+        if cfg!(debug_assertions) {
+            let ws_dir = tempfile::tempdir().unwrap();
+            let ws = state
+                .core()
+                .workspace_add(&ws_dir.path().to_string_lossy())
+                .await
+                .unwrap();
+            let task = state
+                .core()
+                .task_create(CreateTaskInput {
+                    workspace_id: ws.id,
+                    provider: "mock".into(),
+                    model: None,
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    use_worktree: false,
+                    title: Some("Bridge Smoke".into()),
+                    initial_prompt: vec![],
+                })
+                .await
+                .unwrap();
+            assert_eq!(task.provider, "mock");
+        }
+
+        // Shutdown completes cleanly and idempotently.
+        assert!(state.try_begin_shutdown());
+        assert!(!state.try_begin_shutdown());
+        state.run_shutdown().await;
+        assert!(state.is_shutdown_completed());
+    }
+
+    #[tokio::test]
+    async fn startup_loads_persisted_provider_config_and_recovers_interrupted_tasks() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let ws_dir = tempfile::tempdir().unwrap();
+        let fake_exe = data_dir.path().join("bin").join("custom-agy.exe");
+
+        // Seed store before desktop startup.
+        {
+            let store = Store::open_in(data_dir.path()).await.unwrap();
+            let persisted = ProviderConfig {
+                process_mode: ProviderProcessMode::PerTask,
+                executable: Some(fake_exe.to_string_lossy().into_owned()),
+                extra_args: vec!["--flag=1".into()],
+                env: vec![ProviderEnvEntry {
+                    key: "CUSTOM_VAR".into(),
+                    value: "ok".into(),
+                }],
+            };
+            store
+                .provider_configs()
+                .set("agy", &serde_json::to_value(&persisted).unwrap())
+                .await
+                .unwrap();
+
+            let ws = braid_protocol::Workspace {
+                id: "ws-1".into(),
+                name: "demo".into(),
+                path: ws_dir.path().to_string_lossy().into_owned(),
+                is_git: false,
+                default_provider: Some("agy".into()),
+                created_at: 1_700_000_000_000,
+            };
+            store.workspaces().insert(&ws).await.unwrap();
+
+            let running_task = braid_protocol::Task {
+                id: "task-interrupted".into(),
+                workspace_id: ws.id,
+                title: "Running before crash".into(),
+                provider: "agy".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                status: braid_protocol::TaskStatus::Running,
+                unread: false,
+                cwd: ws.path,
+                worktree: None,
+                provider_session_id: Some("sess-1".into()),
+                diff_stats: braid_protocol::DiffStats {
+                    files: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                pinned: false,
+                archived: false,
+                created_at: 1_700_000_000_000,
+                updated_at: 1_700_000_000_000,
+                last_event_seq: 0,
+            };
+            store.tasks().insert(&running_task).await.unwrap();
+        }
+
+        // Reopen and initialize AppState as if restarting the desktop app.
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store).await.unwrap();
+
+        assert_eq!(
+            state.agy_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        let agy_cfg = state.agy_provider.flavor().config();
+        assert_eq!(agy_cfg.executable, Some(fake_exe));
+        assert_eq!(agy_cfg.extra_args, vec!["--flag=1"]);
+        assert_eq!(agy_cfg.env, vec![("CUSTOM_VAR".into(), "ok".into())]);
+
+        let recovered = state.core().task_get("task-interrupted").await.unwrap();
+        assert_eq!(recovered.status, braid_protocol::TaskStatus::Disconnected);
+
+        state.run_shutdown().await;
+    }
+
+    #[test]
+    fn window_config_sets_frameless_min_size_and_disables_native_drag_intercept() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let win = &parsed["app"]["windows"][0];
+        assert_eq!(win["label"], "main");
+        assert_eq!(win["decorations"], false);
+        assert_eq!(win["dragDropEnabled"], false);
+        assert_eq!(win["minWidth"], 720);
+        assert_eq!(win["minHeight"], 520);
+    }
+
+    #[test]
+    fn capabilities_follow_least_privilege_without_shell_or_fs() {
+        let raw = include_str!("../capabilities/main.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let perms: Vec<&str> = parsed["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+
+        // Required permissions must be present.
+        for required in [
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "core:window:allow-start-dragging",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-close",
+            "dialog:allow-open",
+        ] {
+            assert!(
+                perms.contains(&required),
+                "missing required permission: {required}"
+            );
+        }
+
+        // Dangerous plugins / unrestricted permissions must never be granted.
+        for perm in &perms {
+            assert!(
+                !perm.starts_with("shell:"),
+                "shell plugin permission must not be granted: {perm}"
+            );
+            assert!(
+                !perm.starts_with("fs:"),
+                "fs plugin permission must not be granted: {perm}"
+            );
+            assert_ne!(
+                *perm, "opener:allow-open-path",
+                "arbitrary opener path permission must not be exposed to frontend"
+            );
+            assert_ne!(
+                *perm, "dialog:allow-save",
+                "dialog save permission is unnecessary and must not be granted"
+            );
+        }
+    }
+}

@@ -416,10 +416,41 @@ describe("createMockApi", () => {
     expect(updatedSettings.theme).toBe("light");
     expect((await api.settingsGet()).density).toBe("comfortable");
 
-    // Raw log path
+    // Raw log path & diagnostics commands
     expect(await api.diagnosticsRawLog("task-idle-unread")).toContain(
       "task-idle-unread.jsonl",
     );
+    const diagPaths = await api.diagnosticsPaths();
+    expect(diagPaths.dataDir).toContain("Braid");
+    expect(diagPaths.logsDir).toContain("logs");
+    expect(diagPaths.rawLogsDir).toContain("raw");
+    const exportedPath = await api.diagnosticsExport();
+    expect(exportedPath).toContain("diagnostics");
+
+    // Provider config persistence and sanitization
+    const defaultCfg = await api.providerConfigGet("agy");
+    expect(defaultCfg).toEqual({
+      processMode: "shared",
+      executable: null,
+      extraArgs: [],
+      env: [],
+    });
+    const savedCfg = await api.providerConfigSet("agy", {
+      processMode: "perTask",
+      executable: "  D:\\工具 目录\\agy.exe  ",
+      extraArgs: [" --verbose ", ""],
+      env: [
+        { key: " BRAID_LOG ", value: "debug" },
+        { key: "   ", value: "ignored" },
+      ],
+    });
+    expect(savedCfg).toEqual({
+      processMode: "perTask",
+      executable: "D:\\工具 目录\\agy.exe",
+      extraArgs: ["--verbose"],
+      env: [{ key: "BRAID_LOG", value: "debug" }],
+    });
+    expect(await api.providerConfigGet("agy")).toEqual(savedCfg);
 
     // Terminal round-trip
     const chunks: string[] = [];
