@@ -1,0 +1,830 @@
+use std::{
+    ffi::OsStr,
+    path::{Component, Path, PathBuf},
+    process::{Output, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+use braid_protocol::{FileDiff, FileDiffSummary, GitStatus};
+use tokio::process::Command;
+
+use crate::{
+    GitError, Result,
+    parse::{Numstat, ParsedChange, parse_name_status, parse_numstat, parse_status},
+};
+
+/// Git object name of a tree written by [`Git::snapshot`].
+pub type TreeId = String;
+
+/// The right-hand side of a tree comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffTarget {
+    /// An existing tree object.
+    Tree(TreeId),
+    /// A snapshot of the current working tree, created inside the operation.
+    WorkingDir,
+}
+
+/// A configured Git executable.
+#[derive(Debug, Clone)]
+pub struct Git {
+    executable: PathBuf,
+}
+
+const MAX_INLINE_DIFF_BYTES: u64 = 2 * 1024 * 1024;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+static RESTORE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl Git {
+    /// Finds a usable Git executable.
+    pub async fn detect() -> Result<Self> {
+        let executable = find_git_executable()
+            .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }));
+        let mut command = Command::new(&executable);
+        command
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        hide_window(&mut command);
+
+        let output = command.output().await.map_err(|error| {
+            GitError::NotInstalled(format!("{}: {error}", executable.display()))
+        })?;
+        if !output.status.success() {
+            return Err(GitError::NotInstalled(format!(
+                "{}: {}",
+                executable.display(),
+                command_message(&output)
+            )));
+        }
+
+        Ok(Self { executable })
+    }
+
+    /// Returns the executable used for all Git commands.
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    /// Returns whether `dir` is inside a Git working tree.
+    pub async fn is_repo(&self, dir: &Path) -> bool {
+        let Ok(output) = self
+            .output_raw(dir, &["rev-parse", "--is-inside-work-tree"], None)
+            .await
+        else {
+            return false;
+        };
+        output.status.success() && trim_line(&output.stdout) == b"true"
+    }
+
+    /// Returns the working tree root containing `dir`.
+    pub async fn repo_root(&self, dir: &Path) -> Result<PathBuf> {
+        let output = self
+            .output_checked(dir, &["rev-parse", "--show-toplevel"], None)
+            .await
+            .map_err(|error| match error {
+                GitError::Command { .. } => GitError::NotRepository(dir.to_path_buf()),
+                other => other,
+            })?;
+        let root = git_path(trim_line(&output.stdout))?;
+        if root.as_os_str().is_empty() {
+            return Err(GitError::NotRepository(dir.to_path_buf()));
+        }
+        Ok(root)
+    }
+
+    /// Reads branch, tracking, and change counts for the repository.
+    pub async fn status(&self, dir: &Path) -> Result<GitStatus> {
+        let root = self.repo_root(dir).await?;
+        let output = self
+            .output_checked(
+                &root,
+                &[
+                    "status",
+                    "--porcelain=v2",
+                    "--branch",
+                    "-z",
+                    "--untracked-files=normal",
+                ],
+                None,
+            )
+            .await?;
+        let status = parse_status(&output.stdout)?;
+        let is_worktree = self.is_linked_worktree(&root).await?;
+        Ok(GitStatus {
+            branch: status.branch,
+            ahead: status.ahead,
+            behind: status.behind,
+            changed: status.changed,
+            untracked: status.untracked,
+            is_worktree,
+        })
+    }
+
+    /// Writes the working tree, including untracked but not ignored files, to a
+    /// tree object using a private temporary index.
+    pub async fn snapshot(&self, dir: &Path) -> Result<TreeId> {
+        let root = self.repo_root(dir).await?;
+        self.snapshot_root(&root).await
+    }
+
+    /// Compares a previously written tree with another tree or the working tree.
+    pub async fn diff_summary(
+        &self,
+        dir: &Path,
+        from: &TreeId,
+        to: DiffTarget,
+    ) -> Result<Vec<FileDiffSummary>> {
+        let root = self.repo_root(dir).await?;
+        validate_tree_id(from)?;
+        let target = self.resolve_target(&root, to).await?;
+        self.diff_summary_trees(&root, from, &target).await
+    }
+
+    /// Returns the unified patch and available inline text for one changed file.
+    pub async fn diff_file(
+        &self,
+        dir: &Path,
+        from: &TreeId,
+        to: DiffTarget,
+        path: &str,
+    ) -> Result<FileDiff> {
+        validate_repo_relative(path)?;
+        let root = self.repo_root(dir).await?;
+        validate_tree_id(from)?;
+        let target = self.resolve_target(&root, to).await?;
+        let changes = self.diff_summary_trees(&root, from, &target).await?;
+        let change = changes.iter().find(|entry| entry.path == path);
+        let binary = change.is_some_and(|entry| entry.binary);
+        let old_path = change
+            .and_then(|entry| match &entry.change {
+                braid_protocol::FileChangeKind::Renamed { from } => Some(from.as_str()),
+                _ => None,
+            })
+            .unwrap_or(path);
+
+        let (old_entry, new_entry) = tokio::try_join!(
+            self.tree_entry(&root, from, old_path),
+            self.tree_entry(&root, &target, path)
+        )?;
+        let large = old_entry
+            .as_ref()
+            .is_some_and(|entry| entry.size > MAX_INLINE_DIFF_BYTES)
+            || new_entry
+                .as_ref()
+                .is_some_and(|entry| entry.size > MAX_INLINE_DIFF_BYTES);
+        let include_text = !binary && !large;
+        let (old_text, new_text) = tokio::try_join!(
+            self.read_text_entry(&root, old_entry.as_ref(), include_text),
+            self.read_text_entry(&root, new_entry.as_ref(), include_text)
+        )?;
+        let unified = self
+            .unified_diff(&root, from, &target, old_path, path)
+            .await?;
+
+        Ok(FileDiff {
+            path: path.to_owned(),
+            old_text,
+            new_text,
+            unified,
+            binary,
+        })
+    }
+
+    /// Reads a file blob from a tree. Missing files return `None`.
+    pub async fn read_file_at(
+        &self,
+        dir: &Path,
+        tree: &TreeId,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        validate_repo_relative(path)?;
+        let root = self.repo_root(dir).await?;
+        self.read_file_at_root(&root, tree, path).await
+    }
+
+    /// Restores a file from a tree, or removes it when the tree does not contain it.
+    pub async fn restore_file(&self, dir: &Path, tree: &TreeId, path: &str) -> Result<()> {
+        validate_repo_relative(path)?;
+        let root = self.repo_root(dir).await?;
+        let data = self.read_file_at_root(&root, tree, path).await?;
+        let target = repository_path(&root, path).await?;
+
+        if let Some(data) = data {
+            let parent = target
+                .parent()
+                .ok_or_else(|| GitError::InvalidPath(path.to_owned()))?;
+            tokio::fs::create_dir_all(parent).await?;
+            match tokio::fs::symlink_metadata(&target).await {
+                Ok(metadata) if metadata.is_dir() => {
+                    return Err(GitError::PathIsDirectory(target));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+
+            let temporary = unique_restore_path(parent);
+            let result = async {
+                tokio::fs::write(&temporary, data).await?;
+                match tokio::fs::symlink_metadata(&target).await {
+                    Ok(metadata) if metadata.is_dir() => {
+                        return Err(GitError::PathIsDirectory(target.clone()));
+                    }
+                    Ok(_) => tokio::fs::remove_file(&target).await?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                tokio::fs::rename(&temporary, &target).await?;
+                Ok(())
+            }
+            .await;
+            if result.is_err() {
+                let _ = tokio::fs::remove_file(&temporary).await;
+            }
+            result
+        } else {
+            match tokio::fs::symlink_metadata(&target).await {
+                Ok(metadata) if metadata.is_dir() => Err(GitError::PathIsDirectory(target)),
+                Ok(_) => {
+                    tokio::fs::remove_file(target).await?;
+                    Ok(())
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+
+    async fn snapshot_root(&self, root: &Path) -> Result<TreeId> {
+        let canonical_root = tokio::fs::canonicalize(root).await?;
+        let temporary = tempfile::Builder::new()
+            .prefix("braid-git-index-")
+            .tempdir()?;
+        let canonical_temporary = tokio::fs::canonicalize(temporary.path()).await?;
+        if canonical_temporary.starts_with(&canonical_root) {
+            return Err(GitError::InvalidOutput(
+                "the system temporary directory is inside the repository".into(),
+            ));
+        }
+        let index = temporary.path().join("index");
+
+        let head = self
+            .output_raw(
+                root,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                None,
+            )
+            .await?;
+        if head.status.success() {
+            self.output_checked(root, &["read-tree", "HEAD"], Some(&index))
+                .await?;
+        }
+        self.output_checked(root, &["add", "-A"], Some(&index))
+            .await?;
+        let output = self
+            .output_checked(root, &["write-tree"], Some(&index))
+            .await?;
+        let tree = String::from_utf8(trim_line(&output.stdout).to_vec())
+            .map_err(|_| GitError::InvalidOutput("tree ID is not UTF-8".into()))?;
+        validate_tree_id(&tree)?;
+        Ok(tree)
+    }
+
+    async fn resolve_target(&self, root: &Path, target: DiffTarget) -> Result<TreeId> {
+        match target {
+            DiffTarget::Tree(tree) => {
+                validate_tree_id(&tree)?;
+                Ok(tree)
+            }
+            DiffTarget::WorkingDir => self.snapshot_root(root).await,
+        }
+    }
+
+    async fn diff_summary_trees(
+        &self,
+        root: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<FileDiffSummary>> {
+        let name_status_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=none",
+            "--find-renames",
+            "--name-status",
+            "-z",
+            from,
+            to,
+        ];
+        let numstat_args = [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=none",
+            "--find-renames",
+            "--numstat",
+            "-z",
+            from,
+            to,
+        ];
+        let (name_status, numstat) = tokio::try_join!(
+            self.output_checked(root, &name_status_args, None),
+            self.output_checked(root, &numstat_args, None),
+        )?;
+        let changes = parse_name_status(&name_status.stdout)?;
+        let mut stats = parse_numstat(&numstat.stdout)?;
+        Ok(changes
+            .into_iter()
+            .map(|change| {
+                let stat = stats.remove(&change.path);
+                summary_from_change(change, stat)
+            })
+            .collect())
+    }
+
+    async fn unified_diff(
+        &self,
+        root: &Path,
+        from: &str,
+        to: &str,
+        old_path: &str,
+        path: &str,
+    ) -> Result<String> {
+        let mut args = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=none",
+            "--find-renames",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            from,
+            to,
+            "--",
+        ];
+        if old_path != path {
+            args.push(old_path);
+        }
+        args.push(path);
+        let output = self.output_checked(root, &args, None).await?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn tree_entry(&self, root: &Path, tree: &str, path: &str) -> Result<Option<TreeEntry>> {
+        validate_tree_id(tree)?;
+        validate_repo_relative(path)?;
+        let output = self
+            .output_checked(
+                root,
+                &["ls-tree", "-l", "-z", "--full-tree", tree, "--", path],
+                None,
+            )
+            .await?;
+        let records: Vec<&[u8]> = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+            .collect();
+        match records.as_slice() {
+            [] => Ok(None),
+            [record] => {
+                let tab = record
+                    .iter()
+                    .position(|byte| *byte == b'\t')
+                    .ok_or_else(|| {
+                        GitError::InvalidOutput("ls-tree record has no path separator".into())
+                    })?;
+                let header = std::str::from_utf8(&record[..tab])
+                    .map_err(|_| GitError::InvalidOutput("ls-tree header is not UTF-8".into()))?;
+                let fields: Vec<&str> = header.split_whitespace().collect();
+                if fields.len() < 4 {
+                    return Err(GitError::InvalidOutput(format!(
+                        "invalid ls-tree record: {header}"
+                    )));
+                }
+                let object = fields[2].to_owned();
+                validate_object_id(&object)?;
+                let size = fields[3].parse::<u64>().unwrap_or(0);
+                Ok(Some(TreeEntry {
+                    object,
+                    size,
+                    is_blob: fields[1] == "blob",
+                }))
+            }
+            _ => Err(GitError::InvalidOutput(
+                "ls-tree returned more than one entry for a literal path".into(),
+            )),
+        }
+    }
+
+    async fn read_text_entry(
+        &self,
+        root: &Path,
+        entry: Option<&TreeEntry>,
+        include: bool,
+    ) -> Result<Option<String>> {
+        if !include {
+            return Ok(None);
+        }
+        let Some(entry) = entry.filter(|entry| entry.is_blob) else {
+            return Ok(None);
+        };
+        let bytes = self.read_blob(root, &entry.object).await?;
+        Ok(String::from_utf8(bytes).ok())
+    }
+
+    async fn read_file_at_root(
+        &self,
+        root: &Path,
+        tree: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self.tree_entry(root, tree, path).await? else {
+            return Ok(None);
+        };
+        if !entry.is_blob {
+            return Ok(None);
+        }
+        self.read_blob(root, &entry.object).await.map(Some)
+    }
+
+    async fn read_blob(&self, root: &Path, object: &str) -> Result<Vec<u8>> {
+        let output = self
+            .output_checked(root, &["cat-file", "blob", object], None)
+            .await?;
+        Ok(output.stdout)
+    }
+
+    async fn is_linked_worktree(&self, root: &Path) -> Result<bool> {
+        let output = self
+            .output_checked(
+                root,
+                &["rev-parse", "--absolute-git-dir", "--git-common-dir"],
+                None,
+            )
+            .await?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut lines = text.lines();
+        let git_dir = lines
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| GitError::InvalidOutput("missing Git directory".into()))?;
+        let mut common_dir = lines
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| GitError::InvalidOutput("missing common Git directory".into()))?;
+        if !common_dir.is_absolute() {
+            common_dir = root.join(common_dir);
+        }
+        let git_dir = match tokio::fs::canonicalize(&git_dir).await {
+            Ok(path) => path,
+            Err(_) => git_dir,
+        };
+        let common_dir = match tokio::fs::canonicalize(&common_dir).await {
+            Ok(path) => path,
+            Err(_) => common_dir,
+        };
+        Ok(!paths_equal(&git_dir, &common_dir))
+    }
+
+    async fn output_raw(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        index_file: Option<&Path>,
+    ) -> Result<Output> {
+        let mut command = self.command(dir, index_file);
+        command.args(args);
+        command.output().await.map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
+            } else {
+                GitError::Io(error)
+            }
+        })
+    }
+
+    async fn output_checked(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        index_file: Option<&Path>,
+    ) -> Result<Output> {
+        let output = self.output_raw(dir, args, index_file).await?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(GitError::Command {
+                command: format_args(args),
+                message: command_message(&output),
+            })
+        }
+    }
+
+    fn command(&self, dir: &Path, index_file: Option<&Path>) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .arg("-C")
+            .arg(dir)
+            .arg("-c")
+            .arg("core.quotepath=false")
+            .arg("-c")
+            .arg("feature.manyFiles=true")
+            .arg("-c")
+            .arg("core.fsmonitor=false")
+            .arg("-c")
+            .arg("index.skipHash=true")
+            .arg("--literal-pathspecs")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OBJECT_DIRECTORY")
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+            .env_remove("GIT_NAMESPACE")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(index_file) = index_file {
+            command.env("GIT_INDEX_FILE", index_file);
+        }
+        hide_window(&mut command);
+        command
+    }
+}
+
+struct TreeEntry {
+    object: String,
+    size: u64,
+    is_blob: bool,
+}
+
+fn summary_from_change(change: ParsedChange, stats: Option<Numstat>) -> FileDiffSummary {
+    let stats = stats.unwrap_or_default();
+    FileDiffSummary {
+        path: change.path,
+        change: change.change,
+        additions: clamp_count(stats.additions),
+        deletions: clamp_count(stats.deletions),
+        binary: stats.binary,
+    }
+}
+
+fn clamp_count(value: u64) -> u32 {
+    value.min(u64::from(u32::MAX)) as u32
+}
+
+fn validate_tree_id(tree: &str) -> Result<()> {
+    if matches!(tree.len(), 40 | 64) && tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(GitError::InvalidTreeId(tree.to_owned()))
+    }
+}
+
+fn validate_object_id(object: &str) -> Result<()> {
+    if matches!(object.len(), 40 | 64) && object.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(GitError::InvalidOutput(format!(
+            "invalid object ID in ls-tree output: {object}"
+        )))
+    }
+}
+
+fn validate_repo_relative(path: &str) -> Result<()> {
+    if path.is_empty() || path.contains('\0') {
+        return Err(GitError::InvalidPath(path.to_owned()));
+    }
+    let path = Path::new(path);
+    if path.is_absolute() {
+        return Err(GitError::InvalidPath(path.display().to_string()));
+    }
+    let mut has_normal_component = false;
+    for component in path.components() {
+        match component {
+            Component::Normal(value) => {
+                has_normal_component = true;
+                if is_git_metadata(value) {
+                    return Err(GitError::InvalidPath(path.display().to_string()));
+                }
+            }
+            Component::CurDir => {
+                return Err(GitError::InvalidPath(path.display().to_string()));
+            }
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(GitError::InvalidPath(path.display().to_string()));
+            }
+        }
+    }
+    if has_normal_component {
+        Ok(())
+    } else {
+        Err(GitError::InvalidPath(path.display().to_string()))
+    }
+}
+
+fn is_git_metadata(value: &OsStr) -> bool {
+    let value = value.to_string_lossy();
+    if cfg!(windows) {
+        value.eq_ignore_ascii_case(".git")
+    } else {
+        value == ".git"
+    }
+}
+
+async fn repository_path(root: &Path, relative: &str) -> Result<PathBuf> {
+    let canonical_root = tokio::fs::canonicalize(root).await?;
+    let target = root.join(relative);
+    let mut ancestor = target.parent().unwrap_or(root).to_path_buf();
+
+    loop {
+        match tokio::fs::symlink_metadata(&ancestor).await {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| GitError::InvalidPath(relative.to_owned()))?
+                    .to_path_buf();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let canonical_ancestor = tokio::fs::canonicalize(&ancestor).await?;
+    if !canonical_ancestor.starts_with(&canonical_root) {
+        return Err(GitError::PathOutsideRepository(target));
+    }
+    Ok(target)
+}
+
+fn unique_restore_path(parent: &Path) -> PathBuf {
+    loop {
+        let counter = RESTORE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".braid-restore-{}-{counter}.tmp",
+            std::process::id()
+        ));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+}
+
+fn git_path(bytes: &[u8]) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        String::from_utf8(bytes.to_vec())
+            .map(PathBuf::from)
+            .map_err(|_| GitError::InvalidOutput("Git path is not UTF-8".into()))
+    }
+}
+
+fn trim_line(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    bytes.strip_suffix(b"\r").unwrap_or(bytes)
+}
+
+fn command_message(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        output.status.code().map_or_else(
+            || output.status.to_string(),
+            |code| format!("exit code {code}"),
+        )
+    } else {
+        stderr.to_owned()
+    }
+}
+
+fn format_args(args: &[&str]) -> String {
+    let mut message = String::from("git");
+    for arg in args {
+        message.push(' ');
+        message.push_str(&format!("{arg:?}"));
+    }
+    message
+}
+
+fn find_git_executable() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path) {
+        for name in git_names() {
+            let candidate = directory.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn git_names() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["git.exe"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["git"]
+    }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(windows)]
+    {
+        true
+    }
+}
+
+fn hide_window(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.as_std_mut().creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+    }
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    } else {
+        left == right
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_repository_paths_with_unicode_and_spaces() {
+        validate_repo_relative("目录 with spaces/file.txt").unwrap();
+        validate_repo_relative(".gitignore").unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_that_could_escape_or_mutate_git_metadata() {
+        for path in [
+            "",
+            ".",
+            "./file.txt",
+            "../file.txt",
+            "dir/../file.txt",
+            ".git/config",
+        ] {
+            assert!(
+                matches!(validate_repo_relative(path), Err(GitError::InvalidPath(_))),
+                "{path:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_sha1_and_sha256_tree_ids() {
+        validate_tree_id(&"a".repeat(40)).unwrap();
+        validate_tree_id(&"0".repeat(64)).unwrap();
+        assert!(matches!(
+            validate_tree_id("not-a-tree"),
+            Err(GitError::InvalidTreeId(_))
+        ));
+        assert!(matches!(
+            validate_tree_id(&"g".repeat(40)),
+            Err(GitError::InvalidTreeId(_))
+        ));
+    }
+}
