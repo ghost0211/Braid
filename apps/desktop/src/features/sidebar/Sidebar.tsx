@@ -18,13 +18,14 @@ import {
   Kbd,
   ProviderDot,
   ScrollArea,
-  Tooltip,
   taskStatusLabels,
 } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { ProviderUsageIndicator } from "../usage/ProviderUsageIndicator";
+import { useProviderUsageRefresh } from "../usage/useProviderUsageRefresh";
 import { TaskRow } from "./TaskRow";
 import { groupTasks, pinnedGroupId } from "./task-groups";
 
@@ -140,61 +141,15 @@ function TaskFilters() {
   );
 }
 
-const providerStatuses = {
-  ready: "就绪",
-  notInstalled: "未安装",
-  notLoggedIn: "未登录",
-  error: "异常",
-  checking: "检测中",
-};
-
 function ProviderIndicators() {
   const providers = useProvidersStore((state) => state.providers);
-  const usage = useProvidersStore((state) => state.usage);
-  const loadUsage = useProvidersStore((state) => state.loadUsage);
+  useProviderUsageRefresh();
 
   return (
     <div className="sidebar-providers">
-      {providers.map((provider) => {
-        const details = (
-          <>
-            <strong>{provider.displayName || provider.id}</strong>
-            <div>
-              {providerStatuses[provider.status]}
-              {provider.version && ` · ${provider.version}`}
-            </div>
-            {provider.statusDetail && <div>{provider.statusDetail}</div>}
-            {usage[provider.id]?.items.map((item) => (
-              <div key={item.label}>
-                {item.label}
-                {item.usedPercent !== null && ` · 已用 ${item.usedPercent}%`}
-                {item.detail && ` · ${item.detail}`}
-              </div>
-            ))}
-          </>
-        );
-        const refresh = () => {
-          if (provider.capabilities.usage)
-            void loadUsage(provider.id).catch(() => undefined);
-        };
-        return (
-          <Tooltip key={provider.id} content={details} side="top">
-            <button
-              type="button"
-              className="sidebar-provider"
-              aria-label={`${provider.displayName || provider.id} · ${providerStatuses[provider.status]}`}
-              onPointerEnter={refresh}
-              onFocus={refresh}
-            >
-              <ProviderDot
-                provider={provider.id}
-                muted={provider.status !== "ready"}
-              />
-              <span>{provider.displayName || provider.id}</span>
-            </button>
-          </Tooltip>
-        );
-      })}
+      {providers.map((provider) => (
+        <ProviderUsageIndicator key={provider.id} provider={provider} />
+      ))}
     </div>
   );
 }
