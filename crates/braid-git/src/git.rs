@@ -543,8 +543,6 @@ impl Git {
             .arg("core.fsmonitor=false")
             .arg("-c")
             .arg("index.skipHash=true")
-            .arg("-c")
-            .arg("core.fsync=none")
             .arg("--literal-pathspecs")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
