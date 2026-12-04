@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-W0、W1、W2、W3 已全部合并（2026-12-04），M1 所有开发工作包已就位。下一步：开 1 个会话做 W4（WP-23 M1 联调与验收）。
+M1 已完成并验收通过（2026-12-04），W0–W4 共 16 个工作包全部合入 main，M1 全部 35 项 P0 需求通过（详情见 [handoff/WP-23.md](./handoff/WP-23.md)）。下一步待用户确认：推送 M1 到远端，或进入 M2（W5：WP-30 ~ WP-35）。
 
-W3 收官记录：WP-18 零冲突合入，审批卡片、标题栏徽标、审批收件箱与全局审批 store 全部落地，无需新增 Tauri command。
+M1 验收关键实测：正式前端打包冷启动 822 ms（≤ 2s）、空闲私有工作集 163.10 MB（≤ 250MB）、任务切换平均 29.88 ms / 最大 39.1 ms（< 100ms）、5 并发真实 agy 任务共享 1 个进程 0 串台且退出后 0 残留。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -30,7 +30,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-21 | 设置与首次启动引导 | W2 | 已合并 | wp/21-settings | shouldShowOnboarding 已接入 bootstrap |
 | WP-14 | Tauri 桥接与真实 API | W3 | 已合并 | wp/14-bridge | 43 命令 + 4 事件 + v1.1 兼容追加，真机 WebView2 + agy 验证通过 |
 | WP-18 | 审批 | W3 | 已合并 | wp/18-approvals | ApprovalCard、ApprovalBadge、ApprovalInbox 与全局审批 store |
-| WP-23 | M1 联调与验收 | W4 | 进行中 | wp/23-m1-integration | worktree 已备好 |
+| WP-23 | M1 联调与验收 | W4 | 已合并 | wp/23-m1-integration | M1 35/35 P0 通过，修复 6 项跨模块问题，性能全部达标 |
 | WP-30 | Codex Provider | W5 | 未开始 | | |
 | WP-31 | worktree 隔离与合并 | W5 | 未开始 | | |
 | WP-32 | 看板、全局状态、通知、搜索 | W5 | 未开始 | | |
@@ -47,6 +47,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 
 ## Backlog
 （联调中发现、暂不处理的问题）
-- WP-18 观察到预置已取消任务 `task-cancelled` 在「本轮已取消」上方保留了流式光标（`seed.ts` 未发 `messageDone` 或 `transcript.ts` 在 `turnCompleted(cancelled)` 时未清除 `streaming` 标志），请 WP-23 一并排查修复。
 - WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
-- WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 WP-52 实机验证。
+- WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。
+- WP-19 1000 文件修改的 `snapshot + diff_summary` 在 Windows 下约 3.0–3.3s（目标 < 2s），后续优化。
+- 远程显示适配器刷新率 32 Hz 下实测满帧 32 fps 零丢帧，本地 60 Hz 物理显示器流式 60fps 留待 M4（WP-51）补测。
+- `vite build` 提示 `index`、`elk`、`long` 分包超过 500 kB，留待 M4 打包阶段做按需拆包。
+- 5 并发会话退出时 `AgyProvider::shutdown_pool` 偶发触及 1.2s 软超时（随后 Job Object 在 1.7s 内干净终止，0 残留），后续可在 `AppState::run_shutdown` 并行化关闭会话。
