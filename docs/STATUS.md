@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1 与 M2（WP-30 ~ WP-35）已全部合入 main。下一步开 W5-C（WP-36 Codex 风格极简 UI 重构与无项目自由会话），完成后再进入 M3（W6：WP-40 ~ WP-43）。
+M1、M2（WP-30 ~ WP-35）与 M2.5（WP-36 Codex 风格极简 UI 重构与无项目自由会话）已全部合入 main（2026-12-04）。下一步待用户确认：推送 M2 + WP-36 到远端、试用新 UI，或进入 M3（W6：WP-40 ~ WP-43）。
 
-W5-A 合并集成记录：CodexProvider（WP-30）已接入 `src-tauri/src/state.rs`（注册、配置热更新、脱敏诊断、并发退出回收）；`<WorktreeBar />`（WP-31）已挂载到 `ChangesPanel.tsx` 替换占位 footer；补录 WP-30 三份真实 Codex 录制 fixture 的前端 transcript reducer 快照。
+WP-36 重构摘要：后端新增隐藏 `__scratch__` 自由会话工作区（零契约变更）；前端改为 48px 图标轨 + 236px 极简侧栏 + 36px 轻顶条 + 760px 文档流 + 底部悬浮输入盒 + 右面板默认收起，深浅双主题同步焕新。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -37,7 +37,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-33 | 配额与用量 | W5-A | 已合并 | wp/33-usage | agy usage --json 真机核验通过，侧栏状态点悬浮配额条 |
 | WP-34 | 会话恢复、崩溃恢复、并发上限 | W5-B | 已合并 | wp/34-resume | 启动恢复+Notice、上下文摘要降级、3次崩溃熔断、空闲回收、并发FIFO调度；真机 agy+Codex 恢复通过 |
 | WP-35 | 全屏审阅与按文件回滚 | W5-A | 已合并 | wp/35-review | ReviewView 键盘审阅 + 运行态守卫与 Notice |
-| WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 进行中 | wp/36-ui-codex | worktree 已备好（d:\proj\Braid-wp36），参考 Codex 极简布局 + 支持无项目自由会话 |
+| WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 已合并 | wp/36-ui-codex | 隐藏 __scratch__ 自由会话 + Codex 极简布局双主题，零契约变更 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
@@ -53,6 +53,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 - WP-31 设置页「清理孤立 worktree」（`worktree_prune`）、自定义 worktree 根目录与默认合并策略持久化配置留待后续契约版本接入（当前可通过 `BRAID_WORKTREE_DIR` 与弹窗策略选择使用）。
 - WP-32 搜索结果打开任务后的消息级滚动定位（复用返回的 `seq`）与 Windows 系统通知横幅手动实点留待后续优化。
 - WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
+- WP-36 首次启动引导页（`OnboardingView`）第 2 步仍保留“添加至少一个工作区”初始校验（已完成引导后清空工作区可零门槛自由对话），后续如希望首次启动也可跳过可一并调整。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。
 - WP-19 1000 文件修改的 `snapshot + diff_summary` 在 Windows 下约 3.0–3.3s（目标 < 2s），后续优化。
 - 远程显示适配器刷新率 32 Hz 下实测满帧 32 fps 零丢帧，本地 60 Hz 物理显示器流式 60fps 留待 M4（WP-51）补测。
