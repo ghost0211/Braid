@@ -1,0 +1,939 @@
+import type {
+  FileDiff,
+  FileDiffSummary,
+  ModeInfo,
+  ModelInfo,
+  PendingApproval,
+  ProviderId,
+  ProviderInfo,
+  ProviderUsage,
+  Settings,
+  SlashCommand,
+  Task,
+  TaskEventEnvelope,
+  Workspace,
+} from "@braid/protocol-ts";
+import { getDiffFixture } from "./fixtures";
+
+export interface MockFileEntry {
+  text?: string;
+  binary: boolean;
+  size: number;
+}
+
+export interface TaskDiffStore {
+  summaries: FileDiffSummary[];
+  files: Record<string, FileDiff>;
+  byTurn: Record<
+    string,
+    { summaries: FileDiffSummary[]; files: Record<string, FileDiff> }
+  >;
+}
+
+export interface SeedState {
+  providers: ProviderInfo[];
+  modelsByProvider: Record<ProviderId, ModelInfo[]>;
+  modesByProvider: Record<ProviderId, ModeInfo[]>;
+  usageByProvider: Record<ProviderId, ProviderUsage | null>;
+  commands: SlashCommand[];
+  workspaces: Workspace[];
+  workspaceFiles: Record<string, string[]>;
+  fileContents: Record<string, MockFileEntry>;
+  tasks: Task[];
+  eventsByTask: Record<string, TaskEventEnvelope[]>;
+  diffsByTask: Record<string, TaskDiffStore>;
+  pendingApprovals: PendingApproval[];
+  settings: Settings;
+}
+
+const BASE_TS = 1_796_364_000_000;
+
+export function createSeedState(): SeedState {
+  const toolHeavyDiff = getDiffFixture("tool-heavy");
+  const cjkDiff = getDiffFixture("cjk-paths");
+
+  const providers: ProviderInfo[] = [
+    {
+      id: "agy",
+      displayName: "Antigravity (agy)",
+      status: "ready",
+      version: "1.5.24",
+      executable: "C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe",
+      capabilities: {
+        loadSession: true,
+        setModel: true,
+        setMode: true,
+        images: true,
+        slashCommands: true,
+        plan: true,
+        usage: true,
+      },
+      statusDetail: null,
+    },
+    {
+      id: "codex",
+      displayName: "Codex",
+      status: "ready",
+      version: "0.42.0",
+      executable: "C:\\Users\\demo\\AppData\\Local\\codex\\codex.exe",
+      capabilities: {
+        loadSession: true,
+        setModel: true,
+        setMode: false,
+        images: true,
+        slashCommands: true,
+        plan: true,
+        usage: true,
+      },
+      statusDetail: null,
+    },
+    {
+      id: "claude",
+      displayName: "Claude Code",
+      status: "notLoggedIn",
+      version: "2.1.18",
+      executable: "C:\\Users\\demo\\.local\\bin\\claude.exe",
+      capabilities: {
+        loadSession: true,
+        setModel: true,
+        setMode: true,
+        images: true,
+        slashCommands: true,
+        plan: true,
+        usage: false,
+      },
+      statusDetail: "请在终端运行 `claude login` 完成登录后重新检测。",
+    },
+    {
+      id: "mock",
+      displayName: "Mock Agent",
+      status: "ready",
+      version: "0.1.0-mock",
+      executable: "mock://in-process",
+      capabilities: {
+        loadSession: true,
+        setModel: true,
+        setMode: true,
+        images: true,
+        slashCommands: true,
+        plan: true,
+        usage: true,
+      },
+      statusDetail: null,
+    },
+  ];
+
+  const modelsByProvider: Record<ProviderId, ModelInfo[]> = {
+    agy: [
+      {
+        id: "gemini-4-neon",
+        displayName: "Gemini 4 Neon",
+        efforts: ["low", "medium", "high", "xHigh"],
+        isDefault: true,
+      },
+      {
+        id: "gemini-4-carbon",
+        displayName: "Gemini 4 Carbon",
+        efforts: ["low", "medium", "high"],
+        isDefault: false,
+      },
+      {
+        id: "gemini-4-hydrogen",
+        displayName: "Gemini 4 Hydrogen",
+        efforts: ["low", "medium", "high", "xHigh"],
+        isDefault: false,
+      },
+      {
+        id: "gemini-pro-orchestrator",
+        displayName: "Orchestrator (Carbon)",
+        efforts: [],
+        isDefault: false,
+      },
+      {
+        id: "claude-sonnet-5-5",
+        displayName: "Claude Sonnet 5.5",
+        efforts: ["low", "medium", "high"],
+        isDefault: false,
+      },
+    ],
+    codex: [
+      {
+        id: "gpt-5.3-codex",
+        displayName: "GPT-5.3 Codex",
+        efforts: ["low", "medium", "high", "xHigh"],
+        isDefault: true,
+      },
+      {
+        id: "gpt-5.2-codex",
+        displayName: "GPT-5.2 Codex",
+        efforts: ["low", "medium", "high"],
+        isDefault: false,
+      },
+    ],
+    claude: [
+      {
+        id: "claude-sonnet-4-5",
+        displayName: "Claude Sonnet 4.5",
+        efforts: ["low", "medium", "high"],
+        isDefault: true,
+      },
+      {
+        id: "claude-opus-4-5",
+        displayName: "Claude Opus 4.5",
+        efforts: ["medium", "high", "max"],
+        isDefault: false,
+      },
+    ],
+    mock: [
+      {
+        id: "mock-fast",
+        displayName: "Mock Fast",
+        efforts: ["low", "medium", "high", "xHigh"],
+        isDefault: true,
+      },
+      {
+        id: "mock-pro",
+        displayName: "Mock Pro",
+        efforts: ["low", "medium", "high"],
+        isDefault: false,
+      },
+      {
+        id: "mock-orchestrator",
+        displayName: "Mock Orchestrator",
+        efforts: [],
+        isDefault: false,
+      },
+    ],
+  };
+
+  const defaultModes: ModeInfo[] = [
+    {
+      id: "default",
+      displayName: "Default",
+      description:
+        "Ask before edits and commands, per your permission settings.",
+    },
+    {
+      id: "accept-edits",
+      displayName: "Accept edits",
+      description: "Approve file edits in the workspace without asking.",
+    },
+    {
+      id: "auto",
+      displayName: "Auto",
+      description:
+        "Approve edits and safe commands; ask before irreversible actions.",
+    },
+    {
+      id: "plan",
+      displayName: "Plan",
+      description: "Plan carefully before executing a task.",
+    },
+  ];
+
+  const modesByProvider: Record<ProviderId, ModeInfo[]> = {
+    agy: defaultModes,
+    codex: [defaultModes[0]],
+    claude: defaultModes,
+    mock: defaultModes,
+  };
+
+  const usageByProvider: Record<ProviderId, ProviderUsage | null> = {
+    agy: {
+      items: [
+        {
+          label: "5 小时窗口",
+          usedPercent: 34.5,
+          resetsAt: BASE_TS + 3_600_000 * 3,
+          detail: "Google AI Ultra",
+        },
+        {
+          label: "每周额度",
+          usedPercent: 18.0,
+          resetsAt: BASE_TS + 86_400_000 * 4,
+          detail: "正常",
+        },
+      ],
+      fetchedAt: BASE_TS + 500_000,
+    },
+    codex: {
+      items: [
+        {
+          label: "5 小时窗口",
+          usedPercent: 22.0,
+          resetsAt: BASE_TS + 3_600_000 * 2,
+          detail: "Plus 订阅",
+        },
+      ],
+      fetchedAt: BASE_TS + 500_000,
+    },
+    claude: null,
+    mock: {
+      items: [
+        {
+          label: "Mock Quota",
+          usedPercent: 12.5,
+          resetsAt: BASE_TS + 3_600_000,
+          detail: "本地 fixture 回放，不消耗配额",
+        },
+      ],
+      fetchedAt: BASE_TS + 500_000,
+    },
+  };
+
+  const commands: SlashCommand[] = [
+    {
+      name: "mock",
+      description: "回放指定的 mock fixture 场景",
+      inputHint: "<scenario>",
+    },
+    {
+      name: "plan",
+      description: "先规划实施步骤再修改代码",
+      inputHint: null,
+    },
+    {
+      name: "compact",
+      description: "压缩当前会话上下文",
+      inputHint: null,
+    },
+    {
+      name: "goal",
+      description: "持续推进直至目标全部验收通过",
+      inputHint: "<goal>",
+    },
+  ];
+
+  const workspaces: Workspace[] = [
+    {
+      id: "ws-braid",
+      name: "Braid",
+      path: "D:\\proj\\Braid",
+      isGit: true,
+      defaultProvider: "agy",
+      createdAt: BASE_TS,
+    },
+    {
+      id: "ws-erow-api",
+      name: "erow-api",
+      path: "D:\\工作空间\\erow-api 服务端",
+      isGit: true,
+      defaultProvider: "codex",
+      createdAt: BASE_TS + 10_000,
+    },
+  ];
+
+  const workspaceFiles: Record<string, string[]> = {
+    "ws-braid": [
+      "README.md",
+      "package.json",
+      "src/auth/login.ts",
+      "src/auth/otp.ts",
+      "src/auth/password.ts",
+      "src/auth/types.ts",
+      "tests/login.spec.ts",
+      "scripts/check-migration.mjs",
+      "logs/slow-query.log",
+      "assets/logo.png",
+    ],
+    "ws-erow-api": [
+      "README.md",
+      "文档/设计 规范/说明 文档.txt",
+      "文档/设计 规范/归档 记录.md",
+      "src/routes/orders.ts",
+      "src/db/pool.ts",
+      "tests/orders.spec.ts",
+    ],
+  };
+
+  const encoder = new TextEncoder();
+  const textEntry = (text: string): MockFileEntry => ({
+    text,
+    binary: false,
+    size: encoder.encode(text).byteLength,
+  });
+
+  const fileContents: Record<string, MockFileEntry> = {
+    "README.md": textEntry(
+      "# Braid Mock Workspace\n\n本地前端与核心联调用模拟仓库。\n",
+    ),
+    "package.json": textEntry(
+      '{\n  "name": "braid-demo",\n  "private": true,\n  "scripts": {\n    "test": "vitest run"\n  }\n}\n',
+    ),
+    "src/auth/types.ts": textEntry(
+      'import type { OtpChallenge } from "./otp";\n\nexport interface LoginRequest {\n  username: string;\n  password: string;\n  otpCode?: string;\n}\n\nexport type LoginResult =\n  | { ok: true; userId: string; token: string }\n  | { ok: false; reason: "invalid_credentials" | "invalid_otp" };\n\nexport interface UserRecord {\n  id: string;\n  otpEnabled: boolean;\n  activeOtp: OtpChallenge | null;\n}\n',
+    ),
+    "src/auth/password.ts": textEntry(
+      'import type { UserRecord } from "./types";\n\nexport async function verifyPassword(\n  username: string,\n  password: string,\n): Promise<UserRecord | null> {\n  if (username === "otp-user" && password === "secret") {\n    return {\n      id: "u_42",\n      otpEnabled: true,\n      activeOtp: { userId: "u_42", code: "482910", expiresAt: 60_000 },\n    };\n  }\n  return null;\n}\n',
+    ),
+    "scripts/check-migration.mjs": textEntry(
+      'console.log("Checking 12 SQLite migrations in dry-run mode...");\nconsole.log("All 12 migrations validated cleanly.");\n',
+    ),
+    "logs/slow-query.log": textEntry(
+      "[14:02:11] 842ms SELECT * FROM events WHERE task_id = ? ORDER BY seq\n[14:02:14] 615ms SELECT * FROM tasks WHERE workspace_id = ? AND archived = 0\n",
+    ),
+    "assets/logo.png": {
+      binary: true,
+      size: 2048,
+    },
+  };
+
+  if (toolHeavyDiff) {
+    for (const [path, diff] of Object.entries(toolHeavyDiff.files)) {
+      if (diff.newText !== null) {
+        fileContents[path] = textEntry(diff.newText);
+      }
+    }
+  }
+  if (cjkDiff) {
+    for (const [path, diff] of Object.entries(cjkDiff.files)) {
+      if (diff.newText !== null) {
+        fileContents[path] = textEntry(diff.newText);
+      }
+    }
+  }
+
+  const toolHeavySummary = toolHeavyDiff?.summaries ?? [];
+  const toolHeavyAdditions = toolHeavySummary.reduce(
+    (sum, s) => sum + s.additions,
+    0,
+  );
+  const toolHeavyDeletions = toolHeavySummary.reduce(
+    (sum, s) => sum + s.deletions,
+    0,
+  );
+
+  const tasks: Task[] = [
+    {
+      id: "task-idle-unread",
+      workspaceId: "ws-braid",
+      title: "登录流程补充 OTP 校验",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: true,
+      cwd: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\otp-login",
+      worktree: {
+        path: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\otp-login",
+        branch: "braid/otp-login",
+        baseBranch: "main",
+        baseCommit: "a1b2c3d4",
+      },
+      providerSessionId: "agy-session-seed-1",
+      diffStats: {
+        files: toolHeavySummary.length,
+        additions: toolHeavyAdditions,
+        deletions: toolHeavyDeletions,
+      },
+      pinned: true,
+      archived: false,
+      createdAt: BASE_TS + 100_000,
+      updatedAt: BASE_TS + 480_000,
+      lastEventSeq: 4,
+    },
+    {
+      id: "task-running",
+      workspaceId: "ws-braid",
+      title: "梳理会话虚拟滚动性能",
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      mode: "accept-edits",
+      effort: "medium",
+      approvalPolicy: "autoEdit",
+      status: "running",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "agy-session-seed-2",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 200_000,
+      updatedAt: BASE_TS + 520_000,
+      lastEventSeq: 3,
+    },
+    {
+      id: "task-awaiting",
+      workspaceId: "ws-braid",
+      title: "运行数据库迁移预检脚本",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "awaitingApproval",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "agy-session-seed-3",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 260_000,
+      updatedAt: BASE_TS + 540_000,
+      lastEventSeq: 5,
+    },
+    {
+      id: "task-starting",
+      workspaceId: "ws-erow-api",
+      title: "初始化接口性能压测环境",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "starting",
+      unread: false,
+      cwd: "D:\\工作空间\\erow-api 服务端",
+      worktree: null,
+      providerSessionId: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 310_000,
+      updatedAt: BASE_TS + 550_000,
+      lastEventSeq: 0,
+    },
+    {
+      id: "task-failed",
+      workspaceId: "ws-erow-api",
+      title: "分析慢查询日志",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      mode: "default",
+      effort: "medium",
+      approvalPolicy: "ask",
+      status: "failed",
+      unread: true,
+      cwd: "D:\\工作空间\\erow-api 服务端",
+      worktree: null,
+      providerSessionId: "codex-session-seed-5",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 340_000,
+      updatedAt: BASE_TS + 490_000,
+      lastEventSeq: 3,
+    },
+    {
+      id: "task-cancelled",
+      workspaceId: "ws-erow-api",
+      title: "生成 200 条数据结构释义",
+      provider: "agy",
+      model: "gemini-4-hydrogen",
+      mode: "auto",
+      effort: "low",
+      approvalPolicy: "fullAuto",
+      status: "cancelled",
+      unread: false,
+      cwd: "D:\\工作空间\\erow-api 服务端",
+      worktree: null,
+      providerSessionId: "agy-session-seed-6",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 370_000,
+      updatedAt: BASE_TS + 470_000,
+      lastEventSeq: 3,
+    },
+    {
+      id: "task-disconnected",
+      workspaceId: "ws-braid",
+      title: "历史会话（自动重连验证）",
+      provider: "mock",
+      model: "mock-fast",
+      mode: "default",
+      effort: "medium",
+      approvalPolicy: "ask",
+      status: "disconnected",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "mock-session-prev",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 120_000,
+      updatedAt: BASE_TS + 300_000,
+      lastEventSeq: 1,
+    },
+    {
+      id: "task-archived",
+      workspaceId: "ws-erow-api",
+      title: "修复 Windows 中文路径解析",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "D:\\工作空间\\erow-api 服务端",
+      worktree: null,
+      providerSessionId: "agy-session-seed-8",
+      diffStats: {
+        files: cjkDiff?.summaries.length ?? 0,
+        additions:
+          cjkDiff?.summaries.reduce((sum, s) => sum + s.additions, 0) ?? 0,
+        deletions:
+          cjkDiff?.summaries.reduce((sum, s) => sum + s.deletions, 0) ?? 0,
+      },
+      pinned: false,
+      archived: true,
+      createdAt: BASE_TS + 50_000,
+      updatedAt: BASE_TS + 150_000,
+      lastEventSeq: 2,
+    },
+  ];
+
+  const eventsByTask: Record<string, TaskEventEnvelope[]> = {
+    "task-idle-unread": [
+      {
+        taskId: "task-idle-unread",
+        seq: 1,
+        ts: BASE_TS + 470_000,
+        turnId: "turn-seed-idle-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-idle-1",
+          content: [{ text: { text: "为登录流程补充 OTP 校验并更新单测。" } }],
+        },
+      },
+      {
+        taskId: "task-idle-unread",
+        seq: 2,
+        ts: BASE_TS + 474_000,
+        turnId: "turn-seed-idle-1",
+        event: {
+          type: "messageDelta",
+          itemId: "seed-msg-1",
+          text: "已新增 `src/auth/otp.ts` 并在 `src/auth/login.ts` 接入校验，`tests/login.spec.ts` 全部通过。",
+        },
+      },
+      {
+        taskId: "task-idle-unread",
+        seq: 3,
+        ts: BASE_TS + 475_000,
+        turnId: "turn-seed-idle-1",
+        event: {
+          type: "messageDone",
+          itemId: "seed-msg-1",
+        },
+      },
+      {
+        taskId: "task-idle-unread",
+        seq: 4,
+        ts: BASE_TS + 480_000,
+        turnId: "turn-seed-idle-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-seed-idle-1",
+          stopReason: "endTurn",
+          usage: { input: 18118, output: 412, cached: 23364, reasoning: 115 },
+          durationMs: 6420,
+        },
+      },
+    ],
+    "task-running": [
+      {
+        taskId: "task-running",
+        seq: 1,
+        ts: BASE_TS + 510_000,
+        turnId: "turn-seed-running-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-running-1",
+          content: [
+            { text: { text: "分析 5000 条对话记录下的虚拟滚动渲染瓶颈。" } },
+          ],
+        },
+      },
+      {
+        taskId: "task-running",
+        seq: 2,
+        ts: BASE_TS + 515_000,
+        turnId: "turn-seed-running-1",
+        event: {
+          type: "reasoningDelta",
+          itemId: "seed-thought-2",
+          text: "正在检查动态行高测量缓存与 Markdown 代码块懒加载开销…",
+        },
+      },
+      {
+        taskId: "task-running",
+        seq: 3,
+        ts: BASE_TS + 520_000,
+        turnId: "turn-seed-running-1",
+        event: {
+          type: "toolCallStarted",
+          itemId: "seed-tool-running-1",
+          kind: "search",
+          title: "Search useVirtualizer in apps/desktop/src",
+          input: { Pattern: "useVirtualizer", Path: "apps/desktop/src" },
+          locations: [],
+        },
+      },
+    ],
+    "task-awaiting": [
+      {
+        taskId: "task-awaiting",
+        seq: 1,
+        ts: BASE_TS + 530_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-await-1",
+          content: [{ text: { text: "运行数据库迁移预检脚本。" } }],
+        },
+      },
+      {
+        taskId: "task-awaiting",
+        seq: 2,
+        ts: BASE_TS + 533_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "toolCallStarted",
+          itemId: "seed-tool-await-1",
+          kind: "execute",
+          title: "node scripts/check-migration.mjs --dry-run",
+          input: {
+            CommandLine: "node scripts/check-migration.mjs --dry-run",
+            WaitMsBeforeAsync: 5000,
+          },
+          locations: [],
+        },
+      },
+      {
+        taskId: "task-awaiting",
+        seq: 3,
+        ts: BASE_TS + 536_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "toolCallUpdated",
+          itemId: "seed-tool-await-1",
+          status: "pending",
+          title: null,
+          output: null,
+          locations: null,
+        },
+      },
+      {
+        taskId: "task-awaiting",
+        seq: 4,
+        ts: BASE_TS + 538_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "permissionRequested",
+          requestId: "r-seed-1",
+          itemId: "seed-tool-await-1",
+          title: "运行命令：node scripts/check-migration.mjs --dry-run",
+          detail: "将在本地工作区以只读 dry-run 模式检查 12 个迁移脚本。",
+          options: [
+            { id: "allow", label: "Allow", kind: "allowOnce" },
+            { id: "deny", label: "Deny", kind: "rejectOnce" },
+          ],
+        },
+      },
+      {
+        taskId: "task-awaiting",
+        seq: 5,
+        ts: BASE_TS + 540_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "notice",
+          level: "info",
+          message: "等待用户确认命令执行权限。",
+        },
+      },
+    ],
+    "task-starting": [],
+    "task-failed": [
+      {
+        taskId: "task-failed",
+        seq: 1,
+        ts: BASE_TS + 485_000,
+        turnId: "turn-seed-failed-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-failed-1",
+          content: [{ text: { text: "分析慢查询日志并输出索引建议。" } }],
+        },
+      },
+      {
+        taskId: "task-failed",
+        seq: 2,
+        ts: BASE_TS + 488_000,
+        turnId: "turn-seed-failed-1",
+        event: {
+          type: "messageDelta",
+          itemId: "seed-msg-failed-1",
+          text: "已读取慢查询日志，正在生成索引方案…",
+        },
+      },
+      {
+        taskId: "task-failed",
+        seq: 3,
+        ts: BASE_TS + 490_000,
+        turnId: "turn-seed-failed-1",
+        event: {
+          type: "error",
+          message: "Mock provider process exited unexpectedly with code 1",
+          recoverable: true,
+          raw: '{"exit":1}',
+        },
+      },
+    ],
+    "task-cancelled": [
+      {
+        taskId: "task-cancelled",
+        seq: 1,
+        ts: BASE_TS + 465_000,
+        turnId: "turn-seed-cancel-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-cancel-1",
+          content: [{ text: { text: "列出 200 条计算机科学核心概念。" } }],
+        },
+      },
+      {
+        taskId: "task-cancelled",
+        seq: 2,
+        ts: BASE_TS + 468_000,
+        turnId: "turn-seed-cancel-1",
+        event: {
+          type: "messageDelta",
+          itemId: "seed-msg-cancel-1",
+          text: "1. Array: An indexed collection of contiguous elements...",
+        },
+      },
+      {
+        taskId: "task-cancelled",
+        seq: 3,
+        ts: BASE_TS + 470_000,
+        turnId: "turn-seed-cancel-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-seed-cancel-1",
+          stopReason: "cancelled",
+          usage: { input: 13679, output: 303, cached: 0, reasoning: 298 },
+          durationMs: 1450,
+        },
+      },
+    ],
+    "task-disconnected": [
+      {
+        taskId: "task-disconnected",
+        seq: 1,
+        ts: BASE_TS + 300_000,
+        turnId: null,
+        event: {
+          type: "notice",
+          level: "warning",
+          message: "空闲超时后已断开底层进程，发送新消息时将自动重连。",
+        },
+      },
+    ],
+    "task-archived": [
+      {
+        taskId: "task-archived",
+        seq: 1,
+        ts: BASE_TS + 145_000,
+        turnId: "turn-seed-arch-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-arch-1",
+          content: [{ text: { text: "验证中文与空格路径的读写与重命名。" } }],
+        },
+      },
+      {
+        taskId: "task-archived",
+        seq: 2,
+        ts: BASE_TS + 150_000,
+        turnId: "turn-seed-arch-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-seed-arch-1",
+          stopReason: "endTurn",
+          usage: { input: 14654, output: 486, cached: 16406, reasoning: 183 },
+          durationMs: 2310,
+        },
+      },
+    ],
+  };
+
+  const diffsByTask: Record<string, TaskDiffStore> = {};
+  if (toolHeavyDiff) {
+    diffsByTask["task-idle-unread"] = {
+      summaries: structuredClone(toolHeavyDiff.summaries),
+      files: structuredClone(toolHeavyDiff.files),
+      byTurn: {
+        "turn-seed-idle-1": {
+          summaries: structuredClone(toolHeavyDiff.summaries),
+          files: structuredClone(toolHeavyDiff.files),
+        },
+      },
+    };
+  }
+  if (cjkDiff) {
+    diffsByTask["task-archived"] = {
+      summaries: structuredClone(cjkDiff.summaries),
+      files: structuredClone(cjkDiff.files),
+      byTurn: {
+        "turn-seed-arch-1": {
+          summaries: structuredClone(cjkDiff.summaries),
+          files: structuredClone(cjkDiff.files),
+        },
+      },
+    };
+  }
+
+  const pendingApprovals: PendingApproval[] = [
+    {
+      taskId: "task-awaiting",
+      taskTitle: "运行数据库迁移预检脚本",
+      provider: "agy",
+      requestId: "r-seed-1",
+      title: "运行命令：node scripts/check-migration.mjs --dry-run",
+      detail: "将在本地工作区以只读 dry-run 模式检查 12 个迁移脚本。",
+      options: [
+        { id: "allow", label: "Allow", kind: "allowOnce" },
+        { id: "deny", label: "Deny", kind: "rejectOnce" },
+      ],
+      requestedAt: BASE_TS + 538_000,
+    },
+  ];
+
+  const settings: Settings = {
+    theme: "dark",
+    density: "compact",
+    fontSize: 13,
+    enterToSend: true,
+    defaultProvider: "agy",
+    defaultApprovalPolicy: "ask",
+    maxConcurrentTasks: 4,
+    idleReclaimMinutes: 30,
+    externalEditor: "code",
+    rawLogRetentionDays: 14,
+    locale: "zh-CN",
+    onboarded: true,
+  };
+
+  return {
+    providers,
+    modelsByProvider,
+    modesByProvider,
+    usageByProvider,
+    commands,
+    workspaces,
+    workspaceFiles,
+    fileContents,
+    tasks,
+    eventsByTask,
+    diffsByTask,
+    pendingApprovals,
+    settings,
+  };
+}

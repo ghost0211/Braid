@@ -1,0 +1,502 @@
+import type {
+  Task,
+  TaskEvent,
+  TaskEventEnvelope,
+  TaskStatus,
+} from "@braid/protocol-ts";
+import { describe, expect, test } from "vitest";
+import { createMockApi } from "../mock";
+import {
+  getDiffFixture,
+  listAvailableScenarios,
+  loadScenarioSteps,
+} from "./fixtures";
+
+function waitForEvent(
+  api: ReturnType<typeof createMockApi>,
+  taskId: string,
+  predicate: (env: TaskEventEnvelope) => boolean,
+  timeoutMs = 3000,
+): Promise<TaskEventEnvelope[]> {
+  return new Promise((resolve, reject) => {
+    const collected: TaskEventEnvelope[] = [];
+    const timer = setTimeout(() => {
+      unsub();
+      reject(new Error(`Timed out waiting for event on task ${taskId}`));
+    }, timeoutMs);
+    const unsub = api.onTaskEvent((env) => {
+      if (env.taskId !== taskId) {
+        return;
+      }
+      collected.push(env);
+      if (predicate(env)) {
+        clearTimeout(timer);
+        unsub();
+        resolve(collected);
+      }
+    });
+  });
+}
+
+describe("createMockApi", () => {
+  test("pre-seeds 2 workspaces and tasks covering all TaskStatus values and unread", async () => {
+    const api = createMockApi({ speed: 1000 });
+
+    const workspaces = await api.workspaceList();
+    expect(workspaces).toHaveLength(2);
+    expect(workspaces.some((ws) => ws.path.includes("工作空间"))).toBe(true);
+
+    const allTasks = await api.taskList();
+    const statuses = new Set<TaskStatus>(allTasks.map((task) => task.status));
+    const expectedStatuses: TaskStatus[] = [
+      "idle",
+      "starting",
+      "running",
+      "awaitingApproval",
+      "failed",
+      "cancelled",
+      "disconnected",
+    ];
+    for (const status of expectedStatuses) {
+      expect(statuses.has(status)).toBe(true);
+    }
+    expect(allTasks.some((task) => task.unread)).toBe(true);
+    expect(allTasks.some((task) => task.pinned)).toBe(true);
+    expect(allTasks.some((task) => task.archived)).toBe(true);
+
+    const activeTasks = await api.taskList({ archived: false });
+    expect(activeTasks.every((task) => !task.archived)).toBe(true);
+
+    const providers = await api.providerList();
+    expect(providers.map((p) => p.id)).toEqual([
+      "agy",
+      "codex",
+      "claude",
+      "mock",
+    ]);
+    const agyModels = await api.providerModels("agy");
+    expect(agyModels.some((m) => m.efforts.length === 0)).toBe(true);
+    expect(await api.providerUsage("agy")).not.toBeNull();
+    expect(await api.providerUsage("claude")).toBeNull();
+  });
+
+  test("replays tool-heavy fixture with exact event sequence, contiguous seq, and matching diffs", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const workspaces = await api.workspaceList();
+    const task = await api.taskCreate({
+      workspaceId: workspaces[0].id,
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+
+    const updatedStatuses: TaskStatus[] = [];
+    const unsubUpdate = api.onTaskUpdated((updated: Task) => {
+      if (updated.id === task.id) {
+        updatedStatuses.push(updated.status);
+      }
+    });
+
+    const promptContent = [{ text: { text: "/mock tool-heavy" } }];
+    const donePromise = waitForEvent(
+      api,
+      task.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    const turnId = await api.taskPrompt(task.id, promptContent);
+    await donePromise;
+    unsubUpdate();
+
+    const allEvents = await api.taskEvents(task.id, 0, 1000);
+    expect(allEvents.length).toBeGreaterThan(0);
+
+    // Verify strictly contiguous seq starting at 1.
+    allEvents.forEach((env, index) => {
+      expect(env.seq).toBe(index + 1);
+      expect(env.taskId).toBe(task.id);
+    });
+
+    // Verify pagination with afterSeq + limit.
+    const page = await api.taskEvents(task.id, 3, 5);
+    expect(page.map((e) => e.seq)).toEqual([4, 5, 6, 7, 8]);
+
+    // Compare replayed turn events 1-to-1 with fixtures/sessions/tool-heavy.jsonl.
+    const fixtureSteps = await loadScenarioSteps("tool-heavy");
+    const expectedFixtureEvents: TaskEvent[] = fixtureSteps
+      .filter((step) => step.kind === "event")
+      .map((step) => {
+        if (step.event.type === "turnStarted") {
+          return { ...step.event, turnId, content: promptContent };
+        }
+        if (step.event.type === "turnCompleted") {
+          return { ...step.event, turnId };
+        }
+        return step.event;
+      });
+
+    const replayedTurnEvents = allEvents
+      .filter((env) => env.turnId === turnId)
+      .map((env) => env.event);
+    expect(replayedTurnEvents).toEqual(expectedFixtureEvents);
+
+    // Verify status transitions and unread flag.
+    expect(updatedStatuses).toContain("running");
+    expect(updatedStatuses[updatedStatuses.length - 1]).toBe("idle");
+    const finalTask = await api.taskGet(task.id);
+    expect(finalTask.status).toBe("idle");
+    expect(finalTask.unread).toBe(true);
+    expect(finalTask.diffStats).toEqual({
+      files: 3,
+      additions: 42,
+      deletions: 1,
+    });
+
+    // Verify diff API matches fixtures/diffs/tool-heavy.json.
+    const diffFixture = getDiffFixture("tool-heavy");
+    expect(diffFixture).not.toBeNull();
+    const taskDiffs = await api.diffTask(task.id);
+    const turnDiffs = await api.diffTurn(task.id, turnId);
+    expect(taskDiffs).toEqual(diffFixture?.summaries);
+    expect(turnDiffs).toEqual(diffFixture?.summaries);
+
+    const loginDiff = await api.diffFile(task.id, "src/auth/login.ts", "task");
+    expect(loginDiff).toEqual(diffFixture?.files["src/auth/login.ts"]);
+
+    const otpFile = await api.fileRead(task.id, "src/auth/otp.ts");
+    expect(otpFile.binary).toBe(false);
+    expect(otpFile.text).toBe(diffFixture?.files["src/auth/otp.ts"].newText);
+  });
+
+  test("handles permission pause, allow/deny branches, and fullAuto policy", async () => {
+    const api = createMockApi({ speed: 1000 });
+
+    // 1. Seeded awaitingApproval task responds cleanly.
+    const initialPending = await api.approvalListPending();
+    expect(initialPending).toHaveLength(1);
+    expect(initialPending[0].requestId).toBe("r-seed-1");
+    await api.approvalRespond("task-awaiting", "r-seed-1", "allow");
+    expect(await api.approvalListPending()).toHaveLength(0);
+    expect((await api.taskGet("task-awaiting")).status).toBe("idle");
+
+    // 2. Allow branch on /mock permission.
+    const allowTask = await api.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    const permRequested = waitForEvent(
+      api,
+      allowTask.id,
+      (env) => env.event.type === "permissionRequested",
+    );
+    await api.taskPrompt(allowTask.id, [
+      { text: { text: "/mock permission" } },
+    ]);
+    const beforeAllow = await permRequested;
+    const permEvent = beforeAllow[beforeAllow.length - 1].event;
+    expect(permEvent.type).toBe("permissionRequested");
+    if (permEvent.type === "permissionRequested") {
+      expect(permEvent.options).toHaveLength(2);
+      expect(permEvent.options.map((o) => o.kind)).toEqual([
+        "allowOnce",
+        "rejectOnce",
+      ]);
+    }
+    expect((await api.taskGet(allowTask.id)).status).toBe("awaitingApproval");
+    expect(await api.approvalListPending()).toHaveLength(1);
+
+    const allowDone = waitForEvent(
+      api,
+      allowTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.approvalRespond(allowTask.id, "r1", "allow");
+    const allowEvents = await allowDone;
+    expect(
+      allowEvents.some(
+        (env) => env.event.type === "permissionResolved" && !env.event.byPolicy,
+      ),
+    ).toBe(true);
+    expect(
+      allowEvents.some(
+        (env) =>
+          env.event.type === "toolCallUpdated" &&
+          env.event.status === "completed",
+      ),
+    ).toBe(true);
+    expect((await api.taskGet(allowTask.id)).status).toBe("idle");
+
+    // 3. Deny branch on /mock permission.
+    const denyDone = waitForEvent(
+      api,
+      allowTask.id,
+      (env) => env.event.type === "permissionRequested",
+    );
+    await api.taskPrompt(allowTask.id, [
+      { text: { text: "/mock permission" } },
+    ]);
+    await denyDone;
+    const afterDenyPromise = waitForEvent(
+      api,
+      allowTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.approvalRespond(allowTask.id, "r1", "deny");
+    const afterDeny = await afterDenyPromise;
+    expect(
+      afterDeny.some(
+        (env) =>
+          env.event.type === "toolCallUpdated" && env.event.status === "failed",
+      ),
+    ).toBe(true);
+
+    // 4. FullAuto policy auto-resolves with byPolicy: true.
+    const autoTask = await api.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "fullAuto",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    const autoDone = waitForEvent(
+      api,
+      autoTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.taskPrompt(autoTask.id, [{ text: { text: "/mock permission" } }]);
+    const autoEvents = await autoDone;
+    expect(
+      autoEvents.some(
+        (env) => env.event.type === "permissionResolved" && env.event.byPolicy,
+      ),
+    ).toBe(true);
+  });
+
+  test("handles cancel, crash, retry, disconnected auto-reconnect, and long scenario", async () => {
+    // 1. Cancel mid-stream at normal speed.
+    const slowApi = createMockApi({ speed: 1 });
+    const cancelTask = await slowApi.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    const firstDelta = waitForEvent(
+      slowApi,
+      cancelTask.id,
+      (env) => env.event.type === "messageDelta",
+    );
+    await slowApi.taskPrompt(cancelTask.id, [
+      { text: { text: "/mock basic-chat" } },
+    ]);
+    await firstDelta;
+
+    const cancelledDone = waitForEvent(
+      slowApi,
+      cancelTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await slowApi.taskCancel(cancelTask.id);
+    const cancelledEvents = await cancelledDone;
+    const lastCancelEvent = cancelledEvents[cancelledEvents.length - 1].event;
+    expect(lastCancelEvent.type).toBe("turnCompleted");
+    if (lastCancelEvent.type === "turnCompleted") {
+      expect(lastCancelEvent.stopReason).toBe("cancelled");
+    }
+    expect((await slowApi.taskGet(cancelTask.id)).status).toBe("cancelled");
+
+    // 2. Crash -> failed -> reject prompt -> taskRetry -> recovered.
+    const fastApi = createMockApi({ speed: 1000 });
+    const crashTask = await fastApi.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    const crashDone = waitForEvent(
+      fastApi,
+      crashTask.id,
+      (env) => env.event.type === "error",
+    );
+    await fastApi.taskPrompt(crashTask.id, [{ text: { text: "/mock crash" } }]);
+    await crashDone;
+    expect((await fastApi.taskGet(crashTask.id)).status).toBe("failed");
+    await expect(
+      fastApi.taskPrompt(crashTask.id, [{ text: { text: "retry me" } }]),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    await fastApi.taskRetry(crashTask.id);
+    expect((await fastApi.taskGet(crashTask.id)).status).toBe("idle");
+
+    // 3. Disconnected task auto-reconnects on prompt.
+    const reconnectDone = waitForEvent(
+      fastApi,
+      "task-disconnected",
+      (env) => env.event.type === "turnCompleted",
+    );
+    await fastApi.taskPrompt("task-disconnected", [
+      { text: { text: "/mock cjk-paths" } },
+    ]);
+    const reconnectEvents = await reconnectDone;
+    expect(
+      reconnectEvents.some((env) => env.event.type === "sessionStarted"),
+    ).toBe(true);
+    expect((await fastApi.taskGet("task-disconnected")).status).toBe("idle");
+
+    // 4. All 7 scenarios exist and long.jsonl replays with contiguous seq.
+    expect(listAvailableScenarios()).toEqual(
+      expect.arrayContaining([
+        "basic-chat",
+        "cjk-paths",
+        "crash",
+        "long",
+        "markdown-showcase",
+        "permission",
+        "tool-heavy",
+      ]),
+    );
+    const longTask = await fastApi.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    const longDone = waitForEvent(
+      fastApi,
+      longTask.id,
+      (env) => env.event.type === "turnCompleted",
+      5000,
+    );
+    await fastApi.taskPrompt(longTask.id, [{ text: { text: "/mock long" } }]);
+    await longDone;
+    const longEvents = await fastApi.taskEvents(longTask.id, 0, 20000);
+    expect(longEvents.length).toBeGreaterThan(8000);
+    expect(longEvents[longEvents.length - 1].seq).toBe(longEvents.length);
+  });
+
+  test("supports file, git, workspace, settings, and terminal operations", async () => {
+    const api = createMockApi({ speed: 1000 });
+
+    // Workspace search and add
+    const matches = await api.workspaceSearchFiles("ws-braid", "auth", 10);
+    expect(matches).toContain("src/auth/login.ts");
+    const addedWs = await api.workspaceAdd("D:\\proj\\新 项目\\");
+    expect(addedWs.name).toBe("新 项目");
+
+    // File read: text, binary, and path traversal guard
+    const binaryFile = await api.fileRead(
+      "task-idle-unread",
+      "assets/logo.png",
+    );
+    expect(binaryFile).toEqual({ binary: true, size: 2048 });
+    await expect(
+      api.fileRead("task-idle-unread", "../secret.txt"),
+    ).rejects.toMatchObject({ code: "invalid_path" });
+
+    // Git status & file revert
+    const git = await api.gitStatus("task-idle-unread");
+    expect(git.isWorktree).toBe(true);
+    expect(git.branch).toBe("braid/otp-login");
+    await api.fileRevert("task-idle-unread", "src/auth/otp.ts");
+    expect((await api.diffTask("task-idle-unread")).length).toBe(2);
+
+    // Settings persistence in memory
+    const currentSettings = await api.settingsGet();
+    const updatedSettings = await api.settingsSet({
+      ...currentSettings,
+      theme: "light",
+      density: "comfortable",
+    });
+    expect(updatedSettings.theme).toBe("light");
+    expect((await api.settingsGet()).density).toBe("comfortable");
+
+    // Raw log path
+    expect(await api.diagnosticsRawLog("task-idle-unread")).toContain(
+      "task-idle-unread.jsonl",
+    );
+
+    // Terminal round-trip
+    const chunks: string[] = [];
+    const termId = await api.terminalOpen("task-idle-unread", 80, 24, (out) =>
+      chunks.push(out),
+    );
+    await api.terminalWrite(termId, "echo hello\n");
+    await api.terminalResize(termId, 120, 40);
+    await api.terminalClose(termId);
+    expect(chunks.join("")).toContain("executed: echo hello");
+
+    // Task update, model/mode changes, rotation, multi-turn itemId uniqueness, and unsubscribe
+    const rotated = await api.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "mock",
+      approvalPolicy: "ask",
+      useWorktree: true,
+      initialPrompt: [],
+    });
+    await api.taskSetModel(rotated.id, "mock-pro");
+    await api.taskSetMode(rotated.id, "accept-edits");
+    const patched = await api.taskUpdate(rotated.id, {
+      pinned: true,
+      unread: false,
+    });
+    expect(patched.pinned).toBe(true);
+    expect(patched.model).toBe("mock-pro");
+    expect(patched.mode).toBe("accept-edits");
+
+    // 1st normal prompt rotates to basic-chat; 2nd explicit basic-chat disambiguates itemIds
+    const turn1Done = waitForEvent(
+      api,
+      rotated.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.taskPrompt(rotated.id, [{ text: { text: "first turn" } }]);
+    const turn1Events = await turn1Done;
+    const turn1MsgDone = turn1Events.find(
+      (e) => e.event.type === "messageDone",
+    );
+
+    const turn2Done = waitForEvent(
+      api,
+      rotated.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.taskPrompt(rotated.id, [{ text: { text: "/mock basic-chat" } }]);
+    const turn2Events = await turn2Done;
+    const turn2MsgDone = turn2Events.find(
+      (e) => e.event.type === "messageDone",
+    );
+    expect(turn1MsgDone?.event.type).toBe("messageDone");
+    expect(turn2MsgDone?.event.type).toBe("messageDone");
+    if (
+      turn1MsgDone?.event.type === "messageDone" &&
+      turn2MsgDone?.event.type === "messageDone"
+    ) {
+      expect(turn2MsgDone.event.itemId).not.toBe(turn1MsgDone.event.itemId);
+    }
+
+    // Worktree actions + notifications + unsubscribe
+    const notifications: string[] = [];
+    const unsubNotice = api.onNotification((n) =>
+      notifications.push(n.message),
+    );
+    await api.worktreeMerge(rotated.id, "squash");
+    await api.worktreeCommit(rotated.id, "feat: otp");
+    await api.worktreeDiscard(rotated.id, true);
+    expect(notifications.length).toBeGreaterThanOrEqual(2);
+    unsubNotice();
+    const countAfterUnsub = notifications.length;
+    await api.workspaceOpenExternal("ws-braid", "editor");
+    expect(notifications.length).toBe(countAfterUnsub);
+
+    await api.taskDelete(rotated.id);
+    await expect(api.taskGet(rotated.id)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
+});
