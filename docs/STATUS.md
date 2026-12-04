@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-W0、W1 已合并（2026-12-04）。W2 已合并 4 个（WP-11、WP-13、WP-17、WP-21），剩余 WP-16、WP-20 进行中；WP-14 上游已就绪，可提前启动。
+W0、W1 已合并（2026-12-04）。W2 已合并 5 个（WP-11、WP-13、WP-17、WP-20、WP-21），剩余 WP-16 进行中；WP-14 上游已就绪，可提前启动。
 
-W2 首批合并集成修改：`apps/desktop/src/app/bootstrap.ts` 接入 WP-21 导出的 `shouldShowOnboarding()`；四个分支零冲突合入。
+W2 合并集成记录：`apps/desktop/src/app/bootstrap.ts` 接入 WP-21 导出的 `shouldShowOnboarding()`；WP-20 显式声明已在锁文件中的 `@codemirror/language` 与 `@lezer/highlight`；五个分支全部零冲突合入。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -26,7 +26,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-13 | agy Provider | W2 | 已合并 | wp/13-agy | 真机 5 项测试通过（含共享池与 FullAuto 隔离），agy 1.5.24 |
 | WP-16 | 会话视图 | W2 | 进行中 | wp/16-conversation | |
 | WP-17 | 输入框与新建任务页 | W2 | 已合并 | wp/17-composer | 暂用 transcript-shim，待 WP-16 合并后替换 |
-| WP-20 | 右面板 | W2 | 进行中 | wp/20-panels | |
+| WP-20 | 右面板 | W2 | 已合并 | wp/20-panels | CodeViewer/DiffViewer 封装完成，暂用 transcript-shim 待 WP-16 合并后替换 |
 | WP-21 | 设置与首次启动引导 | W2 | 已合并 | wp/21-settings | shouldShowOnboarding 已接入 bootstrap |
 | WP-14 | Tauri 桥接与真实 API | W3 | 未开始 | wp/14-bridge | 上游已就绪，worktree 已备好可提前开 |
 | WP-18 | 审批 | W3 | 未开始 | | |
