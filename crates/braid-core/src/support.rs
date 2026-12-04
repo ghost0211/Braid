@@ -1,0 +1,416 @@
+//! Internal helpers shared across `braid-core` modules.
+
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use braid_git::GitError;
+use braid_protocol::ContentBlock;
+use braid_store::StoreError;
+
+use crate::error::{BraidError, Result};
+
+/// Returns the current Unix timestamp in milliseconds.
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Converts a [`StoreError`] into an IPC-ready [`BraidError`].
+pub(crate) fn map_store_error(err: StoreError) -> BraidError {
+    match err {
+        StoreError::NotFound { entity, id } => {
+            BraidError::new(BraidError::NOT_FOUND, format!("{entity} '{id}' not found"))
+        }
+        other => {
+            let message = other.to_string();
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("unique constraint") || lower.contains("foreign key constraint") {
+                BraidError::new(BraidError::CONFLICT, message)
+            } else {
+                BraidError::new(BraidError::INTERNAL, message)
+            }
+        }
+    }
+}
+
+/// Converts a [`GitError`] into an IPC-ready [`BraidError`].
+pub(crate) fn map_git_error(err: GitError) -> BraidError {
+    match err {
+        GitError::NotInstalled(msg) => BraidError::new(BraidError::PROVIDER_UNAVAILABLE, msg),
+        GitError::NotRepository(path) => BraidError::new(
+            BraidError::CONFLICT,
+            format!("Directory '{}' is not a Git repository", path.display()),
+        ),
+        GitError::InvalidPath(path) => BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Invalid repository path: '{path}'"),
+        ),
+        GitError::PathOutsideRepository(path) => BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path escapes repository: '{}'", path.display()),
+        ),
+        GitError::PathIsDirectory(path) => BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path is a directory: '{}'", path.display()),
+        ),
+        other => BraidError::new(BraidError::INTERNAL, other.to_string()),
+    }
+}
+
+/// Strips Windows verbatim prefixes (`\\?\` / `\\?\UNC\`) produced by `canonicalize`.
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
+/// Compares two paths using platform semantics (case-insensitive on Windows).
+pub(crate) fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left = strip_windows_verbatim(left.to_path_buf());
+    let right = strip_windows_verbatim(right.to_path_buf());
+    #[cfg(windows)]
+    {
+        left.to_string_lossy()
+            .eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+/// Returns whether `candidate` is equal to or strictly inside `root`.
+pub(crate) fn path_starts_with(candidate: &Path, root: &Path) -> bool {
+    let candidate = strip_windows_verbatim(candidate.to_path_buf());
+    let root = strip_windows_verbatim(root.to_path_buf());
+
+    let mut cand_comps = candidate.components();
+    for root_comp in root.components() {
+        let Some(cand_comp) = cand_comps.next() else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            if !cand_comp
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&root_comp.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if cand_comp != root_comp {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// A validated path guaranteed to resolve inside a task's working directory.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedTaskPath {
+    /// Absolute filesystem path inside `cwd`.
+    pub absolute: PathBuf,
+    /// Relative path from `cwd` normalized with `/` separators.
+    pub relative_posix: String,
+}
+
+/// Normalizes and validates `raw_path`, ensuring it stays strictly within `cwd`.
+///
+/// Rejects empty strings, NUL bytes, parent directory (`..`) traversal, absolute paths
+/// pointing outside `cwd`, and symlinks whose target escapes `cwd`.
+pub(crate) async fn resolve_task_path(cwd: &Path, raw_path: &str) -> Result<ResolvedTaskPath> {
+    if raw_path.trim().is_empty() || raw_path.contains('\0') {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Invalid path: '{raw_path}'"),
+        ));
+    }
+
+    // Reject parent traversal across both `/` and `\` on all platforms.
+    if raw_path.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path traversal is not allowed: '{raw_path}'"),
+        ));
+    }
+
+    let canonical_cwd = tokio::fs::canonicalize(cwd).await.map_err(|err| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "Task working directory '{}' is unavailable: {err}",
+                cwd.display()
+            ),
+        )
+    })?;
+    let clean_cwd = strip_windows_verbatim(canonical_cwd.clone());
+
+    if looks_absolute(raw_path) {
+        let candidate = PathBuf::from(raw_path);
+        // Reject paths containing parent components before touching the filesystem.
+        if candidate
+            .components()
+            .any(|comp| matches!(comp, Component::ParentDir))
+        {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Path escapes workspace: '{raw_path}'"),
+            ));
+        }
+
+        let resolved = resolve_with_existing_ancestor(&candidate).await?;
+        if !path_starts_with(&resolved, &canonical_cwd) {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Path escapes workspace: '{raw_path}'"),
+            ));
+        }
+
+        let rel_segments = strip_root_components(&resolved, &canonical_cwd)?;
+        if rel_segments.is_empty() {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Path refers to workspace root instead of a file: '{raw_path}'"),
+            ));
+        }
+        let relative_posix = rel_segments.join("/");
+        let absolute = rel_segments
+            .iter()
+            .fold(clean_cwd, |acc, seg| acc.join(seg));
+        return Ok(ResolvedTaskPath {
+            absolute,
+            relative_posix,
+        });
+    }
+
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in raw_path.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        segments.push(segment);
+    }
+
+    if segments.is_empty() {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Invalid relative path: '{raw_path}'"),
+        ));
+    }
+
+    let candidate = segments
+        .iter()
+        .fold(clean_cwd.clone(), |acc, seg| acc.join(seg));
+
+    let resolved = resolve_with_existing_ancestor(&candidate).await?;
+    if !path_starts_with(&resolved, &canonical_cwd) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path escapes workspace via symlink: '{raw_path}'"),
+        ));
+    }
+
+    Ok(ResolvedTaskPath {
+        absolute: candidate,
+        relative_posix: segments.join("/"),
+    })
+}
+
+fn looks_absolute(raw: &str) -> bool {
+    if Path::new(raw).is_absolute() || raw.starts_with('/') || raw.starts_with('\\') {
+        return true;
+    }
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Canonicalizes `target` if it exists, or canonicalizes its nearest existing ancestor
+/// and re-appends the non-existent tail components.
+async fn resolve_with_existing_ancestor(target: &Path) -> Result<PathBuf> {
+    if let Ok(canon) = tokio::fs::canonicalize(target).await {
+        return Ok(canon);
+    }
+
+    let mut existing = target.to_path_buf();
+    let mut missing_tail = Vec::new();
+
+    loop {
+        match tokio::fs::symlink_metadata(&existing).await {
+            Ok(_) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name().map(|s| s.to_os_string()) else {
+                    return Err(BraidError::new(
+                        BraidError::INVALID_PATH,
+                        format!("Path has no existing ancestor: '{}'", target.display()),
+                    ));
+                };
+                missing_tail.push(name);
+                let Some(parent) = existing.parent() else {
+                    return Err(BraidError::new(
+                        BraidError::INVALID_PATH,
+                        format!("Path has no existing parent: '{}'", target.display()),
+                    ));
+                };
+                existing = parent.to_path_buf();
+            }
+            Err(_) => {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!("Path cannot be resolved: '{}'", target.display()),
+                ));
+            }
+        }
+    }
+
+    let mut canon = tokio::fs::canonicalize(&existing).await.map_err(|_| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path cannot be canonicalized: '{}'", target.display()),
+        )
+    })?;
+    for segment in missing_tail.into_iter().rev() {
+        canon.push(segment);
+    }
+    Ok(canon)
+}
+
+fn strip_root_components(candidate: &Path, root: &Path) -> Result<Vec<String>> {
+    let candidate = strip_windows_verbatim(candidate.to_path_buf());
+    let root = strip_windows_verbatim(root.to_path_buf());
+
+    let root_count = root.components().count();
+    let mut out = Vec::new();
+    for comp in candidate.components().skip(root_count) {
+        match comp {
+            Component::Normal(seg) => out.push(seg.to_string_lossy().into_owned()),
+            _ => {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!("Unexpected path component in '{}'", candidate.display()),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Computes a repo-relative POSIX path from a validated task path when `cwd` may be
+/// a subdirectory of `repo_root`.
+pub(crate) async fn repo_relative_path(
+    repo_root: &Path,
+    resolved: &ResolvedTaskPath,
+) -> Result<String> {
+    let canon_root = tokio::fs::canonicalize(repo_root).await.map_err(|err| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Git root '{}' is unavailable: {err}", repo_root.display()),
+        )
+    })?;
+    let resolved_abs = resolve_with_existing_ancestor(&resolved.absolute).await?;
+    if !path_starts_with(&resolved_abs, &canon_root) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Path '{}' escapes Git repository", resolved.relative_posix),
+        ));
+    }
+    let segments = strip_root_components(&resolved_abs, &canon_root)?;
+    if segments.is_empty() {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!(
+                "Invalid repository file path: '{}'",
+                resolved.relative_posix
+            ),
+        ));
+    }
+    Ok(segments.join("/"))
+}
+
+/// Builds a fallback task title from the first prompt (at most 40 Unicode characters).
+pub(crate) fn extract_fallback_title(content: &[ContentBlock]) -> Option<String> {
+    for block in content {
+        if let ContentBlock::Text { text } = block {
+            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                return Some(collapsed.chars().take(40).collect());
+            }
+        }
+    }
+    for block in content {
+        if let ContentBlock::FileRef { path, .. } = block {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.chars().take(40).collect());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_task_path_allows_in_bounds_and_rejects_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("测试 工作区");
+        let sub = ws.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("main.rs");
+        std::fs::write(&file, "fn main() {}").unwrap();
+
+        let outside = dir.path().join("secret.txt");
+        std::fs::write(&outside, "secret").unwrap();
+
+        let rel = resolve_task_path(&ws, "src/main.rs").await.unwrap();
+        assert_eq!(rel.relative_posix, "src/main.rs");
+
+        let win_rel = resolve_task_path(&ws, r".\src\main.rs").await.unwrap();
+        assert_eq!(win_rel.relative_posix, "src/main.rs");
+
+        let abs_inside = resolve_task_path(&ws, file.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(abs_inside.relative_posix, "src/main.rs");
+
+        for bad in [
+            r"..\secret.txt",
+            "../secret.txt",
+            r"src\..\..\secret.txt",
+            outside.to_str().unwrap(),
+            r"C:\Windows\System32\drivers\etc\hosts",
+            "/etc/passwd",
+            ".",
+            "",
+        ] {
+            let err = resolve_task_path(&ws, bad).await.unwrap_err();
+            assert_eq!(err.code, BraidError::INVALID_PATH, "failed for {bad}");
+        }
+    }
+
+    #[test]
+    fn fallback_title_truncates_on_unicode_char_boundary() {
+        let prompt = "一二三四五六七八九十".repeat(6); // 60 CJK chars
+        let title = extract_fallback_title(&[ContentBlock::Text { text: prompt }]).unwrap();
+        assert_eq!(title.chars().count(), 40);
+    }
+}
