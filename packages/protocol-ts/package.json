@@ -10,8 +10,8 @@
     }
   },
   "scripts": {
-    "gen:types": "tsc --noEmit",
-    "check:types": "tsc --noEmit",
+    "gen:types": "cargo run --locked -p braid-protocol --bin export-types",
+    "check:types": "cargo run --locked -p braid-protocol --bin export-types -- --check",
     "typecheck": "tsc --noEmit"
   }
 }

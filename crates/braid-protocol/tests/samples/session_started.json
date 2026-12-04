@@ -1,0 +1,30 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 1,
+  "ts": 1796364000000,
+  "turnId": null,
+  "event": {
+    "type": "sessionStarted",
+    "providerSessionId": "session-1",
+    "models": [
+      {
+        "id": "model",
+        "displayName": "Model",
+        "efforts": [
+          "low",
+          "xHigh"
+        ],
+        "isDefault": true
+      }
+    ],
+    "modes": [
+      {
+        "id": "ask",
+        "displayName": "Ask",
+        "description": null
+      }
+    ],
+    "currentModel": "model",
+    "currentMode": null
+  }
+}

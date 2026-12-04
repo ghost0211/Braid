@@ -1,0 +1,16 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 16,
+  "ts": 1796364000150,
+  "turnId": null,
+  "event": {
+    "type": "commandsAvailable",
+    "commands": [
+      {
+        "name": "help",
+        "description": "Show help",
+        "inputHint": null
+      }
+    ]
+  }
+}

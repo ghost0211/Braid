@@ -1,0 +1,205 @@
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::{
+    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, PermissionOption, ProviderId, TaskId,
+    TaskStatus, WorkspaceId,
+};
+
+/// Provider quota usage at the time it was fetched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUsage {
+    pub items: Vec<UsageItem>,
+    pub fetched_at: i64,
+}
+/// Usage and reset information for one quota.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageItem {
+    pub label: String,
+    pub used_percent: Option<f32>,
+    pub resets_at: Option<i64>,
+    pub detail: Option<String>,
+}
+
+/// Parameters for creating and starting a task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateTaskInput {
+    pub workspace_id: WorkspaceId,
+    pub provider: ProviderId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub use_worktree: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    pub initial_prompt: Vec<ContentBlock>,
+}
+
+/// An approval waiting for a response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingApproval {
+    pub task_id: TaskId,
+    pub task_title: String,
+    pub provider: ProviderId,
+    pub request_id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub options: Vec<PermissionOption>,
+    pub requested_at: i64,
+}
+
+/// Summary of Git state for the task's working directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    pub branch: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub changed: u32,
+    pub untracked: u32,
+    pub is_worktree: bool,
+}
+
+/// One file in a task or turn diff.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiffSummary {
+    pub path: String,
+    pub change: FileChangeKind,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+}
+/// Full diff and available text for one file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileDiff {
+    pub path: String,
+    pub old_text: Option<String>,
+    pub new_text: Option<String>,
+    pub unified: String,
+    pub binary: bool,
+}
+
+/// Application-wide user settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: Theme,     // System | Dark | Light
+    pub density: Density, // Compact | Comfortable
+    pub font_size: u8,
+    pub enter_to_send: bool,
+    pub default_provider: Option<ProviderId>,
+    pub default_approval_policy: ApprovalPolicy,
+    pub max_concurrent_tasks: u32,
+    pub idle_reclaim_minutes: u32,
+    pub external_editor: Option<String>, // 如 "code" / "antigravity"
+    pub raw_log_retention_days: u32,
+    pub locale: String,
+    #[serde(default)]
+    pub onboarded: bool,
+}
+
+/// Appearance theme.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Theme {
+    System,
+    Dark,
+    Light,
+}
+/// Interface spacing preference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Density {
+    Compact,
+    Comfortable,
+}
+
+/// Filters applied when listing tasks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFilter {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub provider: Option<ProviderId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub status: Option<TaskStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub query: Option<String>,
+}
+
+/// Mutable task metadata. Omitted fields are left unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub archived: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub unread: Option<bool>,
+}
+
+/// External application that can open a workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum WorkspaceOpenTarget {
+    Editor,
+    Explorer,
+    Terminal,
+}
+
+/// Read-only preview of a task file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FileReadResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub text: Option<String>,
+    pub binary: bool,
+    pub size: u64,
+}
+
+/// Strategy for merging a task worktree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum MergeStrategy {
+    NoFf,
+    Squash,
+}
+
+/// Notification shown by the frontend.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Notification {
+    pub kind: String,
+    pub task_id: TaskId,
+    pub message: String,
+}

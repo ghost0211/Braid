@@ -1,0 +1,10 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 15,
+  "ts": 1796364000140,
+  "turnId": null,
+  "event": {
+    "type": "modeChanged",
+    "mode": "ask"
+  }
+}

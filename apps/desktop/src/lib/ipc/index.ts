@@ -1,4 +1,8 @@
 import { createMockApi } from "./mock";
+import { tauriApi } from "./tauri";
+import type { BraidApi } from "./types";
+
+export type { BraidApi, BraidError, Unsubscribe } from "./types";
 
 /** Whether IPC uses the browser mock. */
 export const isMockApi =
@@ -8,4 +12,4 @@ export const isMockApi =
   window.__TAURI_INTERNALS__ === undefined;
 
 /** IPC client for the current host. */
-export const api = isMockApi ? createMockApi() : ({ kind: "tauri" } as const);
+export const api: BraidApi = isMockApi ? createMockApi() : tauriApi;

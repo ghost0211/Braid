@@ -1,6 +1,6 @@
 # Braid 技术架构与接口契约
 
-> 版本：v0.1 草案　日期：2026-12-04
+> 第 4～6 节契约 v1　日期 2026-12-04
 > 本文是多会话并行开发的**共同契约**。第 4、5、6 节的类型与接口在 M0 冻结，修改需走第 10 节的变更流程。
 
 ## 1. 技术选型
@@ -95,7 +95,9 @@ Braid/
 
 ## 4. 领域模型（braid-protocol）
 
-所有类型 `#[derive(Serialize, Deserialize, TS)]`，serde 使用 `camelCase`，ID 用 ULID 字符串。下面是契约草案，WP-01 负责落地为代码。
+领域模型与 IPC DTO 派生 `Serialize`、`Deserialize`、`TS`。Serde 的字段和枚举变体使用 `camelCase`。Workspace、Task、Turn 和 Terminal ID 使用 ULID 字符串。`ProviderId` 使用稳定的适配器标识，`ItemId` 可以沿用 Provider 的 ID，保证在同一任务内唯一。
+
+时间戳为 `i64` 毫秒。TypeScript 将 `i64` 和 `u64` 映射为 `number`，数值限制在 JavaScript 安全整数范围内。任意 JSON 工具输入在 TypeScript 中为 `unknown`。
 
 ### 4.1 基础实体
 
@@ -105,6 +107,7 @@ pub type WorkspaceId = String;
 pub type TaskId = String;
 pub type TurnId = String;
 pub type ItemId = String;
+pub type TerminalId = String;
 
 pub struct ProviderInfo {
     pub id: ProviderId,
@@ -200,6 +203,8 @@ pub enum ContentBlock {
 }
 ```
 
+`ContentBlock`、`ToolOutput` 和 `FileChangeKind` 使用 serde 的外部标签。文本块形如 `{"text":{"text":"你好"}}`，改名形如 `{"renamed":{"from":"old.txt"}}`。无字段的变体写为字符串，例如 `"modified"`。
+
 ### 4.4 事件（核心契约）
 
 ```rust
@@ -211,7 +216,7 @@ pub struct TaskEventEnvelope {
     pub event: TaskEvent,
 }
 
-#[serde(tag = "type")]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TaskEvent {
     // 生命周期
     SessionStarted { provider_session_id: String, models: Vec<ModelInfo>, modes: Vec<ModeInfo>,
@@ -262,6 +267,7 @@ pub enum PlanStatus { Pending, InProgress, Completed }
 pub struct PermissionOption { pub id: String, pub label: String, pub kind: PermissionKind }
 pub enum PermissionKind { AllowOnce, AllowAlways, RejectOnce, RejectAlways }
 pub enum StopReason { EndTurn, Cancelled, MaxTokens, Refusal, Error }
+pub enum NoticeLevel { Info, Warning, Error }
 pub struct TokenUsage { pub input: u64, pub output: u64, pub cached: Option<u64>, pub reasoning: Option<u64> }
 pub struct SlashCommand { pub name: String, pub description: String, pub input_hint: Option<String> }
 ```
@@ -308,8 +314,46 @@ pub struct Settings {
     pub external_editor: Option<String>,   // 如 "code" / "antigravity"
     pub raw_log_retention_days: u32,
     pub locale: String,
+    #[serde(default)]
+    pub onboarded: bool,
+}
+
+pub enum Theme { System, Dark, Light }
+pub enum Density { Compact, Comfortable }
+
+pub struct TaskFilter {
+    pub workspace_id: Option<WorkspaceId>,
+    pub provider: Option<ProviderId>,
+    pub status: Option<TaskStatus>,
+    pub archived: Option<bool>,
+    pub query: Option<String>,
+}
+
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    pub unread: Option<bool>,
+}
+
+pub enum WorkspaceOpenTarget { Editor, Explorer, Terminal }
+
+pub struct FileReadResult {
+    pub text: Option<String>,
+    pub binary: bool,
+    pub size: u64,
+}
+
+pub enum MergeStrategy { NoFf, Squash }
+
+pub struct Notification {
+    pub kind: String,
+    pub task_id: TaskId,
+    pub message: String,
 }
 ```
+
+`CreateTaskInput`、`TaskFilter` 和 `TaskPatch` 的可选字段支持省略或传 `null`。列表查询跳过未指定的筛选条件，元数据更新保持未指定的字段。`FileReadResult.text` 在没有文本预览时省略，`size` 为字节数。
 
 约定：
 - `item_id` 由适配器生成或复用 Provider 的 ID，保证同一任务内唯一。
@@ -355,8 +399,18 @@ pub struct SessionSpec {
 }
 
 pub struct EventSink { /* 内部持有 task_id 与 EventBus 发送端 */ }
-impl EventSink { pub fn emit(&self, turn_id: Option<TurnId>, ev: TaskEvent); }
+pub struct SinkMessage {
+    pub task_id: TaskId,
+    pub turn_id: Option<TurnId>,
+    pub event: TaskEvent,
+}
+impl EventSink {
+    pub fn new(task_id: TaskId, sender: tokio::sync::mpsc::UnboundedSender<SinkMessage>) -> Self;
+    pub fn emit(&self, turn_id: Option<TurnId>, ev: TaskEvent);
+}
 ```
+
+两个 trait 的 `Result<T>` 为 `Result<T, BraidError>`。Core 从无界通道接收事件，再补齐时间戳和序号。
 
 ### 5.1 进程模型（ADR-001，2026-12-04 确认）
 - **每个 Task 启动一个独立的 agent 子进程**。同一项目里同时开 3 个 agy 任务、2 个 Codex 任务，就是 5 个互不相干的子进程，可同时运行。
@@ -412,7 +466,7 @@ codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
 ## 6. IPC 契约（Tauri）
 
 ### 6.1 Commands
-命名规则 `模块_动作`，全部返回 `Result<T, BraidError>`，`BraidError { code: String, message: String }`。
+命名规则 `模块_动作`，全部返回 `Result<T, BraidError>`。`BraidError { code: String, message: String }` 使用 `not_found`、`not_implemented`、`provider_unavailable`、`invalid_path`、`conflict`、`internal` 等 code。表中 `–` 表示无入参或返回 unit。
 
 | Command | 入参 | 返回 | 里程碑 |
 |---|---|---|---|
@@ -423,16 +477,16 @@ codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
 | `workspace_list` | – | `Workspace[]` | M1 |
 | `workspace_add` | `path` | `Workspace` | M1 |
 | `workspace_remove` | `workspaceId` | – | M1 |
-| `workspace_open_external` | `workspaceId, target: "editor"/"explorer"/"terminal"` | – | M1 |
+| `workspace_open_external` | `workspaceId, target: WorkspaceOpenTarget` | – | M1 |
 | `workspace_search_files` | `workspaceId, query, limit` | `string[]` | M1 |
-| `task_list` | `filter?` | `Task[]` | M1 |
+| `task_list` | `filter?: TaskFilter` | `Task[]` | M1 |
 | `task_get` | `taskId` | `Task` | M1 |
-| `task_create` | `CreateTaskInput` | `Task` | M1 |
+| `task_create` | `input: CreateTaskInput` | `Task` | M1 |
 | `task_events` | `taskId, afterSeq, limit` | `TaskEventEnvelope[]` | M1 |
 | `task_prompt` | `taskId, content: ContentBlock[]` | `TurnId` | M1 |
 | `task_cancel` | `taskId` | – | M1 |
 | `task_set_model` / `task_set_mode` | `taskId, value` | – | M1 |
-| `task_update` | `taskId, patch{title?, pinned?, archived?, unread?}` | `Task` | M1 |
+| `task_update` | `taskId, patch: TaskPatch` | `Task` | M1 |
 | `task_delete` | `taskId` | – | M1 |
 | `task_retry` | `taskId` | – | M1 |
 | `approval_respond` | `taskId, requestId, optionId` | – | M1 |
@@ -440,13 +494,18 @@ codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
 | `git_status` | `taskId` | `GitStatus` | M1 |
 | `diff_task` | `taskId` | `FileDiffSummary[]` | M1 |
 | `diff_turn` | `taskId, turnId` | `FileDiffSummary[]` | M1 |
-| `diff_file` | `taskId, path, scope: "task"/turnId` | `FileDiff{old, new, unified}` | M1 |
-| `file_read` | `taskId, path` | `{text?, binary, size}` | M1 |
+| `diff_file` | `taskId, path, scope: "task"/turnId` | `FileDiff` | M1 |
+| `file_read` | `taskId, path` | `FileReadResult` | M1 |
 | `file_revert` | `taskId, path` | – | M2 |
-| `worktree_merge` / `worktree_discard` / `worktree_commit` | `taskId, ...` | – | M2 |
-| `settings_get` / `settings_set` | – / `Settings` | `Settings` | M1 |
+| `worktree_merge` | `taskId, strategy?: MergeStrategy` | – | M2 |
+| `worktree_discard` | `taskId, deleteBranch?` | – | M2 |
+| `worktree_commit` | `taskId, message` | – | M2 |
+| `settings_get` / `settings_set` | – / `settings: Settings` | `Settings` | M1 |
 | `diagnostics_raw_log` | `taskId` | `string`（路径） | M1 |
-| `terminal_open` / `terminal_write` / `terminal_resize` / `terminal_close` | – | – | M3 |
+| `terminal_open` | `taskId, cols, rows, onOutput: Channel<string>` | `TerminalId` | M3 |
+| `terminal_write` | `terminalId, data: string` | – | M3 |
+| `terminal_resize` | `terminalId, cols, rows` | – | M3 |
+| `terminal_close` | `terminalId` | – | M3 |
 
 ### 6.2 Events（Rust → 前端）
 | 事件名 | 负载 | 说明 |
@@ -454,11 +513,12 @@ codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
 | `braid://task-event` | `TaskEventEnvelope` | 全部任务事件，前端按 taskId 分发 |
 | `braid://task-updated` | `Task` | 任务元数据变化（状态、标题、diff 统计） |
 | `braid://provider-updated` | `ProviderInfo` | Provider 状态变化 |
-| `braid://notification` | `{kind, taskId, message}` | 供前端展示 toast |
+| `braid://notification` | `Notification` | 供前端展示 toast，`kind` 为字符串 |
 
 ### 6.3 前端 IPC 客户端
-- `apps/desktop/src/lib/ipc/index.ts` 导出接口 `BraidApi`，有两个实现：`tauriApi`（真实）与 `mockApi`（读取 `fixtures/sessions` 回放）。
-- 浏览器直接 `pnpm dev:web` 时自动用 `mockApi`，前端工作包无需 Rust 环境即可开发。
+- `apps/desktop/src/lib/ipc/index.ts` 导出 `BraidApi` 和单例 `api`。Tauri 环境使用 `tauriApi`，浏览器环境或 `VITE_BRAID_MOCK=1` 使用 `createMockApi()`。`pnpm dev:web` 强制使用 mock，WP-02 接入 `fixtures/sessions` 回放。
+- Command 在 `BraidApi` 中以 `camelCase` 命名。`terminalOpen` 接收输出回调，Tauri 客户端将它包装为 `Channel<string>`。
+- `onTaskEvent`、`onTaskUpdated`、`onProviderUpdated` 和 `onNotification` 各接收一个负载回调，并同步返回取消订阅函数。
 
 ## 7. 持久化（braid-store）
 

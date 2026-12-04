@@ -1,0 +1,25 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 12,
+  "ts": 1796364000110,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "permissionRequested",
+    "requestId": "approval-1",
+    "itemId": "01JEN8WF2FA9EGCTK641D1582Q",
+    "title": "Edit a file",
+    "detail": null,
+    "options": [
+      {
+        "id": "allow",
+        "label": "Allow",
+        "kind": "allowOnce"
+      },
+      {
+        "id": "reject",
+        "label": "Reject",
+        "kind": "rejectOnce"
+      }
+    ]
+  }
+}

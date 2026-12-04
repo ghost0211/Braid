@@ -3,3 +3,13 @@ name = "braid-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+braid-protocol = { path = "../braid-protocol" }
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

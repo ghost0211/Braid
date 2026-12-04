@@ -1,0 +1,127 @@
+//! Provider and session interfaces used by all agent adapters.
+
+use std::path::PathBuf;
+
+use async_trait::async_trait;
+use braid_protocol::{
+    ApprovalPolicy, ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage,
+    TaskEvent, TaskId, TurnId,
+};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::error::Result;
+
+/// Agent adapter responsible for discovery and starting or restoring sessions.
+#[async_trait]
+pub trait Provider: Send + Sync {
+    /// Returns the adapter's stable identifier.
+    fn id(&self) -> ProviderId;
+    /// Returns the adapter's user-facing name.
+    fn display_name(&self) -> &str;
+    /// Checks installation, version, login status, and capabilities.
+    async fn probe(&self) -> ProviderInfo;
+    /// Lists the adapter's available models.
+    async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+    /// Fetches current usage when the provider exposes it.
+    async fn usage(&self) -> Result<Option<ProviderUsage>>;
+    /// Starts an isolated session that reports events through the sink.
+    async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>>;
+    /// Restores a provider session and connects it to the sink.
+    async fn resume(
+        &self,
+        spec: SessionSpec,
+        provider_session_id: &str,
+        sink: EventSink,
+    ) -> Result<Box<dyn ProviderSession>>;
+}
+
+/// Active or restored agent session.
+#[async_trait]
+pub trait ProviderSession: Send + Sync {
+    /// Returns the provider's identifier for restoring this session.
+    fn provider_session_id(&self) -> &str;
+    /// Queues a prompt and returns while turn progress is sent through the sink.
+    async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()>;
+    /// Requests cancellation of the current turn.
+    async fn cancel(&self) -> Result<()>;
+    /// Selects the model for this session.
+    async fn set_model(&self, model: &str) -> Result<()>;
+    /// Selects the mode for this session.
+    async fn set_mode(&self, mode: &str) -> Result<()>;
+    /// Replies to a pending provider permission request.
+    async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()>;
+    /// Stops the provider session and releases its resources.
+    async fn shutdown(&self) -> Result<()>;
+}
+
+/// Launch parameters for a task's provider session.
+pub struct SessionSpec {
+    pub task_id: TaskId,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub extra_args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub raw_log_path: PathBuf,
+}
+
+/// An event waiting for the core to assign its sequence and timestamp.
+#[derive(Debug)]
+pub struct SinkMessage {
+    pub task_id: TaskId,
+    pub turn_id: Option<TurnId>,
+    pub event: TaskEvent,
+}
+
+/// Lets an adapter enqueue events for one task.
+#[derive(Clone)]
+pub struct EventSink {
+    task_id: TaskId,
+    sender: UnboundedSender<SinkMessage>,
+}
+
+impl EventSink {
+    /// Binds a sender to the task whose adapter will use it.
+    pub fn new(task_id: TaskId, sender: UnboundedSender<SinkMessage>) -> Self {
+        Self { task_id, sender }
+    }
+
+    /// Enqueues an event. Events emitted after the receiver shuts down are dropped.
+    pub fn emit(&self, turn_id: Option<TurnId>, event: TaskEvent) {
+        let _ = self.sender.send(SinkMessage {
+            task_id: self.task_id.clone(),
+            turn_id,
+            event,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn sink_routes_session_and_turn_events_with_the_bound_task() {
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let sink = EventSink::new("task".into(), sender);
+        let event = TaskEvent::MessageDone {
+            item_id: "item".into(),
+        };
+
+        sink.emit(None, event.clone());
+        sink.clone().emit(Some("turn".into()), event.clone());
+
+        for expected_turn in [None, Some("turn".into())] {
+            let message = receiver.try_recv().unwrap();
+            assert_eq!(message.task_id, "task");
+            assert_eq!(message.turn_id, expected_turn);
+            assert_eq!(message.event, event);
+        }
+
+        drop(receiver);
+        sink.emit(None, event);
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 19,
+  "ts": 1796364000180,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "error",
+    "message": "The provider disconnected",
+    "recoverable": true,
+    "raw": null
+  }
+}

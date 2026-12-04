@@ -1,0 +1,10 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 14,
+  "ts": 1796364000130,
+  "turnId": null,
+  "event": {
+    "type": "modelChanged",
+    "model": "model"
+  }
+}

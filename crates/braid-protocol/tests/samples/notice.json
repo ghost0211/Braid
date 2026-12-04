@@ -1,0 +1,11 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 20,
+  "ts": 1796364000190,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "notice",
+    "level": "warning",
+    "message": "A workspace file changed"
+  }
+}
