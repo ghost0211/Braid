@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-W0、W1、W2 已全部合并（2026-12-04）。W3 已合并 WP-14，剩余 WP-18 进行中。完成后进入 W4（WP-23 M1 联调与验收）。
+W0、W1、W2、W3 已全部合并（2026-12-04），M1 所有开发工作包已就位。下一步：开 1 个会话做 W4（WP-23 M1 联调与验收）。
 
-W3 合并记录：WP-14 零冲突合入，43 个 IPC 命令与 4 类 Tauri 事件、v1.1 兼容命令（provider_config/diagnostics）、最小权限 capabilities、3s 优雅退出全部落地，并在真实 WebView2 + agy 1.5.24 验证全链路。
+W3 收官记录：WP-18 零冲突合入，审批卡片、标题栏徽标、审批收件箱与全局审批 store 全部落地，无需新增 Tauri command。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -29,8 +29,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-20 | 右面板 | W2 | 已合并 | wp/20-panels | 已切换为正式 transcript store |
 | WP-21 | 设置与首次启动引导 | W2 | 已合并 | wp/21-settings | shouldShowOnboarding 已接入 bootstrap |
 | WP-14 | Tauri 桥接与真实 API | W3 | 已合并 | wp/14-bridge | 43 命令 + 4 事件 + v1.1 兼容追加，真机 WebView2 + agy 验证通过 |
-| WP-18 | 审批 | W3 | 进行中 | wp/18-approvals | 完成后进入 WP-23 M1 联调 |
-| WP-23 | M1 联调与验收 | W4 | 未开始 | | |
+| WP-18 | 审批 | W3 | 已合并 | wp/18-approvals | ApprovalCard、ApprovalBadge、ApprovalInbox 与全局审批 store |
+| WP-23 | M1 联调与验收 | W4 | 进行中 | wp/23-m1-integration | worktree 已备好 |
 | WP-30 | Codex Provider | W5 | 未开始 | | |
 | WP-31 | worktree 隔离与合并 | W5 | 未开始 | | |
 | WP-32 | 看板、全局状态、通知、搜索 | W5 | 未开始 | | |
@@ -47,5 +47,6 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 
 ## Backlog
 （联调中发现、暂不处理的问题）
+- WP-18 观察到预置已取消任务 `task-cancelled` 在「本轮已取消」上方保留了流式光标（`seed.ts` 未发 `messageDone` 或 `transcript.ts` 在 `turnCompleted(cancelled)` 时未清除 `streaming` 标志），请 WP-23 一并排查修复。
 - WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 WP-52 实机验证。

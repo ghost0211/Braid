@@ -466,3 +466,34 @@ WP-11、WP-13、WP-19、WP-21 均已合并，WP-14 的全部前置依赖已就�
 - 新审批到来且用户不在该任务时，通过 WP-15 的 toast(msg, "approval") 提示。
 - mock 数据参考 WP-02 handoff：启动即有 1 条预置待审批（task-awaiting），对任意空闲任务发 /mock permission 可触发第 2 条，在 fullAuto 任务上发 /mock permission 会触发 byPolicy: true。
 ```
+
+## 9. W4 提示词（M1 联调与验收）
+
+M1 全部功能工作包（W0–W3）均已合并，只开这 1 个会话完成 M1 整机联调、修跨模块 bug 并出具验收报告。
+
+### WP-23 M1 联调与验收（工作区 `d:\proj\Braid-wp23`）
+
+```text
+你负责 Braid 项目的工作包 WP-23（M1 联调与验收）。
+当前工作区是该工作包专用的 git worktree，分支 wp/23-m1-integration，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/01-requirements.md（重点里程碑为 M1 的全部 P0 需求与第 5 节 NFR）、docs/02-architecture.md、docs/03-ui-design.md、docs/tasks/WP-23-m1-integration.md。
+2. 浏览前面已合并工作包的交接说明（重点 WP-13、WP-14、WP-15、WP-16、WP-17、WP-18、WP-20、WP-21），尤其留意各 handoff 的「遗留问题」。
+3. 用几句话复述验收目标、已知待修跨模块问题和你的联调计划，然后直接开工，不需要等我确认。
+
+规则：
+- 你可以修改任何需要修复跨模块 bug 的文件，但每处修改都必须在 docs/handoff/WP-23.md 中列出（文件路径、修改原因、原归属 WP）。
+- 若涉及契约调整，破坏性变更先停下来问我；兼容追加按 02-architecture.md 第 10 节记录并重新 pnpm gen:types。
+- 不推送远端、不合并 main；也不要直接改 docs/STATUS.md（未修复缺陷清单与 M1 验收结论写入 docs/handoff/WP-23.md，由合并者统一同步进 STATUS.md）。
+- 不要登出我的 agy 账号；真实桌面端联调时使用隔离的 BRAID_DATA_DIR 与临时工作区（测本仓库时请克隆到系统临时目录作为测试 Workspace，不要让 agent 直接改动本 worktree）。
+- 使用便宜模型（如 gemini-4-hydrogen / low）和简短提示控制配额。
+- 完成后运行 pnpm check 全绿，写 docs/handoff/WP-23.md（即 M1 验收报告），在本分支提交，最后告诉我分支名、P0 验收汇总、实测性能数据、修复清单和遗留问题。
+
+重点联调与待排查项：
+1. 整机真实 UI 联调（pnpm dev + 真实 agy 1.5.24）：完整走通首次引导 → 添加工作区 → 新建任务（含新建页与 mockup 视觉对照）→ 流式回复（Markdown/思考/工具/计划/文件改动）→ 审批卡片与收件箱（允许一次/拒绝、Y/A/N 快捷键、FullAuto 策略）→ 右面板 Changes/Plan/Files/Info（diff 与点击联动）→ 停止与排队 → 设置（主题/密度/字号、Provider 共享池与每任务模式、诊断目录/导出）→ 重启恢复历史 → 退出无残留 agy/MCP 进程。
+2. 修复已知小问题：WP-18 观察到已取消任务（task-cancelled）在「本轮已取消」上方保留了流式光标，请检查 stores/transcript.ts（turnCompleted/error 时是否应统一结束所有未完成项的 streaming 状态）以及 mock seed，并补单测。
+3. 真实场景回归：至少在 2 个真实仓库（其中 1 个为本仓库的临时克隆副本，另 1 个为含中文空格路径的临时仓库）各完成 1 个真实开发任务。
+4. 5 并发 agy 任务压力测试：验证共享进程池行为，实测记录 CPU、Braid 自身内存（不含 agent 进程，目标空闲 ≤ 250MB）、任务切换耗时（目标 < 100ms）与 UI 帧率。
+5. 核对 WP-13 的 agy fixtures 与本次实测是否一致，如有漂移用录制工具更新并同步确认 mock 回放与 reducer 快照通过。
+```
