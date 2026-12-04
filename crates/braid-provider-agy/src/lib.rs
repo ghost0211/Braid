@@ -18,6 +18,7 @@ pub mod launch;
 pub mod mapping;
 pub mod models;
 pub mod probe;
+mod usage;
 
 use std::path::PathBuf;
 
@@ -25,7 +26,9 @@ use async_trait::async_trait;
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
-use braid_protocol::{ApprovalPolicy, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, TaskEvent};
+use braid_protocol::{
+    ApprovalPolicy, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage, TaskEvent,
+};
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -34,6 +37,7 @@ use crate::launch::{build_launch, collect_host_env_remove};
 use crate::mapping::map_extra_update;
 use crate::models::{effort_to_agy_value, split_model_and_effort};
 use crate::probe::{fetch_agy_models, probe_agy};
+use crate::usage::fetch_agy_usage;
 
 /// Stable Braid provider identifier for Antigravity CLI.
 pub const PROVIDER_ID: &str = "agy";
@@ -217,10 +221,11 @@ impl AcpFlavor for AgyFlavor {
 
     async fn probe(&self) -> ProviderInfo {
         let config = self.config();
-        let outcome = probe_agy(&config).await;
+        let mut outcome = probe_agy(&config).await;
         if let Some(models) = outcome.models {
             *self.cached_models.lock() = Some(models);
         }
+        outcome.info.capabilities.usage = true;
         outcome.info
     }
 
@@ -229,6 +234,10 @@ impl AcpFlavor for AgyFlavor {
             return Ok(cached);
         }
         self.refresh_models().await
+    }
+
+    async fn usage(&self) -> Result<Option<ProviderUsage>> {
+        fetch_agy_usage(&self.config()).await.map(Some)
     }
 
     async fn configure_session(
