@@ -1,0 +1,51 @@
+.code-viewer {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-code);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  overflow: hidden;
+}
+
+.code-viewer .cm-editor {
+  height: 100%;
+  max-height: inherit;
+}
+
+.diff-viewer {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-code);
+  overflow: auto;
+}
+
+.diff-viewer .cm-mergeView {
+  min-width: 0;
+}
+
+.diff-viewer .cm-mergeViewEditors {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.diff-viewer .cm-mergeViewEditor {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.diff-viewer .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--border);
+}
+
+.diff-viewer[data-mode="split"] .cm-lineNumbers .cm-gutterElement {
+  min-width: 24px;
+  padding-inline: 4px;
+}
+
+.diff-viewer[data-mode="unified"] .cm-editor {
+  min-width: 0;
+}
