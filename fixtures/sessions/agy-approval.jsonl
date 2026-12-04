@@ -1,0 +1,13 @@
+{"delayMs":0,"event":{"model":"gemini-4-hydrogen","type":"modelChanged"}}
+{"delayMs":15,"event":{"content":[{"text":{"text":"Run the command `node -e \"console.log('AGY_APPROVAL_OK')\"` and report the exact stdout."}}],"turnId":"turn-approval-1","type":"turnStarted"}}
+{"delayMs":80,"event":{"title":"Node Command Execution Output","type":"titleSuggested"}}
+{"delayMs":80,"event":{"input":{"CommandLine":"node -e \"console.log('AGY_APPROVAL_OK')\"","WaitMsBeforeAsync":5000,"toolSummary":"Run node command"},"itemId":"call_11681595875466472954","kind":"execute","locations":[],"title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"toolCallStarted"}}
+{"delayMs":15,"event":{"itemId":"call_11681595875466472954","locations":null,"output":null,"status":"inProgress","title":null,"type":"toolCallUpdated"}}
+{"delayMs":80,"event":{"itemId":"call_11681595875466472954","locations":null,"output":null,"status":"pending","title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"toolCallUpdated"}}
+{"delayMs":15,"event":{"detail":"{\n  \"CommandLine\": \"node -e \\\"console.log('AGY_APPROVAL_OK')\\\"\",\n  \"WaitMsBeforeAsync\": 5000,\n  \"toolSummary\": \"Run node command\"\n}","itemId":"call_11681595875466472954","options":[{"id":"allow","kind":"allowOnce","label":"Allow"},{"id":"deny","kind":"rejectOnce","label":"Deny"}],"requestId":"01M900G38DZVC5QNRT8F4F2HJ5","title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"permissionRequested"}}
+{"await":"permission","requestId":"01M900G38DZVC5QNRT8F4F2HJ5"}
+{"delayMs":15,"event":{"itemId":"call_11681595875466472954","locations":null,"output":null,"status":"inProgress","title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"toolCallUpdated"}}
+{"delayMs":80,"event":{"itemId":"call_11681595875466472954","locations":null,"output":{"terminal":{"exitCode":0,"output":"Command exited with code 0.\n\nCommand output:\nAGY_APPROVAL_OK\n"}},"status":"completed","title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"toolCallUpdated"}}
+{"delayMs":80,"event":{"itemId":"msg-01M900G6QT9RNFNY2AXF6XX23V","text":"`AGY_APPROVAL_OK`","type":"messageDelta"}}
+{"delayMs":80,"event":{"itemId":"msg-01M900G6QT9RNFNY2AXF6XX23V","type":"messageDone"}}
+{"delayMs":15,"event":{"durationMs":7831,"stopReason":"endTurn","turnId":"turn-approval-1","type":"turnCompleted","usage":{"cached":8022,"input":12256,"output":133,"reasoning":69}}}
