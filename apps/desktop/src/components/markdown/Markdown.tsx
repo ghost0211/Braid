@@ -10,7 +10,10 @@ import {
   useRef,
   useState,
 } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, {
+  type Components,
+  defaultUrlTransform,
+} from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { IconButton, Skeleton, toast } from "../ui";
 import { highlightCode, type MarkdownTheme } from "./highlight";
@@ -244,6 +247,11 @@ function extractFence(node: ReactNode): {
   };
 }
 
+function transformMarkdownUrl(url: string, key: string): string {
+  if (key === "href" && /^file:/i.test(url)) return url;
+  return defaultUrlTransform(url);
+}
+
 function pathFromHref(href: string | undefined): string | null {
   if (!href) return null;
   if (href.startsWith("file:")) {
@@ -260,7 +268,7 @@ function pathFromHref(href: string | undefined): string | null {
     !/\s/.test(href) &&
     /\.[A-Za-z0-9]+(?:[#?].*)?$/.test(href)
   )
-    return href;
+    return href.replace(/[#?].*$/, "");
   return null;
 }
 
@@ -338,7 +346,7 @@ export function Markdown({
           </code>
         );
       },
-      a({ href, children: linkChildren, ...props }) {
+      a({ href, children: linkChildren, node: _node, ...props }) {
         const path = pathFromHref(href);
         if (path && onOpenFile) {
           return (
@@ -351,6 +359,9 @@ export function Markdown({
               {linkChildren}
             </PathButton>
           );
+        }
+        if (href && /^file:/i.test(href)) {
+          return <span>{linkChildren}</span>;
         }
         return (
           <a {...props} href={href} target="_blank" rel="noreferrer noopener">
@@ -365,7 +376,11 @@ export function Markdown({
     <div
       className={`markdown ${compact ? "markdown--compact" : ""} ${className ?? ""}`}
     >
-      <ReactMarkdown remarkPlugins={plugins} components={components}>
+      <ReactMarkdown
+        remarkPlugins={plugins}
+        components={components}
+        urlTransform={transformMarkdownUrl}
+      >
         {children}
       </ReactMarkdown>
     </div>

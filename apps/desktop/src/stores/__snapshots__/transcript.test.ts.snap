@@ -629,7 +629,7 @@ exports[`transcript reducer > snapshots every shared fixture scenario > crash 1`
     },
     {
       "kind": "agent",
-      "streaming": true,
+      "streaming": false,
       "text": "已读取 \`logs/slow-query.log\`，初步发现 2 条高频慢查询缺少复合索引：
 
 1. \`tasks(workspace_id, archived, updated_at)\` —— ",

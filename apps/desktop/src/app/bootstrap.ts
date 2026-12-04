@@ -20,35 +20,52 @@ async function load() {
   const tasks = useTasksStore.getState();
   const providers = useProvidersStore.getState();
   const workspaces = useWorkspacesStore.getState();
-  const results = await Promise.allSettled([
+
+  // Probe providers concurrently so initial UI interactivity never waits on CLI/network checks.
+  const providersPromise = providers.load();
+
+  const localResults = await Promise.allSettled([
     settings.load(),
     tasks.load(),
-    providers.load(),
     workspaces.load(),
   ]);
-  const [settingsResult, tasksResult, providersResult, workspacesResult] =
-    results;
-  const error = results.find((result) => result.status === "rejected");
+  const [settingsResult, tasksResult, workspacesResult] = localResults;
+  const error = localResults.find((result) => result.status === "rejected");
   if (error?.status === "rejected") reportError(error.reason);
   if (tasksResult.status === "rejected")
     useTasksStore.setState({ ready: true });
 
   const ui = useUiStore.getState();
-  if (ui.view !== "main" || ui.selectedTaskId) return;
-  const current = useTasksStore.getState();
-  if (
-    settingsResult.status === "fulfilled" &&
-    providersResult.status === "fulfilled" &&
-    workspacesResult.status === "fulfilled" &&
-    shouldShowOnboarding()
-  ) {
-    ui.setView("onboarding");
-    return;
+  if (ui.view === "main" && !ui.selectedTaskId) {
+    const current = useTasksStore.getState();
+    if (
+      settingsResult.status === "fulfilled" &&
+      workspacesResult.status === "fulfilled" &&
+      shouldShowOnboarding({ providers: [] })
+    ) {
+      ui.setView("onboarding");
+    } else {
+      const available = current.tasks.filter((task) => !task.archived);
+      const first = available.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      if (first) ui.selectTask(first.id);
+      else ui.setView("newTask");
+    }
   }
-  const available = current.tasks.filter((task) => !task.archived);
-  const first = available.sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (first) ui.selectTask(first.id);
-  else ui.setView("newTask");
+
+  try {
+    await providersPromise;
+    const afterUi = useUiStore.getState();
+    if (
+      settingsResult.status === "fulfilled" &&
+      workspacesResult.status === "fulfilled" &&
+      (afterUi.view === "main" || afterUi.view === "newTask") &&
+      shouldShowOnboarding()
+    ) {
+      afterUi.setView("onboarding");
+    }
+  } catch (providerError) {
+    if (!error) reportError(providerError);
+  }
 }
 
 /** Starts data subscriptions and app-wide effects once per mounted shell. */

@@ -1,5 +1,4 @@
 import type { TaskEventEnvelope } from "@braid/protocol-ts";
-import { invoke } from "@tauri-apps/api/core";
 import { Copy, FolderSearch } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -182,16 +181,8 @@ export function InfoPanel() {
 
   const revealLogInExplorer = async () => {
     if (!rawLogPath) return;
-    if (!isMockApi) {
-      try {
-        await invoke("plugin:opener|reveal_item_in_dir", { path: rawLogPath });
-        return;
-      } catch {
-        // Fall through to workspace explorer target when opener plugin is absent.
-      }
-    }
     try {
-      await api.workspaceOpenExternal(task.workspaceId, "explorer");
+      await api.diagnosticsOpenDir("logs");
       if (isMockApi) {
         toast(`模拟环境已定位到日志目录：${rawLogPath}`);
       }

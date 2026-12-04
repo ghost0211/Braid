@@ -254,8 +254,16 @@ describe("WP-20 Right Panel", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "复制路径" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "在资源管理器中定位" }),
-    ).toBeTruthy();
+    const openLogsSpy = vi
+      .spyOn(api, "diagnosticsOpenDir")
+      .mockResolvedValueOnce();
+    const locateBtn = screen.getByRole("button", {
+      name: "在资源管理器中定位",
+    });
+    expect(locateBtn).toBeTruthy();
+    fireEvent.click(locateBtn);
+    await waitFor(() => {
+      expect(openLogsSpy).toHaveBeenCalledWith("logs");
+    });
   });
 });

@@ -66,4 +66,19 @@ const value = 1;
     );
     expect(opened).toEqual(["src/auth/login.ts", "tests/login.spec.ts"]);
   });
+
+  test("strips line anchors from relative and file URI links", () => {
+    const opened: string[] = [];
+    renderWithProvider(
+      <Markdown onOpenFile={(path) => opened.push(path)}>
+        {
+          "See [math.js](file:///C:/work/repo/src/math.js#L5-L7) and [readme](README.md#L10)."
+        }
+      </Markdown>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "math.js" }));
+    fireEvent.click(screen.getByRole("button", { name: "readme" }));
+    expect(opened).toEqual(["C:/work/repo/src/math.js", "README.md"]);
+  });
 });
