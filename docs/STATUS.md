@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-W0、W1 已合并（2026-12-04）。W2 进行中：WP-11、WP-13、WP-16、WP-17、WP-20、WP-21 共 6 个会话。
+W0、W1 已合并（2026-12-04）。W2 已合并 4 个（WP-11、WP-13、WP-17、WP-21），剩余 WP-16、WP-20 进行中；WP-14 上游已就绪，可提前启动。
 
-W1 合并时的集成修改：App.test.tsx 改用 WP-02 mockApi 预置数据（原来依赖 WP-15 的临时演示数据）；Cargo.lock 冲突按合并后依赖图重新生成，只新增不改版本。
+W2 首批合并集成修改：`apps/desktop/src/app/bootstrap.ts` 接入 WP-21 导出的 `shouldShowOnboarding()`；四个分支零冲突合入。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -22,13 +22,13 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-12 | 通用 ACP 客户端与共享进程池 | W1 | 已合并 | wp/12-acp | 自写 ACP 类型，参考 schema v1.22.0 |
 | WP-15 | 应用壳、设计系统、侧栏、命令面板 | W1 | 已合并 | wp/15-shell | |
 | WP-19 | git 状态、轮次快照与 diff | W1 | 已合并 | wp/19-git | |
-| WP-11 | 核心会话管理 | W2 | 进行中 | wp/11-core | |
-| WP-13 | agy Provider | W2 | 进行中 | wp/13-agy | |
+| WP-11 | 核心会话管理 | W2 | 已合并 | wp/11-core | BraidCore 门面、40ms delta 合并、路径安全校验 |
+| WP-13 | agy Provider | W2 | 已合并 | wp/13-agy | 真机 5 项测试通过（含共享池与 FullAuto 隔离），agy 1.5.24 |
 | WP-16 | 会话视图 | W2 | 进行中 | wp/16-conversation | |
-| WP-17 | 输入框与新建任务页 | W2 | 进行中 | wp/17-composer | |
+| WP-17 | 输入框与新建任务页 | W2 | 已合并 | wp/17-composer | 暂用 transcript-shim，待 WP-16 合并后替换 |
 | WP-20 | 右面板 | W2 | 进行中 | wp/20-panels | |
-| WP-21 | 设置与首次启动引导 | W2 | 进行中 | wp/21-settings | |
-| WP-14 | Tauri 桥接与真实 API | W3 | 未开始 | | |
+| WP-21 | 设置与首次启动引导 | W2 | 已合并 | wp/21-settings | shouldShowOnboarding 已接入 bootstrap |
+| WP-14 | Tauri 桥接与真实 API | W3 | 未开始 | wp/14-bridge | 上游已就绪，worktree 已备好可提前开 |
 | WP-18 | 审批 | W3 | 未开始 | | |
 | WP-23 | M1 联调与验收 | W4 | 未开始 | | |
 | WP-30 | Codex Provider | W5 | 未开始 | | |
@@ -47,6 +47,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 
 ## Backlog
 （联调中发现、暂不处理的问题）
-- WP-15 的临时演示数据 `app/dev-fixtures.ts` 与 `app/DemoPanels.tsx` 在 W2 前端合并后删除（WP-23 或 W2 合并时处理）。
-- WP-21 需要的 provider 配置读写 command 属于契约兼容新增，由 WP-14 实现并记 CHANGELOG。
+- WP-15 的临时演示数据 `app/dev-fixtures.ts` 与 `app/DemoPanels.tsx` 在 WP-16、WP-20 合并后删除。
+- WP-17 的 `features/composer/transcript-shim.ts`（以及 WP-20 的同名 shim）在 WP-16 合并后替换为 `stores/transcript.ts` 正式 hook。
+- WP-21 提出的 `provider_config_get/set`、`diagnostics_paths/open_dir/export` 属于契约兼容追加，由 WP-14 实现并记 CHANGELOG。
+- WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 WP-52 实机验证。

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isMockApi } from "../lib/ipc";
+import { shouldShowOnboarding } from "../features/onboarding";
 import { useProvidersStore } from "../stores/providers";
 import { bindAppearance, useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
@@ -62,13 +62,10 @@ async function load() {
   if (ui.view !== "main" || ui.selectedTaskId) return;
   const current = useTasksStore.getState();
   if (
-    !isMockApi &&
     settingsResult.status === "fulfilled" &&
     providersResult.status === "fulfilled" &&
-    (!useSettingsStore.getState().settings.onboarded ||
-      !useProvidersStore
-        .getState()
-        .providers.some((provider) => provider.status === "ready"))
+    workspacesResult.status === "fulfilled" &&
+    shouldShowOnboarding()
   ) {
     ui.setView("onboarding");
     return;

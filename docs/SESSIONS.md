@@ -413,3 +413,31 @@ W1 的完整提示词已展开在第 6 节，可直接复制。其他波次按�
 - 后端尚未提供的 command（如 provider 配置读写）不要自己加到契约里，列在 handoff 中交给 WP-14；mock 下先用本地状态模拟。
 - 启动是否进入引导的判断导出为 shouldShowOnboarding()，WP-15 的 bootstrap 会在合并时接入，不要改 app/ 下的文件。
 ```
+
+## 8. W3 提示词（WP-14 可提前开工）
+
+WP-11、WP-13、WP-19、WP-21 均已合并，WP-14 的全部前置依赖已就绪，可以先与仍在开发的 WP-16、WP-20 并行启动。WP-18 需等 WP-16 合并后再开。
+
+### WP-14 Tauri 桥接与真实 API（工作区 `d:\proj\Braid-wp14`）
+
+```text
+你负责 Braid 项目的工作包 WP-14（Tauri 桥接与真实 API）。
+当前工作区是该工作包专用的 git worktree，分支 wp/14-bridge，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 5、6、9、10 节）、docs/tasks/WP-14-tauri-bridge.md。
+2. 阅读交接说明：docs/handoff/WP-01.md、docs/handoff/WP-11.md、docs/handoff/WP-13.md、docs/handoff/WP-15.md、docs/handoff/WP-17.md、docs/handoff/WP-21.md。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 核心负责范围是 apps/desktop/src-tauri/** 与 apps/desktop/src/lib/ipc/tauri.ts。
+- WP-21 handoff 提出的兼容新增命令（provider_config_get/set、diagnostics_paths/open_dir/export）按 02-architecture.md 第 10 节流程属于兼容追加，你可以同步更新 braid-protocol、执行 pnpm gen:types、更新 lib/ipc/types.ts、lib/ipc/mock.ts、docs/contracts/CHANGELOG.md，并将 features/settings/provider-meta.ts 与 AdvancedSection.tsx 接入真实 IPC，同时将 provider_configs.config_json（processMode、executable、extraArgs、env）注入 AgyProvider。
+- 严禁修改 features/conversation/**、features/changes/**、features/plan/**、stores/transcript.ts、components/markdown/**、components/code/**（WP-16 与 WP-20 正在并行开发中）。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-14.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 核对 WP-15 与 WP-17 handoff 的桌面端要求：decorations: false 与窗口控制/拖动权限、dialog 插件（plugin:dialog|open）、opener、notification、window-state；以及 Windows 下 Tauri 原生拖放是否拦截浏览器 HTML5 拖放（按需调整 dragDropEnabled）。
+- 退出应用时按 WP-11、WP-13 handoff 依次调用 core.shutdown() 与 provider.shutdown_pool()（限时 3s），确保无残留 agy 与 MCP 子进程。
+- 当前 WP-16（会话流）、WP-20（Changes 面板）和 WP-18（审批 UI）尚未合入，真机验收（真实 agy：新建任务 → 流式事件 → 改文件 → diff_task / diff_file → 审批允许/拒绝 → 停止 → 重启历史恢复）请在真实 Tauri WebView2 环境中通过前端 api.* 与已有侧栏/Composer 完整验证并记录证据（测试工作区放在系统临时目录，用便宜模型，不要改 Braid 仓库，不要登出账号）。完整 UI 视觉联调留到 WP-23。
+```
