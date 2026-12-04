@@ -1,0 +1,82 @@
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #0f1115;
+  --bg-sidebar: #14161b;
+  --bg-panel: #171a20;
+  --bg-elevated: #1d2129;
+  --bg-hover: #222731;
+  --bg-selected: #262c38;
+  --border: #262a33;
+  --text-primary: #e6e8ec;
+  --text-secondary: #9aa1ad;
+  --text-tertiary: #6b7280;
+  --accent: #6e8cff;
+  --status-running: #6e8cff;
+  --status-approval: #f5a524;
+  --status-done: #3fb950;
+  --status-error: #f04b4b;
+  --diff-add-bg: rgba(63, 185, 80, 0.15);
+  --diff-del-bg: rgba(240, 75, 75, 0.15);
+  --bg-code: #0b0c0f;
+  --text-code: #c9d1d9;
+  --text-on-accent: #0f1115;
+  --p-agy: #4f8bff;
+  --p-codex: #10a37f;
+  --p-claude: #d97757;
+  --p-acp: #a78bfa;
+  --overlay: rgba(0, 0, 0, 0.48);
+  --shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.35);
+  --font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system,
+    sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  --font-size: 13px;
+  --row-height: 32px;
+  --titlebar-height: 40px;
+  --toolbar-height: 44px;
+  --sidebar-width: 260px;
+  --right-panel-width: 400px;
+  --rail-width: 48px;
+  --content-width: 820px;
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-panel: 8px;
+  --motion-fast: 120ms ease-out;
+  --motion-standard: 180ms ease-out;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #f7f7f8;
+  --bg-sidebar: #efeff1;
+  --bg-panel: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e8e8ec;
+  --bg-selected: #e1e4ec;
+  --border: #e2e2e6;
+  --text-primary: #1b1d22;
+  --text-secondary: #5c6270;
+  --text-tertiary: #8b909a;
+  --accent: #4060e6;
+  --status-running: #4060e6;
+  --status-approval: #d48806;
+  --status-done: #1f883d;
+  --status-error: #cf222e;
+  --diff-add-bg: #e6ffec;
+  --diff-del-bg: #ffebe9;
+  --bg-code: #f7f7f8;
+  --text-code: #1b1d22;
+  --text-on-accent: #ffffff;
+}
+
+:root[data-density="comfortable"] {
+  --row-height: 40px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-standard: 0ms;
+  }
+}
