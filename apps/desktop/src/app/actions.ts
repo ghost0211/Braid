@@ -51,9 +51,5 @@ export async function addWorkspace() {
 
 /** Opens the task's workspace through the frozen IPC command. */
 export async function openInEditor(task: Task) {
-  if (useTasksStore.getState().demo && task.id.startsWith("demo-")) {
-    toast("示例工作区没有本地目录");
-    return;
-  }
   await api.workspaceOpenExternal(task.workspaceId, "editor");
 }

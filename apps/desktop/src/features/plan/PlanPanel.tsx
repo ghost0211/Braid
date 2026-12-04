@@ -2,8 +2,8 @@ import type { PlanStatus } from "@braid/protocol-ts";
 import { CheckCircle2, Circle, CircleDot, ListTodo } from "lucide-react";
 import { useMemo } from "react";
 import { EmptyState, ScrollArea } from "../../components/ui";
+import { useLatestPlan } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
-import { useLatestPlan } from "../changes/transcript-shim";
 import "./plan.css";
 
 const priorityLabels: Record<string, string> = {

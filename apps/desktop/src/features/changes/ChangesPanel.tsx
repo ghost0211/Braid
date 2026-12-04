@@ -22,9 +22,9 @@ import {
   toast,
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import "./changes.css";
-import { useTurns } from "./transcript-shim";
 
 const OVERSIZED_CHARS = 1_500_000;
 const OVERSIZED_LINES = 30_000;
@@ -237,7 +237,10 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const scopeOptions = useMemo(
     () => [
       { value: "task", label: "整个任务" },
-      ...turns.map((turn) => ({ value: turn.turnId, label: turn.label })),
+      ...turns.map((turn, index) => ({
+        value: turn.id,
+        label: `第 ${index + 1} 轮`,
+      })),
     ],
     [turns],
   );

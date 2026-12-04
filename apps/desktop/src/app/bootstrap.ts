@@ -6,12 +6,6 @@ import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
 import { reportError } from "./actions";
-import {
-  demoProviders,
-  demoTasks,
-  demoWorkspaces,
-  wantsDevFixtures,
-} from "./dev-fixtures";
 import { bindShortcuts } from "./shortcuts";
 
 let initialization: Promise<void> | undefined;
@@ -39,25 +33,6 @@ async function load() {
   if (tasksResult.status === "rejected")
     useTasksStore.setState({ ready: true });
 
-  const noData =
-    !useTasksStore.getState().tasks.length &&
-    !useWorkspacesStore.getState().workspaces.length &&
-    !useProvidersStore.getState().providers.length;
-  if (
-    wantsDevFixtures() &&
-    noData &&
-    workspacesResult.status === "fulfilled" &&
-    tasksResult.status === "fulfilled" &&
-    providersResult.status === "fulfilled"
-  ) {
-    useWorkspacesStore.setState({
-      workspaces: demoWorkspaces,
-      activeWorkspaceId: demoWorkspaces[0].id,
-    });
-    useProvidersStore.setState({ providers: demoProviders });
-    useTasksStore.setState({ tasks: demoTasks, demo: true });
-  }
-
   const ui = useUiStore.getState();
   if (ui.view !== "main" || ui.selectedTaskId) return;
   const current = useTasksStore.getState();
@@ -71,9 +46,7 @@ async function load() {
     return;
   }
   const available = current.tasks.filter((task) => !task.archived);
-  const first = current.demo
-    ? available[0]
-    : available.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const first = available.sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (first) ui.selectTask(first.id);
   else ui.setView("newTask");
 }

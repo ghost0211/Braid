@@ -145,7 +145,11 @@ test("uses task history for slash commands, preserves drafts, and drains an edit
   enter(input);
   type(input, "待删除");
   enter(input);
-  expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
+  const composer = input.closest<HTMLElement>("[data-braid-composer]");
+  expect(composer).toBeTruthy();
+  expect(
+    within(composer as HTMLElement).getByRole("button", { name: "停止" }),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "删除第 2 条排队消息" }));
   fireEvent.click(screen.getByRole("button", { name: "编辑第 1 条排队消息" }));
   const edit = screen.getByRole<HTMLTextAreaElement>("textbox", {

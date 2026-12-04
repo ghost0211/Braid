@@ -25,7 +25,6 @@ import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
 import { addWorkspace, reportError } from "./actions";
-import { DemoChanges, DemoConversation } from "./DemoPanels";
 import { Titlebar } from "./Titlebar";
 
 const rightTabs = ["changes", "plan", "files", "info"] as const;
@@ -75,7 +74,7 @@ function NewTaskPage() {
 
 function Conversation() {
   const task = useSelectedTask();
-  const { ready, demo } = useTasksStore();
+  const ready = useTasksStore((state) => state.ready);
   if (!ready)
     return (
       <div className="shell-loading" role="status" aria-label="加载任务">
@@ -85,8 +84,6 @@ function Conversation() {
       </div>
     );
   if (!task) return <NewTaskPage />;
-  if (demo && task.id.startsWith("demo-"))
-    return <DemoConversation key={task.id} task={task} />;
   return (
     <>
       <div className="conversation-header">
@@ -104,8 +101,6 @@ function Conversation() {
 
 function RightPanel() {
   const { rightTab, openRightPanel, toggleRightPanel } = useUiStore();
-  const task = useSelectedTask();
-  const demo = useTasksStore((state) => state.demo);
   const value = rightTab === "terminal" ? "changes" : rightTab;
   return (
     <aside id="braid-right-panel" className="right-panel" aria-label="任务详情">
@@ -131,11 +126,7 @@ function RightPanel() {
           const Content = rightContent[tab];
           return (
             <Tabs.Content className="right-tab-content" key={tab} value={tab}>
-              {tab === "changes" && demo && task?.id.startsWith("demo-") ? (
-                <DemoChanges task={task} />
-              ) : (
-                <Content />
-              )}
+              <Content />
             </Tabs.Content>
           );
         })}

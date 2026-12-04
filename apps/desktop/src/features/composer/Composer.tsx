@@ -17,11 +17,11 @@ import {
   useQueueStore,
 } from "../../stores/queue";
 import { useTasksStore } from "../../stores/tasks";
+import { useAvailableCommands } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
 import { approvalLabels, effortLabels, useProviderModels } from "./options";
 import { PromptEditor } from "./PromptEditor";
 import { emptyDraft, type PromptDraft, promptError } from "./prompt";
-import { useAvailableCommands } from "./transcript-shim";
 
 interface QueueEditorProps {
   item: QueuedPrompt;

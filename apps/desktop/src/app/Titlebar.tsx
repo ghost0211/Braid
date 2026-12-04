@@ -9,7 +9,6 @@ import {
   PanelRight,
   Search,
   Square,
-  Triangle,
   X,
 } from "lucide-react";
 import { Button, DropdownMenu, IconButton, Kbd } from "../components/ui";
@@ -111,11 +110,7 @@ export function Titlebar() {
     toggleRightPanel,
   } = useUiStore();
   const tasks = useTasksStore((state) => state.tasks);
-  const demo = useTasksStore((state) => state.demo);
   const running = tasks.filter((task) => task.status === "running").length;
-  const pending = tasks.filter(
-    (task) => task.status === "awaitingApproval",
-  ).length;
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-logo" data-tauri-drag-region>
@@ -141,16 +136,6 @@ export function Titlebar() {
           {running}
           <span className="titlebar-status-label">运行中</span>
         </span>
-        {demo ? (
-          <span
-            className="titlebar-pill titlebar-pill-approval"
-            title={`${pending} 待审批`}
-          >
-            <Triangle size={10} />
-            {pending}
-            <span className="titlebar-status-label">待审批</span>
-          </span>
-        ) : null}
         <div className="titlebar-approval-slot">
           <ApprovalBadge />
         </div>

@@ -441,3 +441,28 @@ WP-11、WP-13、WP-19、WP-21 均已合并，WP-14 的全部前置依赖已就�
 - 退出应用时按 WP-11、WP-13 handoff 依次调用 core.shutdown() 与 provider.shutdown_pool()（限时 3s），确保无残留 agy 与 MCP 子进程。
 - 当前 WP-16（会话流）、WP-20（Changes 面板）和 WP-18（审批 UI）尚未合入，真机验收（真实 agy：新建任务 → 流式事件 → 改文件 → diff_task / diff_file → 审批允许/拒绝 → 停止 → 重启历史恢复）请在真实 Tauri WebView2 环境中通过前端 api.* 与已有侧栏/Composer 完整验证并记录证据（测试工作区放在系统临时目录，用便宜模型，不要改 Braid 仓库，不要登出账号）。完整 UI 视觉联调留到 WP-23。
 ```
+
+### WP-18 审批卡片、收件箱、策略（工作区 `d:\proj\Braid-wp18`）
+
+```text
+你负责 Braid 项目的工作包 WP-18（审批卡片、收件箱、策略）。
+当前工作区是该工作包专用的 git worktree，分支 wp/18-approvals，已基于最新 main。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/03-ui-design.md（重点 4.4 审批条目、4.9 审批收件箱、6 快捷键）、docs/tasks/WP-18-approvals.md。
+2. 阅读交接说明：docs/handoff/WP-02.md、docs/handoff/WP-15.md、docs/handoff/WP-16.md（重点 ApprovalCardProps 契约）。
+3. 查看 apps/desktop/src/features/conversation/ConversationView.tsx 中 ApprovalCard 的挂载方式，以及 apps/desktop/src/app/Titlebar.tsx 中 ApprovalBadge 的挂载方式。
+4. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件（apps/desktop/src/features/approvals/** 与 apps/desktop/src/stores/approvals.ts）；不要改 app/**、features/conversation/**、lib/ipc/** 或任何 Rust 文件（WP-14 正在并行开发中）。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check，写 docs/handoff/WP-18.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- ApprovalCard 必须严格对齐 WP-16 handoff 中的 ApprovalCardProps 契约；按钮点击调用 api.approvalRespond(taskId, requestId, optionId)，不要直接改 transcript store。
+- 键盘 Y/A/N 仅在卡片聚焦（或收件箱打开聚焦）时生效，避免输入文本时误触；且当 agent 未提供对应 option（如 agy 仅提供 allowOnce/rejectOnce）时该快捷键无效。
+- 全局 approvals store 的初始化与订阅（approvalListPending + onTaskEvent）放在 ApprovalBadge（始终挂载在 Titlebar）挂载时自动启动并清理，无需改动 app/bootstrap.ts。
+- 新审批到来且用户不在该任务时，通过 WP-15 的 toast(msg, "approval") 提示。
+- mock 数据参考 WP-02 handoff：启动即有 1 条预置待审批（task-awaiting），对任意空闲任务发 /mock permission 可触发第 2 条，在 fullAuto 任务上发 /mock permission 会触发 byPolicy: true。
+```

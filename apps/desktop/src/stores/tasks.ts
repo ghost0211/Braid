@@ -5,7 +5,6 @@ import { api } from "../lib/ipc";
 interface TasksState {
   tasks: Task[];
   ready: boolean;
-  demo: boolean;
   load: () => Promise<void>;
   connect: () => () => void;
   upsert: (task: Task) => void;
@@ -32,7 +31,6 @@ function enqueue<T>(id: string, write: () => Promise<T>): Promise<T> {
 export const useTasksStore = create<TasksState>((set, get) => ({
   tasks: [],
   ready: false,
-  demo: false,
   load: async () => {
     const before = new Map(get().tasks.map((task) => [task.id, task]));
     const loaded = await api.taskList();
@@ -63,35 +61,17 @@ export const useTasksStore = create<TasksState>((set, get) => ({
     }),
   update: (id, patch) =>
     enqueue(id, async () => {
-      const current = get().tasks.find((task) => task.id === id);
-      const task =
-        current && get().demo && id.startsWith("demo-")
-          ? {
-              ...current,
-              title: patch.title ?? current.title,
-              pinned: patch.pinned ?? current.pinned,
-              archived: patch.archived ?? current.archived,
-              unread: patch.unread ?? current.unread,
-              updatedAt: Date.now(),
-            }
-          : await api.taskUpdate(id, patch);
+      const task = await api.taskUpdate(id, patch);
       get().upsert(task);
       return task;
     }),
   remove: (id) =>
     enqueue(id, async () => {
-      if (!get().demo || !id.startsWith("demo-")) await api.taskDelete(id);
+      await api.taskDelete(id);
       set(({ tasks }) => ({ tasks: tasks.filter((task) => task.id !== id) }));
     }),
   cancel: (id) =>
     enqueue(id, async () => {
-      const current = get().tasks.find((task) => task.id === id);
-      if (current && get().demo && id.startsWith("demo-"))
-        get().upsert({
-          ...current,
-          status: "cancelled",
-          updatedAt: Date.now(),
-        });
-      else await api.taskCancel(id);
+      await api.taskCancel(id);
     }),
 }));

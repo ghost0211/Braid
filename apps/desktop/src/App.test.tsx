@@ -23,7 +23,6 @@ afterEach(() => {
 });
 
 test("starts the mock shell and routes tasks, palette commands and right tabs", async () => {
-  history.replaceState(null, "", "/?demo=1");
   vi.stubGlobal(
     "ResizeObserver",
     class {
