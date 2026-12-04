@@ -35,6 +35,34 @@ pub enum GitError {
     #[error("cannot restore over a directory: {}", .0.display())]
     PathIsDirectory(PathBuf),
 
+    /// The repository has no commits yet, so a branch/worktree cannot be created from HEAD.
+    #[error("Git repository has no commits yet: {}", .0.display())]
+    EmptyRepository(PathBuf),
+
+    /// A Git branch name was empty or rejected by `git check-ref-format`.
+    #[error("invalid Git branch name: {0}")]
+    InvalidBranch(String),
+
+    /// The requested worktree target directory already exists.
+    #[error("worktree path already exists: {}", .0.display())]
+    WorktreeExists(PathBuf),
+
+    /// `commit_all` was requested on a clean working tree with nothing to commit.
+    #[error("nothing to commit in working tree")]
+    NothingToCommit,
+
+    /// The target working tree has uncommitted tracked changes or an active merge/rebase.
+    #[error("working tree has uncommitted changes or an in-progress operation: {}", .0.display())]
+    DirtyWorkingTree(PathBuf),
+
+    /// Merging a worktree branch would produce conflicts; the source working tree was left clean.
+    #[error("merge conflict merging '{branch}' into '{target}' ({} conflicted file(s))", files.len())]
+    MergeConflict {
+        branch: String,
+        target: String,
+        files: Vec<String>,
+    },
+
     /// A local filesystem operation failed.
     #[error(transparent)]
     Io(#[from] io::Error),
