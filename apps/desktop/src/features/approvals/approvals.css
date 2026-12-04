@@ -219,9 +219,11 @@
   margin-left: 2px;
 }
 
-.approval-kbd--primary {
-  border-color: color-mix(in srgb, var(--text-on-accent) 45%, transparent);
+.ui-button--primary .approval-kbd--primary {
+  border-color: color-mix(in srgb, var(--text-on-accent) 40%, transparent);
+  background: color-mix(in srgb, var(--text-on-accent) 14%, transparent);
   color: var(--text-on-accent);
+  font-weight: 600;
 }
 
 .approval-resolved {
