@@ -23,5 +23,8 @@ ulid.workspace = true
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
+braid-acp = { path = "../braid-acp" }
+braid-provider-agy = { path = "../braid-provider-agy" }
+braid-provider-codex = { path = "../braid-provider-codex" }
 braid-provider-mock = { path = "../braid-provider-mock" }
 tempfile.workspace = true

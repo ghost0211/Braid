@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
-    DiffStats, ItemId, Notification, PendingApproval, ProviderInfo, StopReason, Task, TaskEvent,
-    TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage, TurnId,
+    DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, ProviderInfo, StopReason, Task,
+    TaskEvent, TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage, TurnId,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::{Mutex, RwLock};
@@ -19,7 +19,9 @@ use tracing::{debug, warn};
 
 use crate::approval::ApprovalBroker;
 use crate::error::{BraidError, Result};
+use crate::lifecycle::{CrashDecision, SessionLifecycle};
 use crate::provider::{EventSink, ProviderSession, SinkMessage};
+use crate::scheduler::TaskScheduler;
 use crate::support::{extract_fallback_title, map_store_error, now_ms};
 
 /// Default broadcast channel capacity for [`CoreEvent`] subscribers.
@@ -116,11 +118,15 @@ pub struct EventBus {
 
 impl EventBus {
     /// Spawns a new `EventBus` with a configurable delta coalescing window.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_with_window(
         store: Store,
         git: Option<Git>,
         approvals: Arc<ApprovalBroker>,
         sessions: SessionMap,
+        lifecycle: Arc<SessionLifecycle>,
+        scheduler: Arc<TaskScheduler>,
+        auto_retry_tx: Option<mpsc::UnboundedSender<TaskId>>,
         broadcast_tx: broadcast::Sender<CoreEvent>,
         delta_window: Duration,
     ) -> Self {
@@ -133,6 +139,9 @@ impl EventBus {
             git,
             approvals,
             sessions,
+            lifecycle,
+            scheduler,
+            auto_retry_tx,
             broadcast_tx: broadcast_tx.clone(),
             task_meta: Arc::clone(&task_meta),
             delta_window,
@@ -284,6 +293,9 @@ struct WorkerContext {
     git: Option<Git>,
     approvals: Arc<ApprovalBroker>,
     sessions: SessionMap,
+    lifecycle: Arc<SessionLifecycle>,
+    scheduler: Arc<TaskScheduler>,
+    auto_retry_tx: Option<mpsc::UnboundedSender<TaskId>>,
     broadcast_tx: broadcast::Sender<CoreEvent>,
     task_meta: TaskMetaMap,
     delta_window: Duration,
@@ -366,10 +378,12 @@ impl WorkerContext {
 
         match event {
             TaskEvent::MessageDelta { item_id, text } => {
+                self.lifecycle.touch_activity(&task_id);
                 self.buffer_delta(task_id, turn_id, item_id, PendingDeltaKind::Message, text)
                     .await;
             }
             TaskEvent::ReasoningDelta { item_id, text } => {
+                self.lifecycle.touch_activity(&task_id);
                 self.buffer_delta(task_id, turn_id, item_id, PendingDeltaKind::Reasoning, text)
                     .await;
             }
@@ -467,8 +481,43 @@ impl WorkerContext {
         &mut self,
         task_id: TaskId,
         turn_id: Option<TurnId>,
-        event: TaskEvent,
+        mut event: TaskEvent,
     ) -> Result<TaskEventEnvelope> {
+        let mut crash_decision: Option<CrashDecision> = None;
+        if let TaskEvent::Error {
+            ref mut recoverable,
+            ..
+        } = event
+        {
+            let active_turn_present = self
+                .task_meta
+                .lock()
+                .get(&task_id)
+                .is_some_and(|entry| entry.active_turn_id.is_some());
+            let is_idle_exit = !active_turn_present
+                && matches!(
+                    self.store.tasks().get(&task_id).await.ok().flatten(),
+                    Some(ref t) if matches!(t.status, TaskStatus::Idle | TaskStatus::Disconnected)
+                );
+            if !is_idle_exit {
+                let effective_turn = turn_id.clone().or_else(|| {
+                    self.task_meta
+                        .lock()
+                        .get(&task_id)
+                        .and_then(|entry| entry.active_turn_id.clone())
+                });
+                let decision = self
+                    .lifecycle
+                    .record_crash(&task_id, effective_turn.as_deref());
+                if decision.breaker_tripped {
+                    *recoverable = false;
+                }
+                crash_decision = Some(decision);
+            }
+        } else if !matches!(event, TaskEvent::Notice { .. }) {
+            self.lifecycle.touch_activity(&task_id);
+        }
+
         let ts = now_ms();
         let mut batch: Vec<EventInput> = Vec::with_capacity(2);
         let has_flushed_delta = if let Some(delta) = self.pending_deltas.remove(&task_id) {
@@ -498,11 +547,15 @@ impl WorkerContext {
 
         // Apply state transitions and side effects before broadcasting `primary_env`
         // so subscribers reacting to the event immediately observe up-to-date task/approval state.
-        self.apply_side_effects(&primary_env).await;
+        self.apply_side_effects(&primary_env, crash_decision).await;
         Ok(primary_env)
     }
 
-    async fn apply_side_effects(&mut self, env: &TaskEventEnvelope) {
+    async fn apply_side_effects(
+        &mut self,
+        env: &TaskEventEnvelope,
+        crash_decision: Option<CrashDecision>,
+    ) {
         let task_id = &env.task_id;
 
         match &env.event {
@@ -672,28 +725,41 @@ impl WorkerContext {
                 usage,
                 ..
             } => {
-                let updated = self
+                let (updated, turn_crash) = self
                     .handle_turn_completed(task_id, turn_id, stop_reason, usage.clone(), env.ts)
                     .await;
                 let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
                 if let Some(task) = updated {
                     let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
                 }
+                // Release the concurrency slot only after DB status & end_tree snapshot are committed
+                // so newly woken queued tasks see the predecessor already Idle/Cancelled/Failed.
+                self.scheduler.release(task_id);
+                if let Some(decision) = turn_crash {
+                    self.handle_crash_post_actions(task_id, decision).await;
+                }
             }
 
             TaskEvent::Error { message, .. } => {
-                let updated = self.handle_error(task_id, env.ts).await;
+                let (updated, became_failed) =
+                    self.handle_error(task_id, env.ts, crash_decision).await;
                 let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
                 if let Some(task) = updated {
                     let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
                 }
-                let _ = self
-                    .broadcast_tx
-                    .send(CoreEvent::Notification(Notification {
-                        kind: "error".into(),
-                        task_id: task_id.clone(),
-                        message: message.clone(),
-                    }));
+                self.scheduler.release(task_id);
+                if became_failed {
+                    let _ = self
+                        .broadcast_tx
+                        .send(CoreEvent::Notification(Notification {
+                            kind: "error".into(),
+                            task_id: task_id.clone(),
+                            message: message.clone(),
+                        }));
+                    if let Some(decision) = crash_decision {
+                        self.handle_crash_post_actions(task_id, decision).await;
+                    }
+                }
             }
 
             _ => {
@@ -805,8 +871,9 @@ impl WorkerContext {
         stop_reason: &StopReason,
         usage: Option<TokenUsage>,
         ts: i64,
-    ) -> Option<Task> {
+    ) -> (Option<Task>, Option<CrashDecision>) {
         self.approvals.clear_task_pending(task_id);
+        self.lifecycle.touch_activity(task_id);
         {
             if let Some(entry) = self.task_meta.lock().get_mut(task_id) {
                 entry.active_turn_id = None;
@@ -822,7 +889,9 @@ impl WorkerContext {
             debug!(task_id = %task_id, turn_id = %turn_id, error = %err, "Failed to finish turn row");
         }
 
-        let task = self.store.tasks().get(task_id).await.ok().flatten()?;
+        let Some(task) = self.store.tasks().get(task_id).await.ok().flatten() else {
+            return (None, None);
+        };
 
         // Snapshot end_tree and compute cumulative task DiffStats reusing end_tree (WP-19 guidance).
         let diff_stats = self.snapshot_and_compute_diff(&task, turn_id).await;
@@ -857,13 +926,21 @@ impl WorkerContext {
                 .await;
         }
 
+        let mut turn_crash = None;
         let next_status = match stop_reason {
             StopReason::Cancelled => TaskStatus::Cancelled,
-            StopReason::Error => TaskStatus::Failed,
-            StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal => TaskStatus::Idle,
+            StopReason::Error => {
+                turn_crash = Some(self.lifecycle.record_crash(task_id, Some(turn_id)));
+                TaskStatus::Failed
+            }
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal => {
+                self.lifecycle.record_turn_success(task_id);
+                TaskStatus::Idle
+            }
         };
 
-        self.store
+        let updated = self
+            .store
             .tasks()
             .update_runtime(
                 task_id,
@@ -875,7 +952,8 @@ impl WorkerContext {
                 },
             )
             .await
-            .ok()
+            .ok();
+        (updated, turn_crash)
     }
 
     async fn snapshot_and_compute_diff(&self, task: &Task, turn_id: &str) -> Option<DiffStats> {
@@ -938,7 +1016,12 @@ impl WorkerContext {
         }
     }
 
-    async fn handle_error(&self, task_id: &str, ts: i64) -> Option<Task> {
+    async fn handle_error(
+        &self,
+        task_id: &str,
+        ts: i64,
+        crash_decision: Option<CrashDecision>,
+    ) -> (Option<Task>, bool) {
         self.approvals.clear_task_pending(task_id);
         let active_turn = self
             .task_meta
@@ -946,23 +1029,35 @@ impl WorkerContext {
             .get_mut(task_id)
             .and_then(|entry| entry.active_turn_id.take());
 
-        let task = self.store.tasks().get(task_id).await.ok().flatten()?;
+        let Some(task) = self.store.tasks().get(task_id).await.ok().flatten() else {
+            self.sessions.write().remove(task_id);
+            self.lifecycle.clear_activity(task_id);
+            return (None, false);
+        };
 
-        if task.status == TaskStatus::Idle && active_turn.is_none() {
+        if matches!(task.status, TaskStatus::Idle | TaskStatus::Disconnected)
+            && active_turn.is_none()
+            && crash_decision.is_none()
+        {
             // Idle process exit transitions Idle -> Disconnected and drops stale session handle.
             self.sessions.write().remove(task_id);
-            return self
-                .store
-                .tasks()
-                .update_runtime(
-                    task_id,
-                    TaskRuntimePatch {
-                        status: Some(TaskStatus::Disconnected),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .ok();
+            self.lifecycle.clear_activity(task_id);
+            let updated = if task.status == TaskStatus::Disconnected {
+                Some(task)
+            } else {
+                self.store
+                    .tasks()
+                    .update_runtime(
+                        task_id,
+                        TaskRuntimePatch {
+                            status: Some(TaskStatus::Disconnected),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .ok()
+            };
+            return (updated, false);
         }
 
         if let Some(turn_id) = active_turn {
@@ -973,7 +1068,11 @@ impl WorkerContext {
                 .await;
         }
 
-        self.store
+        self.sessions.write().remove(task_id);
+        self.lifecycle.clear_activity(task_id);
+
+        let updated = self
+            .store
             .tasks()
             .update_runtime(
                 task_id,
@@ -984,6 +1083,47 @@ impl WorkerContext {
                 },
             )
             .await
-            .ok()
+            .ok();
+        (updated, true)
+    }
+
+    async fn handle_crash_post_actions(&self, task_id: &str, decision: CrashDecision) {
+        if decision.breaker_tripped {
+            let notice_msg = SessionLifecycle::circuit_breaker_notice(decision);
+            if let Ok(mut batch) = self
+                .store
+                .events()
+                .append(
+                    task_id,
+                    vec![(
+                        None,
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Error,
+                            message: notice_msg.clone(),
+                        },
+                        now_ms(),
+                    )],
+                )
+                .await
+                && let Some(notice_env) = batch.pop()
+            {
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(notice_env));
+                if let Ok(Some(latest)) = self.store.tasks().get(task_id).await {
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(latest));
+                }
+            }
+            let _ = self
+                .broadcast_tx
+                .send(CoreEvent::Notification(Notification {
+                    kind: "error".into(),
+                    task_id: task_id.to_owned(),
+                    message: notice_msg,
+                }));
+        } else if self.lifecycle.config().auto_retry_on_crash
+            && decision.can_auto_retry
+            && let Some(tx) = &self.auto_retry_tx
+        {
+            let _ = tx.send(task_id.to_owned());
+        }
     }
 }

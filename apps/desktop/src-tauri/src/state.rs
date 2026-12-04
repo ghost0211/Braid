@@ -145,12 +145,24 @@ impl AppState {
     ) -> Result<ProviderConfig> {
         let id = normalize_provider_id(provider_id)?;
         let sanitized = sanitize_provider_config(config);
-        let value = serde_json::to_value(&sanitized).map_err(|err| {
+        let mut value = serde_json::to_value(&sanitized).map_err(|err| {
             BraidError::new(
                 BraidError::INTERNAL,
                 format!("Failed to serialize provider config: {err}"),
             )
         })?;
+
+        // Preserve optional extension keys stored in `provider_configs.config_json`
+        // (such as `maxConcurrentTasks` or `enabled`) when updating standard ProviderConfig fields.
+        if let Ok(Some(serde_json::Value::Object(mut existing))) =
+            self.core.store().provider_configs().get(id).await
+            && let serde_json::Value::Object(updated_fields) = value
+        {
+            for (k, v) in updated_fields {
+                existing.insert(k, v);
+            }
+            value = serde_json::Value::Object(existing);
+        }
 
         self.core
             .store()
@@ -158,6 +170,7 @@ impl AppState {
             .set(id, &value)
             .await
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+        self.core.notify_limits_changed();
 
         if id == AGY_PROVIDER_ID {
             let (flavor_cfg, pool_mode) =
@@ -764,6 +777,60 @@ mod tests {
 
         let recovered = state.core().task_get("task-interrupted").await.unwrap();
         assert_eq!(recovered.status, braid_protocol::TaskStatus::Disconnected);
+        let recovered_events = state
+            .core()
+            .task_events("task-interrupted", 0, 20)
+            .await
+            .unwrap();
+        assert!(recovered_events.iter().any(|env| matches!(
+            &env.event,
+            braid_protocol::TaskEvent::Notice { message, .. }
+                if message == braid_core::lifecycle::INTERRUPTED_RECOVERY_NOTICE
+        )));
+
+        state.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn provider_config_set_preserves_per_provider_concurrency_limit() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        store
+            .provider_configs()
+            .set(
+                "agy",
+                &json!({
+                    "processMode": "shared",
+                    "maxConcurrentTasks": 2
+                }),
+            )
+            .await
+            .unwrap();
+
+        let state = AppState::initialize(store).await.unwrap();
+        state
+            .provider_config_set(
+                "agy",
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: None,
+                    extra_args: vec!["--flag".into()],
+                    env: vec![],
+                },
+            )
+            .await
+            .unwrap();
+
+        let raw = state
+            .core()
+            .store()
+            .provider_configs()
+            .get("agy")
+            .await
+            .unwrap()
+            .expect("agy config exists");
+        assert_eq!(raw["processMode"], "perTask");
+        assert_eq!(raw["maxConcurrentTasks"], 2);
 
         state.run_shutdown().await;
     }

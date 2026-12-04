@@ -317,8 +317,11 @@ name = "braid-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "braid-acp",
  "braid-git",
  "braid-protocol",
+ "braid-provider-agy",
+ "braid-provider-codex",
  "braid-provider-mock",
  "braid-store",
  "futures",
