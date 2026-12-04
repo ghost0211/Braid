@@ -1,0 +1,539 @@
+# Braid 技术架构与接口契约
+
+> 版本：v0.1 草案　日期：2026-12-04
+> 本文是多会话并行开发的**共同契约**。第 4、5、6 节的类型与接口在 M0 冻结，修改需走第 10 节的变更流程。
+
+## 1. 技术选型
+
+| 层 | 选型 | 说明 |
+|---|---|---|
+| 桌面壳 | Tauri 2 | 体积小，Rust 后端便于管理子进程 |
+| 后端核心 | Rust（stable），tokio | 进程管理、协议适配、持久化、git |
+| 前端 | React 19 + TypeScript + Vite | |
+| 状态管理 | Zustand（实时会话状态）+ TanStack Query（请求型数据） | |
+| UI 基础 | Radix UI primitives + Tailwind CSS v4 + CSS 变量 token | 参考 shadcn/ui 组件写法，组件代码入库 |
+| Markdown | react-markdown + remark-gfm + Shiki | Mermaid 懒加载 |
+| Diff / 文件查看 | CodeMirror 6（@codemirror/merge） | 比 Monaco 轻 |
+| 虚拟列表 | @tanstack/react-virtual | |
+| 终端 | xterm.js + portable-pty（Rust） | M3 |
+| 存储 | SQLite（rusqlite 或 sqlx，WP-10 定），WAL 模式 | |
+| git | 调用系统 git CLI 为主 | worktree、diff 等用 CLI 行为最可预期 |
+| 类型共享 | ts-rs 从 Rust 生成 TS 类型 | 杜绝前后端类型漂移 |
+| 包管理 | pnpm workspace + cargo workspace | |
+
+具体版本以 WP-00 实施时的最新稳定版为准，并锁定在 lock 文件中。
+
+## 2. 总体架构
+
+```mermaid
+flowchart LR
+  subgraph WebView["前端 React"]
+    UI["Feature 模块"] --> Store["Zustand Store"]
+    Store --> IPC["lib/ipc 客户端"]
+  end
+  subgraph Core["Rust 核心 (src-tauri)"]
+    Bridge["Tauri Commands / Events"] --> SM["SessionManager"]
+    SM --> Reg["ProviderRegistry"]
+    SM --> AB["ApprovalBroker"]
+    SM --> Bus["EventBus"]
+    Bus --> DB["braid-store SQLite"]
+    SM --> Git["braid-git"]
+  end
+  subgraph Agents["Agent 子进程"]
+    A1["agy acp"]
+    A2["codex app-server"]
+    A3["claude ACP 适配器"]
+  end
+  IPC <--> Bridge
+  Reg --> P1["provider-agy"] --> A1
+  Reg --> P2["provider-codex"] --> A2
+  Reg --> P3["provider-claude"] --> A3
+```
+
+数据流原则：
+1. Provider 适配器把各家协议翻译成统一的 `TaskEvent`。
+2. `EventBus` 先把事件写入 SQLite，拿到递增 `seq`，再推送给前端。
+3. 前端只消费 `TaskEvent`，不感知具体 Provider。
+4. 前端断线、重载时用 `task_events(taskId, afterSeq)` 补齐。
+
+## 3. 目录结构与归属
+
+```
+Braid/
+├─ AGENTS.md                      # 所有开发会话必读的协作约定
+├─ docs/                          # 需求、架构、UI、计划、任务卡、handoff
+├─ fixtures/sessions/*.jsonl      # 录制的会话事件，供 Mock Provider 回放
+├─ crates/
+│  ├─ braid-protocol/             # 领域模型 + 事件 + IPC DTO（契约，M0 冻结）
+│  ├─ braid-store/                # SQLite 持久化
+│  ├─ braid-core/                 # SessionManager、Registry、ApprovalBroker、EventBus、Provider trait
+│  ├─ braid-acp/                  # 通用 ACP 客户端（JSON-RPC over stdio）
+│  ├─ braid-provider-mock/        # 回放 fixtures 的假 Provider
+│  ├─ braid-provider-agy/
+│  ├─ braid-provider-codex/
+│  ├─ braid-provider-claude/
+│  ├─ braid-git/                  # git status、快照、diff、worktree
+│  └─ braid-pty/                  # 终端（M3）
+├─ apps/desktop/
+│  ├─ src-tauri/                  # Tauri 主 crate，只做装配与 commands 桥接
+│  └─ src/
+│     ├─ app/                     # 应用壳、路由、布局、快捷键注册
+│     ├─ components/ui/           # 通用基础组件（Button、Popover、Tabs…）
+│     ├─ components/markdown/     # Markdown 渲染器（WP-16）
+│     ├─ components/code/         # CodeMirror 查看器与 diff（WP-20）
+│     ├─ features/
+│     │  ├─ sidebar/  conversation/  composer/  approvals/
+│     │  ├─ changes/  board/  settings/  onboarding/
+│     │  ├─ palette/  terminal/  artifacts/  plan/
+│     ├─ lib/ipc/                 # IPC 客户端，含 mock 实现
+│     ├─ stores/                  # Zustand stores
+│     └─ styles/tokens.css        # 设计 token
+└─ packages/protocol-ts/          # ts-rs 生成的 TS 类型（生成物，禁止手改）
+```
+
+每个目录在开发计划中有唯一的归属工作包，见 [04-dev-plan.md](./04-dev-plan.md)。
+
+## 4. 领域模型（braid-protocol）
+
+所有类型 `#[derive(Serialize, Deserialize, TS)]`，serde 使用 `camelCase`，ID 用 ULID 字符串。下面是契约草案，WP-01 负责落地为代码。
+
+### 4.1 基础实体
+
+```rust
+pub type ProviderId = String;      // "agy" | "codex" | "claude" | "mock" | "acp:<name>"
+pub type WorkspaceId = String;
+pub type TaskId = String;
+pub type TurnId = String;
+pub type ItemId = String;
+
+pub struct ProviderInfo {
+    pub id: ProviderId,
+    pub display_name: String,
+    pub status: ProviderStatus,
+    pub version: Option<String>,
+    pub executable: Option<String>,
+    pub capabilities: ProviderCapabilities,
+    pub status_detail: Option<String>,   // 给用户看的修复指引
+}
+
+pub enum ProviderStatus { NotInstalled, NotLoggedIn, Ready, Error, Checking }
+
+pub struct ProviderCapabilities {
+    pub load_session: bool,     // 能否恢复历史会话
+    pub set_model: bool,
+    pub set_mode: bool,
+    pub images: bool,
+    pub slash_commands: bool,
+    pub plan: bool,
+    pub usage: bool,
+}
+
+pub struct ModelInfo { pub id: String, pub display_name: String, pub efforts: Vec<Effort>, pub is_default: bool }
+pub struct ModeInfo  { pub id: String, pub display_name: String, pub description: Option<String> }
+pub enum Effort { Low, Medium, High, XHigh, Max }
+
+pub struct Workspace {
+    pub id: WorkspaceId,
+    pub name: String,
+    pub path: String,
+    pub is_git: bool,
+    pub default_provider: Option<ProviderId>,
+    pub created_at: i64,
+}
+
+pub struct Task {
+    pub id: TaskId,
+    pub workspace_id: WorkspaceId,
+    pub title: String,
+    pub provider: ProviderId,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub status: TaskStatus,
+    pub unread: bool,                    // 结束后用户未查看
+    pub cwd: String,                     // 实际运行目录（worktree 时不同于 workspace.path）
+    pub worktree: Option<WorktreeInfo>,
+    pub provider_session_id: Option<String>,
+    pub diff_stats: DiffStats,
+    pub pinned: bool,
+    pub archived: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_event_seq: u64,
+}
+
+pub enum TaskStatus { Idle, Starting, Running, AwaitingApproval, Failed, Cancelled, Disconnected }
+pub enum ApprovalPolicy { Ask, AutoEdit, FullAuto }
+pub struct WorktreeInfo { pub path: String, pub branch: String, pub base_branch: String, pub base_commit: String }
+pub struct DiffStats { pub files: u32, pub additions: u32, pub deletions: u32 }
+```
+
+### 4.2 任务状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> Starting: task_create
+  Starting --> Running: 会话就绪并发送首条提示
+  Starting --> Failed: 启动失败
+  Running --> AwaitingApproval: PermissionRequested
+  AwaitingApproval --> Running: approval_respond
+  Running --> Idle: TurnCompleted
+  Running --> Cancelled: task_cancel
+  Running --> Failed: 进程退出或协议错误
+  Idle --> Running: task_prompt
+  Cancelled --> Running: task_prompt
+  Failed --> Starting: task_retry
+  Idle --> Disconnected: 进程退出（空闲时）
+  Disconnected --> Starting: task_prompt（自动重连）
+```
+
+`unread` 在 `TurnCompleted` 时置 true，用户打开该任务时置 false。
+
+### 4.3 内容块
+
+```rust
+pub enum ContentBlock {
+    Text { text: String },
+    Image { mime_type: String, data_base64: String },
+    FileRef { path: String, range: Option<(u32, u32)> },  // @ 引用
+}
+```
+
+### 4.4 事件（核心契约）
+
+```rust
+pub struct TaskEventEnvelope {
+    pub task_id: TaskId,
+    pub seq: u64,              // 每任务单调递增，由 store 分配
+    pub ts: i64,               // 毫秒
+    pub turn_id: Option<TurnId>,
+    pub event: TaskEvent,
+}
+
+#[serde(tag = "type")]
+pub enum TaskEvent {
+    // 生命周期
+    SessionStarted { provider_session_id: String, models: Vec<ModelInfo>, modes: Vec<ModeInfo>,
+                     current_model: Option<String>, current_mode: Option<String> },
+    TurnStarted { turn_id: TurnId, content: Vec<ContentBlock> },
+    TurnCompleted { turn_id: TurnId, stop_reason: StopReason, usage: Option<TokenUsage>, duration_ms: u64 },
+
+    // 消息
+    MessageDelta   { item_id: ItemId, text: String },
+    MessageDone    { item_id: ItemId },
+    ReasoningDelta { item_id: ItemId, text: String },
+    ReasoningDone  { item_id: ItemId, duration_ms: Option<u64> },
+
+    // 工具
+    ToolCallStarted { item_id: ItemId, kind: ToolKind, title: String,
+                      input: Option<serde_json::Value>, locations: Vec<FileLocation> },
+    ToolCallUpdated { item_id: ItemId, status: ToolStatus, title: Option<String>,
+                      output: Option<ToolOutput>, locations: Option<Vec<FileLocation>> },
+
+    // 改动与计划
+    FileChanged { item_id: ItemId, path: String, change: FileChangeKind, unified_diff: Option<String> },
+    PlanUpdated { entries: Vec<PlanEntry> },
+
+    // 审批
+    PermissionRequested { request_id: String, item_id: Option<ItemId>, title: String,
+                          detail: Option<String>, options: Vec<PermissionOption> },
+    PermissionResolved  { request_id: String, option_id: String, by_policy: bool },
+
+    // 会话属性
+    ModelChanged { model: String },
+    ModeChanged  { mode: String },
+    CommandsAvailable { commands: Vec<SlashCommand> },
+    TitleSuggested { title: String },
+    UsageUpdated { usage: ProviderUsage },
+
+    // 异常
+    Error  { message: String, recoverable: bool, raw: Option<String> },
+    Notice { level: NoticeLevel, message: String },
+}
+
+pub enum ToolKind { Read, Edit, Delete, Move, Search, Execute, Fetch, Think, Mcp, Other }
+pub enum ToolStatus { Pending, InProgress, Completed, Failed }
+pub enum ToolOutput { Text { text: String }, Terminal { output: String, exit_code: Option<i32> }, Diff { path: String, unified_diff: String } }
+pub enum FileChangeKind { Added, Modified, Deleted, Renamed { from: String } }
+pub struct FileLocation { pub path: String, pub line: Option<u32> }
+pub struct PlanEntry { pub content: String, pub status: PlanStatus, pub priority: Option<String> }
+pub enum PlanStatus { Pending, InProgress, Completed }
+pub struct PermissionOption { pub id: String, pub label: String, pub kind: PermissionKind }
+pub enum PermissionKind { AllowOnce, AllowAlways, RejectOnce, RejectAlways }
+pub enum StopReason { EndTurn, Cancelled, MaxTokens, Refusal, Error }
+pub struct TokenUsage { pub input: u64, pub output: u64, pub cached: Option<u64>, pub reasoning: Option<u64> }
+pub struct SlashCommand { pub name: String, pub description: String, pub input_hint: Option<String> }
+```
+
+### 4.5 IPC DTO
+
+```rust
+pub struct ProviderUsage { pub items: Vec<UsageItem>, pub fetched_at: i64 }
+pub struct UsageItem { pub label: String, pub used_percent: Option<f32>, pub resets_at: Option<i64>, pub detail: Option<String> }
+
+pub struct CreateTaskInput {
+    pub workspace_id: WorkspaceId,
+    pub provider: ProviderId,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub use_worktree: bool,
+    pub title: Option<String>,
+    pub initial_prompt: Vec<ContentBlock>,
+}
+
+pub struct PendingApproval { pub task_id: TaskId, pub task_title: String, pub provider: ProviderId,
+                             pub request_id: String, pub title: String, pub detail: Option<String>,
+                             pub options: Vec<PermissionOption>, pub requested_at: i64 }
+
+pub struct GitStatus { pub branch: Option<String>, pub ahead: u32, pub behind: u32,
+                       pub changed: u32, pub untracked: u32, pub is_worktree: bool }
+
+pub struct FileDiffSummary { pub path: String, pub change: FileChangeKind, pub additions: u32,
+                             pub deletions: u32, pub binary: bool }
+pub struct FileDiff { pub path: String, pub old_text: Option<String>, pub new_text: Option<String>,
+                      pub unified: String, pub binary: bool }
+
+pub struct Settings {
+    pub theme: Theme,                 // System | Dark | Light
+    pub density: Density,             // Compact | Comfortable
+    pub font_size: u8,
+    pub enter_to_send: bool,
+    pub default_provider: Option<ProviderId>,
+    pub default_approval_policy: ApprovalPolicy,
+    pub max_concurrent_tasks: u32,
+    pub idle_reclaim_minutes: u32,
+    pub external_editor: Option<String>,   // 如 "code" / "antigravity"
+    pub raw_log_retention_days: u32,
+    pub locale: String,
+}
+```
+
+约定：
+- `item_id` 由适配器生成或复用 Provider 的 ID，保证同一任务内唯一。
+- Delta 类事件在 core 内以 30–50ms 窗口合并后再推送和落盘，避免高频 IPC。
+- 前端用 reducer 把事件流折叠成 `TranscriptItem[]`，reducer 在 `apps/desktop/src/stores/transcript.ts`，必须纯函数、可单测。
+
+## 5. Provider 抽象（braid-core）
+
+```rust
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn id(&self) -> ProviderId;
+    fn display_name(&self) -> &str;
+    async fn probe(&self) -> ProviderInfo;                       // 探测安装、版本、登录
+    async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+    async fn usage(&self) -> Result<Option<ProviderUsage>>;
+    async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>>;
+    async fn resume(&self, spec: SessionSpec, provider_session_id: &str, sink: EventSink)
+        -> Result<Box<dyn ProviderSession>>;
+}
+
+#[async_trait]
+pub trait ProviderSession: Send + Sync {
+    fn provider_session_id(&self) -> &str;
+    async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()>;  // 立即返回，进度走 sink
+    async fn cancel(&self) -> Result<()>;
+    async fn set_model(&self, model: &str) -> Result<()>;
+    async fn set_mode(&self, mode: &str) -> Result<()>;
+    async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()>;
+    async fn shutdown(&self) -> Result<()>;
+}
+
+pub struct SessionSpec {
+    pub task_id: TaskId,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub extra_args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub raw_log_path: PathBuf,       // 原始协议日志
+}
+
+pub struct EventSink { /* 内部持有 task_id 与 EventBus 发送端 */ }
+impl EventSink { pub fn emit(&self, turn_id: Option<TurnId>, ev: TaskEvent); }
+```
+
+### 5.1 进程模型（ADR-001，2026-12-04 确认）
+- **每个 Task 启动一个独立的 agent 子进程**。同一项目里同时开 3 个 agy 任务、2 个 Codex 任务，就是 5 个互不相干的子进程，可同时运行。
+- 选择理由：一个进程崩溃或卡死只影响一个任务；每个任务的 cwd（worktree）、启动参数（审批策略）、环境变量可以不同；实现最简单。
+- 代价：内存。本机实测空闲进程占用（未建会话，工作集）：`agy acp` 约 140MB，`codex app-server` 约 58MB。
+- 缓解：空闲超过 N 分钟（默认 30）回收进程，任务进入 `Disconnected`，下次发送时用 `resume` 恢复；并发上限可配（WP-34）。
+- 备选：agy 与 codex 都支持一个进程承载多个会话。若内存成为问题，可在单个 Provider 内部改为"每 Provider 一个进程、多会话复用"，`Provider` trait 不变，上层无感知。
+- 一个 Task 的 Provider 固定，不支持会话中途切换 Provider；跨 Provider 接力通过"转交"新建任务实现（FR-HND-01，P2）。
+- 子进程在 Windows 上使用 `CREATE_NO_WINDOW`，并挂到 Job Object，Braid 退出时一并结束。
+
+### 5.2 协议映射参考
+
+**ACP → Braid（agy、claude 适配器、通用 ACP）**
+
+| ACP | Braid |
+|---|---|
+| `initialize` 返回的 agentCapabilities.loadSession | `ProviderCapabilities.load_session` |
+| `session/new` → sessionId，modes / models | `SessionStarted` |
+| `session/load` | `Provider::resume` |
+| `session/prompt` 请求 | `TurnStarted`；响应的 stopReason → `TurnCompleted` |
+| `session/update` agent_message_chunk | `MessageDelta` |
+| `session/update` agent_thought_chunk | `ReasoningDelta` |
+| `session/update` tool_call / tool_call_update | `ToolCallStarted` / `ToolCallUpdated`，content 中的 diff 额外发 `FileChanged` |
+| `session/update` plan | `PlanUpdated` |
+| `session/update` available_commands_update | `CommandsAvailable` |
+| `session/update` current_mode_update | `ModeChanged` |
+| `session/request_permission`（agent→client 请求） | `PermissionRequested`，用户选择后回复 outcome |
+| `session/cancel` 通知 | `ProviderSession::cancel` |
+| `session/set_mode`、模型切换接口 | `set_mode`、`set_model` |
+
+ACP 的字段细节以官方 schema 与 Rust SDK（crate `agent-client-protocol`）为准，WP-12 实施时核对版本。
+
+**Codex app-server → Braid**
+
+app-server 是 JSON-RPC over stdio，概念为 thread / turn / item。WP-30 第一步必须运行：
+
+```powershell
+codex app-server generate-json-schema --out ./crates/braid-provider-codex/schema
+codex app-server generate-ts --out ./crates/braid-provider-codex/schema-ts
+```
+
+以生成结果为准建立映射表，写入 `crates/braid-provider-codex/MAPPING.md`。预期映射方向：thread 启动/恢复 → `SessionStarted`/`resume`，turn 启动/中断 → `prompt`/`cancel`，item 的增量与完成 → 消息、推理、命令执行、文件改动事件，审批请求 → `PermissionRequested`，rate limit → `UsageUpdated`。
+
+### 5.3 审批策略映射
+| Braid ApprovalPolicy | agy | codex | 说明 |
+|---|---|---|---|
+| Ask | 默认模式 | 按需审批 | 所有请求进 UI |
+| AutoEdit | `--mode accept-edits` | 自动批准文件改动 | |
+| FullAuto | `--dangerously-skip-permissions` 或 auto 模式 | 全自动 | UI 中必须有醒目标识 |
+
+具体参数名由各 Provider 工作包核实后在其 README 中记录。`ApprovalBroker` 还负责"总是允许"的本地记忆（按任务）。
+
+## 6. IPC 契约（Tauri）
+
+### 6.1 Commands
+命名规则 `模块_动作`，全部返回 `Result<T, BraidError>`，`BraidError { code: String, message: String }`。
+
+| Command | 入参 | 返回 | 里程碑 |
+|---|---|---|---|
+| `provider_list` | – | `ProviderInfo[]` | M1 |
+| `provider_probe` | `providerId` | `ProviderInfo` | M1 |
+| `provider_models` | `providerId, refresh?` | `ModelInfo[]` | M1 |
+| `provider_usage` | `providerId` | `ProviderUsage?` | M2 |
+| `workspace_list` | – | `Workspace[]` | M1 |
+| `workspace_add` | `path` | `Workspace` | M1 |
+| `workspace_remove` | `workspaceId` | – | M1 |
+| `workspace_open_external` | `workspaceId, target: "editor"/"explorer"/"terminal"` | – | M1 |
+| `workspace_search_files` | `workspaceId, query, limit` | `string[]` | M1 |
+| `task_list` | `filter?` | `Task[]` | M1 |
+| `task_get` | `taskId` | `Task` | M1 |
+| `task_create` | `CreateTaskInput` | `Task` | M1 |
+| `task_events` | `taskId, afterSeq, limit` | `TaskEventEnvelope[]` | M1 |
+| `task_prompt` | `taskId, content: ContentBlock[]` | `TurnId` | M1 |
+| `task_cancel` | `taskId` | – | M1 |
+| `task_set_model` / `task_set_mode` | `taskId, value` | – | M1 |
+| `task_update` | `taskId, patch{title?, pinned?, archived?, unread?}` | `Task` | M1 |
+| `task_delete` | `taskId` | – | M1 |
+| `task_retry` | `taskId` | – | M1 |
+| `approval_respond` | `taskId, requestId, optionId` | – | M1 |
+| `approval_list_pending` | – | `PendingApproval[]` | M1 |
+| `git_status` | `taskId` | `GitStatus` | M1 |
+| `diff_task` | `taskId` | `FileDiffSummary[]` | M1 |
+| `diff_turn` | `taskId, turnId` | `FileDiffSummary[]` | M1 |
+| `diff_file` | `taskId, path, scope: "task"/turnId` | `FileDiff{old, new, unified}` | M1 |
+| `file_read` | `taskId, path` | `{text?, binary, size}` | M1 |
+| `file_revert` | `taskId, path` | – | M2 |
+| `worktree_merge` / `worktree_discard` / `worktree_commit` | `taskId, ...` | – | M2 |
+| `settings_get` / `settings_set` | – / `Settings` | `Settings` | M1 |
+| `diagnostics_raw_log` | `taskId` | `string`（路径） | M1 |
+| `terminal_open` / `terminal_write` / `terminal_resize` / `terminal_close` | – | – | M3 |
+
+### 6.2 Events（Rust → 前端）
+| 事件名 | 负载 | 说明 |
+|---|---|---|
+| `braid://task-event` | `TaskEventEnvelope` | 全部任务事件，前端按 taskId 分发 |
+| `braid://task-updated` | `Task` | 任务元数据变化（状态、标题、diff 统计） |
+| `braid://provider-updated` | `ProviderInfo` | Provider 状态变化 |
+| `braid://notification` | `{kind, taskId, message}` | 供前端展示 toast |
+
+### 6.3 前端 IPC 客户端
+- `apps/desktop/src/lib/ipc/index.ts` 导出接口 `BraidApi`，有两个实现：`tauriApi`（真实）与 `mockApi`（读取 `fixtures/sessions` 回放）。
+- 浏览器直接 `pnpm dev:web` 时自动用 `mockApi`，前端工作包无需 Rust 环境即可开发。
+
+## 7. 持久化（braid-store）
+
+数据目录：`%APPDATA%\Braid\`（macOS：`~/Library/Application Support/Braid/`）
+
+```
+braid.db                    # SQLite
+logs/app-YYYYMMDD.log
+logs/raw/<taskId>.jsonl     # 原始 JSON-RPC 收发
+snapshots/                  # 预留
+```
+
+表结构草案：
+```sql
+CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT, path TEXT UNIQUE, is_git INTEGER,
+  default_provider TEXT, settings_json TEXT, created_at INTEGER);
+CREATE TABLE tasks (id TEXT PRIMARY KEY, workspace_id TEXT REFERENCES workspaces(id),
+  title TEXT, provider TEXT, model TEXT, mode TEXT, effort TEXT, approval_policy TEXT,
+  status TEXT, unread INTEGER, cwd TEXT, worktree_json TEXT, provider_session_id TEXT,
+  diff_json TEXT, pinned INTEGER, archived INTEGER, created_at INTEGER, updated_at INTEGER,
+  last_event_seq INTEGER);
+CREATE TABLE turns (id TEXT PRIMARY KEY, task_id TEXT, idx INTEGER, started_at INTEGER,
+  ended_at INTEGER, stop_reason TEXT, baseline_tree TEXT, end_tree TEXT, usage_json TEXT);
+CREATE TABLE events (task_id TEXT, seq INTEGER, ts INTEGER, turn_id TEXT, type TEXT,
+  payload TEXT, PRIMARY KEY(task_id, seq));
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE provider_configs (provider_id TEXT PRIMARY KEY, config_json TEXT);
+```
+- 事件表只追加。删除任务时级联删除。
+- 迁移脚本放 `crates/braid-store/migrations/`，按序号命名。
+
+## 8. git 与 diff（braid-git）
+
+### 8.1 轮次快照（不碰用户 index）
+每个 turn 开始与结束时生成一棵 tree 记录工作区状态：
+
+```powershell
+$env:GIT_INDEX_FILE = "<临时 index 路径>"
+git read-tree HEAD
+git add -A            # 遵守 .gitignore
+git write-tree        # 输出 tree hash，存入 turns.baseline_tree / end_tree
+```
+
+- 任务累计 diff = 首轮 baseline_tree 对比当前工作区快照。
+- 单轮 diff = 该轮 baseline_tree 对比 end_tree。
+- 回滚单文件 = 从任务首个 baseline_tree 取出该文件内容写回（新增文件则删除）。
+- 并行任务共用目录时，diff 中会混入其他任务的改动，这正是 FR-PAR-02 提醒的原因，推荐 worktree。
+
+### 8.2 Worktree
+- 路径：`%LOCALAPPDATA%\Braid\worktrees\<repo名>-<hash8>\<task-slug>`，避免污染仓库目录。
+- 分支：`braid/<task-slug>`，基于创建时的当前分支 HEAD。
+- 合并：在源工作区执行 `git merge --no-ff` 或 squash（设置项），冲突时停止并提示在外部处理。
+- 清理：`git worktree remove` + 删分支（可选）。
+
+## 9. 安全
+
+- Tauri capabilities 只开放 Braid 自定义 commands 与必要的 dialog、notification、opener 插件，不开放通用 shell 与 fs 插件给前端。
+- 所有带 path 的 command 在 Rust 侧做规范化并校验位于 Workspace 或其 worktree 内。
+- 不读写任何 agent 的凭据文件；登录统一引导用户在终端运行 CLI 自己的登录命令。
+- FullAuto 模式在 UI 中常驻红色标识。
+
+## 10. 契约变更流程
+
+1. 需要改 `braid-protocol` 或第 6 节 IPC 的工作包，先在 `docs/contracts/CHANGELOG.md` 追加一条提案：动机、改动、影响的工作包。
+2. 只追加字段、新增事件类型视为兼容变更，可直接做，但必须同步重新生成 `packages/protocol-ts` 并更新 mock fixtures。
+3. 改名、删字段、改语义为破坏性变更，必须先让用户确认。
+
+## 11. 测试策略
+
+| 层 | 方式 |
+|---|---|
+| braid-protocol | serde 往返测试，ts-rs 生成物与仓库一致性检查 |
+| braid-acp / provider | 用录制的 JSON-RPC 对话做回放测试；另有 `#[ignore]` 的真机集成测试 |
+| braid-core | 用 mock provider 测状态机、审批、并发上限 |
+| braid-git | 在临时目录建仓库测快照、diff、worktree |
+| 前端 reducer | Vitest 单测，输入 fixtures 事件流，断言 transcript |
+| 前端组件 | Vitest + Testing Library；关键页面截图对比（M4） |
+| E2E | tauri-driver + WebDriver，跑 mock provider（M4） |

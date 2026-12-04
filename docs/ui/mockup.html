@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Braid 静态原型</title>
+<style>
+:root{
+  --bg-app:#0f1115;--bg-sidebar:#14161b;--bg-panel:#171a20;--bg-elevated:#1d2129;--bg-hover:#222731;--bg-selected:#262c38;
+  --border:#262a33;--text-primary:#e6e8ec;--text-secondary:#9aa1ad;--text-tertiary:#6b7280;--accent:#6e8cff;
+  --status-running:#6e8cff;--status-approval:#f5a524;--status-done:#3fb950;--status-error:#f04b4b;
+  --diff-add-bg:rgba(63,185,80,.15);--diff-del-bg:rgba(240,75,75,.15);
+  --p-agy:#4f8bff;--p-codex:#10a37f;--p-claude:#d97757;
+  --font-sans:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",-apple-system,sans-serif;
+  --font-mono:"Cascadia Code","JetBrains Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg-app);color:var(--text-primary);font:13px/1.5 var(--font-sans)}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.app{display:grid;grid-template-rows:40px 1fr;height:100vh}
+/* titlebar */
+.titlebar{display:flex;align-items:center;gap:12px;padding:0 0 0 12px;border-bottom:1px solid var(--border);background:var(--bg-sidebar)}
+.logo{font-weight:600;display:flex;align-items:center;gap:6px}
+.logo i{width:14px;height:14px;border-radius:4px;background:linear-gradient(135deg,var(--p-agy),var(--p-codex));display:inline-block}
+.ws{padding:3px 8px;border-radius:6px;color:var(--text-secondary)}
+.ws:hover{background:var(--bg-hover)}
+.search{flex:0 1 420px;margin:0 auto;display:flex;justify-content:space-between;padding:4px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text-tertiary);background:var(--bg-app)}
+.kbd{font:11px var(--font-mono);color:var(--text-tertiary);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--bg-elevated);color:var(--text-secondary)}
+.pill.warn{color:var(--status-approval);background:rgba(245,165,36,.12)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.winctl{display:flex;height:100%}
+.winctl button{width:46px;color:var(--text-secondary)}
+.winctl button:hover{background:var(--bg-hover)}
+.viewtabs{display:flex;gap:2px;margin-left:8px}
+.viewtabs button{padding:3px 8px;border-radius:6px;color:var(--text-tertiary);font-size:12px}
+.viewtabs button.on{background:var(--bg-selected);color:var(--text-primary)}
+/* body */
+.body{display:grid;grid-template-columns:260px 1fr 400px;min-height:0}
+.body.board{grid-template-columns:260px 1fr}
+.sidebar{background:var(--bg-sidebar);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.newbtn{margin:10px;display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:6px;background:var(--bg-elevated);border:1px solid var(--border)}
+.newbtn:hover{background:var(--bg-hover)}
+.filter{margin:0 10px 8px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);color:var(--text-tertiary)}
+.tasks{flex:1;overflow:auto;padding:0 6px}
+.group{padding:10px 8px 4px;color:var(--text-tertiary);font-size:11px;text-transform:uppercase;letter-spacing:.04em;display:flex;justify-content:space-between}
+.row{display:flex;align-items:center;gap:8px;height:32px;padding:0 8px;border-radius:6px;position:relative;cursor:default}
+.row:hover{background:var(--bg-hover)}
+.row.sel{background:var(--bg-selected)}
+.row.sel::before{content:"";position:absolute;left:0;top:7px;bottom:7px;width:2px;border-radius:2px;background:var(--accent)}
+.row .t{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .m{color:var(--text-tertiary);font-size:11px;white-space:nowrap}
+.add{color:var(--status-done)}.del{color:var(--status-error)}
+.st{width:14px;height:14px;flex:none;display:grid;place-items:center}
+.spin{width:12px;height:12px;border:2px solid rgba(110,140,255,.25);border-top-color:var(--status-running);border-radius:50%;animation:s 1s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.tri{width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-bottom:10px solid var(--status-approval)}
+.unread{width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.idle{width:10px;height:10px;border-radius:50%;border:1.5px solid var(--text-tertiary)}
+.fail{color:var(--status-error);font-weight:700;font-size:12px}
+.sfoot{border-top:1px solid var(--border);padding:8px 10px;display:flex;justify-content:space-between;color:var(--text-secondary);font-size:12px}
+.sfoot span{display:inline-flex;align-items:center;gap:5px}
+/* center */
+.center{display:flex;flex-direction:column;min-height:0;background:var(--bg-panel)}
+.chead{display:flex;align-items:center;gap:8px;height:44px;padding:0 16px;border-bottom:1px solid var(--border)}
+.chead .title{font-weight:600;font-size:14px;margin-right:auto}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:6px;border:1px solid var(--border);color:var(--text-secondary);font-size:12px}
+.btn{padding:4px 10px;border-radius:6px;border:1px solid var(--border);color:var(--text-secondary);font-size:12px}
+.btn:hover{background:var(--bg-hover)}
+.btn.stop{color:var(--status-error);border-color:rgba(240,75,75,.4)}
+.stream{flex:1;overflow:auto;padding:20px 0}
+.col{max-width:820px;margin:0 auto;padding:0 24px;display:flex;flex-direction:column;gap:10px;font-size:14px}
+.user{background:var(--bg-elevated);border:1px solid var(--border);border-radius:8px;padding:10px 12px}
+.user .meta{font-size:11px;color:var(--text-tertiary);margin-bottom:4px}
+.tl{display:flex;align-items:center;gap:8px;color:var(--text-secondary);font-size:13px;padding:2px 0}
+.tl b{font-weight:500;color:var(--text-primary)}
+.tl code,.mono{font-family:var(--font-mono);font-size:12px}
+.ok{color:var(--status-done)}
+.term{background:#0b0c0f;border:1px solid var(--border);border-radius:6px;padding:8px 10px;font:12px/1.45 var(--font-mono);color:#c9d1d9;margin-left:22px}
+.plan{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:var(--bg-panel)}
+.plan h4{margin:0 0 6px;font-size:12px;color:var(--text-secondary);font-weight:500}
+.plan li{list-style:none;padding:2px 0}
+.plan ul{margin:0;padding:0}
+.done{color:var(--text-tertiary);text-decoration:line-through}
+.prog{font-weight:600}
+.msg p{margin:0 0 8px}
+.msg pre{background:#0b0c0f;border:1px solid var(--border);border-radius:6px;padding:10px;font:12px var(--font-mono);overflow:auto;margin:0}
+.approve{border:1px solid var(--border);border-left:3px solid var(--status-approval);border-radius:8px;padding:10px 12px;background:rgba(245,165,36,.05)}
+.approve .h{font-weight:600;margin-bottom:6px}
+.approve .cmd{font:12px var(--font-mono);background:#0b0c0f;border-radius:6px;padding:6px 8px;margin-bottom:8px}
+.approve .acts{display:flex;gap:6px}
+.approve .acts button{padding:4px 10px;border-radius:6px;border:1px solid var(--border);font-size:12px}
+.approve .acts .primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.turnsep{display:flex;align-items:center;gap:8px;color:var(--text-tertiary);font-size:11px}
+.turnsep::before{content:"";flex:1;height:1px;background:var(--border)}
+/* composer */
+.composer{padding:10px 24px 14px}
+.cbox{max-width:820px;margin:0 auto;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated)}
+.queue{max-width:820px;margin:0 auto 6px;font-size:12px;color:var(--text-secondary);display:flex;gap:8px;align-items:center;padding:4px 10px;border:1px dashed var(--border);border-radius:6px}
+.cin{padding:10px 12px;min-height:44px;color:var(--text-tertiary)}
+.cbar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-top:1px solid var(--border)}
+.pick{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;color:var(--text-secondary);font-size:12px}
+.pick:hover{background:var(--bg-hover)}
+.send{margin-left:auto;width:28px;height:28px;border-radius:7px;background:var(--text-primary);color:var(--bg-app);display:grid;place-items:center;font-weight:700}
+.send.stopping{background:var(--status-error);color:#fff}
+/* right */
+.right{border-left:1px solid var(--border);background:var(--bg-panel);display:flex;flex-direction:column;min-height:0}
+.rtabs{display:flex;gap:2px;height:44px;align-items:center;padding:0 8px;border-bottom:1px solid var(--border)}
+.rtabs button{padding:4px 10px;border-radius:6px;color:var(--text-tertiary)}
+.rtabs button.on{color:var(--text-primary);background:var(--bg-selected)}
+.rsum{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;color:var(--text-secondary);font-size:12px}
+.files .f{display:flex;gap:8px;align-items:center;padding:4px 12px;font-size:12px}
+.files .f:hover{background:var(--bg-hover)}
+.files .f.on{background:var(--bg-selected)}
+.files .f .p{flex:1;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.k{font:600 11px var(--font-mono);width:12px}
+.kA{color:var(--status-done)}.kM{color:var(--status-approval)}.kD{color:var(--status-error)}
+.diff{flex:1;overflow:auto;margin-top:8px;border-top:1px solid var(--border);font:12px/1.5 var(--font-mono)}
+.diff .hh{color:var(--text-tertiary);background:var(--bg-elevated);padding:2px 12px}
+.diff .l{padding:0 12px;white-space:pre}
+.diff .a{background:var(--diff-add-bg)}.diff .d{background:var(--diff-del-bg)}
+.wtbar{border-top:1px solid var(--border);padding:8px 12px;display:flex;gap:6px}
+.wtbar .primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+/* board */
+.boardview{display:none;flex-direction:column;background:var(--bg-panel);min-height:0}
+.bhead{display:flex;gap:8px;align-items:center;height:44px;padding:0 16px;border-bottom:1px solid var(--border)}
+.bhead .title{font-weight:600;font-size:14px;margin-right:auto}
+.cols{flex:1;display:flex;gap:12px;padding:14px;overflow:auto}
+.bcol{width:280px;flex:none;display:flex;flex-direction:column;gap:8px}
+.bcol h5{margin:0 0 2px;font-size:12px;color:var(--text-secondary);font-weight:500;display:flex;gap:6px;align-items:center}
+.card{border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);padding:10px;display:flex;flex-direction:column;gap:4px}
+.card .top{display:flex;justify-content:space-between;font-size:11px;color:var(--text-tertiary)}
+.card .tt{font-weight:600}
+.card .sub{font-size:11px;color:var(--text-tertiary)}
+.card .last{font-size:12px;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .bot{display:flex;justify-content:space-between;align-items:center;font-size:11px;margin-top:4px}
+/* new task */
+.newview{display:none;flex-direction:column;align-items:center;justify-content:center;background:var(--bg-panel);gap:16px;padding:24px}
+.newview h1{font-size:22px;font-weight:600;margin:0}
+.seg{display:flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.seg button{padding:5px 14px;display:flex;gap:6px;align-items:center;color:var(--text-secondary)}
+.seg button.on{background:var(--bg-selected);color:var(--text-primary)}
+.seg button.dis{opacity:.4;cursor:not-allowed}
+.bigbox{width:min(720px,100%);border:1px solid var(--border);border-radius:12px;background:var(--bg-elevated)}
+.bigbox .cin{min-height:96px;font-size:14px}
+.toggle{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary)}
+.sw{width:26px;height:14px;border-radius:7px;background:var(--accent);position:relative}
+.sw::after{content:"";position:absolute;right:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#fff}
+.recent{width:min(720px,100%);display:flex;gap:8px;color:var(--text-tertiary);font-size:12px;align-items:center}
+.body.board .center,.body.board .right{display:none}
+.body.board .boardview{display:flex}
+.body.newtask{grid-template-columns:260px 1fr}
+.body.newtask .center,.body.newtask .right{display:none}
+.body.newtask .newview{display:flex}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <div class="logo"><i></i>Braid</div>
+    <button class="ws">Braid ▾</button>
+    <div class="viewtabs" title="原型视图切换，仅用于演示">
+      <button class="on" data-v="main">主界面</button>
+      <button data-v="board">看板</button>
+      <button data-v="newtask">新建任务</button>
+    </div>
+    <button class="search"><span>🔍 搜索任务或执行命令</span><span class="kbd">Ctrl K</span></button>
+    <span class="pill"><span class="dot" style="background:var(--status-running)"></span>3 运行中</span>
+    <span class="pill warn">▲ 1 待审批</span>
+    <div class="winctl"><button>—</button><button>▢</button><button>✕</button></div>
+  </header>
+
+  <div class="body" id="body">
+    <!-- 侧栏 -->
+    <aside class="sidebar">
+      <button class="newbtn"><span>＋ 新建任务</span><span class="kbd">Ctrl N</span></button>
+      <div class="filter">⌕ 筛选任务</div>
+      <div class="tasks">
+        <div class="group"><span>置顶</span></div>
+        <div class="row"><span class="st"><span class="unread"></span></span><span class="dot" style="background:var(--p-codex)"></span><span class="t">修复 CI 构建失败</span><span class="m"><span class="add">+8</span> <span class="del">−2</span> · 12m</span></div>
+        <div class="group"><span>Braid</span><span>＋</span></div>
+        <div class="row sel"><span class="st"><span class="spin"></span></span><span class="dot" style="background:var(--p-agy)"></span><span class="t">重构登录流程支持 OTP</span><span class="m"><span class="add">+128</span> <span class="del">−41</span> · 3m</span></div>
+        <div class="row"><span class="st"><span class="tri"></span></span><span class="dot" style="background:var(--p-codex)"></span><span class="t">为 auth 模块补单元测试</span><span class="m">1m</span></div>
+        <div class="row"><span class="st"><span class="spin"></span></span><span class="dot" style="background:var(--p-agy)"></span><span class="t">设置页面暗色主题适配</span><span class="m"><span class="add">+56</span> <span class="del">−9</span> · 5m</span></div>
+        <div class="row"><span class="st"><span class="idle"></span></span><span class="dot" style="background:var(--p-claude)"></span><span class="t">梳理 IPC 契约文档</span><span class="m">昨天</span></div>
+        <div class="group"><span>erow-api</span><span>＋</span></div>
+        <div class="row"><span class="st"><span class="spin"></span></span><span class="dot" style="background:var(--p-codex)"></span><span class="t">订单接口分页性能优化</span><span class="m">8m</span></div>
+        <div class="row"><span class="st"><span class="fail">✕</span></span><span class="dot" style="background:var(--p-agy)"></span><span class="t">迁移脚本幂等改造</span><span class="m">32m</span></div>
+        <div class="row"><span class="st"><span class="idle"></span></span><span class="dot" style="background:var(--p-agy)"></span><span class="t">接口文档生成</span><span class="m">2 天</span></div>
+      </div>
+      <div class="sfoot">
+        <span>⚙ 设置</span><span>▦ 看板</span>
+        <span><span class="dot" style="background:var(--p-agy)"></span>agy <span class="dot" style="background:var(--p-codex)"></span>codex <span class="dot" style="background:var(--text-tertiary)"></span>claude</span>
+      </div>
+    </aside>
+
+    <!-- 会话区 -->
+    <main class="center">
+      <div class="chead">
+        <span class="title">重构登录流程支持 OTP</span>
+        <span class="chip"><span class="dot" style="background:var(--p-agy)"></span>agy · Gemini 4 Neon (High) ▾</span>
+        <span class="chip">询问 ▾</span>
+        <span class="chip">⎇ braid/login-otp</span>
+        <button class="btn stop">■ 停止</button>
+        <button class="btn">↗ 编辑器</button>
+        <button class="btn">⋯</button>
+      </div>
+      <div class="stream">
+        <div class="col">
+          <div class="user"><div class="meta">你 · 13:02</div>把登录流程改成支持邮箱 OTP，保留原密码登录作为备选。参考 <span class="mono" style="color:var(--accent)">@src/auth/login.ts</span></div>
+          <div class="tl">▸ 思考 12s</div>
+          <div class="tl">📄 读取了 4 个文件 <span class="mono" style="color:var(--text-tertiary)">login.ts, session.ts, mailer.ts, routes.ts</span></div>
+          <div class="plan"><h4>计划</h4><ul>
+            <li class="done">☑ 分析现有登录流程</li>
+            <li class="done">☑ 新增 OTP 生成与校验服务</li>
+            <li class="prog">◐ 改造登录接口与前端表单</li>
+            <li>☐ 补充单元测试并运行</li></ul></div>
+          <div class="tl">✎ 编辑 <b class="mono">src/auth/otp.ts</b> <span class="add">+64</span> <span class="del">−0</span></div>
+          <div class="tl">✎ 编辑 <b class="mono">src/auth/login.ts</b> <span class="add">+40</span> <span class="del">−12</span></div>
+          <div class="tl">$ <code>pnpm test auth</code> <span class="ok">✓ 退出码 0</span></div>
+          <div class="term">PASS  tests/auth/otp.spec.ts (6 tests)<br>PASS  tests/auth/login.spec.ts (11 tests)<br>Tests: 17 passed, 17 total</div>
+          <div class="msg"><p>OTP 服务已完成，登录接口现在支持 <code class="mono">mode: "otp"</code>。接下来改造前端表单：</p>
+<pre>export async function verifyOtp(email: string, code: string) {
+  const rec = await store.get(email);
+  return rec?.code === code &amp;&amp; rec.expiresAt &gt; Date.now();
+}</pre></div>
+          <div class="approve">
+            <div class="h">▲ agy 请求执行命令</div>
+            <div class="cmd">pnpm add nodemailer@latest</div>
+            <div class="acts"><button class="primary">允许一次 <span class="kbd" style="color:#dfe5ff;border-color:#9fb2ff">Y</span></button><button>总是允许 <span class="kbd">A</span></button><button>拒绝 <span class="kbd">N</span></button></div>
+          </div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="queue">⏳ 排队中 (1)：完成后顺便更新 README 里的登录说明 <span style="margin-left:auto;color:var(--text-tertiary)">编辑 · ✕</span></div>
+        <div class="cbox">
+          <div class="cin">继续输入，@ 引用文件，/ 使用命令</div>
+          <div class="cbar">
+            <span class="pick"><span class="dot" style="background:var(--p-agy)"></span>agy</span>
+            <span class="pick">Gemini 4 Neon ▾</span>
+            <span class="pick">强度 高 ▾</span>
+            <span class="pick">询问 ▾</span>
+            <span class="pick">📎</span>
+            <button class="send stopping">■</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- 右面板 -->
+    <section class="right">
+      <div class="rtabs"><button class="on">Changes</button><button>Plan</button><button>Files</button><button>Terminal</button><button>Info</button></div>
+      <div class="rsum"><span>整个任务 ▾ · 4 个文件 <span class="add">+128</span> <span class="del">−41</span></span><button class="btn">⤢ 全屏审阅</button></div>
+      <div class="files">
+        <div class="f on"><span class="k kM">M</span><span class="p">src/auth/login.ts</span><span><span class="add">+40</span> <span class="del">−12</span></span></div>
+        <div class="f"><span class="k kA">A</span><span class="p">src/auth/otp.ts</span><span><span class="add">+64</span></span></div>
+        <div class="f"><span class="k kM">M</span><span class="p">tests/auth/login.spec.ts</span><span><span class="add">+24</span> <span class="del">−6</span></span></div>
+        <div class="f"><span class="k kD">D</span><span class="p">src/legacy/basic-auth.ts</span><span><span class="del">−23</span></span></div>
+      </div>
+      <div class="diff">
+        <div class="hh">@@ -10,8 +10,14 @@ export async function login(req)</div>
+        <div class="l">   const { email, password, mode } = req.body;</div>
+        <div class="l d">-  const user = await users.findByEmail(email);</div>
+        <div class="l d">-  if (!user || !check(password, user.hash)) throw unauthorized();</div>
+        <div class="l a">+  const user = await users.findByEmail(email);</div>
+        <div class="l a">+  if (mode === "otp") {</div>
+        <div class="l a">+    if (!(await verifyOtp(email, req.body.code))) throw unauthorized();</div>
+        <div class="l a">+  } else if (!user || !check(password, user.hash)) {</div>
+        <div class="l a">+    throw unauthorized();</div>
+        <div class="l a">+  }</div>
+        <div class="l">   return issueSession(user);</div>
+        <div class="hh">@@ -42,3 +48,4 @@</div>
+        <div class="l">   ...</div>
+      </div>
+      <div class="wtbar"><button class="btn primary">合并到 main</button><button class="btn">提交</button><button class="btn">丢弃</button></div>
+    </section>
+
+    <!-- 看板 -->
+    <section class="boardview">
+      <div class="bhead"><span class="title">看板</span><span class="chip">全部 Workspace ▾</span><span class="chip">全部 Provider ▾</span><span class="chip">列视图 ▾</span></div>
+      <div class="cols">
+        <div class="bcol"><h5><span class="spin"></span>运行中 3</h5>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-agy)"></span> agy · Gemini 4 Neon</span><span>3m12s</span></div><div class="tt">重构登录流程支持 OTP</div><div class="sub">Braid · ⎇ braid/login-otp</div><div class="last">正在运行 pnpm test auth …</div><div class="bot"><span><span class="add">+128</span> <span class="del">−41</span> · 4 文件</span><button class="btn stop">■ 停止</button></div></div>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-agy)"></span> agy · Gemini 4 Carbon</span><span>5m40s</span></div><div class="tt">设置页面暗色主题适配</div><div class="sub">Braid · ⎇ braid/settings-dark</div><div class="last">编辑 src/features/settings/Appearance.tsx</div><div class="bot"><span><span class="add">+56</span> <span class="del">−9</span> · 3 文件</span><button class="btn stop">■ 停止</button></div></div>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-codex)"></span> codex · 默认模型</span><span>8m03s</span></div><div class="tt">订单接口分页性能优化</div><div class="sub">erow-api · main</div><div class="last">分析 EXPLAIN 输出，准备添加复合索引</div><div class="bot"><span>0 文件</span><button class="btn stop">■ 停止</button></div></div>
+        </div>
+        <div class="bcol"><h5><span class="tri"></span>待审批 1</h5>
+          <div class="card" style="border-left:3px solid var(--status-approval)"><div class="top"><span><span class="dot" style="background:var(--p-codex)"></span> codex</span><span>等待 1m</span></div><div class="tt">为 auth 模块补单元测试</div><div class="sub">Braid · ⎇ braid/auth-tests</div><div class="cmd mono" style="background:#0b0c0f;border-radius:6px;padding:4px 8px">npx vitest run --coverage</div><div class="bot"><span></span><span style="display:flex;gap:4px"><button class="btn" style="background:var(--accent);color:#fff;border-color:var(--accent)">允许</button><button class="btn">拒绝</button></span></div></div>
+        </div>
+        <div class="bcol"><h5><span class="unread"></span>待查看 1</h5>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-codex)"></span> codex</span><span>12m 前完成</span></div><div class="tt">修复 CI 构建失败</div><div class="sub">Braid · main</div><div class="last">已修复 tsconfig 路径别名，CI 本地复现通过。</div><div class="bot"><span><span class="add">+8</span> <span class="del">−2</span> · 1 文件</span><button class="btn">审阅</button></div></div>
+        </div>
+        <div class="bcol"><h5><span class="idle"></span>空闲 2</h5>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-claude)"></span> claude</span><span>昨天</span></div><div class="tt">梳理 IPC 契约文档</div><div class="sub">Braid · main</div></div>
+          <div class="card"><div class="top"><span><span class="dot" style="background:var(--p-agy)"></span> agy</span><span>2 天前</span></div><div class="tt">接口文档生成</div><div class="sub">erow-api · main</div></div>
+        </div>
+        <div class="bcol"><h5><span class="fail">✕</span>失败 1</h5>
+          <div class="card" style="border-left:3px solid var(--status-error)"><div class="top"><span><span class="dot" style="background:var(--p-agy)"></span> agy</span><span>32m 前</span></div><div class="tt">迁移脚本幂等改造</div><div class="sub">erow-api · ⎇ braid/flyway-idem</div><div class="last" style="color:var(--status-error)">agy 进程意外退出（exit 1）</div><div class="bot"><span></span><button class="btn">重试</button></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 新建任务 -->
+    <section class="newview">
+      <h1>要做点什么？</h1>
+      <div class="seg"><button class="on"><span class="dot" style="background:var(--p-agy)"></span>agy</button><button><span class="dot" style="background:var(--p-codex)"></span>Codex</button><button class="dis" title="未安装 claude CLI"><span class="dot" style="background:var(--p-claude)"></span>Claude</button></div>
+      <div class="bigbox">
+        <div class="cin">描述任务，@ 引用文件，Enter 创建并打开，Ctrl+Enter 创建并继续新建</div>
+        <div class="cbar">
+          <span class="pick">📁 Braid ▾</span>
+          <span class="pick">Gemini 4 Neon (High) ▾</span>
+          <span class="pick">询问 ▾</span>
+          <span class="toggle"><span class="sw"></span>独立 worktree</span>
+          <span class="pick">📎</span>
+          <button class="send">↑</button>
+        </div>
+      </div>
+      <div class="recent">最近：<span class="chip">📁 Braid</span><span class="chip">📁 erow-api</span><span class="chip">📁 dbmanager</span></div>
+    </section>
+  </div>
+</div>
+<script>
+document.querySelectorAll('.viewtabs button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.viewtabs button').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');
+  const body=document.getElementById('body');
+  body.className='body'+(b.dataset.v==='main'?'':' '+b.dataset.v);
+});
+</script>
+</body>
+</html>
