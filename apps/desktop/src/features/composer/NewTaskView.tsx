@@ -30,8 +30,8 @@ import {
   promptError,
 } from "./prompt";
 
-// WP-31 enables this after worktree creation is available.
-const worktreeEnabled = false;
+// Enabled in WP-31: git workspaces can run tasks in an isolated worktree.
+const worktreeEnabled = true;
 
 function NewTaskForm({
   workspace,
