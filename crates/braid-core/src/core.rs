@@ -9,12 +9,13 @@ use braid_git::Git;
 use braid_protocol::{
     ContentBlock, CreateTaskInput, FileDiff, FileDiffSummary, FileReadResult, GitStatus,
     MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderUsage, Settings, Task,
-    TaskEventEnvelope, TaskFilter, TaskPatch, TaskStatus, TurnId, Workspace, WorkspaceOpenTarget,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TurnId, Workspace, WorkspaceOpenTarget,
 };
-use braid_store::{Store, TaskRuntimePatch};
-use parking_lot::RwLock;
-use tokio::sync::broadcast;
-use tracing::warn;
+use braid_store::Store;
+use parking_lot::{Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+use tracing::{debug, warn};
 
 use crate::approval::ApprovalBroker;
 use crate::diff::DiffService;
@@ -22,8 +23,10 @@ use crate::error::Result;
 use crate::event_bus::{
     CoreEvent, DEFAULT_BROADCAST_CAPACITY, DEFAULT_DELTA_WINDOW, EventBus, SessionMap,
 };
+use crate::lifecycle::{LifecycleConfig, SessionLifecycle};
 use crate::provider::Provider;
 use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
+use crate::scheduler::TaskScheduler;
 use crate::session::SessionManager;
 use crate::support::map_store_error;
 use crate::workspace::WorkspaceService;
@@ -39,7 +42,18 @@ pub struct BraidCore {
     workspaces: Arc<WorkspaceService>,
     diffs: Arc<DiffService>,
     worktrees: Arc<WorktreeService>,
+    lifecycle: Arc<SessionLifecycle>,
+    scheduler: Arc<TaskScheduler>,
     live_sessions: SessionMap,
+    bg_shutdown_tx: watch::Sender<bool>,
+    bg_handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl Drop for BraidCore {
+    fn drop(&mut self) {
+        let _ = self.bg_shutdown_tx.send(true);
+        self.scheduler.shutdown();
+    }
 }
 
 impl BraidCore {
@@ -68,6 +82,24 @@ impl BraidCore {
             DEFAULT_DELTA_WINDOW,
             DEFAULT_CACHE_TTL,
             Some(worktree_root),
+            LifecycleConfig::default(),
+        )
+    }
+
+    /// Constructs a `BraidCore` with custom [`LifecycleConfig`] (useful for testing idle reclaim,
+    /// summary limits, and auto-retry policies).
+    pub fn with_lifecycle_config(
+        store: Store,
+        git: Option<Git>,
+        lifecycle_config: LifecycleConfig,
+    ) -> Self {
+        Self::build(
+            store,
+            git,
+            DEFAULT_DELTA_WINDOW,
+            DEFAULT_CACHE_TTL,
+            None,
+            lifecycle_config,
         )
     }
 
@@ -78,7 +110,14 @@ impl BraidCore {
         delta_window: Duration,
         provider_cache_ttl: Duration,
     ) -> Self {
-        Self::build(store, git, delta_window, provider_cache_ttl, None)
+        Self::build(
+            store,
+            git,
+            delta_window,
+            provider_cache_ttl,
+            None,
+            LifecycleConfig::default(),
+        )
     }
 
     fn build(
@@ -87,6 +126,7 @@ impl BraidCore {
         delta_window: Duration,
         provider_cache_ttl: Duration,
         worktree_root_override: Option<PathBuf>,
+        lifecycle_config: LifecycleConfig,
     ) -> Self {
         let (broadcast_tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let live_sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
@@ -95,11 +135,22 @@ impl BraidCore {
             provider_cache_ttl,
         ));
         let approvals = Arc::new(ApprovalBroker::new());
+        let lifecycle = Arc::new(SessionLifecycle::new(lifecycle_config));
+        let scheduler = Arc::new(TaskScheduler::new(store.clone()));
+        let (auto_retry_tx, auto_retry_rx) = if lifecycle.config().auto_retry_on_crash {
+            let (tx, rx) = mpsc::unbounded_channel::<TaskId>();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let event_bus = Arc::new(EventBus::spawn_with_window(
             store.clone(),
             git.clone(),
             Arc::clone(&approvals),
             Arc::clone(&live_sessions),
+            Arc::clone(&lifecycle),
+            Arc::clone(&scheduler),
+            auto_retry_tx,
             broadcast_tx,
             delta_window,
         ));
@@ -118,10 +169,107 @@ impl BraidCore {
             Arc::clone(&approvals),
             git.clone(),
             Arc::clone(&worktrees),
+            Arc::clone(&lifecycle),
+            Arc::clone(&scheduler),
             Arc::clone(&live_sessions),
         ));
         let workspaces = Arc::new(WorkspaceService::new(store.clone(), git.clone()));
         let diffs = Arc::new(DiffService::new(store.clone(), git, Arc::clone(&event_bus)));
+
+        let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
+        let mut bg_handles = Vec::with_capacity(3);
+
+        // 1. Scheduler wakeup dispatcher: drains admitted FIFO tasks when slots open or limits rise.
+        {
+            let scheduler_ref = Arc::clone(&scheduler);
+            let sessions_ref = Arc::clone(&sessions);
+            let mut shutdown_rx = bg_shutdown_rx.clone();
+            bg_handles.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        res = shutdown_rx.changed() => {
+                            if res.is_err() || *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                        () = scheduler_ref.wait_for_wakeup() => {
+                            if *shutdown_rx.borrow() {
+                                break;
+                            }
+                            let admitted = scheduler_ref.pop_admissible().await;
+                            for queued in admitted {
+                                let sessions_clone = Arc::clone(&sessions_ref);
+                                tokio::spawn(async move {
+                                    sessions_clone.execute_queued_task(queued).await;
+                                });
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+
+        // 2. Background idle session reclaim loop (disabled dynamically when settings.idle_reclaim_minutes == 0).
+        {
+            let sessions_ref = Arc::clone(&sessions);
+            let check_interval = lifecycle.config().reclaim_check_interval;
+            let mut shutdown_rx = bg_shutdown_rx.clone();
+            bg_handles.push(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(check_interval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Consume immediate first tick so freshly created sessions aren't checked on startup.
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        res = shutdown_rx.changed() => {
+                            if res.is_err() || *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                        _ = ticker.tick() => {
+                            if *shutdown_rx.borrow() {
+                                break;
+                            }
+                            let reclaimed = sessions_ref.reclaim_idle_sessions_once().await;
+                            if reclaimed > 0 {
+                                debug!(reclaimed, "Reclaimed idle provider sessions");
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+
+        // 3. Optional automatic crash-retry loop when enabled via `LifecycleConfig::auto_retry_on_crash`.
+        if let Some(mut retry_rx) = auto_retry_rx {
+            let sessions_ref = Arc::clone(&sessions);
+            let mut shutdown_rx = bg_shutdown_rx;
+            bg_handles.push(tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        res = shutdown_rx.changed() => {
+                            if res.is_err() || *shutdown_rx.borrow() {
+                                break;
+                            }
+                        }
+                        maybe_task = retry_rx.recv() => {
+                            let Some(task_id) = maybe_task else {
+                                break;
+                            };
+                            if *shutdown_rx.borrow() {
+                                break;
+                            }
+                            if let Err(err) = sessions_ref.try_auto_retry(&task_id).await {
+                                warn!(task_id = %task_id, error = %err, "Automatic crash retry failed");
+                            }
+                        }
+                    }
+                }
+            }));
+        }
 
         Self {
             store,
@@ -132,7 +280,11 @@ impl BraidCore {
             workspaces,
             diffs,
             worktrees,
+            lifecycle,
+            scheduler,
             live_sessions,
+            bg_shutdown_tx,
+            bg_handles: Mutex::new(bg_handles),
         }
     }
 
@@ -171,43 +323,54 @@ impl BraidCore {
         &self.worktrees
     }
 
-    /// Marks any persisted tasks left in active states (`Starting`, `Running`, `AwaitingApproval`)
-    /// without a live in-memory session as `Disconnected`. Useful on desktop startup.
-    pub async fn recover_interrupted_tasks(&self) -> Result<Vec<Task>> {
-        let tasks = self
-            .store
-            .tasks()
-            .list(None)
-            .await
-            .map_err(map_store_error)?;
-        let mut recovered = Vec::new();
-        for task in tasks {
-            let needs_recovery = matches!(
-                task.status,
-                TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
-            ) && !self.live_sessions.read().contains_key(&task.id);
-            if needs_recovery {
-                let updated = self
-                    .store
-                    .tasks()
-                    .update_runtime(
-                        &task.id,
-                        TaskRuntimePatch {
-                            status: Some(TaskStatus::Disconnected),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_store_error)?;
-                self.event_bus.broadcast_task_updated(updated.clone());
-                recovered.push(updated);
-            }
-        }
-        Ok(recovered)
+    /// Returns a reference to the [`SessionLifecycle`] tracker.
+    pub fn lifecycle(&self) -> &SessionLifecycle {
+        &self.lifecycle
     }
 
-    /// Shuts down all active provider sessions and flushes pending events before exiting.
+    /// Returns a reference to the [`TaskScheduler`].
+    pub fn scheduler(&self) -> &TaskScheduler {
+        &self.scheduler
+    }
+
+    /// Triggers one immediate idle session reclamation pass and returns how many sessions were reclaimed.
+    pub async fn reclaim_idle_sessions_once(&self) -> usize {
+        self.sessions.reclaim_idle_sessions_once().await
+    }
+
+    /// Attempts an automatic crash retry for `task_id` if permitted by the crash circuit breaker.
+    pub async fn try_auto_retry(&self, task_id: &str) -> Result<bool> {
+        self.sessions.try_auto_retry(task_id).await
+    }
+
+    /// Notifies the concurrency scheduler that global or per-provider concurrency limits changed.
+    pub fn notify_limits_changed(&self) {
+        self.scheduler.notify_limits_changed();
+    }
+
+    /// Marks any persisted tasks left in active states (`Starting`, `Running`, `AwaitingApproval`)
+    /// without a live in-memory session as `Disconnected`, persisting and broadcasting the
+    /// startup recovery `Notice`. Useful on desktop startup.
+    pub async fn recover_interrupted_tasks(&self) -> Result<Vec<Task>> {
+        self.lifecycle
+            .recover_interrupted_tasks(
+                &self.store,
+                &self.event_bus,
+                &self.live_sessions,
+                &self.scheduler,
+            )
+            .await
+    }
+
+    /// Gracefully stops background lifecycle/scheduler loops, shuts down all active provider
+    /// sessions, and flushes pending events before exiting.
     pub async fn shutdown(&self) {
+        let _ = self.bg_shutdown_tx.send(true);
+        self.scheduler.shutdown();
+        let handles: Vec<JoinHandle<()>> = self.bg_handles.lock().drain(..).collect();
+        for handle in handles {
+            let _ = handle.await;
+        }
         self.sessions.shutdown_all().await;
         self.event_bus.shutdown().await;
     }
@@ -439,13 +602,14 @@ impl BraidCore {
         self.store.settings().get().await.map_err(map_store_error)
     }
 
-    /// Persists application settings and returns the saved value.
+    /// Persists application settings, wakes the scheduler if concurrency limits rose, and returns the saved value.
     pub async fn settings_set(&self, settings: Settings) -> Result<Settings> {
         self.store
             .settings()
             .set(&settings)
             .await
             .map_err(map_store_error)?;
+        self.scheduler.notify_limits_changed();
         Ok(settings)
     }
 

@@ -104,6 +104,16 @@ impl ProviderRegistry {
         Ok(self.probe_provider(provider_id, provider).await)
     }
 
+    /// Returns a fresh cached [`ProviderInfo`] for `provider_id` if available, otherwise probes
+    /// once and populates the cache.
+    pub async fn cached_or_probe(&self, provider_id: &str) -> Result<ProviderInfo> {
+        if let Some(cached) = self.fresh_probe(provider_id) {
+            return Ok(cached);
+        }
+        let provider = self.get(provider_id)?;
+        Ok(self.probe_provider(provider_id, provider).await)
+    }
+
     /// Returns available models for the provider, using the 10-minute cache unless `refresh` is set.
     pub async fn list_models(&self, provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>> {
         let provider = self.get(provider_id)?;
