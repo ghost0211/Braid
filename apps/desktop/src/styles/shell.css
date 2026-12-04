@@ -437,7 +437,7 @@
 }
 
 .task-row[data-indented="true"] .task-row-select {
-  padding-left: 28px;
+  padding-left: 30px;
 }
 
 .task-row-status-dot {
@@ -446,6 +446,11 @@
   place-items: center;
   width: 10px;
   height: 10px;
+}
+
+.task-row[data-indented="true"] .task-row-status-dot {
+  position: absolute;
+  left: 12px;
 }
 
 .task-row-status-dot[data-kind="running"] > span,

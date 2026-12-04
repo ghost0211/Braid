@@ -478,6 +478,7 @@ function toolLabel(kind: ToolKind, status?: ToolStatus): string {
 }
 
 function toolPath(item: TranscriptToolItem): string | null {
+  if (item.toolKind === "execute") return null;
   const location = item.locations[0];
   if (location) return location.path;
   const title = item.title
