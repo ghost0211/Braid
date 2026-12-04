@@ -4,9 +4,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use braid_git::{DiffTarget, Git};
-use braid_protocol::{DiffStats, FileDiff, FileDiffSummary, FileReadResult, GitStatus, Task};
+use braid_protocol::{
+    DiffStats, FileChangeKind, FileDiff, FileDiffSummary, FileReadResult, GitStatus, NoticeLevel,
+    Task, TaskEvent, TaskStatus,
+};
 use braid_store::{Store, TaskRuntimePatch};
 use tokio::io::AsyncReadExt;
+use tracing::warn;
 
 use crate::error::{BraidError, Result};
 use crate::event_bus::EventBus;
@@ -230,6 +234,16 @@ impl DiffService {
     /// Reverts a single file back to the task's initial baseline snapshot (or deletes it if newly added).
     pub async fn file_revert(&self, task_id: &str, path: &str) -> Result<()> {
         let task = self.get_task(task_id).await?;
+        if matches!(
+            task.status,
+            TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
+        ) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("Cannot revert file while task '{task_id}' is active"),
+            ));
+        }
+
         let cwd = Path::new(&task.cwd);
         let resolved = resolve_task_path(cwd, path).await?;
 
@@ -253,9 +267,51 @@ impl DiffService {
                 )
             })?;
 
+        // When reverting a renamed file, also restore its original baseline path.
+        let renamed_from = git
+            .diff_summary(cwd, &baseline, DiffTarget::WorkingDir)
+            .await
+            .ok()
+            .and_then(|entries| {
+                entries.into_iter().find_map(|entry| match entry.change {
+                    FileChangeKind::Renamed { from } if entry.path == repo_rel => Some(from),
+                    _ => None,
+                })
+            });
+
         git.restore_file(cwd, &baseline, &repo_rel)
             .await
             .map_err(map_git_error)?;
+
+        if let Some(ref old_path) = renamed_from {
+            git.restore_file(cwd, &baseline, old_path)
+                .await
+                .map_err(map_git_error)?;
+        }
+
+        let notice_message = match renamed_from {
+            Some(old_path) => format!("已回滚文件：{repo_rel}（已恢复原路径 {old_path}）"),
+            None => format!("已回滚文件：{repo_rel}"),
+        };
+        if let Err(err) = self
+            .event_bus
+            .publish_immediate(
+                task_id.to_owned(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: notice_message,
+                },
+            )
+            .await
+        {
+            warn!(
+                task_id = %task_id,
+                path = %repo_rel,
+                error = %err,
+                "Failed to publish file_revert notice event"
+            );
+        }
 
         // Refresh cumulative task diff stats after revert.
         if let Ok(summaries) = git
