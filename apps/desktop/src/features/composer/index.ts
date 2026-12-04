@@ -1,11 +1,4 @@
-import { createElement } from "react";
+import "./composer.css";
 
-/** Placeholder for the Composer component. */
-export function Composer() {
-  return createElement("li", null, "Composer");
-}
-
-/** Placeholder for the NewTaskView component. */
-export function NewTaskView() {
-  return createElement("li", null, "NewTaskView");
-}
+export { Composer } from "./Composer";
+export { NewTaskView } from "./NewTaskView";
