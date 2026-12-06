@@ -33,9 +33,10 @@ jobs:
           node-version: "24"
           cache: pnpm
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Setup Rust 1.98.0 toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.98.0"
           components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
