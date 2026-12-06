@@ -4,9 +4,9 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、WP-36 与 WP-37 已全部合入并推送远端（`59a38be`）。当前进行 **W5-E（WP-38 Windows 测试版打包与 GitHub Actions 发布流水线）**，合入后由主控打首个测试版 tag（如 `v0.1.0-alpha.1`）触发 CI 发布，供用户安装自举；M3 暂缓。
+M1、M2（WP-30 ~ WP-35）、WP-36、WP-37 与 WP-38 已全部合入 main（2026-12-06）。等待用户确认推送 `main` 并打首个测试版 tag（`v0.1.0-alpha.1`）触发 GitHub Actions 自动发布；M3 暂缓。
 
-WP-37 摘要：契约 v1.3 兼容追加（`TaskEvent::ContextUpdated` + `task_set_effort`），校准 agy 与 Codex 缓存命中率口径；输入框右下角改为点击式上下文窗口环（占比变色 + 缓存命中率）；左下角图标轨新增点击式纯手动账号额度环（移除后台轮询）；全会话统一 Codex 风格思考档位滑条。
+WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
 SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任务卡按实测修订。
 
@@ -39,7 +39,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-35 | 全屏审阅与按文件回滚 | W5-A | 已合并 | wp/35-review | ReviewView 键盘审阅 + 运行态守卫与 Notice |
 | WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 已合并 | wp/36-ui-codex | 隐藏 __scratch__ 自由会话 + Codex 极简布局双主题，零契约变更 |
 | WP-37 | 上下文窗口环、左下角手动额度环、全会话思考档位滑条 | W5-D | 已合并 | wp/37-context-quota-effort | 契约 v1.3、缓存命中率口径校准、纯手动额度环、全会话滑条 |
-| WP-38 | Windows 测试版打包与 GitHub Actions 发布流水线 | W5-E | 进行中 | wp/38-ci-release | 高清图标 + NSIS currentUser + ci.yml / release.yml，worktree 已备好 |
+| WP-38 | Windows 测试版打包与 GitHub Actions 发布流水线 | W5-E | 已合并 | wp/38-ci-release | 高清编织图标 + NSIS currentUser（7.73 MiB 实测通过）+ ci.yml / release.yml |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
