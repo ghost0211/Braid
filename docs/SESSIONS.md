@@ -16,7 +16,8 @@
 | W5-B | 1 | WP-34 | WP-30、WP-31 合并后（避免与 WP-31 冲突 session.rs，且需 agy+Codex 双机恢复验收） |
 | W5-C | 1 | WP-36 | M2 全部合并（已完成） |
 | W5-D | 1 | WP-37 | WP-36 已合并（已完成） |
-| W5-E | 1 | WP-38 | WP-37 已合并（测试版打包与 CI 发布，合入后打首个测试版 tag） |
+| W5-E | 1 | WP-38 | WP-37 已合并（已完成） |
+| W5-F | 1 | WP-39 | WP-38 已合并（锁定 Rust 1.98.0 与修复 CI clippy 漂移，合入后重打 `v0.1.0-alpha.1`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -61,6 +62,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-36 | `d:\proj\Braid-wp36` | `wp/36-ui-codex` |
 | WP-37 | `d:\proj\Braid-wp37` | `wp/37-context-quota-effort` |
 | WP-38 | `d:\proj\Braid-wp38` | `wp/38-ci-release` |
+| WP-39 | `d:\proj\Braid-wp39` | `wp/39-ci-toolchain-pin` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -732,4 +734,31 @@ M3 暂缓，先开 1 个会话做 WP-37，端到端打通「上下文窗口环 +
 - tauri.conf.json 必须保留现有 window 配置（decorations: false、dragDropEnabled: false、minWidth: 720、minHeight: 520），bundle.windows.nsis 设为 currentUser（无需管理员、升级不删 %APPDATA%\Braid\）。
 - 根目录和 apps/desktop 的 build 脚本保持 --no-bundle 以防 pnpm check 变慢；新增 build:bundle 专供打包与 CI Release 使用。
 - release.yml 触发条件支持 push tag `v*`（tag 含 `-` 如 `v0.1.0-alpha.1` 自动标为 prerelease: true）与 workflow_dispatch，产出重命名带版本号的 NSIS setup.exe、便携版 portable.zip 和 SHA256SUMS.txt，并在 Release 正文写明未签名 SmartScreen 提示与数据目录保留说明。
+```
+
+## 14. W5-F 提示词（CI Rust 工具链锁定与 Clippy 漂移修复，直接复制）
+
+只需开 1 个轻量会话做 WP-39，完成后由主控合入 `main`，删远端旧 `v0.1.0-alpha.1` 重打标签并触发首个测试版 Release。
+
+### WP-39 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移（工作区 `d:\proj\Braid-wp39`）
+
+```text
+你负责 Braid 项目的工作包 WP-39（锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移）。
+当前工作区是该工作包专用的 git worktree，分支 wp/39-ci-toolchain-pin，已基于最新 main（含 WP-38）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-39-ci-toolchain-pin.md。
+2. 查看 rust-toolchain.toml、.github/workflows/ci.yml、.github/workflows/release.yml 与 crates/braid-git/src/git.rs 第 790–815 行。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件（rust-toolchain.toml、.github/workflows/ci.yml、.github/workflows/release.yml、crates/braid-git/src/git.rs、docs/handoff/WP-39.md）。
+- 严禁修改协议契约、Cargo.toml、docs/STATUS.md 或任何无关业务文件。
+- 不要执行 git tag、不要推送远端、不要合并 main；在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，写 docs/handoff/WP-39.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 修改 rust-toolchain.toml 为 channel = "1.98.0" 后，首次执行 rustc / cargo 时 rustup 会自动下载安装 1.98.0-x86_64-pc-windows-msvc 及其 rustfmt/clippy 组件，请等待安装完成后确认 rustc --version 为 1.98.0。
+- ci.yml 与 release.yml 均使用 dtolnay/rust-toolchain@master 配合 with.toolchain: "1.98.0" 和 with.components: rustfmt, clippy，并用脚本校验两份 YAML 语法合法。
+- crates/braid-git/src/git.rs::is_executable_file 简化后需保持 Unix 可执行位与 Windows 普通文件语义等价，并运行 cargo test -p braid-git 验证通过。
 ```
