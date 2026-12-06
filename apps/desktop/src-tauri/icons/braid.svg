@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <title>Braid</title>
+  <defs>
+    <linearGradient id="badge-bg" x1="56" y1="24" x2="456" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2431" />
+      <stop offset="55%" stop-color="#141821" />
+      <stop offset="100%" stop-color="#0F1219" />
+    </linearGradient>
+    <radialGradient id="glow-blue" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(176 156) rotate(45) scale(230)">
+      <stop offset="0%" stop-color="#4F8BFF" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#4F8BFF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-teal" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(336 356) rotate(45) scale(230)">
+      <stop offset="0%" stop-color="#10A37F" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#10A37F" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="badge-rim" x1="256" y1="24" x2="256" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#A6B4CC" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.10" />
+    </linearGradient>
+    <linearGradient id="strand-blue" x1="156" y1="112" x2="356" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DB3FF" />
+      <stop offset="50%" stop-color="#4F8BFF" />
+      <stop offset="100%" stop-color="#3366EA" />
+    </linearGradient>
+    <linearGradient id="strand-teal" x1="356" y1="112" x2="156" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#46E4B9" />
+      <stop offset="52%" stop-color="#14B88E" />
+      <stop offset="100%" stop-color="#0C8F6D" />
+    </linearGradient>
+    <mask id="cut-upper-over" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF" />
+      <path d="M 166.46 121.61 L 299.34 211.23" stroke="#000000" stroke-width="82" stroke-linecap="round" />
+    </mask>
+    <mask id="cut-lower-over" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF" />
+      <path d="M 212.66 300.77 L 345.54 390.39" stroke="#000000" stroke-width="82" stroke-linecap="round" />
+    </mask>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#badge-bg)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glow-blue)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#glow-teal)" />
+  <rect x="27" y="27" width="458" height="458" rx="109" stroke="url(#badge-rim)" stroke-width="6" />
+
+  <g mask="url(#cut-upper-over)">
+    <path d="M 345.54 121.61 L 212.66 211.23 A 54.00 54.00 0 0 0 212.66 300.77 L 345.54 390.39" stroke="url(#strand-teal)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g mask="url(#cut-lower-over)">
+    <path d="M 166.46 121.61 L 299.34 211.23 A 54.00 54.00 0 0 1 299.34 300.77 L 166.46 390.39" stroke="url(#strand-blue)" stroke-width="56" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
