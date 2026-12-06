@@ -20,3 +20,7 @@ tracing.workspace = true
 braid-provider-mock = { path = "../braid-provider-mock" }
 tempfile.workspace = true
 tracing-subscriber.workspace = true
+
+[[test]]
+name = "effort_integration"
+harness = false

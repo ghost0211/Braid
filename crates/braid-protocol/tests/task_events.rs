@@ -40,6 +40,7 @@ round_trip!(mode_changed, ModeChanged);
 round_trip!(commands_available, CommandsAvailable);
 round_trip!(title_suggested, TitleSuggested);
 round_trip!(usage_updated, UsageUpdated);
+round_trip!(context_updated, ContextUpdated);
 round_trip!(error, Error);
 round_trip!(notice, Notice);
 
@@ -130,4 +131,24 @@ fn provider_config_and_diagnostics_round_trip() {
         serde_json::to_value(DiagnosticsDirTarget::Logs).unwrap(),
         json!("logs")
     );
+}
+
+#[test]
+fn context_updated_omits_optional_fields_when_none() {
+    let event = TaskEvent::ContextUpdated {
+        used_tokens: 42000,
+        context_window: 512000,
+        instructions_tokens: None,
+        last_usage: None,
+    };
+    let wire = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "type": "contextUpdated",
+            "usedTokens": 42000,
+            "contextWindow": 512000
+        })
+    );
+    assert_eq!(serde_json::from_value::<TaskEvent>(wire).unwrap(), event);
 }

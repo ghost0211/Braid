@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, FileDiff, FileDiffSummary, FileReadResult, GitStatus,
+    ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult, GitStatus,
     MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderUsage, Settings, Task,
     TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TurnId, Workspace, WorkspaceOpenTarget,
 };
@@ -492,6 +492,11 @@ impl BraidCore {
     /// Changes the active mode of a task.
     pub async fn task_set_mode(&self, task_id: &str, value: &str) -> Result<()> {
         self.sessions.set_mode(task_id, value).await
+    }
+
+    /// Changes the active reasoning effort of a task (`None` resets to model default).
+    pub async fn task_set_effort(&self, task_id: &str, effort: Option<Effort>) -> Result<()> {
+        self.sessions.set_effort(task_id, effort).await
     }
 
     /// Updates mutable task metadata (title, pinned, archived, unread).

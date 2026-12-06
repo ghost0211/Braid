@@ -594,7 +594,7 @@ fn main() {
 }
 
 fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_text: String) {
-    let (cwd, model, mode, cancel_flag) = {
+    let (cwd, model, thought_level, mode, cancel_flag) = {
         let sessions = state.sessions.lock().unwrap();
         match sessions.get(&session_id) {
             Some(s) => {
@@ -602,6 +602,7 @@ fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_t
                 (
                     s.cwd.clone(),
                     s.model.clone(),
+                    s.thought_level.clone(),
                     s.mode.clone(),
                     Arc::clone(&s.cancel_flag),
                 )
@@ -985,7 +986,7 @@ fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_t
             );
             state.send_update(
                 &session_id,
-                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("reply(model={model},mode={mode},pid={})", state.pid)}}),
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("reply(model={model},mode={mode},thought={thought_level},pid={})", state.pid)}}),
             );
             state.send_update(
                 &session_id,

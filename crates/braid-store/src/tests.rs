@@ -207,6 +207,7 @@ async fn task_crud_filters_and_runtime_patch() -> Result<()> {
                 status: Some(TaskStatus::Running),
                 model: Some(Some("new model".into())),
                 mode: Some(None),
+                effort: Some(Some(Effort::XHigh)),
                 provider_session_id: Some(Some("new session".into())),
                 diff_stats: Some(diff.clone()),
                 unread: Some(true),
@@ -217,10 +218,22 @@ async fn task_crud_filters_and_runtime_patch() -> Result<()> {
     assert_eq!(updated.diff_stats, diff);
     assert_eq!(updated.model.as_deref(), Some("new model"));
     assert_eq!(updated.mode, None);
+    assert_eq!(updated.effort, Some(Effort::XHigh));
     assert_eq!(updated.provider_session_id.as_deref(), Some("new session"));
     assert!(updated.pinned && updated.archived && updated.unread);
     assert_eq!(updated.last_event_seq, 1);
     assert_eq!(repo.get(&target.id).await?, Some(updated));
+    let cleared_effort = repo
+        .update_runtime(
+            &target.id,
+            TaskRuntimePatch {
+                effort: Some(None),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(cleared_effort.effort, None);
+    assert_eq!(repo.get(&target.id).await?.unwrap().effort, None);
     assert!(matches!(
         repo.update("missing", empty_patch).await,
         Err(StoreError::NotFound { entity: "task", .. })

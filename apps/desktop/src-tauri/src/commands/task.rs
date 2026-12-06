@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
+    ContentBlock, CreateTaskInput, Effort, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
     TaskSnapshot, TurnId,
 };
 use tauri::State;
@@ -89,6 +89,15 @@ pub(super) async fn task_set_mode(
     value: String,
 ) -> Result<()> {
     state.core().task_set_mode(&task_id, &value).await
+}
+
+#[tauri::command]
+pub(super) async fn task_set_effort(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    effort: Option<Effort>,
+) -> Result<()> {
+    state.core().task_set_effort(&task_id, effort).await
 }
 
 #[tauri::command]

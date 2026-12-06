@@ -377,9 +377,10 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
     }
     assert!(saw_perm && saw_completed_tool);
 
-    // 2. File edit + plan + model/mode change
+    // 2. File edit + plan + model/mode/effort change
     session.set_model("codex/gpt-6.2-sol").await.unwrap();
     session.set_mode("plan").await.unwrap();
+    session.set_effort(Some(Effort::XHigh)).await.unwrap();
     session
         .prompt(
             "t-edit".into(),
@@ -390,6 +391,15 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
         .await
         .unwrap();
     let edit_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(edit_evs.iter().any(|e| matches!(
+        e,
+        TaskEvent::ContextUpdated {
+            used_tokens: 155,
+            context_window: 475000,
+            last_usage: Some(u),
+            ..
+        } if u.input == 120 && u.cached == Some(20) && u.output == 35
+    )));
     assert!(edit_evs.iter().any(|e| matches!(
         e,
         TaskEvent::FileChanged {
@@ -412,6 +422,31 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
         .collect();
     assert!(edit_reply.contains("model=codex/gpt-6.2-sol"));
     assert!(edit_reply.contains("mode=plan"));
+    assert!(edit_reply.contains("effort=xhigh"));
+
+    // Clearing effort via `None` resets the thread back to default on the next turn.
+    session.set_effort(None).await.unwrap();
+    session
+        .prompt(
+            "t-effort-reset".into(),
+            vec![ContentBlock::Text {
+                text: "check-default-effort".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let reset_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let reset_reply: String = reset_evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reset_reply.contains("effort=default"),
+        "expected effort=default after set_effort(None), got: {reset_reply}"
+    );
 
     // 3. Cancellation
     session

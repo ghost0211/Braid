@@ -271,6 +271,23 @@ fn replays_recorded_agy_file_edit_fixture() {
         diff.contains("+export function multiply(a, b)"),
         "unexpected diff: {diff}"
     );
+
+    // Context window updates emitted from `usage_update` and total input calibrated (`14504 + 16167`).
+    assert!(out.events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ContextUpdated {
+            used_tokens: 10482,
+            context_window: 1048576,
+            ..
+        }
+    )));
+    assert!(out.events.iter().any(|e| matches!(
+        e,
+        TaskEvent::TurnCompleted {
+            usage: Some(u),
+            ..
+        } if u.input == 30671 && u.cached == Some(16167) && u.cached.unwrap() <= u.input
+    )));
 }
 
 #[test]
@@ -324,8 +341,9 @@ fn replays_recorded_agy_approval_fixture() {
         e,
         TaskEvent::TurnCompleted {
             stop_reason: StopReason::EndTurn,
+            usage: Some(u),
             ..
-        }
+        } if u.input == 20278 && u.cached == Some(8022) && u.cached.unwrap() <= u.input
     )));
 }
 

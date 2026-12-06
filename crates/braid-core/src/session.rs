@@ -517,6 +517,38 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Switches the active reasoning effort for a task (`None` resets to model default).
+    pub async fn set_effort(
+        &self,
+        task_id: &str,
+        effort: Option<braid_protocol::Effort>,
+    ) -> Result<()> {
+        let task_lock = self.task_lock(task_id);
+        let _guard = task_lock.lock().await;
+
+        let _ = self.get_task(task_id).await?;
+        self.lifecycle.touch_activity(task_id);
+        let live_session = self.sessions.read().get(task_id).cloned();
+        if let Some(session) = live_session {
+            session.set_effort(effort.clone()).await?;
+        }
+
+        let updated = self
+            .store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    effort: Some(effort),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_store_error)?;
+        self.event_bus.broadcast_task_updated(updated);
+        Ok(())
+    }
+
     /// Applies an IPC metadata patch to a task and broadcasts [`crate::CoreEvent::TaskUpdated`].
     pub async fn update_task(&self, task_id: &str, patch: TaskPatch) -> Result<Task> {
         let archiving = patch.archived == Some(true);

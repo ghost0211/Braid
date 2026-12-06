@@ -16,4 +16,5 @@
 {"await":"cancel-point"}
 {"delayMs":40,"event":{"type":"messageDelta","itemId":"msg-basic-1","text":"```ts\nconst missing = await api.taskEvents(taskId, lastSeq, 200);\nfor (const env of missing) {\n  state = reduce(state, env);\n}\n```\n"}}
 {"delayMs":25,"event":{"type":"messageDone","itemId":"msg-basic-1"}}
+{"delayMs":20,"event":{"type":"contextUpdated","usedTokens":14012,"contextWindow":512000,"lastUsage":{"input":13674,"output":338,"cached":8192,"reasoning":249}}}
 {"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-basic-1","stopReason":"endTurn","usage":{"input":13674,"output":338,"cached":8192,"reasoning":249},"durationMs":1820}}

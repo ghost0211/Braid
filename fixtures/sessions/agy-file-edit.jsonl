@@ -13,4 +13,4 @@
 {"delayMs":80,"event":{"itemId":"msg-01M900FTRHQHDDABFYFREPJGF8","text":" `multiply(a, b)` to [math.js](file:///C:/Users/chentao/AppData/Local/Temp/.tmpZSWpQm/repo/src/math.js#L5-L7) returning","type":"messageDelta"}}
 {"delayMs":47,"event":{"itemId":"msg-01M900FTRHQHDDABFYFREPJGF8","text":" `a * b`.","type":"messageDelta"}}
 {"delayMs":80,"event":{"itemId":"msg-01M900FTRHQHDDABFYFREPJGF8","type":"messageDone"}}
-{"delayMs":15,"event":{"durationMs":7915,"stopReason":"endTurn","turnId":"turn-file-edit-1","type":"turnCompleted","usage":{"cached":16167,"input":14504,"output":302,"reasoning":91}}}
+{"delayMs":15,"event":{"durationMs":7915,"stopReason":"endTurn","turnId":"turn-file-edit-1","type":"turnCompleted","usage":{"cached":16167,"input":30671,"output":302,"reasoning":91}}}

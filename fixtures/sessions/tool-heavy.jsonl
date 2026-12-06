@@ -35,4 +35,5 @@
 {"delayMs":35,"event":{"type":"messageDelta","itemId":"msg-tool-1","text":"- 更新 `tests/login.spec.ts`，补充过期/不匹配与正常通过两条用例，`pnpm test tests/login.spec.ts` 3/3 通过。"}}
 {"delayMs":20,"event":{"type":"messageDone","itemId":"msg-tool-1"}}
 {"delayMs":20,"event":{"type":"usageUpdated","usage":{"items":[{"label":"Context window","usedPercent":1.75,"resetsAt":null,"detail":"18,420 / 1,048,576 tokens"}],"fetchedAt":1796365000000}}}
-{"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-tool-1","stopReason":"endTurn","usage":{"input":18118,"output":412,"cached":23364,"reasoning":115},"durationMs":6420}}
+{"delayMs":20,"event":{"type":"contextUpdated","usedTokens":41894,"contextWindow":512000,"lastUsage":{"input":41482,"output":412,"cached":23364,"reasoning":115}}}
+{"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-tool-1","stopReason":"endTurn","usage":{"input":41482,"output":412,"cached":23364,"reasoning":115},"durationMs":6420}}

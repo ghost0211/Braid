@@ -1,4 +1,4 @@
-use braid_protocol::{DiffStats, Task, TaskFilter, TaskPatch, TaskSnapshot, TaskStatus};
+use braid_protocol::{DiffStats, Effort, Task, TaskFilter, TaskPatch, TaskSnapshot, TaskStatus};
 use rusqlite::{OptionalExtension, Row, params};
 
 use crate::{
@@ -12,6 +12,7 @@ pub struct TaskRuntimePatch {
     pub status: Option<TaskStatus>,
     pub model: Option<Option<String>>,
     pub mode: Option<Option<String>>,
+    pub effort: Option<Option<Effort>>,
     pub provider_session_id: Option<Option<String>>,
     pub diff_stats: Option<DiffStats>,
     pub unread: Option<bool>,
@@ -155,15 +156,18 @@ impl Tasks<'_> {
         let id = id.to_owned();
         self.0
             .run(move |db| {
+                let effort_set = patch.effort.is_some();
+                let effort_value = patch.effort.flatten().as_ref().map(enum_text).transpose()?;
                 let updated = db
                     .query_row(
                         "UPDATE tasks SET status = coalesce(?2, status),
                     model = CASE WHEN ?3 THEN ?4 ELSE model END,
                     mode = CASE WHEN ?5 THEN ?6 ELSE mode END,
-                    provider_session_id = CASE WHEN ?7 THEN ?8 ELSE provider_session_id END,
-                    diff_json = coalesce(?9, diff_json), unread = coalesce(?10, unread),
-                    updated_at = CASE WHEN ?2 IS NULL AND NOT (?3 OR ?5 OR ?7)
-                        AND ?9 IS NULL AND ?10 IS NULL THEN updated_at
+                    effort = CASE WHEN ?7 THEN ?8 ELSE effort END,
+                    provider_session_id = CASE WHEN ?9 THEN ?10 ELSE provider_session_id END,
+                    diff_json = coalesce(?11, diff_json), unread = coalesce(?12, unread),
+                    updated_at = CASE WHEN ?2 IS NULL AND NOT (?3 OR ?5 OR ?7 OR ?9)
+                        AND ?11 IS NULL AND ?12 IS NULL THEN updated_at
                         ELSE max(updated_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) END
                  WHERE id = ?1 RETURNING *",
                         params![
@@ -173,6 +177,8 @@ impl Tasks<'_> {
                             patch.model.flatten(),
                             patch.mode.is_some(),
                             patch.mode.flatten(),
+                            effort_set,
+                            effort_value,
                             patch.provider_session_id.is_some(),
                             patch.provider_session_id.flatten(),
                             patch

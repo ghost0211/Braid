@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, ModelInfo, ProviderId, ProviderInfo, ProviderUsage, StopReason, TaskEvent, TurnId,
+    ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage, StopReason,
+    TaskEvent, TurnId,
 };
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -77,6 +78,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// fallback to `session/set_config_option`.
     async fn set_mode(&self, conn: &AcpConnection, session_id: &str, mode: &str) -> Result<()> {
         conn.set_mode_default(session_id, mode).await
+    }
+
+    /// Optional runtime reasoning effort switch hook; defaults to a no-op.
+    async fn set_effort(
+        &self,
+        _conn: &AcpConnection,
+        _session_id: &str,
+        _effort: Option<Effort>,
+    ) -> Result<()> {
+        Ok(())
     }
 
     /// Optional extra mapping hook for flavor-specific `session/update` payloads
@@ -559,6 +570,12 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
     async fn set_mode(&self, mode: &str) -> Result<()> {
         self.flavor
             .set_mode(&self.conn, &self.session_id, mode)
+            .await
+    }
+
+    async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
+        self.flavor
+            .set_effort(&self.conn, &self.session_id, effort)
             .await
     }
 

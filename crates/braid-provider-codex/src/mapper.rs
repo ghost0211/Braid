@@ -142,6 +142,8 @@ pub struct CodexMapper {
     turn_start_total_tokens: Option<TokenUsageBreakdown>,
     /// Whether any `thread/tokenUsage/updated` arrived during the active turn.
     saw_turn_token_update: bool,
+    /// Last emitted context window snapshot for deduplicating repeated notifications.
+    last_context_event: Option<(u64, u64, Option<TokenUsage>)>,
     /// Last observed error message in the current turn to avoid duplicate Error events.
     emitted_turn_error: bool,
 }
@@ -167,6 +169,7 @@ impl CodexMapper {
             latest_total_tokens: None,
             turn_start_total_tokens: None,
             saw_turn_token_update: false,
+            last_context_event: None,
             emitted_turn_error: false,
         }
     }
@@ -423,8 +426,46 @@ impl CodexMapper {
                 if let Ok(notif) =
                     serde_json::from_value::<ThreadTokenUsageUpdatedNotification>(params.clone())
                 {
+                    let window = notif.token_usage.model_context_window;
+                    let last = notif.token_usage.last;
                     self.latest_total_tokens = Some(notif.token_usage.total);
                     self.saw_turn_token_update = true;
+                    if let Some(window) = window
+                        && window > 0
+                    {
+                        let context_window = window as u64;
+                        let last_input = last.input_tokens.max(0) as u64;
+                        let last_output = last.output_tokens.max(0) as u64;
+                        let last_cached = (last.cached_input_tokens > 0)
+                            .then_some(last.cached_input_tokens as u64);
+                        let last_reasoning = (last.reasoning_output_tokens > 0)
+                            .then_some(last.reasoning_output_tokens as u64);
+                        let used_tokens = if last.total_tokens > 0 {
+                            last.total_tokens as u64
+                        } else {
+                            last_input.saturating_add(last_output)
+                        };
+                        let last_usage = (last_input > 0
+                            || last_output > 0
+                            || last_cached.is_some()
+                            || last_reasoning.is_some())
+                        .then_some(TokenUsage {
+                            input: last_input,
+                            output: last_output,
+                            cached: last_cached,
+                            reasoning: last_reasoning,
+                        });
+                        let key = (used_tokens, context_window, last_usage.clone());
+                        if self.last_context_event.as_ref() != Some(&key) {
+                            self.last_context_event = Some(key);
+                            return vec![TaskEvent::ContextUpdated {
+                                used_tokens,
+                                context_window,
+                                instructions_tokens: None,
+                                last_usage,
+                            }];
+                        }
+                    }
                 }
                 Vec::new()
             }
@@ -1887,6 +1928,67 @@ mod tests {
                     reasoning: Some(10),
                 }),
                 duration_ms: 500,
+            }]
+        );
+    }
+
+    #[test]
+    fn emits_context_updated_when_model_context_window_is_positive_and_deduplicates() {
+        let mut mapper = CodexMapper::new(r"C:\work\demo");
+        let payload = json!({
+            "threadId": "t1",
+            "turnId": "c1",
+            "tokenUsage": {
+                "modelContextWindow": 475000,
+                "total": {"totalTokens": 13736, "inputTokens": 13619, "cachedInputTokens": 9600, "outputTokens": 117, "reasoningOutputTokens": 40},
+                "last": {"totalTokens": 13736, "inputTokens": 13619, "cachedInputTokens": 9600, "outputTokens": 117, "reasoningOutputTokens": 40}
+            }
+        });
+        let evs = mapper.map_notification("thread/tokenUsage/updated", &payload);
+        assert_eq!(
+            evs,
+            vec![TaskEvent::ContextUpdated {
+                used_tokens: 13736,
+                context_window: 475000,
+                instructions_tokens: None,
+                last_usage: Some(TokenUsage {
+                    input: 13619,
+                    output: 117,
+                    cached: Some(9600),
+                    reasoning: Some(40),
+                }),
+            }]
+        );
+        // Consecutive identical update is deduplicated.
+        assert!(
+            mapper
+                .map_notification("thread/tokenUsage/updated", &payload)
+                .is_empty()
+        );
+
+        // Fallback to input + output when totalTokens is 0.
+        let fallback_payload = json!({
+            "threadId": "t1",
+            "turnId": "c2",
+            "tokenUsage": {
+                "modelContextWindow": 200000,
+                "total": {"totalTokens": 0, "inputTokens": 5000, "cachedInputTokens": 3000, "outputTokens": 200},
+                "last": {"totalTokens": 0, "inputTokens": 5000, "cachedInputTokens": 3000, "outputTokens": 200}
+            }
+        });
+        let fallback_evs = mapper.map_notification("thread/tokenUsage/updated", &fallback_payload);
+        assert_eq!(
+            fallback_evs,
+            vec![TaskEvent::ContextUpdated {
+                used_tokens: 5200,
+                context_window: 200000,
+                instructions_tokens: None,
+                last_usage: Some(TokenUsage {
+                    input: 5000,
+                    output: 200,
+                    cached: Some(3000),
+                    reasoning: None,
+                }),
             }]
         );
     }

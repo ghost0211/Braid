@@ -192,8 +192,17 @@ impl AcpMapper {
                 }
             }
             SessionUpdate::UsageUpdate(usage) => {
-                // Recognized cleanly; M1 ignores context-window usage_update without error.
-                self.last_context_usage = Some((usage.used, usage.size));
+                let next = (usage.used, usage.size);
+                let changed = self.last_context_usage != Some(next);
+                self.last_context_usage = Some(next);
+                if changed && usage.size > 0 {
+                    events.push(TaskEvent::ContextUpdated {
+                        used_tokens: usage.used,
+                        context_window: usage.size,
+                        instructions_tokens: None,
+                        last_usage: None,
+                    });
+                }
             }
             SessionUpdate::Unknown { .. } => {
                 // Forward-compatible: unknown future sessionUpdate variants do not error.
@@ -618,9 +627,32 @@ pub fn map_prompt_result(turn_id: String, result: &PromptResult, duration_ms: u6
 }
 
 /// Maps ACP `PromptResult.usage` into Braid [`TokenUsage`].
+///
+/// Normalizes `TokenUsage.input` to represent **total input tokens (including cached)**
+/// across vendors. Real `agy` captures report `inputTokens` as uncached input only
+/// (`inputTokens + cachedReadTokens + outputTokens == totalTokens`), whereas other ACP
+/// agents may already include cached tokens in `inputTokens`.
 pub fn map_turn_usage(usage: &AcpTurnUsage) -> TokenUsage {
+    let input = match usage.cached_read_tokens {
+        Some(cached) if cached > 0 => {
+            let combined = usage
+                .input_tokens
+                .saturating_add(cached)
+                .saturating_add(usage.output_tokens);
+            let non_inclusive = match usage.total_tokens {
+                Some(total) => combined <= total,
+                None => cached > usage.input_tokens,
+            };
+            if non_inclusive {
+                usage.input_tokens.saturating_add(cached)
+            } else {
+                usage.input_tokens
+            }
+        }
+        _ => usage.input_tokens,
+    };
     TokenUsage {
-        input: usage.input_tokens,
+        input,
         output: usage.output_tokens,
         cached: usage.cached_read_tokens,
         reasoning: usage.thought_tokens,
@@ -917,14 +949,27 @@ mod tests {
             }]
         );
 
-        // 10. usage_update & unknown future variant recognized without error
+        // 10. usage_update -> ContextUpdated (deduplicated) & unknown future variant recognized without error
+        let evs = mapper
+            .map_update_value(&json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000}))
+            .unwrap();
+        assert_eq!(
+            evs,
+            vec![TaskEvent::ContextUpdated {
+                used_tokens: 100,
+                context_window: 1000,
+                instructions_tokens: None,
+                last_usage: None,
+            }]
+        );
         assert!(
             mapper
                 .map_update_value(
                     &json!({"sessionUpdate": "usage_update", "used": 100, "size": 1000})
                 )
                 .unwrap()
-                .is_empty()
+                .is_empty(),
+            "consecutive identical usage_update should be deduplicated"
         );
         assert_eq!(mapper.last_context_usage(), Some((100, 1000)));
         assert!(
@@ -933,5 +978,67 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn calibrates_turn_usage_input_for_non_inclusive_and_inclusive_agents() {
+        // Real agy capture (`agy-file-edit`): inputTokens is uncached input only.
+        let agy_usage = AcpTurnUsage {
+            input_tokens: 14504,
+            output_tokens: 302,
+            cached_read_tokens: Some(16167),
+            cached_write_tokens: Some(0),
+            thought_tokens: Some(91),
+            total_tokens: Some(30973),
+        };
+        assert_eq!(
+            map_turn_usage(&agy_usage),
+            TokenUsage {
+                input: 30671,
+                output: 302,
+                cached: Some(16167),
+                reasoning: Some(91),
+            }
+        );
+
+        // Inclusive agent (inputTokens already includes cachedReadTokens).
+        let inclusive = AcpTurnUsage {
+            input_tokens: 120,
+            output_tokens: 60,
+            cached_read_tokens: Some(20),
+            cached_write_tokens: None,
+            thought_tokens: Some(12),
+            total_tokens: Some(180),
+        };
+        assert_eq!(
+            map_turn_usage(&inclusive),
+            TokenUsage {
+                input: 120,
+                output: 60,
+                cached: Some(20),
+                reasoning: Some(12),
+            }
+        );
+
+        // Missing total_tokens: calibrate when cached > input, preserve otherwise.
+        let missing_total_non_inc = AcpTurnUsage {
+            input_tokens: 4000,
+            output_tokens: 200,
+            cached_read_tokens: Some(12000),
+            cached_write_tokens: None,
+            thought_tokens: None,
+            total_tokens: None,
+        };
+        assert_eq!(map_turn_usage(&missing_total_non_inc).input, 16000);
+
+        let missing_total_inc = AcpTurnUsage {
+            input_tokens: 12000,
+            output_tokens: 200,
+            cached_read_tokens: Some(4000),
+            cached_write_tokens: None,
+            thought_tokens: None,
+            total_tokens: None,
+        };
+        assert_eq!(map_turn_usage(&missing_total_inc).input, 12000);
     }
 }

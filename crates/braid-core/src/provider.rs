@@ -48,6 +48,10 @@ pub trait ProviderSession: Send + Sync {
     async fn set_model(&self, model: &str) -> Result<()>;
     /// Selects the mode for this session.
     async fn set_mode(&self, mode: &str) -> Result<()>;
+    /// Selects the reasoning effort for this session (`None` resets to model default).
+    async fn set_effort(&self, _effort: Option<Effort>) -> Result<()> {
+        Ok(())
+    }
     /// Replies to a pending provider permission request.
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()>;
     /// Stops the provider session and releases its resources.
