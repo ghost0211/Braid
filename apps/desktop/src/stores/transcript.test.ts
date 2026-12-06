@@ -545,4 +545,67 @@ describe("transcript reducer", () => {
       expect(openStreaming).toEqual([]);
     }
   });
+
+  test("tracks contextUpdated snapshot and cumulative tokenTotals across multiple turns", () => {
+    let state = createTranscriptState(TASK_ID);
+    state = applySequentialEvents(state, [
+      envelope(
+        1,
+        {
+          type: "contextUpdated",
+          usedTokens: 10148,
+          contextWindow: 512000,
+          instructionsTokens: 2400,
+          lastUsage: null,
+        },
+        "turn-1",
+      ),
+      envelope(
+        2,
+        {
+          type: "turnCompleted",
+          turnId: "turn-1",
+          stopReason: "endTurn",
+          usage: { input: 30671, output: 302, cached: 16167, reasoning: 91 },
+          durationMs: 2500,
+        },
+        "turn-1",
+      ),
+      envelope(
+        3,
+        {
+          type: "contextUpdated",
+          usedTokens: 42000,
+          contextWindow: 512000,
+          instructionsTokens: null,
+          lastUsage: { input: 20278, output: 133, cached: 8022, reasoning: 69 },
+        },
+        "turn-2",
+      ),
+      envelope(
+        4,
+        {
+          type: "turnCompleted",
+          turnId: "turn-2",
+          stopReason: "endTurn",
+          usage: { input: 20278, output: 133, cached: 8022, reasoning: 69 },
+          durationMs: 1800,
+        },
+        "turn-2",
+      ),
+    ]);
+
+    expect(state.contextWindow).toEqual({
+      usedTokens: 42000,
+      contextWindow: 512000,
+      instructionsTokens: null,
+      lastUsage: { input: 20278, output: 133, cached: 8022, reasoning: 69 },
+    });
+    expect(state.tokenTotals).toEqual({
+      totalInput: 50949,
+      totalCached: 24189,
+      totalOutput: 435,
+      totalReasoning: 160,
+    });
+  });
 });

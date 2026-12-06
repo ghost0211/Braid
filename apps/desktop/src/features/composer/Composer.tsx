@@ -1,7 +1,7 @@
-import type { Task } from "@braid/protocol-ts";
-import { Check, Clock3, Pencil, X } from "lucide-react";
+import type { Effort, ModelInfo, Task } from "@braid/protocol-ts";
+import { Clock3, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, DropdownMenu, IconButton, Tooltip } from "../../components/ui";
+import { Button, IconButton, Tooltip, toast } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -14,11 +14,11 @@ import { useTasksStore } from "../../stores/tasks";
 import { useAvailableCommands } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
-import { ProviderUsageRing } from "../usage/ProviderUsageIndicator";
+import { ContextWindowRing } from "../usage/ContextWindowRing";
+import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
+  alignEffortForModel,
   approvalLabels,
-  effortShortLabels,
-  providerLabel,
   useProviderModels,
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
@@ -70,11 +70,14 @@ function TaskComposer({ task }: { task: Task }) {
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
   const [changingModel, setChangingModel] = useState(false);
+  const [pendingEffort, setPendingEffort] = useState<{
+    base: Effort | null;
+    value: Effort | null;
+  } | null>(null);
   const canSend = canPrompt(task.status);
   const running = !canSend && task.status !== "failed";
   const editable = !task.archived && task.status !== "failed";
   const isScratch = isScratchWorkspace(task.workspaceId);
-  const model = models.find(({ id }) => id === task.model);
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&
@@ -83,18 +86,59 @@ function TaskComposer({ task }: { task: Task }) {
     !task.archived &&
     !changingModel &&
     !queue?.sendingId;
+  const pickerDisabled =
+    !canSend || task.archived || changingModel || Boolean(queue?.sendingId);
+
+  const activeEffort =
+    pendingEffort !== null && pendingEffort.base === task.effort
+      ? pendingEffort.value
+      : task.effort;
 
   useEffect(() => () => useQueueStore.getState().endEdit(task.id), [task.id]);
 
-  async function setModel(value: string) {
-    if (value === task.model) return;
-    setChangingModel(true);
+  async function handleSelectEffort(nextEffort: Effort | null) {
+    if (nextEffort === activeEffort) return;
+    setPendingEffort({ base: task.effort, value: nextEffort });
     setError("");
     try {
-      await api.taskSetModel(task.id, value);
+      await api.taskSetEffort(task.id, nextEffort);
+      useTasksStore.getState().upsert({ ...task, effort: nextEffort });
     } catch (failure) {
-      setError(`无法切换模型。${promptError(failure)}`);
+      const message = `无法切换思考档位。${promptError(failure)}`;
+      toast(message, "error");
     } finally {
+      setPendingEffort(null);
+    }
+  }
+
+  async function handleSelectModel(nextModel: ModelInfo) {
+    setChangingModel(true);
+    setError("");
+    const alignedEffort = alignEffortForModel(activeEffort, nextModel);
+    const shouldUpdateModel = nextModel.id !== task.model;
+    const shouldUpdateEffort = alignedEffort !== activeEffort;
+
+    try {
+      if (shouldUpdateModel) {
+        await api.taskSetModel(task.id, nextModel.id);
+      }
+      if (shouldUpdateEffort) {
+        setPendingEffort({ base: task.effort, value: alignedEffort });
+        await api.taskSetEffort(task.id, alignedEffort);
+      }
+      if (shouldUpdateModel || shouldUpdateEffort) {
+        useTasksStore.getState().upsert({
+          ...task,
+          model: nextModel.id,
+          effort: alignedEffort,
+        });
+      }
+    } catch (failure) {
+      const message = `无法切换模型。${promptError(failure)}`;
+      setError(message);
+      toast(message, "error");
+    } finally {
+      setPendingEffort(null);
       setChangingModel(false);
     }
   }
@@ -104,9 +148,6 @@ function TaskComposer({ task }: { task: Task }) {
       useDraftsStore.getState().clear(task.id, next);
   }
 
-  const providerName = provider ? providerLabel(provider) : task.provider;
-  const modelName = model?.displayName ?? task.model ?? "默认模型";
-  const effortText = task.effort ? effortShortLabels[task.effort] : null;
   const policyLabel = approvalLabels[task.approvalPolicy];
 
   return (
@@ -233,54 +274,22 @@ function TaskComposer({ task }: { task: Task }) {
         }
         rightControls={
           <>
-            <ProviderUsageRing activeProviderId={task.provider} />
-            {provider?.capabilities.setModel && models.length > 0 ? (
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="prompt-ghost-trigger prompt-model-trigger"
-                    aria-label="切换模型"
-                    disabled={!canSwitchModel}
-                  >
-                    <span className="prompt-model-name">
-                      {providerName} · {modelName}
-                    </span>
-                    {effortText && (
-                      <span className="prompt-model-effort">{effortText}</span>
-                    )}
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Content align="end" side="top" sideOffset={8}>
-                  <DropdownMenu.Label className="ui-menu-label">
-                    {providerName} 模型
-                  </DropdownMenu.Label>
-                  {models.map((item) => (
-                    <DropdownMenu.Item
-                      key={item.id}
-                      className="ui-menu-item"
-                      onSelect={() => void setModel(item.id)}
-                    >
-                      <span>{item.displayName}</span>
-                      {item.id === (model?.id ?? task.model) && (
-                        <Check size={14} className="prompt-menu-check" />
-                      )}
-                    </DropdownMenu.Item>
-                  ))}
-                </DropdownMenu.Content>
-              </DropdownMenu.Root>
-            ) : (
-              <Tooltip content="当前会话模型与思考强度" side="top">
-                <span className="prompt-ghost-text prompt-model-trigger">
-                  <span className="prompt-model-name">
-                    {providerName} · {modelName}
-                  </span>
-                  {effortText && (
-                    <span className="prompt-model-effort">{effortText}</span>
-                  )}
-                </span>
-              </Tooltip>
-            )}
+            <ContextWindowRing taskId={task.id} />
+            <ModelEffortPicker
+              provider={provider}
+              providerFallbackId={task.provider}
+              models={models}
+              selectedModelId={task.model}
+              selectedEffort={activeEffort}
+              disabled={pickerDisabled}
+              allowProviderSwitch={false}
+              canSwitchModel={canSwitchModel}
+              triggerAriaLabel="切换模型与思考档位"
+              onSelectModel={(nextModel) => void handleSelectModel(nextModel)}
+              onSelectEffort={(nextEffort) =>
+                void handleSelectEffort(nextEffort)
+              }
+            />
           </>
         }
       />

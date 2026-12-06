@@ -72,7 +72,7 @@ AGY_APPROVAL_OK
       "stopReason": "endTurn",
       "usage": {
         "cached": 8022,
-        "input": 12256,
+        "input": 20278,
         "output": 133,
         "reasoning": 69,
       },
@@ -104,7 +104,7 @@ AGY_APPROVAL_OK
       "stopReason": "endTurn",
       "usage": {
         "cached": 8022,
-        "input": 12256,
+        "input": 20278,
         "output": 133,
         "reasoning": 69,
       },
@@ -209,7 +209,7 @@ exports[`transcript reducer > snapshots every shared fixture scenario > agy-file
       "stopReason": "endTurn",
       "usage": {
         "cached": 16167,
-        "input": 14504,
+        "input": 30671,
         "output": 302,
         "reasoning": 91,
       },
@@ -236,7 +236,7 @@ exports[`transcript reducer > snapshots every shared fixture scenario > agy-file
       "stopReason": "endTurn",
       "usage": {
         "cached": 16167,
-        "input": 14504,
+        "input": 30671,
         "output": 302,
         "reasoning": 91,
       },
@@ -371,7 +371,7 @@ for (const env of missing) {
   ],
   "itemsCount": 4,
   "lastActivityText": "本轮完成 · 1.8s",
-  "lastSeq": 13,
+  "lastSeq": 14,
   "latestPlan": [],
   "pendingPermissions": [],
   "session": {
@@ -383,7 +383,7 @@ for (const env of missing) {
   },
   "turns": [
     {
-      "completedAt": 1796364001300,
+      "completedAt": 1796364001400,
       "durationMs": 1820,
       "id": "turn-basic-1",
       "startedAt": 1796364000100,
@@ -543,7 +543,7 @@ Command output:
       "stopReason": "endTurn",
       "usage": {
         "cached": 16406,
-        "input": 14654,
+        "input": 31060,
         "output": 486,
         "reasoning": 183,
       },
@@ -570,7 +570,7 @@ Command output:
       "stopReason": "endTurn",
       "usage": {
         "cached": 16406,
-        "input": 14654,
+        "input": 31060,
         "output": 486,
         "reasoning": 183,
       },
@@ -1654,7 +1654,7 @@ All 12 migrations validated cleanly.
       "stopReason": "endTurn",
       "usage": {
         "cached": 8085,
-        "input": 12333,
+        "input": 20418,
         "output": 146,
         "reasoning": 64,
       },
@@ -1686,7 +1686,7 @@ All 12 migrations validated cleanly.
       "stopReason": "endTurn",
       "usage": {
         "cached": 8085,
-        "input": 12333,
+        "input": 20418,
         "output": 146,
         "reasoning": 64,
       },
@@ -2086,7 +2086,7 @@ Command output:
       "stopReason": "endTurn",
       "usage": {
         "cached": 23364,
-        "input": 18118,
+        "input": 41482,
         "output": 412,
         "reasoning": 115,
       },
@@ -2094,7 +2094,7 @@ Command output:
   ],
   "itemsCount": 16,
   "lastActivityText": "本轮完成 · 6.4s",
-  "lastSeq": 35,
+  "lastSeq": 36,
   "latestPlan": [
     {
       "content": "排查登录入口、类型定义与现有测试",
@@ -2127,14 +2127,14 @@ Command output:
   },
   "turns": [
     {
-      "completedAt": 1796364003500,
+      "completedAt": 1796364003600,
       "durationMs": 6420,
       "id": "turn-tool-1",
       "startedAt": 1796364000100,
       "stopReason": "endTurn",
       "usage": {
         "cached": 23364,
-        "input": 18118,
+        "input": 41482,
         "output": 412,
         "reasoning": 115,
       },

@@ -6,6 +6,7 @@ import {
   useLastActivityText,
   useLatestPlan,
   usePendingPermissions,
+  useTaskContext,
   useTranscript,
   useTranscriptStore,
   useTurns,
@@ -27,12 +28,17 @@ describe("transcript hooks", () => {
         turns: useTurns("task-awaiting"),
         permissions: usePendingPermissions("task-awaiting"),
         activity: useLastActivityText("task-awaiting"),
+        context: useTaskContext("task-awaiting"),
       };
     });
 
     await waitFor(() => {
       expect(result.current.transcript?.ready).toBe(true);
-      expect(result.current.transcript?.lastSeq).toBe(5);
+      expect(result.current.transcript?.lastSeq).toBe(6);
+    });
+    expect(result.current.context.contextWindow).toMatchObject({
+      usedTokens: 143360,
+      contextWindow: 512000,
     });
 
     expect(result.current.turns).toHaveLength(1);
