@@ -14,6 +14,8 @@
 | W4 | 1 | WP-23 | W3 全部合并（M1 已完成） |
 | W5-A | 5 | WP-30、WP-31、WP-32、WP-33、WP-35 | M1 已合并 |
 | W5-B | 1 | WP-34 | WP-30、WP-31 合并后（避免与 WP-31 冲突 session.rs，且需 agy+Codex 双机恢复验收） |
+| W5-C | 1 | WP-36 | M2 全部合并（已完成） |
+| W5-D | 1 | WP-37 | WP-36 已合并（M3 暂缓，优先体验打磨） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -55,6 +57,8 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-33 | `d:\proj\Braid-wp33` | `wp/33-usage` |
 | WP-34 | `d:\proj\Braid-wp34` | `wp/34-resume` |
 | WP-35 | `d:\proj\Braid-wp35` | `wp/35-review` |
+| WP-36 | `d:\proj\Braid-wp36` | `wp/36-ui-codex` |
+| WP-37 | `d:\proj\Braid-wp37` | `wp/37-context-quota-effort` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -668,4 +672,34 @@ W5-A 五个工作包（WP-30、WP-31、WP-32、WP-33、WP-35）均已合并，`C
 4. **空闲回收**：基于 `settings.idle_reclaim_minutes`（为 0 时禁用），后台定时回收超时无活动的活跃会话（调 `session.shutdown()`，任务进入 Disconnected），注意在 `BraidCore::shutdown()` 时优雅取消后台循环。
 5. **并发调度（scheduler.rs）**：同时支持全局上限（读取最新 `settings.max_concurrent_tasks`）与每 Provider 上限（从 `provider_configs` 可选读取 `maxConcurrentTasks`，缺省不额外限制）；超限时新任务或新 prompt 进入 FIFO 队列（状态保持 Starting + 发 `Notice("排队中，前面还有 N 个")`），前序任务完成/取消/失败后自动唤醒队首；取消排队任务时立即出队并置 Cancelled。注意与 WP-31 的 worktree 创建与同目录冲突检测协同工作。
 6. **测试**：离线集成测试用 MockProvider 覆盖全部 5 项能力（重启恢复 + Notice、不支持恢复的上下文摘要降级、崩溃 3 次熔断、空闲回收、上限=2 启动 4 任务按序排队与取消排队）；另加 `#[ignore]` 真机测试验证隔离环境下真实 agy 与 Codex 强杀后重启恢复并接着上下文继续（用便宜模型、临时目录，不要改 Braid 仓库，不要登出账号）。
+```
+
+## 12. W5-D 提示词（M2.5 体验打磨，直接复制）
+
+M3 暂缓，先开 1 个会话做 WP-37，端到端打通「上下文窗口环 + 左下角手动额度环 + 全会话思考档位滑条」。
+
+### WP-37 上下文窗口环、左下角手动额度环、全会话思考档位滑条（工作区 `d:\proj\Braid-wp37`）
+
+```text
+你负责 Braid 项目的工作包 WP-37（上下文窗口环、左下角手动额度环、全会话思考档位滑条）。
+当前工作区是该工作包专用的 git worktree，分支 wp/37-context-quota-effort，已基于最新 main（含 WP-36 极简 UI 重构）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 4、5、6、10 节）、docs/tasks/WP-37-context-quota-effort.md。
+2. 查看两张视觉参考图：docs/ui/ref-context-window.png（Antigravity 上下文窗口卡片参考）与 docs/ui/ref-effort-slider.png（Codex 思考档位滑条弹层参考）。
+3. 阅读相关交接说明与源码：docs/handoff/WP-33.md、docs/handoff/WP-36.md、crates/braid-acp/src/mapper.rs、crates/braid-provider-agy/src/{lib,usage}.rs、crates/braid-provider-codex/src/{lib,mapper}.rs、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/features/usage/、apps/desktop/src/features/composer/。
+4. 用几句话复述目标、契约 v1.3 兼容追加内容、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 允许按任务卡执行契约 v1.3 兼容追加（仅新增 TaskEvent::ContextUpdated 与 task_set_effort 命令，严禁改名或删改任何既有字段），同步更新 docs/contracts/CHANGELOG.md 并运行 pnpm gen:types，确保 protocol-ts check:types 通过。
+- 不推送远端、不合并 main、不改 docs/STATUS.md；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存 4 张界面验收截图到 docs/handoff/assets/wp37-*.png，写 docs/handoff/WP-37.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+1. **缓存命中率口径校准（重要）**：已核实 agy 抓包中 `inputTokens` 是未命中缓存输入（`input + cachedRead + output == total`），而 Codex 抓包中 `inputTokens` 已包含 `cachedInputTokens`。请按任务卡在 `braid-acp/src/mapper.rs::map_turn_usage` 中校准 `TokenUsage.input` 统一语义为「总输入（含 cached）」，并核对现有 agy/codex fixture 快照与单测，确保缓存命中率在 `[0%, 100%]` 且跨厂商精确一致。
+2. **上下文环 vs 额度环彻底分离，均为点击弹出**：
+   - 输入框右下角圆环只展示当前会话上下文窗口占用（`<60%` 正常、`60%–80%` 橙黄、`≥80%` 红），点击弹出上下文详情（占比、used/window、剩余、缓存命中率、本会话累计输入/输出/思考）；悬停不弹出。
+   - 账号额度环移至最左侧 48px 图标轨左下角，点击弹出；**彻底删除 5 分钟自动轮询、启动自动查询和每轮结束自动查询**，只允许用户点击浮层内「刷新」按钮手动查询（保留被动 `usageUpdated` 事件监听）；精简 agy 文案去掉中英重复和英文长句，去掉原生粗滚动条；对 Codex 等第三方网关返回空额度时展示友好提示。
+3. **全会话思考档位滑条**：新建会话页与已有会话共用同一套 ModelEffortPicker；参考 docs/ui/ref-effort-slider.png，当前模型支持档位时点击默认打开滑条视图（大字档位 + `模型名 ›` + 带圆点刻度的分段滑条），点 `模型名 ›` 进模型列表，选完支持档位的模型自动切回滑条微调，已有会话切换档位即时调 `api.taskSetEffort` 持久化到 SQLite 并下发给 agy / Codex 活跃会话。
+4. 视觉与样式严格使用 `styles/tokens.css` 变量，兼顾浅色与深色主题，不要写死硬编码色值。
 ```
