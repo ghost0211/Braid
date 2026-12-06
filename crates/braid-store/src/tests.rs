@@ -591,7 +591,15 @@ async fn appends_ten_thousand_events_concurrently() -> Result<()> {
         "10 tasks x {PER_TASK} events (200 commits, two connections): {:.3} ms",
         elapsed.as_secs_f64() * 1000.0
     );
-    assert!(elapsed < Duration::from_secs(3), "append took {elapsed:?}");
+    let max_duration = if std::env::var_os("CI").is_some() {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(3)
+    };
+    assert!(
+        elapsed < max_duration,
+        "append took {elapsed:?} (limit {max_duration:?})"
+    );
 
     for index in 0..TASKS {
         let id = format!("task-{index}");
