@@ -1,0 +1,243 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0-alpha.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as Pre-release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:INPUT_TAG.Trim()
+          } else {
+            $tag = $env:REF_NAME.Trim()
+          }
+
+          if ($tag -notmatch '^v(?<base>\d+\.\d+\.\d+)(?:-(?<pre>[0-9A-Za-z.-]+))?$') {
+            throw "Invalid release tag '$tag'. Expected format: v<major>.<minor>.<patch> or v<major>.<minor>.<patch>-<prerelease>."
+          }
+
+          $baseVersion = $Matches['base']
+          $preSuffix = $Matches['pre']
+
+          $tauriConf = Get-Content -Raw -Encoding utf8 "apps/desktop/src-tauri/tauri.conf.json" | ConvertFrom-Json
+          $tauriVersion = [string]$tauriConf.version
+          if ($tauriVersion -ne $baseVersion) {
+            throw "Tag base version ($baseVersion) does not match apps/desktop/src-tauri/tauri.conf.json version ($tauriVersion)."
+          }
+
+          $desktopPkg = Get-Content -Raw -Encoding utf8 "apps/desktop/package.json" | ConvertFrom-Json
+          $pkgVersion = [string]$desktopPkg.version
+          if ($pkgVersion -ne $baseVersion) {
+            throw "Tag base version ($baseVersion) does not match apps/desktop/package.json version ($pkgVersion)."
+          }
+
+          $cargoToml = Get-Content -Raw -Encoding utf8 "Cargo.toml"
+          if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"(?<cargoVer>[^"]+)"') {
+            throw "Failed to parse [workspace.package] version from Cargo.toml."
+          }
+          $cargoVersion = $Matches['cargoVer']
+          if ($cargoVersion -ne $baseVersion) {
+            throw "Tag base version ($baseVersion) does not match Cargo.toml workspace version ($cargoVersion)."
+          }
+
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $isPrerelease = if ($env:INPUT_PRERELEASE -eq "true") { "true" } else { "false" }
+            if ($preSuffix -and $isPrerelease -ne "true") {
+              Write-Warning "Tag '$tag' contains prerelease suffix '-$preSuffix', but workflow_dispatch prerelease input was set to false."
+            }
+          } else {
+            $isPrerelease = if ($preSuffix) { "true" } else { "false" }
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "base_version=$baseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated release tag=$tag (base=$baseVersion, prerelease=$isPrerelease)"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run quality gates
+        run: |
+          $ErrorActionPreference = "Stop"
+          pnpm lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --filter @braid/protocol-ts check:types
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows Release NSIS bundle
+        run: pnpm build:bundle
+
+      - name: Prepare release artifacts and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          BASE_VERSION: ${{ steps.meta.outputs.base_version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tag = $env:RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "RELEASE_TAG environment variable is empty."
+          }
+          $nsisDir = "target/release/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly 1 NSIS installer in '$nsisDir', found $($installers.Count)."
+          }
+          $nsisInstaller = $installers[0]
+
+          $desktopExe = "target/release/braid-desktop.exe"
+          if (-not (Test-Path $desktopExe -PathType Leaf)) {
+            throw "Release executable not found at '$desktopExe'."
+          }
+
+          $artifactsDir = "release-artifacts"
+          $stagingRoot = "release-staging"
+          $portableDirName = "Braid-$tag-windows-x64-portable"
+          $portableDir = Join-Path $stagingRoot $portableDirName
+
+          if (Test-Path $artifactsDir) { Remove-Item -Recurse -Force $artifactsDir }
+          if (Test-Path $stagingRoot) { Remove-Item -Recurse -Force $stagingRoot }
+          New-Item -ItemType Directory -Force -Path $artifactsDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          $setupFileName = "Braid-$tag-windows-x64-setup.exe"
+          $setupDest = Join-Path $artifactsDir $setupFileName
+          Copy-Item -Path $nsisInstaller.FullName -Destination $setupDest
+
+          Copy-Item -Path $desktopExe -Destination (Join-Path $portableDir "braid-desktop.exe")
+
+          $portableReadme = @(
+            "Braid $tag (Windows x64 Portable)"
+            "========================================"
+            ""
+            "Usage:"
+            "1. Extract this archive to any writable folder and run braid-desktop.exe."
+            "2. First launch on Windows may trigger a SmartScreen warning because this preview build is unsigned."
+            "   Click 'More info' (更多信息) -> 'Run anyway' (仍要运行) to continue."
+            "3. Application data (SQLite DB and logs) is stored in %APPDATA%\Braid\ by default."
+            "   To run with an isolated data directory, set the BRAID_DATA_DIR environment variable before launching."
+            "4. Braid drives local coding agent CLIs. Make sure 'agy' or 'codex' is installed and logged in on this machine."
+          ) -join "`r`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path $portableDir "README.txt"),
+            $portableReadme + "`r`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          $portableZipName = "Braid-$tag-windows-x64-portable.zip"
+          $portableZipDest = Join-Path $artifactsDir $portableZipName
+          Compress-Archive -Path $portableDir -DestinationPath $portableZipDest -CompressionLevel Optimal
+
+          $hashLines = foreach ($file in @($setupDest, $portableZipDest)) {
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $file
+            "$hash  $name"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path $artifactsDir "SHA256SUMS.txt"),
+            ($hashLines -join "`n") + "`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          $releaseLabel = if ($env:IS_PRERELEASE -eq "true") { "Pre-release 测试版" } else { "正式版" }
+          $releaseNotes = @(
+            "## Windows 安装与使用说明（$releaseLabel）"
+            ""
+            "- **未签名 SmartScreen 提示**：当前版本尚未接入代码签名证书，首次运行安装包或可执行文件时若出现「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
+            "- **每用户免管理员安装**：推荐下载 ``$setupFileName``，默认安装到当前用户目录（``%LOCALAPPDATA%\Braid``），无需管理员权限；也可直接解压 ``$portableZipName`` 运行 ``braid-desktop.exe``。"
+            "- **升级保留历史数据**：任务记录、工作区与日志保存在 ``%APPDATA%\Braid\``，覆盖安装升级不会清空历史数据（如需隔离环境，可设置环境变量 ``BRAID_DATA_DIR``）。"
+            "- **运行前置条件**：Braid 负责本地并行编排外部 Coding Agent，请先在本机安装并登录 ``agy`` 或 ``codex`` CLI，且确保系统具备 WebView2 Runtime（Windows 11 默认内置）。"
+            "- **校验文件完整性**：下载后可对照 ``SHA256SUMS.txt`` 使用 ``certutil -hashfile <文件名> SHA256`` 或 PowerShell ``Get-FileHash`` 核对。"
+            ""
+            "---"
+          ) -join "`n"
+          [System.IO.File]::WriteAllText(
+            (Join-Path $artifactsDir "RELEASE_NOTES.md"),
+            $releaseNotes + "`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          Get-ChildItem -Path $artifactsDir | Format-Table Name, Length -AutoSize
+          Get-Content -Path (Join-Path $artifactsDir "SHA256SUMS.txt")
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Braid ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body_path: release-artifacts/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/Braid-*-windows-x64-setup.exe
+            release-artifacts/Braid-*-windows-x64-portable.zip
+            release-artifacts/SHA256SUMS.txt
