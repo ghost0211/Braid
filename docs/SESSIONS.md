@@ -15,7 +15,8 @@
 | W5-A | 5 | WP-30、WP-31、WP-32、WP-33、WP-35 | M1 已合并 |
 | W5-B | 1 | WP-34 | WP-30、WP-31 合并后（避免与 WP-31 冲突 session.rs，且需 agy+Codex 双机恢复验收） |
 | W5-C | 1 | WP-36 | M2 全部合并（已完成） |
-| W5-D | 1 | WP-37 | WP-36 已合并（M3 暂缓，优先体验打磨） |
+| W5-D | 1 | WP-37 | WP-36 已合并（已完成） |
+| W5-E | 1 | WP-38 | WP-37 已合并（测试版打包与 CI 发布，合入后打首个测试版 tag） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -59,6 +60,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-35 | `d:\proj\Braid-wp35` | `wp/35-review` |
 | WP-36 | `d:\proj\Braid-wp36` | `wp/36-ui-codex` |
 | WP-37 | `d:\proj\Braid-wp37` | `wp/37-context-quota-effort` |
+| WP-38 | `d:\proj\Braid-wp38` | `wp/38-ci-release` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -702,4 +704,32 @@ M3 暂缓，先开 1 个会话做 WP-37，端到端打通「上下文窗口环 +
    - 账号额度环移至最左侧 48px 图标轨左下角，点击弹出；**彻底删除 5 分钟自动轮询、启动自动查询和每轮结束自动查询**，只允许用户点击浮层内「刷新」按钮手动查询（保留被动 `usageUpdated` 事件监听）；精简 agy 文案去掉中英重复和英文长句，去掉原生粗滚动条；对 Codex 等第三方网关返回空额度时展示友好提示。
 3. **全会话思考档位滑条**：新建会话页与已有会话共用同一套 ModelEffortPicker；参考 docs/ui/ref-effort-slider.png，当前模型支持档位时点击默认打开滑条视图（大字档位 + `模型名 ›` + 带圆点刻度的分段滑条），点 `模型名 ›` 进模型列表，选完支持档位的模型自动切回滑条微调，已有会话切换档位即时调 `api.taskSetEffort` 持久化到 SQLite 并下发给 agy / Codex 活跃会话。
 4. 视觉与样式严格使用 `styles/tokens.css` 变量，兼顾浅色与深色主题，不要写死硬编码色值。
+```
+
+## 13. W5-E 提示词（首个测试版打包与 CI 发布，直接复制）
+
+只需开 1 个会话做 WP-38，配好高清图标、NSIS 安装包配置与 GitHub Actions 发布工作流并在本机实测打出一个安装包。完成后由主控合并并等用户确认打 tag（如 `v0.1.0-alpha.1`）触发 CI 发布。
+
+### WP-38 Windows 测试版打包与 GitHub Actions 发布流水线（工作区 `d:\proj\Braid-wp38`）
+
+```text
+你负责 Braid 项目的工作包 WP-38（Windows 测试版打包与 GitHub Actions 发布流水线）。
+当前工作区是该工作包专用的 git worktree，分支 wp/38-ci-release，已基于最新 main（含 WP-37）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-38-ci-release.md。
+2. 查看 apps/desktop/src-tauri/tauri.conf.json、apps/desktop/src-tauri/Cargo.toml、apps/desktop/package.json、根目录 package.json、rust-toolchain.toml 以及 apps/desktop/src-tauri/src/state.rs 的单测（window_config_* 与 should_register_mock）。
+3. 用几句话复述目标、负责范围、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件（icons/**、tauri.conf.json、package.json、.github/workflows/{ci,release}.yml、docs/release.md 及必要的 state.rs 配置断言单测）。
+- 严禁修改任何业务功能代码、协议契约（braid-protocol / packages/protocol-ts / lib/ipc/types.ts）或 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（必须在 Windows 本机实测运行 pnpm build:bundle 打出真实 NSIS .exe 安装包，并用隔离 BRAID_DATA_DIR 冒烟验证 Release 版 braid-desktop.exe），运行 pnpm check 全绿，写 docs/handoff/WP-38.md，最后告诉我分支名、产物验证数据、验收结果摘要和遗留问题。
+
+补充说明：
+- 图标需要是一枚克制、极简、在浅色/深色任务栏都清晰的 Braid 几何编织图标，生成完整的 32/128/256/512 PNG 与多帧 icon.ico，并保存预览图到 docs/handoff/assets/wp38-icon.png。
+- tauri.conf.json 必须保留现有 window 配置（decorations: false、dragDropEnabled: false、minWidth: 720、minHeight: 520），bundle.windows.nsis 设为 currentUser（无需管理员、升级不删 %APPDATA%\Braid\）。
+- 根目录和 apps/desktop 的 build 脚本保持 --no-bundle 以防 pnpm check 变慢；新增 build:bundle 专供打包与 CI Release 使用。
+- release.yml 触发条件支持 push tag `v*`（tag 含 `-` 如 `v0.1.0-alpha.1` 自动标为 prerelease: true）与 workflow_dispatch，产出重命名带版本号的 NSIS setup.exe、便携版 portable.zip 和 SHA256SUMS.txt，并在 Release 正文写明未签名 SmartScreen 提示与数据目录保留说明。
 ```
