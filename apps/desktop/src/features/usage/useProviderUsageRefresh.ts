@@ -1,17 +1,22 @@
 import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 
-const pollIntervalMs = 5 * 60_000;
-const turnCooldownMs = 30_000;
+const inflightSnapshots = new Map<string, ProviderUsage | null>();
+let lastManualRefreshAt: number | null = null;
+const refreshListeners = new Set<() => void>();
 
-function canRefresh(provider: ProviderInfo) {
+function canQueryUsage(provider: ProviderInfo): boolean {
   return provider.status === "ready" && provider.capabilities.usage;
 }
 
-function keepLatestUsage(providerId: string, snapshot: ProviderUsage) {
+function notifyRefreshState(): void {
+  for (const listener of refreshListeners) listener();
+}
+
+function keepLatestUsage(providerId: string, snapshot: ProviderUsage): void {
   useProvidersStore.setState((state) => {
     const current = state.usage[providerId];
     if (
@@ -24,86 +29,110 @@ function keepLatestUsage(providerId: string, snapshot: ProviderUsage) {
   });
 }
 
-/** Keeps sidebar quotas current even when the user is viewing another task. */
+/** Resets module-level manual refresh metadata (used by tests). */
+export function resetManualUsageRefreshState(): void {
+  inflightSnapshots.clear();
+  lastManualRefreshAt = null;
+  notifyRefreshState();
+}
+
+/**
+ * Manually fetches quota snapshots for all ready usage-capable providers.
+ * Never called on timers, startup, or turn completion — strictly user-initiated.
+ */
+export async function refreshAllProviderUsage(): Promise<void> {
+  const { providers, loadUsage, usage } = useProvidersStore.getState();
+  const targets = providers.filter(canQueryUsage);
+  if (targets.length === 0) {
+    lastManualRefreshAt = Date.now();
+    notifyRefreshState();
+    return;
+  }
+
+  await Promise.all(
+    targets.map(async ({ id }) => {
+      if (inflightSnapshots.has(id)) return;
+      inflightSnapshots.set(id, usage[id] ?? null);
+      try {
+        await loadUsage(id);
+        const snapshot = inflightSnapshots.get(id);
+        if (snapshot) keepLatestUsage(id, snapshot);
+      } catch {
+        // Keep previous snapshot or empty state on CLI failure without breaking other providers.
+      } finally {
+        inflightSnapshots.delete(id);
+      }
+    }),
+  );
+
+  lastManualRefreshAt = Date.now();
+  notifyRefreshState();
+}
+
+/** Returns manual refresh trigger, loading state, and last refresh timestamp. */
+export function useManualProviderUsageRefresh() {
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(
+    lastManualRefreshAt,
+  );
+
+  useEffect(() => {
+    const sync = () => setLastRefreshedAt(lastManualRefreshAt);
+    refreshListeners.add(sync);
+    sync();
+    return () => {
+      refreshListeners.delete(sync);
+    };
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refreshAllProviderUsage();
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  return { refreshing, lastRefreshedAt, refreshAll };
+}
+
+/**
+ * Passively listens to `usageUpdated` task events (e.g. Codex `account/rateLimits/updated`)
+ * without ever polling `api.providerUsage` on startup, intervals, or turn completions.
+ */
 export function useProviderUsageRefresh() {
   useEffect(() => {
-    const pending = new Map<string, ProviderUsage | null>();
     let active = true;
-    let lastRefresh = -Infinity;
-    let turnTimer: number | undefined;
-
-    const refresh = (providers: ProviderInfo[]) => {
-      const { loadUsage, usage } = useProvidersStore.getState();
-      for (const { id } of providers) {
-        if (pending.has(id)) continue;
-        lastRefresh = Date.now();
-        pending.set(id, usage[id] ?? null);
-        // The existing store writes the IPC reply before resolving. Keep any
-        // newer snapshot received while that request was in flight.
-        void loadUsage(id)
-          .then(() => {
-            const snapshot = pending.get(id);
-            if (snapshot) keepLatestUsage(id, snapshot);
-          })
-          .catch(() => undefined)
-          .finally(() => pending.delete(id));
-      }
-    };
-
-    const refreshAll = () => {
-      window.clearTimeout(turnTimer);
-      turnTimer = undefined;
-      refresh(useProvidersStore.getState().providers.filter(canRefresh));
-    };
-
-    const stopProviders = useProvidersStore.subscribe((state, previous) => {
-      if (state.providers === previous.providers) return;
-      refresh(
-        state.providers.filter(
-          (provider) =>
-            canRefresh(provider) &&
-            !previous.providers.some(
-              (item) => item.id === provider.id && canRefresh(item),
-            ),
-        ),
-      );
-    });
 
     const stopEvents = api.onTaskEvent(({ taskId, event }) => {
-      if (event.type === "turnCompleted") {
-        const wait = lastRefresh + turnCooldownMs - Date.now();
-        if (wait <= 0) refreshAll();
-        else turnTimer ??= window.setTimeout(refreshAll, wait);
-      }
-      if (event.type === "usageUpdated") {
-        const receive = (providerId: string) => {
-          if (!active) return;
-          const snapshot = pending.get(providerId);
-          if (snapshot && snapshot.fetchedAt > event.usage.fetchedAt) return;
-          if (pending.has(providerId)) pending.set(providerId, event.usage);
-          keepLatestUsage(providerId, event.usage);
-        };
-        const task = useTasksStore
-          .getState()
-          .tasks.find((item) => item.id === taskId);
-        if (task) receive(task.provider);
-        else {
-          void api
-            .taskGet(taskId)
-            .then(({ provider }) => receive(provider))
-            .catch(() => undefined);
+      if (event.type !== "usageUpdated") return;
+      const receive = (providerId: string) => {
+        if (!active) return;
+        const snapshot = inflightSnapshots.get(providerId);
+        if (snapshot && snapshot.fetchedAt > event.usage.fetchedAt) return;
+        if (inflightSnapshots.has(providerId)) {
+          inflightSnapshots.set(providerId, event.usage);
         }
+        keepLatestUsage(providerId, event.usage);
+      };
+
+      const task = useTasksStore
+        .getState()
+        .tasks.find((item) => item.id === taskId);
+      if (task) {
+        receive(task.provider);
+      } else {
+        void api
+          .taskGet(taskId)
+          .then(({ provider }) => receive(provider))
+          .catch(() => undefined);
       }
     });
 
-    refreshAll();
-    const poll = window.setInterval(refreshAll, pollIntervalMs);
     return () => {
       active = false;
       stopEvents();
-      stopProviders();
-      window.clearTimeout(turnTimer);
-      window.clearInterval(poll);
     };
   }, []);
 }

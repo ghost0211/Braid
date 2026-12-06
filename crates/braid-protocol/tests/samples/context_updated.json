@@ -1,0 +1,18 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 19,
+  "ts": 1796364000180,
+  "turnId": "01JEN8W4BR5Z2TKCGAPTSVNC9J",
+  "event": {
+    "type": "contextUpdated",
+    "usedTokens": 13736,
+    "contextWindow": 475000,
+    "instructionsTokens": 21800,
+    "lastUsage": {
+      "input": 13619,
+      "output": 117,
+      "cached": 9600,
+      "reasoning": 42
+    }
+  }
+}

@@ -164,6 +164,15 @@ fn replays_recorded_codex_qa_fixture() {
     );
     assert!(out.events.iter().any(|e| matches!(
         e,
+        TaskEvent::ContextUpdated {
+            used_tokens: 12866,
+            context_window: 475000,
+            last_usage: Some(u),
+            ..
+        } if u.input == 12861 && u.output == 5
+    )));
+    assert!(out.events.iter().any(|e| matches!(
+        e,
         TaskEvent::TurnCompleted {
             stop_reason: StopReason::EndTurn,
             usage: Some(u),

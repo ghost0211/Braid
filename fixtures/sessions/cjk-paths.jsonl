@@ -15,4 +15,4 @@
 {"delayMs":35,"event":{"type":"messageDelta","itemId":"msg-cjk-1","text":"已完成中文与空格路径操作验证：\n\n1. 已将 `文档/设计 规范/说明 文档.txt` 第 2 行的 `状态=草稿` 修改为 `状态=已完成`。\n"}}
 {"delayMs":35,"event":{"type":"messageDelta","itemId":"msg-cjk-1","text":"2. 已将 `旧 文件/草稿 记录.md` 重命名为 `文档/设计 规范/归档 记录.md`。\n3. 终端 UTF-8 输出：`中文输出验证_OK_🚀`。"}}
 {"delayMs":20,"event":{"type":"messageDone","itemId":"msg-cjk-1"}}
-{"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-cjk-1","stopReason":"endTurn","usage":{"input":14654,"output":486,"cached":16406,"reasoning":183},"durationMs":2310}}
+{"delayMs":20,"event":{"type":"turnCompleted","turnId":"turn-cjk-1","stopReason":"endTurn","usage":{"input":31060,"output":486,"cached":16406,"reasoning":183},"durationMs":2310}}

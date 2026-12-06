@@ -1,14 +1,8 @@
-import type { ApprovalPolicy, Effort } from "@braid/protocol-ts";
+import type { ApprovalPolicy, Effort, ModelInfo } from "@braid/protocol-ts";
 import { Check, Folder, FolderPlus, MessageSquare } from "lucide-react";
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
-import {
-  DropdownMenu,
-  Popover,
-  ProviderDot,
-  Switch,
-  Tooltip,
-} from "../../components/ui";
+import { DropdownMenu, Switch } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -19,14 +13,12 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
-import { ProviderUsageRing } from "../usage/ProviderUsageIndicator";
+import { ContextWindowRing } from "../usage/ContextWindowRing";
+import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
+  alignEffortForModel,
   approvalLabels,
   approvalOptions,
-  effortLabels,
-  effortShortLabels,
-  providerLabel,
-  providerUnavailable,
   useProviderModels,
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
@@ -63,10 +55,9 @@ export function NewTaskView() {
   const [error, setError] = useState("");
   const [providerId, setProviderId] = useState<string>();
   const [modelId, setModelId] = useState<string>();
-  const [effort, setEffort] = useState<Effort>();
+  const [effort, setEffort] = useState<Effort | null>(null);
   const [approval, setApproval] = useState<ApprovalPolicy>();
   const [worktree, setWorktree] = useState(false);
-  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
 
   const ready = providers.filter(({ status }) => status === "ready");
   const provider =
@@ -92,7 +83,18 @@ export function NewTaskView() {
     }
     setProviderId(undefined);
     setModelId(undefined);
-    setEffort(undefined);
+    setEffort(null);
+  }
+
+  function handleSelectProvider(nextProviderId: string) {
+    setProviderId(nextProviderId);
+    setModelId(undefined);
+    setEffort(null);
+  }
+
+  function handleSelectModel(nextModel: ModelInfo) {
+    setModelId(nextModel.id);
+    setEffort(alignEffortForModel(activeEffort, nextModel));
   }
 
   async function submit(next: PromptDraft, keepOpen: boolean) {
@@ -132,9 +134,6 @@ export function NewTaskView() {
     }
   }
 
-  const providerName = provider ? providerLabel(provider) : "未就绪";
-  const modelName = model?.displayName ?? "默认模型";
-  const effortText = activeEffort ? effortShortLabels[activeEffort] : null;
   const policyLabel = approvalLabels[policy];
 
   return (
@@ -271,149 +270,21 @@ export function NewTaskView() {
           }
           rightControls={
             <>
-              <ProviderUsageRing activeProviderId={provider?.id} />
-              <Popover.Root
-                open={modelPopoverOpen}
-                onOpenChange={setModelPopoverOpen}
-              >
-                <Popover.Trigger asChild>
-                  <button
-                    type="button"
-                    className="prompt-ghost-trigger prompt-model-trigger"
-                    aria-label="选择 Provider 与模型"
-                    disabled={pending || providers.length === 0}
-                  >
-                    <span className="prompt-model-name">
-                      {providerName} · {modelName}
-                    </span>
-                    {effortText && (
-                      <span className="prompt-model-effort">{effortText}</span>
-                    )}
-                  </button>
-                </Popover.Trigger>
-                <Popover.Content
-                  align="end"
-                  side="top"
-                  sideOffset={8}
-                  className="composer-model-popover"
-                >
-                  <div className="composer-model-section">
-                    <div className="composer-model-section-title">Provider</div>
-                    <div className="composer-provider-list">
-                      {providers.map((choice) => {
-                        const reason = providerUnavailable(choice);
-                        const label = providerLabel(choice);
-                        const active = choice.id === provider?.id;
-                        const btn = (
-                          <button
-                            type="button"
-                            key={choice.id}
-                            className="composer-model-option"
-                            aria-pressed={active}
-                            aria-disabled={Boolean(reason) || pending}
-                            aria-label={reason ? `${label}，${reason}` : label}
-                            onClick={() => {
-                              if (pending || reason || active) return;
-                              setProviderId(choice.id);
-                              setModelId(undefined);
-                              setEffort(undefined);
-                            }}
-                          >
-                            <ProviderDot
-                              provider={choice.id}
-                              muted={Boolean(reason)}
-                            />
-                            <span>{label}</span>
-                            {reason ? (
-                              <small className="composer-option-muted">
-                                {choice.status === "notLoggedIn"
-                                  ? "未登录"
-                                  : choice.status === "notInstalled"
-                                    ? "未安装"
-                                    : "不可用"}
-                              </small>
-                            ) : (
-                              active && (
-                                <Check
-                                  size={13}
-                                  className="prompt-menu-check"
-                                />
-                              )
-                            )}
-                          </button>
-                        );
-                        return reason ? (
-                          <Tooltip key={choice.id} content={reason} side="left">
-                            {btn}
-                          </Tooltip>
-                        ) : (
-                          btn
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {models.length > 0 && (
-                    <div className="composer-model-section">
-                      <div className="composer-model-section-title">模型</div>
-                      <div className="composer-model-list">
-                        {models.map((item) => {
-                          const active = item.id === model?.id;
-                          return (
-                            <button
-                              type="button"
-                              key={item.id}
-                              className="composer-model-option"
-                              aria-pressed={active}
-                              onClick={() => {
-                                setModelId(item.id);
-                                setEffort(undefined);
-                              }}
-                            >
-                              <span>{item.displayName}</span>
-                              {active && (
-                                <Check
-                                  size={13}
-                                  className="prompt-menu-check"
-                                />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {Boolean(model?.efforts.length) && (
-                    <div className="composer-model-section">
-                      <div className="composer-model-section-title">
-                        思考强度
-                      </div>
-                      <div className="composer-effort-pills">
-                        <button
-                          type="button"
-                          className="composer-effort-pill"
-                          aria-pressed={activeEffort === null}
-                          onClick={() => setEffort(undefined)}
-                        >
-                          默认
-                        </button>
-                        {(model?.efforts ?? []).map((value) => (
-                          <button
-                            type="button"
-                            key={value}
-                            className="composer-effort-pill"
-                            aria-pressed={activeEffort === value}
-                            onClick={() => setEffort(value)}
-                          >
-                            {effortLabels[value]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </Popover.Content>
-              </Popover.Root>
+              <ContextWindowRing />
+              <ModelEffortPicker
+                providers={providers}
+                provider={provider}
+                models={models}
+                selectedModelId={model?.id}
+                selectedEffort={activeEffort}
+                disabled={pending}
+                allowProviderSwitch
+                canSwitchModel
+                triggerAriaLabel="选择 Provider 与模型"
+                onSelectProvider={handleSelectProvider}
+                onSelectModel={handleSelectModel}
+                onSelectEffort={setEffort}
+              />
             </>
           }
         />

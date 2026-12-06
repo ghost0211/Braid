@@ -4,6 +4,7 @@ import type {
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiffStats,
+  Effort,
   FileChangeKind,
   FileDiff,
   FileDiffSummary,
@@ -1273,6 +1274,13 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const task = requireTask(taskId);
       task.mode = value;
       emitTaskEvent(task, null, { type: "modeChanged", mode: value });
+      emitTaskUpdated(task);
+    },
+
+    taskSetEffort: async (taskId, effort: Effort | null) => {
+      const task = requireTask(taskId);
+      task.effort = effort;
+      task.updatedAt = Date.now();
       emitTaskUpdated(task);
     },
 

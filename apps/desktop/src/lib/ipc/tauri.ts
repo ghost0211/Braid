@@ -70,6 +70,8 @@ export const tauriApi: BraidApi = {
   taskCancel: (taskId) => invoke("task_cancel", { taskId }),
   taskSetModel: (taskId, value) => invoke("task_set_model", { taskId, value }),
   taskSetMode: (taskId, value) => invoke("task_set_mode", { taskId, value }),
+  taskSetEffort: (taskId, effort) =>
+    invoke("task_set_effort", { taskId, effort }),
   taskUpdate: (taskId, patch) => invoke("task_update", { taskId, patch }),
   taskDelete: (taskId) => invoke("task_delete", { taskId }),
   taskRetry: (taskId) => invoke("task_retry", { taskId }),

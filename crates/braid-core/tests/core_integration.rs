@@ -1403,3 +1403,177 @@ async fn recovers_interrupted_tasks_and_handles_idle_error_as_disconnected() {
 
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn task_set_effort_forwards_to_live_session_broadcasts_and_persists_across_restart() {
+    use braid_protocol::Effort;
+    use std::sync::Mutex as StdMutex;
+
+    struct EffortRecordingSession {
+        id: String,
+        recorded: Arc<StdMutex<Vec<Option<Effort>>>>,
+    }
+
+    #[async_trait]
+    impl ProviderSession for EffortRecordingSession {
+        fn provider_session_id(&self) -> &str {
+            &self.id
+        }
+        async fn prompt(&self, _turn_id: TurnId, _content: Vec<ContentBlock>) -> Result<()> {
+            Ok(())
+        }
+        async fn cancel(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn set_model(&self, _model: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn set_mode(&self, _mode: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
+            self.recorded.lock().unwrap().push(effort);
+            Ok(())
+        }
+        async fn respond_permission(&self, _request_id: &str, _option_id: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn shutdown(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct EffortRecordingProvider {
+        recorded: Arc<StdMutex<Vec<Option<Effort>>>>,
+    }
+
+    #[async_trait]
+    impl Provider for EffortRecordingProvider {
+        fn id(&self) -> ProviderId {
+            "effort-mock".into()
+        }
+        fn display_name(&self) -> &str {
+            "Effort Mock"
+        }
+        async fn probe(&self) -> ProviderInfo {
+            ProviderInfo {
+                id: self.id(),
+                display_name: self.display_name().into(),
+                status: ProviderStatus::Ready,
+                version: Some("1.0.0".into()),
+                executable: None,
+                capabilities: ProviderCapabilities {
+                    load_session: true,
+                    set_model: true,
+                    set_mode: true,
+                    images: false,
+                    slash_commands: false,
+                    plan: false,
+                    usage: false,
+                },
+                status_detail: None,
+            }
+        }
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![ModelInfo {
+                id: "effort-model".into(),
+                display_name: "Effort Model".into(),
+                efforts: vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh],
+                is_default: true,
+            }])
+        }
+        async fn usage(&self) -> Result<Option<ProviderUsage>> {
+            Ok(None)
+        }
+        async fn start(
+            &self,
+            _spec: SessionSpec,
+            sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            sink.emit(
+                None,
+                TaskEvent::SessionStarted {
+                    provider_session_id: "effort-sess-1".into(),
+                    models: vec![],
+                    modes: vec![],
+                    current_model: Some("effort-model".into()),
+                    current_mode: None,
+                },
+            );
+            Ok(Box::new(EffortRecordingSession {
+                id: "effort-sess-1".into(),
+                recorded: Arc::clone(&self.recorded),
+            }))
+        }
+        async fn resume(
+            &self,
+            spec: SessionSpec,
+            _provider_session_id: &str,
+            sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            self.start(spec, sink).await
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let ws_dir = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let recorded = Arc::new(StdMutex::new(Vec::new()));
+
+    let task_id = {
+        let store = Store::open_in(&data_dir).await.unwrap();
+        let core = BraidCore::with_git(store, None);
+        core.register_provider(Arc::new(EffortRecordingProvider {
+            recorded: Arc::clone(&recorded),
+        }));
+        let ws = core.workspace_add(ws_dir.to_str().unwrap()).await.unwrap();
+        let mut rx = core.subscribe();
+        let task = core
+            .task_create(create_task_input(
+                &ws.id,
+                "effort-mock",
+                ApprovalPolicy::Ask,
+                Vec::new(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(task.effort, None);
+
+        core.task_set_effort(&task.id, Some(Effort::XHigh))
+            .await
+            .unwrap();
+        let mut saw_xhigh = false;
+        while let Ok(ev) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            if let Ok(CoreEvent::TaskUpdated(updated)) = ev
+                && updated.id == task.id
+                && updated.effort == Some(Effort::XHigh)
+            {
+                saw_xhigh = true;
+                break;
+            }
+        }
+        assert!(saw_xhigh, "TaskUpdated with effort=XHigh must be broadcast");
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().effort,
+            Some(Effort::XHigh)
+        );
+        assert_eq!(*recorded.lock().unwrap(), vec![Some(Effort::XHigh)]);
+
+        core.shutdown().await;
+        task.id
+    };
+
+    // Reopen SQLite after simulated restart -> effort=XHigh persists.
+    let store = Store::open_in(&data_dir).await.unwrap();
+    let core = BraidCore::with_git(store, None);
+    assert_eq!(
+        core.task_get(&task_id).await.unwrap().effort,
+        Some(Effort::XHigh)
+    );
+
+    // Clearing back to None also persists even without a live session.
+    core.task_set_effort(&task_id, None).await.unwrap();
+    assert_eq!(core.task_get(&task_id).await.unwrap().effort, None);
+    core.shutdown().await;
+}

@@ -246,7 +246,7 @@ describe("WP-20 Right Panel", () => {
 
     expect(await screen.findByText("agy-session-seed-1")).toBeTruthy();
     expect(screen.getByText("gemini-4-neon")).toBeTruthy();
-    expect(screen.getByText("18,118")).toBeTruthy();
+    expect(screen.getByText("41,482")).toBeTruthy();
     expect(screen.getByText("412")).toBeTruthy();
     expect(
       screen.getByText(

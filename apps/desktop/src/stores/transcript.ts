@@ -15,7 +15,7 @@ import type {
   ToolOutput,
   ToolStatus,
 } from "@braid/protocol-ts";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { api } from "../lib/ipc";
 
@@ -142,6 +142,28 @@ export interface TranscriptSession {
   currentMode: string | null;
 }
 
+export interface ContextWindowSnapshot {
+  usedTokens: number;
+  contextWindow: number;
+  instructionsTokens: number | null;
+  lastUsage: TokenUsage | null;
+}
+
+export interface SessionTokenTotals {
+  totalInput: number;
+  totalCached: number;
+  totalOutput: number;
+  totalReasoning: number;
+}
+
+export interface TaskContextSummary {
+  contextWindow: ContextWindowSnapshot | null;
+  totalInput: number;
+  totalCached: number;
+  totalOutput: number;
+  totalReasoning: number;
+}
+
 export interface TranscriptState {
   taskId: string;
   items: TranscriptItem[];
@@ -152,6 +174,8 @@ export interface TranscriptState {
   latestPlan: PlanEntry[];
   pendingPermissions: PendingPermissionItem[];
   session: TranscriptSession;
+  contextWindow: ContextWindowSnapshot | null;
+  tokenTotals: SessionTokenTotals;
   lastActivityText: string;
   loading: boolean;
   ready: boolean;
@@ -172,6 +196,13 @@ const EMPTY_SESSION: TranscriptSession = {
   currentMode: null,
 };
 
+const EMPTY_TOKEN_TOTALS: SessionTokenTotals = {
+  totalInput: 0,
+  totalCached: 0,
+  totalOutput: 0,
+  totalReasoning: 0,
+};
+
 function emptyState(taskId: string): TranscriptState {
   return {
     taskId,
@@ -183,6 +214,8 @@ function emptyState(taskId: string): TranscriptState {
     latestPlan: [],
     pendingPermissions: [],
     session: EMPTY_SESSION,
+    contextWindow: null,
+    tokenTotals: EMPTY_TOKEN_TOTALS,
     lastActivityText: "",
     loading: false,
     ready: false,
@@ -205,6 +238,8 @@ function cloneForFold(state: TranscriptState): TranscriptState {
     latestPlan: [...state.latestPlan],
     pendingPermissions: [...state.pendingPermissions],
     session: { ...state.session },
+    contextWindow: state.contextWindow ? { ...state.contextWindow } : null,
+    tokenTotals: { ...state.tokenTotals },
   };
 }
 
@@ -333,6 +368,22 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         usage: event.usage,
         durationMs: event.durationMs,
       });
+      if (event.usage) {
+        state.tokenTotals = {
+          totalInput: state.tokenTotals.totalInput + event.usage.input,
+          totalCached:
+            state.tokenTotals.totalCached + (event.usage.cached ?? 0),
+          totalOutput: state.tokenTotals.totalOutput + event.usage.output,
+          totalReasoning:
+            state.tokenTotals.totalReasoning + (event.usage.reasoning ?? 0),
+        };
+        if (state.contextWindow) {
+          state.contextWindow = {
+            ...state.contextWindow,
+            lastUsage: event.usage,
+          };
+        }
+      }
       const turnLabel =
         event.stopReason === "cancelled"
           ? "本轮已取消"
@@ -550,6 +601,15 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "usageUpdated": {
+      break;
+    }
+    case "contextUpdated": {
+      state.contextWindow = {
+        usedTokens: event.usedTokens,
+        contextWindow: event.contextWindow,
+        instructionsTokens: event.instructionsTokens ?? null,
+        lastUsage: event.lastUsage ?? state.contextWindow?.lastUsage ?? null,
+      };
       break;
     }
     case "error": {
@@ -933,5 +993,28 @@ export function useCurrentMode(
   useTranscriptState(taskId);
   return useTranscriptStore(
     (store) => store.tasks[taskId ?? ""]?.session.currentMode ?? null,
+  );
+}
+
+/** Latest context window occupancy snapshot and cumulative session token stats. */
+export function useTaskContext(
+  taskId: string | null | undefined,
+): TaskContextSummary {
+  useTranscriptState(taskId);
+  const contextWindow = useTranscriptStore(
+    (store) => store.tasks[taskId ?? ""]?.contextWindow ?? null,
+  );
+  const tokenTotals = useTranscriptStore(
+    (store) => store.tasks[taskId ?? ""]?.tokenTotals ?? EMPTY_TOKEN_TOTALS,
+  );
+  return useMemo(
+    () => ({
+      contextWindow,
+      totalInput: tokenTotals.totalInput,
+      totalCached: tokenTotals.totalCached,
+      totalOutput: tokenTotals.totalOutput,
+      totalReasoning: tokenTotals.totalReasoning,
+    }),
+    [contextWindow, tokenTotals],
   );
 }

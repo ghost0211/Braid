@@ -38,6 +38,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_cancel,
         task::task_set_model,
         task::task_set_mode,
+        task::task_set_effort,
         task::task_update,
         task::task_delete,
         task::task_retry,

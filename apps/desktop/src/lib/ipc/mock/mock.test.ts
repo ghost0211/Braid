@@ -568,4 +568,20 @@ describe("createMockApi", () => {
     await done;
     await api.taskDelete(scratchTask.id);
   });
+
+  test("taskSetEffort updates task effort, supports clearing to null, and notifies listeners", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const updates: Array<string | null> = [];
+    const unsub = api.onTaskUpdated((task) => {
+      if (task.id === "task-idle-unread") updates.push(task.effort);
+    });
+
+    await api.taskSetEffort("task-idle-unread", "xHigh");
+    expect((await api.taskGet("task-idle-unread")).effort).toBe("xHigh");
+
+    await api.taskSetEffort("task-idle-unread", null);
+    expect((await api.taskGet("task-idle-unread")).effort).toBeNull();
+    expect(updates).toEqual(["xHigh", null]);
+    unsub();
+  });
 });

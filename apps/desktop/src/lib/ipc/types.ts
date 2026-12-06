@@ -3,6 +3,7 @@ import type {
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
+  Effort,
   FileDiff,
   FileDiffSummary,
   FileReadResult,
@@ -83,6 +84,7 @@ export interface BraidApi {
   taskCancel(taskId: TaskId): Promise<void>;
   taskSetModel(taskId: TaskId, value: string): Promise<void>;
   taskSetMode(taskId: TaskId, value: string): Promise<void>;
+  taskSetEffort(taskId: TaskId, effort: Effort | null): Promise<void>;
   taskUpdate(taskId: TaskId, patch: TaskPatch): Promise<Task>;
   taskDelete(taskId: TaskId): Promise<void>;
   taskRetry(taskId: TaskId): Promise<void>;

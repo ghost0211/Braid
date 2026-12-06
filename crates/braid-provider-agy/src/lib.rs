@@ -27,7 +27,8 @@ use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPo
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
 use braid_protocol::{
-    ApprovalPolicy, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage, TaskEvent,
+    ApprovalPolicy, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
+    TaskEvent,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -369,6 +370,26 @@ impl AcpFlavor for AgyFlavor {
                 .await
                 .map(|_| ()),
         }
+    }
+
+    async fn set_effort(
+        &self,
+        conn: &AcpConnection,
+        session_id: &str,
+        effort: Option<Effort>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return Ok(());
+        };
+        let level = effort_to_agy_value(&effort);
+        debug!(
+            session_id = %session_id,
+            thought_level = %level,
+            "Updating agy session thought_level"
+        );
+        conn.set_config_option(session_id, "thought_level", level)
+            .await
+            .map(|_| ())
     }
 
     fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {

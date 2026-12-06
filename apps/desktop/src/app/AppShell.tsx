@@ -22,6 +22,7 @@ import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
 import { SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
+import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
 import { useApprovalsStore } from "../stores/approvals";
 import { useTasksStore } from "../stores/tasks";
@@ -182,6 +183,9 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             />
           </button>
         </Tooltip>
+      </div>
+      <div className="app-rail-footer">
+        <AccountQuotaRing />
       </div>
     </nav>
   );

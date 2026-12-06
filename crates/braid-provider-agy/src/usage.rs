@@ -97,13 +97,9 @@ fn parse_usage(bytes: &[u8], fetched_at: i64) -> serde_json::Result<ProviderUsag
     let mut items = Vec::new();
     for group in response.command.data.groups {
         for bucket in group.buckets {
-            let window = match bucket.window.as_str() {
-                "weekly" => "每周",
-                "5h" => "5 小时",
-                other => other,
-            };
+            let label = format_usage_label(&group.name, &bucket.name, &bucket.window);
             items.push(UsageItem {
-                label: format!("{} · {} · {window}", group.name, bucket.name),
+                label,
                 used_percent: bucket
                     .remaining_fraction
                     .map(|remaining| ((1.0 - remaining) * 100.0).clamp(0.0, 100.0) as f32),
@@ -113,6 +109,122 @@ fn parse_usage(bytes: &[u8], fetched_at: i64) -> serde_json::Result<ProviderUsag
         }
     }
     Ok(ProviderUsage { items, fetched_at })
+}
+
+fn format_window_label(window: &str) -> &str {
+    match window.trim() {
+        "weekly" => "每周",
+        "5h" => "5 小时",
+        "daily" => "每日",
+        other => other,
+    }
+}
+
+fn strip_ascii_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> &'a str {
+    let trimmed = text.trim();
+    let prefix = prefix.trim();
+    if prefix.is_empty() || trimmed.len() < prefix.len() {
+        return trimmed;
+    }
+    if trimmed.is_char_boundary(prefix.len())
+        && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        trimmed[prefix.len()..]
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '·' | '-' | ':' | '/'))
+    } else {
+        trimmed
+    }
+}
+
+fn is_redundant_window_token(token: &str, window: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower == window.trim().to_ascii_lowercase()
+        || matches!(
+            lower.as_str(),
+            "weekly"
+                | "week"
+                | "5h"
+                | "5hr"
+                | "5"
+                | "hour"
+                | "hours"
+                | "daily"
+                | "day"
+                | "hourly"
+                | "limit"
+                | "limits"
+                | "remaining"
+                | "quota"
+                | "window"
+                | "usage"
+                | "rolling"
+                | "short"
+                | "term"
+                | "long"
+        )
+}
+
+fn strip_trailing_limit_phrases(mut text: &str) -> &str {
+    const SUFFIXES: &[&str] = &[
+        "limit remaining",
+        "quota remaining",
+        "usage remaining",
+        "remaining",
+        "limit",
+        "limits",
+    ];
+    loop {
+        let trimmed = text
+            .trim()
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '·' | '-' | ':' | '/'));
+        let lower = trimmed.to_ascii_lowercase();
+        let mut stripped = None;
+        for suffix in SUFFIXES {
+            if lower.ends_with(suffix) {
+                let cut = trimmed.len() - suffix.len();
+                if cut == 0 || !trimmed.as_bytes()[cut - 1].is_ascii_alphanumeric() {
+                    stripped = Some(trimmed[..cut].trim());
+                    break;
+                }
+            }
+        }
+        match stripped {
+            Some(next) => text = next,
+            None => return trimmed,
+        }
+    }
+}
+
+fn format_usage_label(group_name: &str, bucket_name: &str, window: &str) -> String {
+    let group = group_name.trim();
+    let window_label = format_window_label(window);
+    let rest = strip_ascii_prefix_ignore_case(bucket_name, group);
+
+    let tokens: Vec<&str> = rest
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let extra = if tokens.is_empty()
+        || tokens
+            .iter()
+            .all(|token| is_redundant_window_token(token, window))
+    {
+        ""
+    } else {
+        strip_trailing_limit_phrases(rest)
+    };
+
+    let mut parts = Vec::with_capacity(3);
+    if !group.is_empty() {
+        parts.push(group);
+    }
+    if !extra.is_empty() && !extra.eq_ignore_ascii_case(window_label) {
+        parts.push(extra);
+    }
+    if !window_label.is_empty() {
+        parts.push(window_label);
+    }
+    parts.join(" · ")
 }
 
 // Handles the RFC 3339 form of ISO 8601 used by agy, including explicit offsets.
@@ -231,6 +343,36 @@ mod tests {
         assert_eq!(
             usage.items[2].detail.as_deref(),
             Some("Quota bucket 1 in group 2")
+        );
+    }
+
+    #[test]
+    fn compacts_redundant_english_limit_and_window_labels() {
+        let usage = parse_usage(
+            br#"{"command":{"data":{"groups":[
+                {"name":"Gemini","buckets":[
+                    {"name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.7},
+                    {"name":"Gemini 5-Hour Limit Remaining","window":"5h","remaining_fraction":0.9}
+                ]},
+                {"name":"Claude / GPT","buckets":[
+                    {"name":"Claude / GPT Weekly Limit Remaining","window":"weekly","remaining_fraction":0.4},
+                    {"name":"5h Limit Remaining","window":"5h","remaining_fraction":0.85},
+                    {"name":"Pro Limit Remaining","window":"5h","remaining_fraction":0.5}
+                ]}
+            ]}}}"#,
+            100,
+        )
+        .unwrap();
+        let labels: Vec<&str> = usage.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Gemini · 每周",
+                "Gemini · 5 小时",
+                "Claude / GPT · 每周",
+                "Claude / GPT · 5 小时",
+                "Claude / GPT · Pro · 5 小时",
+            ]
         );
     }
 

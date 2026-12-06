@@ -599,12 +599,13 @@ impl CodexSession {
         Ok(conn)
     }
 
-    /// Updates the reasoning effort used on subsequent turns for this session.
-    pub async fn set_effort(&self, effort: Effort) -> Result<()> {
+    /// Updates the reasoning effort used on subsequent turns for this session
+    /// (`None` clears the override back to the model default).
+    pub async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
         let conn = self.connection()?;
         let update_params = {
             let mut rt = self.runtime.lock();
-            rt.effort = Some(effort);
+            rt.effort = effort;
             build_settings_update_params(&self.thread_id, &rt)
         };
         if let Err(err) = conn
@@ -831,6 +832,10 @@ impl ProviderSession for CodexSession {
         Ok(())
     }
 
+    async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
+        CodexSession::set_effort(self, effort).await
+    }
+
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()> {
         let conn = self.connection()?;
         conn.respond_approval(&self.thread_id, request_id, option_id)
@@ -940,6 +945,8 @@ fn build_settings_update_params(thread_id: &str, rt: &SessionRuntimeSettings) ->
             "effort".to_string(),
             Value::String(effort_to_codex_value(effort).to_string()),
         );
+    } else {
+        map.insert("effort".to_string(), Value::Null);
     }
     if let Some(collab) = build_collaboration_mode_json(rt) {
         map.insert("collaborationMode".to_string(), collab);

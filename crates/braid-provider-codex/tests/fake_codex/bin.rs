@@ -402,8 +402,12 @@ async fn main() {
                         rec.model = m.to_string();
                         updated_model = Some(m.to_string());
                     }
-                    if let Some(e) = params.get("effort").and_then(Value::as_str) {
-                        rec.effort = e.to_string();
+                    if let Some(effort_val) = params.get("effort") {
+                        if let Some(e) = effort_val.as_str() {
+                            rec.effort = e.to_string();
+                        } else if effort_val.is_null() {
+                            rec.effort = "default".to_string();
+                        }
                     }
                     if let Some(p) = params.get("approvalPolicy").and_then(Value::as_str) {
                         rec.approval_policy = p.to_string();
@@ -798,6 +802,7 @@ async fn run_turn(
             "threadId": tid,
             "turnId": codex_turn_id,
             "tokenUsage": {
+                "modelContextWindow": 475000,
                 "total": {
                     "totalTokens": tot_in + tot_out,
                     "inputTokens": tot_in,

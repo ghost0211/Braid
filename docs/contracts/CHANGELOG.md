@@ -35,3 +35,15 @@
 - 看板需要在对话记录尚未载入时显示最近进度。IPC 的 `Task` 追加可缺省、可空的 `lastActivity` 文本。Rust 在扁平化的 `TaskSnapshot` 中提供该字段，缺省反序列化为 `None`。
 - 新增 `SearchHit { taskId, taskTitle, seq, snippet }` 与 `task_search(query, workspaceId?, limit?) -> SearchHit[]`。标题命中的 `seq` 为 null，内容命中的 `seq` 为用户提示或 agent 消息首个事件的序号。默认 30 条，上限 100 条。
 - 影响 WP-10 的持久化、WP-14 的 Tauri 桥接、WP-15 的命令面板和 WP-32 的看板。Rust、生成的 TypeScript 绑定与前端 mock 同步更新。
+
+## v1.3 · 2026-12-06 · WP-37（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加会话上下文窗口事件与运行中思考档位调整命令，不修改或删除任何既有字段与命令语义。
+
+- **动机**：在输入框展示当前会话实时上下文窗口占用与缓存命中率，并在任意已有会话中实时调整思考档位且持久化到 SQLite。
+- **新增事件（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `TaskEvent::ContextUpdated { usedTokens, contextWindow, instructionsTokens?, lastUsage? }`。
+  - 明确既有 `TokenUsage.input` 统一口径为**总输入 tokens（含 cached）**，确保跨厂商（`agy` 与 `codex`）的缓存命中率 `cached / input` 恒在 `[0, 1]` 且口径一致。
+- **新增 IPC Command**：
+  - `task_set_effort(taskId: TaskId, effort: Effort | null) -> ()`（TS 方法名 `taskSetEffort`）。
+- **影响的工作包**：WP-37、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。

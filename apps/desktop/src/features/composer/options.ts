@@ -12,17 +12,35 @@ export const effortLabels: Record<Effort, string> = {
   low: "低",
   medium: "中",
   high: "高",
-  xHigh: "很高",
+  xHigh: "极高",
   max: "最高",
 };
 
-export const effortShortLabels: Record<Effort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xHigh: "XHigh",
-  max: "Max",
+export const effortShortLabels: Record<Effort, string> = effortLabels;
+
+const effortRank: Record<Effort, number> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  xHigh: 3,
+  max: 4,
 };
+
+/** Aligns a current effort selection to the closest legal effort supported by `model`. */
+export function alignEffortForModel(
+  current: Effort | null | undefined,
+  model: ModelInfo | undefined,
+): Effort | null {
+  if (!model || model.efforts.length === 0) return null;
+  if (!current) return null;
+  if (model.efforts.includes(current)) return current;
+  const targetRank = effortRank[current];
+  return model.efforts.reduce((best, candidate) => {
+    const bestDist = Math.abs(effortRank[best] - targetRank);
+    const nextDist = Math.abs(effortRank[candidate] - targetRank);
+    return nextDist < bestDist ? candidate : best;
+  }, model.efforts[0]);
+}
 
 export const approvalLabels: Record<ApprovalPolicy, string> = {
   ask: "帮我批准",

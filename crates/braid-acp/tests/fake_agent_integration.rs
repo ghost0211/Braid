@@ -15,7 +15,7 @@ use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProvider,
 use braid_core::error::Result;
 use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, FileChangeKind, ModelInfo, PlanEntry, PlanStatus,
+    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, ModelInfo, PlanEntry, PlanStatus,
     ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, StopReason, TaskEvent,
     TokenUsage, ToolOutput, ToolStatus,
 };
@@ -103,6 +103,27 @@ impl AcpFlavor for FakeFlavor {
             conn.set_mode(session_id, mode).await?;
         }
         Ok(())
+    }
+
+    async fn set_effort(
+        &self,
+        conn: &AcpConnection,
+        session_id: &str,
+        effort: Option<Effort>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return Ok(());
+        };
+        let value = match effort {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+        };
+        conn.set_config_option(session_id, "thought_level", value)
+            .await
+            .map(|_| ())
     }
 
     fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {
@@ -275,6 +296,14 @@ async fn full_turn_tool_edit_extra_mapping_and_raw_logs() {
     );
     assert!(events.iter().any(|e| matches!(
         e,
+        TaskEvent::ContextUpdated {
+            used_tokens: 180,
+            context_window: 1048576,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
         TaskEvent::TurnCompleted {
             turn_id,
             stop_reason: StopReason::EndTurn,
@@ -282,6 +311,27 @@ async fn full_turn_tool_edit_extra_mapping_and_raw_logs() {
             ..
         } if turn_id == "turn-1"
     )));
+
+    // Runtime effort switch via AcpSession::set_effort -> session/set_config_option("thought_level").
+    session.set_effort(Some(Effort::XHigh)).await.unwrap();
+    session
+        .prompt(
+            "turn-effort".into(),
+            vec![ContentBlock::Text {
+                text: "basic".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let effort_msgs = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    assert!(effort_msgs.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text.contains("thought=xhigh")
+    )));
+    session.set_effort(None).await.unwrap();
 
     // Turn 2: tool edit with in-workspace diff & external artifact diff + PlanUpdated.
     session

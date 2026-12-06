@@ -238,46 +238,52 @@ export function createSeedState(): SeedState {
     mock: defaultModes,
   };
 
+  const usageNow = Date.now();
   const usageByProvider: Record<ProviderId, ProviderUsage | null> = {
     agy: {
       items: [
         {
-          label: "5 小时窗口",
-          usedPercent: 34.5,
-          resetsAt: BASE_TS + 3_600_000 * 3,
-          detail: "Google AI Ultra",
+          label: "Gemini · 每周",
+          usedPercent: 41.7,
+          resetsAt: usageNow + 86_400_000 * 3 + 3_600_000 * 14,
+          detail:
+            "You have used some of your weekly limit. Your limit will reset in 3 days 14 hours.",
         },
         {
-          label: "每周额度",
-          usedPercent: 18.0,
-          resetsAt: BASE_TS + 86_400_000 * 4,
-          detail: "正常",
+          label: "Gemini · 5 小时",
+          usedPercent: 10.0,
+          resetsAt: usageNow + 3_600_000 * 3 + 60_000 * 18,
+          detail:
+            "You have used some of your 5-hour limit. Your limit will reset in 3 hours 18 minutes.",
         },
-      ],
-      fetchedAt: BASE_TS + 500_000,
-    },
-    codex: {
-      items: [
         {
-          label: "5 小时窗口",
-          usedPercent: 22.0,
-          resetsAt: BASE_TS + 3_600_000 * 2,
-          detail: "Plus 订阅",
+          label: "Claude / GPT · 每周",
+          usedPercent: 84.0,
+          resetsAt: usageNow + 86_400_000 * 5 + 3_600_000 * 6,
+          detail:
+            "You have used most of your weekly limit. Your limit will reset in 5 days 6 hours.",
+        },
+        {
+          label: "Claude / GPT · 5 小时",
+          usedPercent: 23.9,
+          resetsAt: usageNow + 3_600_000 * 2 + 60_000 * 42,
+          detail: null,
         },
       ],
-      fetchedAt: BASE_TS + 500_000,
+      fetchedAt: usageNow,
     },
+    codex: null,
     claude: null,
     mock: {
       items: [
         {
-          label: "Mock Quota",
+          label: "Mock · 5 小时",
           usedPercent: 12.5,
-          resetsAt: BASE_TS + 3_600_000,
+          resetsAt: usageNow + 3_600_000 * 4,
           detail: "本地 fixture 回放，不消耗配额",
         },
       ],
-      fetchedAt: BASE_TS + 500_000,
+      fetchedAt: usageNow,
     },
   };
 
@@ -432,7 +438,7 @@ export function createSeedState(): SeedState {
       archived: false,
       createdAt: BASE_TS + 100_000,
       updatedAt: BASE_TS + 480_000,
-      lastEventSeq: 4,
+      lastEventSeq: 5,
     },
     {
       id: "task-running",
@@ -453,7 +459,7 @@ export function createSeedState(): SeedState {
       archived: false,
       createdAt: BASE_TS + 200_000,
       updatedAt: BASE_TS + 520_000,
-      lastEventSeq: 3,
+      lastEventSeq: 4,
     },
     {
       id: "task-awaiting",
@@ -474,7 +480,7 @@ export function createSeedState(): SeedState {
       archived: false,
       createdAt: BASE_TS + 260_000,
       updatedAt: BASE_TS + 540_000,
-      lastEventSeq: 5,
+      lastEventSeq: 6,
     },
     {
       id: "task-starting",
@@ -516,7 +522,7 @@ export function createSeedState(): SeedState {
       archived: false,
       createdAt: BASE_TS + 340_000,
       updatedAt: BASE_TS + 490_000,
-      lastEventSeq: 3,
+      lastEventSeq: 4,
     },
     {
       id: "task-cancelled",
@@ -626,13 +632,31 @@ export function createSeedState(): SeedState {
       {
         taskId: "task-idle-unread",
         seq: 4,
+        ts: BASE_TS + 478_000,
+        turnId: "turn-seed-idle-1",
+        event: {
+          type: "contextUpdated",
+          usedTokens: 419840,
+          contextWindow: 512000,
+          instructionsTokens: 21800,
+          lastUsage: {
+            input: 41482,
+            output: 412,
+            cached: 23364,
+            reasoning: 115,
+          },
+        },
+      },
+      {
+        taskId: "task-idle-unread",
+        seq: 5,
         ts: BASE_TS + 480_000,
         turnId: "turn-seed-idle-1",
         event: {
           type: "turnCompleted",
           turnId: "turn-seed-idle-1",
           stopReason: "endTurn",
-          usage: { input: 18118, output: 412, cached: 23364, reasoning: 115 },
+          usage: { input: 41482, output: 412, cached: 23364, reasoning: 115 },
           durationMs: 6420,
         },
       },
@@ -674,6 +698,24 @@ export function createSeedState(): SeedState {
           title: "Search useVirtualizer in apps/desktop/src",
           input: { Pattern: "useVirtualizer", Path: "apps/desktop/src" },
           locations: [],
+        },
+      },
+      {
+        taskId: "task-running",
+        seq: 4,
+        ts: BASE_TS + 522_000,
+        turnId: "turn-seed-running-1",
+        event: {
+          type: "contextUpdated",
+          usedTokens: 348160,
+          contextWindow: 512000,
+          instructionsTokens: null,
+          lastUsage: {
+            input: 30671,
+            output: 302,
+            cached: 16167,
+            reasoning: 91,
+          },
         },
       },
     ],
@@ -748,6 +790,19 @@ export function createSeedState(): SeedState {
           message: "等待用户确认命令执行权限。",
         },
       },
+      {
+        taskId: "task-awaiting",
+        seq: 6,
+        ts: BASE_TS + 541_000,
+        turnId: "turn-seed-await-1",
+        event: {
+          type: "contextUpdated",
+          usedTokens: 143360,
+          contextWindow: 512000,
+          instructionsTokens: null,
+          lastUsage: { input: 20278, output: 133, cached: 8022, reasoning: 69 },
+        },
+      },
     ],
     "task-starting": [],
     "task-failed": [
@@ -776,6 +831,19 @@ export function createSeedState(): SeedState {
       {
         taskId: "task-failed",
         seq: 3,
+        ts: BASE_TS + 489_000,
+        turnId: "turn-seed-failed-1",
+        event: {
+          type: "contextUpdated",
+          usedTokens: 152000,
+          contextWindow: 475000,
+          instructionsTokens: null,
+          lastUsage: { input: 13619, output: 117, cached: 9600, reasoning: 42 },
+        },
+      },
+      {
+        taskId: "task-failed",
+        seq: 4,
         ts: BASE_TS + 490_000,
         turnId: "turn-seed-failed-1",
         event: {
@@ -857,7 +925,7 @@ export function createSeedState(): SeedState {
           type: "turnCompleted",
           turnId: "turn-seed-arch-1",
           stopReason: "endTurn",
-          usage: { input: 14654, output: 486, cached: 16406, reasoning: 183 },
+          usage: { input: 31060, output: 486, cached: 16406, reasoning: 183 },
           durationMs: 2310,
         },
       },

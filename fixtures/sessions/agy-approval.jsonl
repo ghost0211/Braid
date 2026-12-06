@@ -10,4 +10,4 @@
 {"delayMs":80,"event":{"itemId":"call_11681595875466472954","locations":null,"output":{"terminal":{"exitCode":0,"output":"Command exited with code 0.\n\nCommand output:\nAGY_APPROVAL_OK\n"}},"status":"completed","title":"node -e \"console.log('AGY_APPROVAL_OK')\"","type":"toolCallUpdated"}}
 {"delayMs":80,"event":{"itemId":"msg-01M900G6QT9RNFNY2AXF6XX23V","text":"`AGY_APPROVAL_OK`","type":"messageDelta"}}
 {"delayMs":80,"event":{"itemId":"msg-01M900G6QT9RNFNY2AXF6XX23V","type":"messageDone"}}
-{"delayMs":15,"event":{"durationMs":7831,"stopReason":"endTurn","turnId":"turn-approval-1","type":"turnCompleted","usage":{"cached":8022,"input":12256,"output":133,"reasoning":69}}}
+{"delayMs":15,"event":{"durationMs":7831,"stopReason":"endTurn","turnId":"turn-approval-1","type":"turnCompleted","usage":{"cached":8022,"input":20278,"output":133,"reasoning":69}}}

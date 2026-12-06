@@ -134,6 +134,16 @@ pub enum TaskEvent {
     UsageUpdated {
         usage: ProviderUsage,
     },
+    ContextUpdated {
+        used_tokens: u64,
+        context_window: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        instructions_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        last_usage: Option<TokenUsage>,
+    },
 
     // 异常
     Error {
@@ -246,7 +256,7 @@ pub enum StopReason {
     Refusal,
     Error,
 }
-/// Token counts for one turn.
+/// Token counts for one turn. `input` is total input tokens (including `cached`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {

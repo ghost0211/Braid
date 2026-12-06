@@ -8,7 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
@@ -68,7 +68,8 @@ test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter
   expect(projectTrigger.textContent).toContain("无项目");
   expect(screen.queryByRole("switch", { name: "独立 worktree" })).toBeNull();
 
-  // Unified Provider/Model popover shows disabled state for notLoggedIn Claude.
+  // Unified ModelEffortPicker opens to Slider view by default on effort-capable model,
+  // then clicking `模型名 ›` opens Model/Provider list showing disabled state for notLoggedIn Claude.
   const modelTrigger = await screen.findByRole(
     "button",
     { name: "选择 Provider 与模型" },
@@ -79,6 +80,12 @@ test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter
     waitOptions,
   );
   fireEvent.click(modelTrigger);
+  const switchModelBtn = await screen.findByRole(
+    "button",
+    { name: /切换模型：Gemini 4 Neon/ },
+    waitOptions,
+  );
+  fireEvent.click(switchModelBtn);
   const claudeBtn = await screen.findByRole(
     "button",
     { name: /Claude，未登录/ },
@@ -350,4 +357,141 @@ test("enables isolated worktree toggle when a Git project is selected and create
   expect(created.worktree).not.toBeNull();
   expect(created.worktree?.branch).toMatch(/^braid\//);
   expect(created.cwd).toBe(created.worktree?.path);
+}, 20_000);
+
+test("ModelEffortPicker drives slider and model list across both New Chat and existing tasks, calling taskSetEffort and rolling back on error", async () => {
+  await useProvidersStore.getState().load();
+  useUiStore.getState().openNewTask(null);
+  render(<App />);
+
+  // 1. New Chat opens directly in Slider view for effort-capable default model (`Gemini 4 Neon`)
+  const newTrigger = await screen.findByRole(
+    "button",
+    { name: "选择 Provider 与模型" },
+    waitOptions,
+  );
+  await waitFor(
+    () => expect(newTrigger.textContent).toContain("Gemini 4 Neon"),
+    waitOptions,
+  );
+  fireEvent.click(newTrigger);
+  const newSlider = await screen.findByRole(
+    "slider",
+    { name: "思考档位" },
+    waitOptions,
+  );
+  expect(newSlider.getAttribute("aria-valuetext")).toBe("默认");
+
+  // Click stop button (`极高`) updates trigger text immediately
+  fireEvent.click(screen.getByRole("button", { name: "极高" }));
+  expect(newTrigger.textContent).toContain("极高");
+
+  // Click `模型名 ›` -> enter model list -> pick 3-tier `Gemini 4 Carbon` -> aligns `极高` -> `高` and returns to slider
+  fireEvent.click(
+    screen.getByRole("button", { name: /切换模型：Gemini 4 Neon/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Gemini 4 Carbon" }));
+  await screen.findByRole("slider", { name: "思考档位" }, waitOptions);
+  expect(newTrigger.textContent).toContain("Gemini 4 Carbon");
+  expect(newTrigger.textContent).toContain("高");
+
+  // Pick no-effort model (`Orchestrator (Carbon)`) -> switches model and closes popover
+  fireEvent.click(
+    screen.getByRole("button", { name: /切换模型：Gemini 4 Carbon/ }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Orchestrator (Carbon)" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("slider", { name: "思考档位" })).toBeNull(),
+  );
+  expect(newTrigger.textContent).toContain("Orchestrator (Carbon)");
+  expect(newTrigger.textContent).not.toContain("高");
+
+  // 2. Existing task uses the same picker and calls `api.taskSetEffort` + `api.taskSetModel`
+  const setEffortSpy = vi.spyOn(api, "taskSetEffort");
+  const setModelSpy = vi.spyOn(api, "taskSetModel");
+
+  const existing = await api.taskCreate({
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    effort: "medium",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    initialPrompt: [],
+  });
+  act(() => {
+    useTasksStore.getState().upsert(existing);
+    useUiStore.getState().selectTask(existing.id);
+  });
+
+  const taskTrigger = await screen.findByRole(
+    "button",
+    { name: "切换模型与思考档位" },
+    waitOptions,
+  );
+  await waitFor(() => {
+    expect(taskTrigger.textContent).toContain("Gemini 4 Neon");
+    expect(taskTrigger.textContent).toContain("中");
+    expect((taskTrigger as HTMLButtonElement).disabled).toBe(false);
+  }, waitOptions);
+
+  // Open -> defaults to Slider view -> ArrowRight moves `medium` -> `high`
+  fireEvent.click(taskTrigger);
+  const taskSlider = await screen.findByRole(
+    "slider",
+    { name: "思考档位" },
+    waitOptions,
+  );
+  fireEvent.keyDown(taskSlider, { key: "ArrowRight" });
+  await waitFor(() =>
+    expect(setEffortSpy).toHaveBeenCalledWith(existing.id, "high"),
+  );
+  expect(taskTrigger.textContent).toContain("高");
+
+  // Click stop `极高` -> calls taskSetEffort(xHigh)
+  fireEvent.click(screen.getByRole("button", { name: "极高" }));
+  await waitFor(() =>
+    expect(setEffortSpy).toHaveBeenCalledWith(existing.id, "xHigh"),
+  );
+
+  // Switch model to 3-tier `Gemini 4 Carbon` -> aligns `xHigh` -> `high`, calls taskSetModel + taskSetEffort, returns to slider
+  fireEvent.click(
+    screen.getByRole("button", { name: /切换模型：Gemini 4 Neon/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Gemini 4 Carbon" }));
+  await waitFor(() => {
+    expect(setModelSpy).toHaveBeenCalledWith(existing.id, "gemini-4-carbon");
+    expect(setEffortSpy).toHaveBeenCalledWith(existing.id, "high");
+  });
+  await screen.findByRole("slider", { name: "思考档位" }, waitOptions);
+
+  // Switch model to no-effort `Orchestrator (Carbon)` -> clears effort to null and closes popover
+  fireEvent.click(
+    screen.getByRole("button", { name: /切换模型：Gemini 4 Carbon/ }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Orchestrator (Carbon)" }),
+  );
+  await waitFor(() => {
+    expect(setModelSpy).toHaveBeenCalledWith(
+      existing.id,
+      "gemini-pro-orchestrator",
+    );
+    expect(setEffortSpy).toHaveBeenCalledWith(existing.id, null);
+    expect(screen.queryByRole("slider", { name: "思考档位" })).toBeNull();
+  });
+
+  // Switch back to effort-capable model, then verify error rollback + toast on failure
+  fireEvent.click(taskTrigger);
+  fireEvent.click(screen.getByRole("button", { name: "Gemini 4 Neon" }));
+  await screen.findByRole("slider", { name: "思考档位" }, waitOptions);
+  setEffortSpy.mockRejectedValueOnce(new Error("RPC rejected"));
+  fireEvent.click(screen.getByRole("button", { name: "低" }));
+  await screen.findByText(/无法切换思考档位/, {}, waitOptions);
+  expect(taskTrigger.textContent).not.toContain("低");
+
+  setEffortSpy.mockRestore();
+  setModelSpy.mockRestore();
 }, 20_000);
