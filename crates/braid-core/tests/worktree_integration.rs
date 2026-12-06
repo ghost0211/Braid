@@ -419,11 +419,20 @@ async fn three_parallel_worktree_tasks_isolate_diffs_merge_conflict_safely_and_d
     let wt3 = t3.worktree.as_ref().expect("t3 worktree");
 
     // Verify worktree paths are isolated under wt_root and branches start with braid/.
+    // Canonicalize both sides so Windows 8.3 short temp paths (e.g. RUNNER~1 on CI) compare cleanly.
+    let canonical_wt_root = fs::canonicalize(&wt_root).unwrap();
     for (task, wt) in [(&t1, wt1), (&t2, wt2), (&t3, wt3)] {
         assert!(wt.branch.starts_with("braid/"));
         assert_eq!(task.cwd, wt.path);
         assert_ne!(task.cwd, ws.path);
-        assert!(Path::new(&wt.path).starts_with(&wt_root));
+        assert!(
+            fs::canonicalize(&wt.path)
+                .unwrap()
+                .starts_with(&canonical_wt_root),
+            "expected worktree path {:?} inside {:?}",
+            wt.path,
+            canonical_wt_root
+        );
         let status = core.git_status(&task.id).await.unwrap();
         assert!(status.is_worktree);
         assert_eq!(status.branch.as_deref(), Some(wt.branch.as_str()));
