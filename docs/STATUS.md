@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、WP-36、WP-37 与 WP-38 已合入 main 并推送（`a87bcad`）；首个测试版标签 `v0.1.0-alpha.1` 在 GitHub Actions `cargo clippy` 阶段因 CI 拉取 Rust 1.100.0（本地为 1.98.0）触发 `braid-git` `clippy::needless_bool` 中断。现分发 **WP-39** 锁定工具链 1.98.0 并简化 `git.rs` 写法，合入后删除旧 tag 重打 `v0.1.0-alpha.1` 重新发版；M3 暂缓。
+M1、M2（WP-30 ~ WP-35）、WP-36、WP-37、WP-38 与 WP-39 已全部合入 main（2026-12-06）。WP-39 已锁定本地与 CI 的 Rust 工具链为 `1.98.0` 并简化 `crates/braid-git/src/git.rs::is_executable_file`，等待用户确认推送 `main` 并删除远端旧 tag 后重打 `v0.1.0-alpha.1` 重新触发测试版发版；M3 暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -40,7 +40,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 已合并 | wp/36-ui-codex | 隐藏 __scratch__ 自由会话 + Codex 极简布局双主题，零契约变更 |
 | WP-37 | 上下文窗口环、左下角手动额度环、全会话思考档位滑条 | W5-D | 已合并 | wp/37-context-quota-effort | 契约 v1.3、缓存命中率口径校准、纯手动额度环、全会话滑条 |
 | WP-38 | Windows 测试版打包与 GitHub Actions 发布流水线 | W5-E | 已合并 | wp/38-ci-release | 高清编织图标 + NSIS currentUser（7.73 MiB 实测通过）+ ci.yml / release.yml |
-| WP-39 | 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移 | W5-F | 进行中 | wp/39-ci-toolchain-pin | 修复 `v0.1.0-alpha.1` CI clippy 1.100.0 漂移 |
+| WP-39 | 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移 | W5-F | 已合并 | wp/39-ci-toolchain-pin | 锁定 `rust-toolchain.toml` 与 CI/Release 为 Rust 1.98.0 并简化 `git.rs` 消除 1.100 clippy 漂移 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
