@@ -6,6 +6,7 @@
     "dev": "pnpm --filter @braid/desktop dev",
     "dev:web": "pnpm --filter @braid/desktop dev:web",
     "build": "pnpm --filter @braid/desktop build",
+    "build:bundle": "pnpm --filter @braid/desktop build:bundle",
     "gen:types": "pnpm --filter @braid/protocol-ts gen:types",
     "lint": "biome ci .",
     "typecheck": "pnpm -r run typecheck",

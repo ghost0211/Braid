@@ -848,6 +848,63 @@ mod tests {
     }
 
     #[test]
+    fn bundle_config_enables_current_user_nsis_and_complete_icon_set() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let bundle = &parsed["bundle"];
+        assert_eq!(bundle["active"], true);
+
+        let targets: Vec<&str> = bundle["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(targets, vec!["nsis"]);
+
+        for meta_key in ["publisher", "shortDescription", "copyright"] {
+            assert!(
+                bundle[meta_key]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "bundle.{meta_key} must be a non-empty string"
+            );
+        }
+
+        let icons: Vec<&str> = bundle["icon"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for required_icon in [
+            "icons/32x32.png",
+            "icons/128x128.png",
+            "icons/128x128@2x.png",
+            "icons/icon.ico",
+            "icons/icon.png",
+        ] {
+            assert!(
+                icons.contains(&required_icon),
+                "missing required bundle icon: {required_icon}"
+            );
+            let icon_path = manifest_dir.join(required_icon);
+            let meta = fs::metadata(&icon_path)
+                .unwrap_or_else(|err| panic!("missing icon file {}: {err}", icon_path.display()));
+            assert!(
+                meta.len() > 0,
+                "icon file must not be empty: {}",
+                icon_path.display()
+            );
+        }
+
+        let nsis = &bundle["windows"]["nsis"];
+        assert_eq!(nsis["installMode"], "currentUser");
+        assert_eq!(nsis["displayLanguageSelector"], false);
+    }
+
+    #[test]
     fn capabilities_follow_least_privilege_without_shell_or_fs() {
         let raw = include_str!("../capabilities/main.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
