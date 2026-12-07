@@ -49,6 +49,13 @@ vi.mock("@tauri-apps/api/window", () => ({
   }),
 }));
 
+vi.mock("../lib/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/ipc")>()),
+  get isMockApi() {
+    return !mockState.isTauri;
+  },
+}));
+
 function makeTask(id: string, overrides: Partial<Task> = {}): Task {
   return {
     id,
@@ -144,6 +151,21 @@ afterEach(() => {
   cleanup();
   resetUpdaterAdapter();
   vi.restoreAllMocks();
+});
+
+test("File Exit requests app exit and the close button requests window close", async () => {
+  mockState.isTauri = true;
+  const appExit = vi.spyOn(api, "appExit").mockResolvedValue(undefined);
+  renderTitlebar();
+
+  openMenu("文件");
+  fireEvent.click(await screen.findByRole("menuitem", { name: "退出" }));
+  expect(appExit).toHaveBeenCalledTimes(1);
+  expect(mockState.close).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "关闭窗口" }));
+  expect(mockState.close).toHaveBeenCalledTimes(1);
+  expect(appExit).toHaveBeenCalledTimes(1);
 });
 
 describe("Titlebar window maximize/restore icon", () => {

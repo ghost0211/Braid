@@ -21,6 +21,7 @@ let unbindAppearance: (() => void) | undefined;
 
 beforeEach(async () => {
   localStorage.clear();
+  HTMLElement.prototype.scrollIntoView = vi.fn();
   useProviderConfigsStore.getState().resetAll();
   await useProvidersStore.getState().load();
   await useSettingsStore.getState().save({
@@ -36,6 +37,7 @@ beforeEach(async () => {
     rawLogRetentionDays: 14,
     locale: "zh-CN",
     onboarded: true,
+    closeToTray: true,
   });
   useUiStore.setState({
     view: "settings",
@@ -114,6 +116,28 @@ test("general settings persist immediately via useSettingsStore", async () => {
   await waitFor(() =>
     expect(useSettingsStore.getState().settings.idleReclaimMinutes).toBe(45),
   );
+});
+
+test("persists both main-window close actions immediately", async () => {
+  renderSettings("general");
+  const trigger = screen.getByRole("combobox", { name: "关闭主窗口时" });
+  const select = async (name: string) => {
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("option", { name }));
+  };
+
+  expect(trigger.textContent).toContain("最小化到系统托盘（默认）");
+  await select("退出应用");
+  await waitFor(async () =>
+    expect((await api.settingsGet()).closeToTray).toBe(false),
+  );
+  expect(trigger.textContent).toContain("退出应用");
+
+  await select("最小化到系统托盘（默认）");
+  await waitFor(async () =>
+    expect((await api.settingsGet()).closeToTray).toBe(true),
+  );
+  expect(trigger.textContent).toContain("最小化到系统托盘（默认）");
 });
 
 test("concurrency limit persists 0 ↔ 1 and clamps typed values at 20", async () => {

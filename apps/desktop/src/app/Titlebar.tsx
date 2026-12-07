@@ -494,8 +494,8 @@ export function Titlebar() {
   }
 
   function handleExit() {
-    if (isTauri()) {
-      void getCurrentWindow().close().catch(reportError);
+    if (isTauri() && !isMockApi) {
+      void api.appExit().catch(reportError);
       return;
     }
     toast("浏览器预览模式请直接关闭当前标签页");
@@ -555,10 +555,7 @@ export function Titlebar() {
         <span>导出诊断包</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
-      <DropdownMenu.Item className="ui-menu-item" onSelect={handleExit}>
-        <span>退出</span>
-        <MenuShortcut>Alt+F4</MenuShortcut>
-      </DropdownMenu.Item>
+      <DropdownMenu.Item onSelect={handleExit}>退出</DropdownMenu.Item>
     </>
   );
 

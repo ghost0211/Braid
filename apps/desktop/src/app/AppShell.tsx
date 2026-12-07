@@ -1,3 +1,5 @@
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Home, Inbox, LayoutGrid, Settings, X } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
@@ -23,13 +25,14 @@ import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
 import { SettingsNav, SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
-import { UpdaterHost } from "../features/updater";
+import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
 import { useApprovalsStore } from "../stores/approvals";
 import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
+import { newTask, reportError } from "./actions";
 import { registerCommand } from "./commands";
 import { Titlebar } from "./Titlebar";
 
@@ -271,6 +274,33 @@ function RightPanel() {
 
 export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   useProviderUsageRefresh();
+
+  useEffect(() => {
+    if (ipc !== "tauri" || !isTauri()) return;
+    let active = true;
+    const subscription = listen<string>(
+      "braid://tray-action",
+      ({ payload }) => {
+        if (!active) return;
+        if (payload === "newTask") newTask();
+        if (payload === "checkUpdates") {
+          void useUpdaterStore.getState().checkForUpdates({ openDialog: true });
+        }
+      },
+    );
+    void subscription.catch((error) => {
+      if (active) reportError(error);
+    });
+    return () => {
+      active = false;
+      void subscription
+        .then(
+          (unlisten) => unlisten(),
+          () => undefined,
+        )
+        .catch(reportError);
+    };
+  }, [ipc]);
 
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
   const narrow = width < 860;

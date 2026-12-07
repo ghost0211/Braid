@@ -656,11 +656,23 @@ test("BranchPicker searches, switches, creates branches with error retention, an
   const taskCreateSpy = vi.spyOn(api, "taskCreate");
   const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
   fireEvent.click(worktreeSwitch);
+  expect(branchTrigger.textContent).toBe("基于 feat/wp45-picker");
   fireEvent.click(branchTrigger);
-  await screen.findByText(/Worktree 将基于/, {}, waitOptions);
+  await screen.findByText(
+    /创建独立 Worktree，原目录保持在当前分支/,
+    {},
+    waitOptions,
+  );
+  fireEvent.click(await screen.findByRole("option", { name: /^main$/ }));
+  expect(branchTrigger.textContent).toBe("基于 main");
+
+  fireEvent.click(worktreeSwitch);
+  expect(branchTrigger.textContent).toBe("feat/wp45-picker");
+  fireEvent.click(worktreeSwitch);
+  fireEvent.click(branchTrigger);
   fireEvent.click(await screen.findByRole("option", { name: /^main$/ }));
   await waitFor(
-    () => expect(branchTrigger.textContent).toContain("main"),
+    () => expect(branchTrigger.textContent).toBe("基于 main"),
     waitOptions,
   );
 
