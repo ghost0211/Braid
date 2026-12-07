@@ -1,4 +1,11 @@
-import type { TaskStatus } from "@braid/protocol-ts";
+import type {
+  ApprovalPolicy,
+  Effort,
+  ScheduledTask,
+  ScheduleNotifyMode,
+  ScheduleRepeatKind,
+  TaskStatus,
+} from "@braid/protocol-ts";
 import { create } from "zustand";
 import { toast } from "../components/ui";
 import { useTasksStore } from "./tasks";
@@ -8,9 +15,30 @@ export type View =
   | "main"
   | "newTask"
   | "board"
+  | "schedules"
   | "review"
   | "settings"
   | "onboarding";
+
+/** Optional prefill or edit payload for the global ScheduleFormDialog. */
+export interface ScheduleDialogInitial {
+  scheduleId?: string | null;
+  title?: string;
+  prompt?: string;
+  workspaceId?: string | null;
+  repeatKind?: ScheduleRepeatKind;
+  timeOfDay?: string;
+  daysOfWeek?: number[];
+  intervalMinutes?: number | null;
+  runAt?: number | null;
+  enabled?: boolean;
+  notifyMode?: ScheduleNotifyMode;
+  newChatEachRun?: boolean;
+  provider?: string | null;
+  model?: string | null;
+  effort?: Effort | null;
+  approvalPolicy?: ApprovalPolicy;
+}
 export type RightTab = "changes" | "plan" | "files" | "terminal" | "info";
 export type RightPanelPayload = { path?: string; turnId?: string };
 export type SettingsSection =
@@ -170,10 +198,18 @@ interface UiState {
   rightTab: RightTab;
   rightPanelPayload?: RightPanelPayload;
   paletteOpen: boolean;
+  selectedScheduleId: string | null;
+  scheduleDialogOpen: boolean;
+  scheduleDialogInitial: ScheduleDialogInitial | null;
   selectTask: (id: string) => void;
   setView: (v: View) => void;
   openSettings: (category?: SettingsSection) => void;
   openNewTask: (workspaceId?: string | null) => void;
+  openSchedules: (scheduleId?: string | null) => void;
+  selectSchedule: (scheduleId: string | null) => void;
+  openCreateScheduleDialog: (initial?: ScheduleDialogInitial | null) => void;
+  openEditScheduleDialog: (schedule: ScheduledTask) => void;
+  closeScheduleDialog: () => void;
   setNewTaskWorkspaceId: (workspaceId: string | null) => void;
   goBack: () => void;
   goForward: () => void;
@@ -261,6 +297,9 @@ export const useUiStore = create<UiState>((set, get) => {
     rightPanelOpen: false,
     rightTab: "changes",
     paletteOpen: false,
+    selectedScheduleId: null,
+    scheduleDialogOpen: false,
+    scheduleDialogInitial: null,
     selectTask: (id) => {
       const task = useTasksStore
         .getState()
@@ -329,6 +368,51 @@ export const useUiStore = create<UiState>((set, get) => {
           newTaskWorkspaceId: workspaceId,
         }),
       })),
+    openSchedules: (scheduleId = null) =>
+      set((state) => ({
+        view: "schedules",
+        selectedScheduleId: scheduleId,
+        sidebarMobileOpen: false,
+        ...pushNavSnapshot(state, {
+          view: "schedules",
+          selectedTaskId: state.selectedTaskId,
+          newTaskWorkspaceId: state.newTaskWorkspaceId,
+        }),
+      })),
+    selectSchedule: (selectedScheduleId) =>
+      set({ selectedScheduleId, sidebarMobileOpen: false }),
+    openCreateScheduleDialog: (initial = null) =>
+      set({
+        scheduleDialogOpen: true,
+        scheduleDialogInitial: initial,
+      }),
+    openEditScheduleDialog: (schedule) =>
+      set({
+        scheduleDialogOpen: true,
+        scheduleDialogInitial: {
+          scheduleId: schedule.id,
+          title: schedule.title,
+          prompt: schedule.prompt,
+          workspaceId: schedule.workspaceId,
+          repeatKind: schedule.repeatKind,
+          timeOfDay: schedule.timeOfDay,
+          daysOfWeek: [...schedule.daysOfWeek],
+          intervalMinutes: schedule.intervalMinutes,
+          runAt: schedule.runAt,
+          enabled: schedule.enabled,
+          notifyMode: schedule.notifyMode,
+          newChatEachRun: schedule.newChatEachRun,
+          provider: schedule.provider,
+          model: schedule.model,
+          effort: schedule.effort,
+          approvalPolicy: schedule.approvalPolicy,
+        },
+      }),
+    closeScheduleDialog: () =>
+      set({
+        scheduleDialogOpen: false,
+        scheduleDialogInitial: null,
+      }),
     setNewTaskWorkspaceId: (newTaskWorkspaceId) => set({ newTaskWorkspaceId }),
     goBack: () => navigateHistory(-1),
     goForward: () => navigateHistory(1),

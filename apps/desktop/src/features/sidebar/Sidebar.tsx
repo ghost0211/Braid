@@ -1,5 +1,6 @@
 import {
   Bell,
+  CalendarClock,
   Check,
   Folder,
   FolderOpen,
@@ -152,6 +153,7 @@ export function Sidebar() {
     toggleGroup,
     setSidebarFilters,
     setPaletteOpen,
+    openCreateScheduleDialog,
   } = useUiStore();
 
   const groups = groupTasks(tasks, workspaces, sidebarFilters);
@@ -205,6 +207,15 @@ export function Sidebar() {
       >
         <SquarePen size={15} aria-hidden="true" />
         <span>新聊天</span>
+      </button>
+
+      <button
+        type="button"
+        className="sidebar-new-chat sidebar-new-task"
+        onClick={() => openCreateScheduleDialog()}
+      >
+        <CalendarClock size={15} aria-hidden="true" />
+        <span>新建任务</span>
       </button>
 
       <ScrollArea className="sidebar-task-list">
