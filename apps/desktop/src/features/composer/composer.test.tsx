@@ -495,3 +495,192 @@ test("ModelEffortPicker drives slider and model list across both New Chat and ex
   setEffortSpy.mockRestore();
   setModelSpy.mockRestore();
 }, 20_000);
+
+test("supports full slash-command completion (including namespaced skills & codex built-ins) on NewTaskView and disconnected tasks", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  useUiStore.getState().openNewTask("ws-braid");
+  render(<App />);
+
+  const input = await screen.findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "描述任务" },
+    waitOptions,
+  );
+  expect(input.placeholder).toContain("/ 使用命令");
+
+  // 1. agy provider shows built-ins + namespaced skills like stitch::generate-design
+  type(input, "/");
+  await screen.findByRole("option", { name: /\/plan/ }, waitOptions);
+  await screen.findByRole(
+    "option",
+    { name: /\/stitch::generate-design/ },
+    waitOptions,
+  );
+
+  // Supports `[\w:.-]*` namespace query and inserts a single trailing space
+  type(input, "/stitch::gen");
+  const skillOpt = await screen.findByRole(
+    "option",
+    { name: /\/stitch::generate-design/ },
+    waitOptions,
+  );
+  fireEvent.click(skillOpt);
+  expect(input.value).toBe("/stitch::generate-design ");
+
+  // 2. Switching to codex workspace loads codex built-in commands + skills
+  act(() => {
+    useUiStore.getState().openNewTask("ws-erow-api");
+  });
+  const codexInput = await screen.findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "描述任务" },
+    waitOptions,
+  );
+  type(codexInput, "/");
+  await screen.findByRole(
+    "option",
+    { name: /^\/compact(?![\w-])/ },
+    waitOptions,
+  );
+  await screen.findByRole(
+    "option",
+    { name: /^\/review(?![\w-])/ },
+    waitOptions,
+  );
+  await screen.findByRole("option", { name: /^\/plan(?![\w-])/ }, waitOptions);
+  await screen.findByRole(
+    "option",
+    { name: /^\/default(?![\w-])/ },
+    waitOptions,
+  );
+  await screen.findByRole("option", { name: /^\/goal(?![\w-])/ }, waitOptions);
+  await screen.findByRole(
+    "option",
+    { name: /^\/review-pr(?![\w-])/ },
+    waitOptions,
+  );
+
+  // Description keyword matching works as well
+  type(codexInput, "/压缩");
+  await screen.findByRole("option", { name: /\/compact/ }, waitOptions);
+
+  // 3. Disconnected existing task falls back to api.providerCommands when transcript has no CommandsAvailable
+  const disconnectedTask = await api.taskCreate({
+    workspaceId: "ws-erow-api",
+    provider: "codex",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    initialPrompt: [],
+  });
+  act(() => {
+    useTasksStore
+      .getState()
+      .upsert({ ...disconnectedTask, status: "disconnected" });
+    useUiStore.getState().selectTask(disconnectedTask.id);
+  });
+  const composerInput = await screen.findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "继续输入" },
+    waitOptions,
+  );
+  type(composerInput, "/re");
+  await screen.findByRole(
+    "option",
+    { name: /^\/review(?![\w-])/ },
+    waitOptions,
+  );
+}, 20_000);
+
+test("BranchPicker searches, switches, creates branches with error retention, and passes Worktree baseBranch on taskCreate", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  await api.workspaceGitCheckout("ws-braid", "main", false);
+  useUiStore.getState().openNewTask("ws-braid");
+  render(<App />);
+
+  // Current branch trigger renders right away for Git workspaces
+  const branchTrigger = await screen.findByRole(
+    "button",
+    { name: /选择分支，当前 main/ },
+    waitOptions,
+  );
+  expect(branchTrigger.textContent).toContain("main");
+
+  // Open popover, search branches, and switch to an existing local branch
+  fireEvent.click(branchTrigger);
+  const searchInput = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "搜索 Braid 分支" },
+    waitOptions,
+  );
+  fireEvent.change(searchInput, { target: { value: "slash" } });
+  const targetOption = await screen.findByRole(
+    "option",
+    { name: /feat\/slash-commands/ },
+    waitOptions,
+  );
+  fireEvent.click(targetOption);
+  await waitFor(
+    () => expect(branchTrigger.textContent).toContain("feat/slash-commands"),
+    waitOptions,
+  );
+
+  // Open create-branch view, verify duplicate branch retains input + shows error, then create new branch
+  fireEvent.click(branchTrigger);
+  fireEvent.click(
+    await screen.findByRole(
+      "button",
+      { name: "创建并检出新分支…" },
+      waitOptions,
+    ),
+  );
+  const createInput = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "新分支名称" },
+    waitOptions,
+  );
+  fireEvent.change(createInput, { target: { value: "main" } });
+  fireEvent.keyDown(createInput, { key: "Enter" });
+  await screen.findByText(/已存在/, {}, waitOptions);
+  expect(createInput.value).toBe("main");
+
+  fireEvent.change(createInput, { target: { value: "feat/wp45-picker" } });
+  fireEvent.keyDown(createInput, { key: "Enter" });
+  await waitFor(
+    () => expect(branchTrigger.textContent).toContain("feat/wp45-picker"),
+    waitOptions,
+  );
+
+  // Enable Worktree, pick `main` as baseline branch, and verify taskCreate receives baseBranch
+  const taskCreateSpy = vi.spyOn(api, "taskCreate");
+  const worktreeSwitch = screen.getByRole("switch", { name: "独立 worktree" });
+  fireEvent.click(worktreeSwitch);
+  fireEvent.click(branchTrigger);
+  await screen.findByText(/Worktree 将基于/, {}, waitOptions);
+  fireEvent.click(await screen.findByRole("option", { name: /^main$/ }));
+  await waitFor(
+    () => expect(branchTrigger.textContent).toContain("main"),
+    waitOptions,
+  );
+
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "描述任务",
+  });
+  type(input, "/mock basic-chat 基于 main 创建 worktree");
+  enter(input);
+
+  await screen.findByRole("textbox", { name: "继续输入" }, waitOptions);
+  expect(taskCreateSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workspaceId: "ws-braid",
+      useWorktree: true,
+      baseBranch: "main",
+    }),
+  );
+  const created = await selectedTask();
+  expect(created.worktree?.baseBranch).toBe("main");
+
+  taskCreateSpy.mockRestore();
+  await api.workspaceGitCheckout("ws-braid", "main", false);
+}, 20_000);
