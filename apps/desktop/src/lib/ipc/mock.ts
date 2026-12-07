@@ -1,5 +1,6 @@
 import type {
   ContentBlock,
+  CreateScheduleInput,
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
@@ -20,6 +21,8 @@ import type {
   ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
+  ScheduledTask,
+  ScheduledTaskRun,
   Settings,
   SshHostConfig,
   Task,
@@ -30,6 +33,7 @@ import type {
   TaskPatch,
   TerminalId,
   TurnId,
+  UpdateSchedulePatch,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -83,6 +87,219 @@ const SCRATCH_WORKSPACE_ID = "__scratch__";
 function isScratchWorkspaceId(workspaceId: string | null | undefined): boolean {
   const trimmed = workspaceId?.trim() ?? "";
   return trimmed.length === 0 || trimmed === SCRATCH_WORKSPACE_ID;
+}
+
+const MS_PER_MINUTE = 60_000;
+const MS_PER_HOUR = 3_600_000;
+const MS_PER_DAY = 86_400_000;
+
+function weekdayFromDays(days: number): number {
+  return ((((days + 3) % 7) + 7) % 7) + 1;
+}
+
+function parseTimeOfDay(raw: string): [number, number] | null {
+  const trimmed = raw.trim();
+  const match = /^(\d{1,2}):(\d{1,2})$/.exec(trimmed);
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return [hour, minute];
+}
+
+function normalizeDaysOfWeek(
+  days: readonly number[] | null | undefined,
+): number[] {
+  if (!days) return [];
+  return [
+    ...new Set(days.filter((d) => Number.isInteger(d) && d >= 1 && d <= 7)),
+  ].sort((a, b) => a - b);
+}
+
+function deriveScheduleTitle(
+  explicit: string | null | undefined,
+  prompt: string,
+): string {
+  const trimmed = explicit?.trim();
+  if (trimmed) return trimmed;
+  for (const line of prompt.split(/\r?\n/)) {
+    const collapsed = line.trim().replace(/\s+/g, " ");
+    if (collapsed.length > 0) {
+      return [...collapsed].slice(0, 40).join("");
+    }
+  }
+  return "定时任务";
+}
+
+function computeMockNextRunAt(
+  schedule: ScheduledTask,
+  nowMs: number,
+): number | null {
+  if (!schedule.enabled) return null;
+  const clampedOffset = Math.max(
+    -840,
+    Math.min(840, schedule.timezoneOffsetMinutes),
+  );
+  const offsetMs = clampedOffset * MS_PER_MINUTE;
+  const localMs = nowMs + offsetMs;
+  const localDay = Math.floor(localMs / MS_PER_DAY);
+  const localMsOfDay = ((localMs % MS_PER_DAY) + MS_PER_DAY) % MS_PER_DAY;
+  const [hour, minute] = parseTimeOfDay(schedule.timeOfDay) ?? [9, 0];
+  const targetMsOfDay = (hour * 60 + minute) * MS_PER_MINUTE;
+
+  switch (schedule.repeatKind) {
+    case "daily": {
+      const day = targetMsOfDay > localMsOfDay ? localDay : localDay + 1;
+      return day * MS_PER_DAY + targetMsOfDay - offsetMs;
+    }
+    case "weekdays": {
+      let day = targetMsOfDay > localMsOfDay ? localDay : localDay + 1;
+      while (weekdayFromDays(day) === 6 || weekdayFromDays(day) === 7) {
+        day += 1;
+      }
+      return day * MS_PER_DAY + targetMsOfDay - offsetMs;
+    }
+    case "weekly": {
+      const days = normalizeDaysOfWeek(schedule.daysOfWeek);
+      if (days.length === 0) {
+        const refDay =
+          schedule.createdAt > 0
+            ? Math.floor((schedule.createdAt + offsetMs) / MS_PER_DAY)
+            : localDay;
+        days.push(weekdayFromDays(refDay));
+      }
+      for (let delta = 0; delta <= 7; delta += 1) {
+        const day = localDay + delta;
+        if (days.includes(weekdayFromDays(day))) {
+          const candidate = day * MS_PER_DAY + targetMsOfDay - offsetMs;
+          if (candidate > nowMs) return candidate;
+        }
+      }
+      return null;
+    }
+    case "hourly": {
+      const localHourStart = Math.floor(localMs / MS_PER_HOUR) * MS_PER_HOUR;
+      let candidateLocal = localHourStart + minute * MS_PER_MINUTE;
+      if (candidateLocal <= localMs) {
+        candidateLocal += MS_PER_HOUR;
+      }
+      return candidateLocal - offsetMs;
+    }
+    case "intervalMinutes": {
+      const minutes = Math.max(5, schedule.intervalMinutes ?? 60);
+      return nowMs + minutes * MS_PER_MINUTE;
+    }
+    case "once":
+      return schedule.runAt !== null && schedule.runAt > nowMs
+        ? schedule.runAt
+        : null;
+  }
+}
+
+function createInitialMockSchedules(nowMs: number): {
+  schedules: ScheduledTask[];
+  runsBySchedule: Map<string, ScheduledTaskRun[]>;
+} {
+  const tzOffset = -new Date().getTimezoneOffset();
+  const s1: ScheduledTask = {
+    id: "sched-daily-summary",
+    title: "每日代码变更汇总",
+    prompt:
+      "梳理今天仓库内所有已提交与工作区改动，总结核心变更点、潜在风险与未补齐的测试，按模块输出简洁日报。",
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    effort: "medium",
+    approvalPolicy: "ask",
+    repeatKind: "daily",
+    timeOfDay: "18:30",
+    daysOfWeek: [],
+    intervalMinutes: null,
+    runAt: null,
+    timezoneOffsetMinutes: tzOffset,
+    enabled: true,
+    notifyMode: "important",
+    newChatEachRun: true,
+    lastTaskId: "task-idle-unread",
+    lastRunAt: nowMs - 22 * MS_PER_HOUR,
+    lastRunStatus: "succeeded",
+    nextRunAt: null,
+    createdAt: nowMs - 5 * MS_PER_DAY,
+    updatedAt: nowMs - 22 * MS_PER_HOUR,
+  };
+  s1.nextRunAt = computeMockNextRunAt(s1, nowMs);
+
+  const s2: ScheduledTask = {
+    id: "sched-weekly-security",
+    title: "依赖与安全检查",
+    prompt:
+      "检查项目 Cargo.toml 与 package.json 的过期依赖与高危漏洞公告，列出需要升级的包、破坏性风险与建议升级顺序。",
+    workspaceId: "ws-erow-api",
+    provider: "codex",
+    model: null,
+    effort: null,
+    approvalPolicy: "autoEdit",
+    repeatKind: "weekly",
+    timeOfDay: "10:00",
+    daysOfWeek: [1],
+    intervalMinutes: null,
+    runAt: null,
+    timezoneOffsetMinutes: tzOffset,
+    enabled: false,
+    notifyMode: "important",
+    newChatEachRun: false,
+    lastTaskId: null,
+    lastRunAt: nowMs - 7 * MS_PER_DAY,
+    lastRunStatus: "failed",
+    nextRunAt: null,
+    createdAt: nowMs - 14 * MS_PER_DAY,
+    updatedAt: nowMs - 2 * MS_PER_DAY,
+  };
+
+  const runsBySchedule = new Map<string, ScheduledTaskRun[]>([
+    [
+      s1.id,
+      [
+        {
+          id: "run-seed-1",
+          scheduleId: s1.id,
+          taskId: "task-idle-unread",
+          triggeredBy: "schedule",
+          status: "succeeded",
+          error: null,
+          startedAt: nowMs - 22 * MS_PER_HOUR,
+          finishedAt: nowMs - 22 * MS_PER_HOUR + 18_000,
+        },
+        {
+          id: "run-seed-0",
+          scheduleId: s1.id,
+          taskId: "task-idle-unread",
+          triggeredBy: "manual",
+          status: "succeeded",
+          error: null,
+          startedAt: nowMs - 46 * MS_PER_HOUR,
+          finishedAt: nowMs - 46 * MS_PER_HOUR + 14_000,
+        },
+      ],
+    ],
+    [
+      s2.id,
+      [
+        {
+          id: "run-seed-2",
+          scheduleId: s2.id,
+          taskId: null,
+          triggeredBy: "schedule",
+          status: "failed",
+          error: "Provider 'codex' 当前未响应，请检查网络代理配置后重试。",
+          startedAt: nowMs - 7 * MS_PER_DAY,
+          finishedAt: nowMs - 7 * MS_PER_DAY + 4_200,
+        },
+      ],
+    ],
+  ]);
+
+  return { schedules: [s1, s2], runsBySchedule };
 }
 
 const MOCK_DIAGNOSTICS_PATHS: DiagnosticsPaths = {
@@ -438,11 +655,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const terminals = new Map<TerminalId, MockTerminal>();
   const providerConfigs = loadPersistedProviderConfigs();
   let settings = loadPersistedSettings(seed.settings);
+  const initialSchedules = createInitialMockSchedules(Date.now());
+  const schedules = new Map<string, ScheduledTask>(
+    initialSchedules.schedules.map((item) => [item.id, item]),
+  );
+  const scheduleRuns = initialSchedules.runsBySchedule;
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
   const taskUpdatedListeners = new Set<(payload: Task) => void>();
   const providerUpdatedListeners = new Set<(payload: ProviderInfo) => void>();
   const notificationListeners = new Set<(payload: Notification) => void>();
+  const scheduleUpdatedListeners = new Set<(payload: ScheduledTask) => void>();
+  const scheduleDeletedListeners = new Set<(payload: string) => void>();
 
   function emitTaskEvent(
     task: Task,
@@ -492,6 +716,44 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     for (const listener of notificationListeners) {
       listener(snapshot);
     }
+  }
+
+  function emitScheduleUpdated(schedule: ScheduledTask): void {
+    const snapshot = structuredClone(schedule);
+    for (const listener of scheduleUpdatedListeners) {
+      listener(snapshot);
+    }
+  }
+
+  function emitScheduleDeleted(scheduleId: string): void {
+    for (const listener of scheduleDeletedListeners) {
+      listener(scheduleId);
+    }
+  }
+
+  function requireSchedule(scheduleId: string): ScheduledTask {
+    const schedule = schedules.get(scheduleId);
+    if (!schedule) {
+      throw makeError("not_found", `Scheduled task '${scheduleId}' not found`);
+    }
+    return schedule;
+  }
+
+  function sortSchedules(list: ScheduledTask[]): ScheduledTask[] {
+    return list.sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      if ((a.nextRunAt === null) !== (b.nextRunAt === null)) {
+        return a.nextRunAt === null ? 1 : -1;
+      }
+      if (
+        a.nextRunAt !== null &&
+        b.nextRunAt !== null &&
+        a.nextRunAt !== b.nextRunAt
+      ) {
+        return a.nextRunAt - b.nextRunAt;
+      }
+      return b.updatedAt - a.updatedAt;
+    });
   }
 
   function requireTask(taskId: TaskId): Task {
@@ -2396,6 +2658,298 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       terminals.delete(terminalId);
     },
 
+    scheduleList: async () =>
+      sortSchedules(
+        [...schedules.values()].map((item) => structuredClone(item)),
+      ),
+
+    scheduleCreate: async (input: CreateScheduleInput) => {
+      const prompt = input.prompt.trim();
+      if (!prompt) {
+        throw makeError("invalid_input", "任务说明不能为空");
+      }
+      const wsRaw = input.workspaceId?.trim() ?? "";
+      const workspaceId =
+        wsRaw.length === 0 || isScratchWorkspaceId(wsRaw) ? null : wsRaw;
+      if (workspaceId) {
+        requireWorkspace(workspaceId);
+      }
+      const rawTime = input.timeOfDay?.trim() || "09:00";
+      const parsedTime = parseTimeOfDay(rawTime);
+      if (!parsedTime) {
+        throw makeError("invalid_input", `时间格式无效：'${rawTime}'`);
+      }
+      const timeOfDay = `${String(parsedTime[0]).padStart(2, "0")}:${String(parsedTime[1]).padStart(2, "0")}`;
+      const now = Date.now();
+      const tzOffset = Math.max(
+        -840,
+        Math.min(840, input.timezoneOffsetMinutes ?? 0),
+      );
+      const enabled = input.enabled ?? true;
+      let daysOfWeek = normalizeDaysOfWeek(input.daysOfWeek);
+      if (input.repeatKind === "weekly" && daysOfWeek.length === 0) {
+        daysOfWeek = [
+          weekdayFromDays(
+            Math.floor((now + tzOffset * MS_PER_MINUTE) / MS_PER_DAY),
+          ),
+        ];
+      }
+      const intervalMinutes =
+        input.repeatKind === "intervalMinutes"
+          ? Math.max(5, input.intervalMinutes ?? 60)
+          : input.repeatKind === "hourly"
+            ? 60
+            : input.intervalMinutes != null
+              ? Math.max(5, input.intervalMinutes)
+              : null;
+      if (input.repeatKind === "once" && enabled && input.runAt == null) {
+        throw makeError("invalid_input", "一次性定时任务需要指定运行时间");
+      }
+      const schedule: ScheduledTask = {
+        id: ulid(),
+        title: deriveScheduleTitle(input.title, prompt),
+        prompt,
+        workspaceId,
+        provider: input.provider?.trim() || null,
+        model: input.model?.trim() || null,
+        effort: input.effort ?? null,
+        approvalPolicy: input.approvalPolicy ?? "ask",
+        repeatKind: input.repeatKind,
+        timeOfDay,
+        daysOfWeek,
+        intervalMinutes,
+        runAt: input.runAt ?? null,
+        timezoneOffsetMinutes: tzOffset,
+        enabled,
+        notifyMode: input.notifyMode ?? "important",
+        newChatEachRun: input.newChatEachRun ?? true,
+        lastTaskId: null,
+        lastRunAt: null,
+        lastRunStatus: null,
+        nextRunAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      schedule.nextRunAt = computeMockNextRunAt(schedule, now);
+      schedules.set(schedule.id, schedule);
+      scheduleRuns.set(schedule.id, []);
+      emitScheduleUpdated(schedule);
+      return structuredClone(schedule);
+    },
+
+    scheduleUpdate: async (scheduleId: string, patch: UpdateSchedulePatch) => {
+      const schedule = requireSchedule(scheduleId);
+      if (patch.prompt !== undefined && patch.prompt !== null) {
+        const trimmed = patch.prompt.trim();
+        if (!trimmed) {
+          throw makeError("invalid_input", "任务说明不能为空");
+        }
+        schedule.prompt = trimmed;
+      }
+      if (patch.title !== undefined && patch.title !== null) {
+        schedule.title = deriveScheduleTitle(patch.title, schedule.prompt);
+      }
+      if (patch.workspaceId !== undefined) {
+        const wsRaw = patch.workspaceId?.trim() ?? "";
+        const wsId =
+          wsRaw.length === 0 || isScratchWorkspaceId(wsRaw) ? null : wsRaw;
+        if (wsId) requireWorkspace(wsId);
+        schedule.workspaceId = wsId;
+      }
+      if (patch.provider !== undefined) {
+        schedule.provider = patch.provider?.trim() || null;
+      }
+      if (patch.model !== undefined) {
+        schedule.model = patch.model?.trim() || null;
+      }
+      if (patch.effort !== undefined) {
+        schedule.effort = patch.effort ?? null;
+      }
+      if (patch.approvalPolicy !== undefined && patch.approvalPolicy !== null) {
+        schedule.approvalPolicy = patch.approvalPolicy;
+      }
+      if (patch.repeatKind !== undefined && patch.repeatKind !== null) {
+        schedule.repeatKind = patch.repeatKind;
+      }
+      if (patch.timeOfDay !== undefined && patch.timeOfDay !== null) {
+        const parsed = parseTimeOfDay(patch.timeOfDay);
+        if (!parsed) {
+          throw makeError(
+            "invalid_input",
+            `时间格式无效：'${patch.timeOfDay}'`,
+          );
+        }
+        schedule.timeOfDay = `${String(parsed[0]).padStart(2, "0")}:${String(parsed[1]).padStart(2, "0")}`;
+      }
+      if (patch.daysOfWeek !== undefined && patch.daysOfWeek !== null) {
+        schedule.daysOfWeek = normalizeDaysOfWeek(patch.daysOfWeek);
+      }
+      if (patch.intervalMinutes !== undefined) {
+        schedule.intervalMinutes =
+          patch.intervalMinutes != null
+            ? Math.max(5, patch.intervalMinutes)
+            : null;
+      }
+      if (patch.runAt !== undefined) {
+        schedule.runAt = patch.runAt ?? null;
+      }
+      if (
+        patch.timezoneOffsetMinutes !== undefined &&
+        patch.timezoneOffsetMinutes !== null
+      ) {
+        schedule.timezoneOffsetMinutes = Math.max(
+          -840,
+          Math.min(840, patch.timezoneOffsetMinutes),
+        );
+      }
+      if (patch.enabled !== undefined && patch.enabled !== null) {
+        schedule.enabled = patch.enabled;
+      }
+      if (patch.notifyMode !== undefined && patch.notifyMode !== null) {
+        schedule.notifyMode = patch.notifyMode;
+      }
+      if (patch.newChatEachRun !== undefined && patch.newChatEachRun !== null) {
+        schedule.newChatEachRun = patch.newChatEachRun;
+      }
+      const now = Date.now();
+      if (
+        schedule.repeatKind === "weekly" &&
+        schedule.daysOfWeek.length === 0
+      ) {
+        schedule.daysOfWeek = [
+          weekdayFromDays(
+            Math.floor(
+              (now + schedule.timezoneOffsetMinutes * MS_PER_MINUTE) /
+                MS_PER_DAY,
+            ),
+          ),
+        ];
+      }
+      if (schedule.repeatKind === "intervalMinutes") {
+        schedule.intervalMinutes = Math.max(5, schedule.intervalMinutes ?? 60);
+      }
+      if (
+        schedule.repeatKind === "once" &&
+        schedule.enabled &&
+        schedule.runAt === null
+      ) {
+        throw makeError("invalid_input", "一次性定时任务需要指定运行时间");
+      }
+      schedule.nextRunAt = computeMockNextRunAt(schedule, now);
+      schedule.updatedAt = now;
+      emitScheduleUpdated(schedule);
+      return structuredClone(schedule);
+    },
+
+    scheduleDelete: async (scheduleId: string) => {
+      requireSchedule(scheduleId);
+      schedules.delete(scheduleId);
+      scheduleRuns.delete(scheduleId);
+      emitScheduleDeleted(scheduleId);
+    },
+
+    scheduleRunNow: async (scheduleId: string) => {
+      const schedule = requireSchedule(scheduleId);
+      const startedAt = Date.now();
+      const run: ScheduledTaskRun = {
+        id: ulid(),
+        scheduleId: schedule.id,
+        taskId: null,
+        triggeredBy: "manual",
+        status: "running",
+        error: null,
+        startedAt,
+        finishedAt: null,
+      };
+      const existingRuns = scheduleRuns.get(schedule.id) ?? [];
+      existingRuns.unshift(run);
+      scheduleRuns.set(schedule.id, existingRuns);
+      schedule.lastRunAt = startedAt;
+      schedule.lastRunStatus = "running";
+      schedule.updatedAt = startedAt;
+      emitScheduleUpdated(schedule);
+
+      try {
+        let taskId: TaskId;
+        const reusableTask =
+          !schedule.newChatEachRun && schedule.lastTaskId
+            ? tasks.get(schedule.lastTaskId)
+            : undefined;
+        if (reusableTask && !reusableTask.archived) {
+          await mockApi.taskPrompt(reusableTask.id, [
+            { text: { text: schedule.prompt } },
+          ]);
+          taskId = reusableTask.id;
+        } else {
+          const ws = schedule.workspaceId
+            ? workspaces.get(schedule.workspaceId)
+            : undefined;
+          const allReady = [...providers.values()].filter((p) => {
+            if (p.status !== "ready" || !isProviderEffectivelyEnabled(p.id)) {
+              return false;
+            }
+            return ws?.sshHostId
+              ? p.id.startsWith(`ssh:${ws.sshHostId}:`)
+              : !p.id.startsWith("ssh:");
+          });
+          const providerId =
+            schedule.provider ??
+            ws?.defaultProvider ??
+            settings.defaultProvider ??
+            allReady[0]?.id ??
+            "agy";
+          const created = await mockApi.taskCreate({
+            workspaceId: ws?.id ?? SCRATCH_WORKSPACE_ID,
+            provider: providerId,
+            model: schedule.model,
+            effort: schedule.effort,
+            approvalPolicy: schedule.approvalPolicy,
+            useWorktree: false,
+            title: schedule.title,
+            initialPrompt: [{ text: { text: schedule.prompt } }],
+          });
+          taskId = created.id;
+        }
+
+        const finishedAt = Date.now();
+        run.taskId = taskId;
+        run.status = "succeeded";
+        run.finishedAt = finishedAt;
+        schedule.lastTaskId = taskId;
+        schedule.lastRunStatus = "succeeded";
+        schedule.updatedAt = finishedAt;
+        emitScheduleUpdated(schedule);
+        if (schedule.notifyMode !== "silent") {
+          emitNotification({
+            kind: "info",
+            taskId,
+            message: `定时任务「${schedule.title}」已执行`,
+          });
+        }
+      } catch (err) {
+        const finishedAt = Date.now();
+        const message =
+          err && typeof err === "object" && "message" in err
+            ? String((err as { message: unknown }).message)
+            : String(err);
+        run.status = "failed";
+        run.error = message;
+        run.finishedAt = finishedAt;
+        schedule.lastRunStatus = "failed";
+        schedule.updatedAt = finishedAt;
+        emitScheduleUpdated(schedule);
+      }
+
+      return structuredClone(run);
+    },
+
+    scheduleRuns: async (scheduleId: string, limit?: number | null) => {
+      requireSchedule(scheduleId);
+      const runs = scheduleRuns.get(scheduleId) ?? [];
+      const cap = Math.max(1, Math.min(500, limit ?? 50));
+      return runs.slice(0, cap).map((item) => structuredClone(item));
+    },
+
     onTaskEvent: (callback): Unsubscribe => {
       taskEventListeners.add(callback);
       return () => {
@@ -2421,6 +2975,20 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       notificationListeners.add(callback);
       return () => {
         notificationListeners.delete(callback);
+      };
+    },
+
+    onScheduleUpdated: (callback): Unsubscribe => {
+      scheduleUpdatedListeners.add(callback);
+      return () => {
+        scheduleUpdatedListeners.delete(callback);
+      };
+    },
+
+    onScheduleDeleted: (callback): Unsubscribe => {
+      scheduleDeletedListeners.add(callback);
+      return () => {
+        scheduleDeletedListeners.delete(callback);
       };
     },
   };

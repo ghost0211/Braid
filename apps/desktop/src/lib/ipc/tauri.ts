@@ -149,11 +149,24 @@ export const tauriApi: BraidApi = {
     invoke("terminal_resize", { terminalId, cols, rows }),
   terminalClose: (terminalId) => invoke("terminal_close", { terminalId }),
 
+  scheduleList: () => invoke("schedule_list"),
+  scheduleCreate: (input) => invoke("schedule_create", { input }),
+  scheduleUpdate: (scheduleId, patch) =>
+    invoke("schedule_update", { scheduleId, patch }),
+  scheduleDelete: (scheduleId) => invoke("schedule_delete", { scheduleId }),
+  scheduleRunNow: (scheduleId) => invoke("schedule_run_now", { scheduleId }),
+  scheduleRuns: (scheduleId, limit) =>
+    invoke("schedule_runs", { scheduleId, limit: limit ?? null }),
+
   onTaskEvent: (callback) => subscribe("braid://task-event", callback),
   onTaskUpdated: (callback) => subscribe("braid://task-updated", callback),
   onProviderUpdated: (callback) =>
     subscribe("braid://provider-updated", callback),
   onNotification: (callback) => subscribe("braid://notification", callback),
+  onScheduleUpdated: (callback) =>
+    subscribe("braid://schedule-updated", callback),
+  onScheduleDeleted: (callback) =>
+    subscribe("braid://schedule-deleted", callback),
 };
 
 interface TauriDebugWindow extends Window {

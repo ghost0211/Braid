@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
-    DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, ProviderInfo, StopReason, Task,
-    TaskEvent, TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage, TurnId,
+    DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, ProviderInfo, ScheduledTask,
+    StopReason, Task, TaskEvent, TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage,
+    TurnId,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::{Mutex, RwLock};
@@ -48,6 +49,10 @@ pub enum CoreEvent {
     ProviderUpdated(ProviderInfo),
     /// User-facing notification toast payload.
     Notification(Notification),
+    /// A scheduled task was created, updated, or completed a run.
+    ScheduleUpdated(ScheduledTask),
+    /// A scheduled task was deleted.
+    ScheduleDeleted(String),
 }
 
 /// Per-task ephemeral metadata tracked across turns for title fallback, context calibration, and crash handling.
@@ -191,6 +196,18 @@ impl EventBus {
         let _ = self
             .broadcast_tx
             .send(CoreEvent::Notification(notification));
+    }
+
+    /// Broadcasts a [`CoreEvent::ScheduleUpdated`] event when a scheduled task changes.
+    pub(crate) fn broadcast_schedule_updated(&self, schedule: ScheduledTask) {
+        let _ = self.broadcast_tx.send(CoreEvent::ScheduleUpdated(schedule));
+    }
+
+    /// Broadcasts a [`CoreEvent::ScheduleDeleted`] event when a scheduled task is removed.
+    pub(crate) fn broadcast_schedule_deleted(&self, schedule_id: String) {
+        let _ = self
+            .broadcast_tx
+            .send(CoreEvent::ScheduleDeleted(schedule_id));
     }
 
     /// Records initial title and provider metadata when a task is created.

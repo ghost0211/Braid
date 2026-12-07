@@ -8,11 +8,12 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary,
-    FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput, MergeStrategy, ModelInfo,
-    PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage, Settings, SlashCommand, Task,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, Workspace,
-    WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    ContentBlock, CreateScheduleInput, CreateTaskInput, Effort, ExternalSessionInfo, FileDiff,
+    FileDiffSummary, FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput,
+    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage,
+    ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter,
+    TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
+    WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -30,6 +31,7 @@ use crate::lifecycle::{LifecycleConfig, SessionLifecycle};
 use crate::provider::{Provider, external_cwd_matches};
 use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
 use crate::scheduler::TaskScheduler;
+use crate::schedules::{DEFAULT_SCHEDULE_POLL_INTERVAL, ScheduleRunner};
 use crate::session::SessionManager;
 use crate::support::{map_git_error, map_store_error};
 use crate::workspace::{WorkspaceService, is_scratch_workspace_id};
@@ -48,6 +50,7 @@ pub struct BraidCore {
     worktrees: Arc<WorktreeService>,
     lifecycle: Arc<SessionLifecycle>,
     scheduler: Arc<TaskScheduler>,
+    schedules: Arc<ScheduleRunner>,
     live_sessions: SessionMap,
     bg_shutdown_tx: watch::Sender<bool>,
     bg_handles: Mutex<Vec<JoinHandle<()>>>,
@@ -93,6 +96,7 @@ impl BraidCore {
             DEFAULT_CACHE_TTL,
             Some(worktree_root),
             LifecycleConfig::default(),
+            DEFAULT_SCHEDULE_POLL_INTERVAL,
         )
     }
 
@@ -110,6 +114,24 @@ impl BraidCore {
             DEFAULT_CACHE_TTL,
             None,
             lifecycle_config,
+            DEFAULT_SCHEDULE_POLL_INTERVAL,
+        )
+    }
+
+    /// Constructs a `BraidCore` with a custom scheduled-task background poll interval.
+    pub fn with_schedule_poll_interval(
+        store: Store,
+        git: Option<Git>,
+        schedule_poll_interval: Duration,
+    ) -> Self {
+        Self::build(
+            store,
+            git,
+            DEFAULT_DELTA_WINDOW,
+            DEFAULT_CACHE_TTL,
+            None,
+            LifecycleConfig::default(),
+            schedule_poll_interval,
         )
     }
 
@@ -127,6 +149,7 @@ impl BraidCore {
             provider_cache_ttl,
             None,
             LifecycleConfig::default(),
+            DEFAULT_SCHEDULE_POLL_INTERVAL,
         )
     }
 
@@ -137,6 +160,7 @@ impl BraidCore {
         provider_cache_ttl: Duration,
         worktree_root_override: Option<PathBuf>,
         lifecycle_config: LifecycleConfig,
+        schedule_poll_interval: Duration,
     ) -> Self {
         let (broadcast_tx, _) = broadcast::channel(DEFAULT_BROADCAST_CAPACITY);
         let live_sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
@@ -190,9 +214,15 @@ impl BraidCore {
             git.clone(),
             Arc::clone(&event_bus),
         ));
+        let schedules = Arc::new(ScheduleRunner::new(
+            store.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&event_bus),
+            Arc::clone(&sessions),
+        ));
 
         let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
-        let mut bg_handles = Vec::with_capacity(3);
+        let mut bg_handles = Vec::with_capacity(4);
 
         // 1. Scheduler wakeup dispatcher: drains admitted FIFO tasks when slots open or limits rise.
         {
@@ -257,7 +287,10 @@ impl BraidCore {
             }));
         }
 
-        // 3. Optional automatic crash-retry loop when enabled via `LifecycleConfig::auto_retry_on_crash`.
+        // 3. Background scheduled-task runner loop.
+        bg_handles.push(schedules.spawn_loop(schedule_poll_interval, bg_shutdown_rx.clone()));
+
+        // 4. Optional automatic crash-retry loop when enabled via `LifecycleConfig::auto_retry_on_crash`.
         if let Some(mut retry_rx) = auto_retry_rx {
             let sessions_ref = Arc::clone(&sessions);
             let mut shutdown_rx = bg_shutdown_rx;
@@ -298,6 +331,7 @@ impl BraidCore {
             worktrees,
             lifecycle,
             scheduler,
+            schedules,
             live_sessions,
             bg_shutdown_tx,
             bg_handles: Mutex::new(bg_handles),
@@ -961,6 +995,53 @@ impl BraidCore {
     /// Returns the filesystem path to the task's raw JSON-RPC protocol log.
     pub async fn diagnostics_raw_log(&self, task_id: &str) -> Result<String> {
         self.sessions.diagnostics_raw_log(task_id).await
+    }
+
+    // -------------------------------------------------------------------------
+    // Scheduled Tasks (IPC v1.9 — WP-61)
+    // -------------------------------------------------------------------------
+
+    /// Lists all persisted scheduled tasks.
+    pub async fn schedule_list(&self) -> Result<Vec<ScheduledTask>> {
+        self.schedules.list().await
+    }
+
+    /// Creates and schedules a new recurring or one-shot task.
+    pub async fn schedule_create(&self, input: CreateScheduleInput) -> Result<ScheduledTask> {
+        self.schedules.create(input).await
+    }
+
+    /// Partially updates a scheduled task and recalculates its next run time.
+    pub async fn schedule_update(
+        &self,
+        schedule_id: &str,
+        patch: UpdateSchedulePatch,
+    ) -> Result<ScheduledTask> {
+        self.schedules.update(schedule_id, patch).await
+    }
+
+    /// Deletes a scheduled task along with its run history.
+    pub async fn schedule_delete(&self, schedule_id: &str) -> Result<()> {
+        self.schedules.delete(schedule_id).await
+    }
+
+    /// Triggers a scheduled task immediately without altering its next scheduled time.
+    pub async fn schedule_run_now(&self, schedule_id: &str) -> Result<ScheduledTaskRun> {
+        self.schedules.run_now(schedule_id).await
+    }
+
+    /// Lists execution history records for a scheduled task.
+    pub async fn schedule_runs(
+        &self,
+        schedule_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<ScheduledTaskRun>> {
+        self.schedules.runs(schedule_id, limit).await
+    }
+
+    /// Executes one deterministic due-schedule scan pass at the given UTC millisecond timestamp.
+    pub async fn schedule_tick_at(&self, now_ms: i64) -> Result<usize> {
+        self.schedules.tick_once(now_ms).await
     }
 }
 

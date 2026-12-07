@@ -1,6 +1,13 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Home, Inbox, LayoutGrid, Settings, X } from "lucide-react";
+import {
+  CalendarClock,
+  Home,
+  Inbox,
+  LayoutGrid,
+  Settings,
+  X,
+} from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   IconButton,
@@ -23,6 +30,11 @@ import { ConversationHeader, ConversationView } from "../features/conversation";
 import { ImportSessionsDialog } from "../features/import-sessions/ImportSessionsDialog";
 import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
+import {
+  ScheduleFormDialog,
+  ScheduleSidebar,
+  SchedulesView,
+} from "../features/schedules";
 import { SettingsNav, SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
@@ -35,6 +47,7 @@ import {
   loadLayoutPrefs,
   saveLayoutPrefs,
 } from "../stores/layout-prefs";
+import { useSchedulesStore } from "../stores/schedules";
 import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
@@ -134,6 +147,28 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
                 aria-hidden="true"
               />
             )}
+          </button>
+        </Tooltip>
+
+        <Tooltip content="定时任务" side="right">
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="定时任务"
+            aria-current={view === "schedules" ? "page" : undefined}
+            data-active={view === "schedules" || undefined}
+            onClick={() => {
+              if (view !== "schedules") {
+                setView("schedules");
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
+          >
+            <CalendarClock
+              size={17}
+              strokeWidth={view === "schedules" ? 2.1 : 1.75}
+            />
           </button>
         </Tooltip>
 
@@ -282,6 +317,13 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   useProviderUsageRefresh();
 
   useEffect(() => {
+    const store = useSchedulesStore.getState();
+    const disconnect = store.connect();
+    void store.load().catch(() => undefined);
+    return disconnect;
+  }, []);
+
+  useEffect(() => {
     if (ipc !== "tauri" || !isTauri()) return;
     let active = true;
     const subscription = listen<string>(
@@ -336,6 +378,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     toggleSidebar,
   } = useUiStore();
   const isSettings = view === "settings";
+  const isSchedules = view === "schedules";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight =
@@ -358,7 +401,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   );
   const panel = Math.min(panelWidth, maxPanel);
   const Page =
-    view === "main" || view === "newTask" || view === "settings"
+    view === "main" ||
+    view === "newTask" ||
+    view === "settings" ||
+    view === "schedules"
       ? null
       : pageViews[view];
 
@@ -375,10 +421,22 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         <AppIconRail narrow={narrow} />
         {showDesktopSidebar && (
           <div className="sidebar-frame" style={{ width: sidebar }}>
-            {isSettings ? <SettingsNav /> : <Sidebar />}
+            {isSettings ? (
+              <SettingsNav />
+            ) : isSchedules ? (
+              <ScheduleSidebar />
+            ) : (
+              <Sidebar />
+            )}
             <ResizablePanels
               label="调整侧栏宽度"
-              controls={isSettings ? "braid-settings-nav" : "braid-sidebar"}
+              controls={
+                isSettings
+                  ? "braid-settings-nav"
+                  : isSchedules
+                    ? "braid-schedule-sidebar"
+                    : "braid-sidebar"
+              }
               side="left"
               value={sidebar}
               min={190}
@@ -392,14 +450,26 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             <button
               type="button"
               className="shell-backdrop sidebar-backdrop"
-              aria-label={isSettings ? "收起设置侧栏" : "收起任务侧栏"}
+              aria-label={
+                isSettings
+                  ? "收起设置侧栏"
+                  : isSchedules
+                    ? "收起定时任务侧栏"
+                    : "收起任务侧栏"
+              }
               onClick={toggleSidebar}
             />
             <div
               className="sidebar-frame sidebar-frame--mobile"
               style={{ width: 236 }}
             >
-              {isSettings ? <SettingsNav /> : <Sidebar />}
+              {isSettings ? (
+                <SettingsNav />
+              ) : isSchedules ? (
+                <ScheduleSidebar />
+              ) : (
+                <Sidebar />
+              )}
             </div>
           </>
         )}
@@ -412,6 +482,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             ) : view === "settings" ? (
               <div className="feature-page feature-page--settings">
                 <SettingsView navHidden={!showDesktopSidebar} />
+              </div>
+            ) : view === "schedules" ? (
+              <div className="feature-page feature-page--schedules">
+                <SchedulesView />
               </div>
             ) : (
               Page && (
@@ -448,6 +522,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         </div>
       </div>
       <ImportSessionsDialog />
+      <ScheduleFormDialog />
       <UpdaterHost />
     </div>
   );

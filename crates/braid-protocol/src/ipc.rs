@@ -495,3 +495,237 @@ pub struct ImportExternalSessionInput {
     #[serde(default)]
     pub auto_add_workspace: bool,
 }
+
+/// Recurrence cadence for a scheduled task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ScheduleRepeatKind {
+    #[default]
+    Daily,
+    Weekdays,
+    Weekly,
+    Hourly,
+    IntervalMinutes,
+    Once,
+}
+
+/// Desktop notification policy for scheduled task runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ScheduleNotifyMode {
+    All,
+    #[default]
+    Important,
+    Silent,
+}
+
+/// Persisted scheduled task definition and scheduling metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTask {
+    pub id: String,
+    pub title: String,
+    pub prompt: String,
+    pub workspace_id: Option<WorkspaceId>,
+    pub provider: Option<ProviderId>,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    pub repeat_kind: ScheduleRepeatKind,
+    pub time_of_day: String,
+    pub days_of_week: Vec<u8>,
+    pub interval_minutes: Option<u32>,
+    pub run_at: Option<i64>,
+    pub timezone_offset_minutes: i32,
+    pub enabled: bool,
+    pub notify_mode: ScheduleNotifyMode,
+    pub new_chat_each_run: bool,
+    pub last_task_id: Option<TaskId>,
+    pub last_run_at: Option<i64>,
+    pub last_run_status: Option<String>,
+    pub next_run_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// One execution history record for a scheduled task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskRun {
+    pub id: String,
+    pub schedule_id: String,
+    pub task_id: Option<TaskId>,
+    pub triggered_by: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+/// Parameters for creating a new scheduled task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateScheduleInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub provider: Option<ProviderId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub approval_policy: Option<ApprovalPolicy>,
+    pub repeat_kind: ScheduleRepeatKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub time_of_day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub days_of_week: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub interval_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub run_at: Option<i64>,
+    #[serde(default)]
+    pub timezone_offset_minutes: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub notify_mode: Option<ScheduleNotifyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub new_chat_each_run: Option<bool>,
+}
+
+/// Partial update for a scheduled task. Omitted fields remain unchanged;
+/// nullable optional fields set to `null` (`Some(None)`) clear the stored value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSchedulePatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_id: Option<Option<WorkspaceId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider: Option<Option<ProviderId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub effort: Option<Option<Effort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub approval_policy: Option<ApprovalPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub repeat_kind: Option<ScheduleRepeatKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub time_of_day: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub days_of_week: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub interval_minutes: Option<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_at: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub timezone_offset_minutes: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub notify_mode: Option<ScheduleNotifyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub new_chat_each_run: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSchedulePatchWire {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    prompt: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    workspace_id: Option<Option<WorkspaceId>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    provider: Option<Option<ProviderId>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    effort: Option<Option<Effort>>,
+    #[serde(default)]
+    approval_policy: Option<ApprovalPolicy>,
+    #[serde(default)]
+    repeat_kind: Option<ScheduleRepeatKind>,
+    #[serde(default)]
+    time_of_day: Option<String>,
+    #[serde(default)]
+    days_of_week: Option<Vec<u8>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    interval_minutes: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    run_at: Option<Option<i64>>,
+    #[serde(default)]
+    timezone_offset_minutes: Option<i32>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    notify_mode: Option<ScheduleNotifyMode>,
+    #[serde(default)]
+    new_chat_each_run: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for UpdateSchedulePatch {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = UpdateSchedulePatchWire::deserialize(deserializer)?;
+        Ok(Self {
+            title: wire.title,
+            prompt: wire.prompt,
+            workspace_id: wire.workspace_id,
+            provider: wire.provider,
+            model: wire.model,
+            effort: wire.effort,
+            approval_policy: wire.approval_policy,
+            repeat_kind: wire.repeat_kind,
+            time_of_day: wire.time_of_day,
+            days_of_week: wire.days_of_week,
+            interval_minutes: wire.interval_minutes,
+            run_at: wire.run_at,
+            timezone_offset_minutes: wire.timezone_offset_minutes,
+            enabled: wire.enabled,
+            notify_mode: wire.notify_mode,
+            new_chat_each_run: wire.new_chat_each_run,
+        })
+    }
+}

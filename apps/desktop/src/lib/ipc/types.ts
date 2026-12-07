@@ -1,5 +1,6 @@
 import type {
   ContentBlock,
+  CreateScheduleInput,
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
@@ -20,6 +21,8 @@ import type {
   ProviderInfo,
   ProviderUsage,
   RemoteDirEntry,
+  ScheduledTask,
+  ScheduledTaskRun,
   SearchHit,
   Settings,
   SlashCommand,
@@ -32,6 +35,7 @@ import type {
   TaskPatch,
   TerminalId,
   TurnId,
+  UpdateSchedulePatch,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -178,8 +182,23 @@ export interface BraidApi {
   ): Promise<void>;
   terminalClose(terminalId: TerminalId): Promise<void>;
 
+  scheduleList(): Promise<ScheduledTask[]>;
+  scheduleCreate(input: CreateScheduleInput): Promise<ScheduledTask>;
+  scheduleUpdate(
+    scheduleId: string,
+    patch: UpdateSchedulePatch,
+  ): Promise<ScheduledTask>;
+  scheduleDelete(scheduleId: string): Promise<void>;
+  scheduleRunNow(scheduleId: string): Promise<ScheduledTaskRun>;
+  scheduleRuns(
+    scheduleId: string,
+    limit?: number | null,
+  ): Promise<ScheduledTaskRun[]>;
+
   onTaskEvent(callback: (payload: TaskEventEnvelope) => void): Unsubscribe;
   onTaskUpdated(callback: (payload: Task) => void): Unsubscribe;
   onProviderUpdated(callback: (payload: ProviderInfo) => void): Unsubscribe;
   onNotification(callback: (payload: Notification) => void): Unsubscribe;
+  onScheduleUpdated(callback: (payload: ScheduledTask) => void): Unsubscribe;
+  onScheduleDeleted(callback: (payload: string) => void): Unsubscribe;
 }

@@ -7,6 +7,7 @@ mod diff;
 mod file;
 mod git;
 mod provider;
+mod schedules;
 mod search;
 mod settings;
 mod ssh;
@@ -81,6 +82,12 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         terminal::terminal_write,
         terminal::terminal_resize,
         terminal::terminal_close,
+        schedules::schedule_list,
+        schedules::schedule_create,
+        schedules::schedule_update,
+        schedules::schedule_delete,
+        schedules::schedule_run_now,
+        schedules::schedule_runs,
     ])
 }
 
