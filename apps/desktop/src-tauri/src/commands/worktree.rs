@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{MergeStrategy, TaskId};
+use braid_protocol::{MergeStrategy, TaskId, WorktreePruneResult};
 use tauri::State;
 
 use crate::state::AppState;
@@ -34,4 +34,9 @@ pub(super) async fn worktree_commit(
 ) -> Result<()> {
     let _route = state.lock_ssh_routing().await;
     state.core().worktree_commit(&task_id, &message).await
+}
+
+#[tauri::command]
+pub(super) async fn worktree_prune(state: State<'_, Arc<AppState>>) -> Result<WorktreePruneResult> {
+    state.core().worktree_prune().await
 }

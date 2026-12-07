@@ -1,17 +1,17 @@
 use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, path::Path};
 
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, ConversationDensity, CreateTaskInput, Density,
-    DiagnosticsDirTarget, DiagnosticsPaths, DiffStats, Effort, ExternalSessionInfo, FileChangeKind,
-    FileDiff, FileDiffSummary, FileLocation, FileReadResult, GitBranchList, GitStatus,
-    ImportExternalSessionInput, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
+    ApprovalPolicy, BoardViewMode, ContentBlock, ConversationDensity, CreateTaskInput, Density,
+    DiagnosticsDirTarget, DiagnosticsPaths, DiffStats, DiffViewMode, Effort, ExternalSessionInfo,
+    FileChangeKind, FileDiff, FileDiffSummary, FileLocation, FileReadResult, GitBranchList,
+    GitStatus, ImportExternalSessionInput, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
     Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
     ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
     ProviderProcessMode, ProviderStatus, ProviderUsage, RemoteDirEntry, SearchHit, Settings,
     SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
     TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
     ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
-    WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo, WorktreePruneResult,
 };
 use ts_rs::{Config, TS};
 
@@ -67,6 +67,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
     }
     export_types!(
         ApprovalPolicy,
+        BoardViewMode,
         ContentBlock,
         ConversationDensity,
         CreateTaskInput,
@@ -74,6 +75,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         DiagnosticsDirTarget,
         DiagnosticsPaths,
         DiffStats,
+        DiffViewMode,
         Effort,
         ExternalSessionInfo,
         ImportExternalSessionInput,
@@ -124,6 +126,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         WorkspaceOpenTarget,
         WorkspacePatch,
         WorktreeInfo,
+        WorktreePruneResult,
     );
 
     let mut index = String::from(GENERATED_HEADER);

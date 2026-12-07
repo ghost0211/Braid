@@ -127,9 +127,23 @@ pub struct Settings {
     pub close_to_tray: bool,
     #[serde(default)]
     pub conversation_density: ConversationDensity,
+    #[serde(default)]
+    pub default_board_view: BoardViewMode,
+    #[serde(default)]
+    pub default_diff_mode: DiffViewMode,
+    #[serde(default)]
+    pub default_use_worktree: bool,
+    #[serde(default)]
+    pub default_merge_strategy: MergeStrategy,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 const fn default_close_to_tray() -> bool {
+    true
+}
+
+const fn default_auto_check_updates() -> bool {
     true
 }
 
@@ -160,6 +174,24 @@ pub enum ConversationDensity {
     Balanced,
     /// Show every step individually and expand thinking, tool inputs, and command outputs by default.
     Detailed,
+}
+
+/// Default layout for the task board view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum BoardViewMode {
+    #[default]
+    Columns,
+    Table,
+}
+
+/// Default rendering mode for file diffs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DiffViewMode {
+    #[default]
+    Unified,
+    Split,
 }
 
 /// A matching task title or a text message in its transcript.
@@ -288,11 +320,21 @@ pub struct FileReadResult {
 }
 
 /// Strategy for merging a task worktree.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum MergeStrategy {
+    #[default]
     NoFf,
     Squash,
+}
+
+/// Summary returned after pruning orphaned worktrees and stale Git worktree metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreePruneResult {
+    pub removed_worktrees: u32,
+    pub pruned_repos: u32,
+    pub errors: Vec<String>,
 }
 
 /// Notification shown by the frontend.

@@ -97,3 +97,22 @@
   - 新增 `ConversationDensity`（`"compact" | "balanced" | "detailed"`，缺省 `"compact"`）。
   - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
   - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。
+
+## v1.8 · 2026-12-07 · WP-60（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加看板与 Diff 默认视图设置、Worktree 默认值配置、启动自动检查更新开关及孤立 Worktree 清理命令，不修改或重排任何既有字段与命令语义。
+
+- **新增 / 增强 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - 新增 `BoardViewMode`（`"columns" | "table"`，缺省 `"columns"`）。
+  - 新增 `DiffViewMode`（`"unified" | "split"`，缺省 `"unified"`）。
+  - 为既有 `MergeStrategy` 派生 `Copy`、`Eq`、`Default`（默认 `NoFf`，线格式保持 `"noFf" | "squash"` 不变）。
+  - 新增 `WorktreePruneResult { removedWorktrees: number, prunedRepos: number, errors: string[] }`。
+  - `Settings` 末尾依次追加 5 个均带缺省值的兼容字段：
+    - `defaultBoardView: BoardViewMode`（Rust `default_board_view`，缺省 `BoardViewMode::Columns`）
+    - `defaultDiffMode: DiffViewMode`（Rust `default_diff_mode`，缺省 `DiffViewMode::Unified`）
+    - `defaultUseWorktree: boolean`（Rust `default_use_worktree`，缺省 `false`）
+    - `defaultMergeStrategy: MergeStrategy`（Rust `default_merge_strategy`，缺省 `MergeStrategy::NoFf`）
+    - `autoCheckUpdates: boolean`（Rust `auto_check_updates`，缺省 `true`）
+- **新增 IPC Command**：
+  - `worktree_prune() -> WorktreePruneResult`（TS 方法名 `worktreePrune`）。
+- **影响的工作包**：WP-60、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。
