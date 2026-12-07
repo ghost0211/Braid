@@ -10,7 +10,7 @@ use braid_protocol::{
     SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
     TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
     ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
-    WorkspaceOpenTarget, WorktreeInfo,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
 };
 use ts_rs::{Config, TS};
 
@@ -118,6 +118,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         UsageItem,
         Workspace,
         WorkspaceOpenTarget,
+        WorkspacePatch,
         WorktreeInfo,
     );
 

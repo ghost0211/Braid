@@ -224,20 +224,68 @@ fn v15_workspace_and_ssh_host_defaults_round_trip() {
         "id": "ws", "name": "Project", "path": "/home/dev/repo",
         "isGit": true, "defaultProvider": null, "createdAt": 1
     });
-    let workspace: braid_protocol::Workspace = serde_json::from_value(old.clone()).unwrap();
+    let workspace: braid_protocol::Workspace = serde_json::from_value(old).unwrap();
     assert_eq!(workspace.ssh_host_id, None);
-    assert_eq!(serde_json::to_value(&workspace).unwrap(), old);
+    assert!(!workspace.pinned);
+    assert!(!workspace.archived);
+    assert_eq!(
+        serde_json::to_value(&workspace).unwrap(),
+        json!({
+            "id": "ws",
+            "name": "Project",
+            "path": "/home/dev/repo",
+            "isGit": true,
+            "defaultProvider": null,
+            "pinned": false,
+            "archived": false,
+            "createdAt": 1
+        })
+    );
     let remote = braid_protocol::Workspace {
         ssh_host_id: Some("dev".into()),
+        pinned: true,
         ..workspace
     };
     let wire = serde_json::to_value(&remote).unwrap();
     assert_eq!(wire["sshHostId"], "dev");
     assert_eq!(wire["path"], "/home/dev/repo");
+    assert_eq!(wire["pinned"], true);
+    assert_eq!(wire["archived"], false);
     let config: braid_protocol::SshHostConfig = serde_json::from_value(json!({
         "id": "dev", "name": "Dev", "host": "dev"
     }))
     .unwrap();
     assert!(config.enabled);
     assert!(config.extra_ssh_args.is_empty());
+}
+
+#[test]
+fn v16_workspace_patch_distinguishes_absent_null_and_set_default_provider() {
+    let absent: braid_protocol::WorkspacePatch =
+        serde_json::from_value(json!({"name": "新名称", "pinned": true})).unwrap();
+    assert_eq!(absent.name.as_deref(), Some("新名称"));
+    assert_eq!(absent.default_provider, None);
+    assert_eq!(absent.pinned, Some(true));
+    assert_eq!(absent.archived, None);
+    assert_eq!(
+        serde_json::to_value(&absent).unwrap(),
+        json!({"name": "新名称", "pinned": true})
+    );
+
+    let cleared: braid_protocol::WorkspacePatch =
+        serde_json::from_value(json!({"defaultProvider": null})).unwrap();
+    assert_eq!(cleared.default_provider, Some(None));
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        json!({"defaultProvider": null})
+    );
+
+    let set_provider: braid_protocol::WorkspacePatch =
+        serde_json::from_value(json!({"defaultProvider": "codex", "archived": true})).unwrap();
+    assert_eq!(set_provider.default_provider, Some(Some("codex".into())));
+    assert_eq!(set_provider.archived, Some(true));
+    assert_eq!(
+        serde_json::to_value(&set_provider).unwrap(),
+        json!({"defaultProvider": "codex", "archived": true})
+    );
 }

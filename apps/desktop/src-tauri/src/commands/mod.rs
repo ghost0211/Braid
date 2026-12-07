@@ -35,6 +35,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         ssh::workspace_add_remote,
         workspace::workspace_list,
         workspace::workspace_add,
+        workspace::workspace_update,
         workspace::workspace_remove,
         workspace::workspace_open_external,
         workspace::workspace_search_files,

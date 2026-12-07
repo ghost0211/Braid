@@ -430,6 +430,8 @@ export function createSeedState(): SeedState {
       path: "D:\\proj\\Braid",
       isGit: true,
       defaultProvider: "agy",
+      pinned: false,
+      archived: false,
       createdAt: BASE_TS,
     },
     {
@@ -438,6 +440,8 @@ export function createSeedState(): SeedState {
       path: "D:\\工作空间\\erow-api 服务端",
       isGit: true,
       defaultProvider: "codex",
+      pinned: false,
+      archived: false,
       createdAt: BASE_TS + 10_000,
     },
   ];

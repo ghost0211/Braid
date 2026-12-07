@@ -1,4 +1,4 @@
-import type { Workspace } from "@braid/protocol-ts";
+import type { Workspace, WorkspacePatch } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { api } from "../lib/ipc";
 
@@ -9,6 +9,15 @@ export const SCRATCH_WORKSPACE_ID = "__scratch__";
 export function isScratchWorkspace(workspaceId?: string | null): boolean {
   const trimmed = workspaceId?.trim() ?? "";
   return trimmed.length === 0 || trimmed === SCRATCH_WORKSPACE_ID;
+}
+
+function sortWorkspaces(list: Workspace[]): Workspace[] {
+  return [...list].sort(
+    (a, b) =>
+      Number(b.pinned) - Number(a.pinned) ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 interface WorkspacesState {
@@ -22,6 +31,7 @@ interface WorkspacesState {
     path: string,
     name?: string,
   ) => Promise<Workspace>;
+  update: (id: string, patch: WorkspacePatch) => Promise<Workspace>;
   remove: (id: string) => Promise<void>;
 }
 
@@ -29,10 +39,10 @@ interface WorkspacesState {
 export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
   const register = (workspace: Workspace) => {
     set(({ workspaces }) => ({
-      workspaces: [
+      workspaces: sortWorkspaces([
         ...workspaces.filter((item) => item.id !== workspace.id),
         workspace,
-      ],
+      ]),
       activeWorkspaceId: workspace.id,
     }));
     return workspace;
@@ -41,7 +51,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
     workspaces: [],
     activeWorkspaceId: null,
     load: async () => {
-      const workspaces = await api.workspaceList();
+      const workspaces = sortWorkspaces(await api.workspaceList());
       set(({ activeWorkspaceId }) => ({
         workspaces,
         activeWorkspaceId: workspaces.some(
@@ -62,6 +72,17 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
     add: async (path) => register(await api.workspaceAdd(path)),
     addRemote: async (hostId, path, name) =>
       register(await api.workspaceAddRemote(hostId, path, name)),
+    update: async (id, patch) => {
+      const updated = await api.workspaceUpdate(id, patch);
+      set(({ workspaces }) => ({
+        workspaces: sortWorkspaces(
+          workspaces.map((workspace) =>
+            workspace.id === updated.id ? updated : workspace,
+          ),
+        ),
+      }));
+      return updated;
+    },
     remove: async (id) => {
       await api.workspaceRemove(id);
       set(({ workspaces, activeWorkspaceId }) => {

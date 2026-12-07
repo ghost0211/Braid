@@ -67,3 +67,9 @@
 
 - 新增 `SshHostConfig`、`SshTestResult`、`RemoteDirEntry` 和可省略的 `Workspace.sshHostId`。缺省或为 `null` 时表示本地工作区。
 - 新增 `ssh_host_list`、`ssh_host_save`、`ssh_host_delete`、`ssh_host_test`、`ssh_config_aliases`、`ssh_list_dir`、`workspace_add_remote`。
+
+## v1.6 · 2026-12-07 · WP-48（兼容追加）
+
+- `Workspace` 兼容追加 `pinned: boolean`、`archived: boolean`（Rust 均带 `#[serde(default)]`，缺省为 `false`）。
+- 新增 `WorkspacePatch { name?, defaultProvider?, pinned?, archived? }`（`defaultProvider: null` 表示清空项目默认 Provider，省略表示保持不变）。
+- 新增 IPC Command `workspace_update(workspaceId: WorkspaceId, patch: WorkspacePatch) -> Workspace`（TS 方法名 `workspaceUpdate`）。

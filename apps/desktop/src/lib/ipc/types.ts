@@ -33,6 +33,7 @@ import type {
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
+  WorkspacePatch,
 } from "@braid/protocol-ts";
 
 /** Error payload returned by a failed desktop command. */
@@ -80,6 +81,10 @@ export interface BraidApi {
   ): Promise<Workspace>;
   workspaceList(): Promise<Workspace[]>;
   workspaceAdd(path: string): Promise<Workspace>;
+  workspaceUpdate(
+    workspaceId: WorkspaceId,
+    patch: WorkspacePatch,
+  ): Promise<Workspace>;
   workspaceRemove(workspaceId: WorkspaceId): Promise<void>;
   workspaceOpenExternal(
     workspaceId: WorkspaceId,
