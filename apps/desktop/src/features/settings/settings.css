@@ -432,6 +432,10 @@
   background: var(--bg-hover);
 }
 
+.provider-status-badge[data-status="disabled"] {
+  background: var(--bg-subtle);
+}
+
 .provider-status-badge[data-status="error"] {
   color: var(--status-error);
   background: var(--diff-del-bg);
@@ -446,6 +450,15 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.provider-enable-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-end: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .provider-meta-grid {

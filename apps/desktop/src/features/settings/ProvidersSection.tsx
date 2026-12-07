@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Loader2,
+  MinusCircle,
   Plus,
   RefreshCw,
   Trash2,
@@ -21,6 +22,7 @@ import {
   IconButton,
   Input,
   ProviderDot,
+  Switch,
   Textarea,
   toast,
 } from "../../components/ui";
@@ -65,17 +67,23 @@ const processModeOptions: readonly {
   },
 ];
 
-function ProviderStatusBadge({ status }: { status: ProviderStatus }) {
+function ProviderStatusBadge({
+  status,
+}: {
+  status: ProviderStatus | "disabled";
+}) {
   const Icon =
-    status === "ready"
-      ? CheckCircle2
-      : status === "notLoggedIn"
-        ? AlertTriangle
-        : status === "notInstalled"
-          ? XCircle
-          : status === "checking"
-            ? Loader2
-            : AlertCircle;
+    status === "disabled"
+      ? MinusCircle
+      : status === "ready"
+        ? CheckCircle2
+        : status === "notLoggedIn"
+          ? AlertTriangle
+          : status === "notInstalled"
+            ? XCircle
+            : status === "checking"
+              ? Loader2
+              : AlertCircle;
 
   return (
     <span className="provider-status-badge" data-status={status}>
@@ -84,7 +92,9 @@ function ProviderStatusBadge({ status }: { status: ProviderStatus }) {
         aria-hidden="true"
         className={status === "checking" ? "settings-spin" : undefined}
       />
-      <span>{providerStatusLabels[status]}</span>
+      <span>
+        {status === "disabled" ? "已停用" : providerStatusLabels[status]}
+      </span>
     </span>
   );
 }
@@ -93,7 +103,7 @@ interface ProviderCardProps {
   provider: ProviderInfo;
   modelCount: number | null;
   probing: boolean;
-  onProbe: (providerId: string) => void;
+  onProbe: (providerId: string) => Promise<void>;
 }
 
 function ProviderCard({
@@ -110,6 +120,7 @@ function ProviderCard({
   );
   const updateConfig = useProviderConfigsStore((state) => state.updateConfig);
 
+  const [savingEnabled, setSavingEnabled] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [executableDraft, setExecutableDraft] = useState(
     config.executable ?? "",
@@ -145,11 +156,17 @@ function ProviderCard({
     setExecutableDraft(config.executable ?? "");
   }, [config.executable]);
 
-  const effectiveStatus: ProviderStatus = probing
-    ? "checking"
-    : provider.status;
+  const effectiveStatus = !config.enabled
+    ? "disabled"
+    : probing || savingEnabled
+      ? "checking"
+      : provider.status;
+  const name = provider.displayName || provider.id;
   const loginCommand = getProviderLoginCommand(provider);
-  const statusHint = getProviderStatusHint(provider);
+  const statusHint =
+    config.enabled && effectiveStatus !== "checking"
+      ? getProviderStatusHint(provider)
+      : null;
   const displayExecutable =
     config.executable ?? provider.executable ?? "未检测到";
 
@@ -173,12 +190,51 @@ function ProviderCard({
     }
   };
 
+  const handleEnabledChange = async (enabled: boolean) => {
+    setSavingEnabled(true);
+    try {
+      await updateConfig(provider.id, { enabled });
+      if (enabled) {
+        await onProbe(provider.id);
+      } else {
+        useProvidersStore.setState(({ providers }) => ({
+          providers: providers.map((item) =>
+            item.id === provider.id
+              ? {
+                  ...item,
+                  status: "notInstalled",
+                  statusDetail: "已停用",
+                  capabilities: {
+                    loadSession: false,
+                    setModel: false,
+                    setMode: false,
+                    images: false,
+                    slashCommands: false,
+                    plan: false,
+                    usage: false,
+                  },
+                }
+              : item,
+          ),
+        }));
+      }
+    } catch (error) {
+      await useProviderConfigsStore
+        .getState()
+        .loadConfig(provider.id)
+        .catch(reportError);
+      reportError(error);
+    } finally {
+      setSavingEnabled(false);
+    }
+  };
+
   return (
     <article
       className="provider-card"
       data-provider-id={provider.id}
       data-status={effectiveStatus}
-      aria-label={`${provider.displayName || provider.id} 配置卡片`}
+      aria-label={`${name} 配置卡片`}
     >
       <div className="provider-card-header">
         <div className="provider-card-identity">
@@ -193,9 +249,22 @@ function ProviderCard({
           <ProviderStatusBadge status={effectiveStatus} />
         </div>
         <div className="provider-card-actions">
+          <label
+            className="provider-enable-control"
+            htmlFor={`provider-enabled-${provider.id}`}
+          >
+            <span>启用</span>
+            <Switch
+              id={`provider-enabled-${provider.id}`}
+              aria-label={`启用 ${name}`}
+              checked={config.enabled}
+              disabled={!configLoaded || savingEnabled || probing}
+              onCheckedChange={(enabled) => void handleEnabledChange(enabled)}
+            />
+          </label>
           <Button
-            disabled={probing}
-            onClick={() => onProbe(provider.id)}
+            disabled={!config.enabled || probing || savingEnabled}
+            onClick={() => void onProbe(provider.id)}
             aria-label={`重新检测 ${provider.displayName || provider.id}`}
           >
             <RefreshCw
@@ -206,6 +275,7 @@ function ProviderCard({
             {probing ? "检测中…" : "重新检测"}
           </Button>
           <Button
+            disabled={!config.enabled}
             onClick={() => {
               void handleCopyLogin();
             }}
@@ -225,7 +295,8 @@ function ProviderCard({
         <div className="provider-meta-item">
           <dt>模型数</dt>
           <dd>
-            {effectiveStatus === "notInstalled"
+            {effectiveStatus === "disabled" ||
+            effectiveStatus === "notInstalled"
               ? "—"
               : modelCount === null
                 ? "加载中…"
@@ -258,7 +329,7 @@ function ProviderCard({
         </div>
       )}
 
-      {isMockApi && (
+      {isMockApi && config.enabled && (
         <div className="provider-mock-bar">
           <span className="provider-mock-label">Mock 状态模拟</span>
           <div className="provider-mock-choices">
@@ -463,6 +534,7 @@ function ProviderCard({
 /** Providers management section with live probe, status display, and per-provider config. */
 export function ProvidersSection() {
   const providers = useProvidersStore((state) => state.providers);
+  const configs = useProviderConfigsStore((state) => state.configs);
   const loadProviders = useProvidersStore((state) => state.load);
   const probeProvider = useProvidersStore((state) => state.probe);
 
@@ -492,15 +564,18 @@ export function ProvidersSection() {
 
   useEffect(() => {
     if (providers.length === 0) return;
-    void useProviderConfigsStore
-      .getState()
-      .loadConfigs(providers.map((provider) => provider.id));
+    const { loaded, loadConfigs } = useProviderConfigsStore.getState();
+    void loadConfigs(providers.map(({ id }) => id).filter((id) => !loaded[id]));
   }, [providers]);
 
   useEffect(() => {
     let cancelled = false;
     for (const provider of providers) {
-      if (modelCounts[provider.id] !== undefined) continue;
+      if (
+        !configs[provider.id]?.enabled ||
+        modelCounts[provider.id] !== undefined
+      )
+        continue;
       void api
         .providerModels(provider.id)
         .then((models) => {
@@ -520,9 +595,11 @@ export function ProvidersSection() {
     return () => {
       cancelled = true;
     };
-  }, [providers, modelCounts]);
+  }, [providers, configs, modelCounts]);
 
   const handleProbe = async (providerId: string) => {
+    if (!useProviderConfigsStore.getState().getConfig(providerId).enabled)
+      return;
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
@@ -546,6 +623,8 @@ export function ProvidersSection() {
     }
   };
 
+  const hasEnabledProvider = providers.some(({ id }) => configs[id]?.enabled);
+
   return (
     <section
       className="settings-section"
@@ -557,7 +636,10 @@ export function ProvidersSection() {
           <p>管理本地 Agent CLI 的检测状态、登录指引、进程模式与启动参数。</p>
         </div>
         {providers.length > 0 && (
-          <Button disabled={probingAll} onClick={() => void handleProbeAll()}>
+          <Button
+            disabled={probingAll || !hasEnabledProvider}
+            onClick={() => void handleProbeAll()}
+          >
             <RefreshCw
               size={13}
               aria-hidden="true"
@@ -585,7 +667,7 @@ export function ProvidersSection() {
               provider={provider}
               modelCount={modelCounts[provider.id] ?? null}
               probing={Boolean(probingIds[provider.id])}
-              onProbe={(id) => void handleProbe(id)}
+              onProbe={handleProbe}
             />
           ))}
         </div>

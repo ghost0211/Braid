@@ -249,19 +249,23 @@ export function GeneralSection() {
             >
               并发任务上限
             </label>
-            <span className="settings-row-desc">
-              同时处于运行状态的任务最大数量（1–20），超出后新任务自动排队。
+            <span
+              className="settings-row-desc"
+              id="setting-max-concurrent-desc"
+            >
+              同时处于运行状态的任务最大数量（0–20），设为 0
+              表示不限制并发，超出后新任务自动排队。
             </span>
           </div>
           <div className="settings-row-control settings-stepper">
             <Button
               aria-label="减少并发任务上限"
-              disabled={settings.maxConcurrentTasks <= 1}
+              disabled={settings.maxConcurrentTasks <= 0}
               onClick={() =>
                 commit({
                   maxConcurrentTasks: clampInt(
                     settings.maxConcurrentTasks - 1,
-                    1,
+                    0,
                     20,
                   ),
                 })
@@ -271,8 +275,9 @@ export function GeneralSection() {
             </Button>
             <Input
               id="setting-max-concurrent"
+              aria-describedby="setting-max-concurrent-desc"
               type="number"
-              min={1}
+              min={0}
               max={20}
               className="settings-number-input"
               value={concurrencyDraft}
@@ -281,14 +286,15 @@ export function GeneralSection() {
                 setConcurrencyDraft(raw);
                 const parsed = Number(raw);
                 if (raw !== "" && Number.isFinite(parsed)) {
-                  commit({ maxConcurrentTasks: clampInt(parsed, 1, 20) });
+                  commit({ maxConcurrentTasks: clampInt(parsed, 0, 20) });
                 }
               }}
               onBlur={() => {
                 const parsed = Number(concurrencyDraft);
-                const clamped = Number.isFinite(parsed)
-                  ? clampInt(parsed, 1, 20)
-                  : settings.maxConcurrentTasks;
+                const clamped =
+                  concurrencyDraft !== "" && Number.isFinite(parsed)
+                    ? clampInt(parsed, 0, 20)
+                    : settings.maxConcurrentTasks;
                 setConcurrencyDraft(String(clamped));
                 if (clamped !== settings.maxConcurrentTasks) {
                   commit({ maxConcurrentTasks: clamped });
@@ -302,7 +308,7 @@ export function GeneralSection() {
                 commit({
                   maxConcurrentTasks: clampInt(
                     settings.maxConcurrentTasks + 1,
-                    1,
+                    0,
                     20,
                   ),
                 })
