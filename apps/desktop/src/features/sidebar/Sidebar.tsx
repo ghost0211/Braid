@@ -215,7 +215,7 @@ export function Sidebar() {
     (group) => group.kind === "workspace" || group.kind === "other",
   );
   const hasActiveFilter = Boolean(
-    sidebarFilters.query ||
+    sidebarFilters.query.trim() ||
       sidebarFilters.provider ||
       sidebarFilters.status ||
       sidebarFilters.showArchived,
