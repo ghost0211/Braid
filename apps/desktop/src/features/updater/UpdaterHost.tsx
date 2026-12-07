@@ -1,14 +1,22 @@
 import { useEffect } from "react";
 import { registerCommand } from "../../app/commands";
+import { useSettingsStore } from "../../stores/settings";
 import { AboutDialog } from "./AboutDialog";
-import { scheduleStartupUpdateCheck, useUpdaterStore } from "./store";
+import {
+  STARTUP_CHECK_DELAY_MS,
+  scheduleStartupUpdateCheck,
+  useUpdaterStore,
+} from "./store";
 import { UpdateDialog } from "./UpdateDialog";
 import "./updater.css";
 
 /** Mounts updater/about modals, startup silent update check, and palette commands. */
 export function UpdaterHost() {
   useEffect(() => {
-    const cancelStartup = scheduleStartupUpdateCheck();
+    const cancelStartup = scheduleStartupUpdateCheck(
+      STARTUP_CHECK_DELAY_MS,
+      () => useSettingsStore.getState().settings.autoCheckUpdates,
+    );
     const unregisterCheck = registerCommand({
       id: "app.check-updates",
       title: "检查更新",

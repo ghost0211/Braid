@@ -11,6 +11,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { reportError } from "../../app/actions";
 import { type DiffMode, DiffViewer } from "../../components/code";
 import {
   Button,
@@ -24,6 +25,7 @@ import {
   toast,
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/settings";
 import { useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import "./changes.css";
@@ -57,8 +59,22 @@ function TaskReviewView({ task }: { task: Task }) {
   const turns = useTurns(task.id);
   const [entryHint] = useState(() => consumeReviewEntryHint(task.id));
 
+  const defaultDiffMode = useSettingsStore((s) => s.settings.defaultDiffMode);
+
   const [scope, setScope] = useState<string>(() => entryHint?.scope ?? "task");
-  const [diffMode, setDiffMode] = useState<DiffMode>("unified");
+  const [diffMode, setDiffMode] = useState<DiffMode>(defaultDiffMode);
+  useEffect(() => {
+    setDiffMode(defaultDiffMode);
+  }, [defaultDiffMode]);
+  const handleDiffModeChange = (next: DiffMode) => {
+    setDiffMode(next);
+    if (next !== useSettingsStore.getState().settings.defaultDiffMode) {
+      void useSettingsStore
+        .getState()
+        .save({ defaultDiffMode: next })
+        .catch(reportError);
+    }
+  };
   const [treeWidth, setTreeWidth] = useState(280);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(
     () => new Set(),
@@ -453,14 +469,14 @@ function TaskReviewView({ task }: { task: Task }) {
             <button
               type="button"
               aria-pressed={diffMode === "unified"}
-              onClick={() => setDiffMode("unified")}
+              onClick={() => handleDiffModeChange("unified")}
             >
               统一
             </button>
             <button
               type="button"
               aria-pressed={diffMode === "split"}
-              onClick={() => setDiffMode("split")}
+              onClick={() => handleDiffModeChange("split")}
             >
               并排
             </button>

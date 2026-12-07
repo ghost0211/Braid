@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
 import desktopPackage from "../../../package.json";
+import { useSettingsStore } from "../../stores/settings";
 
 export const GITHUB_REPO_URL = "https://github.com/ghost0211/Braid";
 export const GITHUB_RELEASES_URL =
@@ -386,12 +387,17 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 /** Schedules the delayed silent startup check on production desktop builds. */
 export function scheduleStartupUpdateCheck(
   delayMs = STARTUP_CHECK_DELAY_MS,
+  shouldCheck: () => boolean = () =>
+    useSettingsStore.getState().settings.autoCheckUpdates,
 ): () => void {
   void useUpdaterStore.getState().loadCurrentVersion();
   if (!activeAdapter.isDesktopRuntime() || activeAdapter.isDevBuild()) {
     return () => undefined;
   }
   const timer = window.setTimeout(() => {
+    if (!shouldCheck()) {
+      return;
+    }
     void useUpdaterStore.getState().checkForUpdates({ silent: true });
   }, delayMs);
   return () => window.clearTimeout(timer);

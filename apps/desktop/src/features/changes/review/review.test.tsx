@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../../components/ui";
 import { api } from "../../../lib/ipc";
 import { useProvidersStore } from "../../../stores/providers";
+import { useSettingsStore } from "../../../stores/settings";
 import { useTasksStore } from "../../../stores/tasks";
 import {
   createTranscriptState,
@@ -70,10 +71,12 @@ beforeEach(async () => {
   await hydrateStores();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  await useSettingsStore.getState().save({ defaultDiffMode: "unified" });
   useUiStore.setState({
     view: "main",
     selectedTaskId: null,
@@ -661,5 +664,50 @@ describe("WP-35 ReviewView", () => {
       );
     });
     expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  test("ReviewView reads settings.defaultDiffMode and writes back on unified/split switch", async () => {
+    await useSettingsStore.getState().save({ defaultDiffMode: "split" });
+    vi.spyOn(api, "diffTask").mockResolvedValue([
+      makeSummary("src/auth/login.ts", "modified", 4, 2),
+    ]);
+    vi.spyOn(api, "diffFile").mockResolvedValue({
+      path: "src/auth/login.ts",
+      oldText: "old line\n",
+      newText: "new line\n",
+      unified: "",
+      binary: false,
+    });
+
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().setView("review");
+    });
+
+    const first = renderWithUi(<ReviewView />);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("split");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "统一" }));
+    await waitFor(async () => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("unified");
+      expect(useSettingsStore.getState().settings.defaultDiffMode).toBe(
+        "unified",
+      );
+      expect((await api.settingsGet()).defaultDiffMode).toBe("unified");
+    });
+    first.unmount();
+
+    renderWithUi(<ReviewView />);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("unified");
+    });
   });
 });

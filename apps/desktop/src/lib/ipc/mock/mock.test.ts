@@ -457,13 +457,39 @@ describe("createMockApi", () => {
 
     // Settings persistence in memory
     const currentSettings = await api.settingsGet();
+    expect(currentSettings).toMatchObject({
+      defaultBoardView: "columns",
+      defaultDiffMode: "unified",
+      defaultUseWorktree: false,
+      defaultMergeStrategy: "noFf",
+      autoCheckUpdates: true,
+    });
     const updatedSettings = await api.settingsSet({
       ...currentSettings,
       theme: "light",
       density: "comfortable",
+      defaultBoardView: "table",
+      defaultDiffMode: "split",
+      defaultUseWorktree: true,
+      defaultMergeStrategy: "squash",
+      autoCheckUpdates: false,
     });
     expect(updatedSettings.theme).toBe("light");
-    expect((await api.settingsGet()).density).toBe("comfortable");
+    expect(await api.settingsGet()).toMatchObject({
+      density: "comfortable",
+      defaultBoardView: "table",
+      defaultDiffMode: "split",
+      defaultUseWorktree: true,
+      defaultMergeStrategy: "squash",
+      autoCheckUpdates: false,
+    });
+
+    const pruneResult = await api.worktreePrune();
+    expect(pruneResult).toEqual({
+      removedWorktrees: 1,
+      prunedRepos: 3, // 2 seeded local Git workspaces + 1 added above
+      errors: [],
+    });
 
     // Raw log path & diagnostics commands
     expect(await api.diagnosticsRawLog("task-idle-unread")).toContain(
