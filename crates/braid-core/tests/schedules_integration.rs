@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use braid_core::{BraidCore, CoreEvent};
 use braid_protocol::{
     ApprovalPolicy, CreateScheduleInput, ScheduleNotifyMode, ScheduleRepeatKind, ScheduledTaskRun,
-    StopReason, TaskStatus, UpdateSchedulePatch,
+    StopReason, TaskEvent, TaskStatus, UpdateSchedulePatch,
 };
 use braid_provider_mock::MockProvider;
 use braid_store::Store;
@@ -326,6 +326,21 @@ async fn schedule_records_cancellation_and_recovers_running_history_after_restar
     );
     core.task_cancel(task_id).await.unwrap();
     let completed = wait_for_run(&core, &schedule.id, &cancelled.id, "cancelled").await;
+    assert!(completed.finished_at.is_some());
+
+    let failed = core.schedule_run_now(&schedule.id).await.unwrap();
+    let failed_task = failed.task_id.clone().unwrap();
+    // A provider exit reports an Error and a failed TaskUpdated without a TurnCompleted.
+    core.event_bus().create_sink(failed_task).emit(
+        None,
+        TaskEvent::Error {
+            message: "测试 Provider 意外退出".into(),
+            recoverable: false,
+            raw: None,
+        },
+    );
+    let completed = wait_for_run(&core, &schedule.id, &failed.id, "failed").await;
+    assert_eq!(completed.error.as_deref(), Some("测试 Provider 意外退出"));
     assert!(completed.finished_at.is_some());
 
     let interrupted = core.schedule_run_now(&schedule.id).await.unwrap();

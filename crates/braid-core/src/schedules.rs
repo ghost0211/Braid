@@ -853,10 +853,13 @@ impl ScheduleRunner {
             && !existing.archived
         {
             self.registry.ensure_enabled(&existing.provider)?;
-            let turn_id = self.sessions.prompt(&existing.id, content).await?;
+            let (turn_id, after_seq) = self
+                .sessions
+                .prompt_with_cursor(&existing.id, content)
+                .await?;
             return Ok(DispatchedRun {
                 task_id: existing.id,
-                after_seq: existing.last_event_seq,
+                after_seq,
                 turn_id: Some(turn_id),
             });
         }

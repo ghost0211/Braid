@@ -804,11 +804,23 @@ impl SessionManager {
     /// disconnected or cold sessions via `Provider::resume` (or fallback `start` with context summary),
     /// and queueing when concurrency limits are reached.
     pub async fn prompt(&self, task_id: &str, content: Vec<ContentBlock>) -> Result<TurnId> {
+        let (turn_id, _) = self.prompt_with_cursor(task_id, content).await?;
+        Ok(turn_id)
+    }
+
+    /// Dispatches a prompt and returns its turn ID and the preceding event cursor.
+    pub(crate) async fn prompt_with_cursor(
+        &self,
+        task_id: &str,
+        content: Vec<ContentBlock>,
+    ) -> Result<(TurnId, u64)> {
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
-        self.prompt_locked(task, content).await
+        let after_seq = task.last_event_seq;
+        let turn_id = self.prompt_locked(task, content).await?;
+        Ok((turn_id, after_seq))
     }
 
     async fn prompt_locked(&self, mut task: Task, content: Vec<ContentBlock>) -> Result<TurnId> {

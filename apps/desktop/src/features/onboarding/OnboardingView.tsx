@@ -607,7 +607,7 @@ export function OnboardingView() {
                 </div>
                 {workspaces.length === 0 ? (
                   <p className="onboarding-empty-ws">
-                    还没有工作区，请先添加至少一个项目目录。
+                    稍后也可以从侧栏添加工作区。
                   </p>
                 ) : (
                   <ul className="onboarding-ws-list">
