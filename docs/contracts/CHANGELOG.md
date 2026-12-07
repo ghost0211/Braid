@@ -78,3 +78,12 @@
   - 本机历史会话扫描统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
   - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
   - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。
+
+## v1.7 · 2026-12-07 · WP-55（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加 Provider 模型级停用黑名单字段，不修改或删除任何既有字段与命令语义。
+
+- **动机**：支持本地与 SSH 远程各 Provider 在设置页逐个启停具体模型，并在新建任务与会话模型选择器中即时过滤；使用停用黑名单确保未来 CLI 新上线模型自动默认开启。
+- **追加 DTO 字段（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ProviderConfig` 追加字段 `disabledModels: string[]`（Rust `disabled_models: Vec<String>`，`#[serde(default)]`，存量配置缺失该字段时反序列化为空数组，默认全部模型启用）。
+- **影响的工作包**：WP-55、协议层 `braid-protocol` / `@braid/protocol-ts`、桌面后端 `apps/desktop/src-tauri/src/state.rs` 及前端设置页、模型选择器与 mock。均为向后兼容追加。
