@@ -84,7 +84,7 @@
      - `resume(spec, provider_session_id, sink)`：优先以 `--mode rpc --session <provider_session_id>` 启动恢复原会话文件。
      - `fork_session(spec, provider_session_id)`：启动 `--mode rpc --session <provider_session_id>`，发送 `{"type": "clone"}` 再调 `get_state` 返回新 `sessionFile`（原生末尾分支！）。
    - **提问与图片/文件引用**：
-     - `prompt(turn_id, content)`：把 `ContentBlock::Text` 与 `ContentBlock::FileRef` 拼装为 `message`，将 `ContentBlock::Image` 编码为 Pi `images: [{ type: "image", data, mimeType }]`，发送 `{"id": ..., "type": "prompt", ...}`。
+     - `prompt(turn_id, content)`：把 `ContentBlock::Text` 与 `ContentBlock::FileRef` 拼装为 `message`（**`ContentBlock::FileRef` 仅拼装为路径引用如 `@{path}`，严禁读取文件内容塞入上下文**），将 `ContentBlock::Image` 编码为 Pi `images: [{ type: "image", data, mimeType }]`，发送 `{"id": ..., "type": "prompt", ...}`。
      - `cancel()`：发送 `clear_queue` + `abort`。
      - `set_model` / `set_effort`：实时调用 `set_model` / `set_thinking_level`（`None` 映射回模型默认或 `"medium"`/`"off"`），并回传 `ModelChanged` 事件。
    - **流式事件映射（纯函数可单测）**：

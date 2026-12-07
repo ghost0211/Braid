@@ -1179,22 +1179,25 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 ### WP-63 体验精修与高频遗留项（工作区 `d:\proj\Braid-wp63`）
 
 ```text
-你负责 Braid 项目的工作包 WP-63（对话快速跳转圆点间距收紧、全局搜索命中按 seq 滚动定位高亮、定时任务运行历史异步追踪 TurnCompleted 真实终态与耗时、首次启动引导第 2 步允许跳过工作区）。
-当前工作区是该工作包专用的 git worktree，分支 wp/63-timeline-search-schedule-polish，已基于最新 main（v0.1.0-alpha.4），零契约变更、零新增依赖。
+你负责 Braid 项目的工作包 WP-63（对话快速跳转圆点间距收紧、已有会话权限策略随时可切换、聚合步骤组外层图标不再因单步失败变红 X、输入框与对话记录的图片缩略图及非图片文件纯路径附件、全局搜索命中按 seq 滚动定位高亮、定时任务运行历史异步追踪 TurnCompleted 真实终态与耗时、首次启动引导第 2 步允许跳过工作区）。
+当前工作区是该工作包专用的 git worktree，分支 wp/63-timeline-search-schedule-polish，已基于最新 main（v0.1.0-alpha.4），零新增依赖、契约仅 v1.11 兼容追加 TaskPatch.approval_policy。
 
 开工前：
 1. 阅读 AGENTS.md 与 docs/tasks/WP-63-timeline-search-schedule-polish.md。
-2. 查看 apps/desktop/src/features/conversation/{conversation.css, ConversationView.tsx}、apps/desktop/src/stores/ui.ts、apps/desktop/src/features/palette/CommandPalette.tsx、crates/braid-store/src/schedules.rs、crates/braid-core/src/{schedules.rs, core.rs}、apps/desktop/src/features/schedules/SchedulesView.tsx 与 apps/desktop/src/features/onboarding/OnboardingView.tsx。
+2. 查看 crates/braid-protocol/src/ipc.rs、crates/braid-store/src/{tasks.rs, schedules.rs}、crates/braid-core/src/{session.rs, schedules.rs, core.rs}、apps/desktop/src/features/composer/{Composer.tsx, PromptEditor.tsx, prompt.ts, attachments.ts, composer.css}、apps/desktop/src/stores/{drafts.ts, ui.ts}、apps/desktop/src/features/conversation/{conversation.css, ConversationView.tsx}、apps/desktop/src/features/palette/CommandPalette.tsx、apps/desktop/src/features/schedules/SchedulesView.tsx 与 apps/desktop/src/features/onboarding/OnboardingView.tsx。
 3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
 
 规则：
-- 零契约变更、零 SQLite 迁移、零新增 Cargo / npm 依赖。
-- 与 WP-64/WP-65 的隔离红线：严禁修改根 Cargo.toml、Cargo.lock、apps/desktop/src-tauri/**、crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/styles/{tokens.css, ui.css}、apps/desktop/src/features/{settings/**, import-sessions/**}、apps/desktop/src/features/conversation/ConversationHeader.tsx 与 docs/STATUS.md。
+- 零 SQLite 迁移、零新增 Cargo / npm 依赖；契约按 v1.11 仅在 TaskPatch 末尾追加可选字段 approval_policy: Option<ApprovalPolicy>，运行 pnpm gen:types 同步并更新 docs/contracts/CHANGELOG.md。
+- 与 WP-64/WP-65 的隔离红线：严禁修改根 Cargo.toml、Cargo.lock、apps/desktop/src-tauri/**、crates/braid-acp/**、crates/braid-provider-*/**、apps/desktop/src/styles/{tokens.css, ui.css}、apps/desktop/src/features/{settings/**, import-sessions/**}、apps/desktop/src/features/conversation/ConversationHeader.tsx 与 docs/STATUS.md；apps/desktop/src/lib/ipc/mock.ts 仅在 taskUpdate 处理 patch.approvalPolicy，不要改动 mock provider 列表。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准（含 Rust 离线定时终态追踪与重启清理测试 + 前端全套单测），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp63-*.png，写 docs/handoff/WP-63.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准（含权限切换热会话重置单测、定时终态追踪与重启清理测试 + 前端全套单测），运行 pnpm check 全绿，保存至少 4 张验收截图到 docs/handoff/assets/wp63-*.png，写 docs/handoff/WP-63.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
 补充说明：
 - 对话跳转圆点间距：在 conversation.css 中将 .turn-timeline-track 的 gap 设为 0，.turn-timeline-node 调整为 width: 16px; height: 9px，圆点 span 为 5px × 5px（中心距 9px），dayPill 高度 16px、条身 4px × 12px，保证热区连续且 40+ 轮时不再把顶部往日长条顶出可视区。
+- 已有会话权限可切换：Composer.tsx 将左侧静态「帮我批准」文本改为同 NewTaskView 的 DropdownMenu（帮我批准 / 自动编辑 / 全自动），空闲/休眠/失败/取消态可切，运行中禁灰；SessionManager::update_task 校验非运行态后落库 approval_policy，若内存中已有热会话则优雅关闭并切为 Disconnected，下一轮自动以新权限策略无缝恢复（使 agy/codex 进程级 FullAuto 与模式同步生效）。
+- 聚合步骤组外层图标：ActivityGroupRow 外层图标仅区分运行中（旋转 LoaderCircle）与已结束（中性 Layers），不再因个别子工具失败把外层图标变成红 X；保留文字摘要「失败 N」与展开后单条失败行的红 X。
+- 图片缩略图与非图片文件引用附件：输入框顶部图片显示 48×48 圆角缩略图（右上角圆形 × 移除、点击大图预览）；对话记录中图片在用户气泡正上方靠右显示圆角缩略图条（点击大图灯箱预览）；+ 菜单新增「添加文件附件」，桌面端通过已授权的 plugin:dialog|open 直接拿路径，绝不读文件内容进上下文，挂入 PromptDraft.files 并编码为 ContentBlock::FileRef（仅传路径引用），对话记录以简洁文件附件标签展示。
 - 全局搜索定位：在 ui.ts 新增 pendingScrollTarget 与 selectTaskAtSeq(taskId, seq)，CommandPalette 点击消息结果时调用；ConversationView 在 transcript 与 rows 就绪后滚动到含目标 seq 的行（若位于折叠步骤组内则自动展开）并施加短暂柔和高亮（全部使用 tokens.css 语义色）。
 - 定时任务终态追踪：派发前先订阅 event_bus，派发成功后调用 attach_run_task 关联 task_id 并保持 running 状态返回，后台监听 TurnCompleted 或 TaskUpdated 终态事件异步回写 succeeded/failed/cancelled 与真实 finished_at，同时按 notify_mode 发送完成/失败通知；core 启动恢复时把遗留 running 记录置为 failed；SchedulesView 在收到 schedule_updated 时自动刷新运行历史。
 - 首次启动引导：OnboardingView 第 2 步增加「跳过，先自由对话」次要按钮允许零工作区继续第 3 步并落盘 onboarded: true；顺手把 providerOrder 预留为 { agy: 0, codex: 1, opencode: 2, pi: 3, claude: 4, mock: 5 }。
@@ -1245,5 +1248,5 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   1) 严格按字节 LF (\n) 分帧并严格按命令 id 关联 response——启动时和运行中用户扩展会异步插队推送 extension_ui_request（如 setStatus/notify/setWidget），绝不能按行顺序匹配响应；
   2) probe / list_models / list_commands 必须传 --mode rpc --no-session 防污染会话目录；真实业务任务不传 --no-session，通过 get_state 记录 sessionFile 用于 --session 恢复与 clone 原生 fork；
   3) 模型 ID 内部可能自带 `/`（如 provider="agy-router", id="codex/gpt-6-luna"），统一编码为 "{provider}/{id}" 且反解 set_model 时必须用 split_once('/') 拆回 (provider, modelId)；
-  4) 以 agent_settled { aborted } 作为轮次终态信号（若 prompt 响应 disposition == "handled" 则直接完成本轮），同时将 tool_execution_update 的 partialResult 映射为实时工具/终端输出，将 confirm/select 类型的 extension_ui_request 桥接为 PermissionRequested 审批（input/editor 安全回复 cancelled: true 避免挂死）。
+  4) 以 agent_settled { aborted } 作为轮次终态信号（若 prompt 响应 disposition == "handled" 则直接完成本轮），同时将 tool_execution_update 的 partialResult 映射为实时工具/终端输出，将 confirm/select 类型的 extension_ui_request 桥接为 PermissionRequested 审批（input/editor 安全回复 cancelled: true 避免挂死）；ContentBlock::FileRef 仅拼接路径引用 @{path}，严禁读取文件内容塞入上下文。
 ```

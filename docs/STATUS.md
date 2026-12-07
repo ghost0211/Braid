@@ -57,7 +57,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-60 | 缺失设置项补齐、视图与布局记忆及孤立 Worktree 清理 | W6-D | 已合并 | wp/60-settings-persistence-and-worktree-prune | 契约 v1.8、看板/Diff 默认模式记忆 + Worktree 默认值 + 自动更新开关与检查 + 侧栏/右栏/折叠记忆 + `worktree_prune` 真后端 |
 | WP-61 | 定时任务（Scheduled Tasks / Automations） | W6-D | 已合并 | wp/61-scheduled-tasks | 契约 v1.9 + 迁移 0006、左侧 Dock 定时任务图标 + 新聊天下方「新建任务」+ Codex 风格模板/设置弹窗 + Rust 后台定时调度 |
 | WP-62 | 会话体验精修、撤回编辑重发、终端实时流、等待任务、失败态修复与空项目展示 | W6-E | 已合并 | wp/62-conversation-polish-revert-streaming | 契约 v1.10、用户气泡靠右限高 + Codex 原生 revert/agy fork 归档撤回重发 + 终端尾部流式 + schedule 等待倒计时 + failed 态修复 + 空项目展开「暂无聊天」 |
-| WP-63 | 体验精修与高频遗留项（圆点间距、搜索跳转定位、定时任务终态追踪、引导跳过） | M3-A | 进行中 | wp/63-timeline-search-schedule-polish | 零契约变更、与 WP-64/65 文件完全隔离 |
+| WP-63 | 体验精修与高频遗留项（圆点间距、权限可切换、步骤图标、图/文附件、搜索定位、定时终态、引导跳过） | M3-A | 进行中 | wp/63-timeline-search-schedule-polish | 契约 v1.11（TaskPatch.approvalPolicy），与 WP-64/65 文件隔离 |
 | WP-64 | OpenCode Provider（`opencode acp`） | M3-A | 进行中 | wp/64-provider-opencode | 复用 `braid-acp`，本机实测 `opencode v2.4.5` 原生支持 ACP v1 与历史导入 |
 | WP-65 | Pi Agent Provider（`pi --mode rpc`） | M3-A | 进行中 | wp/65-provider-pi | 原生 JSONL RPC 客户端，本机实测 `pi 1.8.0` 支持多提供商模型、思考档位、流式工具与 fork |
 | WP-40 | Claude Code 与通用 ACP | M3 | 暂缓 | | 用户明确暂不接入 Claude Code，优先支持 OpenCode（WP-64）与 Pi Agent（WP-65） |
