@@ -1121,6 +1121,7 @@ export function createSeedState(): SeedState {
     rawLogRetentionDays: 14,
     locale: "zh-CN",
     onboarded: true,
+    conversationDensity: "compact",
   };
 
   return {

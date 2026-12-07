@@ -1,4 +1,5 @@
 import type {
+  ConversationDensity,
   FileChangeKind,
   FileLocation,
   PlanEntry,
@@ -30,6 +31,7 @@ import {
   Globe2,
   Image as ImageIcon,
   Info,
+  Layers,
   ListChecks,
   LoaderCircle,
   type LucideIcon,
@@ -54,6 +56,7 @@ import {
 import { Markdown } from "../../components/markdown";
 import { Button, EmptyState, Skeleton, toast } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
   type PendingPermissionItem,
@@ -74,8 +77,15 @@ import {
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
-import { buildConversationRows, type ConversationRow } from "./rows";
+import {
+  buildConversationRows,
+  type ConversationRow,
+  relativeWorkspacePath,
+  summarizeActivityGroup,
+} from "./rows";
 import "./conversation.css";
+
+export { relativeWorkspacePath };
 
 export interface ApprovalCardProps {
   taskId: string;
@@ -129,34 +139,6 @@ function basename(path: string): string {
   return parts.at(-1) ?? path;
 }
 
-export function relativeWorkspacePath(cwd: string, path: string): string {
-  let cleanPath = path.trim();
-  if (cleanPath.toLowerCase().startsWith("file:")) {
-    try {
-      cleanPath = decodeURIComponent(new URL(cleanPath).pathname);
-    } catch {
-      cleanPath = cleanPath.replace(/^file:\/\//i, "");
-    }
-  }
-  cleanPath = cleanPath
-    .replace(/[#?].*$/, "")
-    .replace(/\\/g, "/")
-    .replace(/^\/([A-Za-z]:\/)/, "$1");
-  const cleanCwd = cwd
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\/([A-Za-z]:\/)/, "$1")
-    .replace(/\/+$/, "");
-  if (!cleanCwd) return cleanPath;
-  const isWindows =
-    /^[A-Za-z]:\//.test(cleanCwd) || /^[A-Za-z]:\//.test(cleanPath);
-  const lhs = isWindows ? cleanPath.toLowerCase() : cleanPath;
-  const rhs = isWindows ? cleanCwd.toLowerCase() : cleanCwd;
-  if (lhs === rhs) return ".";
-  if (lhs.startsWith(`${rhs}/`)) return cleanPath.slice(cleanCwd.length + 1);
-  return cleanPath;
-}
-
 function changeLetter(change: FileChangeKind): string {
   if (change === "added") return "A";
   if (change === "deleted") return "D";
@@ -202,20 +184,26 @@ function formatTokenCount(value: number): string {
   return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1)}k`;
 }
 
-function rowEstimate(row: ConversationRow | undefined): number {
+function rowEstimate(
+  row: ConversationRow | undefined,
+  density: ConversationDensity,
+): number {
   if (!row) return 40;
-  if (row.grouped) return 32;
+  if (row.kind === "activityGroup") return 34;
+  if (row.kind === "toolGroup") return 32;
   const item = row.items[0];
+  const detailed = density === "detailed";
   switch (item.kind) {
     case "user":
       return 76;
     case "agent":
       // Most streamed messages are one or two lines; dynamic measurement
       // corrects unusually long Markdown after it mounts.
-      return 38;
+      return 56;
     case "reasoning":
-      return 28;
+      return detailed ? 110 : 28;
     case "tool":
+      if (detailed) return 140;
       return item.toolKind === "execute" ? 34 : 30;
     case "file":
       return 32;
@@ -383,36 +371,51 @@ const AgentRow = memo(function AgentRow({
         {item.text}
       </Markdown>
       {item.streaming && (
-        <span
-          className="conversation-stream-caret"
-          role="status"
-          aria-label="正在输出"
-        />
+        <span className="sr-only" role="status">
+          正在输出
+        </span>
       )}
-      <div className="conversation-message-actions">
-        <button
-          type="button"
-          className="conversation-row-icon-button"
-          title="复制"
-          aria-label="复制"
-          onClick={() => copy("text")}
-        >
-          {copied === "text" ? <Check size={14} /> : <Copy size={14} />}
-        </button>
-        <Button
-          variant="ghost"
-          className="conversation-copy-markdown"
-          onClick={() => copy("markdown")}
-        >
-          复制为 Markdown
-        </Button>
-      </div>
+      {!item.streaming && (
+        <div className="conversation-message-actions">
+          <button
+            type="button"
+            className="conversation-row-icon-button"
+            title="复制"
+            aria-label="复制"
+            onClick={() => copy("text")}
+          >
+            {copied === "text" ? <Check size={14} /> : <Copy size={14} />}
+          </button>
+          <Button
+            variant="ghost"
+            className="conversation-copy-markdown"
+            onClick={() => copy("markdown")}
+          >
+            复制为 Markdown
+          </Button>
+        </div>
+      )}
     </article>
   );
 });
 
-function ReasoningRow({ item }: { item: TranscriptReasoningItem }) {
-  const [expanded, setExpanded] = useState(false);
+function ReasoningRow({
+  item,
+  defaultExpanded = false,
+  resetKey,
+}: {
+  item: TranscriptReasoningItem;
+  defaultExpanded?: boolean;
+  resetKey?: ConversationDensity;
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const prevResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKey.current !== resetKey) {
+      prevResetKey.current = resetKey;
+      setExpanded(defaultExpanded);
+    }
+  }, [defaultExpanded, resetKey]);
   const label = item.streaming
     ? "思考中…"
     : `思考 ${
@@ -515,11 +518,22 @@ function ToolStatusIcon({ status }: { status: ToolStatus }) {
 function TerminalOutput({
   output,
   exitCode,
+  defaultExpanded = false,
+  resetKey,
 }: {
   output: string;
   exitCode: number | null;
+  defaultExpanded?: boolean;
+  resetKey?: ConversationDensity;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const prevResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKey.current !== resetKey) {
+      prevResetKey.current = resetKey;
+      setExpanded(defaultExpanded);
+    }
+  }, [defaultExpanded, resetKey]);
   const lines = output.split("\n");
   const collapsible = lines.length > 20;
   const visible = collapsible && !expanded ? lines.slice(0, 20) : lines;
@@ -549,12 +563,22 @@ function TerminalOutput({
   );
 }
 
-function ToolOutputView({ output }: { output: ToolOutput }) {
+function ToolOutputView({
+  output,
+  defaultExpanded = false,
+  resetKey,
+}: {
+  output: ToolOutput;
+  defaultExpanded?: boolean;
+  resetKey?: ConversationDensity;
+}) {
   if ("terminal" in output)
     return (
       <TerminalOutput
         output={output.terminal.output}
         exitCode={output.terminal.exitCode}
+        defaultExpanded={defaultExpanded}
+        resetKey={resetKey}
       />
     );
   return (
@@ -567,15 +591,28 @@ function ToolOutputView({ output }: { output: ToolOutput }) {
 function ToolRow({
   item,
   cwd,
+  defaultExpanded = false,
+  resetKey,
   openFiles,
   openExternal,
 }: {
   item: TranscriptToolItem;
   cwd: string;
+  defaultExpanded?: boolean;
+  resetKey?: ConversationDensity;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [inputOpen, setInputOpen] = useState(defaultExpanded);
+  const prevResetKey = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKey.current !== resetKey) {
+      prevResetKey.current = resetKey;
+      setExpanded(defaultExpanded);
+      setInputOpen(defaultExpanded);
+    }
+  }, [defaultExpanded, resetKey]);
   const Icon = toolIcons[item.toolKind];
   const path = toolPath(item);
   const target = toolTarget(item, cwd);
@@ -641,12 +678,21 @@ function ToolRow({
       {expanded && (
         <div className="conversation-tool-details">
           {item.input != null && (
-            <details>
+            <details
+              open={inputOpen}
+              onToggle={(event) => setInputOpen(event.currentTarget.open)}
+            >
               <summary>输入</summary>
               <pre>{JSON.stringify(item.input, null, 2)}</pre>
             </details>
           )}
-          {item.output && <ToolOutputView output={item.output} />}
+          {item.output && (
+            <ToolOutputView
+              output={item.output}
+              defaultExpanded={defaultExpanded}
+              resetKey={resetKey}
+            />
+          )}
           {item.locations.length > 0 && (
             <div className="conversation-tool-locations">
               {item.locations.map((location) => (
@@ -982,12 +1028,16 @@ const SingleItemRow = memo(
   function SingleItemRow({
     item,
     task,
+    defaultExpanded = false,
+    resetKey,
     openFiles,
     openChanges,
     openExternal,
   }: {
     item: TranscriptItem;
     task: Task;
+    defaultExpanded?: boolean;
+    resetKey?: ConversationDensity;
     openFiles: (path: string) => void;
     openChanges: (path: string) => void;
     openExternal: (path: string) => void;
@@ -1011,12 +1061,20 @@ const SingleItemRow = memo(
           />
         );
       case "reasoning":
-        return <ReasoningRow item={item} />;
+        return (
+          <ReasoningRow
+            item={item}
+            defaultExpanded={defaultExpanded}
+            resetKey={resetKey}
+          />
+        );
       case "tool":
         return (
           <ToolRow
             item={item}
             cwd={task.cwd}
+            defaultExpanded={defaultExpanded}
+            resetKey={resetKey}
             openFiles={openFiles}
             openExternal={openExternal}
           />
@@ -1044,6 +1102,8 @@ const SingleItemRow = memo(
   (previous, next) => {
     if (
       previous.item !== next.item ||
+      previous.defaultExpanded !== next.defaultExpanded ||
+      previous.resetKey !== next.resetKey ||
       previous.openFiles !== next.openFiles ||
       previous.openChanges !== next.openChanges ||
       previous.openExternal !== next.openExternal
@@ -1058,6 +1118,85 @@ const SingleItemRow = memo(
     return true;
   },
 );
+
+const ActivityGroupRow = memo(function ActivityGroupRow({
+  items,
+  task,
+  density,
+  expanded,
+  onToggle,
+  openFiles,
+  openChanges,
+  openExternal,
+}: {
+  items: TranscriptItem[];
+  task: Task;
+  density: ConversationDensity;
+  expanded: boolean;
+  onToggle: () => void;
+  openFiles: (path: string) => void;
+  openChanges: (path: string) => void;
+  openExternal: (path: string) => void;
+}) {
+  const summary = useMemo(
+    () => summarizeActivityGroup(items, task.cwd),
+    [items, task.cwd],
+  );
+  const singleStep = items.length === 1;
+  return (
+    <div
+      className="conversation-activity-group"
+      data-expanded={expanded}
+      data-active={summary.active}
+      data-has-failed={summary.failedCount > 0 || undefined}
+    >
+      <button
+        type="button"
+        className="conversation-activity-group-toggle"
+        aria-expanded={expanded}
+        onClick={onToggle}
+      >
+        <ChevronRight
+          size={13}
+          className="conversation-activity-group-chevron"
+          aria-hidden="true"
+        />
+        <span className="conversation-activity-group-icon" aria-hidden="true">
+          {summary.active ? (
+            <LoaderCircle size={13} className="spin" />
+          ) : summary.failedCount > 0 ? (
+            <CircleX size={13} />
+          ) : (
+            <Layers size={13} />
+          )}
+        </span>
+        <span className="conversation-activity-group-summary">
+          {summary.text}
+        </span>
+        {expanded && (
+          <span className="conversation-activity-group-hint">收起</span>
+        )}
+      </button>
+      {expanded && (
+        <div className="conversation-activity-group-body">
+          {items.map((item) => (
+            <div key={item.id} className="conversation-activity-group-item">
+              <SingleItemRow
+                item={item}
+                task={task}
+                defaultExpanded={singleStep}
+                resetKey={density}
+                openFiles={openFiles}
+                openChanges={openChanges}
+                openExternal={openExternal}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
 
 function ConversationSkeleton({ label }: { label: string }) {
   return (
@@ -1085,8 +1224,14 @@ function EmptyConversation({ task }: { task: Task }) {
 export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const task = useTaskForView(taskId);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
+  const conversationDensity = useSettingsStore(
+    (state) => state.settings.conversationDensity,
+  );
   const items = transcript?.items;
-  const rows = useMemo(() => buildConversationRows(items ?? []), [items]);
+  const rows = useMemo(
+    () => buildConversationRows(items ?? [], conversationDensity),
+    [items, conversationDensity],
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeTaskRef = useRef<string | undefined>(undefined);
   const followingRef = useRef(true);
@@ -1095,11 +1240,21 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const restoreRef = useRef<RestoreSnapshot | null>(null);
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  const toggleActivityGroup = useCallback((groupKey: string) => {
+    setExpandedGroups((previous) => ({
+      ...previous,
+      [groupKey]: !previous[groupKey],
+    }));
+  }, []);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (index) => rowEstimate(rows[index]),
+    estimateSize: (index) => rowEstimate(rows[index], conversationDensity),
     getItemKey: (index) => rows[index]?.key ?? index,
     overscan: 4,
     paddingStart: 20,
@@ -1110,6 +1265,11 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     directDomUpdatesMode: "transform",
     useFlushSync: false,
   });
+
+  useLayoutEffect(() => {
+    void conversationDensity;
+    virtualizer.measure();
+  }, [conversationDensity, virtualizer]);
 
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
 
@@ -1265,6 +1425,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     <div
       className="conversation-view"
       data-task-id={task.id}
+      data-density={conversationDensity}
       data-disconnected={task.status === "disconnected"}
     >
       <div
@@ -1300,7 +1461,22 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                   className="conversation-row"
                 >
                   <div className="conversation-row-content">
-                    {row.grouped ? (
+                    {row.kind === "activityGroup" ? (
+                      <ActivityGroupRow
+                        items={row.items}
+                        task={task}
+                        density={conversationDensity}
+                        expanded={Boolean(
+                          expandedGroups[`${task.id}:${row.key}`],
+                        )}
+                        onToggle={() =>
+                          toggleActivityGroup(`${task.id}:${row.key}`)
+                        }
+                        openFiles={openFiles}
+                        openChanges={openChanges}
+                        openExternal={openExternal}
+                      />
+                    ) : row.kind === "toolGroup" ? (
                       <GroupedToolRow
                         items={row.items as TranscriptToolItem[]}
                         openFiles={openFiles}
@@ -1310,6 +1486,8 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                       <SingleItemRow
                         item={row.items[0]}
                         task={task}
+                        defaultExpanded={conversationDensity === "detailed"}
+                        resetKey={conversationDensity}
                         openFiles={openFiles}
                         openChanges={openChanges}
                         openExternal={openExternal}
