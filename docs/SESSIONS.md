@@ -1022,3 +1022,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 桌面版会话用 desktop:<raw_session_id> 前缀编码落库（CLI 版保持无前缀完全兼容存量任务）；load_external_history 与 resume 识别前缀后自动路由到带 --app-data-dir antigravity 的独立进程池并向 JSON-RPC 传输裸 <raw_session_id>，同时 SessionStarted.provider_session_id 与 AcpSession::provider_session_id() 务必保留 desktop: 前缀，确保二次重启后仍能正确续聊。
 - 前端 ImportSessionsDialog 升级为「全部 / Antigravity 桌面版 / Antigravity CLI / Codex」4 组来源筛选并在每行清晰展示来源标签。
 ```
+
+### WP-57 首条提示词即时生成标题、agy 512K 上下文校准与 Info 实时 Token（工作区 `d:\proj\Braid-wp57`）
+
+```text
+你负责 Braid 项目的工作包 WP-57（首条提示词即时生成标题、agy 512K 上下文校准与 Info 面板实时 Token 展示）。
+当前工作区是该工作包专用的 git worktree，分支 wp/57-title-context-info-polish，与 WP-54 / WP-55 / WP-56 并行且零文件重叠。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-57-title-context-info-polish.md。
+2. 查看 crates/braid-core/src/{session.rs, event_bus.rs, support.rs}、apps/desktop/src/features/changes/{InfoPanel.tsx, changes.css, panels.test.tsx} 与 apps/desktop/src/features/usage/{ContextWindowRing.tsx, usage.test.tsx}。
+3. 用几句话复述目标、负责范围、与 WP-54/WP-55/WP-56 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/**、crates/braid-protocol/**、packages/protocol-ts/**、crates/braid-store/**、crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/core.rs、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/styles/ui.css、apps/desktop/src/features/{sidebar/**, settings/**, composer/**, import-sessions/**}、apps/desktop/src/stores/providers.ts、apps/desktop/src/app/** 与 docs/STATUS.md（WP-54、WP-55、WP-56 正在并行开发）。
+- 零契约变更、零新增依赖。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp57-*.png，写 docs/handoff/WP-57.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 创建带 initial_prompt 且无显式标题的任务（以及空任务发首条 prompt）时，立即用 extract_fallback_title 作为初始标题，不再长时间停在「新任务」；保持 has_explicit_title = false，使后续 agy/codex 的 TitleSuggested 仍可覆盖升级为更精炼的 AI 标题，而用户手动改名后不再被覆盖。
+- EventBus 对 provider == "agy" || provider.ends_with(":agy") 的 ContextUpdated.context_window 封顶校准为 512_000（512K），ContextWindowRing 与 InfoPanel 对存量旧 agy 会话做同等展示兼容，其他 Provider 保持原值不动。
+- InfoPanel 实时展示当前上下文占用（used / contextWindow 与进度条）与运行中本轮实时 Token，turnCompleted 到达时清零临时增量不重复累加，并修复无 usage 的 turnCompleted 不递增完成轮次的 bug。
+```
