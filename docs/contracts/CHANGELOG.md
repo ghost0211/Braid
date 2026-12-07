@@ -97,3 +97,9 @@
   - 新增 `ConversationDensity`（`"compact" | "balanced" | "detailed"`，缺省 `"compact"`）。
   - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
   - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。
+
+## v1.8 · 2026-12-07 · WP-59（兼容追加）
+
+- 在已完成的回复处追加会话分支入口。新增 `task_fork(taskId, upToSeq?) -> Task`，前端真实 IPC 与 mock 均通过 `taskFork` 调用。
+- 截断序号包含该事件。省略序号时使用源会话当时的已持久化历史。新任务初始为 `disconnected`，在首次追问时通过现有重连流程继续对话。
+- 涉及 WP-59 的核心会话、Tauri 调用桥接与前端 IPC。沿用已有结构体和持久化表。

@@ -794,6 +794,11 @@ impl BraidCore {
         self.sessions.create_task(input).await
     }
 
+    /// Forks a task's persisted history at an optional inclusive event cursor.
+    pub async fn task_fork(&self, task_id: &str, up_to_seq: Option<u64>) -> Result<Task> {
+        self.sessions.fork_task(task_id, up_to_seq).await
+    }
+
     /// Fetches persisted task events strictly after `after_seq`.
     pub async fn task_events(
         &self,

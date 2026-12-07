@@ -117,6 +117,8 @@ export interface BraidApi {
   taskGet(taskId: TaskId): Promise<Task>;
   taskCreate(input: CreateTaskInput): Promise<Task>;
   taskImportExternalSession(input: ImportExternalSessionInput): Promise<Task>;
+  /** Forks persisted history through an optional inclusive sequence. */
+  taskFork(taskId: TaskId, upToSeq?: number): Promise<Task>;
   taskEvents(
     taskId: TaskId,
     afterSeq: number,

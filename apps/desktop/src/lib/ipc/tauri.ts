@@ -92,6 +92,7 @@ export const tauriApi: BraidApi = {
   taskCreate: (input) => invoke("task_create", { input }),
   taskImportExternalSession: (input) =>
     invoke("task_import_external_session", { input }),
+  taskFork: (taskId, upToSeq) => invoke("task_fork", { taskId, upToSeq }),
   taskEvents: (taskId, afterSeq, limit) =>
     invoke("task_events", { taskId, afterSeq, limit }),
   taskPrompt: (taskId, content) => invoke("task_prompt", { taskId, content }),

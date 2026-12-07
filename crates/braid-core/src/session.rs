@@ -1,6 +1,6 @@
 //! Task and provider-session lifecycle orchestration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,9 +8,9 @@ use braid_git::Git;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, ImportExternalSessionInput,
     NoticeLevel, StopReason, Task, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskStatus, TurnId,
+    TaskStatus, ToolStatus, TurnId,
 };
-use braid_store::{Store, TaskRuntimePatch};
+use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::Mutex;
 use tracing::warn;
 use ulid::Ulid;
@@ -108,6 +108,95 @@ impl SessionManager {
             .after(task_id, after_seq, limit)
             .await
             .map_err(map_store_error)
+    }
+
+    /// Forks a persisted history at an inclusive event cursor without starting a provider.
+    pub async fn fork_task(&self, task_id: &str, up_to_seq: Option<u64>) -> Result<Task> {
+        let source_lock = self.task_lock(task_id);
+        let _source = source_lock.lock().await;
+        let source = self.get_task(task_id).await?;
+        let cutoff = up_to_seq
+            .unwrap_or(source.last_event_seq)
+            .min(source.last_event_seq);
+        let mut history = Vec::new();
+        let mut cursor = 0;
+        while cursor < cutoff {
+            let limit = (cutoff - cursor).min(1_000) as u32;
+            let page = self
+                .store
+                .events()
+                .after(task_id, cursor, limit)
+                .await
+                .map_err(map_store_error)?;
+            let Some(last) = page.last() else { break };
+            cursor = last.seq;
+            history.extend(page.into_iter().take_while(|event| event.seq <= cutoff));
+        }
+
+        let now = now_ms();
+        let task = Task {
+            id: Ulid::generate().to_string(),
+            title: if source.title.ends_with(" · 分支") {
+                source.title.clone()
+            } else {
+                format!("{} · 分支", source.title)
+            },
+            status: TaskStatus::Disconnected,
+            unread: false,
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+            last_event_seq: 0,
+            ..source.clone()
+        };
+        let mut replay = fork_history(&task.id, history);
+        replay.push((
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: format!(
+                    "已从「{}」分支到此会话，发送消息将沿着此处上下文继续。",
+                    source.title
+                ),
+            },
+            now,
+        ));
+
+        let lock = self.task_lock(&task.id);
+        let _fork = lock.lock().await;
+        self.store
+            .tasks()
+            .insert(&task)
+            .await
+            .map_err(map_store_error)?;
+        let saved = async {
+            self.save_history(&task.id, replay).await?;
+            self.get_task(&task.id).await
+        }
+        .await;
+        match saved {
+            Ok(task) => {
+                self.event_bus
+                    .init_task_meta(&task.id, true, false, Some(task.provider.clone()));
+                self.event_bus.broadcast_task_updated(task.clone());
+                Ok(task)
+            }
+            Err(error) => {
+                if let Err(cleanup) = self.store.tasks().delete(&task.id).await {
+                    warn!(task_id = %task.id, %cleanup, "Could not remove incomplete history fork");
+                }
+                self.task_locks.lock().remove(&task.id);
+                Err(error)
+            }
+        }
     }
 
     /// Imports one provider session and publishes it once the replay is persisted.
@@ -283,39 +372,14 @@ impl SessionManager {
         provider_session_id: &str,
         events: Vec<(Option<TurnId>, TaskEvent)>,
     ) -> Result<Task> {
-        let ts = task.created_at;
-        let mut stored_events = Vec::with_capacity(events.len());
-        for (turn, event) in events {
-            match &event {
-                TaskEvent::TurnStarted { turn_id, .. } => {
-                    self.store
-                        .turns()
-                        .insert(&task.id, turn_id, ts)
-                        .await
-                        .map_err(map_store_error)?;
-                }
-                TaskEvent::TurnCompleted {
-                    turn_id,
-                    stop_reason,
-                    usage,
-                    ..
-                } => {
-                    self.store
-                        .turns()
-                        .finish(turn_id, ts, stop_reason.clone(), usage.clone())
-                        .await
-                        .map_err(map_store_error)?;
-                }
-                _ => {}
-            }
-            stored_events.push((turn, event, ts));
-        }
-        // Store appends replay in one indexed batch, bypassing live-turn side effects.
-        self.store
-            .events()
-            .append(&task.id, stored_events)
-            .await
-            .map_err(map_store_error)?;
+        self.save_history(
+            &task.id,
+            events
+                .into_iter()
+                .map(|(turn, event)| (turn, event, task.created_at))
+                .collect(),
+        )
+        .await?;
         self.store
             .tasks()
             .update_runtime(
@@ -327,6 +391,40 @@ impl SessionManager {
             )
             .await
             .map_err(map_store_error)
+    }
+
+    async fn save_history(&self, task_id: &str, events: Vec<EventInput>) -> Result<()> {
+        for (_, event, ts) in &events {
+            match event {
+                TaskEvent::TurnStarted { turn_id, .. } => {
+                    self.store
+                        .turns()
+                        .insert(task_id, turn_id, *ts)
+                        .await
+                        .map_err(map_store_error)?;
+                }
+                TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    usage,
+                    ..
+                } => {
+                    self.store
+                        .turns()
+                        .finish(turn_id, *ts, stop_reason.clone(), usage.clone())
+                        .await
+                        .map_err(map_store_error)?;
+                }
+                _ => {}
+            }
+        }
+        // Store appends replay in one indexed batch, bypassing live-turn side effects.
+        self.store
+            .events()
+            .append(task_id, events)
+            .await
+            .map_err(map_store_error)?;
+        Ok(())
     }
 
     /// Creates a task, starts its provider session, and dispatches `initial_prompt` when non-empty.
@@ -1612,6 +1710,119 @@ impl SessionManager {
     }
 }
 
+fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInput> {
+    let mut turns = HashMap::new();
+    let mut completed_turns = HashSet::new();
+    let mut messages = HashSet::new();
+    let mut reasoning = HashSet::new();
+    let mut tools = HashSet::new();
+    let mut approvals = HashSet::new();
+    for envelope in &history {
+        match &envelope.event {
+            TaskEvent::TurnStarted { turn_id, .. } => {
+                // The turns table uses a global primary key.
+                turns.insert(turn_id.clone(), Ulid::generate().to_string());
+            }
+            TaskEvent::TurnCompleted { turn_id, .. } => {
+                completed_turns.insert(turn_id.clone());
+            }
+            TaskEvent::MessageDone { item_id } => {
+                messages.insert(item_id.clone());
+            }
+            TaskEvent::ReasoningDone { item_id, .. } => {
+                reasoning.insert(item_id.clone());
+            }
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed | ToolStatus::Failed,
+                ..
+            } => {
+                tools.insert(item_id.clone());
+            }
+            TaskEvent::PermissionResolved { request_id, .. } => {
+                approvals.insert(request_id.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let mut active_turn = None;
+    let mut replay = Vec::with_capacity(history.len());
+    for TaskEventEnvelope {
+        turn_id,
+        mut event,
+        ts,
+        ..
+    } in history
+    {
+        let turn_finished = turn_id
+            .as_ref()
+            .or(active_turn.as_ref())
+            .is_some_and(|id| completed_turns.contains(id));
+        match &mut event {
+            TaskEvent::TurnStarted { turn_id, .. } => {
+                active_turn = Some(turn_id.clone());
+                *turn_id = turns[turn_id].clone();
+            }
+            TaskEvent::TurnCompleted { turn_id, .. } => {
+                let Some(id) = turns.get(turn_id) else {
+                    continue;
+                };
+                *turn_id = id.clone();
+                active_turn = None;
+            }
+            TaskEvent::MessageDelta { item_id, .. }
+                if !turn_finished && !messages.contains(item_id) =>
+            {
+                continue;
+            }
+            TaskEvent::ReasoningDelta { item_id, .. }
+                if !turn_finished && !reasoning.contains(item_id) =>
+            {
+                continue;
+            }
+            TaskEvent::ToolCallStarted { item_id, .. }
+            | TaskEvent::ToolCallUpdated { item_id, .. }
+                if !tools.contains(item_id) =>
+            {
+                continue;
+            }
+            TaskEvent::PermissionRequested { request_id, .. }
+                if !approvals.contains(request_id) =>
+            {
+                continue;
+            }
+            _ => {}
+        }
+        // History and a fresh provider session may use the same item IDs.
+        match &mut event {
+            TaskEvent::MessageDelta { item_id, .. }
+            | TaskEvent::MessageDone { item_id }
+            | TaskEvent::ReasoningDelta { item_id, .. }
+            | TaskEvent::ReasoningDone { item_id, .. }
+            | TaskEvent::ToolCallStarted { item_id, .. }
+            | TaskEvent::ToolCallUpdated { item_id, .. }
+            | TaskEvent::FileChanged { item_id, .. } => *item_id = format!("{task_id}:{item_id}"),
+            TaskEvent::PermissionRequested {
+                request_id,
+                item_id,
+                ..
+            } => {
+                *request_id = format!("{task_id}:{request_id}");
+                if let Some(id) = item_id {
+                    *id = format!("{task_id}:{id}");
+                }
+            }
+            TaskEvent::PermissionResolved { request_id, .. } => {
+                *request_id = format!("{task_id}:{request_id}")
+            }
+            _ => {}
+        }
+        replay.push((turn_id.and_then(|id| turns.get(&id).cloned()), event, ts));
+    }
+    replay
+}
+
 enum FallbackReason {
     Unsupported,
     ResumeFailed(String),
@@ -1632,10 +1843,12 @@ mod tests {
     #[derive(Default)]
     struct ControlledProvider {
         sinks: Arc<Mutex<HashMap<TaskId, EventSink>>>,
+        prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
     }
 
     struct ControlledSession {
         session_id: String,
+        prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
     }
 
     #[async_trait]
@@ -1684,6 +1897,7 @@ mod tests {
             self.sinks.lock().insert(spec.task_id.clone(), sink);
             Ok(Box::new(ControlledSession {
                 session_id: format!("sess-{}", spec.task_id),
+                prompts: self.prompts.clone(),
             }))
         }
 
@@ -1696,6 +1910,7 @@ mod tests {
             self.sinks.lock().insert(spec.task_id, sink);
             Ok(Box::new(ControlledSession {
                 session_id: provider_session_id.to_owned(),
+                prompts: self.prompts.clone(),
             }))
         }
     }
@@ -1706,7 +1921,8 @@ mod tests {
             &self.session_id
         }
 
-        async fn prompt(&self, _turn_id: TurnId, _content: Vec<ContentBlock>) -> Result<()> {
+        async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
+            self.prompts.lock().insert(turn_id, content);
             Ok(())
         }
 
@@ -1748,6 +1964,201 @@ mod tests {
         std::fs::create_dir_all(&ws_dir).unwrap();
         let ws = core.workspace_add(ws_dir.to_str().unwrap()).await.unwrap();
         (dir, core, provider, ws.id)
+    }
+
+    #[tokio::test]
+    async fn task_fork_truncates_at_middle_reply_and_continues_without_changing_source() {
+        let (dir, core, provider, workspace_id) = setup_test_core().await;
+        let cwd = dir.path().join("repo").to_str().unwrap().to_owned();
+        let source = Task {
+            id: "source".into(),
+            workspace_id,
+            title: "原会话".into(),
+            provider: "codex".into(),
+            model: Some("demo-model".into()),
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: true,
+            cwd: cwd.clone(),
+            worktree: Some(braid_protocol::WorktreeInfo {
+                path: cwd.clone(),
+                branch: "braid/source".into(),
+                base_branch: "main".into(),
+                base_commit: "abc".into(),
+            }),
+            provider_session_id: Some("original-provider-session".into()),
+            diff_stats: DiffStats {
+                files: 1,
+                additions: 2,
+                deletions: 0,
+            },
+            pinned: true,
+            archived: false,
+            created_at: 100,
+            updated_at: 200,
+            last_event_seq: 0,
+        };
+        let store = core.store();
+        store.tasks().insert(&source).await.unwrap();
+        let mut history = Vec::new();
+        for (index, label) in ["第一轮", "第二轮", "第三轮"].into_iter().enumerate() {
+            let turn_id = format!("turn-{index}");
+            let item_id = format!("reply-{index}");
+            let ts = 100 + index as i64 * 10;
+            store
+                .turns()
+                .insert(&source.id, &turn_id, ts)
+                .await
+                .unwrap();
+            store
+                .turns()
+                .finish(&turn_id, ts + 5, StopReason::EndTurn, None)
+                .await
+                .unwrap();
+            let mut add = |event, offset| history.push((Some(turn_id.clone()), event, ts + offset));
+            add(
+                TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content: vec![ContentBlock::Text {
+                        text: format!("{label}问题"),
+                    }],
+                },
+                0,
+            );
+            if index == 1 {
+                add(
+                    TaskEvent::MessageDelta {
+                        item_id: "unfinished".into(),
+                        text: "未完成片段".into(),
+                    },
+                    1,
+                );
+                add(
+                    TaskEvent::PermissionRequested {
+                        request_id: "unresolved".into(),
+                        item_id: None,
+                        title: "未决审批".into(),
+                        detail: None,
+                        options: vec![],
+                    },
+                    1,
+                );
+            }
+            add(
+                TaskEvent::MessageDelta {
+                    item_id: item_id.clone(),
+                    text: format!("{label}回复"),
+                },
+                2,
+            );
+            add(TaskEvent::MessageDone { item_id }, 3);
+            add(
+                TaskEvent::TurnCompleted {
+                    turn_id: turn_id.clone(),
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: 5,
+                },
+                5,
+            );
+        }
+        let original_events = store.events().append(&source.id, history).await.unwrap();
+        let original = core.task_get(&source.id).await.unwrap();
+        let original_turns = store.turns().list_by_task(&source.id).await.unwrap();
+        let cutoff = original_events.iter().find(|entry| {
+            matches!(&entry.event, TaskEvent::MessageDone { item_id } if item_id == "reply-1")
+        }).unwrap().seq;
+
+        let mut updates = core.subscribe();
+        let fork = core.task_fork(&source.id, Some(cutoff)).await.unwrap();
+        assert_eq!(fork.title, "原会话 · 分支");
+        assert_eq!(fork.status, TaskStatus::Disconnected);
+        assert_eq!(fork.workspace_id, source.workspace_id);
+        assert_eq!(fork.cwd, cwd);
+        assert_eq!(fork.model, source.model);
+        assert!(!fork.unread && !fork.pinned && fork.worktree.is_none());
+        assert!(fork.provider_session_id.is_none());
+        assert!(provider.sinks.lock().is_empty());
+        assert!(
+            matches!(updates.try_recv().unwrap(), CoreEvent::TaskUpdated(task) if task.id == fork.id)
+        );
+        let events = core.task_events(&fork.id, 0, 100).await.unwrap();
+        assert_eq!(events.len(), 8);
+        assert_eq!(fork.last_event_seq, events.last().unwrap().seq);
+        assert!(matches!(&events.last().unwrap().event, TaskEvent::Notice {
+            level: NoticeLevel::Info, message,
+        } if message.contains("已从「原会话」分支")));
+        assert!(
+            matches!(&events[5].event, TaskEvent::MessageDelta { text, .. } if text == "第二轮回复")
+        );
+        let turns = store.turns().list_by_task(&fork.id).await.unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_ne!(turns[0].id, original_turns[0].id);
+        assert_eq!(turns[0].started_at, original_turns[0].started_at);
+        assert_eq!(turns[0].ended_at, original_turns[0].ended_at);
+        assert_eq!(turns[1].ended_at, None);
+
+        let repeated = core.task_fork(&fork.id, None).await.unwrap();
+        assert_eq!(repeated.title, fork.title);
+        assert_eq!(repeated.last_event_seq, fork.last_event_seq + 1);
+
+        let follow_up = ContentBlock::Text {
+            text: "继续分析".into(),
+        };
+        let turn = core
+            .task_prompt(&fork.id, vec![follow_up.clone()])
+            .await
+            .unwrap();
+        {
+            let prompts = provider.prompts.lock();
+            let prompt = &prompts[&turn];
+            assert_eq!(prompt.len(), 2);
+            assert!(matches!(&prompt[0], ContentBlock::Text { text }
+                if text.contains("第一轮问题") && text.contains("第二轮回复")
+                && !text.contains("第三轮") && !text.contains("未完成片段")));
+            assert_eq!(prompt[1], follow_up);
+        }
+        let sink = provider.sinks.lock()[&fork.id].clone();
+        sink.emit(
+            Some(turn.clone()),
+            TaskEvent::MessageDelta {
+                item_id: "reply-1".into(),
+                text: "分支里的新回复".into(),
+            },
+        );
+        sink.emit(
+            Some(turn.clone()),
+            TaskEvent::MessageDone {
+                item_id: "reply-1".into(),
+            },
+        );
+        sink.emit(
+            Some(turn.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id: turn,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 20,
+            },
+        );
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_get(&fork.id).await.unwrap().status,
+            TaskStatus::Idle
+        );
+        assert_eq!(core.task_get(&fork.id).await.unwrap().title, fork.title);
+        assert_eq!(core.task_get(&source.id).await.unwrap(), original);
+        assert_eq!(
+            core.task_events(&source.id, 0, 100).await.unwrap(),
+            original_events
+        );
+        assert_eq!(
+            store.turns().list_by_task(&source.id).await.unwrap(),
+            original_turns
+        );
+        core.shutdown().await;
     }
 
     #[tokio::test]
