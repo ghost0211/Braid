@@ -985,6 +985,7 @@ button.conversation-attachment:hover {
   margin: 0;
   padding: 8px 10px;
   overflow: auto;
+  overflow-anchor: none;
   color: var(--text-code);
   font: 12px / 1.45 var(--font-mono);
   white-space: pre;

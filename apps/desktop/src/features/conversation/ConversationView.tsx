@@ -393,9 +393,16 @@ const UserRow = memo(function UserRow({
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
     observer.observe(content);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [expanded]);
   useLayoutEffect(() => {
     if (expanded !== lastExpanded.current) {
@@ -824,6 +831,8 @@ function ScheduleLabel({
   else if (item.status === "failed") label = "定时等待已停止";
   else if (active && schedule.seconds !== null) {
     label += ` · 剩余 ${clockText(Math.ceil(schedule.seconds - (now - item.ts) / 1000))} / ${clockText(schedule.seconds)}`;
+  } else if (schedule.seconds !== null) {
+    label += ` · ${clockText(schedule.seconds)}`;
   } else if (schedule.cron) label += ` · Cron ${schedule.cron}`;
   if (schedule.prompt) label += ` · ${schedule.prompt}`;
   return <>{label}</>;
@@ -844,7 +853,7 @@ function TerminalOutput({
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const preRef = useRef<HTMLPreElement>(null);
-  const following = useRef(true);
+  const previousScrollHeight = useRef(0);
   const prevResetKey = useRef(resetKey);
   useEffect(() => {
     if (prevResetKey.current !== resetKey) {
@@ -865,8 +874,13 @@ function TerminalOutput({
   useLayoutEffect(() => {
     void visibleOutput;
     const element = preRef.current;
-    if (streaming && element && following.current)
-      element.scrollTop = element.scrollHeight;
+    if (!element) return;
+    // Use the prior output height so a new batch can't look like a manual
+    // scroll away from the bottom before its scroll event is delivered.
+    const distance =
+      previousScrollHeight.current - element.scrollTop - element.clientHeight;
+    if (streaming && distance < 24) element.scrollTop = element.scrollHeight;
+    previousScrollHeight.current = element.scrollHeight;
   }, [visibleOutput, streaming]);
   return (
     <div className="conversation-terminal-wrap">
@@ -878,14 +892,7 @@ function TerminalOutput({
           </span>
         )}
       </div>
-      <pre
-        ref={preRef}
-        className="conversation-terminal"
-        onScroll={(event) => {
-          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-          following.current = scrollHeight - scrollTop - clientHeight < 24;
-        }}
-      >
+      <pre ref={preRef} className="conversation-terminal">
         {visibleOutput}
       </pre>
       {collapsible && (
@@ -894,7 +901,7 @@ function TerminalOutput({
           className="conversation-terminal-expand"
           aria-expanded={expanded}
           onClick={() => {
-            if (!expanded) following.current = true;
+            if (!expanded) previousScrollHeight.current = 0;
             setExpanded((value) => !value);
           }}
         >
@@ -1719,6 +1726,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     directDomUpdates: true,
     directDomUpdatesMode: "transform",
     useFlushSync: false,
+    useAnimationFrameWithResizeObserver: true,
   });
   const virtualRows = virtualizer.getVirtualItems();
   const measureRows = useCallback(

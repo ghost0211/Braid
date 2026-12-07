@@ -519,12 +519,43 @@ test("running command output displays its tail and wait rows count down above th
       .getByRole("button", { name: /^定时等待 · 剩余 01:29/ })
       .getAttribute("aria-expanded"),
   ).toBe("true");
+  if (!pre) throw new Error("Missing live terminal");
+  let outputHeight = 500;
+  Object.defineProperties(pre, {
+    clientHeight: { get: () => 180 },
+    scrollHeight: { get: () => outputHeight },
+  });
   fireEvent.click(screen.getByRole("button", { name: "展开全部 30 行" }));
-  expect(pre?.textContent).toContain("test line 01");
+  expect(pre.textContent).toContain("test line 01");
+  expect(pre.scrollTop).toBe(500);
+
+  function commandOutput(seq: number, log: string) {
+    return wp62Event(seq, {
+      type: "toolCallUpdated",
+      itemId: "cmd",
+      status: "inProgress",
+      title: null,
+      output: { terminal: { output: log, exitCode: null } },
+      locations: null,
+    });
+  }
+  pre.scrollTop = 12;
+  outputHeight = 520;
+  const next = commandOutput(6, `${output}\nnext line`);
+  act(() => seedTranscript([...events, next]));
+  expect(pre.scrollTop).toBe(12);
+  expect(pre.textContent).toContain("next line");
+  pre.scrollTop = 340;
+  outputHeight = 540;
+  const latest = commandOutput(7, `${output}\nnext line\nlatest line`);
+  act(() => seedTranscript([...events, next, latest]));
+  expect(pre.scrollTop).toBe(540);
   act(() =>
     seedTranscript([
       ...events,
-      wp62Event(6, {
+      next,
+      latest,
+      wp62Event(8, {
         type: "turnCompleted",
         turnId: "turn-1",
         stopReason: "endTurn",
