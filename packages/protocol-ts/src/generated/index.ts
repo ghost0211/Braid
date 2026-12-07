@@ -16,6 +16,7 @@ export type { DiagnosticsDirTarget } from "./DiagnosticsDirTarget.js";
 export type { DiagnosticsPaths } from "./DiagnosticsPaths.js";
 export type { DiffStats } from "./DiffStats.js";
 export type { DiffViewMode } from "./DiffViewMode.js";
+export type { EditAndResendInput } from "./EditAndResendInput.js";
 export type { Effort } from "./Effort.js";
 export type { ExternalSessionInfo } from "./ExternalSessionInfo.js";
 export type { FileChangeKind } from "./FileChangeKind.js";

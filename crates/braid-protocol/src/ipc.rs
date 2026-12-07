@@ -729,3 +729,15 @@ impl<'de> Deserialize<'de> for UpdateSchedulePatch {
         })
     }
 }
+
+/// Replaces the `TurnStarted` at `target_seq` with a new prompt. `revert_files`
+/// also restores the target turn's Git baseline when available.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct EditAndResendInput {
+    pub task_id: TaskId,
+    pub target_seq: u64,
+    pub content: Vec<ContentBlock>,
+    #[serde(default)]
+    pub revert_files: bool,
+}

@@ -358,7 +358,7 @@ describe("createMockApi", () => {
     }
     expect((await slowApi.taskGet(cancelTask.id)).status).toBe("cancelled");
 
-    // 2. Crash -> failed -> reject prompt -> taskRetry -> recovered.
+    // 2. A new prompt reconnects directly after a crash.
     const fastApi = createMockApi({ speed: 1000 });
     const crashTask = await fastApi.taskCreate({
       workspaceId: "ws-braid",
@@ -375,11 +375,17 @@ describe("createMockApi", () => {
     await fastApi.taskPrompt(crashTask.id, [{ text: { text: "/mock crash" } }]);
     await crashDone;
     expect((await fastApi.taskGet(crashTask.id)).status).toBe("failed");
-    await expect(
-      fastApi.taskPrompt(crashTask.id, [{ text: { text: "retry me" } }]),
-    ).rejects.toMatchObject({ code: "conflict" });
-
-    await fastApi.taskRetry(crashTask.id);
+    const recovered = waitForEvent(
+      fastApi,
+      crashTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await fastApi.taskPrompt(crashTask.id, [
+      { text: { text: "/mock basic-chat" } },
+    ]);
+    expect(
+      (await recovered).some(({ event }) => event.type === "sessionStarted"),
+    ).toBe(true);
     expect((await fastApi.taskGet(crashTask.id)).status).toBe("idle");
 
     // 3. Disconnected task auto-reconnects on prompt.

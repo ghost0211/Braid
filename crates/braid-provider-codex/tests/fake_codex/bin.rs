@@ -332,6 +332,32 @@ pub async fn main() {
                     }));
                 }
             }
+            "thread/read" if params["includeTurns"] == true => {
+                state.send(json!({
+                    "id": id,
+                    "result": { "thread": {
+                        "id": params["threadId"], "cwd": ".",
+                        "turns": [
+                            { "id": "native-first", "status": "completed", "items": [] },
+                            { "id": "native-second", "status": "completed", "items": [] },
+                        ]
+                    }}
+                }));
+            }
+            "thread/revert" => {
+                if params["beforeTurnId"] == "native-second"
+                    && state
+                        .threads
+                        .lock()
+                        .contains_key(params["threadId"].as_str().unwrap_or(""))
+                {
+                    state.send(json!({ "id": id, "result": {} }));
+                } else {
+                    state.send(json!({ "id": id, "error": {
+                        "code": -32602, "message": "Expected second native turn of a loaded thread"
+                    }}));
+                }
+            }
             "thread/resume" => {
                 let tid = params
                     .get("threadId")
@@ -762,6 +788,37 @@ async fn run_turn(
         }));
         state.cancel_tokens.lock().remove(&tid);
         return;
+    }
+
+    if prompt == "stream-burst" {
+        let item_id = format!("cmd-{codex_turn_id}");
+        state.send(json!({
+            "method": "item/started", "params": {
+                "threadId": tid, "turnId": codex_turn_id,
+                "item": { "type": "commandExecution", "id": item_id, "command": "many lines" }
+            }
+        }));
+        for i in 0..80 {
+            state.send(json!({
+                "method": "item/commandExecution/outputDelta", "params": {
+                    "threadId": tid, "turnId": codex_turn_id, "itemId": item_id,
+                    "delta": format!("line {i}\n")
+                }
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        state.send(json!({
+            "method": "item/commandExecution/outputDelta", "params": {
+                "threadId": tid, "turnId": codex_turn_id, "itemId": item_id, "delta": "final line\n"
+            }
+        }));
+        state.send(json!({
+            "method": "item/completed", "params": {
+                "threadId": tid, "turnId": codex_turn_id, "item": {
+                    "type": "commandExecution", "id": item_id, "status": "completed", "exitCode": 0
+                }
+            }
+        }));
     }
 
     if prompt.contains("approval") {

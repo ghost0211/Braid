@@ -1,5 +1,5 @@
 use braid_protocol::{StopReason, TaskId, TokenUsage, TurnId};
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, params};
 
 use crate::{Database, Result, enum_text, optional_enum_column, optional_json_column, require_row};
 
@@ -15,6 +15,15 @@ pub struct Turn {
     pub baseline_tree: Option<String>,
     pub end_tree: Option<String>,
     pub usage: Option<TokenUsage>,
+}
+
+/// Removes the target turn and all subsequent turns in the caller's transaction.
+pub(crate) fn truncate_from(db: &Connection, task_id: &str, idx: u32) -> Result<()> {
+    db.execute(
+        "DELETE FROM turns WHERE task_id = ?1 AND idx >= ?2",
+        params![task_id, idx],
+    )?;
+    Ok(())
 }
 
 /// Turn metadata and Git snapshot storage.

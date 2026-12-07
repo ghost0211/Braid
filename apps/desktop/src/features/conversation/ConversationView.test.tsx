@@ -1,4 +1,4 @@
-import type { Task, TaskEventEnvelope } from "@braid/protocol-ts";
+import type { Task, TaskEvent, TaskEventEnvelope } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -17,6 +18,7 @@ import {
   createTranscriptState,
   useTranscriptStore,
 } from "../../stores/transcript";
+import { useUiStore } from "../../stores/ui";
 import { AppearanceSection } from "../settings/AppearanceSection";
 import { filterSettingsCategories } from "../settings/SettingsNav";
 import { ConversationView } from "./ConversationView";
@@ -299,7 +301,271 @@ afterEach(() => {
     );
   }
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   localStorage.clear();
+});
+
+function wp62Event(
+  seq: number,
+  event: TaskEvent,
+  ts = Date.now(),
+): TaskEventEnvelope {
+  return { taskId: TASK_ID, turnId: "turn-1", seq, ts, event };
+}
+
+test("long user bubbles expose an expand control and support clicking the clipped body", () => {
+  const user = wp62Event(1, {
+    type: "turnStarted",
+    turnId: "turn-1",
+    content: [
+      {
+        text: {
+          text: Array.from(
+            { length: 12 },
+            (_, index) => `提示词第 ${index + 1} 行`,
+          ).join("\n"),
+        },
+      },
+    ],
+  });
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("conversation-user-body") ? 1100 : 900;
+    },
+  );
+  seedTranscript([user]);
+  const { container } = render(<ConversationView taskId={TASK_ID} />);
+  const bubble = container.querySelector(
+    ".conversation-user-message .conversation-user-body",
+  );
+  expect(bubble?.getAttribute("data-overflow")).toBe("true");
+  expect(
+    screen
+      .getByRole("button", { name: "展开全部" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  if (!bubble) throw new Error("Missing user bubble");
+  fireEvent.click(bubble);
+  const collapse = screen.getByRole("button", { name: "收起消息" });
+  expect(bubble.getAttribute("data-expanded")).toBe("true");
+  fireEvent.click(collapse);
+  expect(bubble.getAttribute("data-expanded")).toBe("false");
+});
+
+test.each(["agy", "codex"] as const)(
+  "edits and resends %s history and refreshes the selected task",
+  async (provider) => {
+    const item = wp62Event(1, {
+      type: "turnStarted",
+      turnId: "turn-1",
+      content: [
+        { text: { text: "原始消息" } },
+        { fileRef: { path: "src/example.ts", range: null } },
+      ],
+    });
+    seedTranscript([item]);
+    const task: Task = {
+      ...sampleTask,
+      provider,
+      status: "idle",
+      lastEventSeq: 1,
+    };
+    useTasksStore.setState({ tasks: [task] });
+    useUiStore.setState({ selectedTaskId: TASK_ID });
+    const next = {
+      ...task,
+      id: provider === "codex" ? task.id : "edited-fork",
+      lastEventSeq: 1,
+    };
+    const edit = vi.spyOn(api, "taskEditAndResend").mockResolvedValue(next);
+    const replacement = {
+      ...item,
+      taskId: next.id,
+      event: {
+        type: "turnStarted" as const,
+        turnId: "turn-new",
+        content: [{ text: { text: "新的消息" } }],
+      },
+    };
+    const reload = vi.spyOn(api, "taskEvents").mockResolvedValue([replacement]);
+    render(<ConversationView taskId={TASK_ID} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑并重发" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑并重发" });
+    expect(dialog.textContent).toContain(
+      provider === "codex"
+        ? "将在当前会话回退并重新生成"
+        : "将从此处创建新会话并自动归档原会话",
+    );
+    const textarea = within(dialog).getByRole("textbox", { name: "编辑消息" });
+    expect((textarea as HTMLTextAreaElement).value).toBe("原始消息");
+    fireEvent.change(textarea, { target: { value: "新的消息" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认重发" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(edit).toHaveBeenCalledWith({
+      taskId: TASK_ID,
+      targetSeq: 1,
+      revertFiles: false,
+      content: [
+        { text: { text: "新的消息" } },
+        { fileRef: { path: "src/example.ts", range: null } },
+      ],
+    });
+    if (provider === "agy") {
+      expect(useUiStore.getState().selectedTaskId).toBe(next.id);
+      expect(
+        useTasksStore.getState().tasks.find(({ id }) => id === TASK_ID)
+          ?.archived,
+      ).toBe(true);
+    } else {
+      expect(reload).toHaveBeenCalledWith(TASK_ID, 0, 1000);
+      expect(await screen.findByText("新的消息")).toBeTruthy();
+      expect(screen.queryByText("原始消息")).toBeNull();
+    }
+  },
+);
+
+test("running command output displays its tail and wait rows count down above the composer", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const now = Date.now();
+  const output = Array.from(
+    { length: 30 },
+    (_, index) => `test line ${String(index + 1).padStart(2, "0")}`,
+  ).join("\n");
+  const events = [
+    wp62Event(
+      1,
+      {
+        type: "toolCallStarted",
+        itemId: "cmd",
+        kind: "execute",
+        title: "pnpm check",
+        input: null,
+        locations: [],
+      },
+      now - 12_000,
+    ),
+    wp62Event(
+      2,
+      {
+        type: "toolCallUpdated",
+        itemId: "cmd",
+        status: "inProgress",
+        title: null,
+        output: { terminal: { output, exitCode: null } },
+        locations: null,
+      },
+      now,
+    ),
+    wp62Event(
+      3,
+      {
+        type: "toolCallStarted",
+        itemId: "wait",
+        kind: "other",
+        title: "Run schedule",
+        input: { DurationSeconds: 120, Prompt: "检查进度" },
+        locations: [],
+      },
+      now - 30_000,
+    ),
+    wp62Event(
+      4,
+      {
+        type: "toolCallUpdated",
+        itemId: "wait",
+        status: "inProgress",
+        title: null,
+        output: null,
+        locations: null,
+      },
+      now,
+    ),
+    wp62Event(
+      5,
+      {
+        type: "toolCallStarted",
+        itemId: "manage",
+        kind: "other",
+        title: "Run manage_task",
+        input: { Action: "status" },
+        locations: [],
+      },
+      now,
+    ),
+  ];
+  await useSettingsStore.getState().save({ conversationDensity: "balanced" });
+  seedTranscript(events);
+  const { container } = render(<ConversationView taskId={TASK_ID} />);
+  expect(
+    screen.getByText(/定时等待 · 剩余 01:30 \/ 02:00 · 检查进度/),
+  ).toBeTruthy();
+  expect(screen.getByText("查看后台任务状态")).toBeTruthy();
+  expect(screen.getByText("实时输出")).toBeTruthy();
+  const pre = container.querySelector(".conversation-terminal");
+  expect(pre?.textContent).toContain("test line 30");
+  expect(pre?.textContent).not.toContain("test line 01");
+  expect(screen.getByTitle("已运行时间").textContent).toBe("00:12");
+  const summary = within(screen.getByRole("region", { name: "后台任务" }));
+  expect(
+    summary.getByRole("button", { name: /1 个定时等待 · 剩余 01:30/ }),
+  ).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1_000));
+  fireEvent.click(
+    summary.getByRole("button", { name: /1 个定时等待 · 剩余 01:29/ }),
+  );
+  expect(
+    screen
+      .getByRole("button", { name: /^定时等待 · 剩余 01:29/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  if (!pre) throw new Error("Missing live terminal");
+  let outputHeight = 500;
+  Object.defineProperties(pre, {
+    clientHeight: { get: () => 180 },
+    scrollHeight: { get: () => outputHeight },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "展开全部 30 行" }));
+  expect(pre.textContent).toContain("test line 01");
+  expect(pre.scrollTop).toBe(500);
+
+  function commandOutput(seq: number, log: string) {
+    return wp62Event(seq, {
+      type: "toolCallUpdated",
+      itemId: "cmd",
+      status: "inProgress",
+      title: null,
+      output: { terminal: { output: log, exitCode: null } },
+      locations: null,
+    });
+  }
+  pre.scrollTop = 12;
+  outputHeight = 520;
+  const next = commandOutput(6, `${output}\nnext line`);
+  act(() => seedTranscript([...events, next]));
+  expect(pre.scrollTop).toBe(12);
+  expect(pre.textContent).toContain("next line");
+  pre.scrollTop = 340;
+  outputHeight = 540;
+  const latest = commandOutput(7, `${output}\nnext line\nlatest line`);
+  act(() => seedTranscript([...events, next, latest]));
+  expect(pre.scrollTop).toBe(540);
+  act(() =>
+    seedTranscript([
+      ...events,
+      next,
+      latest,
+      wp62Event(8, {
+        type: "turnCompleted",
+        turnId: "turn-1",
+        stopReason: "endTurn",
+        usage: null,
+        durationMs: 2_000,
+      }),
+    ]),
+  );
+  expect(screen.getByText("定时等待完成 · 检查进度")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "后台任务" })).toBeNull();
 });
 
 describe("ConversationView density modes and activity folding", () => {

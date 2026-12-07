@@ -7,7 +7,7 @@ interface TasksState {
   ready: boolean;
   load: () => Promise<void>;
   connect: () => () => void;
-  upsert: (task: Task) => void;
+  upsert: (task: Task, replaceHistory?: boolean) => void;
   update: (id: string, patch: TaskPatch) => Promise<Task>;
   remove: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
@@ -44,11 +44,12 @@ export const useTasksStore = create<TasksState>((set, get) => ({
     });
   },
   connect: () => api.onTaskUpdated((task) => get().upsert(task)),
-  upsert: (task) =>
+  upsert: (task, replaceHistory = false) =>
     set(({ tasks }) => {
       const previous = tasks.find((item) => item.id === task.id);
       if (
         previous &&
+        !replaceHistory &&
         (previous.lastEventSeq > task.lastEventSeq ||
           previous.updatedAt > task.updatedAt)
       )

@@ -37,6 +37,7 @@ import {
   LoaderCircle,
   type LucideIcon,
   MessageSquare,
+  Pencil,
   Plug,
   Search,
   SquareTerminal,
@@ -57,13 +58,16 @@ import {
 import { Markdown } from "../../components/markdown";
 import {
   Button,
+  Dialog,
   EmptyState,
   Skeleton,
+  Textarea,
   Tooltip,
   TooltipProvider,
   toast,
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { canPrompt } from "../../stores/queue";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -83,13 +87,17 @@ import {
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
-import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
 import {
   buildConversationRows,
   type ConversationRow,
   relativeWorkspacePath,
   summarizeActivityGroup,
+  taskTool,
 } from "./rows";
 import { TurnTimelineRail } from "./TurnTimelineRail";
 import {
@@ -356,34 +364,237 @@ function UserContent({
 
 const UserRow = memo(function UserRow({
   item,
+  editable,
+  onEdit,
+  onResize,
   openFiles,
   openExternal,
 }: {
   item: TranscriptUserItem;
+  editable: boolean;
+  onEdit: (item: TranscriptUserItem) => void;
+  onResize: (body: HTMLDivElement | null, expanded: boolean) => void;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
   const text = userMessageText(item.content);
+  const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const lastExpanded = useRef(expanded);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const content = contentRef.current;
+    if (!body || !content) return;
+    const measure = () => {
+      const limit = expanded ? 140 : body.clientHeight;
+      setOverflow(body.scrollHeight > limit + 4);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [expanded]);
+  useLayoutEffect(() => {
+    if (expanded !== lastExpanded.current) {
+      lastExpanded.current = expanded;
+      onResize(bodyRef.current, expanded);
+    }
+  }, [expanded, onResize]);
+
   return (
     <article className="conversation-user-message">
       <div
         className="conversation-user"
         title={`发送于 ${formatTime(item.ts)}`}
       >
-        <UserContent
-          item={item}
-          openFiles={openFiles}
-          openExternal={openExternal}
-        />
-      </div>
-      {text.trim() && (
-        <div className="conversation-message-actions">
-          <CopyMessageButton text={text} />
+        {/* The adjacent button also exposes the toggle to keyboard users. */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard toggle is an adjacent button */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: preserve native text selection in the bubble */}
+        <div
+          className="conversation-user-body"
+          data-expanded={expanded}
+          data-overflow={overflow}
+          ref={bodyRef}
+          onClick={(event) => {
+            if (
+              overflow &&
+              !expanded &&
+              !(event.target as HTMLElement).closest("button, a") &&
+              !window.getSelection()?.toString()
+            )
+              setExpanded(true);
+          }}
+        >
+          <div ref={contentRef}>
+            <UserContent
+              item={item}
+              openFiles={openFiles}
+              openExternal={openExternal}
+            />
+          </div>
         </div>
-      )}
+        {overflow && (
+          <button
+            type="button"
+            className="conversation-user-expand"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronDown size={13} aria-hidden />
+            {expanded ? "收起消息" : "展开全部"}
+          </button>
+        )}
+      </div>
+      <div className="conversation-message-actions">
+        {text.trim() && <CopyMessageButton text={text} />}
+        <button
+          type="button"
+          className="conversation-row-icon-button"
+          disabled={!editable}
+          aria-label="编辑并重发"
+          title="编辑并重发"
+          onClick={() => onEdit(item)}
+        >
+          <Pencil size={13} aria-hidden />
+        </button>
+      </div>
     </article>
   );
 });
+
+function EditMessageDialog({
+  item,
+  task,
+  close,
+  onSent,
+}: {
+  item: TranscriptUserItem;
+  task: Task;
+  close: () => void;
+  onSent: (next: Task) => void;
+}) {
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find(({ id }) => id === task.workspaceId),
+  );
+  const initialText = userMessageText(item.content);
+  const [text, setText] = useState(initialText);
+  const [revertFiles, setRevertFiles] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const codex = task.provider === "codex" || task.provider.endsWith(":codex");
+  const showRevert =
+    !workspace?.sshHostId && (workspace?.isGit || task.worktree);
+  const hasAttachments = item.content.some((block) => !("text" in block));
+  const canSubmit =
+    canPrompt(task.status) &&
+    !task.archived &&
+    (Boolean(text.trim()) || hasAttachments);
+
+  async function submit() {
+    if (!canSubmit || busy) return;
+    setBusy(true);
+    setError("");
+    const firstText = item.content.findIndex((block) => "text" in block);
+    const edited = { text: { text } };
+    const content =
+      text === initialText
+        ? item.content
+        : item.content.flatMap<(typeof item.content)[number]>(
+            (block, index) => {
+              if (!("text" in block)) return [block];
+              return index === firstText && text.trim() ? [edited] : [];
+            },
+          );
+    if (text !== initialText && text.trim() && firstText < 0)
+      content.unshift(edited);
+    try {
+      const next = await api.taskEditAndResend({
+        taskId: task.id,
+        targetSeq: item.seq,
+        content,
+        revertFiles,
+      });
+      onSent(next);
+      close();
+    } catch (failure) {
+      setError(errorText(failure));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog.Root
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) close();
+      }}
+    >
+      <Dialog.Content className="conversation-edit-dialog">
+        <Dialog.Title>编辑并重发</Dialog.Title>
+        <Dialog.Description>
+          {codex
+            ? "将在当前会话回退并重新生成。旧会话无法原地回退时，将创建分支并归档原会话。"
+            : "将从此处创建新会话并自动归档原会话。"}
+        </Dialog.Description>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <Textarea
+            aria-label="编辑消息"
+            rows={6}
+            value={text}
+            disabled={busy}
+            onChange={(event) => setText(event.target.value)}
+          />
+          {showRevert && (
+            <label
+              className="conversation-edit-revert"
+              title="该轮有 Git 快照时可恢复文件"
+            >
+              <input
+                type="checkbox"
+                checked={revertFiles}
+                disabled={busy}
+                onChange={(event) => setRevertFiles(event.target.checked)}
+              />
+              同时回滚该轮及之后的文件改动
+            </label>
+          )}
+          {error && (
+            <div className="conversation-edit-error" role="alert">
+              {error}
+            </div>
+          )}
+          <div className="conversation-edit-actions">
+            <Button type="button" disabled={busy} onClick={close}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!canSubmit || busy}
+            >
+              {busy ? "正在重发…" : "确认重发"}
+            </Button>
+          </div>
+        </form>
+      </Dialog.Content>
+    </Dialog.Root>
+  );
+}
 
 const AgentRow = memo(function AgentRow({
   item,
@@ -575,18 +786,74 @@ function ToolStatusIcon({ status }: { status: ToolStatus }) {
   return <Clock3 size={13} aria-label="等待中" />;
 }
 
+function useRunningClock(active: boolean): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function clockText(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const sec = String(total % 60).padStart(2, "0");
+  const min = String(Math.floor(total / 60) % 60).padStart(2, "0");
+  const hours = Math.floor(total / 3600);
+  return hours ? `${hours}:${min}:${sec}` : `${min}:${sec}`;
+}
+
+function ToolTimer({ item }: { item: TranscriptToolItem }) {
+  const now = useRunningClock(true);
+  return (
+    <span className="conversation-tool-timer" title="已运行时间">
+      {clockText((now - item.ts) / 1000)}
+    </span>
+  );
+}
+
+function ScheduleLabel({
+  item,
+  schedule,
+}: {
+  item: TranscriptToolItem;
+  schedule: Extract<
+    NonNullable<ReturnType<typeof taskTool>>,
+    { kind: "schedule" }
+  >;
+}) {
+  const active = item.status === "inProgress";
+  const now = useRunningClock(active);
+  let label = "定时等待";
+  if (item.status === "completed") label = "定时等待完成";
+  else if (item.status === "failed") label = "定时等待已停止";
+  else if (active && schedule.seconds !== null) {
+    label += ` · 剩余 ${clockText(Math.ceil(schedule.seconds - (now - item.ts) / 1000))} / ${clockText(schedule.seconds)}`;
+  } else if (schedule.seconds !== null) {
+    label += ` · ${clockText(schedule.seconds)}`;
+  } else if (schedule.cron) label += ` · Cron ${schedule.cron}`;
+  if (schedule.prompt) label += ` · ${schedule.prompt}`;
+  return <>{label}</>;
+}
+
 function TerminalOutput({
   output,
   exitCode,
+  streaming = false,
   defaultExpanded = false,
   resetKey,
 }: {
   output: string;
   exitCode: number | null;
+  streaming?: boolean;
   defaultExpanded?: boolean;
   resetKey?: ConversationDensity;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const preRef = useRef<HTMLPreElement>(null);
+  const previousScrollHeight = useRef(0);
   const prevResetKey = useRef(resetKey);
   useEffect(() => {
     if (prevResetKey.current !== resetKey) {
@@ -594,26 +861,49 @@ function TerminalOutput({
       setExpanded(defaultExpanded);
     }
   }, [defaultExpanded, resetKey]);
-  const lines = output.split("\n");
-  const collapsible = lines.length > 20;
-  const visible = collapsible && !expanded ? lines.slice(0, 20) : lines;
+  const lines = output.replace(/\r?\n$/, "").split("\n");
+  const previewLines = streaming ? 16 : 20;
+  const collapsible = lines.length > previewLines;
+  const visible =
+    collapsible && !expanded
+      ? streaming
+        ? lines.slice(-previewLines)
+        : lines.slice(0, previewLines)
+      : lines;
+  const visibleOutput = visible.join("\n");
+  useLayoutEffect(() => {
+    void visibleOutput;
+    const element = preRef.current;
+    if (!element) return;
+    // Use the prior output height so a new batch can't look like a manual
+    // scroll away from the bottom before its scroll event is delivered.
+    const distance =
+      previousScrollHeight.current - element.scrollTop - element.clientHeight;
+    if (streaming && distance < 24) element.scrollTop = element.scrollHeight;
+    previousScrollHeight.current = element.scrollHeight;
+  }, [visibleOutput, streaming]);
   return (
     <div className="conversation-terminal-wrap">
       <div className="conversation-terminal-head">
-        <span>终端输出</span>
+        <span>{streaming ? "实时输出" : "终端输出"}</span>
         {exitCode !== null && (
           <span data-exit={exitCode === 0 ? "ok" : "fail"}>
             退出码 {exitCode}
           </span>
         )}
       </div>
-      <pre className="conversation-terminal">{visible.join("\n")}</pre>
+      <pre ref={preRef} className="conversation-terminal">
+        {visibleOutput}
+      </pre>
       {collapsible && (
         <button
           type="button"
           className="conversation-terminal-expand"
           aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={() => {
+            if (!expanded) previousScrollHeight.current = 0;
+            setExpanded((value) => !value);
+          }}
         >
           <ChevronDown size={13} />
           {expanded ? "收起输出" : `展开全部 ${lines.length} 行`}
@@ -625,10 +915,12 @@ function TerminalOutput({
 
 function ToolOutputView({
   output,
+  streaming,
   defaultExpanded = false,
   resetKey,
 }: {
   output: ToolOutput;
+  streaming?: boolean;
   defaultExpanded?: boolean;
   resetKey?: ConversationDensity;
 }) {
@@ -637,6 +929,7 @@ function ToolOutputView({
       <TerminalOutput
         output={output.terminal.output}
         exitCode={output.terminal.exitCode}
+        streaming={streaming}
         defaultExpanded={defaultExpanded}
         resetKey={resetKey}
       />
@@ -653,6 +946,7 @@ function ToolRow({
   cwd,
   defaultExpanded = false,
   resetKey,
+  focusRequest,
   openFiles,
   openExternal,
 }: {
@@ -660,22 +954,40 @@ function ToolRow({
   cwd: string;
   defaultExpanded?: boolean;
   resetKey?: ConversationDensity;
+  focusRequest?: number;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [overrideExpanded, setExpanded] = useState<boolean>();
   const [inputOpen, setInputOpen] = useState(defaultExpanded);
   const prevResetKey = useRef(resetKey);
   useEffect(() => {
     if (prevResetKey.current !== resetKey) {
       prevResetKey.current = resetKey;
-      setExpanded(defaultExpanded);
+      setExpanded(undefined);
       setInputOpen(defaultExpanded);
     }
   }, [defaultExpanded, resetKey]);
-  const Icon = toolIcons[item.toolKind];
-  const path = toolPath(item);
-  const target = toolTarget(item, cwd);
+  useEffect(() => {
+    if (focusRequest !== undefined) setExpanded(true);
+  }, [focusRequest]);
+  const special = taskTool(item);
+  const active = item.status === "inProgress";
+  const expanded =
+    overrideExpanded ??
+    (defaultExpanded ||
+      (active &&
+        item.toolKind === "execute" &&
+        resetKey !== "compact" &&
+        Boolean(item.output)));
+  const Icon = special?.kind === "schedule" ? Clock3 : toolIcons[item.toolKind];
+  const path = special ? null : toolPath(item);
+  const target =
+    special?.kind === "schedule" ? (
+      <ScheduleLabel item={item} schedule={special} />
+    ) : (
+      (special?.label ?? toolTarget(item, cwd))
+    );
 
   const openPathClick = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.ctrlKey || event.metaKey) {
@@ -684,7 +996,7 @@ function ToolRow({
     } else {
       event.preventDefault();
       if (path) openFiles(path);
-      else setExpanded((value) => !value);
+      else setExpanded(!expanded);
     }
   };
 
@@ -694,12 +1006,15 @@ function ToolRow({
       data-tool-kind={item.toolKind}
       data-status={item.status}
       data-expanded={expanded}
+      data-tool-item={item.id}
     >
       <div className="conversation-tool-summary">
         <Icon size={13} className="conversation-tool-icon" />
-        <span className="conversation-tool-action">
-          {toolLabel(item.toolKind, item.status)}
-        </span>
+        {!special && (
+          <span className="conversation-tool-action">
+            {toolLabel(item.toolKind, item.status)}
+          </span>
+        )}
         {path ? (
           <button
             type="button"
@@ -713,11 +1028,14 @@ function ToolRow({
           <button
             type="button"
             className="conversation-tool-target"
-            onClick={() => setExpanded((value) => !value)}
+            onClick={() => setExpanded(!expanded)}
             aria-expanded={expanded}
           >
             {target}
           </button>
+        )}
+        {!special && active && item.toolKind === "execute" && (
+          <ToolTimer item={item} />
         )}
         {item.status !== "completed" && (
           <span className="conversation-tool-status">
@@ -730,7 +1048,7 @@ function ToolRow({
           title={expanded ? "收起工具详情" : "展开工具详情"}
           className="conversation-tool-chevron"
           aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={() => setExpanded(!expanded)}
         >
           <ChevronRight size={13} />
         </button>
@@ -749,6 +1067,7 @@ function ToolRow({
           {item.output && (
             <ToolOutputView
               output={item.output}
+              streaming={active}
               defaultExpanded={defaultExpanded}
               resetKey={resetKey}
             />
@@ -1090,6 +1409,9 @@ const SingleItemRow = memo(
     task,
     defaultExpanded = false,
     resetKey,
+    focusRequest,
+    onEdit,
+    onResize,
     openFiles,
     openChanges,
     openExternal,
@@ -1098,19 +1420,25 @@ const SingleItemRow = memo(
     task: Task;
     defaultExpanded?: boolean;
     resetKey?: ConversationDensity;
+    focusRequest?: number;
+    onEdit?: (item: TranscriptUserItem) => void;
+    onResize?: (body: HTMLDivElement | null, expanded: boolean) => void;
     openFiles: (path: string) => void;
     openChanges: (path: string) => void;
     openExternal: (path: string) => void;
   }) {
     switch (item.kind) {
       case "user":
-        return (
+        return onEdit && onResize ? (
           <UserRow
             item={item}
+            editable={canPrompt(task.status) && !task.archived}
+            onEdit={onEdit}
+            onResize={onResize}
             openFiles={openFiles}
             openExternal={openExternal}
           />
-        );
+        ) : null;
       case "agent":
         return (
           <AgentRow
@@ -1136,6 +1464,7 @@ const SingleItemRow = memo(
             cwd={task.cwd}
             defaultExpanded={defaultExpanded}
             resetKey={resetKey}
+            focusRequest={focusRequest}
             openFiles={openFiles}
             openExternal={openExternal}
           />
@@ -1165,11 +1494,19 @@ const SingleItemRow = memo(
       previous.item !== next.item ||
       previous.defaultExpanded !== next.defaultExpanded ||
       previous.resetKey !== next.resetKey ||
+      previous.focusRequest !== next.focusRequest ||
+      previous.onEdit !== next.onEdit ||
+      previous.onResize !== next.onResize ||
       previous.openFiles !== next.openFiles ||
       previous.openChanges !== next.openChanges ||
       previous.openExternal !== next.openExternal
     )
       return false;
+    if (previous.item.kind === "user")
+      return (
+        previous.task.status === next.task.status &&
+        previous.task.archived === next.task.archived
+      );
     if (previous.item.kind === "permission" || previous.item.kind === "error")
       return (
         previous.task.id === next.task.id &&
@@ -1186,6 +1523,7 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
   density,
   expanded,
   onToggle,
+  toolFocus,
   openFiles,
   openChanges,
   openExternal,
@@ -1195,6 +1533,7 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
   density: ConversationDensity;
   expanded: boolean;
   onToggle: () => void;
+  toolFocus: { id: string; request: number } | null;
   openFiles: (path: string) => void;
   openChanges: (path: string) => void;
   openExternal: (path: string) => void;
@@ -1247,6 +1586,9 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
                 task={task}
                 defaultExpanded={singleStep}
                 resetKey={density}
+                focusRequest={
+                  toolFocus?.id === item.id ? toolFocus.request : undefined
+                }
                 openFiles={openFiles}
                 openChanges={openChanges}
                 openExternal={openExternal}
@@ -1282,6 +1624,57 @@ function EmptyConversation({ task }: { task: Task }) {
 }
 
 /** Virtualized conversation timeline for one task. */
+function BackgroundTasks({
+  items,
+  onJump,
+}: {
+  items: readonly TranscriptItem[];
+  onJump: (itemId: string) => void;
+}) {
+  const running = items.filter(
+    (item): item is TranscriptToolItem =>
+      item.kind === "tool" && item.status === "inProgress",
+  );
+  const waits = running.flatMap((item) => {
+    const schedule = taskTool(item);
+    return schedule?.kind === "schedule"
+      ? [{ item, seconds: schedule.seconds }]
+      : [];
+  });
+  const commands = running.filter(
+    (item) => item.toolKind === "execute" && !taskTool(item),
+  );
+  const wait = waits[0];
+  const command = commands[0];
+  const now = useRunningClock(Boolean(wait || command));
+  if (!wait && !command) return null;
+  return (
+    <section className="conversation-background" aria-label="后台任务">
+      {command && (
+        <button type="button" onClick={() => onJump(command.id)}>
+          <SquareTerminal size={14} aria-hidden />
+          <span>
+            {commands.length} 个后台任务运行中 · 已耗时{" "}
+            {clockText((now - command.ts) / 1000)}
+          </span>
+        </button>
+      )}
+      {wait && (
+        <button type="button" onClick={() => onJump(wait.item.id)}>
+          <Clock3 size={14} aria-hidden />
+          <span>
+            {waits.length} 个定时等待
+            {wait.seconds !== null
+              ? ` · 剩余 ${clockText(Math.ceil(wait.seconds - (now - wait.item.ts) / 1000))}`
+              : ""}
+          </span>
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** Virtualized transcript for the selected task. */
 export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const task = useTaskForView(taskId);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
@@ -1304,6 +1697,11 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
   const [jumpedTurn, setJumpedTurn] = useState<string | null>(null);
+  const [editItem, setEditItem] = useState<TranscriptUserItem | null>(null);
+  const [toolFocus, setToolFocus] = useState<{
+    id: string;
+    request: number;
+  } | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {},
   );
@@ -1328,8 +1726,41 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     directDomUpdates: true,
     directDomUpdatesMode: "transform",
     useFlushSync: false,
+    useAnimationFrameWithResizeObserver: true,
   });
   const virtualRows = virtualizer.getVirtualItems();
+  const measureRows = useCallback(
+    (body: HTMLDivElement | null, expanded: boolean) => {
+      virtualizer.measure();
+      scrollRef.current
+        ?.querySelectorAll<HTMLDivElement>(".conversation-row")
+        .forEach((row) => {
+          const index = Number(row.dataset.index);
+          virtualizer.resizeItem(
+            index,
+            Math.round(row.getBoundingClientRect().height),
+          );
+        });
+      if (!body || !expanded) return;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const viewport = scrollRef.current;
+          const index =
+            body.closest<HTMLElement>(".conversation-row")?.dataset.index;
+          if (!viewport?.contains(body) || index === undefined) return;
+          if (
+            body.getBoundingClientRect().top <
+            viewport.getBoundingClientRect().top
+          ) {
+            followingRef.current = false;
+            setFollowing(false);
+            virtualizer.scrollToIndex(Number(index), { align: "start" });
+          }
+        });
+      });
+    },
+    [virtualizer],
+  );
   const activeTurn = following
     ? turns.at(-1)
     : (turns.find(({ itemId }) => itemId === jumpedTurn) ??
@@ -1416,6 +1847,8 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     setFollowing(followingRef.current);
     setUnseen(0);
     setJumpedTurn(null);
+    setEditItem(null);
+    setToolFocus(null);
   }, [task?.id]);
 
   useLayoutEffect(() => {
@@ -1496,6 +1929,10 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   };
 
   function jumpToRow(turn: TurnAnchor) {
+    jumpToIndex(turn.rowIndex, turn.itemId);
+  }
+
+  function jumpToIndex(index: number, turnId: string | null, toolId?: string) {
     const element = scrollRef.current;
     if (!task || !element) return;
     if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
@@ -1503,13 +1940,20 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     unseenBaseRef.current = transcript?.lastSeq ?? 0;
     setFollowing(false);
     setUnseen(0);
-    setJumpedTurn(turn.itemId);
-    virtualizer.scrollToIndex(turn.rowIndex, { align: "start" });
+    setJumpedTurn(turnId);
+    virtualizer.scrollToIndex(index, { align: "start" });
     jumpFrame.current = requestAnimationFrame(() => {
       // Mounted rows have now been measured by the virtualizer.
-      virtualizer.scrollToIndex(turn.rowIndex, { align: "start" });
+      virtualizer.scrollToIndex(index, { align: "start" });
       jumpFrame.current = requestAnimationFrame(() => {
         jumpFrame.current = null;
+        if (toolId) {
+          const steps =
+            element.querySelectorAll<HTMLElement>("[data-tool-item]");
+          Array.from(steps)
+            .find(({ dataset }) => dataset.toolItem === toolId)
+            ?.scrollIntoView?.({ block: "nearest" });
+        }
         lastScrollTopRef.current = element.scrollTop;
         taskScrollPositions.set(task.id, {
           top: element.scrollTop,
@@ -1520,11 +1964,50 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     });
   }
 
+  function jumpToTool(itemId: string) {
+    const index = rows.findIndex((row) =>
+      row.items.some(({ id }) => id === itemId),
+    );
+    if (!task || index < 0) return;
+    const row = rows[index];
+    if (row.kind === "activityGroup") {
+      setExpandedGroups((previous) => ({
+        ...previous,
+        [`${task.id}:${row.key}`]: true,
+      }));
+    }
+    setToolFocus((previous) => ({
+      id: itemId,
+      request: (previous?.request ?? 0) + 1,
+    }));
+    jumpToIndex(index, null, itemId);
+  }
+
   if (!task) return null;
 
   const initialLoading =
     (!transcript || transcript.loading) && !(items?.length ?? 0);
   const empty = transcript?.ready && rows.length === 0;
+  function onEditSent(next: Task) {
+    if (!task) return;
+    const store = useTasksStore.getState();
+    if (task.id === next.id) {
+      store.upsert(next, true);
+      followingRef.current = true;
+      setFollowing(true);
+      setJumpedTurn(null);
+      void useTranscriptStore.getState().resetTask(next.id);
+      void api.taskGet(next.id).then(
+        (latest) => store.upsert(latest),
+        () => undefined,
+      );
+      return;
+    }
+    store.upsert(next);
+    const source = store.tasks.find(({ id }) => id === task.id);
+    if (source && !source.archived) store.upsert({ ...source, archived: true });
+    useUiStore.getState().selectTask(next.id);
+  }
 
   return (
     <div
@@ -1572,6 +2055,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                           items={row.items}
                           task={task}
                           density={conversationDensity}
+                          toolFocus={toolFocus}
                           expanded={Boolean(
                             expandedGroups[`${task.id}:${row.key}`],
                           )}
@@ -1594,6 +2078,13 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                           task={task}
                           defaultExpanded={conversationDensity === "detailed"}
                           resetKey={conversationDensity}
+                          focusRequest={
+                            toolFocus?.id === row.items[0].id
+                              ? toolFocus.request
+                              : undefined
+                          }
+                          onEdit={setEditItem}
+                          onResize={measureRows}
                           openFiles={openFiles}
                           openChanges={openChanges}
                           openExternal={openExternal}
@@ -1618,16 +2109,32 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
           会话已休眠，发送消息将自动恢复。
         </div>
       )}
-      {!following && (
-        <button
-          type="button"
-          className="conversation-scroll-bottom"
-          aria-label={unseen > 0 ? `回到底部，${unseen} 条新内容` : "回到底部"}
-          onClick={scrollToBottom}
-        >
-          <ArrowDown size={14} />
-          {unseen > 0 ? `${unseen > 99 ? "99+" : unseen} 条新内容` : "回到底部"}
-        </button>
+      <div className="conversation-bottom-tools">
+        {items && <BackgroundTasks items={items} onJump={jumpToTool} />}
+        {!following && (
+          <button
+            type="button"
+            className="conversation-scroll-bottom"
+            aria-label={
+              unseen > 0 ? `回到底部，${unseen} 条新内容` : "回到底部"
+            }
+            onClick={scrollToBottom}
+          >
+            <ArrowDown size={14} />
+            {unseen > 0
+              ? `${unseen > 99 ? "99+" : unseen} 条新内容`
+              : "回到底部"}
+          </button>
+        )}
+      </div>
+      {editItem && (
+        <EditMessageDialog
+          key={editItem.id}
+          item={editItem}
+          task={task}
+          close={() => setEditItem(null)}
+          onSent={onEditSent}
+        />
       )}
     </div>
   );

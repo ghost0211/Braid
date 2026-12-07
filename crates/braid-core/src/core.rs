@@ -8,12 +8,12 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateScheduleInput, CreateTaskInput, Effort, ExternalSessionInfo, FileDiff,
-    FileDiffSummary, FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput,
-    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage,
-    ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter,
-    TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
-    WorkspacePatch, WorktreePruneResult,
+    ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput, Effort,
+    ExternalSessionInfo, FileDiff, FileDiffSummary, FileReadResult, GitBranchList, GitStatus,
+    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
+    ProviderStatus, ProviderUsage, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
+    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -831,6 +831,11 @@ impl BraidCore {
     /// Forks a task's persisted history at an optional inclusive event cursor.
     pub async fn task_fork(&self, task_id: &str, up_to_seq: Option<u64>) -> Result<Task> {
         self.sessions.fork_task(task_id, up_to_seq).await
+    }
+
+    /// Replaces a historical prompt and starts its replacement turn.
+    pub async fn task_edit_and_resend(&self, input: EditAndResendInput) -> Result<Task> {
+        self.sessions.edit_and_resend(input).await
     }
 
     /// Fetches persisted task events strictly after `after_seq`.

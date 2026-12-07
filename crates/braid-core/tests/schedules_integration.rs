@@ -143,8 +143,8 @@ async fn background_runner_fires_once_advances_atomically_reuses_chat_and_disabl
     assert_eq!(reusable.title, "持续跟踪依赖更新");
     assert!(reusable.next_run_at.unwrap() > 0);
 
-    // Force due timestamp in store so we can race two concurrent `schedule_tick_at` calls.
-    let due_ts = now_ms() - 10;
+    // Use a future timestamp so only the two synthetic ticks can claim it.
+    let due_ts = now_ms() + 60_000;
     reusable.next_run_at = Some(due_ts);
     core.store().schedules().update(&reusable).await.unwrap();
 

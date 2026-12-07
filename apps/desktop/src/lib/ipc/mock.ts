@@ -1048,8 +1048,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
           switch (rewritten.type) {
             case "titleSuggested":
-              task.title = rewritten.title;
-              emitTaskUpdated(task);
+              if (!task.title.endsWith(" · 分支")) {
+                task.title = rewritten.title;
+                emitTaskUpdated(task);
+              }
               break;
             case "modelChanged":
               task.model = rewritten.model;
@@ -1190,13 +1192,6 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         `Task '${task.id}' already has a turn in progress`,
       );
     }
-    if (task.status === "failed") {
-      throw makeError(
-        "conflict",
-        `Task '${task.id}' is in failed state; call taskRetry first`,
-      );
-    }
-
     const currentRotation = rotationByTask.get(task.id) ?? 0;
     const { scenario, nextRotationIndex } = resolveScenarioName(
       content,
@@ -1205,7 +1200,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     const steps = await loadScenarioSteps(scenario);
     rotationByTask.set(task.id, nextRotationIndex);
 
-    if (task.status === "disconnected") {
+    if (task.status === "disconnected" || task.status === "failed") {
       task.status = "starting";
       emitTaskUpdated(task);
       emitSessionStartup(task);
@@ -2277,6 +2272,49 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         .filter((env) => env.seq > afterSeq)
         .slice(0, max)
         .map((env) => structuredClone(env));
+    },
+
+    taskEditAndResend: async ({ taskId, targetSeq, content }) => {
+      const source = requireTask(taskId);
+      if (
+        source.archived ||
+        ["running", "starting", "awaitingApproval"].includes(source.status)
+      ) {
+        throw makeError(
+          "conflict",
+          "请先停止当前任务，或取消归档后再编辑消息。",
+        );
+      }
+      const history = eventsByTask.get(taskId) ?? [];
+      const index = history.findIndex(
+        ({ seq, event }) => seq === targetSeq && event.type === "turnStarted",
+      );
+      if (index < 0) {
+        throw makeError("not_found", "原消息已不存在，请刷新后重试。");
+      }
+      if (!content.length) throw makeError("invalid_input", "请输入消息内容。");
+      let task = source;
+      if (source.provider === "codex" || source.provider.endsWith(":codex")) {
+        eventsByTask.set(
+          taskId,
+          history.filter(({ seq }) => seq < targetSeq),
+        );
+        source.lastEventSeq = targetSeq - 1;
+        source.status = "disconnected";
+      } else {
+        const hasEarlierTurn = history
+          .slice(0, index)
+          .some(({ event }) => event.type === "turnStarted");
+        task = requireTask(
+          (await mockApi.taskFork(taskId, hasEarlierTurn ? targetSeq - 1 : 0))
+            .id,
+        );
+        source.archived = true;
+        source.updatedAt = Date.now();
+        emitTaskUpdated(source);
+      }
+      await startPromptOnTask(task, content);
+      return structuredClone(task);
     },
 
     taskPrompt: async (taskId, content) => {

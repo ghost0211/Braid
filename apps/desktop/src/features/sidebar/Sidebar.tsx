@@ -215,7 +215,7 @@ export function Sidebar() {
     (group) => group.kind === "workspace" || group.kind === "other",
   );
   const hasActiveFilter = Boolean(
-    sidebarFilters.query ||
+    sidebarFilters.query.trim() ||
       sidebarFilters.provider ||
       sidebarFilters.status ||
       sidebarFilters.showArchived,
@@ -468,8 +468,7 @@ export function Sidebar() {
           const sshHostId = group.workspace?.sshHostId;
           const hostName =
             hosts.find(({ id }) => id === sshHostId)?.name ?? sshHostId;
-          const FolderIcon =
-            expanded && group.tasks.length > 0 ? FolderOpen : Folder;
+          const FolderIcon = expanded ? FolderOpen : Folder;
           return (
             <section
               key={group.id}
@@ -480,7 +479,6 @@ export function Sidebar() {
                 <WorkspaceRowMenu
                   workspace={group.workspace}
                   expanded={expanded}
-                  hasTasks={group.tasks.length > 0}
                   hostName={hostName ?? undefined}
                   bulkActions={bulkActionsFor("workspace", group.id)}
                   onToggle={(event) =>
@@ -506,9 +504,15 @@ export function Sidebar() {
                   </button>
                 </div>
               )}
-              {expanded && group.tasks.length > 0 && (
+              {expanded && (
                 <div className="sidebar-project-tasks">
-                  {group.tasks.map((task) => renderTask(task, true))}
+                  {group.tasks.length ? (
+                    group.tasks.map((task) => renderTask(task, true))
+                  ) : (
+                    <div className="sidebar-project-empty">
+                      {hasActiveFilter ? "无匹配会话" : "暂无聊天"}
+                    </div>
+                  )}
                 </div>
               )}
             </section>

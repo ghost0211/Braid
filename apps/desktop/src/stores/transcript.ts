@@ -294,7 +294,10 @@ function toPending(
   return item.resolution === null ? (item as PendingPermissionItem) : null;
 }
 
-function finalizeStreaming(state: TranscriptState): void {
+function finalizeStreaming(
+  state: TranscriptState,
+  settleToolsStatus: "failed" | "completed",
+): void {
   for (let i = 0; i < state.items.length; i += 1) {
     const item = state.items[i];
     if (
@@ -302,6 +305,11 @@ function finalizeStreaming(state: TranscriptState): void {
       item.streaming
     ) {
       state.items[i] = { ...item, streaming: false };
+    } else if (
+      item.kind === "tool" &&
+      (item.status === "inProgress" || item.status === "pending")
+    ) {
+      state.items[i] = { ...item, status: settleToolsStatus };
     }
   }
 }
@@ -348,7 +356,12 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "turnCompleted": {
-      finalizeStreaming(state);
+      finalizeStreaming(
+        state,
+        event.stopReason === "error" || event.stopReason === "cancelled"
+          ? "failed"
+          : "completed",
+      );
       const existing = state.turns.find((turn) => turn.id === event.turnId);
       state.turns = updateTurn(state, {
         id: event.turnId,
@@ -488,8 +501,12 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       if (item?.kind === "tool") {
         const updated: TranscriptToolItem = {
           ...item,
-          ...base,
-          status: event.status,
+          seq: base.seq,
+          status:
+            (item.status === "failed" || item.status === "completed") &&
+            (event.status === "inProgress" || event.status === "pending")
+              ? item.status
+              : event.status,
           title: event.title ?? item.title,
           output: event.output ?? item.output,
           locations: event.locations ?? item.locations,
@@ -613,7 +630,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "error": {
-      finalizeStreaming(state);
+      finalizeStreaming(state, "failed");
       const id = `error:${envelope.seq}`;
       appendOrReplace(state, id, {
         ...base,
@@ -720,10 +737,12 @@ interface TranscriptStore {
   tasks: Record<string, TranscriptState>;
   ensureTask: (taskId: string, expectedLastSeq?: number) => void;
   retry: (taskId: string) => void;
+  resetTask: (taskId: string) => Promise<void>;
 }
 
 const inflight = new Map<string, Promise<void>>();
 const queuedCatchUp = new Set<string>();
+const generations = new Map<string, number>();
 let connected = false;
 
 function errorMessage(error: unknown): string {
@@ -742,6 +761,8 @@ function loadTask(
     return existing;
   }
 
+  const generation = generations.get(taskId);
+  const currentLoad = () => generations.get(taskId) === generation;
   const operation = (async () => {
     const before = get().tasks[taskId] ?? emptyState(taskId);
     set((store) => ({
@@ -760,10 +781,13 @@ function loadTask(
       while (true) {
         const current = get().tasks[taskId] ?? emptyState(taskId);
         const page = await api.taskEvents(taskId, current.lastSeq, PAGE_SIZE);
+        if (!currentLoad()) return;
+        const latest = get().tasks[taskId] ?? current;
+        if (latest.lastSeq !== current.lastSeq) continue;
         if (page.length === 0) break;
 
         const cursor = current.lastSeq;
-        const applied = applySequentialEvents(current, page);
+        const applied = applySequentialEvents(latest, page);
         set((store) => ({
           tasks: {
             ...store.tasks,
@@ -795,6 +819,7 @@ function loadTask(
         };
       });
     } catch (error) {
+      if (!currentLoad()) return;
       set((store) => {
         const current = store.tasks[taskId] ?? emptyState(taskId);
         return {
@@ -810,8 +835,8 @@ function loadTask(
         };
       });
     } finally {
-      inflight.delete(taskId);
-      if (queuedCatchUp.delete(taskId)) {
+      if (currentLoad()) inflight.delete(taskId);
+      if (currentLoad() && queuedCatchUp.delete(taskId)) {
         const state = get().tasks[taskId];
         if (state && !state.error) {
           void loadTask(taskId, set, get, false);
@@ -893,6 +918,14 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
       };
     });
     void loadTask(taskId, set, get, get().tasks[taskId]?.items.length === 0);
+  },
+  resetTask: (taskId) => {
+    connect();
+    generations.set(taskId, (generations.get(taskId) ?? 0) + 1);
+    inflight.delete(taskId);
+    queuedCatchUp.delete(taskId);
+    set(({ tasks }) => ({ tasks: { ...tasks, [taskId]: emptyState(taskId) } }));
+    return loadTask(taskId, set, get, true);
   },
 }));
 

@@ -19,6 +19,42 @@ export interface ActivityGroupSummary {
   text: string;
 }
 
+/** Presentation details for agent tools that schedule work or manage background tasks. */
+export function taskTool(item: TranscriptToolItem) {
+  const input = item.input as Record<string, unknown> | null;
+  const name = item.title.trim().toLowerCase();
+  if (
+    /^(?:run )?schedule$/.test(name) ||
+    input?.DurationSeconds !== undefined ||
+    input?.CronExpression !== undefined
+  ) {
+    const seconds = Number(input?.DurationSeconds);
+    return {
+      kind: "schedule" as const,
+      seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null,
+      cron:
+        typeof input?.CronExpression === "string" ? input.CronExpression : "",
+      prompt:
+        typeof input?.Prompt === "string"
+          ? compactSnippet(input.Prompt, 44)
+          : "",
+    };
+  }
+  if (/^(?:run )?manage[ _]task$/.test(name)) {
+    const action = String(input?.Action ?? "").toLowerCase();
+    const label =
+      action === "status"
+        ? "查看后台任务状态"
+        : action === "kill"
+          ? "终止后台任务"
+          : action === "list"
+            ? "列出后台任务"
+            : "管理后台任务";
+    return { kind: "manage" as const, label };
+  }
+  return null;
+}
+
 /** Normalizes a path or file URI against a task workspace cwd. */
 export function relativeWorkspacePath(cwd: string, path: string): string {
   let cleanPath = path.trim();
@@ -67,10 +103,11 @@ function isGroupableReadSearchTool(
 export function isCollapsibleActivityItem(item: TranscriptItem): boolean {
   switch (item.kind) {
     case "reasoning":
-    case "tool":
     case "file":
     case "plan":
       return true;
+    case "tool":
+      return taskTool(item) === null;
     case "permission":
       return item.resolution !== null;
     case "user":

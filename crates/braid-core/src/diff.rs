@@ -1,5 +1,6 @@
 //! Task/turn Git diffs, safe file preview, and single-file revert.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -8,7 +9,7 @@ use braid_protocol::{
     DiffStats, FileChangeKind, FileDiff, FileDiffSummary, FileReadResult, GitStatus, NoticeLevel,
     Task, TaskEvent, TaskStatus,
 };
-use braid_store::{Store, TaskRuntimePatch};
+use braid_store::{Store, TaskRuntimePatch, Turn};
 use tokio::io::AsyncReadExt;
 use tracing::warn;
 
@@ -21,6 +22,55 @@ use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_re
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 /// Number of leading bytes inspected to classify large files as binary or text.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+
+/// Restores files affected since the target baseline, preserving unrelated new files.
+pub(crate) async fn restore_turn_files(git: &Git, cwd: &Path, turns: &[Turn]) -> Result<()> {
+    let Some(baseline) = turns.first().and_then(|turn| turn.baseline_tree.as_ref()) else {
+        return Ok(());
+    };
+    let current = git.snapshot(cwd).await.map_err(map_git_error)?;
+    let mut recorded_paths = BTreeSet::new();
+    for turn in turns {
+        if let (Some(before), Some(after)) = (&turn.baseline_tree, &turn.end_tree) {
+            for file in git
+                .diff_summary(cwd, before, DiffTarget::Tree(after.clone()))
+                .await
+                .map_err(map_git_error)?
+            {
+                recorded_paths.insert(file.path);
+                if let FileChangeKind::Renamed { from } = file.change {
+                    recorded_paths.insert(from);
+                }
+            }
+        }
+    }
+    let changes = git
+        .diff_summary(cwd, baseline, DiffTarget::Tree(current.clone()))
+        .await
+        .map_err(map_git_error)?;
+    let mut paths = BTreeSet::new();
+    for file in changes {
+        if recorded_paths.contains(&file.path)
+            || !matches!(
+                file.change,
+                FileChangeKind::Added | FileChangeKind::Renamed { .. }
+            )
+        {
+            paths.insert(file.path);
+        }
+        if let FileChangeKind::Renamed { from } = file.change {
+            paths.insert(from);
+        }
+    }
+    git.restore_snapshot_paths(
+        cwd,
+        &current,
+        baseline,
+        &paths.into_iter().collect::<Vec<_>>(),
+    )
+    .await
+    .map_err(map_git_error)
+}
 
 /// Provides Git status, turn/task diffs, and cwd-confined file reading/reverting.
 pub struct DiffService {

@@ -126,7 +126,7 @@ fn init_temp_git_repo(root: &Path) {
 // ============================================================================
 
 #[tokio::test]
-async fn mock_lifecycle_seq_continuity_approval_and_crash_retry() {
+async fn mock_lifecycle_seq_continuity_approval_and_crash_recovery() {
     let (dir, core) = setup_core().await;
     core.register_provider(Arc::new(MockProvider::new().with_speed(1000.0)));
 
@@ -252,7 +252,7 @@ async fn mock_lifecycle_seq_continuity_approval_and_crash_retry() {
         } if request_id == "r1" && option_id == "allow"
     )));
 
-    // --- Crash scenario: Running -> Failed -> retry -> Starting -> Idle -> prompt recovers ---
+    // --- Crash scenario: Running -> Failed -> new prompt -> Starting -> Running -> Idle ---
     let mut crash_statuses = Vec::new();
     let _crash_turn = core
         .task_prompt(&task.id, text_prompt("/mock crash"))
@@ -263,36 +263,23 @@ async fn mock_lifecycle_seq_continuity_approval_and_crash_retry() {
         wait_for_task_status(&mut rx, &task.id, TaskStatus::Failed, &mut crash_statuses).await;
     assert_eq!(failed.status, TaskStatus::Failed);
 
-    // Prompting a failed task must fail with conflict until retried.
-    let err = core
-        .task_prompt(&task.id, text_prompt("/mock basic-chat"))
-        .await
-        .expect_err("prompting failed task should conflict");
-    assert_eq!(err.code, BraidError::CONFLICT);
-
-    let mut retry_statuses = Vec::new();
-    core.task_retry(&task.id).await.expect("retry task");
-    let retried =
-        wait_for_task_status(&mut rx, &task.id, TaskStatus::Idle, &mut retry_statuses).await;
-    assert_eq!(retried.status, TaskStatus::Idle);
-    assert_eq!(retry_statuses, vec![TaskStatus::Starting, TaskStatus::Idle]);
-
-    // After retry, prompting succeeds cleanly and event seq stays strictly contiguous.
     let mut recovery_statuses = Vec::new();
     let _rec_turn = core
         .task_prompt(&task.id, text_prompt("/mock basic-chat"))
         .await
-        .expect("prompt after retry");
+        .expect("new prompt after failure");
     let recovered =
         wait_for_task_status(&mut rx, &task.id, TaskStatus::Idle, &mut recovery_statuses).await;
     assert_eq!(recovered.status, TaskStatus::Idle);
+    assert!(recovery_statuses.contains(&TaskStatus::Starting));
+    assert!(recovery_statuses.contains(&TaskStatus::Running));
 
     let final_events = core.task_events(&task.id, 0, 2000).await.unwrap();
     for (idx, env) in final_events.iter().enumerate() {
         assert_eq!(
             env.seq,
             (idx as u64) + 1,
-            "seq must remain contiguous across turns and retry"
+            "seq must remain contiguous across turns and recovery"
         );
     }
     assert_eq!(recovered.last_event_seq, final_events.len() as u64);

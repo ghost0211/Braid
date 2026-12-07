@@ -38,7 +38,6 @@ import { BulkContextItems } from "./TaskRow";
 interface WorkspaceRowMenuProps {
   workspace: Workspace;
   expanded: boolean;
-  hasTasks: boolean;
   hostName?: string;
   onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
   bulkActions?: readonly BulkMenuAction[];
@@ -80,7 +79,6 @@ type MenuAction =
 export function WorkspaceRowMenu({
   workspace,
   expanded,
-  hasTasks,
   hostName,
   onToggle,
   bulkActions,
@@ -99,7 +97,7 @@ export function WorkspaceRowMenu({
   const tasks = useTasksStore((state) => state.tasks);
 
   const isRemote = Boolean(workspace.sshHostId);
-  const FolderIcon = expanded && hasTasks ? FolderOpen : Folder;
+  const FolderIcon = expanded ? FolderOpen : Folder;
   const activeTaskCount = tasks.filter(
     (task) =>
       task.workspaceId === workspace.id &&

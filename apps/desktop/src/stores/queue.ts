@@ -38,7 +38,10 @@ function currentTask(taskId: TaskId) {
 /** Whether the current task can accept a prompt immediately. */
 export function canPrompt(status: Task["status"]): boolean {
   return (
-    status === "idle" || status === "cancelled" || status === "disconnected"
+    status === "idle" ||
+    status === "cancelled" ||
+    status === "disconnected" ||
+    status === "failed"
   );
 }
 
@@ -99,7 +102,12 @@ export const useQueueStore = create<QueueState>((set, get) => {
     const live = new Map(tasks.map((task) => [task.id, task]));
     for (const [taskId, seq] of acceptedAfter) {
       const task = live.get(taskId);
-      if (!task || (canPrompt(task.status) && task.lastEventSeq > seq))
+      if (
+        !task ||
+        (canPrompt(task.status) && task.lastEventSeq > seq) ||
+        task.lastEventSeq <
+          (previous.tasks.find(({ id }) => id === taskId)?.lastEventSeq ?? 0)
+      )
         acceptedAfter.delete(taskId);
     }
     for (const taskId of Object.keys(get().queues)) {
@@ -113,17 +121,15 @@ export const useQueueStore = create<QueueState>((set, get) => {
     queues: {},
     enqueue: (taskId, draft) => {
       const task = currentTask(taskId);
-      if (
-        !task ||
-        task.archived ||
-        task.status === "failed" ||
-        !hasPrompt(draft)
-      )
-        return false;
+      if (!task || task.archived || !hasPrompt(draft)) return false;
       const queue = get().queues[taskId];
+      const item = { id: ulid(), draft };
+      const pending = queue?.items ?? [];
+      const resume = task.status === "failed" && !queue?.sendingId;
       write(taskId, {
         ...queue,
-        items: [...(queue?.items ?? []), { id: ulid(), draft }],
+        error: resume ? undefined : queue?.error,
+        items: resume ? [item, ...pending] : [...pending, item],
       });
       void dispatch(taskId, true);
       return true;

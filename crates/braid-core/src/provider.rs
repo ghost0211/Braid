@@ -47,6 +47,26 @@ pub trait Provider: Send + Sync {
     }
     /// Fetches current usage when the provider exposes it.
     async fn usage(&self) -> Result<Option<ProviderUsage>>;
+
+    /// Reverts immediately before a zero-based turn when native history aligns with local turns.
+    async fn revert_thread_to_turn_index(
+        &self,
+        _spec: &SessionSpec,
+        _provider_session_id: &str,
+        _turn_index: usize,
+        _local_turn_count: usize,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Forks the latest native session state, when the provider supports it.
+    async fn fork_session(
+        &self,
+        _spec: &SessionSpec,
+        _provider_session_id: &str,
+    ) -> Result<Option<String>> {
+        Ok(None)
+    }
     /// Starts an isolated session that reports events through the sink.
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>>;
     /// Restores a provider session and connects it to the sink.

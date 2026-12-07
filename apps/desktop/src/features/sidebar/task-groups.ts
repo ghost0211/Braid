@@ -23,7 +23,6 @@ export function groupTasks(
   filters: SidebarFilters,
 ): TaskGroup[] {
   const query = filters.query.trim().toLocaleLowerCase();
-  const hasFilter = Boolean(query || filters.provider || filters.status);
   const matches = tasks.filter(
     (task) =>
       (filters.showArchived || !task.archived) &&
@@ -86,14 +85,10 @@ export function groupTasks(
     }
   }
 
-  const workspaceGroups = [...byWorkspace.values()].filter(
-    (group) => !hasFilter || group.tasks.length > 0,
-  );
-
   return [
     ...(pinned.tasks.length > 0 ? [pinned] : []),
     ...(scratch.tasks.length > 0 ? [scratch] : []),
-    ...workspaceGroups,
+    ...byWorkspace.values(),
     ...(unassigned.tasks.length > 0 ? [unassigned] : []),
   ];
 }

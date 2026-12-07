@@ -322,6 +322,32 @@ fn main() {
                     }));
                 }
             }
+            "session/fork" => {
+                let Some(id) = id else { continue };
+                let source_id = params["sessionId"].as_str().unwrap_or("");
+                let mut sessions = state.sessions.lock().unwrap();
+                let Some(source) = sessions.get(source_id).filter(|source| {
+                    params["cwd"] == source.cwd && params["mcpServers"].is_array()
+                }) else {
+                    state.send_json(&json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32602, "message": "Expected source session and its cwd"
+                    }}));
+                    continue;
+                };
+                let fork = FakeSession {
+                    cwd: source.cwd.clone(),
+                    model: source.model.clone(),
+                    thought_level: source.thought_level.clone(),
+                    mode: source.mode.clone(),
+                    cancel_flag: Arc::new(AtomicBool::new(false)),
+                };
+                let seq = state.next_session_seq.fetch_add(1, Ordering::SeqCst);
+                let session_id = format!("fork-{source_id}-{seq}");
+                sessions.insert(session_id.clone(), fork);
+                state.send_json(&json!({
+                    "jsonrpc": "2.0", "id": id, "result": { "sessionId": session_id }
+                }));
+            }
             "session/resume" => {
                 let Some(id) = id else { continue };
                 if state.config.no_resume {

@@ -231,6 +231,15 @@ pub struct SessionRestoreParams {
     pub mcp_servers: Vec<Value>,
 }
 
+/// Parameters for the ACP `session/fork` extension.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForkParams {
+    pub session_id: String,
+    pub cwd: String,
+    pub mcp_servers: Vec<Value>,
+}
+
 /// Parameters for `session/close` and `session/cancel`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
