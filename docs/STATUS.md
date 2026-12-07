@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 M2.6 W6-A（WP-44、WP-45、WP-47）已全部合入 main 并通过全量 `pnpm check`（2026-12-07）。待用户确认生成正式 Tauri Updater Minisign 签名密钥对、写入 GitHub Secrets 并替换 `tauri.conf.json` 公钥后，即可推送 `main` 并打 `v0.1.0-alpha.2` 发布首个支持应用内热更新的测试版，同时启动 W6-B **WP-46**（SSH 远程 Agent 与完整远程工作区）；M3（WP-40 ~ WP-43）继续暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 M2.6 W6-A（WP-44、WP-45、WP-47）已全部合入 main 并完成正式 Tauri Updater Minisign 公私钥配置，已推送 `main` 并打 `v0.1.0-alpha.2` 触发首个支持应用内热更新的测试版发布（2026-12-07）。现同步进入 W6-B **WP-46**（SSH 远程 Agent 与完整远程工作区，首批支持 Linux/macOS 远端 agy / codex）；M3（WP-40 ~ WP-43）继续暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -43,8 +43,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-39 | 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移 | W5-F | 已合并 | wp/39-ci-toolchain-pin | 锁定 `rust-toolchain.toml` 与 CI/Release 为 Rust 1.98.0 并简化 `git.rs`；`v0.1.0-alpha.1` 已发布 |
 | WP-44 | 额度入口重设计、Codex Credits、并发 0 修复与 Provider 开关 | W6-A | 已合并 | wp/44-quota-settings-polish | 固定中性额度图标 + Codex Credits 展示 + 并发 0–20 + Provider 启停开关（已接 NewTaskView） |
 | WP-45 | Agent `/` 命令全量补全执行与 Git 分支选择器 | W6-A | 已合并 | wp/45-slash-commands-and-branches | 契约 v1.4、agy 冷探测/codex 5 命令真实 RPC 执行 + Codex 风格 BranchPicker |
-| WP-46 | SSH 远程 Agent（agy / codex）与完整远程工作区 | W6-B | 未开始 | wp/46-ssh-remote-agents | 架构卡已落盘，可随时开 worktree 启动 |
-| WP-47 | 顶部标题栏重构、内框圆角外观与 Tauri 自动更新 | W6-A | 已合并 | wp/47-titlebar-shell-updater | 最大化双框图标 + 4 组菜单 + 圆角内框 + tauri-plugin-updater（待注入正式公钥后发 alpha.2） |
+| WP-46 | SSH 远程 Agent（agy / codex）与完整远程工作区 | W6-B | 进行中 | wp/46-ssh-remote-agents | 完整远程工作区 + Linux/macOS 远端 agy/codex |
+| WP-47 | 顶部标题栏重构、内框圆角外观与 Tauri 自动更新 | W6-A | 已合并 | wp/47-titlebar-shell-updater | 最大化双框图标 + 4 组菜单 + 圆角内框 + tauri-plugin-updater（已注入正式公钥发 `v0.1.0-alpha.2`） |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |

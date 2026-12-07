@@ -843,3 +843,31 @@ WP-44 与 WP-45 文件边界已严格切开，可同时开两个会话并行开�
 - 主内容区与右面板改为 Antigravity 风格圆角内框容器，外层标题栏/图标轨/侧栏自然融合在柔和壳层底色上，兼顾浅色与深色主题，所有颜色只用 styles/tokens.css 变量。
 - 自动更新接入 tauri-plugin-updater 与 tauri-plugin-process，更新源同时支持预发布滚动清单（updater-manifest 分支 latest.json）与正式版 /releases/latest/download/latest.json；release.yml 自动注入 tag 的完整 SemVer 版本号、签名生成 .exe.sig 与 latest.json 并推送到 updater-manifest 分支；前端点击重启更新前检查是否有运行中任务并给出明确提醒。
 ```
+
+## 16. W6-B 提示词（SSH 远程 Agent 与完整远程工作区，直接复制）
+
+W6-A（WP-44、WP-45、WP-47）已全部合并并发布 `v0.1.0-alpha.2`。现在开 1 个独立会话推进 WP-46，打通 Linux/macOS 远程主机上的 `agy` 与 `codex` 以及完整远程工作区（远端目录、分支/diff/快照/回滚、`@` 文件搜索与远端 worktree）。
+
+### WP-46 SSH 远程 Agent（agy / codex）与完整远程工作区（工作区 `d:\proj\Braid-wp46`）
+
+```text
+你负责 Braid 项目的工作包 WP-46（SSH 远程 Agent 与完整远程工作区，首批支持 Linux/macOS 远端主机上的 agy 与 codex）。
+当前工作区是该工作包专用的 git worktree，分支 wp/46-ssh-remote-agents，已基于最新 main（含 WP-44/45/47，v0.1.0-alpha.2）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 4、5、6、8、10 节）、docs/tasks/WP-46-ssh-remote-agents.md。
+2. 阅读相关交接说明与源码：docs/handoff/WP-44.md、docs/handoff/WP-45.md、crates/braid-protocol/src/{entities.rs, ipc.rs}、crates/braid-store/src/、crates/braid-acp/src/{pool.rs, path.rs}、crates/braid-provider-agy/src/、crates/braid-provider-codex/src/{lib.rs, pool.rs, path.rs}、crates/braid-git/src/、crates/braid-core/src/{core.rs, workspace.rs, diff.rs, worktree.rs, session.rs}、apps/desktop/src-tauri/src/{state.rs, commands/}，以及前端 features/settings/ProvidersSection.tsx、features/sidebar/、features/composer/{NewTaskView.tsx, BranchPicker.tsx}。
+3. 用几句话复述目标、安全红线、契约 v1.5 兼容追加内容、架构拆分和实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 允许按任务卡执行契约 v1.5 兼容追加（SshHostConfig、SshTestResult、RemoteDirEntry、Workspace.ssh_host_id 可选字段及 ssh_host_* / ssh_config_aliases / ssh_list_dir / workspace_add_remote 命令），同步更新 docs/contracts/CHANGELOG.md、运行 pnpm gen:types 并同步 lib/ipc/{types,tauri,mock}.ts。
+- 安全红线不可违背：严禁存储、读取或透传明文 SSH 密码或私钥内容；所有 SSH 调用强制 -o BatchMode=yes 并复用本机 OpenSSH（~/.ssh/config 与密钥/ssh-agent）；所有远端路径/分支/文件名进入 sh -lc 前必须经严格 POSIX 单引号转义防命令注入。
+- 不要修改 docs/STATUS.md；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交（建议按「协议与 SSH 传输层 → 远程 Provider 池与 POSIX 路径 → 远程 Git/Diff/Worktree/FS 引擎 → 前端设置与远程工作区 UI」分阶段提交）。
+- 完成后逐条自测验收标准（含基于本地 fake ssh shim 的完整离线集成测试与至少 3 张界面验收截图放 docs/handoff/assets/wp46-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-46.md，最后告诉我分支名、测试覆盖汇总、验收结果摘要和遗留问题。
+
+补充说明：
+- 远端主机以 Linux / macOS 为主，注意非交互 SSH 场景下远端 PATH 可能不含 ~/.local/bin 或 nvm 目录，命令构造可允许用户配置 agyCommand / codexCommand 绝对路径并在 sh -lc 中兼容加载 PATH。
+- 远程 Provider ID 统一为 ssh:<host_id>:agy（展示名 Antigravity · <主机名>）与 ssh:<host_id>:codex（展示名 Codex · <主机名>）；新建任务选中远程工作区时，Provider 选择器自动限定为该 SSH 主机对应的可用远程 Agent，本地工作区仅展示本地 Agent，杜绝本地/远程错配。
+- 远程 Git 轮次快照同样必须无侵入（使用远端临时 GIT_INDEX_FILE 并在结束后清理），绝不污染远端仓库真实 index；远程 worktree 落于远端 ${XDG_DATA_HOME:-$HOME/.local/share}/braid/worktrees/<repo>-<hash8>/<slug>。
+- 若有真实 SSH 主机测试，务必标 #[ignore] 并通过环境变量 BRAID_TEST_SSH_HOST / BRAID_TEST_SSH_DIR 驱动，绝不把真实服务器地址或凭据写死进仓库。
+```
