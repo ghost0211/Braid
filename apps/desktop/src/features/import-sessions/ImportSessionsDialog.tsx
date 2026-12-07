@@ -20,7 +20,12 @@ export function openImportSessions() {
   useImportSessions.setState({ open: true });
 }
 
-type SourceFilter = "all" | "antigravity-desktop" | "antigravity-cli" | "codex";
+type SourceFilter =
+  | "all"
+  | "antigravity-desktop"
+  | "antigravity-cli"
+  | "codex"
+  | "opencode";
 
 const sourceFilters: readonly {
   id: SourceFilter;
@@ -35,6 +40,7 @@ const sourceFilters: readonly {
   },
   { id: "antigravity-cli", name: "Antigravity CLI", providerId: "agy" },
   { id: "codex", name: "Codex", providerId: "codex" },
+  { id: "opencode", name: "OpenCode", providerId: "opencode" },
 ];
 
 function resolveSessionSource(session: ExternalSessionInfo): string {
@@ -56,6 +62,8 @@ function sourceDisplayName(session: ExternalSessionInfo): string {
       return "Antigravity CLI";
     case "codex":
       return "Codex";
+    case "opencode":
+      return "OpenCode";
     default:
       return session.provider;
   }
@@ -233,8 +241,8 @@ function ImportSessionsContent() {
           <div>
             <Dialog.Title>导入历史会话</Dialog.Title>
             <Dialog.Description>
-              从本机导入 Antigravity 桌面版、Antigravity CLI 或 Codex 的对话，在
-              Braid 中继续。
+              从本机导入 Antigravity 桌面版、Antigravity CLI、Codex 或 OpenCode
+              的对话，在 Braid 中继续。
             </Dialog.Description>
           </div>
           <IconButton label="关闭导入弹窗" onClick={close} disabled={busy}>
@@ -468,7 +476,14 @@ export function ImportSessionsDialog() {
       registerCommand({
         id: "tasks.import-history",
         title: "导入历史会话",
-        keywords: ["import", "history", "agy", "antigravity", "codex"],
+        keywords: [
+          "import",
+          "history",
+          "agy",
+          "antigravity",
+          "codex",
+          "opencode",
+        ],
         run: openImportSessions,
       }),
     [],

@@ -30,6 +30,7 @@ braid-provider-mock = { path = "../../../crates/braid-provider-mock" }
 braid-provider-agy = { path = "../../../crates/braid-provider-agy" }
 braid-provider-codex = { path = "../../../crates/braid-provider-codex" }
 braid-provider-claude = { path = "../../../crates/braid-provider-claude" }
+braid-provider-opencode = { path = "../../../crates/braid-provider-opencode" }
 braid-git = { path = "../../../crates/braid-git" }
 braid-pty = { path = "../../../crates/braid-pty" }
 

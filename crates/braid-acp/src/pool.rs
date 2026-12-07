@@ -543,6 +543,13 @@ impl AcpConnection {
         Ok(parsed)
     }
 
+    /// Returns the most recent `configOptions` snapshot cached for a live session.
+    pub fn session_config_options(&self, session_id: &str) -> Vec<SessionConfigOption> {
+        self.get_session(session_id)
+            .map(|session_arc| session_arc.lock().config_options.clone())
+            .unwrap_or_default()
+    }
+
     /// Emits a [`TaskEvent::Notice`] onto the given session's sink (useful inside
     /// `AcpFlavor::configure_session` when degrading optional setting failures).
     pub fn emit_notice(&self, session_id: &str, level: NoticeLevel, message: impl Into<String>) {

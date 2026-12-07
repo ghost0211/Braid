@@ -1,0 +1,656 @@
+//! OpenCode CLI (`opencode acp`) provider built on [`braid_acp::AcpProvider`].
+//!
+//! Implements [`OpenCodeFlavor`] to connect Braid to `opencode acp` (verified on
+//! `opencode v2.4.5`) with:
+//! - Executable discovery (`opencode.cmd` / `opencode.exe` / `opencode.bat` and
+//!   custom paths, with Windows npm shim unwrapping), `--version`, and
+//!   `opencode models` probing without creating empty sessions
+//! - Short-TTL model catalog caching enriched from live ACP `configOptions`
+//! - Process-level `opencode acp` launch compatible with ADR-001 shared process pooling
+//! - Session configuration and live switching for `model`, `effort` (`thought_level`:
+//!   `low`/`high`/`max`/`default`), and `mode` (`build`/`plan`) with graceful Notice
+//!   degradation
+//! - Native `session/fork` and local external session history import (`session/list` +
+//!   `session/load`)
+
+pub mod history;
+pub mod launch;
+pub mod models;
+pub mod probe;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use braid_acp::provider::ExternalSessionSource;
+use braid_acp::types::SessionConfigOption;
+use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
+use braid_core::error::Result;
+use braid_core::provider::SessionSpec;
+use braid_protocol::{Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, SlashCommand};
+use parking_lot::{Mutex, RwLock};
+use tracing::{debug, warn};
+
+use crate::launch::build_launch;
+use crate::models::{effort_to_opencode_value, merge_models_with_config_options};
+use crate::probe::{fetch_opencode_models, find_opencode_executable, probe_opencode};
+
+/// Stable Braid provider identifier for OpenCode CLI.
+pub const PROVIDER_ID: &str = "opencode";
+
+/// User-facing display name for OpenCode CLI.
+pub const DISPLAY_NAME: &str = "OpenCode";
+
+/// Default OpenCode ACP session mode (standard build agent).
+pub const MODE_BUILD: &str = "build";
+
+/// OpenCode ACP planning mode (read-only exploration and planning).
+pub const MODE_PLAN: &str = "plan";
+
+/// Default config option ID used by OpenCode for reasoning effort (`category = "thought_level"`).
+const DEFAULT_EFFORT_CONFIG_ID: &str = "effort";
+
+/// Short TTL for cached `opencode models` results before refreshing from CLI.
+const MODEL_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// TTL for cached slash commands collected from live `available_commands_update` events.
+const COMMAND_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Convenience alias for an [`AcpProvider`] configured with [`OpenCodeFlavor`].
+pub type OpenCodeProvider = AcpProvider<OpenCodeFlavor>;
+
+/// Configuration options for [`OpenCodeFlavor`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenCodeConfig {
+    /// Optional explicit path (or command name) to the `opencode` executable.
+    pub executable: Option<PathBuf>,
+    /// Additional process-level CLI arguments appended to `opencode acp`.
+    pub extra_args: Vec<String>,
+    /// Additional environment variables applied when probing or spawning `opencode`.
+    pub env: Vec<(String, String)>,
+}
+
+impl OpenCodeConfig {
+    /// Creates an [`OpenCodeConfig`] using auto-discovery and default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets an explicit `opencode` executable path (or command name).
+    pub fn with_executable(mut self, executable: impl Into<PathBuf>) -> Self {
+        self.executable = Some(executable.into());
+        self
+    }
+
+    /// Sets extra process-level arguments appended to `opencode acp`.
+    pub fn with_extra_args(mut self, extra_args: Vec<String>) -> Self {
+        self.extra_args = extra_args;
+        self
+    }
+
+    /// Sets extra environment variables passed to `opencode`.
+    pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
+        self.env = env;
+        self
+    }
+
+    pub(crate) fn resolved_executable(&self) -> Option<PathBuf> {
+        find_opencode_executable(self.executable.as_deref())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedModels {
+    models: Vec<ModelInfo>,
+    fetched_at: Instant,
+}
+
+#[derive(Debug, Default)]
+struct OpenCodeCommandCache {
+    by_cwd: HashMap<String, (Vec<SlashCommand>, Instant)>,
+    latest: Option<(Vec<SlashCommand>, Instant)>,
+}
+
+fn cwd_cache_key(cwd: Option<&Path>) -> String {
+    match cwd {
+        None => "__global__".to_owned(),
+        Some(path) => {
+            let trimmed = path
+                .to_string_lossy()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
+            if cfg!(windows) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                trimmed
+            }
+        }
+    }
+}
+
+/// [`AcpFlavor`] implementation for OpenCode CLI (`opencode acp`).
+pub struct OpenCodeFlavor {
+    config: RwLock<OpenCodeConfig>,
+    cached_models: Mutex<Option<CachedModels>>,
+    cached_commands: Mutex<OpenCodeCommandCache>,
+}
+
+impl Default for OpenCodeFlavor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenCodeFlavor {
+    /// Creates an [`OpenCodeFlavor`] with default auto-discovery configuration.
+    pub fn new() -> Self {
+        Self::with_config(OpenCodeConfig::default())
+    }
+
+    /// Creates an [`OpenCodeFlavor`] with custom [`OpenCodeConfig`].
+    pub fn with_config(config: OpenCodeConfig) -> Self {
+        Self {
+            config: RwLock::new(config),
+            cached_models: Mutex::new(None),
+            cached_commands: Mutex::new(OpenCodeCommandCache::default()),
+        }
+    }
+
+    /// Returns a snapshot of this flavor's current configuration.
+    pub fn config(&self) -> OpenCodeConfig {
+        self.config.read().clone()
+    }
+
+    /// Replaces this flavor's runtime configuration and clears cached models and commands.
+    pub fn set_config(&self, config: OpenCodeConfig) {
+        *self.config.write() = config;
+        self.clear_model_cache();
+        self.clear_command_cache();
+    }
+
+    /// Returns cached models if present and within [`MODEL_CACHE_TTL`].
+    pub fn cached_models(&self) -> Option<Vec<ModelInfo>> {
+        let guard = self.cached_models.lock();
+        guard
+            .as_ref()
+            .filter(|entry| entry.fetched_at.elapsed() < MODEL_CACHE_TTL)
+            .map(|entry| entry.models.clone())
+    }
+
+    /// Clears the in-memory model cache so the next `list_models` re-queries `opencode models`.
+    pub fn clear_model_cache(&self) {
+        *self.cached_models.lock() = None;
+    }
+
+    /// Clears the in-memory slash command cache.
+    pub fn clear_command_cache(&self) {
+        let mut cache = self.cached_commands.lock();
+        cache.by_cwd.clear();
+        cache.latest = None;
+    }
+
+    fn store_cached_models(&self, models: Vec<ModelInfo>) {
+        *self.cached_models.lock() = Some(CachedModels {
+            models,
+            fetched_at: Instant::now(),
+        });
+    }
+
+    /// Enriches the cached model list with richer display names, default selection, and
+    /// effort tiers observed from a live ACP `session/new` or `session/set_config_option`.
+    pub fn enrich_models_from_config_options(&self, config_options: &[SessionConfigOption]) {
+        let mut guard = self.cached_models.lock();
+        let existing = guard.as_ref().map(|entry| entry.models.as_slice());
+        if let Some(merged) = merge_models_with_config_options(existing, config_options) {
+            *guard = Some(CachedModels {
+                models: merged,
+                fetched_at: Instant::now(),
+            });
+        }
+    }
+
+    fn lookup_cached_commands(&self, cwd: Option<&Path>) -> Option<Vec<SlashCommand>> {
+        let key = cwd_cache_key(cwd);
+        let cache = self.cached_commands.lock();
+        if let Some((cmds, at)) = cache.by_cwd.get(&key)
+            && at.elapsed() < COMMAND_CACHE_TTL
+            && !cmds.is_empty()
+        {
+            return Some(cmds.clone());
+        }
+        if let Some((cmds, at)) = cache.latest.as_ref()
+            && at.elapsed() < COMMAND_CACHE_TTL
+            && !cmds.is_empty()
+        {
+            return Some(cmds.clone());
+        }
+        None
+    }
+
+    fn store_cached_commands(&self, cwd: Option<&Path>, commands: &[SlashCommand]) {
+        if commands.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let owned = commands.to_vec();
+        let mut cache = self.cached_commands.lock();
+        cache
+            .by_cwd
+            .insert(cwd_cache_key(cwd), (owned.clone(), now));
+        cache.latest = Some((owned, now));
+    }
+
+    /// Bypasses cache, runs `opencode models`, and updates the in-memory model cache.
+    pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
+        let config = self.config();
+        let models = fetch_opencode_models(&config).await?;
+        self.store_cached_models(models.clone());
+        Ok(models)
+    }
+}
+
+/// Creates a default [`OpenCodeProvider`] using auto-discovery and default shared pool settings.
+pub fn opencode_provider() -> OpenCodeProvider {
+    AcpProvider::new(OpenCodeFlavor::new())
+}
+
+/// Creates an [`OpenCodeProvider`] with custom [`OpenCodeConfig`] and [`AcpPoolConfig`].
+pub fn opencode_provider_with_config(
+    config: OpenCodeConfig,
+    pool_config: AcpPoolConfig,
+) -> OpenCodeProvider {
+    AcpProvider::with_pool_config(OpenCodeFlavor::with_config(config), pool_config)
+}
+
+/// Creates an [`OpenCodeProvider`] backed by a shared external [`AcpProcessPool`].
+pub fn opencode_provider_with_pool(
+    config: OpenCodeConfig,
+    pool: AcpProcessPool,
+) -> OpenCodeProvider {
+    AcpProvider::with_pool(OpenCodeFlavor::with_config(config), pool)
+}
+
+/// Resolves the OpenCode ACP mode that should be applied for a [`SessionSpec`].
+///
+/// Defaults to `"build"` and preserves explicit modes such as `"plan"`.
+pub fn target_mode_for_spec(spec: &SessionSpec) -> &str {
+    spec.mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(MODE_BUILD)
+}
+
+fn find_config_option<'a>(
+    options: &'a [SessionConfigOption],
+    category: &str,
+) -> Option<&'a SessionConfigOption> {
+    options
+        .iter()
+        .find(|opt| opt.effective_category() == category)
+}
+
+fn effort_option_metadata(
+    options: &[SessionConfigOption],
+) -> (String, Option<String>, Option<Vec<String>>) {
+    match find_config_option(options, "thought_level") {
+        Some(opt) => {
+            let values: Vec<String> = opt
+                .flat_options()
+                .into_iter()
+                .map(|choice| choice.value.clone())
+                .collect();
+            (
+                opt.id.clone(),
+                opt.current_value_str().map(str::to_owned),
+                (!values.is_empty()).then_some(values),
+            )
+        }
+        None => (DEFAULT_EFFORT_CONFIG_ID.to_string(), None, None),
+    }
+}
+
+#[async_trait]
+impl AcpFlavor for OpenCodeFlavor {
+    fn id(&self) -> ProviderId {
+        PROVIDER_ID.to_string()
+    }
+
+    fn display_name(&self) -> &str {
+        DISPLAY_NAME
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        true
+    }
+
+    fn external_session_timestamp(&self, timestamp: &str) -> Option<i64> {
+        history::timestamp_ms(timestamp)
+    }
+
+    fn external_session_sources(&self, spec: &SessionSpec) -> Vec<ExternalSessionSource> {
+        vec![ExternalSessionSource {
+            source_id: Some(history::SOURCE_OPENCODE.to_string()),
+            pool_key_suffix: "history".to_string(),
+            session_id_prefix: None,
+            launch: self.launch(spec),
+            env_remove: self.env_remove(spec),
+        }]
+    }
+
+    fn launch(&self, spec: &SessionSpec) -> AcpLaunch {
+        let config = self.config();
+        build_launch(&config, spec)
+    }
+
+    async fn probe(&self) -> ProviderInfo {
+        let config = self.config();
+        let outcome = probe_opencode(&config).await;
+        if let Some(models) = outcome.models {
+            self.store_cached_models(models);
+        }
+        outcome.info
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        if let Some(cached) = self.cached_models() {
+            return Ok(cached);
+        }
+        self.refresh_models().await
+    }
+
+    async fn list_commands(
+        &self,
+        _pool: &AcpProcessPool,
+        cwd: Option<&Path>,
+    ) -> Result<Vec<SlashCommand>> {
+        // Return commands captured from live sessions without spawning an extra
+        // `session/new` probe that would leave an empty session in OpenCode history.
+        Ok(self.lookup_cached_commands(cwd).unwrap_or_default())
+    }
+
+    fn on_commands_available(&self, cwd: Option<&Path>, commands: &[SlashCommand]) {
+        self.store_cached_commands(cwd, commands);
+    }
+
+    async fn configure_session(
+        &self,
+        conn: &AcpConnection,
+        session_id: &str,
+        spec: &SessionSpec,
+    ) -> Result<()> {
+        let mut config_options = conn.session_config_options(session_id);
+        self.enrich_models_from_config_options(&config_options);
+
+        // 1. Model selection.
+        if let Some(model) = spec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            let model_config_id = find_config_option(&config_options, "model")
+                .map(|opt| opt.id.clone())
+                .unwrap_or_else(|| "model".to_string());
+            debug!(
+                session_id = %session_id,
+                config_id = %model_config_id,
+                model = %model,
+                "Configuring OpenCode session model"
+            );
+            match conn
+                .set_config_option(session_id, &model_config_id, model)
+                .await
+            {
+                Ok(res) => {
+                    if !res.config_options.is_empty() {
+                        self.enrich_models_from_config_options(&res.config_options);
+                        config_options = res.config_options;
+                    }
+                }
+                Err(err) => {
+                    if let Err(fallback_err) = conn.set_model(session_id, model).await {
+                        warn!(
+                            session_id = %session_id,
+                            model = %model,
+                            error = %err,
+                            fallback_error = %fallback_err,
+                            "Failed to configure OpenCode model; degrading to Notice"
+                        );
+                        conn.emit_notice(
+                            session_id,
+                            NoticeLevel::Warning,
+                            format!("设置 OpenCode 模型 `{model}` 失败，已保持默认模型：{err}"),
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Reasoning effort (`thought_level` / `effort`).
+        let (effort_config_id, current_effort, available_efforts) =
+            effort_option_metadata(&config_options);
+        let target_effort =
+            effort_to_opencode_value(spec.effort.as_ref(), available_efforts.as_deref());
+        let should_apply_effort =
+            spec.effort.is_some() || current_effort.as_deref() != Some(target_effort);
+        if should_apply_effort {
+            debug!(
+                session_id = %session_id,
+                config_id = %effort_config_id,
+                effort = %target_effort,
+                "Configuring OpenCode session effort"
+            );
+            match conn
+                .set_config_option(session_id, &effort_config_id, target_effort)
+                .await
+            {
+                Ok(res) => {
+                    if !res.config_options.is_empty() {
+                        config_options = res.config_options;
+                    }
+                }
+                Err(err) => {
+                    warn!(
+                        session_id = %session_id,
+                        config_id = %effort_config_id,
+                        effort = %target_effort,
+                        error = %err,
+                        "Failed to configure OpenCode effort; degrading to Notice"
+                    );
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!(
+                            "设置 OpenCode 思考强度 `{target_effort}` 失败，已保持当前强度：{err}"
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 3. Session mode (`build` / `plan`).
+        let target_mode = target_mode_for_spec(spec);
+        let mode_opt = find_config_option(&config_options, "mode");
+        let mode_config_id = mode_opt
+            .map(|opt| opt.id.clone())
+            .unwrap_or_else(|| "mode".to_string());
+        let current_mode = mode_opt.and_then(|opt| opt.current_value_str());
+        let should_apply_mode = spec.mode.is_some() || current_mode != Some(target_mode);
+        if should_apply_mode {
+            debug!(
+                session_id = %session_id,
+                config_id = %mode_config_id,
+                mode = %target_mode,
+                "Configuring OpenCode session mode"
+            );
+            if let Err(err) = conn
+                .set_config_option(session_id, &mode_config_id, target_mode)
+                .await
+                && let Err(fallback_err) = conn.set_mode(session_id, target_mode).await
+            {
+                warn!(
+                    session_id = %session_id,
+                    mode = %target_mode,
+                    error = %err,
+                    fallback_error = %fallback_err,
+                    "Failed to configure OpenCode mode; degrading to Notice"
+                );
+                conn.emit_notice(
+                    session_id,
+                    NoticeLevel::Warning,
+                    format!(
+                        "设置 OpenCode 模式 `{target_mode}` 失败，已保持默认模式：{fallback_err}"
+                    ),
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn set_model(&self, conn: &AcpConnection, session_id: &str, model: &str) -> Result<()> {
+        let trimmed = model.trim();
+        let config_options = conn.session_config_options(session_id);
+        let model_config_id = find_config_option(&config_options, "model")
+            .map(|opt| opt.id.clone())
+            .unwrap_or_else(|| "model".to_string());
+
+        match conn
+            .set_config_option(session_id, &model_config_id, trimmed)
+            .await
+        {
+            Ok(res) => {
+                if !res.config_options.is_empty() {
+                    self.enrich_models_from_config_options(&res.config_options);
+                }
+                Ok(())
+            }
+            Err(_) => conn.set_model(session_id, trimmed).await,
+        }
+    }
+
+    async fn set_mode(&self, conn: &AcpConnection, session_id: &str, mode: &str) -> Result<()> {
+        let trimmed = mode.trim();
+        let config_options = conn.session_config_options(session_id);
+        let mode_config_id = find_config_option(&config_options, "mode")
+            .map(|opt| opt.id.clone())
+            .unwrap_or_else(|| "mode".to_string());
+
+        match conn
+            .set_config_option(session_id, &mode_config_id, trimmed)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(_) => conn.set_mode(session_id, trimmed).await,
+        }
+    }
+
+    async fn set_effort(
+        &self,
+        conn: &AcpConnection,
+        session_id: &str,
+        effort: Option<Effort>,
+    ) -> Result<()> {
+        let config_options = conn.session_config_options(session_id);
+        let (effort_config_id, _, available_efforts) = effort_option_metadata(&config_options);
+        let value = effort_to_opencode_value(effort.as_ref(), available_efforts.as_deref());
+        debug!(
+            session_id = %session_id,
+            config_id = %effort_config_id,
+            effort = %value,
+            "Updating OpenCode session effort"
+        );
+        conn.set_config_option(session_id, &effort_config_id, value)
+            .await
+            .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use braid_protocol::ApprovalPolicy;
+
+    fn spec_with(policy: ApprovalPolicy, mode: Option<&str>) -> SessionSpec {
+        SessionSpec {
+            task_id: "task-1".into(),
+            cwd: PathBuf::from("."),
+            model: None,
+            mode: mode.map(ToString::to_string),
+            effort: None,
+            approval_policy: policy,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: PathBuf::from("raw.jsonl"),
+        }
+    }
+
+    #[test]
+    fn maps_default_build_and_explicit_plan_modes() {
+        assert_eq!(
+            target_mode_for_spec(&spec_with(ApprovalPolicy::Ask, None)),
+            MODE_BUILD
+        );
+        assert_eq!(
+            target_mode_for_spec(&spec_with(ApprovalPolicy::Ask, Some("plan"))),
+            MODE_PLAN
+        );
+        assert_eq!(
+            target_mode_for_spec(&spec_with(ApprovalPolicy::AutoEdit, None)),
+            MODE_BUILD
+        );
+        assert_eq!(
+            target_mode_for_spec(&spec_with(ApprovalPolicy::FullAuto, Some("  plan  "))),
+            MODE_PLAN
+        );
+    }
+
+    #[test]
+    fn set_config_updates_launch_and_clears_caches() {
+        let provider = opencode_provider();
+        provider.flavor().store_cached_models(vec![ModelInfo {
+            id: "opencode/big-pickle".into(),
+            display_name: "OpenCode / Big Pickle".into(),
+            efforts: vec![Effort::Low, Effort::High, Effort::Max],
+            is_default: true,
+        }]);
+        provider.flavor().on_commands_available(
+            None,
+            &[SlashCommand {
+                name: "review".into(),
+                description: "Review changes".into(),
+                input_hint: None,
+            }],
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let custom_exe = dir.path().join("custom-opencode.exe");
+        std::fs::write(&custom_exe, b"").unwrap();
+        provider.flavor().set_config(
+            OpenCodeConfig::new()
+                .with_executable(&custom_exe)
+                .with_extra_args(vec!["--log-level".into(), "debug".into()])
+                .with_env(vec![("BRAID_TEST".into(), "1".into())]),
+        );
+
+        assert!(provider.flavor().cached_models().is_none());
+        let launch = provider
+            .flavor()
+            .launch(&spec_with(ApprovalPolicy::Ask, None));
+        assert_eq!(launch.program, custom_exe);
+        assert_eq!(launch.args, vec!["acp", "--log-level", "debug"]);
+        assert_eq!(launch.env, vec![("BRAID_TEST".into(), "1".into())]);
+    }
+
+    #[test]
+    fn external_session_source_uses_opencode_tag() {
+        let flavor = OpenCodeFlavor::new();
+        assert!(flavor.supports_external_sessions());
+        let sources = flavor.external_session_sources(&spec_with(ApprovalPolicy::Ask, None));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].source_id.as_deref(), Some("opencode"));
+        assert_eq!(sources[0].session_id_prefix, None);
+    }
+}

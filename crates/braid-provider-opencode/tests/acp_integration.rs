@@ -1,0 +1,1131 @@
+//! Offline end-to-end integration tests for `braid-provider-opencode` using a
+//! self-hosted fake OpenCode CLI + ACP v1 JSON-RPC server.
+//!
+//! Does NOT depend on a real `opencode` binary or network access.
+
+use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use braid_acp::{AcpPoolConfig, ProcessMode};
+use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
+use braid_protocol::{
+    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, NoticeLevel, PermissionKind,
+    ProviderStatus, StopReason, TaskEvent, ToolStatus,
+};
+use braid_provider_opencode::{OpenCodeConfig, opencode_provider_with_config};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+const FAKE_ENV: &str = "BRAID_OPENCODE_FAKE_CLI";
+const FAKE_MODE_ENV: &str = "BRAID_OPENCODE_FAKE_MODE";
+const FAKE_HISTORY_CWD_ENV: &str = "BRAID_OPENCODE_FAKE_HISTORY_CWD";
+
+fn normalize_path_for_compare(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let unified = stripped.replace('/', "\\");
+    if cfg!(windows) {
+        unified.to_ascii_lowercase()
+    } else {
+        unified
+    }
+}
+
+fn run_fake_cli() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mode = std::env::var(FAKE_MODE_ENV).unwrap_or_else(|_| "ready".to_string());
+
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("opencode v2.4.5");
+        }
+        Some("models") => match mode.as_str() {
+            "not_logged_in" => {
+                eprintln!(
+                    "Error: Authentication required. Run `opencode auth login` to authenticate."
+                );
+                std::process::exit(1);
+            }
+            "empty" => {
+                // Exit 0 with empty stdout -> maps to NotLoggedIn
+            }
+            "error" => {
+                eprintln!("dial tcp: connection refused");
+                std::process::exit(2);
+            }
+            _ => {
+                println!("INFO loading provider catalog...");
+                println!("opencode/big-pickle");
+                println!("opencode/deepseek-v4.1-flash-free");
+                println!("opencode/flint-40b-free");
+            }
+        },
+        Some("acp") => {
+            run_fake_acp_server();
+        }
+        _ => {
+            eprintln!("unexpected args: {args:?}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ServerState {
+    model: String,
+    effort: String,
+    mode: String,
+    cwd: String,
+    cancel_requested: bool,
+    pending_perm_id: Option<Value>,
+    pending_perm_outcome: Option<String>,
+}
+
+fn build_config_options(state: &ServerState) -> Value {
+    json!([
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": state.model,
+            "options": [
+                { "value": "opencode/big-pickle", "name": "OpenCode API / Big Pickle" },
+                { "value": "opencode/deepseek-v4.1-flash-free", "name": "OpenCode API / DeepSeek V4.1 Flash Free" },
+                { "value": "opencode/flint-40b-free", "name": "OpenCode API / Flint 40B Free" }
+            ]
+        },
+        {
+            "id": "effort",
+            "name": "Effort",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": state.effort,
+            "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "high", "name": "High" },
+                { "value": "max", "name": "Max" },
+                { "value": "default", "name": "Default" }
+            ]
+        },
+        {
+            "id": "mode",
+            "name": "Session Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": state.mode,
+            "options": [
+                { "value": "build", "name": "Build", "description": "Default build agent." },
+                { "value": "plan", "name": "Plan", "description": "Read-only planning agent." }
+            ]
+        }
+    ])
+}
+
+fn send_json(out: &Arc<Mutex<io::Stdout>>, payload: &Value) {
+    let line = serde_json::to_string(payload).unwrap();
+    let mut guard = out.lock().unwrap();
+    writeln!(guard, "{line}").unwrap();
+    guard.flush().unwrap();
+}
+
+fn run_fake_acp_server() {
+    let out = Arc::new(Mutex::new(io::stdout()));
+    let state = Arc::new(Mutex::new(ServerState {
+        model: "opencode/deepseek-v4.1-flash-free".into(),
+        effort: "default".into(),
+        mode: "build".into(),
+        cwd: String::new(),
+        cancel_requested: false,
+        pending_perm_id: None,
+        pending_perm_outcome: None,
+    }));
+    let history_cwd =
+        std::env::var(FAKE_HISTORY_CWD_ENV).unwrap_or_else(|_| "C:\\work\\demo".into());
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: Value = serde_json::from_str(&line).unwrap();
+
+        // Response from client (e.g. reply to `session/request_permission`).
+        if msg.get("method").is_none() && msg.get("id").is_some() {
+            let mut st = state.lock().unwrap();
+            if st.pending_perm_id.as_ref() == msg.get("id") {
+                let outcome = msg["result"]["outcome"]["optionId"]
+                    .as_str()
+                    .or_else(|| msg["result"]["outcome"]["outcome"].as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                st.pending_perm_outcome = Some(outcome);
+                st.pending_perm_id = None;
+            }
+            continue;
+        }
+
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        match method {
+            "initialize" => {
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": 1,
+                                "agentCapabilities": {
+                                    "loadSession": true,
+                                    "promptCapabilities": { "embeddedContext": true, "image": true },
+                                    "sessionCapabilities": {
+                                        "additionalDirectories": {},
+                                        "close": {},
+                                        "delete": {},
+                                        "fork": {},
+                                        "list": {},
+                                        "resume": {}
+                                    }
+                                },
+                                "authMethods": [{
+                                    "id": "opencode-login",
+                                    "name": "Login with opencode",
+                                    "description": "Run `opencode auth login` in the terminal"
+                                }],
+                                "agentInfo": { "name": "OpenCode", "version": "2.4.5" }
+                            }
+                        }),
+                    );
+                }
+            }
+            "session/new" => {
+                let cwd = params["cwd"].as_str().unwrap_or("").to_string();
+                let cfg = {
+                    let mut st = state.lock().unwrap();
+                    st.model = "opencode/deepseek-v4.1-flash-free".into();
+                    st.effort = "default".into();
+                    st.mode = "build".into();
+                    st.cwd = cwd;
+                    build_config_options(&st)
+                };
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "sessionId": "ses_fake_opencode_1",
+                                "configOptions": cfg
+                            }
+                        }),
+                    );
+                }
+                send_json(
+                    &out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "ses_fake_opencode_1",
+                            "update": {
+                                "sessionUpdate": "available_commands_update",
+                                "availableCommands": [
+                                    { "name": "compact", "description": "Compact session context" },
+                                    { "name": "review", "description": "Review repository changes" }
+                                ]
+                            }
+                        }
+                    }),
+                );
+            }
+            "session/set_config_option" => {
+                let config_id = params["configId"].as_str().unwrap_or("");
+                let value = params["value"].as_str().unwrap_or("");
+                if value == "invalid/model" {
+                    if let Some(id) = id {
+                        send_json(
+                            &out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "Unknown model invalid/model" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                let cfg = {
+                    let mut st = state.lock().unwrap();
+                    match config_id {
+                        "model" => st.model = value.to_string(),
+                        "effort" => st.effort = value.to_string(),
+                        "mode" => st.mode = value.to_string(),
+                        _ => {}
+                    }
+                    build_config_options(&st)
+                };
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "configOptions": cfg }
+                        }),
+                    );
+                }
+            }
+            "session/set_model" => {
+                let model_id = params["modelId"].as_str().unwrap_or("");
+                if model_id == "invalid/model" {
+                    if let Some(id) = id {
+                        send_json(
+                            &out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "Unknown model invalid/model" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                state.lock().unwrap().model = model_id.to_string();
+                if let Some(id) = id {
+                    send_json(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                }
+            }
+            "session/set_mode" => {
+                let mode_id = params["modeId"].as_str().unwrap_or("");
+                state.lock().unwrap().mode = mode_id.to_string();
+                if let Some(id) = id {
+                    send_json(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                }
+            }
+            "session/resume" => {
+                let sid = params["sessionId"]
+                    .as_str()
+                    .unwrap_or("ses_fake_opencode_1");
+                let cwd = params["cwd"].as_str().unwrap_or("").to_string();
+                // Simulate fresh process reset to defaults so configure_session must re-apply.
+                let cfg = {
+                    let mut st = state.lock().unwrap();
+                    st.model = "opencode/deepseek-v4.1-flash-free".into();
+                    st.effort = "default".into();
+                    st.mode = "build".into();
+                    st.cwd = cwd;
+                    build_config_options(&st)
+                };
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "sessionId": sid,
+                                "configOptions": cfg
+                            }
+                        }),
+                    );
+                }
+            }
+            "session/fork" => {
+                if let Some(id) = id {
+                    let cfg = build_config_options(&state.lock().unwrap());
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "sessionId": "ses_fake_opencode_fork_2",
+                                "configOptions": cfg
+                            }
+                        }),
+                    );
+                }
+            }
+            "session/list" => {
+                let cursor = params.get("cursor").and_then(Value::as_str);
+                let result = if cursor.is_none() {
+                    json!({
+                        "sessions": [{
+                            "sessionId": "ses_hist_1",
+                            "cwd": history_cwd,
+                            "title": "重构登录鉴权中间件",
+                            "updatedAt": "2026-12-07T12:25:22.503Z"
+                        }],
+                        "nextCursor": "page-2"
+                    })
+                } else {
+                    json!({
+                        "sessions": [{
+                            "sessionId": "ses_hist_2",
+                            "cwd": "D:\\other-workspace",
+                            "title": "其他目录会话",
+                            "updatedAt": "2026-12-06T09:00:00.000Z"
+                        }]
+                    })
+                };
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    );
+                }
+            }
+            "session/load" => {
+                let sid = params["sessionId"].as_str().unwrap_or("ses_hist_1");
+                send_json(
+                    &out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "user_message_chunk",
+                                "content": { "type": "text", "text": "帮我检查鉴权代码" }
+                            }
+                        }
+                    }),
+                );
+                send_json(
+                    &out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "agent_thought_chunk",
+                                "content": { "type": "text", "text": "检查中..." }
+                            }
+                        }
+                    }),
+                );
+                send_json(
+                    &out,
+                    &json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": "已完成鉴权中间件检查。" }
+                            }
+                        }
+                    }),
+                );
+                let cfg = json!([
+                    {
+                        "id": "model",
+                        "category": "model",
+                        "currentValue": "opencode/flint-40b-free",
+                        "options": [{ "value": "opencode/flint-40b-free", "name": "OpenCode API / Flint 40B Free" }]
+                    }
+                ]);
+                if let Some(id) = id {
+                    send_json(
+                        &out,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "sessionId": sid,
+                                "configOptions": cfg
+                            }
+                        }),
+                    );
+                }
+            }
+            "session/cancel" => {
+                state.lock().unwrap().cancel_requested = true;
+            }
+            "session/prompt" => {
+                let sid = params["sessionId"].as_str().unwrap_or("").to_string();
+                let prompt_text = params["prompt"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|b| b.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let out_clone = Arc::clone(&out);
+                let state_clone = Arc::clone(&state);
+                let req_id = id.clone();
+
+                // Spawn worker so stdin loop stays responsive to `session/cancel` and
+                // permission responses while the prompt is in flight.
+                std::thread::spawn(move || {
+                    if prompt_text.contains("SLOW_CANCEL") {
+                        state_clone.lock().unwrap().cancel_requested = false;
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": { "type": "text", "text": "streaming-start..." }
+                                    }
+                                }
+                            }),
+                        );
+                        let start = std::time::Instant::now();
+                        while start.elapsed() < Duration::from_secs(5) {
+                            if state_clone.lock().unwrap().cancel_requested {
+                                if let Some(id) = req_id {
+                                    send_json(
+                                        &out_clone,
+                                        &json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": { "stopReason": "cancelled" }
+                                        }),
+                                    );
+                                }
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        if let Some(id) = req_id {
+                            send_json(
+                                &out_clone,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "stopReason": "end_turn" }
+                                }),
+                            );
+                        }
+                        return;
+                    }
+
+                    // Thought stream
+                    send_json(
+                        &out_clone,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_thought_chunk",
+                                    "content": { "type": "text", "text": "planning edit..." }
+                                }
+                            }
+                        }),
+                    );
+
+                    // Tool call + permission request when prompt asks for approval
+                    let mut perm_outcome = "none".to_string();
+                    if prompt_text.contains("NEED_PERMISSION") {
+                        let cwd_path = PathBuf::from(&state_clone.lock().unwrap().cwd);
+                        let edited_file = cwd_path.join("hello.txt");
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call",
+                                        "toolCallId": "tc-edit-1",
+                                        "title": "Edit hello.txt",
+                                        "kind": "edit",
+                                        "status": "pending",
+                                        "rawInput": { "path": "hello.txt" }
+                                    }
+                                }
+                            }),
+                        );
+                        {
+                            let mut st = state_clone.lock().unwrap();
+                            st.pending_perm_id = Some(json!(9001));
+                            st.pending_perm_outcome = None;
+                        }
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": 9001,
+                                "method": "session/request_permission",
+                                "params": {
+                                    "sessionId": sid,
+                                    "toolCall": {
+                                        "toolCallId": "tc-edit-1",
+                                        "title": "Edit hello.txt",
+                                        "kind": "edit",
+                                        "rawInput": { "path": "hello.txt" }
+                                    },
+                                    "options": [
+                                        { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
+                                        { "optionId": "reject_once", "name": "Reject", "kind": "reject_once" }
+                                    ]
+                                }
+                            }),
+                        );
+
+                        let wait_start = std::time::Instant::now();
+                        while wait_start.elapsed() < Duration::from_secs(5) {
+                            if let Some(outcome) =
+                                state_clone.lock().unwrap().pending_perm_outcome.take()
+                            {
+                                perm_outcome = outcome;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "tool_call_update",
+                                        "toolCallId": "tc-edit-1",
+                                        "status": if perm_outcome == "allow_once" { "completed" } else { "failed" },
+                                        "content": [{
+                                            "type": "diff",
+                                            "path": edited_file.to_string_lossy(),
+                                            "oldText": "old\n",
+                                            "newText": "new\n"
+                                        }]
+                                    }
+                                }
+                            }),
+                        );
+                    }
+
+                    let summary = {
+                        let st = state_clone.lock().unwrap();
+                        format!(
+                            "model={};effort={};mode={};perm={perm_outcome}",
+                            st.model, st.effort, st.mode
+                        )
+                    };
+
+                    send_json(
+                        &out_clone,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "agent_message_chunk",
+                                    "content": { "type": "text", "text": summary }
+                                }
+                            }
+                        }),
+                    );
+                    send_json(
+                        &out_clone,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "method": "session/update",
+                            "params": {
+                                "sessionId": sid,
+                                "update": {
+                                    "sessionUpdate": "session_info_update",
+                                    "title": "OpenCode 集成测试会话"
+                                }
+                            }
+                        }),
+                    );
+                    if let Some(id) = req_id {
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": { "stopReason": "end_turn" }
+                            }),
+                        );
+                    }
+                });
+            }
+            "session/close" => {
+                if let Some(id) = id {
+                    send_json(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                }
+            }
+            _ => {
+                if let Some(id) = id {
+                    send_json(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
+                }
+            }
+        }
+    }
+}
+
+async fn drain_until(
+    rx: &mut mpsc::UnboundedReceiver<SinkMessage>,
+    timeout: Duration,
+    mut stop: impl FnMut(&TaskEvent) -> bool,
+) -> Vec<SinkMessage> {
+    let mut out = Vec::new();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timeout waiting for event; collected {out:?}"
+        );
+        let msg = tokio::time::timeout(rem, rx.recv())
+            .await
+            .expect("timeout waiting for event")
+            .expect("sink closed");
+        let done = stop(&msg.event);
+        out.push(msg);
+        if done {
+            return out;
+        }
+    }
+}
+
+fn collect_text(msgs: &[SinkMessage]) -> String {
+    msgs.iter()
+        .filter_map(|m| match &m.event {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn main() {
+    if std::env::var_os(FAKE_ENV).is_some() {
+        run_fake_cli();
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_dir = dir.path().join("测试 工作区");
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+        let exe = std::env::current_exe().unwrap();
+
+        // 1. Probe error classification: NotLoggedIn and Error.
+        let unauth_provider = opencode_provider_with_config(
+            OpenCodeConfig::new().with_executable(&exe).with_env(vec![
+                (FAKE_ENV.into(), "1".into()),
+                (FAKE_MODE_ENV.into(), "not_logged_in".into()),
+            ]),
+            AcpPoolConfig::default(),
+        );
+        let unauth_info = unauth_provider.probe().await;
+        assert_eq!(unauth_info.status, ProviderStatus::NotLoggedIn);
+        assert_eq!(unauth_info.version.as_deref(), Some("2.4.5"));
+        assert!(
+            unauth_info
+                .status_detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("opencode auth login")
+        );
+
+        let err_provider = opencode_provider_with_config(
+            OpenCodeConfig::new().with_executable(&exe).with_env(vec![
+                (FAKE_ENV.into(), "1".into()),
+                (FAKE_MODE_ENV.into(), "error".into()),
+            ]),
+            AcpPoolConfig::default(),
+        );
+        let err_info = err_provider.probe().await;
+        assert_eq!(err_info.status, ProviderStatus::Error);
+
+        // 2. Ready probe + list_models.
+        let provider = opencode_provider_with_config(
+            OpenCodeConfig::new().with_executable(&exe).with_env(vec![
+                (FAKE_ENV.into(), "1".into()),
+                (FAKE_MODE_ENV.into(), "ready".into()),
+                (
+                    FAKE_HISTORY_CWD_ENV.into(),
+                    workspace_dir.to_string_lossy().into_owned(),
+                ),
+            ]),
+            AcpPoolConfig {
+                process_mode: ProcessMode::Shared,
+                idle_timeout: Duration::from_secs(10),
+                request_timeout: Duration::from_secs(10),
+                shutdown_grace: Duration::from_secs(2),
+                process_log_dir: Some(dir.path().join("proc-logs")),
+            },
+        );
+
+        let ready_info = provider.probe().await;
+        assert_eq!(ready_info.status, ProviderStatus::Ready);
+        assert_eq!(ready_info.version.as_deref(), Some("2.4.5"));
+        assert!(ready_info.capabilities.load_session);
+        assert!(ready_info.capabilities.set_model);
+        assert!(ready_info.capabilities.set_mode);
+        assert!(ready_info.capabilities.images);
+        assert!(ready_info.capabilities.slash_commands);
+        assert!(ready_info.capabilities.plan);
+        assert!(!ready_info.capabilities.usage);
+
+        let initial_models = provider.list_models().await.unwrap();
+        assert_eq!(initial_models.len(), 3);
+        assert_eq!(initial_models[1].id, "opencode/deepseek-v4.1-flash-free");
+        assert_eq!(
+            initial_models[1].efforts,
+            vec![Effort::Low, Effort::High, Effort::Max]
+        );
+
+        // 3. Start session with model/effort/mode -> live configOptions enrich model cache & commands.
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let make_spec1 = || SessionSpec {
+            task_id: "opencode-task-1".into(),
+            cwd: workspace_dir.clone(),
+            model: Some("opencode/big-pickle".into()),
+            mode: Some("plan".into()),
+            effort: Some(Effort::Low),
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("raw-1.jsonl"),
+        };
+        let session = provider
+            .start(make_spec1(), EventSink::new("opencode-task-1".into(), tx1))
+            .await
+            .unwrap();
+        assert_eq!(session.provider_session_id(), "ses_fake_opencode_1");
+
+        let startup = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::SessionStarted { .. })
+        })
+        .await;
+        assert!(startup.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::SessionStarted {
+                current_model: Some(model),
+                current_mode: Some(mode),
+                modes,
+                ..
+            } if model == "opencode/big-pickle" && mode == "plan" && modes.len() == 2
+        )));
+
+        // Live configOptions should have enriched cached display names.
+        let enriched_models = provider.list_models().await.unwrap();
+        assert_eq!(
+            enriched_models
+                .iter()
+                .find(|m| m.id == "opencode/big-pickle")
+                .unwrap()
+                .display_name,
+            "OpenCode API / Big Pickle"
+        );
+
+        // Wait briefly for `available_commands_update` to populate the command cache.
+        let _cmd_ev = drain_until(&mut rx1, Duration::from_secs(3), |ev| {
+            matches!(ev, TaskEvent::CommandsAvailable { .. })
+        })
+        .await;
+        let cached_cmds = provider.list_commands(Some(&workspace_dir)).await.unwrap();
+        assert!(cached_cmds.iter().any(|c| c.name == "review"));
+
+        // 4. Prompt with thought stream, tool call, permission approval, file diff, and title suggestion.
+        session
+            .prompt(
+                "turn-1".into(),
+                vec![ContentBlock::Text {
+                    text: "NEED_PERMISSION update hello.txt".into(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        let until_perm = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::PermissionRequested { .. })
+        })
+        .await;
+        assert!(
+            until_perm
+                .iter()
+                .any(|m| matches!(m.event, TaskEvent::ReasoningDelta { .. }))
+        );
+        let (req_id, allow_opt) = until_perm
+            .iter()
+            .find_map(|m| match &m.event {
+                TaskEvent::PermissionRequested {
+                    request_id,
+                    options,
+                    ..
+                } => {
+                    let allow = options
+                        .iter()
+                        .find(|o| o.kind == PermissionKind::AllowOnce)?;
+                    Some((request_id.clone(), allow.id.clone()))
+                }
+                _ => None,
+            })
+            .expect("expected PermissionRequested with AllowOnce");
+
+        session
+            .respond_permission(&req_id, &allow_opt)
+            .await
+            .unwrap();
+
+        let turn1_rest = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert!(turn1_rest.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::ToolCallUpdated {
+                status: ToolStatus::Completed,
+                ..
+            }
+        )));
+        assert!(turn1_rest.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::FileChanged {
+                path,
+                change: FileChangeKind::Modified,
+                ..
+            } if path == "hello.txt"
+        )));
+        assert!(turn1_rest.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::TitleSuggested { title } if title == "OpenCode 集成测试会话"
+        )));
+        assert_eq!(
+            collect_text(&turn1_rest),
+            "model=opencode/big-pickle;effort=low;mode=plan;perm=allow_once"
+        );
+
+        // 5. Runtime switches: set_model, set_mode, set_effort (Max -> "max", Medium -> "high", None -> "default").
+        session.set_model("opencode/flint-40b-free").await.unwrap();
+        session.set_mode("build").await.unwrap();
+        session.set_effort(Some(Effort::Max)).await.unwrap();
+        session
+            .prompt(
+                "turn-2".into(),
+                vec![ContentBlock::Text {
+                    text: "check state".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let turn2 = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert_eq!(
+            collect_text(&turn2),
+            "model=opencode/flint-40b-free;effort=max;mode=build;perm=none"
+        );
+
+        session.set_effort(Some(Effort::Medium)).await.unwrap();
+        session
+            .prompt(
+                "turn-3".into(),
+                vec![ContentBlock::Text {
+                    text: "check medium fallback".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let turn3 = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert_eq!(
+            collect_text(&turn3),
+            "model=opencode/flint-40b-free;effort=high;mode=build;perm=none"
+        );
+
+        session.set_effort(None).await.unwrap();
+        session
+            .prompt(
+                "turn-4".into(),
+                vec![ContentBlock::Text {
+                    text: "check default reset".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let turn4 = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert_eq!(
+            collect_text(&turn4),
+            "model=opencode/flint-40b-free;effort=default;mode=build;perm=none"
+        );
+
+        // 6. Cancel mid-stream -> StopReason::Cancelled.
+        session
+            .prompt(
+                "turn-cancel".into(),
+                vec![ContentBlock::Text {
+                    text: "SLOW_CANCEL".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let _first = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::MessageDelta { .. })
+        })
+        .await;
+        session.cancel().await.unwrap();
+        let cancel_done = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert!(cancel_done.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::TurnCompleted {
+                stop_reason: StopReason::Cancelled,
+                ..
+            }
+        )));
+
+        // 7. Native fork_session.
+        let forked_id = provider
+            .fork_session(&make_spec1(), "ses_fake_opencode_1")
+            .await
+            .unwrap();
+        assert_eq!(forked_id.as_deref(), Some("ses_fake_opencode_fork_2"));
+
+        // 8. Graceful degradation to Warning Notice when configure_session fails an invalid model.
+        let (tx_bad, mut rx_bad) = mpsc::unbounded_channel();
+        let bad_spec = SessionSpec {
+            task_id: "opencode-bad-model".into(),
+            cwd: workspace_dir.clone(),
+            model: Some("invalid/model".into()),
+            mode: Some("build".into()),
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("raw-bad.jsonl"),
+        };
+        let bad_session = provider
+            .start(
+                bad_spec,
+                EventSink::new("opencode-bad-model".into(), tx_bad),
+            )
+            .await
+            .unwrap();
+        let bad_startup = drain_until(&mut rx_bad, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::Notice { .. })
+        })
+        .await;
+        assert!(bad_startup.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message
+            } if message.contains("invalid/model")
+        )));
+        bad_session.shutdown().await.unwrap();
+
+        // 9. Cross-process resume re-applies persisted model/effort/mode.
+        session.shutdown().await.unwrap();
+        provider.shutdown_pool().await;
+
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let resume_spec = SessionSpec {
+            task_id: "opencode-task-1".into(),
+            cwd: workspace_dir.clone(),
+            model: Some("opencode/flint-40b-free".into()),
+            mode: Some("plan".into()),
+            effort: Some(Effort::XHigh),
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("raw-resume.jsonl"),
+        };
+        let resumed = provider
+            .resume(
+                resume_spec,
+                "ses_fake_opencode_1",
+                EventSink::new("opencode-task-1".into(), tx2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.provider_session_id(), "ses_fake_opencode_1");
+        resumed
+            .prompt(
+                "turn-resumed".into(),
+                vec![ContentBlock::Text {
+                    text: "after resume".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let turn_resumed = drain_until(&mut rx2, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert_eq!(
+            collect_text(&turn_resumed),
+            "model=opencode/flint-40b-free;effort=max;mode=plan;perm=none"
+        );
+        resumed.shutdown().await.unwrap();
+
+        // 10. External session discovery (with pagination & Windows 8.3 short-path-safe compare)
+        //     and history replay via `session/load`.
+        assert!(provider.supports_external_sessions());
+        let all_external = provider.list_external_sessions(None).await.unwrap();
+        assert_eq!(all_external.len(), 2);
+        assert_eq!(all_external[0].provider, "opencode");
+        assert_eq!(all_external[0].source.as_deref(), Some("opencode"));
+        assert_eq!(all_external[0].provider_session_id, "ses_hist_1");
+        assert_eq!(all_external[0].title, "重构登录鉴权中间件");
+        assert_eq!(all_external[0].updated_at, Some(1_796_646_322_503));
+        assert_eq!(
+            normalize_path_for_compare(Path::new(all_external[0].cwd.as_deref().unwrap())),
+            normalize_path_for_compare(&workspace_dir)
+        );
+
+        let filtered = provider
+            .list_external_sessions(Some(&workspace_dir))
+            .await
+            .unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].provider_session_id, "ses_hist_1");
+
+        let history = provider
+            .load_external_history("ses_hist_1", &workspace_dir)
+            .await
+            .unwrap();
+        assert_eq!(history.model.as_deref(), Some("opencode/flint-40b-free"));
+        assert!(history.events.iter().any(|(_, ev)| matches!(
+            ev,
+            TaskEvent::MessageDelta { text, .. } if text.contains("已完成鉴权中间件检查")
+        )));
+        assert!(history.events.iter().any(|(_, ev)| matches!(
+            ev,
+            TaskEvent::ReasoningDelta { text, .. } if text.contains("检查中")
+        )));
+
+        provider.shutdown_pool().await;
+    });
+}

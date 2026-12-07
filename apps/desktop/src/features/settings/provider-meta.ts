@@ -87,6 +87,13 @@ const builtinGuides: Record<string, ProviderGuide> = {
     defaultExecutable: "C:\\Users\\demo\\.local\\bin\\claude.exe",
     defaultVersion: "2.1.18",
   },
+  opencode: {
+    loginCommand: "opencode auth login",
+    installHint: "请先安装 OpenCode CLI 并确认 opencode 在 PATH 中可用。",
+    loginHint: "请在终端运行 opencode auth login 完成登录，然后点击重新检测。",
+    defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\opencode.cmd",
+    defaultVersion: "2.4.5",
+  },
   mock: {
     loginCommand: "mock",
     installHint: "内置 Mock Agent 无需额外安装。",

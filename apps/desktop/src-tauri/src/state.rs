@@ -26,6 +26,10 @@ use braid_provider_codex::{
     CodexConfig, CodexProvider, PROVIDER_ID as CODEX_PROVIDER_ID, codex_provider_with_config,
 };
 use braid_provider_mock::MockProvider;
+use braid_provider_opencode::{
+    OpenCodeConfig, OpenCodeProvider, PROVIDER_ID as OPENCODE_PROVIDER_ID,
+    opencode_provider_with_config,
+};
 use braid_store::Store;
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -43,6 +47,7 @@ pub(crate) struct AppState {
     core: Arc<BraidCore>,
     agy_provider: Arc<AgyProvider>,
     codex_provider: Arc<CodexProvider>,
+    opencode_provider: Arc<OpenCodeProvider>,
     provider_config_write: Mutex<()>,
     ssh_routing: RwLock<()>,
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
@@ -198,13 +203,27 @@ impl AppState {
         };
         let codex_provider = Arc::new(codex_provider_with_config(codex_cfg, codex_pool_cfg));
 
+        let opencode_config = load_provider_config(&store, OPENCODE_PROVIDER_ID).await?;
+        let (opencode_cfg, opencode_pool_mode) = to_opencode_settings(&opencode_config);
+        let opencode_pool_cfg = AcpPoolConfig {
+            process_mode: opencode_pool_mode,
+            ..AcpPoolConfig::default()
+        };
+        let opencode_provider = Arc::new(opencode_provider_with_config(
+            opencode_cfg,
+            opencode_pool_cfg,
+        ));
+
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&opencode_provider) as Arc<dyn Provider>);
         core.set_provider_enabled(AGY_PROVIDER_ID, agy_config.enabled);
         core.set_provider_enabled(CODEX_PROVIDER_ID, codex_config.enabled);
+        core.set_provider_enabled(OPENCODE_PROVIDER_ID, opencode_config.enabled);
 
-        let mut registered_providers = vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID];
+        let mut registered_providers =
+            vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID, OPENCODE_PROVIDER_ID];
         if should_register_mock(&store).await {
             let mock = Arc::new(MockProvider::new());
             core.register_provider(mock as Arc<dyn Provider>);
@@ -244,6 +263,7 @@ impl AppState {
             providers = ?registered_providers,
             agy_process_mode = ?agy_config.process_mode,
             codex_process_mode = ?codex_config.process_mode,
+            opencode_process_mode = ?opencode_config.process_mode,
             "Braid desktop state initialized"
         );
 
@@ -251,6 +271,7 @@ impl AppState {
             core,
             agy_provider,
             codex_provider,
+            opencode_provider,
             provider_config_write: Mutex::new(()),
             ssh_routing: RwLock::new(()),
             ssh_providers: Mutex::new(ssh_providers),
@@ -355,6 +376,7 @@ impl AppState {
         enum LiveTarget {
             LocalAgy,
             LocalCodex,
+            LocalOpenCode,
             RemoteAgy {
                 provider: Arc<AgyProvider>,
                 ssh: Ssh,
@@ -378,6 +400,8 @@ impl AppState {
             LiveTarget::LocalAgy
         } else if id == CODEX_PROVIDER_ID {
             LiveTarget::LocalCodex
+        } else if id == OPENCODE_PROVIDER_ID {
+            LiveTarget::LocalOpenCode
         } else if let Some((host_id, kind)) = parse_remote_provider_id(id) {
             let remote_entry = {
                 let providers = self.ssh_providers.lock().await;
@@ -497,6 +521,20 @@ impl AppState {
                         "Applied updated provider_configs to CodexProvider"
                     );
                 }
+                LiveTarget::LocalOpenCode => {
+                    let (opencode_cfg, pool_mode) = to_opencode_settings(&sanitized);
+                    self.opencode_provider.flavor().set_config(opencode_cfg);
+                    self.opencode_provider.set_process_mode(pool_mode);
+                    self.core
+                        .register_provider(Arc::clone(&self.opencode_provider) as Arc<dyn Provider>);
+                    info!(
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to OpenCodeProvider"
+                    );
+                }
                 LiveTarget::RemoteAgy { provider, ssh, .. } => {
                     let (flavor_cfg, pool_mode) = to_remote_agy_settings(
                         &sanitized,
@@ -550,6 +588,13 @@ impl AppState {
                 },
                 LiveTarget::LocalCodex => match self.core.has_live_provider_tasks(id).await {
                     Ok(false) => self.codex_provider.shutdown_pool().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                    }
+                },
+                LiveTarget::LocalOpenCode => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.opencode_provider.shutdown_pool().await,
                     Ok(true) => {}
                     Err(err) => {
                         warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
@@ -613,6 +658,7 @@ impl AppState {
         let providers = self.core.provider_list().await?;
         let agy_cfg = self.provider_config_get(AGY_PROVIDER_ID).await?;
         let codex_cfg = self.provider_config_get(CODEX_PROVIDER_ID).await?;
+        let opencode_cfg = self.provider_config_get(OPENCODE_PROVIDER_ID).await?;
 
         let log_files = list_log_filenames(&logs_dir);
         let now = SystemTime::now();
@@ -648,6 +694,12 @@ impl AppState {
                 "hasCustomExecutable": codex_cfg.executable.is_some(),
                 "extraArgCount": codex_cfg.extra_args.len(),
                 "envEntryCount": codex_cfg.env.len(),
+            },
+            "opencodeConfigSummary": {
+                "processMode": opencode_cfg.process_mode,
+                "hasCustomExecutable": opencode_cfg.executable.is_some(),
+                "extraArgCount": opencode_cfg.extra_args.len(),
+                "envEntryCount": opencode_cfg.env.len(),
             },
             "logFiles": log_files,
         });
@@ -705,6 +757,7 @@ impl AppState {
             tokio::join!(
                 self.agy_provider.shutdown_pool(),
                 self.codex_provider.shutdown_pool(),
+                self.opencode_provider.shutdown_pool(),
                 async {
                     let providers = self.ssh_providers.lock().await;
                     let mut drains = tokio::task::JoinSet::new();
@@ -866,6 +919,32 @@ pub(crate) fn to_codex_settings(config: &ProviderConfig) -> (CodexConfig, CodexP
         ProviderProcessMode::PerTask => CodexProcessMode::PerTask,
     };
     (codex, mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into [`OpenCodeConfig`] and [`ProcessMode`].
+pub(crate) fn to_opencode_settings(config: &ProviderConfig) -> (OpenCodeConfig, ProcessMode) {
+    let mut opencode = OpenCodeConfig::new();
+    if let Some(exe) = &config.executable {
+        opencode = opencode.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        opencode = opencode.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        opencode = opencode.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+
+    let mode = match config.process_mode {
+        ProviderProcessMode::Shared => ProcessMode::Shared,
+        ProviderProcessMode::PerTask => ProcessMode::PerTask,
+    };
+    (opencode, mode)
 }
 
 async fn load_provider_config(store: &Store, provider_id: &str) -> Result<ProviderConfig> {
@@ -1696,5 +1775,90 @@ mod tests {
                 "dialog save permission is unnecessary and must not be granted"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn opencode_provider_registers_persists_hot_reloads_and_exports_sanitized_diagnostics() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        assert!(state.core().registry().get(OPENCODE_PROVIDER_ID).is_ok());
+        assert!(state.core().is_provider_enabled(OPENCODE_PROVIDER_ID));
+
+        let fake_exe = data_dir
+            .path()
+            .join("missing-opencode")
+            .join("opencode.cmd");
+        let saved = state
+            .provider_config_set(
+                OPENCODE_PROVIDER_ID,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(format!("  {}  ", fake_exe.display())),
+                    extra_args: vec![" --log-level ".into(), " warn ".into()],
+                    enabled: true,
+                    env: vec![ProviderEnvEntry {
+                        key: " OPENCODE_SECRET_TOKEN ".into(),
+                        value: "secret-opencode-val-999".into(),
+                    }],
+                    disabled_models: vec!["opencode/big-pickle".into()],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.process_mode, ProviderProcessMode::PerTask);
+        assert_eq!(
+            state.opencode_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        let live_cfg = state.opencode_provider.flavor().config();
+        assert_eq!(live_cfg.executable, Some(fake_exe));
+        assert_eq!(live_cfg.extra_args, vec!["--log-level", "warn"]);
+        assert_eq!(
+            live_cfg.env,
+            vec![(
+                "OPENCODE_SECRET_TOKEN".into(),
+                "secret-opencode-val-999".into()
+            )]
+        );
+
+        let probe = state
+            .core()
+            .provider_probe(OPENCODE_PROVIDER_ID)
+            .await
+            .unwrap();
+        assert_eq!(probe.status, ProviderStatus::NotInstalled);
+
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains("secret-opencode-val-999"));
+        assert!(!exported.contains("OPENCODE_SECRET_TOKEN"));
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["opencodeConfigSummary"]["processMode"], "perTask");
+        assert_eq!(parsed["opencodeConfigSummary"]["hasCustomExecutable"], true);
+        assert_eq!(parsed["opencodeConfigSummary"]["envEntryCount"], 1);
+
+        // Disable opencode and verify persistence across restart.
+        state
+            .provider_config_set(
+                OPENCODE_PROVIDER_ID,
+                ProviderConfig {
+                    enabled: false,
+                    ..saved
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!state.core().is_provider_enabled(OPENCODE_PROVIDER_ID));
+        state.run_shutdown().await;
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(!restarted.core().is_provider_enabled(OPENCODE_PROVIDER_ID));
+        assert_eq!(
+            restarted.opencode_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        restarted.run_shutdown().await;
     }
 }
