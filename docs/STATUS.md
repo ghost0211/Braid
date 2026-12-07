@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、WP-36、WP-37、WP-38 与 WP-39 已全部合入 main（2026-12-06）。WP-39 已锁定本地与 CI 的 Rust 工具链为 `1.98.0` 并简化 `crates/braid-git/src/git.rs::is_executable_file`，等待用户确认推送 `main` 并删除远端旧 tag 后重打 `v0.1.0-alpha.1` 重新触发测试版发版；M3 暂缓。
+M1、M2（WP-30 ~ WP-35）与 M2.5（WP-36 ~ WP-39）已全部合入 main，首个 Windows 测试版 `v0.1.0-alpha.1` 已于 2026-12-06 通过 GitHub Actions 成功发布（提交 `9c47f38`）。根据首轮实机自举反馈，现进入 **M2.6**：W6-A 并行推进 **WP-44**（额度入口重设计 + Codex Credits + 并发 0 修复 + Provider 开关）与 **WP-45**（`/` 命令全量补全执行 + Git 分支选择与新建），合入后立即启动 W6-B **WP-46**（SSH 远程 Agent 与完整远程工作区，首批支持 agy / codex）；M3（WP-40 ~ WP-43）继续暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -40,7 +40,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-36 | Codex 风格极简 UI 重构与无项目自由会话 | W5-C | 已合并 | wp/36-ui-codex | 隐藏 __scratch__ 自由会话 + Codex 极简布局双主题，零契约变更 |
 | WP-37 | 上下文窗口环、左下角手动额度环、全会话思考档位滑条 | W5-D | 已合并 | wp/37-context-quota-effort | 契约 v1.3、缓存命中率口径校准、纯手动额度环、全会话滑条 |
 | WP-38 | Windows 测试版打包与 GitHub Actions 发布流水线 | W5-E | 已合并 | wp/38-ci-release | 高清编织图标 + NSIS currentUser（7.73 MiB 实测通过）+ ci.yml / release.yml |
-| WP-39 | 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移 | W5-F | 已合并 | wp/39-ci-toolchain-pin | 锁定 `rust-toolchain.toml` 与 CI/Release 为 Rust 1.98.0 并简化 `git.rs` 消除 1.100 clippy 漂移 |
+| WP-39 | 锁定 Rust 工具链 1.98.0 与修复 CI Clippy 漂移 | W5-F | 已合并 | wp/39-ci-toolchain-pin | 锁定 `rust-toolchain.toml` 与 CI/Release 为 Rust 1.98.0 并简化 `git.rs`；`v0.1.0-alpha.1` 已发布 |
+| WP-44 | 额度入口重设计、Codex Credits、并发 0 修复与 Provider 开关 | W6-A | 进行中 | wp/44-quota-settings-polish | 与 WP-45 并行，文件边界隔离 |
+| WP-45 | Agent `/` 命令全量补全执行与 Git 分支选择器 | W6-A | 进行中 | wp/45-slash-commands-and-branches | 契约 v1.4、agy/codex 命令 + Codex 风格分支切换/新建 |
+| WP-46 | SSH 远程 Agent（agy / codex）与完整远程工作区 | W6-B | 未开始 | wp/46-ssh-remote-agents | 架构卡已落盘，待 W6-A 合并后启动 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |

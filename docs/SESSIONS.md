@@ -17,7 +17,9 @@
 | W5-C | 1 | WP-36 | M2 全部合并（已完成） |
 | W5-D | 1 | WP-37 | WP-36 已合并（已完成） |
 | W5-E | 1 | WP-38 | WP-37 已合并（已完成） |
-| W5-F | 1 | WP-39 | WP-38 已合并（锁定 Rust 1.98.0 与修复 CI clippy 漂移，合入后重打 `v0.1.0-alpha.1`） |
+| W5-F | 1 | WP-39 | WP-38 已合并（已完成，`v0.1.0-alpha.1` 已发布） |
+| W6-A | 2 | WP-44、WP-45 | `v0.1.0-alpha.1` 实测反馈打磨（两包文件边界完全隔离，可并行开） |
+| W6-B | 1 | WP-46 | WP-44、WP-45 已合并（SSH 远程 Agent 与完整远程工作区，首批支持 agy / codex） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -63,6 +65,9 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-37 | `d:\proj\Braid-wp37` | `wp/37-context-quota-effort` |
 | WP-38 | `d:\proj\Braid-wp38` | `wp/38-ci-release` |
 | WP-39 | `d:\proj\Braid-wp39` | `wp/39-ci-toolchain-pin` |
+| WP-44 | `d:\proj\Braid-wp44` | `wp/44-quota-settings-polish` |
+| WP-45 | `d:\proj\Braid-wp45` | `wp/45-slash-commands-and-branches` |
+| WP-46 | `d:\proj\Braid-wp46` | `wp/46-ssh-remote-agents` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -761,4 +766,56 @@ M3 暂缓，先开 1 个会话做 WP-37，端到端打通「上下文窗口环 +
 - 修改 rust-toolchain.toml 为 channel = "1.98.0" 后，首次执行 rustc / cargo 时 rustup 会自动下载安装 1.98.0-x86_64-pc-windows-msvc 及其 rustfmt/clippy 组件，请等待安装完成后确认 rustc --version 为 1.98.0。
 - ci.yml 与 release.yml 均使用 dtolnay/rust-toolchain@master 配合 with.toolchain: "1.98.0" 和 with.components: rustfmt, clippy，并用脚本校验两份 YAML 语法合法。
 - crates/braid-git/src/git.rs::is_executable_file 简化后需保持 Unix 可执行位与 Windows 普通文件语义等价，并运行 cargo test -p braid-git 验证通过。
+```
+
+## 15. W6-A 提示词（M2.6 实测体验打磨，2 个并行会话，直接复制）
+
+WP-44 与 WP-45 文件边界已严格切开，可同时开两个会话并行开发。完成后合并发 `v0.1.0-alpha.2` 或直接启动 W6-B（WP-46 SSH 远程 Agent）。
+
+### WP-44 额度入口重设计、Codex Credits、并发上限 0 修复与 Provider 开关（工作区 `d:\proj\Braid-wp44`）
+
+```text
+你负责 Braid 项目的工作包 WP-44（额度入口重设计、Codex Credits 展示、并发上限 0 修复与 Provider 开关）。
+当前工作区是该工作包专用的 git worktree，分支 wp/44-quota-settings-polish，已基于最新 main（v0.1.0-alpha.1）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-44-quota-settings-polish.md，并查看参考图 docs/ui/ref-codex-usage.png。
+2. 查看 crates/braid-protocol/src/ipc.rs（ProviderConfig）、crates/braid-provider-codex/src/usage.rs、crates/braid-core/src/{registry.rs, core.rs}、apps/desktop/src-tauri/src/state.rs、apps/desktop/src/features/usage/**、apps/desktop/src/features/settings/{GeneralSection.tsx, ProvidersSection.tsx, provider-meta.ts} 与 apps/desktop/src/app/bootstrap.ts。
+3. 用几句话复述目标、负责范围、与 WP-45 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 apps/desktop/src/features/composer/**、features/conversation/**、crates/braid-protocol/src/entities.rs、crates/braid-git/**、crates/braid-provider-agy/**、crates/braid-provider-codex/src/{lib,pool,types}.rs、apps/desktop/src-tauri/src/commands/**、docs/contracts/CHANGELOG.md 与 docs/STATUS.md（WP-45 正在并行开发）。
+- ProviderConfig 兼容追加 enabled: bool（必须手写 impl Default 使 enabled 默认为 true，且 #[serde(default = "default_provider_enabled")] 兼容旧库 JSON），运行 pnpm gen:types 同步生成 packages/protocol-ts/src/generated/ProviderConfig.ts。
+- NewTaskView 过滤停用 Provider 的 2 行接入说明写进 docs/handoff/WP-44.md，不要直接改 NewTaskView.tsx（主控合并时统一接入）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存验收截图到 docs/handoff/assets/wp44-*.png，写 docs/handoff/WP-44.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 左下角额度入口改为固定克制的单色中性图标（与 48px 图标轨其余按钮风格统一），绝不因单分组 ≥80%/≥95% 变红或变黄；浮层内各分组进度条阈值色保留，Codex Credits 行右侧清晰显示 item.detail（如 0 credits / 无限制，对照 docs/ui/ref-codex-usage.png）。
+- 并发任务上限开放 0–20，文案明确注明「设为 0 表示不限制并发」，确保 0 与 1 可双向切换并持久化。
+- Providers 每张卡片加启用/停用 Switch；停用后后端跳过 CLI 探测与 usage 查询、清理该 Provider 空闲池并拦截 task_create，设置页展示柔和的「已停用」徽标，额度浮层自动隐藏停用 Provider，重新启用时立即触发探测。
+```
+
+### WP-45 Agent `/` 命令全量补全与执行 + Git 分支选择器与新建分支（工作区 `d:\proj\Braid-wp45`）
+
+```text
+你负责 Braid 项目的工作包 WP-45（Agent `/` 命令全量补全与执行 + Git 分支选择器与新建分支）。
+当前工作区是该工作包专用的 git worktree，分支 wp/45-slash-commands-and-branches，已基于最新 main（v0.1.0-alpha.1）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 5、6、8、10 节）、docs/tasks/WP-45-slash-commands-and-branches.md，并查看参考图 docs/ui/ref-branch-picker.png。
+2. 查看 crates/braid-protocol/src/ipc.rs、crates/braid-core/src/{provider.rs, registry.rs, core.rs, worktree.rs, session.rs}、crates/braid-git/src/worktree.rs、crates/braid-provider-agy/src/、crates/braid-provider-codex/src/{lib.rs, pool.rs, types.rs} 与 schema/v2/{ThreadCompactStartParams, ReviewStartParams, ThreadGoalSetParams}.json，以及前端 features/composer/** 与 features/conversation/ConversationHeader.tsx。
+3. 用几句话复述目标、契约 v1.4 兼容追加内容、与 WP-44 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 允许按任务卡执行契约 v1.4 兼容追加（GitBranchList、CreateTaskInput.base_branch 与 3 个 IPC 命令 provider_commands / workspace_git_branches / workspace_git_checkout），同步更新 docs/contracts/CHANGELOG.md、运行 pnpm gen:types 并同步 lib/ipc/{types,tauri,mock}.ts。
+- 严禁修改 apps/desktop/src/features/usage/**、features/settings/**、app/bootstrap.ts、apps/desktop/src-tauri/src/state.rs、crates/braid-provider-codex/src/usage.rs、crates/braid-protocol/src/ipc.rs 中的 ProviderConfig、mock.ts 中的 providerConfigGet/Set 以及 docs/STATUS.md（WP-44 正在并行开发）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存验收截图到 docs/handoff/assets/wp45-*.png，写 docs/handoff/WP-45.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- agy list_commands 优先命中缓存，冷启动走共享池做无 prompt 轻量 session/new 探测收集完整 available_commands_update（绝不发 prompt 消耗 token），并在任意活跃会话收到 available_commands_update 时热更新缓存。
+- codex list_commands 合并原生内置命令（/compact、/review、/plan、/default、/goal）与 skills/list，且 CodexSession::prompt 必须真正拦截并调用对应的 app-server RPC（thread/compact/start、review/start、set_mode、thread/goal/set|clear），并补齐 fake_codex 离线集成测试。
+- 新建会话页 NewTaskView 与已有会话页 Composer 均支持 `/` 补全（suggestions.ts 兼容 `[\w:.-]*` 命名空间 skill）。
+- 分支选择器 BranchPicker 对照 docs/ui/ref-branch-picker.png：在新建会话页选中 Git 项目后直接显示当前分支，点击展开可搜索切换本地分支并支持「+ 创建并检出新分支…」，开启 Worktree 时清晰展示基线分支并在 taskCreate 透传 baseBranch；普通 Git 任务顶栏也展示当前分支。
 ```
