@@ -118,6 +118,27 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
     theme: "light",
     density: "comfortable",
   });
+
+  // WP-47: Titlebar Back/Forward navigation, Help -> Shortcuts & About dialog.
+  const backButton = screen.getByRole("button", { name: "后退" });
+  fireEvent.click(backButton);
+  await waitFor(() => expect(main.dataset.view).toBe("main"));
+  const forwardButton = screen.getByRole("button", { name: "前进" });
+  fireEvent.click(forwardButton);
+  await waitFor(() => expect(main.dataset.view).toBe("board"));
+
+  const helpTrigger = screen.getByRole("button", { name: "帮助" });
+  fireEvent.pointerDown(helpTrigger, { button: 0, ctrlKey: false });
+  fireEvent.click(helpTrigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "快捷键一览" }));
+  await waitFor(() => expect(main.dataset.view).toBe("settings"));
+  expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy();
+
+  fireEvent.pointerDown(helpTrigger, { button: 0, ctrlKey: false });
+  fireEvent.click(helpTrigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "关于 Braid" }));
+  const aboutDialog = await screen.findByRole("dialog", { name: "Braid" });
+  expect(aboutDialog.textContent).toContain("本地多 Coding Agent 并行工作台");
 }, 20_000);
 
 test("adds a browser workspace from a Windows path with spaces and Chinese characters", async () => {
