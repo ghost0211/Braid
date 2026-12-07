@@ -212,6 +212,9 @@ pre {
 .ui-provider-dot[data-provider="claude"] {
   background: var(--p-claude);
 }
+.ui-provider-dot[data-provider="opencode"] {
+  background: var(--p-opencode);
+}
 .ui-provider-dot[data-muted] {
   background: var(--text-tertiary);
 }

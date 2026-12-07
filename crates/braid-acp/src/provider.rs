@@ -518,7 +518,12 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         let mut turn = None;
         let mut user_blocks = Vec::new();
         let mut title = None;
-        let mut model = setup.models.and_then(|models| models.current_model_id);
+        let mut model = setup
+            .config_options
+            .iter()
+            .find(|opt| opt.effective_category() == "model")
+            .and_then(|opt| opt.current_value_str().map(str::to_owned))
+            .or_else(|| setup.models.and_then(|models| models.current_model_id));
         let mut last_was_user = false;
         for raw in updates {
             let Ok(update) = SessionUpdate::from_value(&raw) else {

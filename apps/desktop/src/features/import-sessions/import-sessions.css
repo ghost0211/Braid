@@ -194,6 +194,11 @@
   background: var(--p-codex);
 }
 
+.import-sessions-dot[data-provider="opencode"],
+.import-sessions-source-dot[data-provider="opencode"] {
+  background: var(--p-opencode);
+}
+
 .import-sessions-meta,
 .import-sessions-time {
   font-size: 11px;

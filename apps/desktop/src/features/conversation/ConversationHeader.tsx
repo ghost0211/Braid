@@ -56,6 +56,7 @@ function providerLabel(provider: string): string {
   if (provider === "agy") return "agy";
   if (provider === "codex") return "codex";
   if (provider === "claude") return "claude";
+  if (provider === "opencode") return "OpenCode";
   if (provider === "mock") return "mock";
   return provider.startsWith("acp:") ? provider.slice(4) : provider;
 }

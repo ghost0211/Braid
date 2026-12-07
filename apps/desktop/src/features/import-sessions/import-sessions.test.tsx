@@ -235,4 +235,33 @@ describe("导入历史会话", () => {
         ).toBeDefined();
     }
   });
+
+  it("支持筛选、展示并导入 OpenCode 来源历史会话", async () => {
+    const opencodeSession = {
+      provider: "opencode",
+      providerSessionId: "ses_opencode_demo_1",
+      title: "排查 OpenCode ACP 历史导入链路",
+      cwd: "D:\\proj\\Braid",
+      updatedAt: Date.now() - 120_000,
+      model: "opencode/deepseek-v4.1-flash-free",
+      alreadyImportedTaskId: null,
+      matchedWorkspaceId: "ws-braid",
+      source: "opencode",
+    };
+    const scan = vi
+      .spyOn(api, "providerListExternalSessions")
+      .mockImplementation(async (providerId) => {
+        if (providerId === "opencode") return [opencodeSession];
+        return [opencodeSession];
+      });
+    const dialog = await showDialog();
+
+    fireEvent.click(dialog.getByRole("button", { name: "OpenCode" }));
+    await waitFor(() =>
+      expect(scan).toHaveBeenLastCalledWith("opencode", undefined),
+    );
+    expect(dialog.getAllByRole("listitem")).toHaveLength(1);
+    expect(dialog.getByText("排查 OpenCode ACP 历史导入链路")).toBeDefined();
+    expect(dialog.getAllByText("OpenCode").length).toBeGreaterThanOrEqual(2);
+  });
 });

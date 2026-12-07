@@ -350,6 +350,7 @@ dependencies = [
  "braid-provider-claude",
  "braid-provider-codex",
  "braid-provider-mock",
+ "braid-provider-opencode",
  "braid-pty",
  "braid-store",
  "parking_lot 0.13.0",
@@ -447,6 +448,24 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "braid-provider-opencode"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "braid-acp",
+ "braid-core",
+ "braid-protocol",
+ "directories",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
