@@ -78,3 +78,13 @@
   - 本机历史会话扫描统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
   - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
   - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。
+
+## v1.7 · 2026-12-07 · WP-58（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加会话信息密度枚举与设置字段，不修改或删除任何既有字段与命令语义。
+
+- **动机**：在会话流中默认将连续的思考、工具调用、文件改动、执行命令、计划与已处理审批折叠为 1 行过程摘要，并在「设置 → 外观」提供三档「会话信息密度」切换与 SQLite 持久化。
+- **新增 / 追加 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - 新增 `ConversationDensity`（`"compact" | "balanced" | "detailed"`，缺省 `"compact"`）。
+  - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
+- **影响的工作包**：WP-58、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。

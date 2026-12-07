@@ -7,6 +7,7 @@ export type TurnId = string;
 export type WorkspaceId = string;
 export type { ApprovalPolicy } from "./ApprovalPolicy.js";
 export type { ContentBlock } from "./ContentBlock.js";
+export type { ConversationDensity } from "./ConversationDensity.js";
 export type { CreateTaskInput } from "./CreateTaskInput.js";
 export type { Density } from "./Density.js";
 export type { DiagnosticsDirTarget } from "./DiagnosticsDirTarget.js";

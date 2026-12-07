@@ -1,4 +1,4 @@
-use braid_protocol::{ApprovalPolicy, Density, Settings, Theme};
+use braid_protocol::{ApprovalPolicy, ConversationDensity, Density, Settings, Theme};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
@@ -18,6 +18,7 @@ fn defaults() -> Settings {
         raw_log_retention_days: 0,
         locale: "zh-CN".into(),
         onboarded: false,
+        conversation_density: ConversationDensity::Compact,
     }
 }
 
@@ -102,5 +103,82 @@ impl ProviderConfigs<'_> {
                 Ok(())
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_settings_without_conversation_density_default_to_compact() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = Database::open(crate::DataPaths::from_dir(dir.path())).await?;
+        let repo = SettingsRepository(&db);
+
+        // Fresh database defaults to Compact.
+        let initial = repo.get().await?;
+        assert_eq!(initial.conversation_density, ConversationDensity::Compact);
+
+        // Legacy database rows written before WP-58 have no conversationDensity key.
+        db.run(|conn| {
+            conn.execute_batch(
+                r#"INSERT INTO settings (key, value) VALUES
+                    ('theme', '"light"'),
+                    ('density', '"comfortable"'),
+                    ('fontSize', '14'),
+                    ('onboarded', 'true');"#,
+            )?;
+            Ok(())
+        })
+        .await?;
+
+        let legacy = repo.get().await?;
+        assert_eq!(legacy.conversation_density, ConversationDensity::Compact);
+        assert_eq!(legacy.theme, Theme::Light);
+        assert_eq!(legacy.font_size, 14);
+        assert!(legacy.onboarded);
+
+        // Saving Balanced / Detailed round-trips cleanly.
+        let updated = Settings {
+            conversation_density: ConversationDensity::Detailed,
+            ..legacy
+        };
+        repo.set(&updated).await?;
+        assert_eq!(
+            repo.get().await?.conversation_density,
+            ConversationDensity::Detailed
+        );
+
+        let balanced = Settings {
+            conversation_density: ConversationDensity::Balanced,
+            ..updated
+        };
+        repo.set(&balanced).await?;
+        assert_eq!(
+            repo.get().await?.conversation_density,
+            ConversationDensity::Balanced
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn settings_json_missing_conversation_density_deserializes_as_compact() {
+        let legacy_json = serde_json::json!({
+            "theme": "dark",
+            "density": "compact",
+            "fontSize": 13,
+            "enterToSend": true,
+            "defaultProvider": null,
+            "defaultApprovalPolicy": "ask",
+            "maxConcurrentTasks": 0,
+            "idleReclaimMinutes": 30,
+            "externalEditor": null,
+            "rawLogRetentionDays": 0,
+            "locale": "zh-CN",
+            "onboarded": true
+        });
+        let parsed: Settings = serde_json::from_value(legacy_json).expect("deserialize legacy");
+        assert_eq!(parsed.conversation_density, ConversationDensity::Compact);
     }
 }
