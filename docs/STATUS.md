@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 **M2.6 全部波次**（W6-A WP-44/45/47，W6-B WP-46 SSH 远程 Agent，W6-C WP-48/49/53）均已合入本地 main 并通过全量 `pnpm check`（2026-12-07），准备经用户确认后推送 `main` 并打 `v0.1.0-alpha.3` 发布并实测从 `v0.1.0-alpha.2` 的应用内热更新；M3（WP-40 ~ WP-43）继续暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）均已合入 main 并发布 `v0.1.0-alpha.3`（2026-12-07，已实机验证从 `v0.1.0-alpha.2` 应用内热更新）。现进入 **W6-D** 三路并行：**WP-54**（添加工作区菜单修复 + Worktree 基线提示 + Windows 系统托盘与关闭最小化）、**WP-55**（SSH 远程 Agent 独立配置开关 + 全 Provider 模型开关过滤）与 **WP-56**（导入 Antigravity 桌面版与 CLI 版双来源历史会话及跨目录续聊）；M3（WP-40 ~ WP-43）继续暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -48,6 +48,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-48 | 思考档位瘦身、侧栏项目管理菜单、额度点开刷新与 Worktree 提示 | W6-C | 已合并 | wp/48-sidebar-effort-quota-polish | 契约 v1.6 + 迁移 0005 + 档位瘦身 + 项目右键/`...` 菜单 + 额度点开刷新 + Worktree Tooltip |
 | WP-49 | 导入本机历史会话（Antigravity `agy` & Codex） | W6-C | 已合并 | wp/49-import-external-sessions | 契约 v1.6 + agy `session/list`+`load` & codex `thread/list`+`read` 导入去重与无缝续聊 |
 | WP-53 | 设置页 Codex 风格布局重排与圆角内框统一 | W6-C | 已合并 | wp/53-settings-codex-layout | SettingsNav 替换项目侧栏 + 关键词搜索 + 右侧纯设置内容独享 12px 圆角内框 |
+| WP-54 | 添加工作区菜单修复、Worktree 基线提示与 Windows 系统托盘 | W6-D | 进行中 | wp/54-menu-fix-and-windows-tray | 全局 DropdownMenu/ContextMenu 项样式根治 + Worktree 基线语义 + 系统托盘与关闭最小化设置 |
+| WP-55 | SSH 远程 Agent 独立配置开关与全 Provider 模型开关过滤 | W6-D | 进行中 | wp/55-ssh-agent-cards-and-model-toggles | SSH 主机内嵌独立 agy/Codex 卡片 + ProviderConfig.disabledModels 全量模型开关 |
+| WP-56 | 导入历史会话支持 Antigravity 桌面版与 CLI 版双来源 | W6-D | 进行中 | wp/56-agy-desktop-history-import | `agy acp --app-data-dir antigravity` 桌面版导入、`desktop:` 路由续聊与来源筛选 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |

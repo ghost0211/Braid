@@ -949,3 +949,76 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - <SettingsNav /> 参照 docs/ui/ref-codex-settings.png 包含「设置」标题 + 「← 返回」按钮、轻量「搜索设置…」过滤框，以及清晰分组导航（应用：通用/外观/快捷键；Agent 与连接：Providers；数据与系统：高级），读写 useUiStore.settingsCategory 以确保标题栏「帮助 → 快捷键一览」精准跳转。
 - 窄屏（< 860px）下保留便捷的分类切换方式；浅色与深色主题严格使用 styles/tokens.css 变量。
 ```
+
+## 18. W6-D 提示词（v0.1.0-alpha.3 实机反馈迭代，3 个并行会话，直接复制）
+
+`v0.1.0-alpha.3` 已发布并实机验证热更新通过。WP-54、WP-55、WP-56 文件边界已隔离，可同时开 3 个并行会话。
+
+### WP-54 添加工作区菜单修复、Worktree 基线提示与 Windows 系统托盘（工作区 `d:\proj\Braid-wp54`）
+
+```text
+你负责 Braid 项目的工作包 WP-54（添加工作区菜单修复、Worktree 基线提示与 Windows 系统托盘）。
+当前工作区是该工作包专用的 git worktree，分支 wp/54-menu-fix-and-windows-tray，已基于最新 main（v0.1.0-alpha.3）。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-54-menu-fix-and-windows-tray.md。
+2. 查看 apps/desktop/src/components/ui/overlays.tsx、apps/desktop/src/styles/ui.css、apps/desktop/src/features/sidebar/Sidebar.tsx、apps/desktop/src/features/composer/{NewTaskView.tsx, BranchPicker.tsx}、apps/desktop/src/features/settings/GeneralSection.tsx、apps/desktop/src/app/{Titlebar.tsx, AppShell.tsx}、crates/braid-protocol/src/ipc.rs（Settings）、crates/braid-store/src/settings.rs、Cargo.toml 与 apps/desktop/src-tauri/src/{main.rs, commands/mod.rs, commands/settings.rs}。
+3. 用几句话复述目标、负责范围、与 WP-55/WP-56 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/{provider.rs, registry.rs, session.rs}、apps/desktop/src-tauri/src/state.rs、apps/desktop/src/features/settings/{ProvidersSection.tsx, SshHostsSection.tsx, provider-meta.ts, settings.css}、apps/desktop/src/features/composer/{options.ts, ModelEffortPicker.tsx}、apps/desktop/src/features/import-sessions/**、apps/desktop/src/stores/providers.ts 与 docs/STATUS.md（WP-55 与 WP-56 正在并行开发）。
+- 契约仅在 crates/braid-protocol/src/ipc.rs 的 Settings 兼容追加 close_to_tray（默认 true）与新增 app_exit IPC 命令，不要碰 ProviderConfig、ExternalSessionInfo、ImportExternalSessionInput；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- Tauri 托盘仅启用既有 tauri 依赖的官方内置 tray-icon（及图标解码所需 feature），不引入无关第三方 crate，并在 handoff 中写明。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp54-*.png，写 docs/handoff/WP-54.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- overlays.tsx 中为 DropdownMenu.Item 与 ContextMenu.Item 默认注入 ui-menu-item 类名，并在 ui.css 中给菜单与菜单项充足内边距、30px 项高、cursor: pointer 与 user-select: none，彻底消除「本地目录 / SSH 远程目录」紧凑且鼠标变文本选择光标的问题。
+- 系统托盘左键单击/双击恢复并前置主窗口；右键菜单含「显示主窗口」「新建聊天」「检查更新…」「退出 Braid」。窗口 CloseRequested 按 close_to_tray 执行（默认 true 最小化到托盘且保持活跃任务运行；false 放行退出）；托盘「退出 Braid」与标题栏「文件 → 退出」均走显式 app_exit 真正退出并触发既有 3 秒优雅停机；切设置后通过 AtomicBool 实时生效无需重启。
+```
+
+### WP-55 SSH 远程 Agent 独立配置开关与全 Provider 模型开关过滤（工作区 `d:\proj\Braid-wp55`）
+
+```text
+你负责 Braid 项目的工作包 WP-55（SSH 远程 Agent 独立配置开关与全 Provider 模型开关过滤）。
+当前工作区是该工作包专用的 git worktree，分支 wp/55-ssh-agent-cards-and-model-toggles，已基于最新 main（v0.1.0-alpha.3）。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-55-ssh-agent-cards-and-model-toggles.md。
+2. 查看 crates/braid-protocol/src/ipc.rs（ProviderConfig）、apps/desktop/src-tauri/src/state.rs（RemoteProviders、initialize、ssh_host_save、provider_config_set）、apps/desktop/src/features/settings/{ProvidersSection.tsx, SshHostsSection.tsx, provider-meta.ts, settings.css, SettingsView.test.tsx}、apps/desktop/src/features/composer/{options.ts, ModelEffortPicker.tsx, composer.test.tsx} 与 apps/desktop/src/lib/ipc/mock.ts。
+3. 用几句话复述目标、负责范围、与 WP-54/WP-56 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/Cargo.toml、apps/desktop/src-tauri/src/{main.rs, tray.rs, commands/app.rs}、crates/braid-store/**、crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/{provider.rs, registry.rs, session.rs}、apps/desktop/src/components/ui/overlays.tsx、apps/desktop/src/styles/ui.css、apps/desktop/src/features/sidebar/**、apps/desktop/src/features/settings/GeneralSection.tsx、apps/desktop/src/features/composer/{NewTaskView.tsx, BranchPicker.tsx}、apps/desktop/src/features/import-sessions/**、apps/desktop/src/app/{Titlebar.tsx, AppShell.tsx} 与 docs/STATUS.md（WP-54 与 WP-56 正在并行开发）。
+- 契约仅在 crates/braid-protocol/src/ipc.rs 的 ProviderConfig 兼容追加 disabled_models: Vec<String>（默认空数组），不要碰 Settings、ExternalSessionInfo、ImportExternalSessionInput；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp55-*.png，写 docs/handoff/WP-55.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 远程 Provider（ssh:<host_id>:agy 与 ssh:<host_id>:codex）在 state.rs 中同样从 provider_configs 读取并应用独立 ProviderConfig（独立启停、进程模式、额外参数、环境变量、disabled_models），有效启用态为 host.enabled && agent_config.enabled；关闭主机再打开时保持单 Agent 各自的启停记忆。
+- SshHostsSection 下每个 SSH 主机头保留连接地址、主机总开关、测试、编辑、删除，下方直接复用本地 ProviderCard 样式内嵌该主机独立的 Antigravity 与 Codex 两张卡片。
+- 每张本地与远程 ProviderCard 新增可折叠的「可用模型（已启用 X / 共 Y）」列表，每个模型配独立 Switch（写入 disabledModels 黑名单，新上线模型自动默认开启）；options.ts 的 useProviderModels 自动过滤 disabledModels，ModelEffortPicker 对历史任务已选中的禁用模型做保底显示不报错。
+```
+
+### WP-56 导入历史会话支持 Antigravity 桌面版与 CLI 版双来源（工作区 `d:\proj\Braid-wp56`）
+
+```text
+你负责 Braid 项目的工作包 WP-56（导入历史会话支持 Antigravity 桌面版与 CLI 版双来源及跨数据目录无缝续聊）。
+当前工作区是该工作包专用的 git worktree，分支 wp/56-agy-desktop-history-import，已基于最新 main（v0.1.0-alpha.3）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-56-agy-desktop-history-import.md 与 docs/handoff/WP-49.md。
+2. 查看 crates/braid-protocol/src/ipc.rs（ExternalSessionInfo）、crates/braid-acp/src/provider.rs（list_external_sessions、load_external_history、resume）、crates/braid-provider-agy/src/{lib.rs, launch.rs, history.rs}、crates/braid-provider-codex/src/lib.rs（external_history_tests）、crates/braid-core/src/core.rs 与 apps/desktop/src/features/import-sessions/{ImportSessionsDialog.tsx, import-sessions.css, import-sessions.test.tsx}。
+3. 用几句话复述目标、负责范围、与 WP-54/WP-55 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/**、crates/braid-store/**、apps/desktop/src/components/ui/**、apps/desktop/src/styles/ui.css、apps/desktop/src/features/{sidebar/**, settings/**, composer/**}、apps/desktop/src/stores/providers.ts、apps/desktop/src/app/{Titlebar.tsx, AppShell.tsx} 与 docs/STATUS.md（WP-54 与 WP-55 正在并行开发）。
+- 契约仅在 crates/braid-protocol/src/ipc.rs 的 ExternalSessionInfo 兼容追加 source?: string | null，不要碰 Settings、ProviderConfig；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含基于 fake ACP 的双源扫描、单源容错、桌面版零 prompt 导入、首次续聊保留 desktop: 前缀与二次再续聊完整离线集成测试），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp56-*.png，写 docs/handoff/WP-56.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 本机已实测 agy acp --app-data-dir antigravity 可在 Antigravity 桌面端运行中无锁冲突直接通过标准 ACP session/list 读出全部桌面版会话且完整支持 load 与 resume。
+- 桌面版会话用 desktop:<raw_session_id> 前缀编码落库（CLI 版保持无前缀完全兼容存量任务）；load_external_history 与 resume 识别前缀后自动路由到带 --app-data-dir antigravity 的独立进程池并向 JSON-RPC 传输裸 <raw_session_id>，同时 SessionStarted.provider_session_id 与 AcpSession::provider_session_id() 务必保留 desktop: 前缀，确保二次重启后仍能正确续聊。
+- 前端 ImportSessionsDialog 升级为「全部 / Antigravity 桌面版 / Antigravity CLI / Codex」4 组来源筛选并在每行清晰展示来源标签。
+```
