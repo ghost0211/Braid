@@ -9,4 +9,12 @@ export {
   setMockProviderStatus,
   useProviderConfigsStore,
 } from "./provider-meta";
-export { type SettingsCategory, SettingsView } from "./SettingsView";
+export {
+  exitSettingsView,
+  filterSettingsCategories,
+  type SettingsCategory,
+  SettingsNav,
+  settingsCategories,
+  settingsNavGroups,
+} from "./SettingsNav";
+export { SettingsView } from "./SettingsView";

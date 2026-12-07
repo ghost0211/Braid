@@ -11,11 +11,21 @@ import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { addWorkspace } from "./app/actions";
+import { useUpdaterStore } from "./features/updater";
 import { useSettingsStore } from "./stores/settings";
 import { useUiStore } from "./stores/ui";
 import { useWorkspacesStore } from "./stores/workspaces";
 
 afterEach(() => {
+  useUpdaterStore.getState().closeAbout();
+  useUiStore.setState({
+    view: "main",
+    paletteOpen: false,
+    sidebarCollapsed: false,
+    sidebarMobileOpen: false,
+    settingsCategory: "general",
+  });
+  useUiStore.getState().resetNavigationHistory();
   cleanup();
   localStorage.clear();
   history.replaceState(null, "", "/");
@@ -133,6 +143,8 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   fireEvent.click(await screen.findByRole("menuitem", { name: "快捷键一览" }));
   await waitFor(() => expect(main.dataset.view).toBe("settings"));
   expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "任务侧栏" })).toBeNull();
+  expect(screen.getByRole("complementary", { name: "设置导航" })).toBeTruthy();
 
   fireEvent.pointerDown(helpTrigger, { button: 0, ctrlKey: false });
   fireEvent.click(helpTrigger);
@@ -140,6 +152,133 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   const aboutDialog = await screen.findByRole("dialog", { name: "Braid" });
   expect(aboutDialog.textContent).toContain("本地多 Coding Agent 并行工作台");
 }, 20_000);
+
+test("replaces project sidebar with SettingsNav in settings view and restores it on return", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+
+  const main = screen.getByRole("main");
+  expect(screen.getByRole("complementary", { name: "任务侧栏" })).toBeTruthy();
+
+  // Open shortcuts via Help menu -> switches left sidebar slot to SettingsNav with no nested nav inside main.
+  const helpTrigger = screen.getByRole("button", { name: "帮助" });
+  fireEvent.pointerDown(helpTrigger, { button: 0, ctrlKey: false });
+  fireEvent.click(helpTrigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "快捷键一览" }));
+  await waitFor(() => expect(main.dataset.view).toBe("settings"));
+  expect(screen.queryByRole("complementary", { name: "任务侧栏" })).toBeNull();
+  const settingsNav = screen.getByRole("complementary", { name: "设置导航" });
+  expect(main.querySelector(".settings-nav")).toBeNull();
+  expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy();
+  expect(
+    within(settingsNav)
+      .getByRole("button", { name: "快捷键" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
+
+  // Search inside SettingsNav and jump to Providers.
+  const navSearch = within(settingsNav).getByLabelText("搜索设置");
+  fireEvent.change(navSearch, { target: { value: "SSH" } });
+  fireEvent.keyDown(navSearch, { key: "Enter" });
+  await waitFor(() =>
+    expect(main.querySelector('[data-category="providers"]')).toBeTruthy(),
+  );
+
+  // Returning from SettingsNav restores the project sidebar.
+  fireEvent.click(within(settingsNav).getByRole("button", { name: "返回" }));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("complementary", { name: "任务侧栏" }),
+    ).toBeTruthy(),
+  );
+  expect(screen.queryByRole("complementary", { name: "设置导航" })).toBeNull();
+
+  // Rail Settings <-> Rail Chat toggles between SettingsNav and project sidebar.
+  fireEvent.click(screen.getByRole("button", { name: "设置" }));
+  await waitFor(() => expect(main.dataset.view).toBe("settings"));
+  expect(screen.getByRole("complementary", { name: "设置导航" })).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "任务侧栏" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "聊天" }));
+  await waitFor(() => expect(main.dataset.view).not.toBe("settings"));
+  expect(screen.getByRole("complementary", { name: "任务侧栏" })).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "设置导航" })).toBeNull();
+}, 15_000);
+
+test("renders compact settings switcher and SettingsNav mobile drawer on narrow viewports (< 860px)", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 720,
+  });
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query.includes("860px"),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  );
+  try {
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+    const main = screen.getByRole("main");
+    fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    await waitFor(() => expect(main.dataset.view).toBe("settings"));
+    expect(
+      screen.queryByRole("complementary", { name: "设置导航" }),
+    ).toBeNull();
+
+    const compactTabs = within(main).getByRole("navigation", {
+      name: "设置分类快捷切换",
+    });
+    fireEvent.click(within(compactTabs).getByRole("button", { name: "外观" }));
+    expect(main.querySelector('[data-category="appearance"]')).toBeTruthy();
+
+    // Opening mobile settings drawer reveals full SettingsNav and auto-closes after selection.
+    fireEvent.click(within(main).getByRole("button", { name: "展开设置导航" }));
+    const drawer = screen.getByRole("complementary", { name: "设置导航" });
+    fireEvent.click(within(drawer).getByRole("button", { name: "高级" }));
+    await waitFor(() =>
+      expect(main.querySelector('[data-category="advanced"]')).toBeTruthy(),
+    );
+    expect(
+      screen.queryByRole("complementary", { name: "设置导航" }),
+    ).toBeNull();
+  } finally {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: originalWidth,
+    });
+  }
+}, 15_000);
 
 test("adds a browser workspace from a Windows path with spaces and Chinese characters", async () => {
   const path = "D:\\Braid 验收\\新工作区";
