@@ -19,7 +19,8 @@
 | W5-E | 1 | WP-38 | WP-37 已合并（已完成） |
 | W5-F | 1 | WP-39 | WP-38 已合并（已完成，`v0.1.0-alpha.1` 已发布） |
 | W6-A | 3 | WP-44、WP-45、WP-47 | `v0.1.0-alpha.1` 实测反馈打磨（三包文件边界完全隔离，可并行开） |
-| W6-B | 1 | WP-46 | WP-44、WP-45 已合并（SSH 远程 Agent 与完整远程工作区，首批支持 agy / codex） |
+| W6-B | 1 | WP-46 | WP-44、WP-45、WP-47 已合并（进行中：SSH 远程 Agent 与完整远程工作区） |
+| W6-C | 2 | WP-48、WP-49 | WP-46 合并后并行开（WP-48 UI/项目管理/额度点开刷新；WP-49 导入 agy/Codex 历史会话） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -69,6 +70,8 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-45 | `d:\proj\Braid-wp45` | `wp/45-slash-commands-and-branches` |
 | WP-46 | `d:\proj\Braid-wp46` | `wp/46-ssh-remote-agents` |
 | WP-47 | `d:\proj\Braid-wp47` | `wp/47-titlebar-shell-updater` |
+| WP-48 | `d:\proj\Braid-wp48` | `wp/48-sidebar-effort-quota-polish` |
+| WP-49 | `d:\proj\Braid-wp49` | `wp/49-import-external-sessions` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 

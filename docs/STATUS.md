@@ -45,6 +45,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-45 | Agent `/` 命令全量补全执行与 Git 分支选择器 | W6-A | 已合并 | wp/45-slash-commands-and-branches | 契约 v1.4、agy 冷探测/codex 5 命令真实 RPC 执行 + Codex 风格 BranchPicker |
 | WP-46 | SSH 远程 Agent（agy / codex）与完整远程工作区 | W6-B | 进行中 | wp/46-ssh-remote-agents | 完整远程工作区 + Linux/macOS 远端 agy/codex |
 | WP-47 | 顶部标题栏重构、内框圆角外观与 Tauri 自动更新 | W6-A | 已合并 | wp/47-titlebar-shell-updater | 最大化双框图标 + 4 组菜单 + 圆角内框 + tauri-plugin-updater（已注入正式公钥发 `v0.1.0-alpha.2`） |
+| WP-48 | 思考档位瘦身、侧栏项目管理菜单、额度点开刷新与 Worktree 提示 | W6-C | 未开始 | wp/48-sidebar-effort-quota-polish | 任务卡已落盘，待 WP-46 合并后与 WP-49 并行开 |
+| WP-49 | 导入本机历史会话（Antigravity `agy` & Codex） | W6-C | 未开始 | wp/49-import-external-sessions | 任务卡已落盘，待 WP-46 合并后与 WP-48 并行开 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
