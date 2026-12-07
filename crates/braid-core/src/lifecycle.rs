@@ -568,6 +568,7 @@ mod tests {
             raw_log_retention_days: 0,
             locale: "zh-CN".into(),
             onboarded: false,
+            close_to_tray: true,
         }
     }
 
