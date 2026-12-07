@@ -16,6 +16,7 @@ const defaultSettings: Settings = {
   rawLogRetentionDays: 0,
   locale: "zh-CN",
   onboarded: false,
+  closeToTray: true,
 };
 
 function storedAppearance(): Partial<

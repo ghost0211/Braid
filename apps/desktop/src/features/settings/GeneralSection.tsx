@@ -196,6 +196,28 @@ export function GeneralSection() {
       </div>
 
       <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">关闭主窗口时</span>
+            <span className="settings-row-desc">
+              关闭到 Windows 系统托盘可让任务在后台继续运行。
+            </span>
+          </div>
+          <div className="settings-row-control">
+            <Select
+              label="关闭主窗口时"
+              value={settings.closeToTray ? "tray" : "exit"}
+              options={[
+                { value: "tray", label: "最小化到系统托盘（默认）" },
+                { value: "exit", label: "退出应用" },
+              ]}
+              onValueChange={(value) =>
+                commit({ closeToTray: value === "tray" })
+              }
+            />
+          </div>
+        </div>
+
         <div className="settings-row settings-row--stacked">
           <div className="settings-row-info">
             <label

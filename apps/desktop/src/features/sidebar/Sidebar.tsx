@@ -251,10 +251,12 @@ export function Sidebar() {
                 <DropdownMenu.Item
                   onSelect={() => void addWorkspace().catch(reportError)}
                 >
-                  <Folder size={14} aria-hidden="true" /> 本地目录
+                  <Folder size={14} aria-hidden="true" />
+                  <span>本地目录</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Item onSelect={() => setRemoteDialogOpen(true)}>
-                  <Server size={14} aria-hidden="true" /> SSH 远程目录
+                  <Server size={14} aria-hidden="true" />
+                  <span>SSH 远程目录</span>
                 </DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Root>

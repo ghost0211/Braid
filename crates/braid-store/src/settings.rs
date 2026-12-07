@@ -18,6 +18,7 @@ fn defaults() -> Settings {
         raw_log_retention_days: 0,
         locale: "zh-CN".into(),
         onboarded: false,
+        close_to_tray: true,
     }
 }
 
@@ -102,5 +103,39 @@ impl ProviderConfigs<'_> {
                 Ok(())
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+
+    #[tokio::test]
+    async fn close_to_tray_defaults_to_true_in_legacy_settings() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open_in(directory.path()).await?;
+        assert!(store.settings().get().await?.close_to_tray);
+
+        store
+            .db
+            .run(|db| {
+                db.execute("INSERT INTO settings VALUES ('fontSize', '16')", [])?;
+                Ok(())
+            })
+            .await?;
+        let mut settings = store.settings().get().await?;
+        assert_eq!(settings.font_size, 16);
+        assert!(settings.close_to_tray);
+
+        let mut legacy_json = serde_json::to_value(&settings)?;
+        legacy_json.as_object_mut().unwrap().remove("closeToTray");
+        assert!(serde_json::from_value::<Settings>(legacy_json)?.close_to_tray);
+
+        settings.close_to_tray = false;
+        store.settings().set(&settings).await?;
+        let reopened = Store::open_in(directory.path()).await?;
+        assert!(!reopened.settings().get().await?.close_to_tray);
+        Ok(())
     }
 }

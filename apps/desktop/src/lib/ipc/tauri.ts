@@ -127,6 +127,7 @@ export const tauriApi: BraidApi = {
 
   settingsGet: () => invoke("settings_get"),
   settingsSet: (settings) => invoke("settings_set", { settings }),
+  appExit: () => invoke("app_exit"),
 
   diagnosticsRawLog: (taskId) => invoke("diagnostics_raw_log", { taskId }),
   diagnosticsPaths: () => invoke("diagnostics_paths"),

@@ -303,7 +303,7 @@ export function NewTaskView() {
 
               {worktreeEnabled && workspace?.isGit && (
                 <Tooltip
-                  content="开启后将在独立 Git Worktree 副本与临时分支中运行，不污染主项目目录，适合多任务并行修改同一仓库。"
+                  content="为新任务创建独立 Git Worktree。使用左侧分支选择器指定基线分支。"
                   side="top"
                 >
                   <div className="prompt-worktree">

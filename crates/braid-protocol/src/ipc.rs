@@ -123,6 +123,12 @@ pub struct Settings {
     pub locale: String,
     #[serde(default)]
     pub onboarded: bool,
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,
+}
+
+const fn default_close_to_tray() -> bool {
+    true
 }
 
 /// Appearance theme.

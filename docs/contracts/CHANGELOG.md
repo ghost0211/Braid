@@ -78,3 +78,10 @@
   - 本机历史会话扫描统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
   - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
   - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。
+
+## v1.7 · 2026-12-07 · WP-54（兼容追加）
+
+- `Settings` 追加 `closeToTray: boolean`（Rust `close_to_tray: bool`）。旧设置缺省为 `true`，Windows 主窗口关闭后可在系统托盘继续运行任务。
+- 新增 `app_exit() -> ()`（TS `appExit()`）。文件菜单与托盘的显式退出经由应用原有的优雅停机流程。
+- 托盘向主窗口发出 `braid://tray-action`，载荷为 `newTask` 或 `checkUpdates`。
+- 涉及 `braid-protocol`、`protocol-ts`、`braid-store`、Tauri 桥接与前端 IPC mock。

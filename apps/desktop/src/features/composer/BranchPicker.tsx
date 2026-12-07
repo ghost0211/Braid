@@ -194,11 +194,17 @@ export function BranchPicker({
             type="button"
             className="prompt-ghost-trigger prompt-branch-trigger"
             data-worktree-base={worktree ? "true" : undefined}
-            aria-label={`选择分支，当前 ${displayLabel}`}
+            aria-label={
+              worktree
+                ? `选择 Worktree 基线分支，基于 ${displayLabel}`
+                : `选择分支，当前 ${displayLabel}`
+            }
             disabled={disabled}
           >
             <GitBranch size={13} aria-hidden="true" />
-            <span className="prompt-branch-label">{displayLabel}</span>
+            <span className="prompt-branch-label">
+              {worktree ? `基于 ${displayLabel}` : displayLabel}
+            </span>
             {branchList?.isDirty && !worktree && (
               <span className="prompt-branch-dirty-dot" aria-hidden="true" />
             )}
@@ -221,6 +227,13 @@ export function BranchPicker({
       >
         {mode === "list" ? (
           <div className="branch-picker-panel">
+            {worktree && (
+              <div className="branch-picker-worktree-hint" role="status">
+                将基于 <code>{displayLabel}</code> 创建独立
+                Worktree，原目录保持在当前分支。
+              </div>
+            )}
+
             <div className="branch-picker-search-row">
               <Search
                 size={14}
@@ -245,12 +258,6 @@ export function BranchPicker({
                 />
               )}
             </div>
-
-            {worktree && (
-              <div className="branch-picker-worktree-hint" role="status">
-                Worktree 将基于 <code>{displayLabel}</code> 创建
-              </div>
-            )}
 
             <div className="branch-picker-section-title">
               {worktree ? "选择基线分支" : "分支"}

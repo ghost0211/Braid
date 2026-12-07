@@ -12,6 +12,15 @@ import type { ComponentProps, ReactNode } from "react";
 /** Radix menu primitives with portalled, themed content. */
 export const DropdownMenu = {
   ...RadixDropdownMenu,
+  Item: ({
+    className,
+    ...props
+  }: ComponentProps<typeof RadixDropdownMenu.Item>) => (
+    <RadixDropdownMenu.Item
+      {...props}
+      className={clsx("ui-menu-item", className)}
+    />
+  ),
   Content: ({
     className,
     sideOffset = 4,
@@ -29,6 +38,15 @@ export const DropdownMenu = {
 
 export const ContextMenu = {
   ...RadixContextMenu,
+  Item: ({
+    className,
+    ...props
+  }: ComponentProps<typeof RadixContextMenu.Item>) => (
+    <RadixContextMenu.Item
+      {...props}
+      className={clsx("ui-menu-item", className)}
+    />
+  ),
   Content: ({
     className,
     ...props
