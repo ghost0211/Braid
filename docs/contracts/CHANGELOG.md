@@ -137,3 +137,7 @@
 - **新增 DTO**：`EditAndResendInput` 包含 `taskId`、目标 `TurnStarted` 的 `targetSeq`、替换内容 `content` 和默认值为 `false` 的 `revertFiles`。
 - **新增 IPC**：`task_edit_and_resend(input: EditAndResendInput) -> Task`，前端方法为 `taskEditAndResend`。返回原地回退后继续的任务，或保留历史并归档源会话后建立的分支任务。
 - **影响范围**：WP-62 的协议生成、存储、核心会话、Provider、Tauri IPC 和桌面端 mock。
+
+## v1.11 · 2026-12-07 · WP-63（兼容追加）
+
+`TaskPatch` 末尾新增可选的 `approvalPolicy`，支持已有会话切换审批策略。省略或传入 `null` 时沿用已保存的策略。同步影响 `braid-core`、`braid-store`、生成的 TypeScript 类型与桌面 mock。沿用现有 SQLite 列。

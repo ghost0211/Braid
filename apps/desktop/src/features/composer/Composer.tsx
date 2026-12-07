@@ -1,7 +1,19 @@
-import type { Effort, ModelInfo, SlashCommand, Task } from "@braid/protocol-ts";
-import { Clock3, Pencil, X } from "lucide-react";
+import type {
+  ApprovalPolicy,
+  Effort,
+  ModelInfo,
+  SlashCommand,
+  Task,
+} from "@braid/protocol-ts";
+import { Check, Clock3, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, IconButton, Tooltip, toast } from "../../components/ui";
+import {
+  Button,
+  DropdownMenu,
+  IconButton,
+  Tooltip,
+  toast,
+} from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -19,6 +31,7 @@ import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
   alignEffortForModel,
   approvalLabels,
+  approvalOptions,
   useProviderCommands,
   useProviderModels,
 } from "./options";
@@ -43,6 +56,7 @@ function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
       submitLabel="保存排队消息"
       kind="edit"
       workspaceId={workspaceId}
+      cwd={task.cwd}
       imageSupport={imageSupport}
       commands={commands}
       draft={draft}
@@ -80,6 +94,7 @@ function TaskComposer({ task }: { task: Task }) {
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
   const [changingModel, setChangingModel] = useState(false);
+  const [changingPolicy, setChangingPolicy] = useState(false);
   const [pendingEffort, setPendingEffort] = useState<{
     base: Effort | null;
     value: Effort | null;
@@ -87,16 +102,28 @@ function TaskComposer({ task }: { task: Task }) {
   const canSend = canPrompt(task.status);
   const running = !canSend;
   const editable = !task.archived;
+  const canSwitchPolicy =
+    canSend &&
+    editable &&
+    !changingPolicy &&
+    !changingModel &&
+    pendingEffort === null &&
+    !queue?.sendingId;
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&
     models.length > 0 &&
     canSend &&
     !task.archived &&
+    !changingPolicy &&
     !changingModel &&
     !queue?.sendingId;
   const pickerDisabled =
-    !canSend || task.archived || changingModel || Boolean(queue?.sendingId);
+    !canSend ||
+    task.archived ||
+    changingModel ||
+    changingPolicy ||
+    Boolean(queue?.sendingId);
 
   const activeEffort =
     pendingEffort !== null && pendingEffort.base === task.effort
@@ -152,6 +179,20 @@ function TaskComposer({ task }: { task: Task }) {
     }
   }
 
+  async function handleSelectPolicy(policy: ApprovalPolicy) {
+    if (!canSwitchPolicy || policy === task.approvalPolicy) return;
+    setChangingPolicy(true);
+    try {
+      await useTasksStore
+        .getState()
+        .update(task.id, { approvalPolicy: policy });
+    } catch (failure) {
+      toast(`无法切换权限策略。${promptError(failure)}`, "error");
+    } finally {
+      setChangingPolicy(false);
+    }
+  }
+
   function submit(next: PromptDraft) {
     if (useQueueStore.getState().enqueue(task.id, next))
       useDraftsStore.getState().clear(task.id, next);
@@ -174,7 +215,9 @@ function TaskComposer({ task }: { task: Task }) {
                   title={item.draft.text.trim()}
                 >
                   {item.draft.text.trim() ||
-                    item.draft.images.map(({ name }) => name).join("、")}
+                    [...item.draft.images, ...(item.draft.files ?? [])]
+                      .map(({ name }) => name)
+                      .join("、")}
                 </span>
                 {queue.sendingId === item.id ? (
                   <span>发送中…</span>
@@ -244,10 +287,11 @@ function TaskComposer({ task }: { task: Task }) {
         draft={draft}
         update={(change) => useDraftsStore.getState().update(task.id, change)}
         workspaceId={isScratch ? null : task.workspaceId}
+        cwd={task.cwd}
         imageSupport={imageSupport}
         commands={commands}
         commandsPending={commandsPending}
-        disabled={!editable || changingModel}
+        disabled={!editable || changingModel || changingPolicy}
         onSubmit={submit}
         onStop={
           running
@@ -263,24 +307,58 @@ function TaskComposer({ task }: { task: Task }) {
             : undefined
         }
         leftControls={
-          <Tooltip
-            content={
-              task.approvalPolicy === "fullAuto"
-                ? "全自动模式：所有操作将自动执行（创建会话时设定）"
-                : `审批策略：${policyLabel}（创建会话时设定）`
-            }
-            side="top"
-          >
-            <span
-              className="prompt-ghost-text prompt-policy-label"
-              data-policy={task.approvalPolicy}
+          <DropdownMenu.Root>
+            <Tooltip
+              content={
+                task.archived
+                  ? "归档会话无法切换审批策略"
+                  : !canSend || queue?.sendingId
+                    ? "等待当前轮次结束或停止后可切换审批策略"
+                    : task.approvalPolicy === "fullAuto"
+                      ? "全自动模式：所有操作将自动执行"
+                      : `审批策略：${policyLabel}`
+              }
+              side="top"
             >
-              {task.approvalPolicy === "fullAuto" && (
-                <span className="prompt-policy-dot" aria-hidden="true" />
-              )}
-              {policyLabel}
-            </span>
-          </Tooltip>
+              <span className="prompt-policy-control">
+                <DropdownMenu.Trigger asChild>
+                  <button
+                    type="button"
+                    className="prompt-ghost-trigger prompt-policy-trigger"
+                    data-policy={task.approvalPolicy}
+                    aria-label="审批策略"
+                    disabled={!canSwitchPolicy}
+                  >
+                    {task.approvalPolicy === "fullAuto" && (
+                      <span className="prompt-policy-dot" aria-hidden="true" />
+                    )}
+                    {policyLabel}
+                  </button>
+                </DropdownMenu.Trigger>
+              </span>
+            </Tooltip>
+            <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+              <DropdownMenu.Label className="ui-menu-label">
+                审批策略
+              </DropdownMenu.Label>
+              {approvalOptions.map((option) => (
+                <DropdownMenu.Item
+                  key={option.value}
+                  data-danger={option.value === "fullAuto" || undefined}
+                  onSelect={() => void handleSelectPolicy(option.value)}
+                >
+                  <span>{option.label}</span>
+                  {option.value === task.approvalPolicy && (
+                    <Check
+                      size={14}
+                      className="prompt-menu-check"
+                      aria-hidden="true"
+                    />
+                  )}
+                </DropdownMenu.Item>
+              ))}
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
         }
         rightControls={
           <>

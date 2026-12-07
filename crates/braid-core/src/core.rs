@@ -214,14 +214,15 @@ impl BraidCore {
             git.clone(),
             Arc::clone(&event_bus),
         ));
+        let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
         let schedules = Arc::new(ScheduleRunner::new(
             store.clone(),
             Arc::clone(&registry),
             Arc::clone(&event_bus),
             Arc::clone(&sessions),
+            bg_shutdown_rx.clone(),
         ));
 
-        let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
         let mut bg_handles = Vec::with_capacity(4);
 
         // 1. Scheduler wakeup dispatcher: drains admitted FIFO tasks when slots open or limits rise.
@@ -435,6 +436,7 @@ impl BraidCore {
     /// without a live in-memory session as `Disconnected`, persisting and broadcasting the
     /// startup recovery `Notice`. Useful on desktop startup.
     pub async fn recover_interrupted_tasks(&self) -> Result<Vec<Task>> {
+        self.schedules.recover_interrupted_runs().await?;
         self.lifecycle
             .recover_interrupted_tasks(
                 &self.store,
@@ -454,6 +456,7 @@ impl BraidCore {
         for handle in handles {
             let _ = handle.await;
         }
+        self.schedules.join_watchers().await;
         self.sessions.shutdown_all().await;
         self.event_bus.shutdown().await;
     }

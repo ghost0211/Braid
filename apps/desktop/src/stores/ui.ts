@@ -183,6 +183,7 @@ function pruneNavEntries(
 interface UiState {
   view: View;
   selectedTaskId: string | null;
+  pendingScrollTarget: { taskId: string; seq: number; nonce: number } | null;
   newTaskWorkspaceId: string | null;
   settingsCategory: SettingsSection;
   settingsOpenNonce: number;
@@ -203,6 +204,8 @@ interface UiState {
   scheduleDialogOpen: boolean;
   scheduleDialogInitial: ScheduleDialogInitial | null;
   selectTask: (id: string) => void;
+  selectTaskAtSeq: (taskId: string, seq: number) => void;
+  clearPendingScrollTarget: (nonce?: number) => void;
   setView: (v: View) => void;
   openSettings: (category?: SettingsSection) => void;
   openNewTask: (workspaceId?: string | null) => void;
@@ -230,6 +233,7 @@ export const drawerMediaQuery = "(width < 1200px)";
 
 /** Navigation and shell state shared by all feature packages. */
 export const useUiStore = create<UiState>((set, get) => {
+  let scrollNonce = 0;
   function navigateHistory(delta: -1 | 1) {
     const state = get();
     const { tasks, ready } = useTasksStore.getState();
@@ -263,6 +267,7 @@ export const useUiStore = create<UiState>((set, get) => {
     set((current) => ({
       view: target.view,
       selectedTaskId: target.selectedTaskId,
+      pendingScrollTarget: null,
       newTaskWorkspaceId: target.newTaskWorkspaceId,
       sidebarMobileOpen: false,
       rightPanelPayload:
@@ -281,6 +286,7 @@ export const useUiStore = create<UiState>((set, get) => {
   return {
     view: "main",
     selectedTaskId: null,
+    pendingScrollTarget: null,
     newTaskWorkspaceId: null,
     settingsCategory: "general",
     settingsOpenNonce: 0,
@@ -312,6 +318,7 @@ export const useUiStore = create<UiState>((set, get) => {
         useWorkspacesStore.getState().setActiveWorkspace(task.workspaceId);
       set((state) => ({
         selectedTaskId: id,
+        pendingScrollTarget: null,
         view: "main",
         sidebarMobileOpen: false,
         rightPanelPayload:
@@ -331,6 +338,14 @@ export const useUiStore = create<UiState>((set, get) => {
           .getState()
           .update(id, { unread: false })
           .catch(() => toast("无法标记任务为已读", "error"));
+    },
+    selectTaskAtSeq: (taskId, seq) => {
+      get().selectTask(taskId);
+      set({ pendingScrollTarget: { taskId, seq, nonce: ++scrollNonce } });
+    },
+    clearPendingScrollTarget: (nonce) => {
+      if (nonce === undefined || get().pendingScrollTarget?.nonce === nonce)
+        set({ pendingScrollTarget: null });
     },
     setView: (view) =>
       set((state) => {

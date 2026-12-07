@@ -314,6 +314,92 @@ function wp62Event(
   return { taskId: TASK_ID, turnId: "turn-1", seq, ts, event };
 }
 
+test("shows images above the user bubble and copies an external file reference", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  try {
+    seedTranscript([
+      wp62Event(1, {
+        type: "turnStarted",
+        turnId: "turn-1",
+        content: [
+          { text: { text: "请检查截图" } },
+          { image: { mimeType: "image/png", dataBase64: "aW1n" } },
+          { fileRef: { path: "E:/外部资料/规范.txt", range: null } },
+          { fileRef: { path: "docs/local.md", range: null } },
+        ],
+      }),
+    ]);
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={TASK_ID} />
+      </TooltipProvider>,
+    );
+    const article = container.querySelector(".conversation-user-message");
+    expect(article?.firstElementChild?.className).toBe(
+      "conversation-user-images",
+    );
+    expect(article?.querySelector(".conversation-user")?.textContent).toContain(
+      "请检查截图",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "预览图片 图片附件 1" }),
+    );
+    const lightbox = await screen.findByRole("dialog", { name: "图片附件 1" });
+    expect(within(lightbox).getByRole("img").getAttribute("src")).toBe(
+      "data:image/png;base64,aW1n",
+    );
+    fireEvent.keyDown(lightbox, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "规范.txt" }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith("E:/外部资料/规范.txt"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "local.md" }));
+    expect(useUiStore.getState().rightPanelPayload).toEqual({
+      path: "docs/local.md",
+    });
+  } finally {
+    if (originalClipboard)
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
+test("keeps a completed group neutral when a child step fails", () => {
+  const events = makeBaseEvents();
+  const command = events[6].event;
+  if (command.type !== "toolCallUpdated")
+    throw new Error("Missing tool update");
+  command.status = "failed";
+  seedTranscript(events);
+  const { container } = render(
+    <TooltipProvider>
+      <ConversationView taskId={TASK_ID} />
+    </TooltipProvider>,
+  );
+  const group = screen.getByRole("button", { name: /失败 1/ });
+  expect(
+    group.querySelector(".conversation-activity-group-icon svg.lucide-layers"),
+  ).toBeTruthy();
+  expect(group.querySelector("svg.lucide-circle-x")).toBeNull();
+  fireEvent.click(group);
+  expect(
+    container.querySelector(
+      ".conversation-activity-group-body svg.lucide-circle-x",
+    ),
+  ).toBeTruthy();
+});
+
 test("long user bubbles expose an expand control and support clicking the clipped body", () => {
   const user = wp62Event(1, {
     type: "turnStarted",

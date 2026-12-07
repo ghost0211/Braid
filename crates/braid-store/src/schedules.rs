@@ -128,12 +128,9 @@ impl Schedules<'_> {
                          enabled = ?14,
                          notify_mode = ?15,
                          new_chat_each_run = ?16,
-                         last_task_id = ?17,
-                         last_run_at = ?18,
-                         last_run_status = ?19,
-                         next_run_at = ?20,
-                         updated_at = ?21
-                     WHERE id = ?22",
+                         next_run_at = ?17,
+                         updated_at = max(updated_at, ?18)
+                     WHERE id = ?19",
                     params![
                         schedule.title,
                         schedule.prompt,
@@ -151,16 +148,16 @@ impl Schedules<'_> {
                         schedule.enabled,
                         notify_mode,
                         schedule.new_chat_each_run,
-                        schedule.last_task_id,
-                        schedule.last_run_at,
-                        schedule.last_run_status,
                         schedule.next_run_at,
                         schedule.updated_at,
                         schedule.id,
                     ],
                 )?;
                 require_row(changed, "scheduled_task", schedule.id.clone())?;
-                Ok(schedule)
+                get_schedule_in(db, &schedule.id)?.ok_or(crate::StoreError::NotFound {
+                    entity: "scheduled_task",
+                    id: schedule.id,
+                })
             })
             .await
     }
@@ -297,7 +294,73 @@ impl Schedules<'_> {
             .await
     }
 
-    /// Finalizes a run record and updates the owning schedule's `last_task_id` / `last_run_status`.
+    /// Links the dispatched task to a running record without marking it complete.
+    pub async fn attach_run_task(
+        &self,
+        schedule_id: &str,
+        run_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ScheduledTask>> {
+        let schedule_id = schedule_id.to_owned();
+        let run_id = run_id.to_owned();
+        let task_id = task_id.to_owned();
+        self.0
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let changed = tx.execute(
+                    "UPDATE scheduled_task_runs SET task_id = ?1
+                     WHERE id = ?2 AND schedule_id = ?3 AND status = 'running'",
+                    params![task_id, run_id, schedule_id],
+                )?;
+                if changed != 0 {
+                    tx.execute(
+                        "UPDATE scheduled_tasks SET last_task_id = ?1
+                         WHERE id = ?2 AND ?3 = (SELECT id FROM scheduled_task_runs
+                             WHERE schedule_id = ?2 ORDER BY rowid DESC LIMIT 1)",
+                        params![task_id, schedule_id, run_id],
+                    )?;
+                }
+                let schedule = get_schedule_in(&tx, &schedule_id)?;
+                tx.commit()?;
+                Ok(schedule)
+            })
+            .await
+    }
+
+    /// Fails interrupted runs from the previous app process and returns affected schedules.
+    pub async fn fail_stale_running_runs(
+        &self,
+        finished_at: i64,
+        error_message: &str,
+    ) -> Result<Vec<ScheduledTask>> {
+        let error_message = error_message.to_owned();
+        self.0
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let schedules = {
+                    let sql = format!(
+                        "UPDATE scheduled_tasks
+                         SET last_run_status = 'failed', updated_at = max(updated_at, ?1)
+                         WHERE 'running' = (SELECT status FROM scheduled_task_runs
+                             WHERE schedule_id = scheduled_tasks.id ORDER BY rowid DESC LIMIT 1)
+                         RETURNING {SCHEDULE_COLUMNS}"
+                    );
+                    let mut stmt = tx.prepare(&sql)?;
+                    let rows = stmt.query_map([finished_at], map_schedule)?;
+                    rows.collect::<rusqlite::Result<_>>()?
+                };
+                tx.execute(
+                    "UPDATE scheduled_task_runs SET status = 'failed', error = ?1, finished_at = ?2
+                     WHERE status = 'running'",
+                    params![error_message, finished_at],
+                )?;
+                tx.commit()?;
+                Ok(schedules)
+            })
+            .await
+    }
+
+    /// Finalizes a running record and updates the schedule summary for its latest claim.
     pub async fn finish_run(
         &self,
         schedule_id: &str,
@@ -315,22 +378,27 @@ impl Schedules<'_> {
         self.0
             .run(move |db| {
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                tx.execute(
+                let changed = tx.execute(
                     "UPDATE scheduled_task_runs
                      SET task_id = COALESCE(?1, task_id),
                          status = ?2,
                          error = ?3,
                          finished_at = ?4
-                     WHERE id = ?5",
-                    params![task_id, status, error, finished_at, run_id],
+                     WHERE id = ?5 AND schedule_id = ?6 AND status = 'running'",
+                    params![task_id, status, error, finished_at, run_id, schedule_id],
                 )?;
+                if changed == 0 {
+                    tx.commit()?;
+                    return Ok((None, None));
+                }
                 tx.execute(
                     "UPDATE scheduled_tasks
                      SET last_task_id = COALESCE(?1, last_task_id),
                          last_run_status = ?2,
-                         updated_at = ?3
-                     WHERE id = ?4",
-                    params![task_id, status, finished_at, schedule_id],
+                         updated_at = max(updated_at, ?3)
+                     WHERE id = ?4 AND ?5 = (SELECT id FROM scheduled_task_runs
+                         WHERE schedule_id = ?4 ORDER BY rowid DESC LIMIT 1)",
+                    params![task_id, status, finished_at, schedule_id, run_id],
                 )?;
                 let schedule = get_schedule_in(&tx, &schedule_id)?;
                 let run = get_run_in(&tx, &run_id)?;

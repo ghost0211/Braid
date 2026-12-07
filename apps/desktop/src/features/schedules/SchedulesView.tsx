@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   CalendarClock,
   CheckCircle2,
+  CircleSlash,
   ClipboardList,
   Clock,
   FileDiff,
@@ -84,6 +85,14 @@ function RunStatusBadge({ status }: { status: string }) {
       <span className="schedule-run-status" data-status="failed">
         <XCircle size={12} aria-hidden="true" />
         <span>失败</span>
+      </span>
+    );
+  }
+  if (status === "cancelled") {
+    return (
+      <span className="schedule-run-status" data-status="cancelled">
+        <CircleSlash size={12} aria-hidden="true" />
+        <span>已取消</span>
       </span>
     );
   }

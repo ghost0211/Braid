@@ -20,16 +20,25 @@ import {
 } from "react";
 import {
   Chip,
+  Dialog,
   DropdownMenu,
   IconButton,
   Textarea,
   Tooltip,
 } from "../../components/ui";
 import { useSettingsStore } from "../../stores/settings";
-import { isScratchWorkspace } from "../../stores/workspaces";
-import { droppedFilePath, readImage } from "./attachments";
 import {
-  fileMention,
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import {
+  droppedFilePath,
+  fileAttachment,
+  pickFilePaths,
+  readImage,
+} from "./attachments";
+import {
+  type FileAttachment,
   findFileMentions,
   hasPrompt,
   type ImageAttachment,
@@ -42,6 +51,7 @@ interface PromptEditorProps {
   draft: PromptDraft;
   update: (change: (draft: PromptDraft) => PromptDraft) => void;
   workspaceId: WorkspaceId | null;
+  cwd?: string;
   imageSupport: boolean;
   commands?: readonly SlashCommand[];
   commandsPending?: boolean;
@@ -58,6 +68,40 @@ interface PromptEditorProps {
   onStop?: () => void;
 }
 
+type PreviewImage = Pick<ImageAttachment, "mimeType" | "dataBase64">;
+
+/** A thumbnail and its keyboard-accessible full-size image preview. */
+export function ImageAttachmentPreview({
+  image,
+  name,
+}: {
+  image: PreviewImage;
+  name: string;
+}) {
+  const src = `data:${image.mimeType};base64,${image.dataBase64}`;
+  return (
+    <Dialog.Root>
+      <Dialog.Trigger asChild>
+        <button
+          type="button"
+          className="prompt-image-thumbnail"
+          aria-label={`预览图片 ${name}`}
+          title={name}
+        >
+          <img src={src} alt="" />
+        </button>
+      </Dialog.Trigger>
+      <Dialog.Content
+        className="prompt-image-preview"
+        aria-describedby={undefined}
+      >
+        <Dialog.Title>{name}</Dialog.Title>
+        <img src={src} alt={name} />
+      </Dialog.Content>
+    </Dialog.Root>
+  );
+}
+
 const noCommands: readonly SlashCommand[] = [];
 
 function isFileDrag(event: DragEvent) {
@@ -68,6 +112,7 @@ export function PromptEditor({
   draft,
   update,
   workspaceId,
+  cwd,
   imageSupport,
   commands = noCommands,
   commandsPending = false,
@@ -99,6 +144,11 @@ export function PromptEditor({
   const listId = useId();
   const noticeId = useId();
   const isScratch = isScratchWorkspace(workspaceId);
+  const workspacePath = useWorkspacesStore(
+    (state) =>
+      state.workspaces.find((workspace) => workspace.id === workspaceId)?.path,
+  );
+  const attachmentRoot = isScratch ? undefined : (cwd ?? workspacePath);
   const trigger =
     focused && !dismissed && !readOnly && !composing
       ? suggestionAt(draft.text, caret)
@@ -139,6 +189,44 @@ export function PromptEditor({
         ?.scrollIntoView?.({ block: "nearest" });
   }, [expanded, listId, selected, options.length]);
 
+  function appendAttachments(
+    files: FileAttachment[],
+    images: ImageAttachment[] = [],
+  ) {
+    if (!files.length && !images.length) return;
+    update((current) => {
+      const paths = new Set(current.files?.map(({ path }) => path));
+      const added = files.filter(({ path }) => {
+        if (paths.has(path)) return false;
+        paths.add(path);
+        return true;
+      });
+      return {
+        ...current,
+        images: [...current.images, ...images],
+        files: [...(current.files ?? []), ...added],
+      };
+    });
+  }
+
+  async function addPickedFiles() {
+    if (readOnly) return;
+    pendingFiles.current += 1;
+    setFileCount(pendingFiles.current);
+    try {
+      const paths = await pickFilePaths();
+      appendAttachments(
+        paths.map((path) => fileAttachment(path, attachmentRoot)),
+      );
+      setNotice("");
+    } catch (failure) {
+      setNotice(`无法添加文件。${promptError(failure)}`);
+    } finally {
+      pendingFiles.current -= 1;
+      setFileCount(pendingFiles.current);
+    }
+  }
+
   async function addFiles(files: File[]) {
     if (!files.length || readOnly) return;
     pendingFiles.current += 1;
@@ -147,30 +235,25 @@ export function PromptEditor({
       files.map(async (file) => {
         if (!file.type.startsWith("image/")) {
           if (isScratch || !workspaceId) {
-            throw new Error("无项目会话不支持引用工作区文件，请先选择项目。");
+            throw new Error("请通过「添加文件附件」选择本地文件。");
           }
-          return { path: await droppedFilePath(workspaceId, file) };
+          return {
+            file: fileAttachment(await droppedFilePath(workspaceId, file)),
+          };
         }
         if (!imageSupport) throw new Error("当前 Provider 不支持图片附件。");
         return { image: await readImage(file) };
       }),
     );
-    const paths: string[] = [];
+    const attachments: FileAttachment[] = [];
     const images: ImageAttachment[] = [];
     const errors = new Set<string>();
     for (const result of results) {
       if (result.status === "rejected") errors.add(promptError(result.reason));
       else if (result.value.image) images.push(result.value.image);
-      else paths.push(fileMention(result.value.path));
+      else attachments.push(result.value.file);
     }
-    if (paths.length || images.length) {
-      update(({ text, images: previous }) => ({
-        text: paths.length
-          ? `${text}${text && !/\s$/.test(text) ? " " : ""}${paths.join(" ")} `
-          : text,
-        images: [...previous, ...images],
-      }));
-    }
+    appendAttachments(attachments, images);
     setNotice([...errors].join(" "));
     pendingFiles.current -= 1;
     setFileCount(pendingFiles.current);
@@ -323,7 +406,9 @@ export function PromptEditor({
       className={clsx("prompt-editor", `prompt-editor--${kind}`)}
       ref={editor}
     >
-      {(mentions.length > 0 || draft.images.length > 0) && (
+      {(mentions.length > 0 ||
+        draft.images.length > 0 ||
+        Boolean(draft.files?.length)) && (
         <div className="prompt-attachments">
           {mentions.map(({ path, start, end }) => (
             <Chip key={start} className="prompt-attachment" title={path}>
@@ -343,23 +428,41 @@ export function PromptEditor({
               </IconButton>
             </Chip>
           ))}
-          {draft.images.map(({ id, name }) => (
-            <Chip key={id} className="prompt-attachment" title={name}>
-              <Image size={12} /> <span>{name}</span>
+          {draft.files?.map(({ id, path, name }) => (
+            <Chip key={id} className="prompt-attachment" title={path}>
+              <FileIcon size={12} /> <span>{name}</span>
               <IconButton
-                label={`移除图片 ${name}`}
+                label={`移除文件 ${name}`}
+                disabled={readOnly}
+                onClick={() =>
+                  update((current) => ({
+                    ...current,
+                    files: current.files?.filter((file) => file.id !== id),
+                  }))
+                }
+              >
+                <X size={12} />
+              </IconButton>
+            </Chip>
+          ))}
+          {draft.images.map((image) => (
+            <div key={image.id} className="prompt-image-attachment">
+              <ImageAttachmentPreview image={image} name={image.name} />
+              <IconButton
+                className="prompt-image-remove"
+                label={`移除图片 ${image.name}`}
                 disabled={readOnly}
                 onClick={() => {
                   setNotice("");
                   update((current) => ({
                     ...current,
-                    images: current.images.filter((image) => image.id !== id),
+                    images: current.images.filter(({ id }) => id !== image.id),
                   }));
                 }}
               >
                 <X size={12} />
               </IconButton>
-            </Chip>
+            </div>
           ))}
         </div>
       )}
@@ -422,43 +525,48 @@ export function PromptEditor({
               event.currentTarget.value = "";
             }}
           />
-          {kind !== "edit" && (
-            <DropdownMenu.Root>
-              <Tooltip content="添加附件或 @ 引用文件" side="top">
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="prompt-plus-btn"
-                    aria-label="添加附件或引用文件"
-                    disabled={readOnly}
-                  >
-                    <Plus size={16} />
-                  </button>
-                </DropdownMenu.Trigger>
-              </Tooltip>
-              <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+          <DropdownMenu.Root>
+            <Tooltip content="添加附件或 @ 引用文件" side="top">
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
+                  className="prompt-plus-btn"
+                  aria-label="添加附件或引用文件"
+                  disabled={readOnly}
+                >
+                  <Plus size={16} />
+                </button>
+              </DropdownMenu.Trigger>
+            </Tooltip>
+            <DropdownMenu.Content align="start" side="top" sideOffset={8}>
+              <DropdownMenu.Item
+                className="ui-menu-item"
+                onSelect={() => {
+                  if (imageSupport) picker.current?.click();
+                  else setNotice("当前 Provider 不支持图片附件。");
+                }}
+              >
+                <Image size={14} />
+                添加图片附件
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                className="ui-menu-item"
+                onSelect={() => void addPickedFiles()}
+              >
+                <FileIcon size={14} />
+                添加文件附件
+              </DropdownMenu.Item>
+              {!isScratch && (
                 <DropdownMenu.Item
                   className="ui-menu-item"
-                  onSelect={() => {
-                    if (imageSupport) picker.current?.click();
-                    else setNotice("当前 Provider 不支持图片附件。");
-                  }}
+                  onSelect={insertFileTrigger}
                 >
-                  <Image size={14} />
-                  添加图片附件
+                  <AtSign size={14} />
+                  引用工作区文件 (@)
                 </DropdownMenu.Item>
-                {!isScratch && (
-                  <DropdownMenu.Item
-                    className="ui-menu-item"
-                    onSelect={insertFileTrigger}
-                  >
-                    <AtSign size={14} />
-                    引用工作区文件 (@)
-                  </DropdownMenu.Item>
-                )}
-              </DropdownMenu.Content>
-            </DropdownMenu.Root>
-          )}
+              )}
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
           {leftControls ?? controls}
         </div>
 

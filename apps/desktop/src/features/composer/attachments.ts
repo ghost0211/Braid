@@ -1,7 +1,48 @@
 import type { WorkspaceId } from "@braid/protocol-ts";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ulid } from "ulid";
-import { api } from "../../lib/ipc";
-import type { ImageAttachment } from "./prompt";
+import { api, isMockApi } from "../../lib/ipc";
+import {
+  type FileAttachment,
+  type ImageAttachment,
+  relativePath,
+} from "./prompt";
+
+/** Builds a path reference without opening the file. */
+export function attachmentPath(path: string, cwd?: string): string {
+  const normalized = path.replaceAll("\\", "/");
+  const root = cwd?.replaceAll("\\", "/").replace(/\/+$/, "");
+  const windows = Boolean(root && /^(?:[a-z]:|\/\/)/i.test(root));
+  const comparable = windows ? normalized.toLowerCase() : normalized;
+  const prefix =
+    root === undefined ? undefined : `${windows ? root.toLowerCase() : root}/`;
+  const relative =
+    prefix && comparable.startsWith(prefix)
+      ? relativePath(normalized.slice(prefix.length))
+      : undefined;
+  return relative ?? normalized;
+}
+
+export function fileAttachment(path: string, cwd?: string): FileAttachment {
+  const normalized = attachmentPath(path, cwd);
+  return {
+    id: ulid(),
+    path: normalized,
+    name: normalized.split("/").at(-1) || normalized,
+  };
+}
+
+/** Uses the desktop dialog to select paths without granting file-content access. */
+export async function pickFilePaths(): Promise<string[]> {
+  if (!isMockApi && isTauri()) {
+    const paths = await invoke<string | string[] | null>("plugin:dialog|open", {
+      options: { directory: false, multiple: true, title: "添加文件附件" },
+    });
+    return typeof paths === "string" ? [paths] : (paths ?? []);
+  }
+  const path = window.prompt("输入文件路径")?.trim();
+  return path ? [path] : [];
+}
 
 export function readImage(file: File): Promise<ImageAttachment> {
   return new Promise((resolve, reject) => {

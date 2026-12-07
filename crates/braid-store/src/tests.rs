@@ -222,6 +222,7 @@ async fn task_crud_filters_and_runtime_patch() -> Result<()> {
         pinned: None,
         archived: None,
         unread: None,
+        approval_policy: None,
     };
     assert_eq!(repo.update(&target.id, empty_patch.clone()).await?, target);
     let updated = repo
@@ -232,6 +233,7 @@ async fn task_crud_filters_and_runtime_patch() -> Result<()> {
                 pinned: Some(true),
                 archived: Some(true),
                 unread: Some(false),
+                approval_policy: None,
             },
         )
         .await?;

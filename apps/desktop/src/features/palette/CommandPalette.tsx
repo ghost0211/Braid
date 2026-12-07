@@ -79,7 +79,10 @@ export function CommandPalette() {
   const indexedTitles = new Set(
     content?.hits.filter(({ seq }) => seq === null).map(({ taskId }) => taskId),
   );
-  const messages = content?.hits.filter(({ seq }) => seq !== null) ?? [];
+  const messages =
+    content?.hits.flatMap((hit) =>
+      hit.seq === null ? [] : [{ ...hit, seq: hit.seq }],
+    ) ?? [];
   const show = (category: typeof scope) =>
     scope === category || scope === "all";
   const recentOrder = new Map(recent.map((id, index) => [id, index]));
@@ -169,7 +172,11 @@ export function CommandPalette() {
                     key={`${hit.taskId}:${hit.seq}`}
                     value={`message:${hit.taskId}:${hit.seq}`}
                     onSelect={() =>
-                      run(() => useUiStore.getState().selectTask(hit.taskId))
+                      run(() =>
+                        useUiStore
+                          .getState()
+                          .selectTaskAtSeq(hit.taskId, hit.seq),
+                      )
                     }
                   >
                     <MessageSquare size={14} aria-hidden="true" />

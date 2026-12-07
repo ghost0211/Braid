@@ -68,8 +68,10 @@ const stepItems: readonly { id: Step; title: string; subtitle: string }[] = [
 const providerOrder: Record<string, number> = {
   agy: 0,
   codex: 1,
-  claude: 2,
-  mock: 3,
+  opencode: 2,
+  pi: 3,
+  claude: 4,
+  mock: 5,
 };
 
 const themeChoices: readonly {
@@ -175,7 +177,7 @@ export function OnboardingView() {
   const setTheme = useSettingsStore((state) => state.setTheme);
   const setDensity = useSettingsStore((state) => state.setDensity);
   const saveSettings = useSettingsStore((state) => state.save);
-  const setView = useUiStore((state) => state.setView);
+  const openNewTask = useUiStore((state) => state.openNewTask);
 
   const sortedProviders = useMemo(() => sortProviders(providers), [providers]);
   const readyProviders = useMemo(
@@ -329,7 +331,7 @@ export function OnboardingView() {
         onboarded: true,
         defaultProvider: selectedProvider,
       });
-      setView("newTask");
+      openNewTask();
       toast("初始配置已完成，可以开始新建任务");
     } catch (error) {
       reportError(error);
@@ -605,7 +607,7 @@ export function OnboardingView() {
                 </div>
                 {workspaces.length === 0 ? (
                   <p className="onboarding-empty-ws">
-                    还没有工作区，请先添加至少一个项目目录。
+                    稍后也可以从侧栏添加工作区。
                   </p>
                 ) : (
                   <ul className="onboarding-ws-list">
@@ -790,14 +792,19 @@ export function OnboardingView() {
               </Button>
             )}
             {step === 2 && (
-              <Button
-                variant="primary"
-                disabled={workspaces.length === 0}
-                onClick={() => setStep(3)}
-              >
-                下一步
-                <ArrowRight size={14} aria-hidden="true" />
-              </Button>
+              <>
+                {workspaces.length === 0 && (
+                  <Button onClick={() => setStep(3)}>跳过，先自由对话</Button>
+                )}
+                <Button
+                  variant="primary"
+                  disabled={workspaces.length === 0}
+                  onClick={() => setStep(3)}
+                >
+                  下一步
+                  <ArrowRight size={14} aria-hidden="true" />
+                </Button>
+              </>
             )}
             {step === 3 && (
               <Button

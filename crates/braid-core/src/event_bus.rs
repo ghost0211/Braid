@@ -755,6 +755,7 @@ impl WorkerContext {
                                 pinned: None,
                                 archived: None,
                                 unread: None,
+                                approval_policy: None,
                             },
                         )
                         .await
@@ -1046,6 +1047,7 @@ impl WorkerContext {
                         pinned: None,
                         archived: None,
                         unread: None,
+                        approval_policy: None,
                     },
                 )
                 .await;
@@ -1475,6 +1477,7 @@ mod tests {
                     pinned: None,
                     archived: None,
                     unread: None,
+                    approval_policy: None,
                 },
             )
             .await

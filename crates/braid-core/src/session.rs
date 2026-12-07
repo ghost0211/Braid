@@ -353,6 +353,7 @@ impl SessionManager {
                     pinned: None,
                     archived: Some(true),
                     unread: None,
+                    approval_policy: None,
                 },
             )
             .await;
@@ -803,11 +804,23 @@ impl SessionManager {
     /// disconnected or cold sessions via `Provider::resume` (or fallback `start` with context summary),
     /// and queueing when concurrency limits are reached.
     pub async fn prompt(&self, task_id: &str, content: Vec<ContentBlock>) -> Result<TurnId> {
+        let (turn_id, _) = self.prompt_with_cursor(task_id, content).await?;
+        Ok(turn_id)
+    }
+
+    /// Dispatches a prompt and returns its turn ID and the preceding event cursor.
+    pub(crate) async fn prompt_with_cursor(
+        &self,
+        task_id: &str,
+        content: Vec<ContentBlock>,
+    ) -> Result<(TurnId, u64)> {
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
-        self.prompt_locked(task, content).await
+        let after_seq = task.last_event_seq;
+        let turn_id = self.prompt_locked(task, content).await?;
+        Ok((turn_id, after_seq))
     }
 
     async fn prompt_locked(&self, mut task: Task, content: Vec<ContentBlock>) -> Result<TurnId> {
@@ -1105,16 +1118,59 @@ impl SessionManager {
 
     /// Applies an IPC metadata patch to a task and broadcasts [`crate::CoreEvent::TaskUpdated`].
     pub async fn update_task(&self, task_id: &str, patch: TaskPatch) -> Result<Task> {
+        let task_lock = patch
+            .approval_policy
+            .as_ref()
+            .map(|_| self.task_lock(task_id));
+        let _guard = match &task_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let switching_policy = if let Some(policy) = &patch.approval_policy {
+            let task = self.get_task(task_id).await?;
+            let changing = policy != &task.approval_policy;
+            if changing && task_is_active(&task.status) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "任务运行中暂不可修改权限策略，请等待当前轮次结束或停止后再切换",
+                ));
+            }
+            changing
+        } else {
+            false
+        };
         let archiving = patch.archived == Some(true);
         if patch.title.is_some() {
             self.event_bus.mark_explicit_title(task_id);
         }
-        let updated = self
+        let mut updated = self
             .store
             .tasks()
             .update(task_id, patch)
             .await
             .map_err(map_store_error)?;
+        if switching_policy {
+            let old_session = self.sessions.write().remove(task_id);
+            if let Some(session) = old_session {
+                if let Err(err) = session.shutdown().await {
+                    warn!(task_id, error = %err, "Failed to shut down session after approval policy change");
+                }
+                if updated.provider_session_id.is_some() {
+                    updated = self
+                        .store
+                        .tasks()
+                        .update_runtime(
+                            task_id,
+                            TaskRuntimePatch {
+                                status: Some(TaskStatus::Disconnected),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(map_store_error)?;
+                }
+            }
+        }
         if archiving && let Some(wt) = &updated.worktree {
             let _ = self
                 .event_bus
@@ -1908,6 +1964,7 @@ impl SessionManager {
                         pinned: None,
                         archived: None,
                         unread: None,
+                        approval_policy: None,
                     },
                 )
                 .await
@@ -2287,6 +2344,55 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn approval_policy_change_closes_hot_session_and_resumes_with_new_policy() {
+        let (_dir, core, provider, workspace_id) = setup_test_core().await;
+        let task = create_edit_task(&core, workspace_id, "codex").await;
+        let patch = |approval_policy| TaskPatch {
+            title: None,
+            pinned: None,
+            archived: None,
+            unread: None,
+            approval_policy: Some(approval_policy),
+        };
+
+        let updated = core
+            .task_update(&task.id, patch(ApprovalPolicy::FullAuto))
+            .await
+            .unwrap();
+        assert_eq!(updated.status, TaskStatus::Disconnected);
+        assert_eq!(updated.provider_session_id, task.provider_session_id);
+        assert_eq!(updated.approval_policy, ApprovalPolicy::FullAuto);
+        assert_eq!(
+            provider.shutdowns.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+
+        let turn_id = core
+            .task_prompt(&task.id, prompt_text("继续"))
+            .await
+            .unwrap();
+        assert_eq!(
+            provider.setup.lock().as_ref().unwrap().approval_policy,
+            ApprovalPolicy::FullAuto
+        );
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().provider_session_id,
+            task.provider_session_id
+        );
+        let conflict = core
+            .task_update(&task.id, patch(ApprovalPolicy::AutoEdit))
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.code, BraidError::CONFLICT);
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().approval_policy,
+            ApprovalPolicy::FullAuto
+        );
+        finish_prompt(&core, &provider, &task, &turn_id).await;
+        core.shutdown().await;
     }
 
     #[tokio::test]
@@ -2728,6 +2834,7 @@ mod tests {
                     pinned: None,
                     archived: None,
                     unread: None,
+                    approval_policy: None,
                 },
             )
             .await

@@ -1,4 +1,5 @@
 import type {
+  ContentBlock,
   ConversationDensity,
   FileChangeKind,
   FileLocation,
@@ -30,7 +31,6 @@ import {
   FileX2,
   GitFork,
   Globe2,
-  Image as ImageIcon,
   Info,
   Layers,
   ListChecks,
@@ -92,6 +92,9 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
+import { attachmentPath } from "../composer/attachments";
+import { ImageAttachmentPreview } from "../composer/PromptEditor";
+import { relativePath } from "../composer/prompt";
 import {
   buildConversationRows,
   type ConversationRow,
@@ -139,6 +142,7 @@ interface RestoreSnapshot extends ScrollSnapshot {
 const taskScrollPositions = new Map<string, ScrollSnapshot>();
 const FOLLOW_THRESHOLD_PX = 80;
 const COPY_CONFIRM_MS = 900;
+const SEARCH_HIGHLIGHT_MS = 1800;
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
@@ -207,6 +211,21 @@ function formatTokenCount(value: number): string {
   return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1)}k`;
 }
 
+function matchesSearchSeq(
+  item: TranscriptItem,
+  seq: number | undefined,
+): boolean {
+  return seq !== undefined && (item.seq === seq || item.firstSeq === seq);
+}
+
+function groupCoversSearchSeq(row: ConversationRow, seq: number): boolean {
+  return (
+    row.grouped &&
+    row.items.some((item) => (item.firstSeq ?? item.seq) <= seq) &&
+    row.items.some((item) => item.seq >= seq)
+  );
+}
+
 function rowEstimate(
   row: ConversationRow | undefined,
   density: ConversationDensity,
@@ -218,7 +237,7 @@ function rowEstimate(
   const detailed = density === "detailed";
   switch (item.kind) {
     case "user":
-      return 76;
+      return item.content.some((block) => "image" in block) ? 152 : 76;
     case "agent":
       // Most streamed messages are one or two lines; dynamic measurement
       // corrects unusually long Markdown after it mounts.
@@ -246,16 +265,25 @@ function rowEstimate(
 function CopyMessageButton({
   text,
   agent = false,
+  image,
 }: {
   text: string;
   agent?: boolean;
+  image?: UserImage;
 }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(text);
+      if (image) {
+        const png = imageForClipboard(image);
+        await navigator.clipboard.write([
+          new ClipboardItem({ "image/png": png }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
       toast("已复制消息");
       setCopied(true);
       window.clearTimeout(timer.current);
@@ -282,88 +310,108 @@ function CopyMessageButton({
 }
 
 function UserContent({
-  item,
+  text,
   openFiles,
   openExternal,
 }: {
-  item: TranscriptUserItem;
+  text: string;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
-  const [textBlocks, attachments] = useMemo(() => {
-    const text: string[] = [];
-    const other: TranscriptUserItem["content"] = [];
-    for (const block of item.content) {
-      if ("text" in block) text.push(block.text.text);
-      else other.push(block);
-    }
-    return [text.join("\n"), other] as const;
-  }, [item.content]);
-
+  let offset = 0;
   return (
-    <>
-      <div className="conversation-user-text">
-        {(() => {
-          let offset = 0;
-          return textBlocks.split(/(@[^\s，。；、]+)/g).map((segment) => {
-            const key = `${offset}:${segment}`;
-            offset += segment.length;
-            return segment.startsWith("@") ? (
-              <button
-                type="button"
-                className="conversation-user-path"
-                key={key}
-                title={`${segment.slice(1)}（Ctrl+点击在编辑器中打开）`}
-                onClick={(event) => {
-                  const path = segment.slice(1);
-                  if (event.ctrlKey || event.metaKey) openExternal(path);
-                  else openFiles(path);
-                }}
-              >
-                {segment}
-              </button>
-            ) : (
-              <span key={key}>{segment}</span>
-            );
-          });
-        })()}
-      </div>
-      {attachments.length > 0 && (
-        <div className="conversation-attachments">
-          {attachments.map((block) =>
-            "fileRef" in block ? (
-              <button
-                type="button"
-                className="conversation-attachment"
-                key={`file:${block.fileRef.path}:${block.fileRef.range?.join("-") ?? ""}`}
-                title={`${block.fileRef.path}（Ctrl+点击在编辑器中打开）`}
-                onClick={(event) => {
-                  if (event.ctrlKey || event.metaKey)
-                    openExternal(block.fileRef.path);
-                  else openFiles(block.fileRef.path);
-                }}
-              >
-                <FileText size={12} />
-                {block.fileRef.path}
-              </button>
-            ) : "image" in block ? (
-              <span
-                className="conversation-attachment"
-                key={`image:${block.image.mimeType}:${block.image.dataBase64.slice(0, 24)}`}
-              >
-                <ImageIcon size={12} />
-                图片附件
-              </span>
-            ) : null,
-          )}
-        </div>
-      )}
-    </>
+    <div className="conversation-user-text">
+      {text.split(/(@[^\s，。；、]+)/g).map((segment) => {
+        const key = `${offset}:${segment}`;
+        offset += segment.length;
+        return segment.startsWith("@") ? (
+          <button
+            type="button"
+            className="conversation-user-path"
+            key={key}
+            title={`${segment.slice(1)}（Ctrl+点击在编辑器中打开）`}
+            onClick={(event) => {
+              const path = segment.slice(1);
+              if (event.ctrlKey || event.metaKey) openExternal(path);
+              else openFiles(path);
+            }}
+          >
+            {segment}
+          </button>
+        ) : (
+          <span key={key}>{segment}</span>
+        );
+      })}
+    </div>
+  );
+}
+
+type UserImage = Extract<ContentBlock, { image: unknown }>["image"];
+
+async function imageForClipboard(image: UserImage): Promise<Blob> {
+  const binary = atob(image.dataBase64);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const blob = new Blob([bytes], { type: image.mimeType });
+  if (image.mimeType === "image/png") return blob;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("无法转换图片");
+    context.drawImage(bitmap, 0, 0);
+    return await new Promise((resolve, reject) =>
+      canvas.toBlob((png) =>
+        png ? resolve(png) : reject(new Error("无法转换图片")),
+      ),
+    );
+  } finally {
+    bitmap.close();
+  }
+}
+
+function UserAttachment({
+  path,
+  cwd,
+  openExternal,
+}: {
+  path: string;
+  cwd?: string;
+  openExternal: (path: string) => void;
+}) {
+  const normalized = attachmentPath(path, cwd);
+  const workspacePath = cwd ? relativePath(normalized) : undefined;
+  async function open(event: MouseEvent<HTMLButtonElement>) {
+    if (workspacePath) {
+      if (event.ctrlKey || event.metaKey) openExternal(workspacePath);
+      else
+        useUiStore.getState().openRightPanel("files", { path: workspacePath });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(path);
+      toast("已复制文件路径");
+    } catch {
+      toast("复制失败，请检查剪贴板权限", "error");
+    }
+  }
+  return (
+    <button
+      type="button"
+      className="conversation-attachment"
+      title={path}
+      onClick={(event) => void open(event)}
+    >
+      <FileText size={12} aria-hidden="true" />
+      <span>{basename(normalized)}</span>
+    </button>
   );
 }
 
 const UserRow = memo(function UserRow({
   item,
+  cwd,
   editable,
   onEdit,
   onResize,
@@ -371,6 +419,7 @@ const UserRow = memo(function UserRow({
   openExternal,
 }: {
   item: TranscriptUserItem;
+  cwd?: string;
   editable: boolean;
   onEdit: (item: TranscriptUserItem) => void;
   onResize: (body: HTMLDivElement | null, expanded: boolean) => void;
@@ -378,6 +427,15 @@ const UserRow = memo(function UserRow({
   openExternal: (path: string) => void;
 }) {
   const text = userMessageText(item.content);
+  const images = item.content.flatMap((block, index) =>
+    "image" in block ? [{ image: block.image, index }] : [],
+  );
+  const files = item.content.flatMap((block, index) =>
+    "fileRef" in block ? [{ path: block.fileRef.path, index }] : [],
+  );
+  const copyText = text.trim()
+    ? text
+    : files.map(({ path }) => path).join("\n");
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const lastExpanded = useRef(expanded);
@@ -413,50 +471,80 @@ const UserRow = memo(function UserRow({
 
   return (
     <article className="conversation-user-message">
-      <div
-        className="conversation-user"
-        title={`发送于 ${formatTime(item.ts)}`}
-      >
-        {/* The adjacent button also exposes the toggle to keyboard users. */}
-        {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard toggle is an adjacent button */}
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: preserve native text selection in the bubble */}
-        <div
-          className="conversation-user-body"
-          data-expanded={expanded}
-          data-overflow={overflow}
-          ref={bodyRef}
-          onClick={(event) => {
-            if (
-              overflow &&
-              !expanded &&
-              !(event.target as HTMLElement).closest("button, a") &&
-              !window.getSelection()?.toString()
-            )
-              setExpanded(true);
-          }}
-        >
-          <div ref={contentRef}>
-            <UserContent
-              item={item}
-              openFiles={openFiles}
+      {images.length > 0 && (
+        <div className="conversation-user-images">
+          {images.map(({ image, index }, position) => (
+            <ImageAttachmentPreview
+              key={index}
+              image={image}
+              name={`图片附件 ${position + 1}`}
+            />
+          ))}
+        </div>
+      )}
+      {files.length > 0 && (
+        <div className="conversation-attachments">
+          {files.map(({ path, index }) => (
+            <UserAttachment
+              key={index}
+              path={path}
+              cwd={cwd}
               openExternal={openExternal}
             />
-          </div>
+          ))}
         </div>
-        {overflow && (
-          <button
-            type="button"
-            className="conversation-user-expand"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
+      )}
+      {text.trim() && (
+        <div
+          className="conversation-user"
+          title={`发送于 ${formatTime(item.ts)}`}
+        >
+          {/* The adjacent button also exposes the toggle to keyboard users. */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard toggle is an adjacent button */}
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: preserve native text selection in the bubble */}
+          <div
+            className="conversation-user-body"
+            data-expanded={expanded}
+            data-overflow={overflow}
+            ref={bodyRef}
+            onClick={(event) => {
+              if (
+                overflow &&
+                !expanded &&
+                !(event.target as HTMLElement).closest("button, a") &&
+                !window.getSelection()?.toString()
+              )
+                setExpanded(true);
+            }}
           >
-            <ChevronDown size={13} aria-hidden />
-            {expanded ? "收起消息" : "展开全部"}
-          </button>
-        )}
-      </div>
+            <div ref={contentRef}>
+              <UserContent
+                text={text}
+                openFiles={openFiles}
+                openExternal={openExternal}
+              />
+            </div>
+          </div>
+          {overflow && (
+            <button
+              type="button"
+              className="conversation-user-expand"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              <ChevronDown size={13} aria-hidden />
+              {expanded ? "收起消息" : "展开全部"}
+            </button>
+          )}
+        </div>
+      )}
       <div className="conversation-message-actions">
-        {text.trim() && <CopyMessageButton text={text} />}
+        {(copyText || images[0]) && (
+          <CopyMessageButton
+            text={copyText}
+            image={copyText ? undefined : images[0]?.image}
+          />
+        )}
         <button
           type="button"
           className="conversation-row-icon-button"
@@ -1126,14 +1214,19 @@ function groupLabel(group: TranscriptToolItem[]): string {
 
 const GroupedToolRow = memo(function GroupedToolRow({
   items,
+  expanded,
+  onToggle,
+  searchHitSeq,
   openFiles,
   openExternal,
 }: {
   items: TranscriptToolItem[];
+  expanded: boolean;
+  onToggle: () => void;
+  searchHitSeq?: number;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const names = items
     .map((item) => toolPath(item))
     .filter((path): path is string => Boolean(path))
@@ -1146,7 +1239,7 @@ const GroupedToolRow = memo(function GroupedToolRow({
         type="button"
         className="conversation-tool-group-summary"
         aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
+        onClick={onToggle}
       >
         <Icon size={14} />
         <span>{groupLabel(items)}</span>
@@ -1158,7 +1251,12 @@ const GroupedToolRow = memo(function GroupedToolRow({
           {items.map((item) => {
             const path = toolPath(item);
             return (
-              <li key={item.id}>
+              <li
+                key={item.id}
+                data-search-hit={
+                  matchesSearchSeq(item, searchHitSeq) || undefined
+                }
+              >
                 {path ? (
                   <FileLocationLink
                     location={{ path, line: item.locations[0]?.line ?? null }}
@@ -1432,6 +1530,7 @@ const SingleItemRow = memo(
         return onEdit && onResize ? (
           <UserRow
             item={item}
+            cwd={isScratchWorkspace(task.workspaceId) ? undefined : task.cwd}
             editable={canPrompt(task.status) && !task.archived}
             onEdit={onEdit}
             onResize={onResize}
@@ -1524,6 +1623,7 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
   expanded,
   onToggle,
   toolFocus,
+  searchHitSeq,
   openFiles,
   openChanges,
   openExternal,
@@ -1534,6 +1634,7 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
   expanded: boolean;
   onToggle: () => void;
   toolFocus: { id: string; request: number } | null;
+  searchHitSeq?: number;
   openFiles: (path: string) => void;
   openChanges: (path: string) => void;
   openExternal: (path: string) => void;
@@ -1548,7 +1649,6 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
       className="conversation-activity-group"
       data-expanded={expanded}
       data-active={summary.active}
-      data-has-failed={summary.failedCount > 0 || undefined}
     >
       <button
         type="button"
@@ -1564,8 +1664,6 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
         <span className="conversation-activity-group-icon" aria-hidden="true">
           {summary.active ? (
             <LoaderCircle size={13} className="spin" />
-          ) : summary.failedCount > 0 ? (
-            <CircleX size={13} />
           ) : (
             <Layers size={13} />
           )}
@@ -1580,7 +1678,13 @@ const ActivityGroupRow = memo(function ActivityGroupRow({
       {expanded && (
         <div className="conversation-activity-group-body">
           {items.map((item) => (
-            <div key={item.id} className="conversation-activity-group-item">
+            <div
+              key={item.id}
+              className="conversation-activity-group-item"
+              data-search-hit={
+                matchesSearchSeq(item, searchHitSeq) || undefined
+              }
+            >
               <SingleItemRow
                 item={item}
                 task={task}
@@ -1677,6 +1781,9 @@ function BackgroundTasks({
 /** Virtualized transcript for the selected task. */
 export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const task = useTaskForView(taskId);
+  const activeTaskId = task?.id;
+  const target = useUiStore((state) => state.pendingScrollTarget);
+  const [searchHit, setSearchHit] = useState<typeof target>(null);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
   const conversationDensity = useSettingsStore(
     (state) => state.settings.conversationDensity,
@@ -1932,37 +2039,89 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     jumpToIndex(turn.rowIndex, turn.itemId);
   }
 
-  function jumpToIndex(index: number, turnId: string | null, toolId?: string) {
-    const element = scrollRef.current;
-    if (!task || !element) return;
-    if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
-    followingRef.current = false;
-    unseenBaseRef.current = transcript?.lastSeq ?? 0;
-    setFollowing(false);
-    setUnseen(0);
-    setJumpedTurn(turnId);
-    virtualizer.scrollToIndex(index, { align: "start" });
-    jumpFrame.current = requestAnimationFrame(() => {
-      // Mounted rows have now been measured by the virtualizer.
+  const jumpToIndex = useCallback(
+    (
+      index: number,
+      turnId: string | null,
+      options?: { toolId?: string; search?: boolean },
+    ) => {
+      const element = scrollRef.current;
+      if (!activeTaskId || !element) return;
+      if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
+      followingRef.current = false;
+      unseenBaseRef.current = transcript?.lastSeq ?? 0;
+      setFollowing(false);
+      setUnseen(0);
+      setJumpedTurn(turnId);
       virtualizer.scrollToIndex(index, { align: "start" });
       jumpFrame.current = requestAnimationFrame(() => {
-        jumpFrame.current = null;
-        if (toolId) {
-          const steps =
-            element.querySelectorAll<HTMLElement>("[data-tool-item]");
-          Array.from(steps)
-            .find(({ dataset }) => dataset.toolItem === toolId)
-            ?.scrollIntoView?.({ block: "nearest" });
-        }
-        lastScrollTopRef.current = element.scrollTop;
-        taskScrollPositions.set(task.id, {
-          top: element.scrollTop,
-          following: false,
-          atSeq: unseenBaseRef.current,
+        // Mounted rows have now been measured by the virtualizer.
+        virtualizer.scrollToIndex(index, { align: "start" });
+        jumpFrame.current = requestAnimationFrame(() => {
+          jumpFrame.current = null;
+          if (options?.search) {
+            element
+              .querySelector<HTMLElement>('[data-search-hit="true"]')
+              ?.scrollIntoView?.({ block: "nearest" });
+          }
+          if (options?.toolId) {
+            const steps =
+              element.querySelectorAll<HTMLElement>("[data-tool-item]");
+            Array.from(steps)
+              .find(({ dataset }) => dataset.toolItem === options.toolId)
+              ?.scrollIntoView?.({ block: "nearest" });
+          }
+          lastScrollTopRef.current = element.scrollTop;
+          taskScrollPositions.set(activeTaskId, {
+            top: element.scrollTop,
+            following: false,
+            atSeq: unseenBaseRef.current,
+          });
         });
       });
-    });
-  }
+    },
+    [activeTaskId, transcript?.lastSeq, virtualizer],
+  );
+
+  useLayoutEffect(() => {
+    if (!target || activeTaskId !== target.taskId || !transcript?.ready) return;
+    if (transcript.lastSeq < target.seq) return;
+
+    let index = rows.findIndex((row) =>
+      row.items.some((item) => matchesSearchSeq(item, target.seq)),
+    );
+    if (index < 0) {
+      index = rows.findIndex((row) => groupCoversSearchSeq(row, target.seq));
+    }
+    const row = rows[index];
+    if (row) {
+      if (row.grouped) {
+        setExpandedGroups((previous) => ({
+          ...previous,
+          [`${activeTaskId}:${row.key}`]: true,
+        }));
+      }
+      setSearchHit(target);
+      jumpToIndex(index, null, { search: true });
+    }
+    useUiStore.getState().clearPendingScrollTarget(target.nonce);
+  }, [
+    activeTaskId,
+    jumpToIndex,
+    rows,
+    target,
+    transcript?.lastSeq,
+    transcript?.ready,
+  ]);
+
+  useEffect(() => {
+    if (!searchHit) return;
+    const timer = window.setTimeout(
+      () => setSearchHit(null),
+      SEARCH_HIGHLIGHT_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [searchHit]);
 
   function jumpToTool(itemId: string) {
     const index = rows.findIndex((row) =>
@@ -1980,7 +2139,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
       id: itemId,
       request: (previous?.request ?? 0) + 1,
     }));
-    jumpToIndex(index, null, itemId);
+    jumpToIndex(index, null, { toolId: itemId });
   }
 
   if (!task) return null;
@@ -2042,6 +2201,14 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
               {virtualRows.map((virtualRow) => {
                 const row = rows[virtualRow.index];
                 if (!row) return null;
+                const seq =
+                  searchHit?.taskId === task.id ? searchHit.seq : undefined;
+                const hitItem = row.items.some((item) =>
+                  matchesSearchSeq(item, seq),
+                );
+                const hitGroup =
+                  seq !== undefined && groupCoversSearchSeq(row, seq);
+                const groupKey = `${task.id}:${row.key}`;
                 return (
                   <div
                     key={virtualRow.key}
@@ -2049,19 +2216,23 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                     data-index={virtualRow.index}
                     className="conversation-row"
                   >
-                    <div className="conversation-row-content">
+                    <div
+                      className="conversation-row-content"
+                      data-search-hit={
+                        (!row.grouped && hitItem) ||
+                        (hitGroup && !hitItem) ||
+                        undefined
+                      }
+                    >
                       {row.kind === "activityGroup" ? (
                         <ActivityGroupRow
                           items={row.items}
                           task={task}
                           density={conversationDensity}
                           toolFocus={toolFocus}
-                          expanded={Boolean(
-                            expandedGroups[`${task.id}:${row.key}`],
-                          )}
-                          onToggle={() =>
-                            toggleActivityGroup(`${task.id}:${row.key}`)
-                          }
+                          searchHitSeq={seq}
+                          expanded={Boolean(expandedGroups[groupKey])}
+                          onToggle={() => toggleActivityGroup(groupKey)}
                           openFiles={openFiles}
                           openChanges={openChanges}
                           openExternal={openExternal}
@@ -2069,6 +2240,9 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                       ) : row.kind === "toolGroup" ? (
                         <GroupedToolRow
                           items={row.items as TranscriptToolItem[]}
+                          expanded={Boolean(expandedGroups[groupKey])}
+                          onToggle={() => toggleActivityGroup(groupKey)}
+                          searchHitSeq={seq}
                           openFiles={openFiles}
                           openExternal={openExternal}
                         />
