@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A（WP-44、WP-45、WP-47，`v0.1.0-alpha.2` 已发布并启用热更新）与 W6-B（WP-46 SSH 远程 Agent 与完整远程工作区）均已合入 main 并通过全量 `pnpm check`（2026-12-07）。现进入 **W6-C** 三路并行：**WP-48**（思考档位瘦身 + 侧栏项目管理 + 额度点开刷新 + Worktree 提示）、**WP-49**（导入 agy/Codex 历史会话）与 **WP-53**（设置页 Codex 布局与圆角内框统一），合入后发 `v0.1.0-alpha.3` 验证热更新；M3（WP-40 ~ WP-43）继续暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 **M2.6 全部波次**（W6-A WP-44/45/47，W6-B WP-46 SSH 远程 Agent，W6-C WP-48/49/53）均已合入本地 main 并通过全量 `pnpm check`（2026-12-07），准备经用户确认后推送 `main` 并打 `v0.1.0-alpha.3` 发布并实测从 `v0.1.0-alpha.2` 的应用内热更新；M3（WP-40 ~ WP-43）继续暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -45,9 +45,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-45 | Agent `/` 命令全量补全执行与 Git 分支选择器 | W6-A | 已合并 | wp/45-slash-commands-and-branches | 契约 v1.4、agy 冷探测/codex 5 命令真实 RPC 执行 + Codex 风格 BranchPicker |
 | WP-46 | SSH 远程 Agent（agy / codex）与完整远程工作区 | W6-B | 已合并 | wp/46-ssh-remote-agents | 契约 v1.5 + 迁移 0004 + OpenSSH BatchMode/POSIX 转义 + 远端 Git/Diff/Worktree/FS + 假 SSH 全链路集成测试 |
 | WP-47 | 顶部标题栏重构、内框圆角外观与 Tauri 自动更新 | W6-A | 已合并 | wp/47-titlebar-shell-updater | 最大化双框图标 + 4 组菜单 + 圆角内框 + tauri-plugin-updater（`v0.1.0-alpha.2` 已发布） |
-| WP-48 | 思考档位瘦身、侧栏项目管理菜单、额度点开刷新与 Worktree 提示 | W6-C | 进行中 | wp/48-sidebar-effort-quota-polish | 迁移 0005 + 档位瘦身 + 项目右键/`...` 菜单 + 额度点开刷新 + Tooltip |
-| WP-49 | 导入本机历史会话（Antigravity `agy` & Codex） | W6-C | 进行中 | wp/49-import-external-sessions | agy `session/list`+`load` & codex `thread/list`+`read` 导入与无缝续聊 |
-| WP-53 | 设置页 Codex 风格布局重排与圆角内框统一 | W6-C | 进行中 | wp/53-settings-codex-layout | 设置导航替换项目侧栏 + 右侧纯设置内容独享圆角内框 |
+| WP-48 | 思考档位瘦身、侧栏项目管理菜单、额度点开刷新与 Worktree 提示 | W6-C | 已合并 | wp/48-sidebar-effort-quota-polish | 契约 v1.6 + 迁移 0005 + 档位瘦身 + 项目右键/`...` 菜单 + 额度点开刷新 + Worktree Tooltip |
+| WP-49 | 导入本机历史会话（Antigravity `agy` & Codex） | W6-C | 已合并 | wp/49-import-external-sessions | 契约 v1.6 + agy `session/list`+`load` & codex `thread/list`+`read` 导入去重与无缝续聊 |
+| WP-53 | 设置页 Codex 风格布局重排与圆角内框统一 | W6-C | 已合并 | wp/53-settings-codex-layout | SettingsNav 替换项目侧栏 + 关键词搜索 + 右侧纯设置内容独享 12px 圆角内框 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
