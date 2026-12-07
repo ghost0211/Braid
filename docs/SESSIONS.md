@@ -875,3 +875,77 @@ W6-A（WP-44、WP-45、WP-47）已全部合并并发布 `v0.1.0-alpha.2`。现�
 - 远程 Git 轮次快照同样必须无侵入（使用远端临时 GIT_INDEX_FILE 并在结束后清理），绝不污染远端仓库真实 index；远程 worktree 落于远端 ${XDG_DATA_HOME:-$HOME/.local/share}/braid/worktrees/<repo>-<hash8>/<slug>。
 - 若有真实 SSH 主机测试，务必标 #[ignore] 并通过环境变量 BRAID_TEST_SSH_HOST / BRAID_TEST_SSH_DIR 驱动，绝不把真实服务器地址或凭据写死进仓库。
 ```
+
+## 17. W6-C 提示词（M2.6 收官打磨，3 个并行会话，直接复制）
+
+WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿。WP-48、WP-49、WP-53 文件边界已隔离，可同时开 3 个并行会话，合入后发 `v0.1.0-alpha.3` 验证应用内热更新。
+
+### WP-48 思考档位瘦身、侧栏项目管理菜单、额度点开刷新与 Worktree 提示（工作区 `d:\proj\Braid-wp48`）
+
+```text
+你负责 Braid 项目的工作包 WP-48（思考档位瘦身、侧栏项目管理菜单、额度点开自动刷新与 Worktree 悬停提示）。
+当前工作区是该工作包专用的 git worktree，分支 wp/48-sidebar-effort-quota-polish，已基于最新 main（含 WP-46 SSH 远程 Agent）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-48-sidebar-effort-quota-polish.md 与 docs/handoff/WP-46.md（特别留意 WP-46 在 Sidebar.tsx 与 workspaces.rs 的远程工作区结构，以及 migrations/0004_ssh_workspaces.sql）。
+2. 查看 crates/braid-protocol/src/{entities.rs, ipc.rs}、crates/braid-store/src/{db.rs, workspaces.rs, tests.rs}、crates/braid-core/src/{workspace.rs, core.rs}、apps/desktop/src-tauri/src/commands/workspace.rs、apps/desktop/src/features/composer/{composer.css, ModelEffortPicker.tsx, NewTaskView.tsx}、apps/desktop/src/features/usage/ProviderUsageIndicator.tsx 与 apps/desktop/src/features/sidebar/Sidebar.tsx。
+3. 用几句话复述目标、负责范围、与 WP-49/WP-53 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/{provider.rs, registry.rs, session.rs}、apps/desktop/src/features/{import-sessions/**, settings/**}、apps/desktop/src/app/{AppShell.tsx, Titlebar.tsx} 与 docs/STATUS.md（WP-49 与 WP-53 正在并行开发）。
+- SQLite 迁移使用 0005_workspace_pinned_archived.sql（紧接 WP-46 的 0004_ssh_workspaces.sql），同步更新 schema 版本与兼容升级单测；Workspace 兼容追加 pinned/archived 并运行 pnpm gen:types 同步 TS 绑定。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp48-*.png，写 docs/handoff/WP-48.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 思考档位弹层瘦身到宽 228–240px、档位标题 14–15px、模型名 12px、滑条轨道 18–20px、圆球 14–16px，保持流畅点击与拖拽体验。
+- 侧栏项目行同时支持鼠标右键 ContextMenu 与悬浮 ... DropdownMenu：新建任务、置顶/取消置顶、编辑项目（重命名/默认 Provider）、本地打开（资源管理器/编辑器/终端；远程 SSH 项目改为复制远端路径）、归档/取消归档（联动「显示归档」筛选）、移除项目（二次确认明确不删硬盘文件）。
+- 左下角额度改为点开浮层即自动触发 refreshAll()（带 3–5 秒短防抖，严禁后台定时轮询），保留浮层内手动刷新按钮；NewTaskView 的 Worktree 开关加清晰中文 Tooltip 说明。
+```
+
+### WP-49 导入本机历史会话（Antigravity `agy` & Codex）（工作区 `d:\proj\Braid-wp49`）
+
+```text
+你负责 Braid 项目的工作包 WP-49（导入本机历史会话：Antigravity agy 与 Codex 原生扫描、历史回放导入与无缝续聊）。
+当前工作区是该工作包专用的 git worktree，分支 wp/49-import-external-sessions，已基于最新 main（含 WP-46 SSH 远程 Agent）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（重点第 5、6、10 节）、docs/research/agy-acp.md（重点 session/list 与 session/load）与 docs/tasks/WP-49-import-external-sessions.md。
+2. 查看 crates/braid-acp/src/{types.rs, pool.rs, provider.rs, path.rs}、crates/braid-provider-agy/src/、crates/braid-provider-codex/src/{lib.rs, pool.rs, mapper.rs, types.rs} 与 schema/v2/{ThreadListParams, ThreadListResponse, ThreadReadParams, ThreadReadResponse}.json、crates/braid-core/src/{provider.rs, registry.rs, core.rs, session.rs}、apps/desktop/src-tauri/src/commands/{provider.rs, task.rs, mod.rs} 与 apps/desktop/src/app/{Titlebar.tsx, AppShell.tsx}。
+3. 用几句话复述目标、契约兼容追加内容、与 WP-48/WP-53 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 apps/desktop/src/features/{sidebar/**, composer/**, usage/**, settings/**}、crates/braid-protocol/src/entities.rs（不要改 Workspace）、crates/braid-store/migrations/**、apps/desktop/src-tauri/src/commands/workspace.rs 与 docs/STATUS.md（WP-48 与 WP-53 正在并行开发）。
+- 契约仅在 crates/braid-protocol/src/ipc.rs 追加 ExternalSessionInfo / ImportExternalSessionInput 及 2 个 IPC 命令（provider_list_external_sessions、task_import_external_session），不要碰 WorkspacePatch；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- AppShell.tsx 仅做最小 2 行挂载（导入并渲染 <ImportSessionsDialog />），不要改动侧栏与 SettingsView 渲染结构（WP-53 正在改 AppShell 的设置侧栏）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 fake ACP 与 fake Codex 完整离线集成测试：列表/路径归一化/历史导入落库/幂等去重/续聊 resume），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp49-*.png，写 docs/handoff/WP-49.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- agy 走 session/list + session/load 收集完整回放历史并立刻 session/close（严禁发任何 prompt 消耗 token，使用 SessionListEntry::normalized_cwd 规范化 Windows 百分号路径并容错 UTF-8 替换符）。
+- codex 走 thread/list + thread/read(includeTurns: true) 映射历史 turns/items 落库；导入后的任务保存原 provider_session_id 并置为 Disconnected，用户发下一条消息时通过既有懒恢复机制无缝续聊。
+- 标题栏「文件 → 导入历史会话…」与命令面板「导入历史会话」均可打开弹窗，支持按 Provider、当前项目与关键词筛选，已导入项显示「已导入 · 打开」，支持单条或批量导入。
+```
+
+### WP-53 设置页 Codex 风格布局重排与圆角内框统一（工作区 `d:\proj\Braid-wp53`）
+
+```text
+你负责 Braid 项目的工作包 WP-53（设置页 Codex 风格布局重排与圆角内框统一）。
+当前工作区是该工作包专用的 git worktree，分支 wp/53-settings-codex-layout，已基于最新 main（含 WP-46 SSH 远程主机设置与 WP-47 圆角内框）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-53-settings-codex-layout.md，并查看参考图 docs/ui/ref-codex-settings.png。
+2. 查看 apps/desktop/src/app/AppShell.tsx、apps/desktop/src/stores/ui.ts（重点 settingsCategory 与 openSettings）、apps/desktop/src/styles/shell.css 与 apps/desktop/src/features/settings/{SettingsView.tsx, index.ts, settings.css, SettingsView.test.tsx}。
+3. 用几句话复述目标、负责范围、与 WP-48/WP-49 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件（apps/desktop/src/features/settings/{SettingsNav.tsx, SettingsView.tsx, index.ts, settings.css, SettingsView.test.tsx}、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/App.test.tsx 及交接文档/截图）。
+- 严禁修改 crates/**、packages/protocol-ts/**、apps/desktop/src-tauri/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/features/{sidebar/**, composer/**, usage/**, import-sessions/**}、apps/desktop/src/app/Titlebar.tsx、各具体设置表单组件（GeneralSection/AppearanceSection/ProvidersSection/SshHostsSection/ShortcutsSection/AdvancedSection 的业务逻辑）与 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp53-*.png（浅色设置页整体效果、深色设置页 Providers/通用效果），写 docs/handoff/WP-53.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 进入设置视图（view === "settings"）时，左侧 236px 侧栏槽位直接从项目 <Sidebar /> 切换为 <SettingsNav />，彻底消除双侧栏嵌套；右侧 .shell-main 直接展示纯设置内容页，独享与主聊天视图一致的 12px 圆角内框卡片。
+- <SettingsNav /> 参照 docs/ui/ref-codex-settings.png 包含「设置」标题 + 「← 返回」按钮、轻量「搜索设置…」过滤框，以及清晰分组导航（应用：通用/外观/快捷键；Agent 与连接：Providers；数据与系统：高级），读写 useUiStore.settingsCategory 以确保标题栏「帮助 → 快捷键一览」精准跳转。
+- 窄屏（< 860px）下保留便捷的分类切换方式；浅色与深色主题严格使用 styles/tokens.css 变量。
+```

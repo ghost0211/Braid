@@ -44,7 +44,7 @@
 
 ### 2. 侧栏项目右键菜单与 `...` 更多按钮（`Sidebar.tsx` + `WorkspaceRowMenu.tsx` + 后端 `workspace_update`）
 - **后端 `workspace_update`**：
-  - 数据库迁移兼容存量 `braid.db`（`ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`、`archived INTEGER NOT NULL DEFAULT 0`，同步 `user_version` 与幂等迁移测试）。
+  - 数据库迁移编号为 `0005`（WP-46 已合入 `0004_ssh_workspaces.sql`，请新增 `crates/braid-store/migrations/0005_workspace_pinned_archived.sql` 并将 `user_version` 升至 `5`），兼容存量 `braid.db`（`ALTER TABLE workspaces ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`、`archived INTEGER NOT NULL DEFAULT 0`，同步更新 `braid-store/src/tests.rs` 中的 schema 版本断言与幂等迁移测试）。
   - `WorkspacePatch` 支持修改 `name`（去除首尾空白、非空校验）、`default_provider`（`Option<Option<ProviderId>>` 或清空支持）、`pinned`、`archived`。
   - `workspace_list` 按 `pinned DESC, created_at DESC`（或前端 `groupTasks` 按置顶优先）排序。
 - **侧栏交互**：
