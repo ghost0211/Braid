@@ -167,6 +167,31 @@ fn make_spec(dir: &Path, task_id: &str, model: Option<&str>, mode: Option<&str>)
     }
 }
 
+#[tokio::test]
+async fn native_fork_returns_new_session_id_without_switching_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = AcpProvider::new(FakeFlavor::new("agy", vec![]));
+    let spec = make_spec(dir.path(), "source", Some("fake-smart"), None);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(dir.path(), "source", Some("fake-smart"), None),
+            EventSink::new(spec.task_id.clone(), tx),
+        )
+        .await
+        .unwrap();
+    let original = session.provider_session_id().to_owned();
+    let fork = provider
+        .fork_session(&spec, &original)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fork.starts_with(&format!("fork-{original}-")));
+    assert_eq!(session.provider_session_id(), original);
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}
+
 async fn collect_until(
     rx: &mut mpsc::UnboundedReceiver<SinkMessage>,
     timeout: Duration,

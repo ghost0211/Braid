@@ -130,3 +130,10 @@
   - `schedule_run_now(scheduleId: string) -> ScheduledTaskRun`
   - `schedule_runs(scheduleId: string, limit?: number | null) -> ScheduledTaskRun[]`
 - **影响的工作包**：WP-61、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（迁移 `0006_scheduled_tasks.sql`）、`braid-core`、Tauri 命令/事件桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。
+
+## v1.10 · 2026-12-07 · WP-62（兼容追加）
+
+- **动机**：允许编辑历史用户消息并从该轮重新发送。
+- **新增 DTO**：`EditAndResendInput` 包含 `taskId`、目标 `TurnStarted` 的 `targetSeq`、替换内容 `content` 和默认值为 `false` 的 `revertFiles`。
+- **新增 IPC**：`task_edit_and_resend(input: EditAndResendInput) -> Task`，前端方法为 `taskEditAndResend`。返回原地回退后继续的任务，或保留历史并归档源会话后建立的分支任务。
+- **影响范围**：WP-62 的协议生成、存储、核心会话、Provider、Tauri IPC 和桌面端 mock。

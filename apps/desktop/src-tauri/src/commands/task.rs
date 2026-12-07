@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Effort, ImportExternalSessionInput, Task, TaskEventEnvelope,
-    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TurnId,
+    ContentBlock, CreateTaskInput, EditAndResendInput, Effort, ImportExternalSessionInput, Task,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot, TurnId,
 };
 use tauri::State;
 
@@ -64,6 +64,7 @@ pub(super) async fn task_fork(
     task_id: TaskId,
     up_to_seq: Option<u64>,
 ) -> Result<TaskSnapshot> {
+    let _route = state.lock_ssh_routing().await;
     let task = state.core().task_fork(&task_id, up_to_seq).await?;
     Ok(snapshot(&state, task).await)
 }
@@ -76,6 +77,15 @@ pub(super) async fn task_events(
     limit: u32,
 ) -> Result<Vec<TaskEventEnvelope>> {
     state.core().task_events(&task_id, after_seq, limit).await
+}
+
+#[tauri::command]
+pub(super) async fn task_edit_and_resend(
+    state: State<'_, Arc<AppState>>,
+    input: EditAndResendInput,
+) -> Result<Task> {
+    let _route = state.lock_ssh_routing().await;
+    state.core().task_edit_and_resend(input).await
 }
 
 #[tauri::command]

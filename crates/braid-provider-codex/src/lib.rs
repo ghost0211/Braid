@@ -570,6 +570,29 @@ impl Provider for CodexProvider {
         })
     }
 
+    async fn revert_thread_to_turn_index(
+        &self,
+        spec: &SessionSpec,
+        provider_session_id: &str,
+        turn_index: usize,
+        local_turn_count: usize,
+    ) -> Result<bool> {
+        let launch = build_launch(&self.config(), spec);
+        let lease = self
+            .pool
+            .acquire(&self.id, &launch, &spec.task_id, &spec.raw_log_path)
+            .await?;
+        lease
+            .connection()
+            .revert_thread_to_turn_index(
+                provider_session_id,
+                &spec.cwd,
+                turn_index,
+                local_turn_count,
+            )
+            .await
+    }
+
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {
         let cfg = self.config();
         let launch = build_launch(&cfg, &spec);
@@ -602,6 +625,7 @@ impl Provider for CodexProvider {
         );
         // Always persist threads so `Provider::resume` works across process restarts.
         start_params.insert("ephemeral".to_string(), Value::Bool(false));
+        start_params.insert("historyMode".to_string(), Value::String("paginated".into()));
         if let Some(model) = trimmed_non_empty(spec.model.as_deref()) {
             start_params.insert("model".to_string(), Value::String(model.to_string()));
         }

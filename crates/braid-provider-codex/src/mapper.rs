@@ -133,6 +133,7 @@ pub struct CodexMapper {
     reasoning_has_content: HashSet<String>,
     reasoning_last_summary_index: HashMap<String, i64>,
     command_outputs: HashMap<String, String>,
+    dirty_command_outputs: HashSet<String>,
     file_changes_cache: HashMap<String, Vec<FileUpdateChange>>,
     file_change_outputs: HashMap<String, String>,
     last_plan: Option<Vec<PlanEntry>>,
@@ -168,6 +169,7 @@ impl CodexMapper {
             reasoning_has_content: HashSet::new(),
             reasoning_last_summary_index: HashMap::new(),
             command_outputs: HashMap::new(),
+            dirty_command_outputs: HashSet::new(),
             file_changes_cache: HashMap::new(),
             file_change_outputs: HashMap::new(),
             last_plan: None,
@@ -359,16 +361,8 @@ impl CodexMapper {
                     .entry(notif.item_id.clone())
                     .or_default();
                 append_bounded(entry, &notif.delta, MAX_COMMAND_OUTPUT_BYTES);
-                vec![TaskEvent::ToolCallUpdated {
-                    item_id: notif.item_id,
-                    status: ToolStatus::InProgress,
-                    title: None,
-                    output: Some(ToolOutput::Terminal {
-                        output: entry.clone(),
-                        exit_code: None,
-                    }),
-                    locations: None,
-                }]
+                self.dirty_command_outputs.insert(notif.item_id);
+                Vec::new()
             }
             "item/fileChange/patchUpdated" => {
                 if let Ok(notif) =
@@ -636,6 +630,7 @@ impl CodexMapper {
         self.saw_turn_token_update = false;
         self.emitted_turn_error = false;
         self.command_outputs.clear();
+        self.dirty_command_outputs.clear();
         self.file_change_outputs.clear();
         self.file_changes_cache.clear();
         self.streamed_messages.clear();
@@ -644,6 +639,26 @@ impl CodexMapper {
         self.reasoning_last_summary_index.clear();
 
         events
+    }
+
+    /// Emits the latest bounded output for each command changed since the last flush.
+    pub(crate) fn flush_command_output(&mut self) -> Vec<TaskEvent> {
+        self.dirty_command_outputs
+            .drain()
+            .filter_map(|item_id| {
+                let output = self.command_outputs.get(&item_id)?.clone();
+                Some(TaskEvent::ToolCallUpdated {
+                    item_id,
+                    status: ToolStatus::InProgress,
+                    title: None,
+                    output: Some(ToolOutput::Terminal {
+                        output,
+                        exit_code: None,
+                    }),
+                    locations: None,
+                })
+            })
+            .collect()
     }
 
     /// Maps an inbound Codex approval server request into Braid events and deferred
@@ -1218,6 +1233,7 @@ impl CodexMapper {
                 events
             }
             "commandExecution" => {
+                self.dirty_command_outputs.remove(&id);
                 let buffered = self.command_outputs.remove(&id).unwrap_or_default();
                 let status_str = item
                     .get("status")
@@ -1231,6 +1247,7 @@ impl CodexMapper {
                 let output = item
                     .get("aggregatedOutput")
                     .and_then(Value::as_str)
+                    .filter(|output| !output.is_empty())
                     .map(ToString::to_string)
                     .unwrap_or(buffered);
 

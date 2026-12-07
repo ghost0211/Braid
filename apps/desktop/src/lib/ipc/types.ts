@@ -4,6 +4,7 @@ import type {
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
+  EditAndResendInput,
   Effort,
   ExternalSessionInfo,
   FileDiff,
@@ -130,6 +131,7 @@ export interface BraidApi {
     limit: number,
   ): Promise<TaskEventEnvelope[]>;
   taskPrompt(taskId: TaskId, content: ContentBlock[]): Promise<TurnId>;
+  taskEditAndResend(input: EditAndResendInput): Promise<Task>;
   taskCancel(taskId: TaskId): Promise<void>;
   taskSetModel(taskId: TaskId, value: string): Promise<void>;
   taskSetMode(taskId: TaskId, value: string): Promise<void>;

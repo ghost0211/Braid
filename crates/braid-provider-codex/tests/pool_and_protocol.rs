@@ -57,6 +57,101 @@ async fn collect_until_turn_completed(
 }
 
 #[tokio::test]
+async fn reads_native_turn_ids_before_revert_and_rejects_missing_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = codex_provider_with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig::default(),
+    );
+    let spec = || {
+        make_spec(
+            "revert",
+            dir.path(),
+            ApprovalPolicy::Ask,
+            dir.path().join("task.jsonl"),
+        )
+    };
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(spec(), EventSink::new("revert".into(), tx))
+        .await
+        .unwrap();
+    let thread_id = session.provider_session_id();
+    assert!(
+        !provider
+            .revert_thread_to_turn_index(&spec(), thread_id, 2, 2)
+            .await
+            .unwrap()
+    );
+    assert!(
+        provider
+            .revert_thread_to_turn_index(&spec(), thread_id, 1, 2)
+            .await
+            .unwrap()
+    );
+    session.shutdown().await.unwrap();
+    assert!(
+        provider
+            .revert_thread_to_turn_index(&spec(), thread_id, 1, 2)
+            .await
+            .unwrap()
+    );
+    provider.shutdown_pool().await;
+}
+
+#[tokio::test]
+async fn coalesces_command_deltas_and_keeps_the_last_delta_on_completion() {
+    use braid_protocol::ToolOutput;
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = codex_provider_with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig::default(),
+    );
+    let spec = make_spec(
+        "stream",
+        dir.path(),
+        ApprovalPolicy::Ask,
+        dir.path().join("task.jsonl"),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(spec, EventSink::new("stream".into(), tx))
+        .await
+        .unwrap();
+    session
+        .prompt(
+            "turn-1".into(),
+            vec![ContentBlock::Text {
+                text: "stream-burst".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let events = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let chunks: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TaskEvent::ToolCallUpdated {
+                status,
+                output: Some(ToolOutput::Terminal { output, .. }),
+                ..
+            } => Some((status, output)),
+            _ => None,
+        })
+        .collect();
+    assert!((2..10).contains(&chunks.len()), "{chunks:?}");
+    assert_eq!(chunks[0].0, &ToolStatus::InProgress);
+    let expected: String = (0..80).map(|i| format!("line {i}\n")).collect();
+    assert_eq!(
+        chunks.last().unwrap(),
+        &(&ToolStatus::Completed, &format!("{expected}final line\n"))
+    );
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}
+
+#[tokio::test]
 async fn probe_handles_ready_chatgpt_custom_provider_unauthenticated_and_old_version() {
     // 1. Ready with ChatGPT auth -> models + usage populated.
     let provider = codex_provider_with_config(

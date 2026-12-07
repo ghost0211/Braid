@@ -52,6 +52,7 @@ use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provide
 
 /// Default idle reclaim delay after the last active thread closes (ADR-001: 60s).
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const COMMAND_OUTPUT_WINDOW: Duration = Duration::from_millis(100);
 /// Default timeout for control-plane RPC requests (`initialize`, `thread/start`, etc.).
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Default graceful shutdown window before forcibly terminating the process tree.
@@ -154,6 +155,7 @@ pub(crate) struct ThreadSessionState {
     pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pub(crate) pending_approvals: HashMap<String, PendingApprovalMeta>,
     pub(crate) last_emitted_usage: Option<ProviderUsage>,
+    command_output_flush_scheduled: bool,
 }
 
 impl ThreadSessionState {
@@ -172,6 +174,7 @@ impl ThreadSessionState {
             startup_buffer: Vec::new(),
             pending_approvals: HashMap::new(),
             last_emitted_usage: None,
+            command_output_flush_scheduled: false,
         }
     }
 
@@ -180,6 +183,13 @@ impl ThreadSessionState {
             self.startup_buffer.push((turn_id, event));
         } else {
             self.sink.emit(turn_id, event);
+        }
+    }
+
+    fn flush_command_output(&mut self) {
+        let turn_id = self.active_braid_turn_id.clone();
+        for event in self.mapper.flush_command_output() {
+            self.emit(turn_id.clone(), event);
         }
     }
 
@@ -312,6 +322,7 @@ impl TransportHandler for ConnectionDispatcher {
                     return;
                 };
                 let mut state = session_arc.lock();
+                state.flush_command_output();
                 let Some(braid_turn_id) = state.active_braid_turn_id.take() else {
                     debug!(
                         thread_id = %thread_id,
@@ -362,8 +373,29 @@ impl TransportHandler for ConnectionDispatcher {
                         .retain(|_, meta| meta.wire_id != parsed.request_id);
                 }
             }
+            "item/commandExecution/outputDelta" => {
+                let mut state = session_arc.lock();
+                state
+                    .mapper
+                    .map_notification(&notification.method, &notification.params);
+                if !state.command_output_flush_scheduled {
+                    state.command_output_flush_scheduled = true;
+                    let weak = Arc::downgrade(&session_arc);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(COMMAND_OUTPUT_WINDOW).await;
+                        if let Some(session) = weak.upgrade() {
+                            let mut state = session.lock();
+                            state.command_output_flush_scheduled = false;
+                            state.flush_command_output();
+                        }
+                    });
+                }
+            }
             method => {
                 let mut state = session_arc.lock();
+                if method == "error" {
+                    state.flush_command_output();
+                }
                 let turn_id = state.active_braid_turn_id.clone();
                 let events = state.mapper.map_notification(method, &notification.params);
                 for ev in events {
@@ -447,6 +479,7 @@ impl TransportHandler for ConnectionDispatcher {
             self.raw_log.unregister_thread(&thread_id);
             if !intentional {
                 let mut state = session_arc.lock();
+                state.flush_command_output();
                 let turn_id = state.active_braid_turn_id.take();
                 state.active_codex_turn_id = None;
                 state.compact_turn_active = false;
@@ -701,6 +734,55 @@ impl CodexConnection {
             );
         }
         Ok(response.thread)
+    }
+
+    /// Resolves the excluded turn in persisted history before requesting a native revert.
+    pub(crate) async fn revert_thread_to_turn_index(
+        &self,
+        id: &str,
+        cwd: &Path,
+        turn_index: usize,
+        local_turn_count: usize,
+    ) -> Result<bool> {
+        let thread = self.read_thread(id).await?;
+        // A fresh provider session can continue an older Braid transcript using a summary.
+        if thread.turns.len() != local_turn_count {
+            return Ok(false);
+        }
+        let Some(turn) = thread
+            .turns
+            .get(turn_index)
+            .filter(|turn| !turn.info.id.is_empty())
+        else {
+            return Ok(false);
+        };
+        let cold = self.get_thread(id).is_none();
+        if cold {
+            self.thread_resume(
+                id,
+                json!({
+                    "threadId": id, "cwd": cwd.to_string_lossy(), "excludeTurns": true,
+                }),
+            )
+            .await?;
+        }
+        let result = self
+            .transport
+            .request(
+                "thread/revert",
+                json!({ "threadId": id, "beforeTurnId": turn.info.id }),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(id.to_string())),
+            )
+            .await;
+        if cold {
+            let _ = self.thread_unsubscribe(id).await;
+        }
+        match result {
+            Ok(_) => Ok(true),
+            Err(err) if err.is_method_not_found() => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Starts a new persistent thread (`thread/start`).

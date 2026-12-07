@@ -24,7 +24,10 @@ use crate::pool::{
     AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, CommandsCallbackFn, ConnectionLease,
     ExtraMapperFn, ProcessMode, SessionState,
 };
-use crate::types::{AcpContentBlock, PromptParams, PromptResult, SessionListResult, SessionUpdate};
+use crate::types::{
+    AcpContentBlock, PromptParams, PromptResult, SessionForkParams, SessionListResult,
+    SessionSetupResult, SessionUpdate,
+};
 use ulid::Ulid;
 
 /// One external history source scanned by [`AcpProvider::list_external_sessions`].
@@ -659,6 +662,38 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             conn,
             closed: AtomicBool::new(false),
         }))
+    }
+
+    async fn fork_session(&self, spec: &SessionSpec, id: &str) -> Result<Option<String>> {
+        let resolved = self.flavor.resolve_session(spec, id)?;
+        let provider_id = match &resolved.live_pool_suffix {
+            Some(suffix) => format!("{}:{suffix}", self.flavor.id()),
+            None => self.flavor.id(),
+        };
+        let lease = self
+            .pool
+            .acquire(
+                &provider_id,
+                &resolved.launch,
+                &resolved.env_remove,
+                &spec.task_id,
+                &spec.cwd,
+                &spec.raw_log_path,
+            )
+            .await?;
+        let params = serde_json::to_value(SessionForkParams {
+            session_id: resolved.wire_session_id.clone(),
+            cwd: spec.cwd.to_string_lossy().into_owned(),
+            mcp_servers: Vec::new(),
+        })
+        .map_err(|err| AcpError::Protocol(err.to_string()))?;
+        let response = lease.connection().request("session/fork", params).await?;
+        let setup: SessionSetupResult = serde_json::from_value(response)
+            .map_err(|err| AcpError::Protocol(format!("Invalid session/fork response: {err}")))?;
+        Ok(setup
+            .session_id
+            .filter(|id| !id.trim().is_empty() && id != &resolved.wire_session_id)
+            .map(|id| resolved.encode_provider_session_id(&id)))
     }
 
     async fn resume(

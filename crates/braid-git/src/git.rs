@@ -299,6 +299,67 @@ impl Git {
         }
     }
 
+    /// Restores only the named files between two local snapshots, preserving the real Git index.
+    pub async fn restore_snapshot_paths(
+        &self,
+        dir: &Path,
+        current: &TreeId,
+        baseline: &TreeId,
+        paths: &[String],
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if self.is_remote() {
+            return Err(GitError::InvalidOutput("local snapshots required".into()));
+        }
+        validate_tree_id(current)?;
+        validate_tree_id(baseline)?;
+        let root = self.repo_root(dir).await?;
+        let temporary = tempfile::Builder::new()
+            .prefix("braid-git-restore-")
+            .tempdir()?;
+        let index = temporary.path().join("index");
+        let pathspec = temporary.path().join("paths");
+        let mut names = Vec::new();
+        for path in paths {
+            self.validate_relative(path)?;
+            let target = repository_path(&root, path).await?;
+            if tokio::fs::symlink_metadata(&target)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+            {
+                return Err(GitError::PathIsDirectory(target));
+            }
+            for tree in [current, baseline] {
+                if self
+                    .tree_entry(&root, tree, path)
+                    .await?
+                    .is_some_and(|entry| !entry.is_blob)
+                {
+                    return Err(GitError::PathIsDirectory(target));
+                }
+            }
+            names.extend_from_slice(path.as_bytes());
+            names.push(0);
+        }
+        tokio::fs::write(&pathspec, names).await?;
+        // The temporary index knows about files added during the reverted turns.
+        self.output_checked(&root, &["read-tree", current], Some(&index))
+            .await?;
+        let args = [
+            std::ffi::OsString::from("--literal-pathspecs"),
+            "restore".into(),
+            format!("--source={baseline}").into(),
+            "--worktree".into(),
+            format!("--pathspec-from-file={}", pathspec.display()).into(),
+            "--pathspec-file-nul".into(),
+        ];
+        let args = args.each_ref().map(std::ffi::OsString::as_os_str);
+        self.output_checked_os(&root, &args, Some(&index)).await?;
+        Ok(())
+    }
+
     async fn snapshot_root(&self, root: &Path) -> Result<TreeId> {
         if let Some(ssh) = &self.ssh {
             return self.snapshot_remote(ssh, root).await;
