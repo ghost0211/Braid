@@ -20,14 +20,15 @@ const draftStorage = {
   removeItem: (key: string) => localStorage.removeItem(key),
 };
 
-/** Draft text and images keyed by task ID, with a separate namespace for new tasks. */
+/** Draft text and attachments keyed by task ID, with a separate namespace for new tasks. */
 export const useDraftsStore = create<DraftsState>()(
   persist(
     (set, get) => ({
       drafts: {},
       update: (id, change) => {
         const draft = change(get().drafts[id] ?? emptyDraft);
-        if (!draft.text && !draft.images.length) get().clear(id);
+        if (!draft.text && !draft.images.length && !draft.files?.length)
+          get().clear(id);
         else set(({ drafts }) => ({ drafts: { ...drafts, [id]: draft } }));
       },
       clear: (id, expected) => {

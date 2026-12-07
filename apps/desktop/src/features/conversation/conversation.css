@@ -272,12 +272,34 @@
   transform: translateY(-50%);
 }
 
+.conversation-row [data-search-hit="true"] {
+  border-radius: var(--radius-control);
+  background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .conversation-row [data-search-hit="true"] {
+    animation: conversation-search-highlight 1.8s ease-out both;
+  }
+}
+
+@keyframes conversation-search-highlight {
+  0%,
+  28% {
+    background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}
+
 .turn-timeline-track {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -287,18 +309,18 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 15px;
+  width: 16px;
+  height: 9px;
   color: var(--text-tertiary);
 }
 
 .turn-timeline-node[data-kind="dayPill"] {
-  height: 19px;
+  height: 16px;
 }
 
 .turn-timeline-node > span {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: currentColor;
   opacity: 0.62;
@@ -309,7 +331,7 @@
 
 .turn-timeline-node[data-kind="dayPill"] > span {
   width: 4px;
-  height: 14px;
+  height: 12px;
 }
 
 .turn-timeline-node:is(:hover, :focus-visible, [aria-expanded="true"]) > span {
@@ -666,11 +688,19 @@ button.conversation-user-path:hover {
   text-decoration: underline;
 }
 
+.conversation-user-images,
 .conversation-attachments {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 7px;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-block: 4px;
+}
+
+.conversation-user-images .prompt-image-thumbnail {
+  width: 68px;
+  height: 68px;
+  box-shadow: var(--shadow-frame);
 }
 
 .conversation-attachment {
@@ -678,12 +708,22 @@ button.conversation-user-path:hover {
   align-items: center;
   gap: 4px;
   max-width: 100%;
-  padding: 2px 7px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-chip);
   background: var(--bg-panel);
   color: var(--text-secondary);
   font: 11px / 1.5 var(--font-mono);
-  overflow-wrap: anywhere;
+}
+
+.conversation-attachment svg {
+  flex: none;
+}
+
+.conversation-attachment span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 button.conversation-attachment:hover {
@@ -1121,11 +1161,6 @@ button.conversation-attachment:hover {
 .conversation-activity-group[data-active="true"]
   .conversation-activity-group-summary {
   color: var(--text-secondary);
-}
-
-.conversation-activity-group[data-active="false"][data-has-failed="true"]
-  .conversation-activity-group-icon {
-  color: var(--status-error);
 }
 
 .conversation-activity-group-summary {

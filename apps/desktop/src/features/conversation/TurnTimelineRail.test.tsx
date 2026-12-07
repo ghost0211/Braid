@@ -75,8 +75,8 @@ function conversation(now: Date, count = 5) {
       now.getFullYear(),
       now.getMonth(),
       now.getDate() - day,
-      9 + index,
-      14,
+      index < 5 ? 9 + index : 14,
+      index < 5 ? 14 : index,
     ).getTime();
     const add = (event: TaskEvent) =>
       events.push({
@@ -121,6 +121,56 @@ function conversation(now: Date, count = 5) {
   }
   return applySequentialEvents(createTranscriptState(task.id), events);
 }
+
+test("renders 44 recent turn dots alongside collapsed older days", () => {
+  renderConversation(47);
+  const rail = screen.getByRole("navigation", { name: "对话轮次快速跳转" });
+  expect(rail.querySelectorAll('[data-kind="dot"]')).toHaveLength(44);
+  expect(rail.querySelectorAll('[data-kind="dayPill"]')).toHaveLength(2);
+});
+
+test("waits for transcript readiness, expands the searched step and jumps again in the same chat", async () => {
+  const { container, transcript } = renderConversation();
+  const jump = (seq: number) => {
+    act(() => useUiStore.getState().selectTaskAtSeq(task.id, seq));
+  };
+  const reasoning = transcript.items.find(({ kind }) => kind === "reasoning");
+  const agent = transcript.items.find(({ kind }) => kind === "agent");
+  if (!reasoning?.firstSeq || !agent?.firstSeq)
+    throw new Error("Missing folded search fixtures");
+  act(() =>
+    useTranscriptStore.setState({
+      tasks: { [task.id]: { ...transcript, ready: false, loading: true } },
+    }),
+  );
+  jump(reasoning.firstSeq);
+  expect(virtual.jump).not.toHaveBeenCalled();
+  expect(useUiStore.getState().pendingScrollTarget?.seq).toBe(
+    reasoning.firstSeq,
+  );
+  act(() =>
+    useTranscriptStore.setState({
+      tasks: { [task.id]: { ...transcript, ready: true } },
+    }),
+  );
+  await waitFor(() => {
+    expect(
+      container.querySelector(
+        '.conversation-activity-group-item[data-search-hit="true"]',
+      ),
+    ).toBeTruthy();
+    expect(useUiStore.getState().pendingScrollTarget).toBeNull();
+  });
+  expect(virtual.jump).toHaveBeenCalledWith(1, { align: "start" });
+
+  jump(agent.firstSeq);
+  await waitFor(() => {
+    expect(
+      container.querySelector('[data-search-hit="true"]')?.textContent,
+    ).toContain("回复 1");
+  });
+  expect(virtual.jump).toHaveBeenLastCalledWith(2, { align: "start" });
+});
 
 function renderConversation(count = 5) {
   const transcript = conversation(new Date(), count);

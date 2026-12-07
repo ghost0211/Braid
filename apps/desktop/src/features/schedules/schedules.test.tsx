@@ -1,3 +1,4 @@
+import type { ScheduledTask, ScheduledTaskRun } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -9,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
+import { api } from "../../lib/ipc";
 import { useSchedulesStore } from "../../stores/schedules";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
@@ -27,6 +29,51 @@ function stubDomApis() {
 
 beforeEach(() => {
   stubDomApis();
+});
+
+test("refreshes the selected run from running to cancelled on schedule_updated", async () => {
+  const schedule = (await api.scheduleList()).find(
+    ({ id }) => id === "sched-daily-summary",
+  );
+  if (!schedule) throw new Error("Missing schedule fixture");
+  const run: ScheduledTaskRun = {
+    id: "wp63-live-run",
+    scheduleId: schedule.id,
+    taskId: null,
+    triggeredBy: "manual",
+    status: "running",
+    error: null,
+    startedAt: Date.now() - 5000,
+    finishedAt: null,
+  };
+  let update: ((schedule: ScheduledTask) => void) | undefined;
+  const listen = vi
+    .spyOn(api, "onScheduleUpdated")
+    .mockImplementation((listener) => {
+      update = listener;
+      return () => {
+        update = undefined;
+      };
+    });
+  const runs = vi.spyOn(api, "scheduleRuns").mockResolvedValue([run]);
+  try {
+    useUiStore.getState().openSchedules(schedule.id);
+    render(<App />);
+    const history = await screen.findByRole("region", { name: "运行历史" });
+    expect(await within(history).findByText("运行中")).toBeTruthy();
+    runs.mockResolvedValue([
+      { ...run, status: "cancelled", finishedAt: run.startedAt + 4000 },
+    ]);
+    act(() => {
+      if (!update) throw new Error("Missing schedule subscription");
+      update({ ...schedule, lastRunStatus: "cancelled" });
+    });
+    expect(await within(history).findByText("已取消")).toBeTruthy();
+    expect(history.textContent).toContain("4s");
+  } finally {
+    listen.mockRestore();
+    runs.mockRestore();
+  }
 });
 
 afterEach(() => {

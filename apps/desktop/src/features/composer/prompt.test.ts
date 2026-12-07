@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { buildPrompt, emptyDraft, fileMention } from "./prompt";
+import { fileAttachment } from "./attachments";
+import { buildPrompt, emptyDraft, fileMention, hasPrompt } from "./prompt";
 
 test("parses text, file references, and images in IPC format", () => {
   const text = String.raw`参考 @src\auth\login.ts 以及 ${fileMention("文档/设计 规范/说明 文档.txt")}。`;
@@ -20,4 +21,25 @@ test("keeps email, absolute paths, traversal, and an unfinished mention as text"
   const text = String.raw`a@example.test @D:\secret.txt @/etc/hosts @../SECRET @`;
   expect(buildPrompt({ ...emptyDraft, text })).toEqual([{ text: { text } }]);
   expect(buildPrompt({ ...emptyDraft, text: "  \n " })).toEqual([]);
+});
+
+test("encodes picked files as unique path references alongside inline mentions", () => {
+  const cwd = String.raw`D:\工作区\Braid 项目`;
+  const inside = fileAttachment(
+    String.raw`d:\工作区\braid 项目\数据\说明 文件.txt`,
+    cwd,
+  );
+  const outside = fileAttachment(
+    String.raw`D:\工作区\Braid 项目2\快照.zip`,
+    cwd,
+  );
+  const unc = fileAttachment(String.raw`\\server\共享\日志.txt`);
+  const draft = { ...emptyDraft, files: [inside, outside, outside, unc] };
+  expect(inside.path).toBe("数据/说明 文件.txt");
+  expect(hasPrompt(draft)).toBe(true);
+  expect(buildPrompt({ ...draft, text: fileMention(inside.path) })).toEqual([
+    { fileRef: { path: "数据/说明 文件.txt", range: null } },
+    { fileRef: { path: "D:/工作区/Braid 项目2/快照.zip", range: null } },
+    { fileRef: { path: "//server/共享/日志.txt", range: null } },
+  ]);
 });

@@ -2375,6 +2375,19 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     taskUpdate: async (taskId, patch: TaskPatch) => {
       const task = requireTask(taskId);
+      if (
+        patch.approvalPolicy != null &&
+        patch.approvalPolicy !== task.approvalPolicy
+      ) {
+        if (["starting", "running", "awaitingApproval"].includes(task.status)) {
+          throw makeError(
+            "conflict",
+            "任务运行中暂不可修改权限策略，请等待当前轮次结束或停止后再切换",
+          );
+        }
+        task.approvalPolicy = patch.approvalPolicy;
+        if (task.providerSessionId) task.status = "disconnected";
+      }
       if (patch.title !== undefined && patch.title !== null) {
         task.title = patch.title;
       }

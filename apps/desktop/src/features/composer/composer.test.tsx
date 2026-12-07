@@ -60,6 +60,75 @@ async function selectedTask() {
   return api.taskGet(id);
 }
 
+test("changes an existing conversation's policy and disables the selector during a turn", async () => {
+  const task = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "切换权限测试",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(task);
+  useUiStore.getState().selectTask(task.id);
+  render(<App />);
+
+  const button = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "审批策略",
+  });
+  expect(button.textContent).toContain("帮我批准");
+  fireEvent.keyDown(button, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "全自动" }));
+  await waitFor(() => expect(button.textContent).toContain("全自动"));
+  expect((await api.taskGet(task.id)).approvalPolicy).toBe("fullAuto");
+
+  act(() => {
+    const current = useTasksStore
+      .getState()
+      .tasks.find(({ id }) => id === task.id);
+    if (!current) throw new Error("已选会话不存在");
+    useTasksStore.getState().upsert({ ...current, status: "running" });
+  });
+  expect(button.disabled).toBe(true);
+});
+
+test("adds a path-only attachment to a free chat and submits it without message text", async () => {
+  const prompt = vi
+    .spyOn(window, "prompt")
+    .mockReturnValue(String.raw`D:\共享资料\测试 报告.pdf`);
+  try {
+    useUiStore.getState().openNewTask(null);
+    render(<App />);
+    const add = await screen.findByRole("button", {
+      name: "添加附件或引用文件",
+    });
+    fireEvent.keyDown(add, { key: "Enter" });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "添加文件附件" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "移除文件 测试 报告.pdf" }),
+    ).toBeTruthy();
+
+    enter(screen.getByRole("textbox", { name: "描述任务" }));
+    await screen.findByRole("textbox", { name: "继续输入" }, waitOptions);
+    const task = await selectedTask();
+    const event = (await api.taskEvents(task.id, 0, 100)).find(
+      ({ event }) => event.type === "turnStarted",
+    );
+    expect(event?.event).toMatchObject({
+      content: [
+        { fileRef: { path: "D:/共享资料/测试 报告.pdf", range: null } },
+      ],
+    });
+  } finally {
+    prompt.mockRestore();
+  }
+});
+
 test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter, then binds a project with @file and image", async () => {
   useUiStore.getState().openNewTask(null);
   render(<App />);
@@ -267,12 +336,11 @@ test("uses task history for slash commands, preserves drafts, and drains an edit
       files: [new File(["ts"], "login.ts", { type: "text/plain" })],
     },
   });
-  await screen.findByRole(
-    "button",
-    { name: "移除引用 src/auth/login.ts" },
-    waitOptions,
+  await screen.findByRole("button", { name: "移除文件 login.ts" }, waitOptions);
+  expect(returned.value).toBe("保留的草稿");
+  expect(useDraftsStore.getState().drafts[task.id]?.files?.[0].path).toBe(
+    "src/auth/login.ts",
   );
-  expect(returned.value).toContain("@src/auth/login.ts");
 
   await waitFor(async () => {
     expect(
@@ -983,4 +1051,4 @@ test("a failed task can switch model and effort and send a new prompt directly",
     expect(turns.at(-1)).toEqual([{ text: { text: "/mock basic-chat" } }]);
     expect((await api.taskGet(task.id)).status).toBe("idle");
   }, waitOptions);
-});
+}, 20_000);

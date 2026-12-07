@@ -24,6 +24,8 @@ interface TranscriptItemBase {
   id: string;
   /** Last event sequence that changed this item. */
   seq: number;
+  /** Original sequence for a row folded from more than one event. */
+  firstSeq?: number;
   /** Timestamp of the event that created or last updated this item. */
   ts: number;
   turnId: string | null;
@@ -274,7 +276,11 @@ function appendOrReplace(
     state.items.push(item);
     return;
   }
-  state.items[existing] = item;
+  const previous = state.items[existing];
+  state.items[existing] = {
+    ...item,
+    firstSeq: previous.firstSeq ?? previous.seq,
+  };
 }
 
 function updateTurn(
@@ -435,6 +441,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         state.items[itemIndex] = {
           ...item,
           ...base,
+          firstSeq: item.firstSeq ?? item.seq,
           streaming: false,
         };
       }
@@ -470,6 +477,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         state.items[itemIndex] = {
           ...item,
           ...base,
+          firstSeq: item.firstSeq ?? item.seq,
           streaming: false,
           durationMs: event.durationMs,
         };
@@ -502,6 +510,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         const updated: TranscriptToolItem = {
           ...item,
           seq: base.seq,
+          firstSeq: item.firstSeq ?? item.seq,
           status:
             (item.status === "failed" || item.status === "completed") &&
             (event.status === "inProgress" || event.status === "pending")
@@ -582,6 +591,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         state.items[itemIndex] = {
           ...item,
           ...base,
+          firstSeq: item.firstSeq ?? item.seq,
           resolution: {
             optionId: event.optionId,
             byPolicy: event.byPolicy,

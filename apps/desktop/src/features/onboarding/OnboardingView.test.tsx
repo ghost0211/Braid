@@ -141,6 +141,27 @@ test("normalizeDroppedPath handles Windows file URIs with spaces and Chinese cha
   expect(normalizeDroppedPath("   \n")).toBeNull();
 });
 
+test("skips workspace setup and persists onboarding for a free chat", async () => {
+  vi.spyOn(api, "workspaceList").mockResolvedValue([]);
+  useWorkspacesStore.setState({ workspaces: [], activeWorkspaceId: null });
+  render(
+    <TooltipProvider>
+      <OnboardingView />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: "下一步" }).disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "跳过，先自由对话" }));
+  fireEvent.click(screen.getByRole("button", { name: "完成并开始使用" }));
+  await waitFor(() => expect(useUiStore.getState().view).toBe("newTask"));
+  expect(useUiStore.getState().newTaskWorkspaceId).toBeNull();
+  expect((await api.settingsGet()).onboarded).toBe(true);
+});
+
 test("completes three-step onboarding in mock mode and does not reappear after reload", async () => {
   const probeSpy = vi.spyOn(api, "providerProbe");
   const writeText = vi.fn().mockResolvedValue(undefined);

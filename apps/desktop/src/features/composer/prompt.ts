@@ -7,18 +7,28 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
+export interface FileAttachment {
+  id: string;
+  path: string;
+  name: string;
+}
+
 export interface PromptDraft {
   text: string;
   images: readonly ImageAttachment[];
+  files?: readonly FileAttachment[];
 }
 
 export const emptyDraft: PromptDraft = { text: "", images: [] };
 
 export function hasPrompt(draft: PromptDraft): boolean {
-  return Boolean(draft.text.trim() || draft.images.length);
+  return Boolean(
+    draft.text.trim() || draft.images.length || draft.files?.length,
+  );
 }
 
-function relativePath(value: string): string | undefined {
+/** Returns a safe workspace-relative reference with normalized separators. */
+export function relativePath(value: string): string | undefined {
   const path = value.replaceAll("\\", "/").replace(/^\.\//, "");
   if (
     !path ||
@@ -55,18 +65,25 @@ export function findFileMentions(text: string) {
   });
 }
 
-/** Serializes text and file refs in input order, then appends image attachments. */
+/** Serializes inline references, followed by any additional path and image attachments. */
 export function buildPrompt(draft: PromptDraft): ContentBlock[] {
   const content: ContentBlock[] = [];
+  const referenced = new Set<string>();
   let offset = 0;
   for (const { path, start, end } of findFileMentions(draft.text)) {
     const text = draft.text.slice(offset, start);
     if (text.trim()) content.push({ text: { text } });
     content.push({ fileRef: { path, range: null } });
+    referenced.add(path);
     offset = end;
   }
   const text = draft.text.slice(offset);
   if (text.trim()) content.push({ text: { text } });
+  for (const { path } of draft.files ?? []) {
+    if (referenced.has(path)) continue;
+    referenced.add(path);
+    content.push({ fileRef: { path, range: null } });
+  }
   for (const { mimeType, dataBase64 } of draft.images)
     content.push({ image: { mimeType, dataBase64 } });
   return content;
