@@ -9,14 +9,17 @@ import {
   Server,
   SquarePen,
 } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { addWorkspace, newTask, reportError } from "../../app/actions";
 import {
+  Button,
+  Dialog,
   DropdownMenu,
   IconButton,
   ProviderDot,
   ScrollArea,
   taskStatusLabels,
+  toast,
 } from "../../components/ui";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useProvidersStore } from "../../stores/providers";
@@ -24,10 +27,20 @@ import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  type BulkMenuAction,
+  hasSelectionModifier,
+  pruneSidebarSelection,
+  type SidebarSelection,
+  selectSidebarRow,
+} from "./multi-select";
 import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
 import { TaskRow } from "./TaskRow";
 import { groupTasks, pinnedGroupId, scratchGroupId } from "./task-groups";
-import { WorkspaceRowMenu } from "./WorkspaceRowMenu";
+import {
+  forgetRemovedWorkspaceTasks,
+  WorkspaceRowMenu,
+} from "./WorkspaceRowMenu";
 
 function FilterMenuButton() {
   const filters = useUiStore((state) => state.sidebarFilters);
@@ -137,6 +150,11 @@ function FilterMenuButton() {
 /** Codex-style minimalist sidebar with free-chat sessions above and project folders below. */
 export function Sidebar() {
   const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
+  const [selection, setSelection] = useState<SidebarSelection | null>(null);
+  const [confirmation, setConfirmation] = useState<SidebarSelection | null>(
+    null,
+  );
+  const [busy, setBusy] = useState(false);
   const hosts = useSshHostsStore((state) => state.hosts);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -154,7 +172,41 @@ export function Sidebar() {
     setPaletteOpen,
   } = useUiStore();
 
-  const groups = groupTasks(tasks, workspaces, sidebarFilters);
+  const groups = useMemo(
+    () => groupTasks(tasks, workspaces, sidebarFilters),
+    [tasks, workspaces, sidebarFilters],
+  );
+  const visibleIds = useMemo(
+    () => ({
+      task: groups.flatMap((group) =>
+        collapsedGroups.includes(group.id) &&
+        (group.kind === "workspace" || group.kind === "other")
+          ? []
+          : group.tasks.map(({ id }) => id),
+      ),
+      workspace: groups.flatMap((group) =>
+        group.workspace ? [group.workspace.id] : [],
+      ),
+    }),
+    [groups, collapsedGroups],
+  );
+  useEffect(() => {
+    setSelection(
+      (current) =>
+        current &&
+        pruneSidebarSelection(current, new Set(visibleIds[current.kind])),
+    );
+  }, [visibleIds]);
+  const selectedCount = selection?.ids.size ?? 0;
+  useEffect(() => {
+    if (!selectedCount || confirmation || busy) return;
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented) setSelection(null);
+    }
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [selectedCount, confirmation, busy]);
+
   const pinnedGroup = groups.find((group) => group.id === pinnedGroupId);
   const scratchGroup = groups.find((group) => group.id === scratchGroupId);
   const projectGroups = groups.filter(
@@ -166,6 +218,137 @@ export function Sidebar() {
       sidebarFilters.status ||
       sidebarFilters.showArchived,
   );
+  const isProjectSelection = selection?.kind === "workspace";
+  const records = isProjectSelection ? workspaces : tasks;
+  const selectionLabel = isProjectSelection ? "项目" : "会话";
+  const archive = records.some(
+    (item) => selection?.ids.has(item.id) && !item.archived,
+  );
+  const archiveLabel = archive ? "归档" : "取消归档";
+  const removeLabel = isProjectSelection ? "移除" : "删除";
+  const confirmProject = confirmation?.kind === "workspace";
+  const confirmCount = confirmation?.ids.size ?? 0;
+  const affectedTasks = confirmation
+    ? tasks.filter((task) =>
+        confirmation.ids.has(confirmProject ? task.workspaceId : task.id),
+      )
+    : [];
+  const activeInConfirmation = affectedTasks.some(
+    ({ status }) =>
+      status === "running" ||
+      status === "awaitingApproval" ||
+      status === "starting",
+  );
+  const worktreeInConfirmation = affectedTasks.some(
+    ({ worktree }) => worktree !== null,
+  );
+
+  function activateRow(
+    kind: SidebarSelection["kind"],
+    id: string,
+    event: MouseEvent<HTMLButtonElement>,
+    activate: () => void,
+  ) {
+    if (!busy) {
+      setSelection((current) =>
+        selectSidebarRow(current, kind, id, visibleIds[kind], event),
+      );
+    }
+    if (!hasSelectionModifier(event)) activate();
+  }
+
+  async function applyBatch(
+    target: SidebarSelection,
+    operation: "archive" | "remove",
+  ) {
+    if (busy) return;
+    setBusy(true);
+    const store =
+      target.kind === "workspace"
+        ? useWorkspacesStore.getState()
+        : useTasksStore.getState();
+    const ids = [...target.ids];
+    const results = await Promise.allSettled(
+      ids.map((id) =>
+        operation === "remove"
+          ? store.remove(id)
+          : store.update(id, { archived: archive }),
+      ),
+    );
+    const removed = new Set(
+      ids.filter((_, index) => results[index].status === "fulfilled"),
+    );
+    if (operation === "remove" && removed.size) {
+      if (target.kind === "workspace") {
+        forgetRemovedWorkspaceTasks(removed);
+      } else {
+        const ui = useUiStore.getState();
+        if (ui.selectedTaskId && removed.has(ui.selectedTaskId)) {
+          useUiStore.setState({ selectedTaskId: null });
+          if (ui.view === "main" || ui.view === "review") ui.openNewTask(null);
+        }
+      }
+    }
+    const label = operation === "archive" ? archiveLabel : removeLabel;
+    const failures = results.flatMap((result, index) => {
+      if (result.status !== "rejected") return [];
+      const item = records.find(({ id }) => id === ids[index]);
+      const name = item && ("title" in item ? item.title : item.name);
+      const reason = result.reason;
+      const message =
+        reason && typeof reason === "object" && "message" in reason
+          ? reason.message
+          : reason;
+      return [`${name ?? ids[index]}（${String(message)}）`];
+    });
+    if (failures.length) {
+      toast(
+        `${label}成功 ${removed.size} 个，失败 ${failures.length} 个：${failures.join("、")}`,
+        "error",
+      );
+    } else {
+      toast(`已${label} ${ids.length} 个${selectionLabel}`);
+    }
+    setConfirmation(null);
+    setSelection(null);
+    setBusy(false);
+  }
+
+  const actions: BulkMenuAction[] = selection
+    ? [
+        {
+          label: `${archiveLabel}所选 ${selectedCount} 个${selectionLabel}`,
+          run: () => void applyBatch(selection, "archive"),
+          disabled: busy,
+        },
+        {
+          label: `${removeLabel}所选 ${selectedCount} 个${selectionLabel}…`,
+          run: () => setConfirmation(selection),
+          danger: true,
+          disabled: busy,
+        },
+        { label: "取消多选", run: () => setSelection(null), disabled: busy },
+      ]
+    : [];
+  function bulkActionsFor(kind: SidebarSelection["kind"], id: string) {
+    return selection?.kind === kind && selection.ids.has(id)
+      ? actions
+      : undefined;
+  }
+  function renderTask(task: (typeof tasks)[number], indented = false) {
+    return (
+      <TaskRow
+        key={task.id}
+        task={task}
+        indented={indented}
+        selected={view === "main" && selectedTaskId === task.id}
+        bulkActions={bulkActionsFor("task", task.id)}
+        onSelect={(event) =>
+          activateRow("task", task.id, event, () => selectTask(task.id))
+        }
+      />
+    );
+  }
 
   return (
     <aside id="braid-sidebar" className="sidebar" aria-label="任务侧栏">
@@ -213,27 +396,13 @@ export function Sidebar() {
             <div className="sidebar-section-header">
               <span>置顶</span>
             </div>
-            {pinnedGroup.tasks.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                selected={view === "main" && selectedTaskId === task.id}
-                onSelect={() => selectTask(task.id)}
-              />
-            ))}
+            {pinnedGroup.tasks.map((task) => renderTask(task))}
           </section>
         )}
 
         {scratchGroup && (
           <section className="sidebar-section-list" aria-label="自由会话">
-            {scratchGroup.tasks.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                selected={view === "main" && selectedTaskId === task.id}
-                onSelect={() => selectTask(task.id)}
-              />
-            ))}
+            {scratchGroup.tasks.map((task) => renderTask(task))}
           </section>
         )}
 
@@ -302,7 +471,12 @@ export function Sidebar() {
                   expanded={expanded}
                   hasTasks={group.tasks.length > 0}
                   hostName={hostName ?? undefined}
-                  onToggle={() => toggleGroup(group.id)}
+                  bulkActions={bulkActionsFor("workspace", group.id)}
+                  onToggle={(event) =>
+                    activateRow("workspace", group.id, event, () =>
+                      toggleGroup(group.id),
+                    )
+                  }
                 />
               ) : (
                 <div className="sidebar-project-row">
@@ -311,7 +485,10 @@ export function Sidebar() {
                     className="sidebar-project-toggle"
                     aria-expanded={expanded}
                     title={group.label}
-                    onClick={() => toggleGroup(group.id)}
+                    onClick={() => {
+                      if (!busy) setSelection(null);
+                      toggleGroup(group.id);
+                    }}
                   >
                     <FolderIcon size={14} aria-hidden="true" />
                     <span className="sidebar-project-name">{group.label}</span>
@@ -320,15 +497,7 @@ export function Sidebar() {
               )}
               {expanded && group.tasks.length > 0 && (
                 <div className="sidebar-project-tasks">
-                  {group.tasks.map((task) => (
-                    <TaskRow
-                      key={task.id}
-                      task={task}
-                      indented
-                      selected={view === "main" && selectedTaskId === task.id}
-                      onSelect={() => selectTask(task.id)}
-                    />
-                  ))}
+                  {group.tasks.map((task) => renderTask(task, true))}
                 </div>
               )}
             </section>
@@ -343,6 +512,59 @@ export function Sidebar() {
           </p>
         )}
       </ScrollArea>
+      {selectedCount > 0 && (
+        <section className="sidebar-batch" aria-label="批量操作">
+          <span role="status">
+            已选 {selectedCount} 个{selectionLabel}
+          </span>
+          <div className="sidebar-batch-actions">
+            <Button disabled={busy} onClick={actions[0].run}>
+              {archiveLabel}
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={actions[1].run}>
+              {removeLabel}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={actions[2].run}>
+              取消
+            </Button>
+          </div>
+        </section>
+      )}
+      <Dialog.Root
+        open={Boolean(confirmation)}
+        onOpenChange={(open) => {
+          if (!open && !busy) setConfirmation(null);
+        }}
+      >
+        <Dialog.Content>
+          <Dialog.Title>
+            {confirmProject ? "移除" : "删除"} {confirmCount} 个
+            {confirmProject ? "项目" : "会话"}
+          </Dialog.Title>
+          <Dialog.Description>
+            {confirmProject
+              ? `从 Braid 移除这 ${confirmCount} 个项目记录及其关联任务。硬盘上的项目目录及其文件会保留。`
+              : `将删除这 ${confirmCount} 个会话。此操作无法撤销。`}
+            {activeInConfirmation && " 其中运行中或待审批的会话将一并终止。"}
+            {worktreeInConfirmation &&
+              " 关联任务的独立 Git Worktree 将被清理，其中的未提交改动可能丢失。"}
+          </Dialog.Description>
+          <div className="dialog-actions">
+            <Dialog.Close asChild>
+              <Button disabled={busy}>取消</Button>
+            </Dialog.Close>
+            <Button
+              variant="danger"
+              disabled={busy || !confirmation}
+              onClick={() => {
+                if (confirmation) void applyBatch(confirmation, "remove");
+              }}
+            >
+              {confirmProject ? "确认移除" : "确认删除"}
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Root>
       <RemoteWorkspaceDialog
         open={remoteDialogOpen}
         setOpen={setRemoteDialogOpen}

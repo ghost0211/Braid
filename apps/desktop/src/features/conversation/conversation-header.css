@@ -1,0 +1,25 @@
+.conversation-title-prefix {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 42%;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.conversation-title-prefix > svg,
+.conversation-title-separator {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.conversation-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-title-wrap > .conversation-title-input {
+  min-width: 0;
+}

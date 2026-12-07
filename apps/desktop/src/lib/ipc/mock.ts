@@ -1919,6 +1919,93 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(task);
     },
 
+    taskFork: async (taskId, upToSeq) => {
+      const source = requireTask(taskId);
+      const history = (eventsByTask.get(taskId) ?? []).filter(
+        ({ seq }) => seq <= (upToSeq ?? source.lastEventSeq),
+      );
+      const completedTurns = new Set<string>();
+      const messages = new Set<string>();
+      const reasoning = new Set<string>();
+      const tools = new Set<string>();
+      const approvals = new Set<string>();
+      for (const { event } of history) {
+        if (event.type === "turnCompleted") completedTurns.add(event.turnId);
+        if (event.type === "messageDone") messages.add(event.itemId);
+        if (event.type === "reasoningDone") reasoning.add(event.itemId);
+        if (
+          event.type === "toolCallUpdated" &&
+          (event.status === "completed" || event.status === "failed")
+        )
+          tools.add(event.itemId);
+        if (event.type === "permissionResolved") approvals.add(event.requestId);
+      }
+      const id = ulid();
+      const usedIds = new Set<string>();
+      let activeTurn: string | null = null;
+      const replay: TaskEventEnvelope[] = [];
+      for (const envelope of history) {
+        const { event, turnId } = envelope;
+        const turnFinished = completedTurns.has(turnId ?? activeTurn ?? "");
+        switch (event.type) {
+          case "turnStarted":
+            activeTurn = event.turnId;
+            break;
+          case "turnCompleted":
+            activeTurn = null;
+            break;
+          case "messageDelta":
+            if (!turnFinished && !messages.has(event.itemId)) continue;
+            break;
+          case "reasoningDelta":
+            if (!turnFinished && !reasoning.has(event.itemId)) continue;
+            break;
+          case "toolCallStarted":
+          case "toolCallUpdated":
+            if (!tools.has(event.itemId)) continue;
+            break;
+          case "permissionRequested":
+            if (!approvals.has(event.requestId)) continue;
+            break;
+        }
+        if ("itemId" in event && event.itemId !== null)
+          usedIds.add(event.itemId);
+        replay.push({
+          ...structuredClone(envelope),
+          taskId: id,
+          seq: replay.length + 1,
+        });
+      }
+      const now = Date.now();
+      const task: Task = {
+        ...source,
+        id,
+        title: source.title.endsWith(" · 分支")
+          ? source.title
+          : `${source.title} · 分支`,
+        status: "disconnected",
+        unread: false,
+        worktree: null,
+        providerSessionId: null,
+        diffStats: { files: 0, additions: 0, deletions: 0 },
+        pinned: false,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        lastEventSeq: replay.length,
+      };
+      tasks.set(id, task);
+      eventsByTask.set(id, replay);
+      usedItemIdsByTask.set(id, usedIds);
+      emitTaskEvent(task, null, {
+        type: "notice",
+        level: "info",
+        message: `已从「${source.title}」分支到此会话，发送消息将沿着此处上下文继续。`,
+      });
+      emitTaskUpdated(task);
+      return structuredClone(task);
+    },
+
     taskEvents: async (taskId, afterSeq, limit) => {
       requireTask(taskId);
       const history = eventsByTask.get(taskId) ?? [];

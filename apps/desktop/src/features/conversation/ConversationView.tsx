@@ -28,6 +28,7 @@ import {
   FileSymlink,
   FileText,
   FileX2,
+  GitFork,
   Globe2,
   Image as ImageIcon,
   Info,
@@ -54,7 +55,14 @@ import {
   useState,
 } from "react";
 import { Markdown } from "../../components/markdown";
-import { Button, EmptyState, Skeleton, toast } from "../../components/ui";
+import {
+  Button,
+  EmptyState,
+  Skeleton,
+  Tooltip,
+  TooltipProvider,
+  toast,
+} from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -83,6 +91,13 @@ import {
   relativeWorkspacePath,
   summarizeActivityGroup,
 } from "./rows";
+import { TurnTimelineRail } from "./TurnTimelineRail";
+import {
+  extractTurnAnchors,
+  findActiveTurnIndex,
+  type TurnAnchor,
+  userMessageText,
+} from "./turn-timeline";
 import "./conversation.css";
 
 export { relativeWorkspacePath };
@@ -220,13 +235,42 @@ function rowEstimate(
   }
 }
 
-async function copyToClipboard(text: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast(label);
-  } catch {
-    toast("复制失败，请检查剪贴板权限", "error");
+function CopyMessageButton({
+  text,
+  agent = false,
+}: {
+  text: string;
+  agent?: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("已复制消息");
+      setCopied(true);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(
+        () => setCopied(false),
+        COPY_CONFIRM_MS,
+      );
+    } catch {
+      toast("复制失败，请检查剪贴板权限", "error");
+    }
   }
+  return (
+    <Tooltip content={agent ? "复制 Markdown" : "复制消息"}>
+      <button
+        type="button"
+        className="conversation-row-icon-button"
+        aria-label={agent ? "复制回复" : "复制消息"}
+        onClick={() => void copy()}
+      >
+        {copied ? <Check size={14} /> : <Copy size={14} />}
+      </button>
+    </Tooltip>
+  );
 }
 
 function UserContent({
@@ -319,32 +363,42 @@ const UserRow = memo(function UserRow({
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
+  const text = userMessageText(item.content);
   return (
-    <article
-      className="conversation-user"
-      title={`发送于 ${formatTime(item.ts)}`}
-    >
-      <UserContent
-        item={item}
-        openFiles={openFiles}
-        openExternal={openExternal}
-      />
+    <article className="conversation-user-message">
+      <div
+        className="conversation-user"
+        title={`发送于 ${formatTime(item.ts)}`}
+      >
+        <UserContent
+          item={item}
+          openFiles={openFiles}
+          openExternal={openExternal}
+        />
+      </div>
+      {text.trim() && (
+        <div className="conversation-message-actions">
+          <CopyMessageButton text={text} />
+        </div>
+      )}
     </article>
   );
 });
 
 const AgentRow = memo(function AgentRow({
   item,
+  taskId,
   workspaceId,
   cwd,
   openFiles,
 }: {
   item: TranscriptAgentItem;
+  taskId: string;
   workspaceId: string;
   cwd: string;
   openFiles: (path: string) => void;
 }) {
-  const [copied, setCopied] = useState<"text" | "markdown" | null>(null);
+  const [forking, setForking] = useState(false);
   const openExternal = useCallback(() => {
     if (isScratchWorkspace(workspaceId)) return;
     void api
@@ -354,13 +408,20 @@ const AgentRow = memo(function AgentRow({
       );
   }, [workspaceId]);
 
-  const copy = (mode: "text" | "markdown") => {
-    setCopied(mode);
-    void copyToClipboard(
-      item.text,
-      mode === "markdown" ? "已复制 Markdown" : "已复制消息",
-    ).finally(() => window.setTimeout(() => setCopied(null), COPY_CONFIRM_MS));
-  };
+  async function fork() {
+    if (forking) return;
+    setForking(true);
+    try {
+      const task = await api.taskFork(taskId, item.seq);
+      useTasksStore.getState().upsert(task);
+      useUiStore.getState().selectTask(task.id);
+      toast("已分支到新聊天");
+    } catch (error) {
+      toast(`分支失败：${errorText(error)}`, "error");
+    } finally {
+      setForking(false);
+    }
+  }
 
   return (
     <article className="conversation-agent" data-streaming={item.streaming}>
@@ -377,22 +438,21 @@ const AgentRow = memo(function AgentRow({
       )}
       {!item.streaming && (
         <div className="conversation-message-actions">
-          <button
-            type="button"
-            className="conversation-row-icon-button"
-            title="复制"
-            aria-label="复制"
-            onClick={() => copy("text")}
-          >
-            {copied === "text" ? <Check size={14} /> : <Copy size={14} />}
-          </button>
-          <Button
-            variant="ghost"
-            className="conversation-copy-markdown"
-            onClick={() => copy("markdown")}
-          >
-            复制为 Markdown
-          </Button>
+          <CopyMessageButton text={item.text} agent />
+          <Tooltip content="从此处分支到新聊天">
+            <button
+              type="button"
+              className="conversation-row-icon-button"
+              aria-label="分支到新聊天"
+              disabled={forking}
+              onClick={() => void fork()}
+            >
+              <GitFork size={14} />
+            </button>
+          </Tooltip>
+          <time className="conversation-message-time">
+            {formatTime(item.ts)}
+          </time>
         </div>
       )}
     </article>
@@ -1055,6 +1115,7 @@ const SingleItemRow = memo(
         return (
           <AgentRow
             item={item}
+            taskId={task.id}
             workspaceId={task.workspaceId}
             cwd={task.cwd}
             openFiles={openFiles}
@@ -1232,14 +1293,17 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     () => buildConversationRows(items ?? [], conversationDensity),
     [items, conversationDensity],
   );
+  const turns = useMemo(() => extractTurnAnchors(rows), [rows]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeTaskRef = useRef<string | undefined>(undefined);
   const followingRef = useRef(true);
   const unseenBaseRef = useRef(0);
   const lastScrollTopRef = useRef(0);
   const restoreRef = useRef<RestoreSnapshot | null>(null);
+  const jumpFrame = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
+  const [jumpedTurn, setJumpedTurn] = useState<string | null>(null);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {},
   );
@@ -1265,6 +1329,19 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     directDomUpdatesMode: "transform",
     useFlushSync: false,
   });
+  const virtualRows = virtualizer.getVirtualItems();
+  const activeTurn = following
+    ? turns.at(-1)
+    : (turns.find(({ itemId }) => itemId === jumpedTurn) ??
+      turns[findActiveTurnIndex(turns, virtualizer.range?.startIndex ?? 0)]);
+
+  useLayoutEffect(() => {
+    void task?.id;
+    return () => {
+      if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
+      jumpFrame.current = null;
+    };
+  }, [task?.id]);
 
   useLayoutEffect(() => {
     void conversationDensity;
@@ -1338,6 +1415,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     if (!task?.id) return;
     setFollowing(followingRef.current);
     setUnseen(0);
+    setJumpedTurn(null);
   }, [task?.id]);
 
   useLayoutEffect(() => {
@@ -1363,10 +1441,11 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
 
   const handleScroll = () => {
     const element = scrollRef.current;
-    if (!element) return;
+    if (!element || jumpFrame.current !== null) return;
     const scrollTop = element.scrollTop;
     const moved = Math.abs(scrollTop - lastScrollTopRef.current) > 0.5;
     lastScrollTopRef.current = scrollTop;
+    if (moved) setJumpedTurn(null);
     const distance = element.scrollHeight - scrollTop - element.clientHeight;
     const atBottom = distance <= FOLLOW_THRESHOLD_PX;
     if (followingRef.current && !moved) {
@@ -1409,11 +1488,37 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     followingRef.current = true;
     setFollowing(true);
     setUnseen(0);
+    setJumpedTurn(null);
     // Jumping is deliberate: a smooth scroll across thousands of virtual rows
     // can monopolize the main thread for several seconds.
     element.scrollTop = element.scrollHeight;
     lastScrollTopRef.current = element.scrollTop;
   };
+
+  function jumpToRow(turn: TurnAnchor) {
+    const element = scrollRef.current;
+    if (!task || !element) return;
+    if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
+    followingRef.current = false;
+    unseenBaseRef.current = transcript?.lastSeq ?? 0;
+    setFollowing(false);
+    setUnseen(0);
+    setJumpedTurn(turn.itemId);
+    virtualizer.scrollToIndex(turn.rowIndex, { align: "start" });
+    jumpFrame.current = requestAnimationFrame(() => {
+      // Mounted rows have now been measured by the virtualizer.
+      virtualizer.scrollToIndex(turn.rowIndex, { align: "start" });
+      jumpFrame.current = requestAnimationFrame(() => {
+        jumpFrame.current = null;
+        lastScrollTopRef.current = element.scrollTop;
+        taskScrollPositions.set(task.id, {
+          top: element.scrollTop,
+          following: false,
+          atSeq: unseenBaseRef.current,
+        });
+      });
+    });
+  }
 
   if (!task) return null;
 
@@ -1450,56 +1555,64 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
           <EmptyConversation task={task} />
         ) : (
           <div className="conversation-virtual" ref={virtualizer.containerRef}>
-            {virtualizer.getVirtualItems().map((virtualRow) => {
-              const row = rows[virtualRow.index];
-              if (!row) return null;
-              return (
-                <div
-                  key={virtualRow.key}
-                  ref={virtualizer.measureElement}
-                  data-index={virtualRow.index}
-                  className="conversation-row"
-                >
-                  <div className="conversation-row-content">
-                    {row.kind === "activityGroup" ? (
-                      <ActivityGroupRow
-                        items={row.items}
-                        task={task}
-                        density={conversationDensity}
-                        expanded={Boolean(
-                          expandedGroups[`${task.id}:${row.key}`],
-                        )}
-                        onToggle={() =>
-                          toggleActivityGroup(`${task.id}:${row.key}`)
-                        }
-                        openFiles={openFiles}
-                        openChanges={openChanges}
-                        openExternal={openExternal}
-                      />
-                    ) : row.kind === "toolGroup" ? (
-                      <GroupedToolRow
-                        items={row.items as TranscriptToolItem[]}
-                        openFiles={openFiles}
-                        openExternal={openExternal}
-                      />
-                    ) : (
-                      <SingleItemRow
-                        item={row.items[0]}
-                        task={task}
-                        defaultExpanded={conversationDensity === "detailed"}
-                        resetKey={conversationDensity}
-                        openFiles={openFiles}
-                        openChanges={openChanges}
-                        openExternal={openExternal}
-                      />
-                    )}
+            <TooltipProvider>
+              {virtualRows.map((virtualRow) => {
+                const row = rows[virtualRow.index];
+                if (!row) return null;
+                return (
+                  <div
+                    key={virtualRow.key}
+                    ref={virtualizer.measureElement}
+                    data-index={virtualRow.index}
+                    className="conversation-row"
+                  >
+                    <div className="conversation-row-content">
+                      {row.kind === "activityGroup" ? (
+                        <ActivityGroupRow
+                          items={row.items}
+                          task={task}
+                          density={conversationDensity}
+                          expanded={Boolean(
+                            expandedGroups[`${task.id}:${row.key}`],
+                          )}
+                          onToggle={() =>
+                            toggleActivityGroup(`${task.id}:${row.key}`)
+                          }
+                          openFiles={openFiles}
+                          openChanges={openChanges}
+                          openExternal={openExternal}
+                        />
+                      ) : row.kind === "toolGroup" ? (
+                        <GroupedToolRow
+                          items={row.items as TranscriptToolItem[]}
+                          openFiles={openFiles}
+                          openExternal={openExternal}
+                        />
+                      ) : (
+                        <SingleItemRow
+                          item={row.items[0]}
+                          task={task}
+                          defaultExpanded={conversationDensity === "detailed"}
+                          resetKey={conversationDensity}
+                          openFiles={openFiles}
+                          openChanges={openChanges}
+                          openExternal={openExternal}
+                        />
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </TooltipProvider>
           </div>
         )}
       </div>
+      <TurnTimelineRail
+        key={task.id}
+        turns={turns}
+        activeTurnNumber={activeTurn?.turnNumber}
+        onJump={jumpToRow}
+      />
       {task.status === "disconnected" && (
         <div className="conversation-session-banner">
           会话已休眠，发送消息将自动恢复。

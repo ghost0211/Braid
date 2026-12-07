@@ -9,7 +9,7 @@ import {
   PinOff,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import { openInEditor, reportError } from "../../app/actions";
 import {
   Button,
@@ -22,6 +22,24 @@ import {
 } from "../../components/ui";
 import { useTasksStore } from "../../stores/tasks";
 import { isScratchWorkspace } from "../../stores/workspaces";
+import { type BulkMenuAction, hasSelectionModifier } from "./multi-select";
+
+export function BulkContextItems({
+  actions,
+}: {
+  actions: readonly BulkMenuAction[];
+}) {
+  return actions.map(({ label, run, danger, disabled }) => (
+    <ContextMenu.Item
+      key={label}
+      data-danger={danger}
+      disabled={disabled}
+      onSelect={run}
+    >
+      {label}
+    </ContextMenu.Item>
+  ));
+}
 
 function activeStatusIndicator(task: Task): {
   kind: "running" | "starting" | "awaitingApproval" | "unread" | "failed";
@@ -54,20 +72,43 @@ export function TaskRow({
   selected,
   indented = false,
   onSelect,
+  bulkActions,
 }: {
   task: Task;
   selected: boolean;
   indented?: boolean;
-  onSelect: () => void;
+  onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
+  bulkActions?: readonly BulkMenuAction[];
   now?: number;
 }) {
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const [title, setTitle] = useState(task.title);
   const [busy, setBusy] = useState(false);
+  const [inlineTitle, setInlineTitle] = useState<string | null>(null);
+  const inlineInput = useRef<HTMLInputElement>(null);
+  const editingInline = useRef(false);
   const update = useTasksStore((state) => state.update);
   const remove = useTasksStore((state) => state.remove);
   const isScratch = isScratchWorkspace(task.workspaceId);
   const indicator = activeStatusIndicator(task);
+  const isEditingInline = inlineTitle !== null;
+
+  useLayoutEffect(() => {
+    if (isEditingInline) {
+      inlineInput.current?.focus();
+      inlineInput.current?.select();
+    }
+  }, [isEditingInline]);
+
+  function finishInline(save: boolean, value: string) {
+    if (!editingInline.current) return;
+    editingInline.current = false;
+    setInlineTitle(null);
+    const next = value.trim();
+    if (save && next && next !== task.title) {
+      void update(task.id, { title: next }).catch(reportError);
+    }
+  }
 
   const pinLabel = task.pinned ? "取消置顶" : "置顶";
   const archiveLabel = task.archived ? "取消归档" : "归档";
@@ -131,30 +172,61 @@ export function TaskRow({
           <div
             className="task-row"
             data-selected={selected}
+            data-bulk-selected={Boolean(bulkActions) || undefined}
             data-indented={indented || undefined}
             data-archived={task.archived}
             data-task-id={task.id}
           >
-            <button
-              type="button"
-              className="task-row-select"
-              aria-current={selected || undefined}
-              aria-label={task.title}
-              title={task.title}
-              onClick={onSelect}
-            >
-              {indicator && (
-                <span
-                  className="task-row-status-dot"
-                  data-kind={indicator.kind}
-                  role="img"
-                  aria-label={indicator.label}
-                >
-                  <span aria-hidden="true" />
-                </span>
-              )}
-              <span className="task-row-title">{task.title}</span>
-            </button>
+            {inlineTitle !== null ? (
+              <input
+                ref={inlineInput}
+                className="task-row-title-input"
+                aria-label="会话标题"
+                value={inlineTitle}
+                onChange={(event) => setInlineTitle(event.currentTarget.value)}
+                onBlur={(event) =>
+                  finishInline(true, event.currentTarget.value)
+                }
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing) return;
+                  if (event.key === "Enter" || event.key === "Escape") {
+                    event.preventDefault();
+                    finishInline(
+                      event.key === "Enter",
+                      event.currentTarget.value,
+                    );
+                  }
+                }}
+              />
+            ) : (
+              <button
+                type="button"
+                className="task-row-select"
+                aria-current={selected || undefined}
+                aria-pressed={bulkActions ? true : undefined}
+                aria-label={task.title}
+                title={task.title}
+                onClick={onSelect}
+                onDoubleClick={(event) => {
+                  if (bulkActions || hasSelectionModifier(event)) return;
+                  editingInline.current = true;
+                  setInlineTitle(task.title);
+                }}
+              >
+                {indicator && (
+                  <span
+                    className="task-row-status-dot"
+                    data-kind={indicator.kind}
+                    role="img"
+                    aria-label={indicator.label}
+                  >
+                    <span aria-hidden="true" />
+                  </span>
+                )}
+                <span className="task-row-title">{task.title}</span>
+              </button>
+            )}
             <div className="task-row-actions">
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
@@ -180,17 +252,21 @@ export function TaskRow({
           </div>
         </ContextMenu.Trigger>
         <ContextMenu.Content>
-          {actions.map(({ label, icon: Icon, run, danger }) => (
-            <ContextMenu.Item
-              key={label}
-              className="ui-menu-item"
-              data-danger={danger}
-              onSelect={run}
-            >
-              <Icon size={14} />
-              {label}
-            </ContextMenu.Item>
-          ))}
+          {bulkActions ? (
+            <BulkContextItems actions={bulkActions} />
+          ) : (
+            actions.map(({ label, icon: Icon, run, danger }) => (
+              <ContextMenu.Item
+                key={label}
+                className="ui-menu-item"
+                data-danger={danger}
+                onSelect={run}
+              >
+                <Icon size={14} />
+                {label}
+              </ContextMenu.Item>
+            ))
+          )}
         </ContextMenu.Content>
       </ContextMenu.Root>
       <Dialog.Root

@@ -59,6 +59,16 @@ pub(super) async fn task_import_external_session(
 }
 
 #[tauri::command]
+pub(super) async fn task_fork(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    up_to_seq: Option<u64>,
+) -> Result<TaskSnapshot> {
+    let task = state.core().task_fork(&task_id, up_to_seq).await?;
+    Ok(snapshot(&state, task).await)
+}
+
+#[tauri::command]
 pub(super) async fn task_events(
     state: State<'_, Arc<AppState>>,
     task_id: TaskId,

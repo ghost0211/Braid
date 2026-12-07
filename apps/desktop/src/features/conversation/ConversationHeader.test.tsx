@@ -11,7 +11,10 @@ import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
-import { SCRATCH_WORKSPACE_ID } from "../../stores/workspaces";
+import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import { ConversationHeader } from "./ConversationHeader";
 
 function makeTask(overrides: Partial<Task> = {}): Task {
@@ -48,9 +51,52 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
+  useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
 });
 
 describe("ConversationHeader minimalist WP-36 layout", () => {
+  test("keeps the project and SSH prefix while renaming the conversation title", async () => {
+    const task = makeTask();
+    useTasksStore.getState().upsert(task);
+    useWorkspacesStore.setState({
+      workspaces: [
+        {
+          id: task.workspaceId,
+          name: "远程研发项目",
+          path: "/srv/braid",
+          sshHostId: "test-host",
+          defaultProvider: null,
+          isGit: true,
+          pinned: false,
+          archived: false,
+          createdAt: 1,
+        },
+      ],
+    });
+    const update = vi
+      .spyOn(api, "taskUpdate")
+      .mockResolvedValue({ ...task, title: "新会话标题" });
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    const prefix = screen.getByText("远程研发项目").parentElement;
+    expect(prefix?.textContent).toBe("远程研发项目/");
+    expect(screen.getByRole("img", { name: "SSH 项目" })).toBeTruthy();
+    fireEvent.doubleClick(screen.getByRole("heading", { name: task.title }));
+    const input = screen.getByRole("textbox", { name: "任务标题" });
+    expect(document.activeElement).toBe(input);
+    expect(prefix?.isConnected).toBe(true);
+    fireEvent.change(input, { target: { value: " 新会话标题 " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(
+      await screen.findByRole("heading", { name: "新会话标题" }),
+    ).toBeTruthy();
+    expect(update).toHaveBeenCalledWith(task.id, { title: "新会话标题" });
+    expect(prefix?.isConnected).toBe(true);
+  });
+
   test("displays lightweight worktree branch popover and only 3 monochrome action icons", async () => {
     const task = makeTask();
     useTasksStore.getState().upsert(task);
@@ -135,6 +181,7 @@ describe("ConversationHeader minimalist WP-36 layout", () => {
     expect(screen.queryByRole("button", { name: /全屏审阅/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /当前分支/ })).toBeNull();
+    expect(screen.queryByText("/", { exact: true })).toBeNull();
   });
 
   test("shows current Git branch badge and summary popover for non-worktree Git project tasks", async () => {
