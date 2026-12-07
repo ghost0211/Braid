@@ -17,6 +17,7 @@ use crate::event_bus::{EventBus, SessionMap};
 use crate::support::{
     format_merge_conflict_message, map_git_error, map_store_error, strip_windows_verbatim,
 };
+use crate::workspace_backend::{WorkspaceBackend, posix_strip_prefix};
 
 /// Result of creating an isolated Git worktree for a new task.
 #[derive(Debug, Clone)]
@@ -75,7 +76,8 @@ impl WorktreeService {
         title_hint: Option<&str>,
         base_branch: Option<&str>,
     ) -> Result<PreparedWorktree> {
-        let git = self.require_git()?;
+        let backend = WorkspaceBackend::for_workspace(&self.store, workspace).await?;
+        let git = backend.git(self.git.as_ref())?;
         let ws_path = Path::new(&workspace.path);
         if !workspace.is_git && !git.is_repo(ws_path).await {
             return Err(BraidError::new(
@@ -98,14 +100,60 @@ impl WorktreeService {
                 .map_err(map_git_error)?;
         }
 
+        let slug = build_task_slug(title_hint, task_id);
+        let branch = format!("braid/{slug}");
+        if let WorkspaceBackend::Remote(ssh) = backend {
+            let canonical_ws = ssh
+                .canonical_dir(Some(&workspace.path))
+                .await
+                .map_err(crate::ssh::map_ssh_error)?;
+            let repo = repo_root.to_str().unwrap_or_default();
+            let name = repo.rsplit('/').next().unwrap_or_default();
+            let bucket = format!(
+                "{}-{}",
+                repo_bucket_prefix(name),
+                fnv1a_hash8(repo.as_bytes())
+            );
+            let data_dir = ssh
+                .checked_output(
+                    r#"printf '%s\0' "${XDG_DATA_HOME:-$HOME/.local/share}""#,
+                    &[],
+                )
+                .await
+                .map_err(crate::ssh::map_ssh_error)?;
+            let data_dir = data_dir
+                .strip_suffix(&[0])
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .filter(|dir| crate::ssh::valid_absolute_path(dir))
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::INVALID_PATH,
+                        "远端数据目录须为 POSIX 绝对路径。",
+                    )
+                })?;
+            let worktree_path = format!(
+                "{}/braid/worktrees/{bucket}/{slug}",
+                data_dir.trim_end_matches('/')
+            );
+            let subdir = posix_strip_prefix(&canonical_ws, repo).ok_or_else(|| {
+                BraidError::new(BraidError::INVALID_PATH, "远端工作区不在 Git 仓库内。")
+            })?;
+            let info = git
+                .worktree_add(&repo_root, Path::new(&worktree_path), &branch, base_ref)
+                .await
+                .map_err(map_git_error)?;
+            let cwd = if subdir.is_empty() {
+                info.path.clone()
+            } else {
+                format!("{}/{subdir}", info.path)
+            };
+            return Ok(PreparedWorktree { info, cwd });
+        }
         let canonical_repo = canonical_clean(&repo_root).await;
         let canonical_ws = canonical_clean(ws_path).await;
         let relative_subdir = relative_subdir(&canonical_ws, &canonical_repo);
-
-        let slug = build_task_slug(title_hint, task_id);
         let bucket = repo_bucket_name(&canonical_repo);
         let worktree_path = self.worktree_root().join(bucket).join(&slug);
-        let branch = format!("braid/{slug}");
 
         let info = git
             .worktree_add(&repo_root, &worktree_path, &branch, base_ref)
@@ -124,10 +172,14 @@ impl WorktreeService {
     }
 
     /// Rolls back a freshly prepared worktree if task creation fails before persisting.
-    pub(crate) async fn rollback_prepared(&self, workspace_path: &Path, info: &WorktreeInfo) {
-        let Some(git) = &self.git else {
+    pub(crate) async fn rollback_prepared(&self, workspace: &Workspace, info: &WorktreeInfo) {
+        let Ok(backend) = WorkspaceBackend::for_workspace(&self.store, workspace).await else {
             return;
         };
+        let Ok(git) = backend.git(self.git.as_ref()) else {
+            return;
+        };
+        let workspace_path = Path::new(&workspace.path);
         if let Err(err) = git
             .worktree_remove(workspace_path, Path::new(&info.path), true)
             .await
@@ -149,7 +201,9 @@ impl WorktreeService {
         let task = self.get_task(task_id).await?;
         ensure_task_idle_for_worktree(&task, "提交")?;
         let wt = require_worktree(&task)?;
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
 
         let sha = git
             .commit_all(Path::new(&wt.path), trimmed)
@@ -189,11 +243,12 @@ impl WorktreeService {
         ensure_task_idle_for_worktree(&task, "合并")?;
         let wt = require_worktree(&task)?;
         let workspace = self.get_workspace(&task.workspace_id).await?;
-        let git = self.require_git()?;
+        let backend = WorkspaceBackend::for_workspace(&self.store, &workspace).await?;
+        let git = backend.git(self.git.as_ref())?;
         let strategy = strategy.unwrap_or(MergeStrategy::NoFf);
 
         let wt_path = Path::new(&wt.path);
-        if !tokio::fs::try_exists(wt_path).await.unwrap_or(false) {
+        if !git.is_remote() && !tokio::fs::try_exists(wt_path).await.unwrap_or(false) {
             return Err(BraidError::new(
                 BraidError::NOT_FOUND,
                 format!("worktree 目录 '{}' 不存在，无法合并。", wt.path),
@@ -285,7 +340,9 @@ impl WorktreeService {
         ensure_task_idle_for_worktree(&task, "丢弃")?;
         let wt = require_worktree(&task)?;
         let workspace = self.get_workspace(&task.workspace_id).await?;
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_workspace(&self.store, &workspace)
+            .await?
+            .git(self.git.as_ref())?;
         let should_delete_branch = delete_branch.unwrap_or(true);
 
         // Shut down live session first so child processes release handles inside the worktree on Windows.
@@ -353,10 +410,14 @@ impl WorktreeService {
         let Some(wt) = &task.worktree else {
             return;
         };
-        let Some(git) = &self.git else {
+        let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await else {
             return;
         };
-        let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await else {
+
+        let Ok(backend) = WorkspaceBackend::for_workspace(&self.store, &workspace).await else {
+            return;
+        };
+        let Ok(git) = backend.git(self.git.as_ref()) else {
             return;
         };
 
@@ -395,15 +456,6 @@ impl WorktreeService {
                     format!("Workspace '{workspace_id}' not found"),
                 )
             })
-    }
-
-    fn require_git(&self) -> Result<&Git> {
-        self.git.as_ref().ok_or_else(|| {
-            BraidError::new(
-                BraidError::PROVIDER_UNAVAILABLE,
-                "Git executable is not available on this system",
-            )
-        })
     }
 }
 
@@ -496,12 +548,7 @@ pub fn repo_bucket_name(repo_root: &Path) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let safe_name = sanitize_path_segment(&raw_name, 40);
-    let prefix = if safe_name.is_empty() {
-        "repo"
-    } else {
-        safe_name.as_str()
-    };
+    let prefix = repo_bucket_prefix(&raw_name);
 
     let normalized = repo_root.to_string_lossy();
     let hash_input = if cfg!(windows) {
@@ -511,6 +558,11 @@ pub fn repo_bucket_name(repo_root: &Path) -> String {
     };
     let hash8 = fnv1a_hash8(hash_input.as_bytes());
     format!("{prefix}-{hash8}")
+}
+
+fn repo_bucket_prefix(name: &str) -> String {
+    let safe = sanitize_path_segment(name, 40);
+    if safe.is_empty() { "repo".into() } else { safe }
 }
 
 /// Computes a Windows-safe, Git-branch-safe `<task-slug>` from an optional title hint and task ID.

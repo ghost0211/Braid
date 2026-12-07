@@ -45,6 +45,7 @@ pub(super) async fn task_create(
     state: State<'_, Arc<AppState>>,
     input: CreateTaskInput,
 ) -> Result<TaskSnapshot> {
+    let _route = state.lock_ssh_routing().await;
     let task = state.core().task_create(input).await?;
     Ok(snapshot(&state, task).await)
 }
@@ -65,6 +66,7 @@ pub(super) async fn task_prompt(
     task_id: TaskId,
     content: Vec<ContentBlock>,
 ) -> Result<TurnId> {
+    let _route = state.lock_ssh_routing().await;
     state.core().task_prompt(&task_id, content).await
 }
 
@@ -117,6 +119,7 @@ pub(super) async fn task_delete(state: State<'_, Arc<AppState>>, task_id: TaskId
 
 #[tauri::command]
 pub(super) async fn task_retry(state: State<'_, Arc<AppState>>, task_id: TaskId) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().task_retry(&task_id).await
 }
 

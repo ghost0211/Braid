@@ -155,10 +155,9 @@ impl SessionManager {
         };
 
         let now = now_ms();
-        let workspace_path = workspace.path.clone();
         let task = Task {
             id: task_id.clone(),
-            workspace_id: workspace.id,
+            workspace_id: workspace.id.clone(),
             title: explicit_title.unwrap_or_else(|| DEFAULT_TASK_TITLE.to_owned()),
             provider: input.provider,
             model: input.model,
@@ -184,9 +183,7 @@ impl SessionManager {
 
         if let Err(err) = self.store.tasks().insert(&task).await {
             if let Some(wt) = &task.worktree {
-                self.worktrees
-                    .rollback_prepared(Path::new(&workspace_path), wt)
-                    .await;
+                self.worktrees.rollback_prepared(&workspace, wt).await;
             }
             return Err(map_store_error(err));
         }
@@ -1162,32 +1159,27 @@ impl SessionManager {
             .note_turn_started(&task.id, turn_id.clone(), turn.idx, fallback_title);
         self.lifecycle.touch_activity(&task.id);
 
-        if let Some(git) = &self.git {
-            let is_git_workspace = task.worktree.is_some()
-                || self
-                    .store
-                    .workspaces()
-                    .get(&task.workspace_id)
+        if let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await
+            && (task.worktree.is_some() || workspace.is_git)
+            && let Ok(backend) =
+                crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
                     .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|ws| ws.is_git);
-            if is_git_workspace {
-                let cwd = Path::new(&task.cwd);
-                match git.snapshot(cwd).await {
-                    Ok(baseline) => {
-                        if let Err(err) = self
-                            .store
-                            .turns()
-                            .set_trees(&turn_id, Some(&baseline), None)
-                            .await
-                        {
-                            warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist baseline_tree");
-                        }
+            && let Ok(git) = backend.git(self.git.as_ref())
+        {
+            let cwd = Path::new(&task.cwd);
+            match git.snapshot(cwd).await {
+                Ok(baseline) => {
+                    if let Err(err) = self
+                        .store
+                        .turns()
+                        .set_trees(&turn_id, Some(&baseline), None)
+                        .await
+                    {
+                        warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist baseline_tree");
                     }
-                    Err(err) => {
-                        warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot baseline_tree");
-                    }
+                }
+                Err(err) => {
+                    warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot baseline_tree");
                 }
             }
         }

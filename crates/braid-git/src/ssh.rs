@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use braid_protocol::{SshHostConfig, SshTestResult};
+use braid_protocol::{FileReadResult, RemoteDirEntry, SshHostConfig, SshTestResult};
 use tokio::process::Command;
 
 const PATH_SETUP: &str = r#"
@@ -152,6 +152,161 @@ impl Ssh {
             ))));
         }
         Ok(output)
+    }
+
+    /// Resolves an accessible POSIX directory using the remote filesystem.
+    /// With no argument, resolves the login user's home.
+    pub async fn canonical_dir(&self, path: Option<&str>) -> Result<String, SshError> {
+        if path.is_some_and(|path| !valid_absolute_path(path)) {
+            return Err(SshError::Invalid(
+                "远端目录须为 POSIX 绝对路径，不能包含 ..。",
+            ));
+        }
+        let output = self
+            .output(
+                r#"cd -P "${1:-$HOME}" || exit 44
+case "$PWD/" in */.ssh/*) exit 45;; esac
+printf '%s\0' "$PWD""#,
+                &[path.unwrap_or("")],
+            )
+            .await?;
+        if !output.status.success() {
+            return Err(SshError::Invalid("无法打开远端目录，请检查路径与权限。"));
+        }
+        let path = output
+            .stdout
+            .strip_suffix(&[0])
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .filter(|path| valid_absolute_path(path))
+            .ok_or(SshError::Invalid("远端目录输出无效。"))?;
+        Ok(path.to_owned())
+    }
+
+    /// Lists the immediate directories below a remote path.
+    pub async fn list_dirs(&self, path: Option<&str>) -> Result<Vec<RemoteDirEntry>, SshError> {
+        let dir = self
+            .canonical_dir(path.or(self.host.default_remote_root.as_deref()))
+            .await?;
+        let text = self
+            .checked_output(
+                r#"cd -P "$1" || exit 44
+for item in ./* ./.[!.]* ./..?*; do
+    [ -d "$item" ] && [ "${item#./}" != .ssh ] || continue
+    printf '%s\0' "${item#./}"
+done"#,
+                &[&dir],
+            )
+            .await?;
+        let mut entries: Vec<_> = nul_strings(&text)
+            .map(|name| RemoteDirEntry {
+                name: name.to_owned(),
+                path: format!("{}/{}", dir.trim_end_matches('/'), name),
+                is_dir: true,
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    /// Lists files under the specified working directory, scoped to that directory even
+    /// if its repository starts higher up.
+    pub async fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<String>, SshError> {
+        let bytes = self.checked_output(r#"
+cd -P "$1" || exit 44
+case "$PWD/" in */.ssh/*) exit 45;; esac
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+if git rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then
+    exec git ls-files --cached --others --exclude-standard -z
+fi
+exec find . \( -name .git -o -name .ssh -o -name node_modules -o -name target \) -prune -o -type f -print0
+"#, &[dir]).await?;
+        let mut files = nul_strings(&bytes)
+            .map(|path| path.strip_prefix("./").unwrap_or(path))
+            .filter(|path| valid_relative_path(path))
+            .map(str::to_owned)
+            .take(limit)
+            .collect::<Vec<_>>();
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
+    }
+
+    /// Reads a bounded preview. The parent must resolve inside the working directory
+    /// and the final component must be a regular file.
+    pub async fn read_file(
+        &self,
+        dir: &str,
+        relative: &str,
+    ) -> Result<Option<FileReadResult>, SshError> {
+        if !valid_absolute_path(dir) || !valid_relative_path(relative) {
+            return Err(SshError::Invalid("文件路径必须位于远端工作区内。"));
+        }
+        let output = self
+            .output(
+                r#"
+cd -P "$1" || exit 44
+root=$PWD
+case "$2" in
+    */*) cd -P "./${2%/*}" || exit 44 ;;
+esac
+case "$PWD/" in "${root%/}/"*) ;; *) exit 45;; esac
+file=./${2##*/}
+case "$PWD/${2##*/}" in */.ssh/*|*/.codex/auth.json|*/.gemini/oauth_creds.json) exit 45;; esac
+[ ! -L "$file" ] || exit 45
+[ -e "$file" ] || exit 44
+[ -f "$file" ] || exit 45
+size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file") || exit 46
+printf '%s\n' "$size"
+limit=2097152
+[ "$size" -le "$limit" ] || limit=8192
+exec head -c "$limit" "$file"
+"#,
+                &[dir, relative],
+            )
+            .await?;
+        match output.status.code() {
+            Some(44) => return Ok(None),
+            Some(45) => {
+                return Err(SshError::Invalid(
+                    "远端文件越出工作区、指向符号链接或属于受保护路径。",
+                ));
+            }
+            Some(0) => {}
+            _ => return Err(SshError::Failed(failure_message(&output))),
+        }
+        let end = output
+            .stdout
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or(SshError::Invalid("远端文件预览输出无效。"))?;
+        let header = &output.stdout[..end];
+        let bytes = &output.stdout[end + 1..];
+        let size = std::str::from_utf8(header)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or(SshError::Invalid("远端文件大小无效。"))?;
+        let decoded = std::str::from_utf8(bytes).ok();
+        let binary = bytes.contains(&0) || (size <= 2_097_152 && decoded.is_none());
+        Ok(Some(FileReadResult {
+            text: if !binary && size <= 2_097_152 {
+                decoded.map(str::to_owned)
+            } else {
+                None
+            },
+            binary,
+            size,
+        }))
+    }
+
+    /// Executes a remote operation, requiring a successful exit code.
+    pub async fn checked_output(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, SshError> {
+        let output = self.output(script, args).await?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(SshError::Failed(failure_message(&output)))
+        }
     }
 
     /// Tests the system and version commands without opening an agent session.
@@ -351,4 +506,19 @@ pub fn path_text(path: &Path) -> Result<&str, SshError> {
         .to_str()
         .filter(|s| valid_absolute_path(s))
         .ok_or(SshError::Invalid("远端路径须为 POSIX 绝对路径。"))
+}
+
+/// Validates a repo/workspace relative POSIX file path without native path parsing.
+pub fn valid_relative_path(path: &str) -> bool {
+    !path.contains('\0')
+        && !path
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".." | ".git" | ".ssh"))
+}
+
+fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    bytes
+        .split(|b| *b == 0)
+        .filter_map(|item| std::str::from_utf8(item).ok())
+        .filter(|s| !s.is_empty())
 }

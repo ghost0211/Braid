@@ -13,6 +13,7 @@ pub mod scheduler;
 pub mod session;
 mod support;
 pub mod workspace;
+mod workspace_backend;
 pub mod worktree;
 
 pub use approval::ApprovalBroker;

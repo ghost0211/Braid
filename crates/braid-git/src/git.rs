@@ -11,6 +11,7 @@ use tokio::process::Command;
 use crate::{
     GitError, Result,
     parse::{Numstat, ParsedChange, parse_name_status, parse_numstat, parse_status},
+    ssh::{Ssh, path_text, valid_relative_path},
 };
 
 /// Git object name of a tree written by [`Git::snapshot`].
@@ -29,6 +30,7 @@ pub enum DiffTarget {
 #[derive(Debug, Clone)]
 pub struct Git {
     executable: PathBuf,
+    pub(crate) ssh: Option<Ssh>,
 }
 
 const MAX_INLINE_DIFF_BYTES: u64 = 2 * 1024 * 1024;
@@ -61,7 +63,31 @@ impl Git {
             )));
         }
 
-        Ok(Self { executable })
+        Ok(Self {
+            executable,
+            ssh: None,
+        })
+    }
+
+    /// Uses Git on the remote host reached through OpenSSH.
+    pub fn over_ssh(ssh: Ssh) -> Self {
+        Self {
+            executable: PathBuf::from("git"),
+            ssh: Some(ssh),
+        }
+    }
+
+    /// Returns whether the Git commands run through SSH.
+    pub fn is_remote(&self) -> bool {
+        self.ssh.is_some()
+    }
+
+    /// Checks the repository and preserves transport errors for callers adding a remote workspace.
+    pub async fn check_repo(&self, dir: &Path) -> Result<bool> {
+        let output = self
+            .output_raw(dir, &["rev-parse", "--is-inside-work-tree"], None)
+            .await?;
+        Ok(output.status.success() && trim_line(&output.stdout) == b"true")
     }
 
     /// Returns the executable used for all Git commands.
@@ -71,13 +97,7 @@ impl Git {
 
     /// Returns whether `dir` is inside a Git working tree.
     pub async fn is_repo(&self, dir: &Path) -> bool {
-        let Ok(output) = self
-            .output_raw(dir, &["rev-parse", "--is-inside-work-tree"], None)
-            .await
-        else {
-            return false;
-        };
-        output.status.success() && trim_line(&output.stdout) == b"true"
+        self.check_repo(dir).await.unwrap_or(false)
     }
 
     /// Returns the working tree root containing `dir`.
@@ -89,7 +109,15 @@ impl Git {
                 GitError::Command { .. } => GitError::NotRepository(dir.to_path_buf()),
                 other => other,
             })?;
-        let root = git_path(trim_line(&output.stdout))?;
+        let root = if self.is_remote() {
+            let line =
+                std::str::from_utf8(output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout))
+                    .map_err(|_| GitError::InvalidOutput("remote repo root is not UTF-8".into()))?;
+            path_text(Path::new(line))?;
+            PathBuf::from(line)
+        } else {
+            git_path(trim_line(&output.stdout))?
+        };
         if root.as_os_str().is_empty() {
             return Err(GitError::NotRepository(dir.to_path_buf()));
         }
@@ -152,7 +180,7 @@ impl Git {
         to: DiffTarget,
         path: &str,
     ) -> Result<FileDiff> {
-        validate_repo_relative(path)?;
+        self.validate_relative(path)?;
         let root = self.repo_root(dir).await?;
         validate_tree_id(from)?;
         let target = self.resolve_target(&root, to).await?;
@@ -201,15 +229,30 @@ impl Git {
         tree: &TreeId,
         path: &str,
     ) -> Result<Option<Vec<u8>>> {
-        validate_repo_relative(path)?;
+        self.validate_relative(path)?;
         let root = self.repo_root(dir).await?;
         self.read_file_at_root(&root, tree, path).await
     }
 
     /// Restores a file from a tree, or removes it when the tree does not contain it.
     pub async fn restore_file(&self, dir: &Path, tree: &TreeId, path: &str) -> Result<()> {
-        validate_repo_relative(path)?;
+        self.validate_relative(path)?;
         let root = self.repo_root(dir).await?;
+        if let Some(ssh) = &self.ssh {
+            let entry = self.tree_entry(&root, tree, path).await?;
+            let (object, mode) = match entry {
+                Some(entry) if matches!(entry.mode.as_str(), "100644" | "100755") => {
+                    (entry.object, entry.mode)
+                }
+                Some(entry) if entry.mode == "120000" => {
+                    return Err(GitError::InvalidPath(path.to_owned()));
+                }
+                Some(_) => return Err(GitError::PathIsDirectory(PathBuf::from(path))),
+                None => (String::new(), String::new()),
+            };
+            return self.restore_remote(ssh, &root, path, &object, &mode).await;
+        }
+
         let data = self.read_file_at_root(&root, tree, path).await?;
         let target = repository_path(&root, path).await?;
 
@@ -260,6 +303,9 @@ impl Git {
     }
 
     async fn snapshot_root(&self, root: &Path) -> Result<TreeId> {
+        if let Some(ssh) = &self.ssh {
+            return self.snapshot_remote(ssh, root).await;
+        }
         let canonical_root = tokio::fs::canonicalize(root).await?;
         let temporary = tempfile::Builder::new()
             .prefix("braid-git-index-")
@@ -381,7 +427,7 @@ impl Git {
 
     async fn tree_entry(&self, root: &Path, tree: &str, path: &str) -> Result<Option<TreeEntry>> {
         validate_tree_id(tree)?;
-        validate_repo_relative(path)?;
+        self.validate_relative(path)?;
         let output = self
             .output_checked(
                 root,
@@ -418,6 +464,7 @@ impl Git {
                     object,
                     size,
                     is_blob: fields[1] == "blob",
+                    mode: fields[0].to_owned(),
                 }))
             }
             _ => Err(GitError::InvalidOutput(
@@ -465,6 +512,22 @@ impl Git {
     }
 
     async fn is_linked_worktree(&self, root: &Path) -> Result<bool> {
+        if self.is_remote() {
+            let output = self
+                .output_checked(
+                    root,
+                    &[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-dir",
+                        "--git-common-dir",
+                    ],
+                    None,
+                )
+                .await?;
+            let mut lines = output.stdout.split(|b| *b == b'\n');
+            return Ok(lines.next() != lines.next());
+        }
         let output = self
             .output_checked(
                 root,
@@ -502,6 +565,9 @@ impl Git {
         args: &[&str],
         index_file: Option<&Path>,
     ) -> Result<Output> {
+        if let Some(ssh) = &self.ssh {
+            return self.remote_command(ssh, dir, args).await;
+        }
         let mut command = self.command(dir, index_file);
         command.args(args);
         command.output().await.map_err(|error| {
@@ -519,6 +585,17 @@ impl Git {
         args: &[&OsStr],
         index_file: Option<&Path>,
     ) -> Result<Output> {
+        if let Some(ssh) = &self.ssh {
+            let args = args
+                .iter()
+                .map(|arg| {
+                    arg.to_str().ok_or_else(|| {
+                        GitError::InvalidOutput("remote Git arg is not UTF-8".into())
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return self.remote_command(ssh, dir, &args).await;
+        }
         let mut command = self.command(dir, index_file);
         command.args(args);
         command.output().await.map_err(|error| {
@@ -564,6 +641,99 @@ impl Git {
         }
     }
 
+    fn validate_relative(&self, path: &str) -> Result<()> {
+        if self.is_remote() {
+            if valid_relative_path(path) {
+                Ok(())
+            } else {
+                Err(GitError::InvalidPath(path.to_owned()))
+            }
+        } else {
+            validate_repo_relative(path)
+        }
+    }
+
+    async fn remote_command(&self, ssh: &Ssh, dir: &Path, args: &[&str]) -> Result<Output> {
+        if args.iter().any(|arg| arg.contains('\0')) {
+            return Err(GitError::InvalidPath("Git 参数不能包含 NUL。".into()));
+        }
+        let args = [path_text(dir)?]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect::<Vec<_>>();
+        let script = format!("{REMOTE_GIT}\ngit_braid \"$@\"");
+        let output = ssh.output(&script, &args).await?;
+        if output.status.code() == Some(127) {
+            return Err(GitError::NotInstalled(
+                "远端找不到 Git，请检查安装状态和 PATH。".into(),
+            ));
+        }
+        Ok(output)
+    }
+
+    async fn snapshot_remote(&self, ssh: &Ssh, root: &Path) -> Result<TreeId> {
+        let script = format!("{REMOTE_GIT}\n{REMOTE_SNAPSHOT}");
+        let bytes = ssh.checked_output(&script, &[path_text(root)?]).await?;
+        let tree = std::str::from_utf8(trim_line(&bytes))
+            .map_err(|_| GitError::InvalidOutput("tree ID is not UTF-8".into()))?
+            .to_owned();
+        validate_tree_id(&tree)?;
+        Ok(tree)
+    }
+
+    async fn restore_remote(
+        &self,
+        ssh: &Ssh,
+        root: &Path,
+        path: &str,
+        object: &str,
+        mode: &str,
+    ) -> Result<()> {
+        let script = format!("{REMOTE_GIT}\n{REMOTE_RESTORE}");
+        let output = ssh
+            .output(&script, &[path_text(root)?, path, object, mode])
+            .await?;
+        match output.status.code() {
+            Some(0) => Ok(()),
+            Some(45) => Err(GitError::PathOutsideRepository(PathBuf::from(path))),
+            Some(46) => Err(GitError::PathIsDirectory(PathBuf::from(path))),
+            _ => Err(GitError::Command {
+                command: "restore remote file".into(),
+                message: command_message(&output),
+            }),
+        }
+    }
+
+    pub(crate) async fn merge_remote(
+        &self,
+        ssh: &Ssh,
+        root: &Path,
+        branch: &str,
+        strategy: &str,
+        message: &str,
+        head_before: &str,
+    ) -> Result<String> {
+        let script = format!("{REMOTE_GIT}\n{REMOTE_MERGE}");
+        let output = ssh
+            .output(
+                &script,
+                &[path_text(root)?, branch, strategy, message, head_before],
+            )
+            .await?;
+        match output.status.code() {
+            Some(0) => {
+                let oid = String::from_utf8_lossy(trim_line(&output.stdout)).into_owned();
+                validate_object_id(&oid)?;
+                Ok(oid)
+            }
+            Some(45) => Err(GitError::DirtyWorkingTree(root.to_path_buf())),
+            _ => Err(GitError::Command {
+                command: format!("git merge --{strategy}"),
+                message: command_message(&output),
+            }),
+        }
+    }
+
     fn command(&self, dir: &Path, index_file: Option<&Path>) -> Command {
         let mut command = Command::new(&self.executable);
         command
@@ -599,10 +769,106 @@ impl Git {
     }
 }
 
+const REMOTE_GIT: &str = r#"
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C
+cd -P "$1" || exit 44
+case "$PWD/" in */.ssh/*) exit 45;; esac
+shift
+git_braid() {
+    git -c core.quotepath=false -c core.fsmonitor=false --literal-pathspecs "$@"
+}
+"#;
+
+const REMOTE_SNAPSHOT: &str = r#"
+set -e
+tmp=$(mktemp -d /tmp/braid-idx-XXXXXXXX)
+trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+temp_path=$(cd -P "$tmp" && pwd -P)
+case "$temp_path/" in "${PWD%/}/"*) exit 45;; esac
+export GIT_INDEX_FILE="$tmp/index"
+if git_braid rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null; then
+    git_braid read-tree HEAD
+fi
+git_braid add -A
+git_braid write-tree
+"#;
+
+const REMOTE_RESTORE: &str = r#"
+set -e
+root=$PWD
+rest=$1
+object=$2
+mode=$3
+while [ "$rest" != "${rest#*/}" ]; do
+    part=./${rest%%/*}
+    rest=${rest#*/}
+    [ ! -L "$part" ] || exit 45
+    if [ ! -d "$part" ]; then
+        [ -n "$object" ] || exit 0
+        mkdir "$part"
+    fi
+    cd -P "$part"
+    case "$PWD/" in "${root%/}/"*) ;; *) exit 45;; esac
+done
+file=./$rest
+case "$PWD/$rest" in */.ssh/*|*/.codex/auth.json|*/.gemini/oauth_creds.json) exit 45;; esac
+[ -L "$file" ] || [ ! -d "$file" ] || exit 46
+if [ -z "$object" ]; then
+    rm -f "$file"
+    exit 0
+fi
+tmp=$(mktemp -d ./.braid-restore-XXXXXXXX)
+trap 'rm -f "$tmp/value"; rmdir "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+git_braid cat-file blob "$object" > "$tmp/value"
+[ "$mode" != 100755 ] || chmod +x "$tmp/value"
+# Remove the directory entry itself so mv cannot follow a symlink into a directory.
+if [ -L "$file" ]; then rm -f "$file"; fi
+mv -f "$tmp/value" "$file"
+"#;
+
+const REMOTE_MERGE: &str = r#"
+set -e
+branch=$1
+strategy=$2
+message=$3
+before=$4
+[ "$(git_braid rev-parse HEAD)" = "$before" ] || exit 45
+for state in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+    if git_braid rev-parse --verify --quiet "$state" >/dev/null; then exit 45; fi
+done
+[ -z "$(git_braid status --porcelain=v2 --untracked-files=no)" ] || exit 45
+cleanup_merge() {
+    if [ "$(git_braid rev-parse HEAD)" = "$before" ]; then
+        if [ "$strategy" = squash ]; then
+            git_braid reset --merge >/dev/null 2>&1 || :
+            squash_msg=$(git_braid rev-parse --git-path SQUASH_MSG)
+            rm -f -- "$squash_msg"
+        elif git_braid rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+            git_braid merge --abort >/dev/null 2>&1 || :
+        fi
+    fi
+}
+trap 'cleanup_merge' EXIT
+trap 'exit 1' HUP INT TERM
+if [ "$strategy" = squash ]; then
+    git_braid merge --squash -- "$branch" >&2
+    if ! git_braid diff --cached --quiet; then git_braid commit -m "$message" >&2; fi
+elif [ -n "$message" ]; then
+    git_braid merge --no-ff -m "$message" -- "$branch" >&2
+else
+    git_braid merge --no-ff --no-edit -- "$branch" >&2
+fi
+git_braid rev-parse HEAD
+"#;
+
 struct TreeEntry {
     object: String,
     size: u64,
     is_blob: bool,
+    mode: String,
 }
 
 fn summary_from_change(change: ParsedChange, stats: Option<Numstat>) -> FileDiffSummary {

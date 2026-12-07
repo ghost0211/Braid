@@ -3,6 +3,10 @@ use std::{io, path::PathBuf};
 /// Error returned by Git operations.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
+    /// SSH transport failed before Git could return.
+    #[error(transparent)]
+    Ssh(#[from] crate::ssh::SshError),
+
     /// Git is not installed or could not be launched.
     #[error("Git is not available: {0}")]
     NotInstalled(String),

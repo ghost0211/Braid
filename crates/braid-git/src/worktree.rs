@@ -8,7 +8,7 @@ use std::time::Duration;
 use braid_protocol::{MergeStrategy, WorktreeInfo};
 
 use crate::git::{command_message, git_path, paths_equal, trim_line};
-use crate::{Git, GitError, Result};
+use crate::{Git, GitError, Result, ssh::path_text};
 
 /// One entry returned by [`Git::worktree_list`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,12 +67,34 @@ impl Git {
             .resolve_base_branch(&root, base_ref, &base_commit)
             .await;
 
-        if tokio::fs::try_exists(path).await.unwrap_or(false) {
-            return Err(GitError::WorktreeExists(path.to_path_buf()));
-        }
-
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        if let Some(ssh) = &self.ssh {
+            let text = path_text(path)?;
+            let output = ssh
+                .output(
+                    r#"
+if [ -e "$1" ] || [ -L "$1" ]; then exit 17; fi
+mkdir -p "${1%/*}"
+"#,
+                    &[text],
+                )
+                .await?;
+            match output.status.code() {
+                Some(0) => {}
+                Some(17) => return Err(GitError::WorktreeExists(path.to_path_buf())),
+                _ => {
+                    return Err(GitError::Command {
+                        command: "create worktree directory".into(),
+                        message: command_message(&output),
+                    });
+                }
+            }
+        } else {
+            if tokio::fs::try_exists(path).await.unwrap_or(false) {
+                return Err(GitError::WorktreeExists(path.to_path_buf()));
+            }
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
         }
 
         let args = [
@@ -85,9 +107,10 @@ impl Git {
         ];
         self.output_checked_os(&root, &args, None).await?;
 
-        let resolved_path = match tokio::fs::canonicalize(path).await {
-            Ok(canon) => strip_windows_verbatim(canon),
-            Err(_) => path.to_path_buf(),
+        let resolved_path = if self.is_remote() {
+            path.to_path_buf()
+        } else {
+            canonical_or_raw(path).await
         };
 
         Ok(WorktreeInfo {
@@ -122,6 +145,34 @@ impl Git {
     /// removed on disk, prunes stale Git metadata cleanly.
     pub async fn worktree_remove(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
         let root = self.repo_root(repo).await?;
+        if let Some(ssh) = &self.ssh {
+            let target = path_text(path)?;
+            let root_text = path_text(&root)?;
+            if target == root_text {
+                return Err(GitError::InvalidPath(
+                    "cannot remove the main repository working tree".into(),
+                ));
+            }
+            let mut args = vec!["worktree", "remove"];
+            if force {
+                args.push("--force");
+            }
+            args.extend(["--", target]);
+            if let Err(error) = self.output_checked(&root, &args, None).await {
+                let output = ssh
+                    .output(r#"test ! -e "$1" && test ! -L "$1""#, &[target])
+                    .await?;
+                if !output.status.success() {
+                    return Err(error);
+                }
+                self.output_checked(&root, &["worktree", "prune", "--expire", "now"], None)
+                    .await?;
+            }
+            let _ = ssh
+                .output(r#"rmdir "${1%/*}" 2>/dev/null || :"#, &[target])
+                .await;
+            return Ok(());
+        }
         let canonical_root = canonical_or_raw(&root).await;
         let canonical_target = canonical_or_raw(path).await;
         if paths_equal(&canonical_root, &canonical_target) {
@@ -337,6 +388,28 @@ impl Git {
         }
 
         let custom_msg = message.map(str::trim).filter(|msg| !msg.is_empty());
+
+        if let Some(ssh) = &self.ssh {
+            let default_msg = format!("Merge branch '{branch}' (squash)");
+            let message = custom_msg.unwrap_or(match strategy {
+                MergeStrategy::NoFf => "",
+                MergeStrategy::Squash => &default_msg,
+            });
+            let strategy_arg = match strategy {
+                MergeStrategy::NoFf => "no-ff",
+                MergeStrategy::Squash => "squash",
+            };
+            let commit = self
+                .merge_remote(ssh, &root, branch, strategy_arg, message, &head_before)
+                .await?;
+            return Ok(MergeOutcome {
+                strategy,
+                target_branch,
+                source_branch: branch.to_owned(),
+                already_up_to_date: commit == head_before,
+                commit,
+            });
+        }
 
         // Layer 2: execute actual merge with defensive rollback on unexpected failure.
         match strategy {

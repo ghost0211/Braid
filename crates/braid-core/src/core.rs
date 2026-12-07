@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
     ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult,
@@ -453,13 +454,21 @@ impl BraidCore {
         workspace_id: Option<&str>,
     ) -> Result<Vec<SlashCommand>> {
         let cwd = match workspace_id {
-            Some(ws_id) if !is_scratch_workspace_id(ws_id) => self
-                .store
-                .workspaces()
-                .get(ws_id)
-                .await
-                .map_err(map_store_error)?
-                .map(|ws| PathBuf::from(ws.path)),
+            Some(ws_id) if !is_scratch_workspace_id(ws_id) => {
+                match self
+                    .store
+                    .workspaces()
+                    .get(ws_id)
+                    .await
+                    .map_err(map_store_error)?
+                {
+                    Some(ws) => {
+                        crate::ssh::ensure_provider_target(provider_id, ws.ssh_host_id.as_deref())?;
+                        Some(PathBuf::from(ws.path))
+                    }
+                    None => None,
+                }
+            }
             _ => None,
         };
         self.registry
@@ -479,6 +488,31 @@ impl BraidCore {
     /// Validates and registers a local workspace directory.
     pub async fn workspace_add(&self, path: &str) -> Result<Workspace> {
         self.workspaces.add(path).await
+    }
+
+    /// Registers a POSIX directory on a saved SSH host.
+    pub async fn workspace_add_remote(
+        &self,
+        ssh_host_id: &str,
+        remote_path: &str,
+        name: Option<&str>,
+    ) -> Result<Workspace> {
+        self.workspaces
+            .add_remote(ssh_host_id, remote_path, name)
+            .await
+    }
+
+    /// Browses a directory on a saved SSH host.
+    pub async fn ssh_list_dir(
+        &self,
+        host_id: &str,
+        path: Option<&str>,
+    ) -> Result<Vec<braid_protocol::RemoteDirEntry>> {
+        ssh_for_host(&self.store, host_id)
+            .await?
+            .list_dirs(path)
+            .await
+            .map_err(crate::ssh::map_ssh_error)
     }
 
     /// Removes a workspace and shuts down/deletes all tasks belonging to it.
@@ -510,7 +544,9 @@ impl BraidCore {
     /// Lists local Git branches and HEAD state for a registered Git workspace.
     pub async fn workspace_git_branches(&self, workspace_id: &str) -> Result<GitBranchList> {
         let workspace = self.require_git_workspace(workspace_id).await?;
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_workspace(&self.store, &workspace)
+            .await?
+            .git(self.git.as_ref())?;
         git.list_branches(Path::new(&workspace.path))
             .await
             .map_err(map_git_error)
@@ -528,7 +564,9 @@ impl BraidCore {
         create: bool,
     ) -> Result<GitBranchList> {
         let workspace = self.require_git_workspace(workspace_id).await?;
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_workspace(&self.store, &workspace)
+            .await?
+            .git(self.git.as_ref())?;
 
         let tasks = self
             .store
@@ -587,7 +625,9 @@ impl BraidCore {
                 )
             })?;
         if !workspace.is_git {
-            let git = self.require_git()?;
+            let git = WorkspaceBackend::for_workspace(&self.store, &workspace)
+                .await?
+                .git(self.git.as_ref())?;
             if !git.is_repo(Path::new(&workspace.path)).await {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
@@ -596,15 +636,6 @@ impl BraidCore {
             }
         }
         Ok(workspace)
-    }
-
-    fn require_git(&self) -> Result<&Git> {
-        self.git.as_ref().ok_or_else(|| {
-            BraidError::new(
-                BraidError::PROVIDER_UNAVAILABLE,
-                "Git executable is not available on this system",
-            )
-        })
     }
 
     // -------------------------------------------------------------------------

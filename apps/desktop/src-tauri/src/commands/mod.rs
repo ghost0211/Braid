@@ -8,6 +8,7 @@ mod git;
 mod provider;
 mod search;
 mod settings;
+mod ssh;
 mod task;
 mod terminal;
 mod workspace;
@@ -25,6 +26,13 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         provider::provider_commands,
         provider::provider_config_get,
         provider::provider_config_set,
+        ssh::ssh_host_list,
+        ssh::ssh_host_save,
+        ssh::ssh_host_delete,
+        ssh::ssh_host_test,
+        ssh::ssh_config_aliases,
+        ssh::ssh_list_dir,
+        ssh::workspace_add_remote,
         workspace::workspace_list,
         workspace::workspace_add,
         workspace::workspace_remove,
