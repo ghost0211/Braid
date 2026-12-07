@@ -1,4 +1,7 @@
-use braid_protocol::{ApprovalPolicy, ConversationDensity, Density, Settings, Theme};
+use braid_protocol::{
+    ApprovalPolicy, BoardViewMode, ConversationDensity, Density, DiffViewMode, MergeStrategy,
+    Settings, Theme,
+};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
@@ -20,6 +23,11 @@ fn defaults() -> Settings {
         onboarded: false,
         close_to_tray: true,
         conversation_density: ConversationDensity::Compact,
+        default_board_view: BoardViewMode::Columns,
+        default_diff_mode: DiffViewMode::Unified,
+        default_use_worktree: false,
+        default_merge_strategy: MergeStrategy::NoFf,
+        auto_check_updates: true,
     }
 }
 
@@ -210,5 +218,86 @@ mod tests {
         });
         let parsed: Settings = serde_json::from_value(legacy_json).expect("deserialize legacy");
         assert_eq!(parsed.conversation_density, ConversationDensity::Compact);
+    }
+
+    #[tokio::test]
+    async fn wp60_settings_default_in_legacy_db_and_json_and_round_trip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+
+        // Fresh database returns WP-60 defaults.
+        let initial = store.settings().get().await?;
+        assert_eq!(initial.default_board_view, BoardViewMode::Columns);
+        assert_eq!(initial.default_diff_mode, DiffViewMode::Unified);
+        assert!(!initial.default_use_worktree);
+        assert_eq!(initial.default_merge_strategy, MergeStrategy::NoFf);
+        assert!(initial.auto_check_updates);
+
+        // Legacy database rows written before WP-60 have none of the 5 new keys.
+        store
+            .db
+            .run(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO settings (key, value) VALUES
+                        ('theme', '"light"'),
+                        ('fontSize', '15'),
+                        ('conversationDensity', '"balanced"');"#,
+                )?;
+                Ok(())
+            })
+            .await?;
+
+        let legacy_db = store.settings().get().await?;
+        assert_eq!(legacy_db.theme, Theme::Light);
+        assert_eq!(legacy_db.font_size, 15);
+        assert_eq!(
+            legacy_db.conversation_density,
+            ConversationDensity::Balanced
+        );
+        assert_eq!(legacy_db.default_board_view, BoardViewMode::Columns);
+        assert_eq!(legacy_db.default_diff_mode, DiffViewMode::Unified);
+        assert!(!legacy_db.default_use_worktree);
+        assert_eq!(legacy_db.default_merge_strategy, MergeStrategy::NoFf);
+        assert!(legacy_db.auto_check_updates);
+
+        // Legacy JSON missing all 5 new fields deserializes with exact defaults.
+        let mut legacy_json = serde_json::to_value(&legacy_db)?;
+        let obj = legacy_json.as_object_mut().expect("settings object");
+        for key in [
+            "defaultBoardView",
+            "defaultDiffMode",
+            "defaultUseWorktree",
+            "defaultMergeStrategy",
+            "autoCheckUpdates",
+        ] {
+            obj.remove(key);
+        }
+        let parsed: Settings = serde_json::from_value(legacy_json)?;
+        assert_eq!(parsed.default_board_view, BoardViewMode::Columns);
+        assert_eq!(parsed.default_diff_mode, DiffViewMode::Unified);
+        assert!(!parsed.default_use_worktree);
+        assert_eq!(parsed.default_merge_strategy, MergeStrategy::NoFf);
+        assert!(parsed.auto_check_updates);
+
+        // Round-trip non-default values across store reopen.
+        let updated = Settings {
+            default_board_view: BoardViewMode::Table,
+            default_diff_mode: DiffViewMode::Split,
+            default_use_worktree: true,
+            default_merge_strategy: MergeStrategy::Squash,
+            auto_check_updates: false,
+            ..legacy_db
+        };
+        store.settings().set(&updated).await?;
+        drop(store);
+
+        let reopened = Store::open_in(dir.path()).await?;
+        let reloaded = reopened.settings().get().await?;
+        assert_eq!(reloaded.default_board_view, BoardViewMode::Table);
+        assert_eq!(reloaded.default_diff_mode, DiffViewMode::Split);
+        assert!(reloaded.default_use_worktree);
+        assert_eq!(reloaded.default_merge_strategy, MergeStrategy::Squash);
+        assert!(!reloaded.auto_check_updates);
+        Ok(())
     }
 }

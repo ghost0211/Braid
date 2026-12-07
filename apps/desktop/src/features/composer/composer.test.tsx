@@ -880,3 +880,51 @@ test("filters disabledModels in NewTaskView and existing tasks, preserves disabl
     });
   }
 }, 20_000);
+
+test("initializes NewTaskView worktree switch from settings.defaultUseWorktree, respects manual override, and resets for project-free chats", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  await useSettingsStore.getState().save({ defaultUseWorktree: true });
+
+  try {
+    useUiStore.getState().openNewTask("ws-braid");
+    render(<App />);
+
+    // Git workspace initializes worktree switch to true when defaultUseWorktree is enabled.
+    const worktreeSwitch = await screen.findByRole(
+      "switch",
+      { name: "独立 worktree" },
+      waitOptions,
+    );
+    expect(worktreeSwitch.getAttribute("aria-checked")).toBe("true");
+
+    // Manual override off is respected for this workspace.
+    fireEvent.click(worktreeSwitch);
+    expect(worktreeSwitch.getAttribute("aria-checked")).toBe("false");
+
+    // Switching to project-free chat hides worktree switch and forces useWorktree: false.
+    act(() => {
+      useUiStore.getState().openNewTask(null);
+    });
+    await waitFor(
+      () =>
+        expect(
+          screen.queryByRole("switch", { name: "独立 worktree" }),
+        ).toBeNull(),
+      waitOptions,
+    );
+
+    // Switching to another Git workspace initializes back to settings.defaultUseWorktree (true).
+    act(() => {
+      useUiStore.getState().openNewTask("ws-erow-api");
+    });
+    const erowSwitch = await screen.findByRole(
+      "switch",
+      { name: "独立 worktree" },
+      waitOptions,
+    );
+    expect(erowSwitch.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    await useSettingsStore.getState().save({ defaultUseWorktree: false });
+  }
+}, 20_000);

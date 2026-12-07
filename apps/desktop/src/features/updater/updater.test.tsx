@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
   AboutDialog,
@@ -22,6 +23,7 @@ import {
   UpdateDialog,
   type UpdaterAdapter,
   type UpdaterDownloadEvent,
+  UpdaterHost,
   useUpdaterStore,
 } from "./index";
 
@@ -77,12 +79,19 @@ function renderDialogs() {
 
 beforeEach(() => {
   useTasksStore.setState({ tasks: [], ready: true });
+  useSettingsStore.setState((state) => ({
+    settings: { ...state.settings, autoCheckUpdates: true },
+  }));
   useUpdaterStore.getState().reset();
 });
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   resetUpdaterAdapter();
+  useSettingsStore.setState((state) => ({
+    settings: { ...state.settings, autoCheckUpdates: true },
+  }));
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -151,6 +160,38 @@ describe("Updater store & UpdateDialog", () => {
     expect(useUpdaterStore.getState().status).toBe("idle");
     expect(useUpdaterStore.getState().dialogOpen).toBe(false);
     cancelProd();
+  });
+
+  test("UpdaterHost skips startup silent check when autoCheckUpdates is false while manual checks remain available", async () => {
+    vi.useFakeTimers();
+    const checkUpdate = vi.fn().mockResolvedValue(null);
+    setUpdaterAdapter(
+      createMockAdapter({
+        isDesktopRuntime: () => true,
+        isDevBuild: () => false,
+        checkUpdate,
+      }),
+    );
+    useSettingsStore.setState((state) => ({
+      settings: { ...state.settings, autoCheckUpdates: false },
+    }));
+
+    const { unmount } = render(
+      <TooltipProvider delayDuration={0}>
+        <UpdaterHost />
+      </TooltipProvider>,
+    );
+
+    await vi.advanceTimersByTimeAsync(STARTUP_CHECK_DELAY_MS + 500);
+    expect(checkUpdate).not.toHaveBeenCalled();
+
+    // Manual update check still runs normally regardless of autoCheckUpdates.
+    await act(async () => {
+      await useUpdaterStore.getState().checkForUpdates({ openDialog: true });
+    });
+    expect(checkUpdate).toHaveBeenCalledTimes(1);
+    expect(useUpdaterStore.getState().status).toBe("upToDate");
+    unmount();
   });
 
   test("shows up-to-date and error states with retry and Releases fallback", async () => {

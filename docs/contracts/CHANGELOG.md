@@ -98,8 +98,14 @@
   - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
   - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。
 
-## v1.8 · 2026-12-07 · WP-59（兼容追加）
+## v1.8 · 2026-12-07 · WP-59 / WP-60（兼容追加）
 
-- 在已完成的回复处追加会话分支入口。新增 `task_fork(taskId, upToSeq?) -> Task`，前端真实 IPC 与 mock 均通过 `taskFork` 调用。
-- 截断序号包含该事件。省略序号时使用源会话当时的已持久化历史。新任务初始为 `disconnected`，在首次追问时通过现有重连流程继续对话。
-- 涉及 WP-59 的核心会话、Tauri 调用桥接与前端 IPC。沿用已有结构体和持久化表。
+- **WP-59 会话分支**：
+  - 在已完成的回复处追加会话分支入口，新增 IPC 命令 `task_fork(taskId, upToSeq?) -> Task`（TS 方法名 `taskFork`）。
+  - 截断序号包含该事件；省略序号时使用源会话已持久化历史。新任务初始为 `disconnected`（零 token 启动，`worktree` 为 `None`），首次追问复用既有重连与上下文摘要流程续聊。
+  - 涉及核心会话、Tauri 调用桥接与前端 IPC，沿用既有结构体和持久化表。
+- **WP-60 设置补齐、视图持久化与孤立 Worktree 清理**：
+  - 新增 `BoardViewMode`（`"columns" | "table"`）、`DiffViewMode`（`"unified" | "split"`）与 `WorktreePruneResult { removedWorktrees, prunedRepos, errors }`；为既有 `MergeStrategy` 派生 `Copy`、`Eq`、`Default`（默认 `NoFf`）。
+  - `Settings` 末尾依次追加 5 个带缺省值的兼容字段：`defaultBoardView`、`defaultDiffMode`、`defaultUseWorktree`、`defaultMergeStrategy`、`autoCheckUpdates`（缺省 `true`）。
+  - 新增 IPC 命令 `worktree_prune() -> WorktreePruneResult`（TS 方法名 `worktreePrune`）。
+  - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。

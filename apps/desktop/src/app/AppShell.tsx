@@ -29,6 +29,12 @@ import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
 import { useApprovalsStore } from "../stores/approvals";
+import {
+  clampPanelWidth,
+  clampSidebarWidth,
+  loadLayoutPrefs,
+  saveLayoutPrefs,
+} from "../stores/layout-prefs";
 import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
@@ -305,8 +311,22 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
   const narrow = width < 860;
   const drawer = width < 1200;
-  const [sidebarWidth, setSidebarWidth] = useState(236);
-  const [panelWidth, setPanelWidth] = useState(380);
+  const [sidebarWidth, setSidebarWidth] = useState(
+    () => loadLayoutPrefs().sidebarWidth,
+  );
+  const [panelWidth, setPanelWidth] = useState(
+    () => loadLayoutPrefs().panelWidth,
+  );
+  const handleSidebarResize = (next: number) => {
+    const clamped = clampSidebarWidth(next);
+    setSidebarWidth(clamped);
+    saveLayoutPrefs({ sidebarWidth: clamped });
+  };
+  const handlePanelResize = (next: number) => {
+    const clamped = clampPanelWidth(next);
+    setPanelWidth(clamped);
+    saveLayoutPrefs({ panelWidth: clamped });
+  };
   const {
     view,
     sidebarCollapsed,
@@ -363,7 +383,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               value={sidebar}
               min={190}
               max={maxSidebar}
-              onResize={setSidebarWidth}
+              onResize={handleSidebarResize}
             />
           </div>
         )}
@@ -419,7 +439,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   value={panel}
                   min={320}
                   max={maxPanel}
-                  onResize={setPanelWidth}
+                  onResize={handlePanelResize}
                 />
                 <RightPanel />
               </div>

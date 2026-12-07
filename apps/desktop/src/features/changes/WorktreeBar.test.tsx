@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
   isMergeConflictError,
@@ -47,9 +48,11 @@ function makeTask(overrides: Partial<Task> = {}): Task {
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
+  await useSettingsStore.getState().save({ defaultMergeStrategy: "noFf" });
 });
 
 describe("WorktreeBar conflict helpers", () => {
@@ -229,5 +232,50 @@ describe("WorktreeBar component", () => {
       expect(discardSpy).toHaveBeenCalledWith(task.id, false);
       expect(afterAction).toHaveBeenCalledTimes(2);
     });
+  });
+
+  test("initializes merge dialog strategy from settings.defaultMergeStrategy while allowing one-off overrides", async () => {
+    await useSettingsStore.getState().save({ defaultMergeStrategy: "squash" });
+    const task = makeTask();
+    useTasksStore.getState().upsert(task);
+    const mergeSpy = vi.spyOn(api, "worktreeMerge").mockResolvedValue();
+    vi.spyOn(api, "taskGet").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <WorktreeBar task={task} />
+      </TooltipProvider>,
+    );
+
+    // Opens with squash selected by default.
+    fireEvent.click(screen.getByRole("button", { name: "合并到 main" }));
+    const dialog = await screen.findByRole("dialog");
+    const squashRadio = within(dialog).getByRole<HTMLInputElement>("radio", {
+      name: /压缩为单个提交/,
+    });
+    const noFfRadio = within(dialog).getByRole<HTMLInputElement>("radio", {
+      name: /保留提交历史/,
+    });
+    expect(squashRadio.checked).toBe(true);
+    expect(noFfRadio.checked).toBe(false);
+
+    // User can temporarily override to noFf for this merge.
+    fireEvent.click(noFfRadio);
+    expect(noFfRadio.checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认合并" }));
+    await waitFor(() => expect(mergeSpy).toHaveBeenCalledWith(task.id, "noFf"));
+
+    // Reopening resets back to settings.defaultMergeStrategy ("squash").
+    fireEvent.click(screen.getByRole("button", { name: "合并到 main" }));
+    const reopened = await screen.findByRole("dialog");
+    expect(
+      within(reopened).getByRole<HTMLInputElement>("radio", {
+        name: /压缩为单个提交/,
+      }).checked,
+    ).toBe(true);
+    fireEvent.click(within(reopened).getByRole("button", { name: "确认合并" }));
+    await waitFor(() =>
+      expect(mergeSpy).toHaveBeenCalledWith(task.id, "squash"),
+    );
   });
 });

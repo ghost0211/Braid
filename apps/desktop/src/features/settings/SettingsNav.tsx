@@ -69,6 +69,37 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
         keywords: ["enter", "发送", "换行", "ctrl+enter", "shift+enter"],
       },
       {
+        label: "关闭主窗口时",
+        keywords: [
+          "关闭主窗口时",
+          "关闭窗口",
+          "系统托盘",
+          "托盘",
+          "最小化",
+          "退出",
+          "tray",
+          "close",
+        ],
+      },
+      {
+        label: "新建 Git 任务默认启用 Worktree",
+        keywords: ["worktree", "隔离", "默认启用", "新建任务", "git", "分支"],
+      },
+      {
+        label: "Worktree 默认合并策略",
+        keywords: [
+          "worktree",
+          "合并策略",
+          "合并",
+          "保留分支历史",
+          "压缩合并",
+          "no-ff",
+          "noff",
+          "squash",
+          "merge",
+        ],
+      },
+      {
         label: "外部编辑器命令",
         keywords: [
           "外部编辑器",
@@ -112,6 +143,8 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       "信息密度",
       "折叠",
       "工具",
+      "看板",
+      "diff",
     ],
     entries: [
       {
@@ -146,6 +179,34 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
           "compact",
           "balanced",
           "detailed",
+        ],
+      },
+      {
+        label: "看板默认视图",
+        keywords: [
+          "看板默认视图",
+          "看板",
+          "列视图",
+          "紧凑表格",
+          "表格",
+          "board",
+          "columns",
+          "table",
+        ],
+      },
+      {
+        label: "Diff 默认展示模式",
+        keywords: [
+          "diff",
+          "默认展示模式",
+          "差异",
+          "统一视图",
+          "并排视图",
+          "统一",
+          "并排",
+          "unified",
+          "split",
+          "审阅",
         ],
       },
       {
@@ -244,8 +305,23 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
     label: "高级",
     icon: Wrench,
     group: "system",
-    keywords: ["advanced", "系统", "维护", "存储"],
+    keywords: ["advanced", "系统", "维护", "存储", "更新", "版本"],
     entries: [
+      {
+        label: "应用更新",
+        keywords: [
+          "应用更新",
+          "更新",
+          "启动自动检查更新",
+          "启动时自动检查更新",
+          "自动检查更新",
+          "检查更新",
+          "版本号",
+          "版本",
+          "update",
+          "version",
+        ],
+      },
       {
         label: "数据目录",
         keywords: ["数据目录", "数据", "数据库", "sqlite", "braid.db", "存储"],
@@ -260,7 +336,7 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       },
       {
         label: "清理孤立 Worktree",
-        keywords: ["worktree", "清理", "孤立", "git"],
+        keywords: ["worktree", "清理", "孤立", "git", "prune"],
       },
       {
         label: "首次启动引导",

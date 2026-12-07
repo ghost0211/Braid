@@ -72,8 +72,19 @@ export function NewTaskView() {
   const [modelId, setModelId] = useState<string>();
   const [effort, setEffort] = useState<Effort | null>(null);
   const [approval, setApproval] = useState<ApprovalPolicy>();
-  const [worktree, setWorktree] = useState(false);
+  const [worktreeOverride, setWorktreeOverride] = useState<{
+    workspaceId: string;
+    value: boolean;
+  } | null>(null);
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
+
+  const canUseWorktree = Boolean(worktreeEnabled && workspace?.isGit);
+  const worktree = canUseWorktree
+    ? worktreeOverride !== null &&
+      worktreeOverride.workspaceId === workspace?.id
+      ? worktreeOverride.value
+      : settings.defaultUseWorktree
+    : false;
 
   const ready = providers.filter(({ status }) => status === "ready");
   const provider =
@@ -98,9 +109,8 @@ export function NewTaskView() {
     setNewTaskWorkspaceId(id);
     if (id) {
       setActiveWorkspace(id);
-    } else {
-      setWorktree(false);
     }
+    setWorktreeOverride(null);
     setProviderId(undefined);
     setModelId(undefined);
     setEffort(null);
@@ -311,7 +321,12 @@ export function NewTaskView() {
                       aria-label="独立 worktree"
                       checked={worktree}
                       onCheckedChange={(checked) => {
-                        setWorktree(checked);
+                        if (workspace) {
+                          setWorktreeOverride({
+                            workspaceId: workspace.id,
+                            value: checked,
+                          });
+                        }
                         if (!checked) setBaseBranch(null);
                       }}
                       disabled={pending}

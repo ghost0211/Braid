@@ -1,6 +1,7 @@
 import type { TaskStatus } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { toast } from "../components/ui";
+import { loadLayoutPrefs, saveLayoutPrefs } from "./layout-prefs";
 import { useTasksStore } from "./tasks";
 import { isScratchWorkspace, useWorkspacesStore } from "./workspaces";
 
@@ -184,6 +185,7 @@ interface UiState {
   toggleRightPanel: () => void;
   setSidebarFilters: (patch: Partial<SidebarFilters>) => void;
   toggleGroup: (id: string) => void;
+  reloadLayoutPrefs: () => void;
   setPaletteOpen: (open: boolean) => void;
 }
 
@@ -238,6 +240,8 @@ export const useUiStore = create<UiState>((set, get) => {
     }));
   }
 
+  const initialLayout = loadLayoutPrefs();
+
   return {
     view: "main",
     selectedTaskId: null,
@@ -249,7 +253,7 @@ export const useUiStore = create<UiState>((set, get) => {
     navIndex: -1,
     canGoBack: false,
     canGoForward: false,
-    sidebarCollapsed: false,
+    sidebarCollapsed: initialLayout.sidebarCollapsed,
     sidebarMobileOpen: false,
     sidebarFilters: {
       query: "",
@@ -257,7 +261,7 @@ export const useUiStore = create<UiState>((set, get) => {
       status: null,
       showArchived: false,
     },
-    collapsedGroups: [],
+    collapsedGroups: initialLayout.collapsedGroups,
     rightPanelOpen: false,
     rightTab: "changes",
     paletteOpen: false,
@@ -350,11 +354,14 @@ export const useUiStore = create<UiState>((set, get) => {
         rightPanelOpen: true,
       }),
     toggleSidebar: () =>
-      set((state) =>
-        window.matchMedia?.(railMediaQuery).matches
-          ? { sidebarMobileOpen: !state.sidebarMobileOpen }
-          : { sidebarCollapsed: !state.sidebarCollapsed },
-      ),
+      set((state) => {
+        if (window.matchMedia?.(railMediaQuery).matches) {
+          return { sidebarMobileOpen: !state.sidebarMobileOpen };
+        }
+        const sidebarCollapsed = !state.sidebarCollapsed;
+        saveLayoutPrefs({ sidebarCollapsed });
+        return { sidebarCollapsed };
+      }),
     toggleRightPanel: () =>
       set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
     setSidebarFilters: (patch) =>
@@ -362,11 +369,20 @@ export const useUiStore = create<UiState>((set, get) => {
         sidebarFilters: { ...state.sidebarFilters, ...patch },
       })),
     toggleGroup: (id) =>
-      set(({ collapsedGroups }) => ({
-        collapsedGroups: collapsedGroups.includes(id)
+      set(({ collapsedGroups }) => {
+        const next = collapsedGroups.includes(id)
           ? collapsedGroups.filter((group) => group !== id)
-          : [...collapsedGroups, id],
-      })),
+          : [...collapsedGroups, id];
+        saveLayoutPrefs({ collapsedGroups: next });
+        return { collapsedGroups: next };
+      }),
+    reloadLayoutPrefs: () => {
+      const prefs = loadLayoutPrefs();
+      set({
+        sidebarCollapsed: prefs.sidebarCollapsed,
+        collapsedGroups: prefs.collapsedGroups,
+      });
+    },
     setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   };
 });

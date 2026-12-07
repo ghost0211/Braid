@@ -1,10 +1,16 @@
-import type { PendingApproval, Task, TaskStatus } from "@braid/protocol-ts";
+import type {
+  BoardViewMode,
+  PendingApproval,
+  Task,
+  TaskStatus,
+} from "@braid/protocol-ts";
 import { Columns3, List, RotateCw, Square } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, ProviderDot, StatusIcon } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useApprovalsStore } from "../../stores/approvals";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
   useLastActivityText,
@@ -256,7 +262,22 @@ export function BoardView() {
   const pending = useApprovalsStore((state) => state.pending);
   const [workspaceFilter, setWorkspaceFilter] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
-  const [layout, setLayout] = useState<"columns" | "table">("columns");
+  const defaultBoardView = useSettingsStore(
+    (state) => state.settings.defaultBoardView,
+  );
+  const [layout, setLayout] = useState<BoardViewMode>(defaultBoardView);
+  useEffect(() => {
+    setLayout(defaultBoardView);
+  }, [defaultBoardView]);
+  const handleLayoutChange = (next: BoardViewMode) => {
+    setLayout(next);
+    if (next !== useSettingsStore.getState().settings.defaultBoardView) {
+      void useSettingsStore
+        .getState()
+        .save({ defaultBoardView: next })
+        .catch(reportError);
+    }
+  };
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const interval = window.setInterval(() => setNow(Date.now()), 1000);
@@ -334,14 +355,14 @@ export function BoardView() {
         <fieldset className="board-layout" aria-label="看板视图">
           <Button
             aria-pressed={layout === "columns"}
-            onClick={() => setLayout("columns")}
+            onClick={() => handleLayoutChange("columns")}
           >
             <Columns3 size={14} aria-hidden="true" />
             列视图
           </Button>
           <Button
             aria-pressed={layout === "table"}
-            onClick={() => setLayout("table")}
+            onClick={() => handleLayoutChange("table")}
           >
             <List size={14} aria-hidden="true" />
             紧凑表格

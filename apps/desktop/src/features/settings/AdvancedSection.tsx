@@ -3,16 +3,18 @@ import {
   Copy,
   FileArchive,
   FolderOpen,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
-import { Button, Input, toast } from "../../components/ui";
+import { Button, Input, Switch, toast } from "../../components/ui";
 import { api, isMockApi } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
+import { useUpdaterStore } from "../updater";
 import { copyTextToClipboard } from "./provider-meta";
 
 const retentionPresets = [0, 7, 14, 30] as const;
@@ -49,11 +51,21 @@ export function AdvancedSection() {
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
   const setView = useUiStore((state) => state.setView);
+  const currentVersion = useUpdaterStore((state) => state.currentVersion);
+  const updaterStatus = useUpdaterStore((state) => state.status);
+  const loadCurrentVersion = useUpdaterStore(
+    (state) => state.loadCurrentVersion,
+  );
 
   const [paths, setPaths] = useState<DiagnosticsPaths>(() =>
     resolveFallbackPaths(),
   );
   const [exporting, setExporting] = useState(false);
+  const [pruningWorktrees, setPruningWorktrees] = useState(false);
+
+  useEffect(() => {
+    void loadCurrentVersion();
+  }, [loadCurrentVersion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,8 +135,31 @@ export function AdvancedSection() {
     }
   };
 
-  const handleCleanWorktrees = () => {
-    toast("清理孤立 worktree 将在 M2 接入后端 worktree_prune 命令后启用");
+  const checkingUpdate = updaterStatus === "checking";
+
+  const handleCleanWorktrees = async () => {
+    if (pruningWorktrees) return;
+    setPruningWorktrees(true);
+    try {
+      const result = await api.worktreePrune();
+      const errorSuffix =
+        result.errors.length > 0
+          ? `（部分项跳过：${result.errors.length} 个错误）`
+          : "";
+      if (result.removedWorktrees > 0) {
+        toast(
+          `已清理 ${result.removedWorktrees} 个孤立 worktree，整理 ${result.prunedRepos} 个仓库${errorSuffix}`,
+        );
+      } else {
+        toast(
+          `未发现孤立 worktree，已整理 ${result.prunedRepos} 个仓库${errorSuffix}`,
+        );
+      }
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setPruningWorktrees(false);
+    }
   };
 
   const handleResetOnboarding = async () => {
@@ -140,8 +175,52 @@ export function AdvancedSection() {
     <section className="settings-section" aria-labelledby="settings-advanced-h">
       <header className="settings-section-header">
         <h2 id="settings-advanced-h">高级</h2>
-        <p>本地存储位置、原始协议日志保留策略、诊断信息与引导重置。</p>
+        <p>
+          应用更新、本地存储位置、原始协议日志保留策略、诊断信息与维护操作。
+        </p>
       </header>
+
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <label
+              className="settings-row-label"
+              htmlFor="setting-auto-check-updates"
+            >
+              启动时自动检查更新
+            </label>
+            <span className="settings-row-desc">
+              当前版本：v{currentVersion}
+              。开启后启动应用时自动静默检查新版本，手动检查不受影响。
+            </span>
+          </div>
+          <div className="settings-row-control settings-inline-actions">
+            <Switch
+              id="setting-auto-check-updates"
+              aria-label="启动时自动检查更新"
+              checked={settings.autoCheckUpdates}
+              onCheckedChange={(checked) =>
+                void save({ autoCheckUpdates: checked }).catch(reportError)
+              }
+            />
+            <Button
+              disabled={checkingUpdate}
+              onClick={() =>
+                void useUpdaterStore
+                  .getState()
+                  .checkForUpdates({ openDialog: true })
+              }
+            >
+              <RefreshCw
+                size={13}
+                className={checkingUpdate ? "settings-spin" : undefined}
+                aria-hidden="true"
+              />
+              {checkingUpdate ? "检查中…" : "检查更新"}
+            </Button>
+          </div>
+        </div>
+      </div>
 
       <div className="settings-group">
         <div className="settings-row settings-row--stacked">
@@ -270,13 +349,17 @@ export function AdvancedSection() {
           <div className="settings-row-info">
             <span className="settings-row-label">清理孤立 Worktree</span>
             <span className="settings-row-desc">
-              清理已归档或已删除任务遗留的 git worktree 目录（M2）。
+              清理托管目录下不再被任何任务引用的孤立 worktree 目录，并整理本地
+              Git 仓库元数据。
             </span>
           </div>
           <div className="settings-row-control">
-            <Button onClick={handleCleanWorktrees}>
+            <Button
+              disabled={pruningWorktrees}
+              onClick={() => void handleCleanWorktrees()}
+            >
               <Trash2 size={13} aria-hidden="true" />
-              清理 worktree
+              {pruningWorktrees ? "清理中…" : "清理 worktree"}
             </Button>
           </div>
         </div>

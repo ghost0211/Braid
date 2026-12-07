@@ -1,12 +1,14 @@
 //! Task Git worktree lifecycle: isolation path allocation, commit, merge, discard, and cleanup.
 
+use std::collections::HashSet;
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use braid_git::{Git, GitError};
 use braid_protocol::{
     MergeStrategy, NoticeLevel, Notification, Task, TaskEvent, TaskStatus, Workspace, WorktreeInfo,
+    WorktreePruneResult,
 };
 use braid_store::Store;
 use tracing::warn;
@@ -433,6 +435,223 @@ impl WorktreeService {
         }
     }
 
+    /// Safely removes orphaned worktree directories under [`Self::worktree_root`] that are not
+    /// referenced by any task (active or archived) in SQLite, and runs `git worktree prune` on
+    /// registered local Git workspaces.
+    ///
+    /// Never removes any path outside [`Self::worktree_root`] or any worktree referenced by a task.
+    pub async fn prune_orphans(&self) -> Result<WorktreePruneResult> {
+        let tasks = self
+            .store
+            .tasks()
+            .list(None)
+            .await
+            .map_err(map_store_error)?;
+
+        let mut protected_keys = HashSet::new();
+        let mut protected_dirs = Vec::new();
+        for task in &tasks {
+            if let Some(wt) = &task.worktree {
+                let trimmed = wt.path.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let raw_norm = normalize_lexical(Path::new(trimmed));
+                protected_keys.insert(path_key(&raw_norm));
+                let canon = canonicalize_best_effort(Path::new(trimmed)).await;
+                protected_keys.insert(path_key(&canon));
+                protected_dirs.push(canon);
+            }
+        }
+
+        let root = self.worktree_root();
+        let canonical_root = canonicalize_best_effort(&root).await;
+
+        let workspaces = self
+            .store
+            .workspaces()
+            .list()
+            .await
+            .map_err(map_store_error)?;
+
+        let mut removed_worktrees: u32 = 0;
+        let mut pruned_repos: u32 = 0;
+        let mut errors: Vec<String> = Vec::new();
+        let mut seen_repos: HashSet<String> = HashSet::new();
+        let mut failed_remove_keys: HashSet<String> = HashSet::new();
+        let mut reported_missing_git = false;
+
+        for workspace in &workspaces {
+            if workspace.ssh_host_id.is_some() || !workspace.is_git {
+                continue;
+            }
+            let ws_path = Path::new(&workspace.path);
+            if !tokio::fs::try_exists(ws_path).await.unwrap_or(false) {
+                continue;
+            }
+            let Some(git) = self.git.as_ref() else {
+                if !reported_missing_git {
+                    errors.push("未检测到 Git 可执行文件，已跳过本地 Git 仓库整理".into());
+                    reported_missing_git = true;
+                }
+                continue;
+            };
+
+            let repo_root = match git.repo_root(ws_path).await {
+                Ok(root_path) => root_path,
+                Err(err) => {
+                    errors.push(format!(
+                        "无法解析工作区 '{}' 的 Git 仓库根目录：{err}",
+                        workspace.name
+                    ));
+                    continue;
+                }
+            };
+            let canonical_repo = canonicalize_best_effort(&repo_root).await;
+            if !seen_repos.insert(path_key(&canonical_repo)) {
+                continue;
+            }
+
+            match git.worktree_list(&repo_root).await {
+                Ok(entries) => {
+                    for entry in entries {
+                        let entry_canon = canonicalize_best_effort(&entry.path).await;
+                        if entry.is_bare || paths_equal(&entry_canon, &canonical_repo) {
+                            continue;
+                        }
+                        if !is_strictly_under(&entry_canon, &canonical_root) {
+                            continue;
+                        }
+                        if is_path_protected(&entry_canon, &protected_keys, &protected_dirs) {
+                            continue;
+                        }
+                        if entry.is_prunable
+                            || !tokio::fs::try_exists(&entry.path).await.unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        match git.worktree_remove(&repo_root, &entry.path, true).await {
+                            Ok(()) => {
+                                removed_worktrees = removed_worktrees.saturating_add(1);
+                            }
+                            Err(err) => {
+                                failed_remove_keys.insert(path_key(&entry_canon));
+                                errors.push(format!(
+                                    "清理孤立 worktree '{}' 失败：{err}",
+                                    entry.path.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!(
+                        "列举工作区 '{}' 的 worktree 失败：{err}",
+                        workspace.name
+                    ));
+                    continue;
+                }
+            }
+
+            match git.worktree_prune(&repo_root).await {
+                Ok(()) => {
+                    pruned_repos = pruned_repos.saturating_add(1);
+                }
+                Err(err) => {
+                    errors.push(format!(
+                        "整理工作区 '{}' 的 Git worktree 元数据失败：{err}",
+                        workspace.name
+                    ));
+                }
+            }
+        }
+
+        if tokio::fs::try_exists(&canonical_root)
+            .await
+            .unwrap_or(false)
+        {
+            match tokio::fs::read_dir(&canonical_root).await {
+                Ok(mut bucket_entries) => {
+                    while let Ok(Some(bucket_entry)) = bucket_entries.next_entry().await {
+                        let Ok(bucket_type) = bucket_entry.file_type().await else {
+                            continue;
+                        };
+                        if !bucket_type.is_dir() {
+                            continue;
+                        }
+                        let bucket_path = bucket_entry.path();
+                        let bucket_canon = canonicalize_best_effort(&bucket_path).await;
+                        if !is_strictly_under(&bucket_canon, &canonical_root) {
+                            continue;
+                        }
+
+                        match tokio::fs::read_dir(&bucket_path).await {
+                            Ok(mut task_entries) => {
+                                while let Ok(Some(task_entry)) = task_entries.next_entry().await {
+                                    let Ok(task_type) = task_entry.file_type().await else {
+                                        continue;
+                                    };
+                                    if !task_type.is_dir() {
+                                        continue;
+                                    }
+                                    let task_path = task_entry.path();
+                                    let task_canon = canonicalize_best_effort(&task_path).await;
+                                    if !is_strictly_under(&task_canon, &canonical_root) {
+                                        continue;
+                                    }
+                                    if is_path_protected(
+                                        &task_canon,
+                                        &protected_keys,
+                                        &protected_dirs,
+                                    ) {
+                                        continue;
+                                    }
+                                    if failed_remove_keys.contains(&path_key(&task_canon)) {
+                                        continue;
+                                    }
+
+                                    match tokio::fs::remove_dir_all(&task_path).await {
+                                        Ok(()) => {
+                                            removed_worktrees = removed_worktrees.saturating_add(1);
+                                        }
+                                        Err(err) => {
+                                            errors.push(format!(
+                                                "删除遗留 worktree 目录 '{}' 失败：{err}",
+                                                task_path.display()
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                errors.push(format!(
+                                    "扫描 worktree 目录 '{}' 失败：{err}",
+                                    bucket_path.display()
+                                ));
+                                continue;
+                            }
+                        }
+
+                        // Remove empty `<repo_slug>` container directory when all its children are gone.
+                        let _ = tokio::fs::remove_dir(&bucket_path).await;
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!(
+                        "扫描 worktree 根目录 '{}' 失败：{err}",
+                        canonical_root.display()
+                    ));
+                }
+            }
+        }
+
+        Ok(WorktreePruneResult {
+            removed_worktrees,
+            pruned_repos,
+            errors,
+        })
+    }
+
     async fn get_task(&self, task_id: &str) -> Result<Task> {
         self.store
             .tasks()
@@ -676,6 +895,112 @@ async fn canonical_clean(path: &Path) -> PathBuf {
     }
 }
 
+async fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = tokio::fs::canonicalize(path).await {
+        return normalize_lexical(&strip_windows_verbatim(canon));
+    }
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.as_os_str().is_empty() {
+        if let Ok(canon) = tokio::fs::canonicalize(&existing).await {
+            let mut combined = strip_windows_verbatim(canon);
+            for part in tail.into_iter().rev() {
+                combined.push(part);
+            }
+            return normalize_lexical(&combined);
+        }
+        let Some(name) = existing.file_name().map(std::ffi::OsStr::to_os_string) else {
+            break;
+        };
+        tail.push(name);
+        if !existing.pop() {
+            break;
+        }
+    }
+    normalize_lexical(path)
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn components_equal(left: Component<'_>, right: Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        left.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    let l: Vec<_> = left.components().collect();
+    let r: Vec<_> = right.components().collect();
+    l.len() == r.len() && l.into_iter().zip(r).all(|(a, b)| components_equal(a, b))
+}
+
+fn is_strictly_under(child: &Path, root: &Path) -> bool {
+    let child_comps: Vec<_> = child.components().collect();
+    let root_comps: Vec<_> = root.components().collect();
+    if root_comps.is_empty() || child_comps.len() <= root_comps.len() {
+        return false;
+    }
+    if !child_comps
+        .iter()
+        .zip(root_comps.iter())
+        .all(|(a, b)| components_equal(*a, *b))
+    {
+        return false;
+    }
+    child_comps[root_comps.len()..]
+        .iter()
+        .all(|comp| matches!(comp, Component::Normal(_)))
+}
+
+fn path_key(path: &Path) -> String {
+    let normalized = normalize_lexical(path);
+    let raw = normalized.to_string_lossy();
+    #[cfg(windows)]
+    {
+        raw.replace('\\', "/").trim_end_matches('/').to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.trim_end_matches('/').to_owned()
+    }
+}
+
+fn is_path_protected(
+    candidate: &Path,
+    protected_keys: &HashSet<String>,
+    protected_dirs: &[PathBuf],
+) -> bool {
+    if protected_keys.contains(&path_key(candidate)) {
+        return true;
+    }
+    protected_dirs.iter().any(|protected| {
+        paths_equal(protected, candidate) || is_strictly_under(protected, candidate)
+    })
+}
+
 fn relative_subdir(ws: &Path, repo_root: &Path) -> Option<PathBuf> {
     let ws_comps: Vec<_> = ws.components().collect();
     let root_comps: Vec<_> = repo_root.components().collect();
@@ -749,5 +1074,222 @@ mod tests {
 
         let slug_empty = build_task_slug(Some("   !!!   "), "01JABCDEFGH999999");
         assert_eq!(slug_empty, "task-999999");
+    }
+
+    fn init_temp_git_repo(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("create repo dir");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init"]);
+        run(&["config", "user.name", "Braid Prune Test"]);
+        run(&["config", "user.email", "prune@braid.local"]);
+        run(&["config", "core.autocrlf", "false"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("README.md"), "# Prune Test\n").expect("write README");
+        run(&["add", "-A"]);
+        run(&["commit", "-m", "initial commit"]);
+    }
+
+    fn make_task_record(
+        id: &str,
+        workspace_id: &str,
+        cwd: &str,
+        worktree: Option<WorktreeInfo>,
+        archived: bool,
+    ) -> Task {
+        Task {
+            id: id.into(),
+            workspace_id: workspace_id.into(),
+            title: format!("Task {id}"),
+            provider: "mock".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: braid_protocol::ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: false,
+            cwd: cwd.into(),
+            worktree,
+            provider_session_id: None,
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived,
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_000_000,
+            last_event_seq: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn prune_orphans_respects_safety_boundaries_and_prunes_stale_git_metadata() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store_dir = temp.path().join("store");
+        let worktree_root = temp.path().join("managed worktrees");
+        let repo_dir = temp.path().join("中文 仓库");
+        let external_manual_wt = temp.path().join("manual-outside-worktree");
+
+        init_temp_git_repo(&repo_dir);
+
+        let git = Git::detect().await.expect("detect git");
+        let store = Store::open_in(&store_dir).await.expect("open store");
+        let core = crate::BraidCore::with_worktree_root(
+            store.clone(),
+            Some(git.clone()),
+            worktree_root.clone(),
+        );
+
+        let workspace = core
+            .workspace_add(repo_dir.to_str().expect("utf8 repo path"))
+            .await
+            .expect("register git workspace");
+
+        // 1. Active task worktree (must be protected).
+        let active_wt = core
+            .worktrees()
+            .prepare_for_task(&workspace, "TASKACTIVE01", Some("active"), None)
+            .await
+            .expect("prepare active wt");
+        store
+            .tasks()
+            .insert(&make_task_record(
+                "TASKACTIVE01",
+                &workspace.id,
+                &active_wt.cwd,
+                Some(active_wt.info.clone()),
+                false,
+            ))
+            .await
+            .expect("insert active task");
+
+        // 2. Archived task worktree (must ALSO be protected).
+        let archived_wt = core
+            .worktrees()
+            .prepare_for_task(&workspace, "TASKARCHIV02", Some("archived"), None)
+            .await
+            .expect("prepare archived wt");
+        store
+            .tasks()
+            .insert(&make_task_record(
+                "TASKARCHIV02",
+                &workspace.id,
+                &archived_wt.cwd,
+                Some(archived_wt.info.clone()),
+                true,
+            ))
+            .await
+            .expect("insert archived task");
+
+        // 3. Orphaned worktree inside worktree_root from a deleted task (must be removed).
+        let orphan_wt = core
+            .worktrees()
+            .prepare_for_task(&workspace, "TASKORPHAN03", Some("orphan"), None)
+            .await
+            .expect("prepare orphan wt");
+        assert!(Path::new(&orphan_wt.info.path).exists());
+
+        // 4. Stale Git worktree whose directory was manually deleted (metadata must be pruned).
+        let stale_wt = core
+            .worktrees()
+            .prepare_for_task(&workspace, "TASKSTALE004", Some("stale"), None)
+            .await
+            .expect("prepare stale wt");
+        std::fs::remove_dir_all(&stale_wt.info.path).expect("manually delete stale wt dir");
+        let before_list = git
+            .worktree_list(&repo_dir)
+            .await
+            .expect("worktree list before");
+        let stale_canon = canonicalize_best_effort(Path::new(&stale_wt.info.path)).await;
+        assert!(
+            before_list.iter().any(|entry| {
+                let p = normalize_lexical(&entry.path);
+                entry.is_prunable && path_key(&p) == path_key(&stale_canon)
+            }),
+            "expected stale worktree entry to appear as prunable before prune"
+        );
+
+        // 5. Stray unreferenced directory under worktree_root from an already-removed workspace.
+        let stray_bucket = worktree_root.join("removed-repo-deadbeef");
+        let stray_task_dir = stray_bucket.join("stray-task-999999");
+        std::fs::create_dir_all(&stray_task_dir).expect("create stray dir");
+        std::fs::write(stray_task_dir.join("notes.txt"), "leftover").expect("write stray file");
+
+        // 6. User manual worktree OUTSIDE worktree_root (must NEVER be touched).
+        let manual_wt = git
+            .worktree_add(&repo_dir, &external_manual_wt, "user/manual-wt", "HEAD")
+            .await
+            .expect("add manual outside worktree");
+        assert!(Path::new(&manual_wt.path).exists());
+
+        let result = core.worktree_prune().await.expect("run worktree_prune");
+        assert!(
+            result.errors.is_empty(),
+            "unexpected prune errors: {:?}",
+            result.errors
+        );
+        assert_eq!(result.removed_worktrees, 2);
+        assert_eq!(result.pruned_repos, 1);
+
+        // Protected active & archived task worktrees remain intact.
+        assert!(Path::new(&active_wt.info.path).exists());
+        assert!(Path::new(&archived_wt.info.path).exists());
+        // Manual external worktree remains completely untouched.
+        assert!(Path::new(&manual_wt.path).exists());
+        // Orphaned worktree & stray directory (plus its empty bucket) are removed.
+        assert!(!Path::new(&orphan_wt.info.path).exists());
+        assert!(!stray_task_dir.exists());
+        assert!(!stray_bucket.exists());
+
+        // Git worktree list retains main + active + archived + external manual, and dropped orphan & stale.
+        let after_list = git
+            .worktree_list(&repo_dir)
+            .await
+            .expect("worktree list after");
+        let after_keys: HashSet<String> = {
+            let mut set = HashSet::new();
+            for entry in &after_list {
+                set.insert(path_key(&canonicalize_best_effort(&entry.path).await));
+            }
+            set
+        };
+        assert_eq!(after_list.len(), 4);
+        assert!(after_keys.contains(&path_key(
+            &canonicalize_best_effort(Path::new(&active_wt.info.path)).await
+        )));
+        assert!(after_keys.contains(&path_key(
+            &canonicalize_best_effort(Path::new(&archived_wt.info.path)).await
+        )));
+        assert!(after_keys.contains(&path_key(
+            &canonicalize_best_effort(Path::new(&manual_wt.path)).await
+        )));
+        assert!(!after_keys.contains(&path_key(
+            &canonicalize_best_effort(Path::new(&orphan_wt.info.path)).await
+        )));
+        assert!(!after_keys.contains(&path_key(&stale_canon)));
+
+        // Second run is a safe no-op with 0 removed worktrees and 1 pruned repo.
+        let second = core
+            .worktree_prune()
+            .await
+            .expect("run second worktree_prune");
+        assert!(second.errors.is_empty());
+        assert_eq!(second.removed_worktrees, 0);
+        assert_eq!(second.pruned_repos, 1);
+
+        core.shutdown().await;
     }
 }

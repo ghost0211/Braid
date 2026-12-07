@@ -34,6 +34,7 @@ import type {
   WorkspaceId,
   WorkspaceOpenTarget,
   WorkspacePatch,
+  WorktreePruneResult,
 } from "@braid/protocol-ts";
 import { ulid } from "ulid";
 import {
@@ -2301,6 +2302,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         taskId,
         message: `模拟提交改动：${message}`,
       });
+    },
+
+    worktreePrune: async (): Promise<WorktreePruneResult> => {
+      const localGitRepos = [...workspaces.values()].filter(
+        (ws) => !ws.sshHostId && ws.isGit,
+      ).length;
+      return {
+        removedWorktrees: 1,
+        prunedRepos: localGitRepos > 0 ? localGitRepos : 2,
+        errors: [],
+      };
     },
 
     settingsGet: async () => structuredClone(settings),

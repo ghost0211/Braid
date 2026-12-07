@@ -15,6 +15,7 @@ import {
   toast,
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import "./worktree.css";
 
@@ -117,7 +118,9 @@ async function refreshTaskInStore(taskId: string): Promise<void> {
 export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
   const worktree = task.worktree;
   const [mergeOpen, setMergeOpen] = useState(false);
-  const [strategy, setStrategy] = useState<MergeStrategy>("noFf");
+  const [strategy, setStrategy] = useState<MergeStrategy>(
+    () => useSettingsStore.getState().settings.defaultMergeStrategy,
+  );
   const [mergeBusy, setMergeBusy] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<MergeConflictState | null>(null);
@@ -144,6 +147,7 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
   const anyBusy = mergeBusy || commitBusy || discardBusy;
 
   const openMergeDialog = () => {
+    setStrategy(useSettingsStore.getState().settings.defaultMergeStrategy);
     setMergeError(null);
     setConflict(null);
     setMergeOpen(true);

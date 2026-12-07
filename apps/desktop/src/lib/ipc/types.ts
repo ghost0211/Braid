@@ -36,6 +36,7 @@ import type {
   WorkspaceId,
   WorkspaceOpenTarget,
   WorkspacePatch,
+  WorktreePruneResult,
 } from "@braid/protocol-ts";
 
 /** Error payload returned by a failed desktop command. */
@@ -152,6 +153,7 @@ export interface BraidApi {
   worktreeMerge(taskId: TaskId, strategy?: MergeStrategy): Promise<void>;
   worktreeDiscard(taskId: TaskId, deleteBranch?: boolean): Promise<void>;
   worktreeCommit(taskId: TaskId, message: string): Promise<void>;
+  worktreePrune(): Promise<WorktreePruneResult>;
 
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;

@@ -12,7 +12,7 @@ use braid_protocol::{
     FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput, MergeStrategy, ModelInfo,
     PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage, Settings, SlashCommand, Task,
     TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, Workspace,
-    WorkspaceOpenTarget, WorkspacePatch,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -931,6 +931,11 @@ impl BraidCore {
         let lock = self.sessions.task_lock(task_id);
         let _guard = lock.lock().await;
         self.worktrees.commit(task_id, message).await
+    }
+
+    /// Removes orphaned worktrees under Braid's managed worktree root and prunes stale Git metadata.
+    pub async fn worktree_prune(&self) -> Result<WorktreePruneResult> {
+        self.worktrees.prune_orphans().await
     }
 
     // -------------------------------------------------------------------------

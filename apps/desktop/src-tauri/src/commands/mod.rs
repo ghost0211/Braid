@@ -70,6 +70,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         worktree::worktree_merge,
         worktree::worktree_discard,
         worktree::worktree_commit,
+        worktree::worktree_prune,
         settings::settings_get,
         settings::settings_set,
         diagnostics::diagnostics_raw_log,

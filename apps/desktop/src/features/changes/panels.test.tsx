@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api, type BraidApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
@@ -43,10 +44,12 @@ beforeEach(async () => {
   await hydrateStores();
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  await useSettingsStore.getState().save({ defaultDiffMode: "unified" });
   useUiStore.setState({
     view: "main",
     selectedTaskId: null,
@@ -455,5 +458,46 @@ describe("WP-20 Right Panel", () => {
     expect(screen.getByText("16.4K / 512K")).toBeTruthy();
     const turnsLabel = screen.getByText("完成轮次");
     expect(turnsLabel.parentElement?.textContent).toContain("1");
+  });
+
+  test("ChangesPanel reads defaultDiffMode from settings, persists toggles, and restores after remount", async () => {
+    await useSettingsStore.getState().save({ defaultDiffMode: "split" });
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().openRightPanel("changes");
+    });
+
+    const first = renderWithUi(<ChangesPanel />);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("split");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "统一" }));
+    await waitFor(async () => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("unified");
+      expect(useSettingsStore.getState().settings.defaultDiffMode).toBe(
+        "unified",
+      );
+      expect((await api.settingsGet()).defaultDiffMode).toBe("unified");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "并排" }));
+    await waitFor(() => {
+      expect(useSettingsStore.getState().settings.defaultDiffMode).toBe(
+        "split",
+      );
+    });
+    first.unmount();
+
+    renderWithUi(<ChangesPanel />);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
+      ).toBe("split");
+    });
   });
 });

@@ -125,6 +125,7 @@ export const tauriApi: BraidApi = {
     invoke("worktree_discard", { taskId, deleteBranch }),
   worktreeCommit: (taskId, message) =>
     invoke("worktree_commit", { taskId, message }),
+  worktreePrune: () => invoke("worktree_prune"),
 
   settingsGet: () => invoke("settings_get"),
   settingsSet: (settings) => invoke("settings_set", { settings }),

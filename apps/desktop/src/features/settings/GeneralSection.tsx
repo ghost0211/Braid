@@ -1,4 +1,4 @@
-import type { ApprovalPolicy } from "@braid/protocol-ts";
+import type { ApprovalPolicy, MergeStrategy } from "@braid/protocol-ts";
 import { ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -30,6 +30,14 @@ const approvalOptions: readonly {
     label: "全自动",
     description: "自动通过全部权限请求并在独立进程运行，存在高风险。",
   },
+];
+
+const mergeStrategyOptions: readonly {
+  value: MergeStrategy;
+  label: string;
+}[] = [
+  { value: "noFf", label: "保留分支历史（--no-ff）" },
+  { value: "squash", label: "压缩为单个提交（--squash）" },
 ];
 
 const editorPresets: readonly { label: string; value: string | null }[] = [
@@ -98,7 +106,7 @@ export function GeneralSection() {
     <section className="settings-section" aria-labelledby="settings-general-h">
       <header className="settings-section-header">
         <h2 id="settings-general-h">通用</h2>
-        <p>配置默认 Agent、审批策略、快捷键发送方式与资源回收参数。</p>
+        <p>配置默认 Agent、审批策略、Worktree 默认行为与资源回收参数。</p>
       </header>
 
       <div className="settings-group">
@@ -190,6 +198,52 @@ export function GeneralSection() {
               aria-label="按 Enter 发送消息"
               checked={settings.enterToSend}
               onCheckedChange={(checked) => commit({ enterToSend: checked })}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="settings-group">
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <label
+              className="settings-row-label"
+              htmlFor="setting-default-use-worktree"
+            >
+              新建 Git 任务默认启用 Worktree
+            </label>
+            <span className="settings-row-desc">
+              开启后，在新建聊天页选择 Git 项目工作区时默认打开隔离 Worktree
+              开关。
+            </span>
+          </div>
+          <div className="settings-row-control">
+            <Switch
+              id="setting-default-use-worktree"
+              aria-label="新建 Git 任务默认启用 Worktree"
+              checked={settings.defaultUseWorktree}
+              onCheckedChange={(checked) =>
+                commit({ defaultUseWorktree: checked })
+              }
+            />
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Worktree 默认合并策略</span>
+            <span className="settings-row-desc">
+              控制打开 Worktree 合并弹窗时的默认合并策略，合并前仍可临时切换。
+            </span>
+          </div>
+          <div className="settings-row-control">
+            <Select
+              label="Worktree 默认合并策略"
+              value={settings.defaultMergeStrategy}
+              options={[...mergeStrategyOptions]}
+              onValueChange={(value) =>
+                commit({ defaultMergeStrategy: value as MergeStrategy })
+              }
             />
           </div>
         </div>

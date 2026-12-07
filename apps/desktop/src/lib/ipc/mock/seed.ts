@@ -1123,6 +1123,11 @@ export function createSeedState(): SeedState {
     onboarded: true,
     closeToTray: true,
     conversationDensity: "compact",
+    defaultBoardView: "columns",
+    defaultDiffMode: "unified",
+    defaultUseWorktree: false,
+    defaultMergeStrategy: "noFf",
+    autoCheckUpdates: true,
   };
 
   return {

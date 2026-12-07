@@ -15,6 +15,11 @@ import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
+import {
+  resetUpdaterAdapter,
+  setUpdaterAdapter,
+  useUpdaterStore,
+} from "../updater";
 import { SettingsNav, SettingsView, useProviderConfigsStore } from "./index";
 
 let unbindAppearance: (() => void) | undefined;
@@ -38,7 +43,14 @@ beforeEach(async () => {
     locale: "zh-CN",
     onboarded: true,
     closeToTray: true,
+    conversationDensity: "compact",
+    defaultBoardView: "columns",
+    defaultDiffMode: "unified",
+    defaultUseWorktree: false,
+    defaultMergeStrategy: "noFf",
+    autoCheckUpdates: true,
   });
+  useUpdaterStore.getState().reset();
   useUiStore.setState({
     view: "settings",
     selectedTaskId: null,
@@ -56,6 +68,8 @@ afterEach(() => {
   unbindAppearance = undefined;
   cleanup();
   localStorage.clear();
+  resetUpdaterAdapter();
+  useUpdaterStore.getState().reset();
   vi.restoreAllMocks();
 });
 
@@ -761,3 +775,146 @@ test("ProviderCard expands model toggles, persists disabledModels, warns when al
     await useSshHostsStore.getState().remove("model-host");
   }
 }, 15_000);
+
+test("WP-60 settings persist board/diff defaults, worktree defaults, auto-update toggle, real worktreePrune toast, and SettingsNav search hits", async () => {
+  // 1. Appearance: defaultBoardView & defaultDiffMode
+  const { unmount: unmountAppearance } = renderSettings("appearance");
+  fireEvent.click(screen.getByRole("radio", { name: /紧凑表格/ }));
+  await waitFor(async () => {
+    expect(useSettingsStore.getState().settings.defaultBoardView).toBe("table");
+    expect((await api.settingsGet()).defaultBoardView).toBe("table");
+  });
+
+  fireEvent.click(screen.getByRole("radio", { name: /并排视图/ }));
+  await waitFor(async () => {
+    expect(useSettingsStore.getState().settings.defaultDiffMode).toBe("split");
+    expect((await api.settingsGet()).defaultDiffMode).toBe("split");
+  });
+  unmountAppearance();
+
+  // 2. General: defaultUseWorktree & defaultMergeStrategy
+  const { unmount: unmountGeneral } = renderSettings("general");
+  const wtSwitch = screen.getByRole("switch", {
+    name: "新建 Git 任务默认启用 Worktree",
+  });
+  expect(wtSwitch.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(wtSwitch);
+  await waitFor(async () => {
+    expect(useSettingsStore.getState().settings.defaultUseWorktree).toBe(true);
+    expect((await api.settingsGet()).defaultUseWorktree).toBe(true);
+  });
+
+  const strategyTrigger = screen.getByRole("combobox", {
+    name: "Worktree 默认合并策略",
+  });
+  expect(strategyTrigger.textContent).toContain("保留分支历史（--no-ff）");
+  fireEvent.keyDown(strategyTrigger, { key: "Enter" });
+  fireEvent.click(
+    await screen.findByRole("option", { name: "压缩为单个提交（--squash）" }),
+  );
+  await waitFor(async () => {
+    expect(useSettingsStore.getState().settings.defaultMergeStrategy).toBe(
+      "squash",
+    );
+    expect((await api.settingsGet()).defaultMergeStrategy).toBe("squash");
+  });
+  unmountGeneral();
+
+  // 3. Advanced: app updates version, autoCheckUpdates toggle, manual check, and real worktreePrune
+  const checkUpdate = vi.fn().mockResolvedValue(null);
+  setUpdaterAdapter({
+    isDesktopRuntime: () => true,
+    isDevBuild: () => false,
+    getCurrentVersion: async () => "0.1.0-alpha.3",
+    checkUpdate,
+    relaunchApp: async () => undefined,
+    openExternalUrl: async () => undefined,
+  });
+  const pruneSpy = vi
+    .spyOn(api, "worktreePrune")
+    .mockResolvedValueOnce({
+      removedWorktrees: 2,
+      prunedRepos: 3,
+      errors: [],
+    })
+    .mockResolvedValueOnce({
+      removedWorktrees: 0,
+      prunedRepos: 2,
+      errors: ["repo-x failed"],
+    });
+
+  const { unmount: unmountAdvanced } = renderSettings("advanced");
+  await waitFor(() =>
+    expect(screen.getByText(/当前版本：v0\.1\.0-alpha\.3/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/（M2）/)).toBeNull();
+
+  const autoUpdateSwitch = screen.getByRole("switch", {
+    name: "启动时自动检查更新",
+  });
+  expect(autoUpdateSwitch.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(autoUpdateSwitch);
+  await waitFor(async () => {
+    expect(useSettingsStore.getState().settings.autoCheckUpdates).toBe(false);
+    expect((await api.settingsGet()).autoCheckUpdates).toBe(false);
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+  await waitFor(() => {
+    expect(checkUpdate).toHaveBeenCalledTimes(1);
+    expect(useUpdaterStore.getState().dialogOpen).toBe(true);
+  });
+
+  const drainToasts = () => {
+    while (screen.queryAllByRole("button", { name: "关闭通知" }).length > 0) {
+      for (const closeBtn of screen.queryAllByRole("button", {
+        name: "关闭通知",
+      })) {
+        fireEvent.click(closeBtn);
+      }
+    }
+  };
+  drainToasts();
+
+  const pruneBtn = screen.getByRole("button", { name: "清理 worktree" });
+  fireEvent.click(pruneBtn);
+  await waitFor(() => {
+    expect(pruneSpy).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText("已清理 2 个孤立 worktree，整理 3 个仓库"),
+    ).toBeTruthy();
+  });
+
+  drainToasts();
+
+  fireEvent.click(pruneBtn);
+  await waitFor(() => {
+    expect(pruneSpy).toHaveBeenCalledTimes(2);
+    expect(
+      screen.getByText(
+        "未发现孤立 worktree，已整理 2 个仓库（部分项跳过：1 个错误）",
+      ),
+    ).toBeTruthy();
+  });
+  unmountAdvanced();
+
+  // 4. SettingsNav keyword search hits for WP-54 & WP-60 settings
+  renderSettings("general", { withNav: true });
+  const nav = screen.getByRole("complementary", { name: "设置导航" });
+  const search = within(nav).getByLabelText<HTMLInputElement>("搜索设置");
+
+  fireEvent.change(search, { target: { value: "托盘" } });
+  expect(within(nav).getByText("匹配：关闭主窗口时")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "合并策略" } });
+  expect(within(nav).getByText("匹配：Worktree 默认合并策略")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "紧凑表格" } });
+  expect(within(nav).getByText("匹配：看板默认视图")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "并排" } });
+  expect(within(nav).getByText("匹配：Diff 默认展示模式")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "检查更新" } });
+  expect(within(nav).getByText("匹配：应用更新")).toBeTruthy();
+});

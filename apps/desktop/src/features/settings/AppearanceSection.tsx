@@ -1,5 +1,11 @@
-import type { ConversationDensity, Density, Theme } from "@braid/protocol-ts";
-import { Monitor, Moon, Sun } from "lucide-react";
+import type {
+  BoardViewMode,
+  ConversationDensity,
+  Density,
+  DiffViewMode,
+  Theme,
+} from "@braid/protocol-ts";
+import { Columns3, List, Monitor, Moon, Sun } from "lucide-react";
 import { reportError } from "../../app/actions";
 import { Button } from "../../components/ui";
 import { useSettingsStore } from "../../stores/settings";
@@ -67,6 +73,43 @@ const conversationDensityOptions: readonly {
     value: "detailed",
     label: "详细",
     description: "逐条展示全部步骤并默认展开思考与命令输出，适合排错审查。",
+  },
+];
+
+const boardViewOptions: readonly {
+  value: BoardViewMode;
+  label: string;
+  description: string;
+  icon: typeof Columns3;
+}[] = [
+  {
+    value: "columns",
+    label: "列视图（默认）",
+    description: "按运行中、待审批、待查看、空闲、失败分列展示。",
+    icon: Columns3,
+  },
+  {
+    value: "table",
+    label: "紧凑表格",
+    description: "按行紧凑列表展示所有任务，适合大批量任务并行监控。",
+    icon: List,
+  },
+];
+
+const diffModeOptions: readonly {
+  value: DiffViewMode;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "unified",
+    label: "统一视图（默认）",
+    description: "单栏内联增删行，适合窄侧栏快速浏览。",
+  },
+  {
+    value: "split",
+    label: "并排视图",
+    description: "左右分栏对照新旧内容，适合大段代码审阅。",
   },
 ];
 
@@ -210,6 +253,95 @@ export function AppearanceSection() {
                     checked={active}
                     onChange={() => {
                       void setConversationDensity(option.value).catch(
+                        reportError,
+                      );
+                    }}
+                  />
+                  <span className="settings-segment-title">{option.label}</span>
+                  <span className="settings-segment-desc">
+                    {option.description}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="settings-row settings-row--stacked">
+          <div className="settings-row-info">
+            <span className="settings-row-label">看板默认视图</span>
+            <span className="settings-row-desc">
+              控制打开看板时的默认布局，在看板页面内切换视图时会自动同步记住。
+            </span>
+          </div>
+          <div
+            className="settings-segmented settings-segmented--two"
+            role="radiogroup"
+            aria-label="看板默认视图"
+          >
+            {boardViewOptions.map((option) => {
+              const Icon = option.icon;
+              const active = settings.defaultBoardView === option.value;
+              return (
+                <label
+                  key={option.value}
+                  className="settings-segment"
+                  data-active={active}
+                >
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name="appearance-board-view"
+                    value={option.value}
+                    checked={active}
+                    onChange={() => {
+                      void save({ defaultBoardView: option.value }).catch(
+                        reportError,
+                      );
+                    }}
+                  />
+                  <span className="settings-segment-title">
+                    <Icon size={14} aria-hidden="true" />
+                    {option.label}
+                  </span>
+                  <span className="settings-segment-desc">
+                    {option.description}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="settings-row settings-row--stacked">
+          <div className="settings-row-info">
+            <span className="settings-row-label">Diff 默认展示模式</span>
+            <span className="settings-row-desc">
+              控制右侧 Changes
+              面板与全屏审阅页的默认差异排版，在任意页面切换时同步记住。
+            </span>
+          </div>
+          <div
+            className="settings-segmented settings-segmented--two"
+            role="radiogroup"
+            aria-label="Diff 默认展示模式"
+          >
+            {diffModeOptions.map((option) => {
+              const active = settings.defaultDiffMode === option.value;
+              return (
+                <label
+                  key={option.value}
+                  className="settings-segment"
+                  data-active={active}
+                >
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name="appearance-diff-mode"
+                    value={option.value}
+                    checked={active}
+                    onChange={() => {
+                      void save({ defaultDiffMode: option.value }).catch(
                         reportError,
                       );
                     }}

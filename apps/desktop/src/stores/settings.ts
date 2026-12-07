@@ -23,16 +23,42 @@ const defaultSettings: Settings = {
   onboarded: false,
   closeToTray: true,
   conversationDensity: "compact",
+  defaultBoardView: "columns",
+  defaultDiffMode: "unified",
+  defaultUseWorktree: false,
+  defaultMergeStrategy: "noFf",
+  autoCheckUpdates: true,
 };
 
-function storedAppearance(): Partial<
-  Pick<Settings, "theme" | "density" | "fontSize" | "conversationDensity">
-> {
+type PersistedMockSettings = Pick<
+  Settings,
+  | "theme"
+  | "density"
+  | "fontSize"
+  | "conversationDensity"
+  | "defaultBoardView"
+  | "defaultDiffMode"
+  | "defaultUseWorktree"
+  | "defaultMergeStrategy"
+  | "autoCheckUpdates"
+>;
+
+function storedAppearance(): Partial<PersistedMockSettings> {
   if (!isMockApi) return {};
   try {
     const value = JSON.parse(localStorage.getItem(appearanceKey) ?? "null");
-    if (!value) return {};
-    const { theme, density, fontSize, conversationDensity } = value;
+    if (!value || typeof value !== "object") return {};
+    const {
+      theme,
+      density,
+      fontSize,
+      conversationDensity,
+      defaultBoardView,
+      defaultDiffMode,
+      defaultUseWorktree,
+      defaultMergeStrategy,
+      autoCheckUpdates,
+    } = value;
     return {
       ...((theme === "dark" || theme === "light" || theme === "system") && {
         theme,
@@ -43,6 +69,16 @@ function storedAppearance(): Partial<
       ...((conversationDensity === "compact" ||
         conversationDensity === "balanced" ||
         conversationDensity === "detailed") && { conversationDensity }),
+      ...((defaultBoardView === "columns" || defaultBoardView === "table") && {
+        defaultBoardView,
+      }),
+      ...((defaultDiffMode === "unified" || defaultDiffMode === "split") && {
+        defaultDiffMode,
+      }),
+      ...(typeof defaultUseWorktree === "boolean" && { defaultUseWorktree }),
+      ...((defaultMergeStrategy === "noFf" ||
+        defaultMergeStrategy === "squash") && { defaultMergeStrategy }),
+      ...(typeof autoCheckUpdates === "boolean" && { autoCheckUpdates }),
     };
   } catch {
     return {};
@@ -82,11 +118,31 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
         const settings = await api.settingsSet({ ...get().settings, ...patch });
         set({ settings });
         if (isMockApi) {
-          const { theme, density, fontSize, conversationDensity } = settings;
+          const {
+            theme,
+            density,
+            fontSize,
+            conversationDensity,
+            defaultBoardView,
+            defaultDiffMode,
+            defaultUseWorktree,
+            defaultMergeStrategy,
+            autoCheckUpdates,
+          } = settings;
           try {
             localStorage.setItem(
               appearanceKey,
-              JSON.stringify({ theme, density, fontSize, conversationDensity }),
+              JSON.stringify({
+                theme,
+                density,
+                fontSize,
+                conversationDensity,
+                defaultBoardView,
+                defaultDiffMode,
+                defaultUseWorktree,
+                defaultMergeStrategy,
+                autoCheckUpdates,
+              }),
             );
           } catch {
             /* Storage may be blocked by the host. */
