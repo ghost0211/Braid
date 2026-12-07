@@ -21,5 +21,6 @@ pub(super) async fn file_revert(
     task_id: TaskId,
     path: String,
 ) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().file_revert(&task_id, &path).await
 }

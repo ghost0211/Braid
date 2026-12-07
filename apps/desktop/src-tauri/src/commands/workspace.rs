@@ -24,6 +24,7 @@ pub(super) async fn workspace_remove(
     state: State<'_, Arc<AppState>>,
     workspace_id: WorkspaceId,
 ) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().workspace_remove(&workspace_id).await
 }
 

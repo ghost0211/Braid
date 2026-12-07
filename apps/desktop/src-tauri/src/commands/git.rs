@@ -29,6 +29,7 @@ pub(super) async fn workspace_git_checkout(
     branch: String,
     create: bool,
 ) -> Result<GitBranchList> {
+    let _route = state.lock_ssh_routing().await;
     state
         .core()
         .workspace_git_checkout(&workspace_id, &branch, create)

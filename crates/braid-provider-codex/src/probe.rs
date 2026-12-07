@@ -267,9 +267,26 @@ enum CliRunError {
 async fn run_codex_cli(
     executable: &Path,
     args: &[&str],
-    extra_env: &[(String, String)],
+    config: &CodexConfig,
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let output = match tokio::time::timeout(timeout, ssh.agent_output(program, args)).await {
+            Ok(Ok(output)) if output.status.code() == Some(127) => {
+                return Err(CliRunError::NotFound);
+            }
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => return Err(CliRunError::Spawn(io::Error::other(error))),
+            Err(_) => return Err(CliRunError::Timeout(timeout)),
+        };
+        return Ok(CliOutput {
+            exit_code: output.status.code(),
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
     let mut cmd = Command::new(executable);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -277,7 +294,7 @@ async fn run_codex_cli(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    for (k, v) in extra_env {
+    for (k, v) in &config.env {
         cmd.env(k, v);
     }
 
@@ -308,7 +325,7 @@ async fn run_codex_cli(
 
 /// Probes Codex CLI installation, minimum version gate, login state, models, and usage.
 pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
-    let Some(executable) = find_codex_executable(config.executable.as_deref()) else {
+    let Some(executable) = config.resolved_executable() else {
         let detail = match &config.executable {
             Some(configured) => format!(
                 "配置的 codex 可执行文件不存在：{}。{INSTALL_GUIDANCE}",
@@ -326,63 +343,62 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
     let exe_str = executable.to_string_lossy().into_owned();
     debug!(executable = %exe_str, "Probing Codex CLI");
 
-    let version =
-        match run_codex_cli(&executable, &["--version"], &config.env, VERSION_TIMEOUT).await {
-            Ok(out) if out.success => parse_version_output(&out.stdout, &out.stderr),
-            Ok(out) => {
-                let snippet = first_non_empty_line(&out.stderr, &out.stdout)
-                    .unwrap_or_else(|| format!("exit code {:?}", out.exit_code));
-                return ProbeOutcome {
-                    info: build_provider_info(
-                        ProviderStatus::Error,
-                        None,
-                        Some(exe_str),
-                        Some(format!("执行 `codex --version` 失败：{snippet}")),
-                    ),
-                    models: None,
-                    usage: None,
-                };
-            }
-            Err(CliRunError::NotFound) => {
-                return ProbeOutcome {
-                    info: build_provider_info(
-                        ProviderStatus::NotInstalled,
-                        None,
-                        None,
-                        Some(INSTALL_GUIDANCE.to_string()),
-                    ),
-                    models: None,
-                    usage: None,
-                };
-            }
-            Err(CliRunError::Timeout(dur)) => {
-                return ProbeOutcome {
-                    info: build_provider_info(
-                        ProviderStatus::Error,
-                        None,
-                        Some(exe_str),
-                        Some(format!(
-                            "执行 `codex --version` 超时（{}s）。",
-                            dur.as_secs()
-                        )),
-                    ),
-                    models: None,
-                    usage: None,
-                };
-            }
-            Err(CliRunError::Spawn(err)) => {
-                return ProbeOutcome {
-                    info: build_provider_info(
-                        ProviderStatus::Error,
-                        None,
-                        Some(exe_str),
-                        Some(format!("启动 `codex --version` 失败：{err}")),
-                    ),
-                    models: None,
-                    usage: None,
-                };
-            }
-        };
+    let version = match run_codex_cli(&executable, &["--version"], config, VERSION_TIMEOUT).await {
+        Ok(out) if out.success => parse_version_output(&out.stdout, &out.stderr),
+        Ok(out) => {
+            let snippet = first_non_empty_line(&out.stderr, &out.stdout)
+                .unwrap_or_else(|| format!("exit code {:?}", out.exit_code));
+            return ProbeOutcome {
+                info: build_provider_info(
+                    ProviderStatus::Error,
+                    None,
+                    Some(exe_str),
+                    Some(format!("执行 `codex --version` 失败：{snippet}")),
+                ),
+                models: None,
+                usage: None,
+            };
+        }
+        Err(CliRunError::NotFound) => {
+            return ProbeOutcome {
+                info: build_provider_info(
+                    ProviderStatus::NotInstalled,
+                    None,
+                    None,
+                    Some(INSTALL_GUIDANCE.to_string()),
+                ),
+                models: None,
+                usage: None,
+            };
+        }
+        Err(CliRunError::Timeout(dur)) => {
+            return ProbeOutcome {
+                info: build_provider_info(
+                    ProviderStatus::Error,
+                    None,
+                    Some(exe_str),
+                    Some(format!(
+                        "执行 `codex --version` 超时（{}s）。",
+                        dur.as_secs()
+                    )),
+                ),
+                models: None,
+                usage: None,
+            };
+        }
+        Err(CliRunError::Spawn(err)) => {
+            return ProbeOutcome {
+                info: build_provider_info(
+                    ProviderStatus::Error,
+                    None,
+                    Some(exe_str),
+                    Some(format!("启动 `codex --version` 失败：{err}")),
+                ),
+                models: None,
+                usage: None,
+            };
+        }
+    };
 
     match version.as_deref() {
         Some(ver) if meets_minimum_version(ver) => {}
@@ -445,7 +461,8 @@ pub async fn probe_codex(config: &CodexConfig) -> ProbeOutcome {
 
 /// Fetches available models via a short-lived `codex app-server` handshake.
 pub async fn fetch_codex_models(config: &CodexConfig) -> Result<Vec<ModelInfo>> {
-    let executable = find_codex_executable(config.executable.as_deref())
+    let executable = config
+        .resolved_executable()
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
 
     match query_app_server_probe(&executable, config, false).await? {
@@ -462,7 +479,8 @@ pub async fn fetch_codex_models(config: &CodexConfig) -> Result<Vec<ModelInfo>> 
 /// Returns `Ok(None)` when the active provider does not require OpenAI auth or exposes
 /// no rate-limit buckets.
 pub async fn fetch_codex_usage(config: &CodexConfig) -> Result<Option<ProviderUsage>> {
-    let executable = find_codex_executable(config.executable.as_deref())
+    let executable = config
+        .resolved_executable()
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
 
     let mut client = ProbeAppServerClient::spawn(&executable, config).await?;
@@ -581,12 +599,18 @@ impl ProbeAppServerClient {
         ];
         args.extend(config.extra_args.iter().cloned());
 
-        let options = SpawnOptions::new(
-            executable.to_path_buf(),
-            args,
-            std::env::temp_dir(),
-            config.env.clone(),
-        );
+        let (program, args, env) = match (&config.remote, config.ssh_program()) {
+            (Some(ssh), Some(program)) => {
+                let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+                (
+                    ssh.executable().to_path_buf(),
+                    ssh.agent_argv(program, &args),
+                    Vec::new(),
+                )
+            }
+            _ => (executable.to_path_buf(), args, config.env.clone()),
+        };
+        let options = SpawnOptions::new(program, args, std::env::temp_dir(), env);
         let mut process = spawn_agent_with_options(&options)?;
         let stdin = process
             .take_stdin()

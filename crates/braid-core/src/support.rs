@@ -38,6 +38,7 @@ pub(crate) fn map_store_error(err: StoreError) -> BraidError {
 /// Converts a [`GitError`] into an IPC-ready [`BraidError`].
 pub(crate) fn map_git_error(err: GitError) -> BraidError {
     match err {
+        GitError::Ssh(err) => crate::ssh::map_ssh_error(err),
         GitError::NotInstalled(msg) => BraidError::new(BraidError::PROVIDER_UNAVAILABLE, msg),
         GitError::NotRepository(path) => BraidError::new(
             BraidError::CONFLICT,

@@ -79,13 +79,16 @@ pub enum Effort {
     Max,
 }
 
-/// A local project directory.
+/// A local or SSH project directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub ssh_host_id: Option<String>,
     pub is_git: bool,
     pub default_provider: Option<ProviderId>,
     pub created_at: i64,

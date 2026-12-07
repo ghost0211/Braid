@@ -13,6 +13,29 @@
 
 use std::path::Path;
 
+pub(crate) fn normalize_acp_path_for(raw: &str, remote: bool) -> String {
+    if !remote {
+        return normalize_acp_path(raw);
+    }
+    let path = if raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
+        percent_decode_utf8(strip_file_scheme(raw))
+    } else {
+        raw.to_owned()
+    };
+    braid_core::ssh::normalize_posix_path(&path)
+}
+
+pub(crate) fn workspace_relative_path_for(path: &str, cwd: &Path, remote: bool) -> Option<String> {
+    if remote {
+        braid_core::ssh::posix_workspace_relative(&normalize_acp_path_for(path, true), cwd)
+    } else {
+        workspace_relative_path(path, cwd)
+    }
+}
+
 /// Normalizes an ACP wire path (which may carry `file://`, a leading `/C:/...`
 /// slash, forward slashes, or UTF-8 URL percent-encoding) into a clean local path.
 pub fn normalize_acp_path(raw: &str) -> String {
@@ -91,7 +114,10 @@ pub fn workspace_relative_path(raw_path: &str, workspace_cwd: &Path) -> Option<S
 
 fn strip_file_scheme(input: &str) -> &str {
     // Handle case-insensitive `file://` prefix.
-    if input.len() >= 7 && input[..7].eq_ignore_ascii_case("file://") {
+    if input
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
         let rest = &input[7..];
         if let Some(after_localhost) = rest
             .strip_prefix("localhost/")

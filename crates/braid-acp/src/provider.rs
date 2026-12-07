@@ -220,7 +220,10 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             }
         };
 
-        let mut mapper = AcpMapper::new(&spec.cwd);
+        let mut mapper = AcpMapper::with_path_kind(
+            &spec.cwd,
+            braid_core::ssh::provider_host(&self.flavor.id()).is_some(),
+        );
         mapper.seed_from_session_setup(&setup);
 
         let initial_state = SessionState {
@@ -309,7 +312,10 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
         let initial_state = SessionState {
             sink,
-            mapper: AcpMapper::new(&spec.cwd),
+            mapper: AcpMapper::with_path_kind(
+                &spec.cwd,
+                braid_core::ssh::provider_host(&self.flavor.id()).is_some(),
+            ),
             current_turn_id: None,
             extra_mapper: self.extra_mapper_fn(),
             on_commands_available: Some(self.commands_callback_fn(spec.cwd.clone())),

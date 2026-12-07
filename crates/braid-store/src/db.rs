@@ -10,6 +10,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_task_indexes.sql")),
     (3, include_str!("../migrations/0003_search_fts.sql")),
+    (4, include_str!("../migrations/0004_ssh_workspaces.sql")),
 ];
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
@@ -62,8 +63,11 @@ fn open_connection(paths: &DataPaths) -> Result<Connection> {
     fs::create_dir_all(paths.data_dir())?;
     let mut connection = Connection::open(paths.database())?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
-    connection.pragma_update(None, "foreign_keys", true)?;
+    // Rebuilding the referenced workspaces table requires enforcement to be
+    // suspended until the migration has checked all foreign keys.
+    connection.pragma_update(None, "foreign_keys", false)?;
     migrate(&mut connection)?;
+    connection.pragma_update(None, "foreign_keys", true)?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") {
         return Err(StoreError::WalUnavailable(mode));
@@ -87,6 +91,20 @@ fn migrate(connection: &mut Connection) -> Result<()> {
                 crate::search::backfill(&transaction)?;
             }
             transaction.pragma_update(None, "user_version", version)?;
+        }
+    }
+    if current < supported {
+        let invalid: bool = transaction.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_check)",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+                Some("Foreign key check failed after migration".into()),
+            )
+            .into());
         }
     }
     transaction.commit()?;

@@ -13,6 +13,7 @@ pub mod scheduler;
 pub mod session;
 mod support;
 pub mod workspace;
+mod workspace_backend;
 pub mod worktree;
 
 pub use approval::ApprovalBroker;
@@ -25,3 +26,5 @@ pub use scheduler::{AcquireOutcome, QueuedTask, SchedulerSnapshot, TaskScheduler
 pub use session::SessionManager;
 pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
+
+pub mod ssh;

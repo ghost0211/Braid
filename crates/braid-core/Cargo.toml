@@ -28,3 +28,7 @@ braid-provider-agy = { path = "../braid-provider-agy" }
 braid-provider-codex = { path = "../braid-provider-codex" }
 braid-provider-mock = { path = "../braid-provider-mock" }
 tempfile.workspace = true
+
+[[test]]
+name = "ssh_remote_integration"
+harness = false

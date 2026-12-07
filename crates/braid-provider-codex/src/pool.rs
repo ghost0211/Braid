@@ -156,10 +156,10 @@ pub(crate) struct ThreadSessionState {
 }
 
 impl ThreadSessionState {
-    pub(crate) fn new(sink: EventSink, cwd: PathBuf) -> Self {
+    pub(crate) fn new(sink: EventSink, cwd: PathBuf, remote: bool) -> Self {
         Self {
             sink,
-            mapper: CodexMapper::new(cwd),
+            mapper: CodexMapper::with_path_kind(cwd, remote),
             active_braid_turn_id: None,
             active_codex_turn_id: None,
             turn_started_at: None,
@@ -211,6 +211,7 @@ pub struct CodexConnection {
 }
 
 struct ConnectionDispatcher {
+    remote: bool,
     threads: Mutex<HashMap<String, Arc<Mutex<ThreadSessionState>>>>,
     raw_log: RawLogRouter,
     connection: OnceLock<Weak<CodexConnection>>,
@@ -427,6 +428,11 @@ impl TransportHandler for ConnectionDispatcher {
     }
 
     fn on_closed(&self, reason: String, intentional: bool) {
+        let reason = if self.remote {
+            braid_core::ssh::connection_hint(&reason)
+        } else {
+            reason
+        };
         if let Some(conn) = self.connection.get().and_then(Weak::upgrade) {
             conn.mark_shutting_down();
             if let Some(pool) = conn.pool.upgrade() {
@@ -1173,6 +1179,7 @@ impl CodexProcessPool {
         cfg: &CodexPoolConfig,
         raw_log_hint: &Path,
     ) -> Result<Arc<CodexConnection>> {
+        let remote = braid_core::ssh::provider_host(&key.provider_id).is_some();
         let process_log_path = derive_process_log_path(cfg, key, raw_log_hint);
         let raw_log = RawLogRouter::new(process_log_path);
 
@@ -1187,6 +1194,7 @@ impl CodexProcessPool {
         let process = spawn_agent_with_options(&spawn_opts)?;
 
         let dispatcher = Arc::new(ConnectionDispatcher {
+            remote,
             threads: Mutex::new(HashMap::new()),
             raw_log: raw_log.clone(),
             connection: OnceLock::new(),
@@ -1240,6 +1248,11 @@ impl CodexProcessPool {
             Ok(val) => val,
             Err(err) => {
                 conn.shutdown_now().await;
+                if remote && conn.is_closed() {
+                    let message =
+                        braid_core::ssh::connection_hint(&conn.recent_stderr().join("\n"));
+                    return Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, message));
+                }
                 return Err(BraidError::from(err));
             }
         };

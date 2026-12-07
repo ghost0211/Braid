@@ -5,6 +5,7 @@ mod events;
 pub mod paths;
 mod search;
 mod settings;
+mod ssh_hosts;
 mod tasks;
 mod turns;
 mod workspaces;
@@ -21,6 +22,7 @@ use db::Database;
 pub use events::{EventInput, Events};
 pub use paths::DataPaths;
 pub use settings::{ProviderConfigs, SettingsRepository};
+pub use ssh_hosts::SshHosts;
 pub use tasks::{TaskRuntimePatch, Tasks};
 pub use turns::{Turn, Turns};
 pub use workspaces::Workspaces;
@@ -88,6 +90,11 @@ impl Store {
     /// Accesses persisted workspaces.
     pub fn workspaces(&self) -> Workspaces<'_> {
         Workspaces(&self.db)
+    }
+
+    /// Accesses persisted SSH host settings.
+    pub fn ssh_hosts(&self) -> SshHosts<'_> {
+        SshHosts(&self.db)
     }
 
     /// Accesses persisted tasks.

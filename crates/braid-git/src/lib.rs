@@ -12,3 +12,5 @@ mod worktree;
 pub use error::{GitError, Result};
 pub use git::{DiffTarget, Git, TreeId};
 pub use worktree::{MergeOutcome, WorktreeEntry};
+
+pub mod ssh;

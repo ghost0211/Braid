@@ -60,6 +60,20 @@ pub(crate) async fn fetch_agy_usage(config: &AgyConfig) -> Result<ProviderUsage>
 }
 
 async fn run_usage_command(config: &AgyConfig) -> Result<Output> {
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let output = ssh
+            .agent_output(program, &["usage", "--json"])
+            .await
+            .map_err(braid_core::ssh::map_ssh_error)?;
+        return if output.status.success() {
+            Ok(output)
+        } else {
+            Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                braid_core::ssh::failure_message(&output),
+            ))
+        };
+    }
     let executable = find_agy_executable(config.executable.as_deref())
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
     let mut command = Command::new(executable);

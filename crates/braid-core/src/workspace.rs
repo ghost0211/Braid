@@ -6,6 +6,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ssh::map_ssh_error;
+use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget};
 use braid_store::Store;
@@ -68,6 +70,7 @@ pub async fn ensure_scratch_workspace(store: &Store) -> Result<Workspace> {
         id: SCRATCH_WORKSPACE_ID.to_owned(),
         name: SCRATCH_WORKSPACE_NAME.to_owned(),
         path: normalized.to_string_lossy().into_owned(),
+        ssh_host_id: None,
         is_git: false,
         default_provider: None,
         created_at: 0,
@@ -172,7 +175,7 @@ impl WorkspaceService {
         }
         if existing
             .iter()
-            .any(|ws| paths_equal(Path::new(&ws.path), &normalized))
+            .any(|ws| ws.ssh_host_id.is_none() && paths_equal(Path::new(&ws.path), &normalized))
         {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
@@ -203,11 +206,58 @@ impl WorkspaceService {
             id: Ulid::generate().to_string(),
             name,
             path: normalized.to_string_lossy().into_owned(),
+            ssh_host_id: None,
             is_git,
             default_provider,
             created_at: now_ms(),
         };
 
+        self.store
+            .workspaces()
+            .insert(&workspace)
+            .await
+            .map_err(map_store_error)?;
+        Ok(workspace)
+    }
+
+    /// Resolves, validates and adds a remote directory using its saved SSH host.
+    pub async fn add_remote(
+        &self,
+        host_id: &str,
+        path: &str,
+        name: Option<&str>,
+    ) -> Result<Workspace> {
+        let ssh = ssh_for_host(&self.store, host_id).await?;
+        if !ssh.host().enabled {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "SSH 主机已停用，请在设置中启用。",
+            ));
+        }
+        let path = ssh.canonical_dir(Some(path)).await.map_err(map_ssh_error)?;
+        let is_git = Git::over_ssh(ssh)
+            .check_repo(Path::new(&path))
+            .await
+            .or_else(|err| match err {
+                braid_git::GitError::NotInstalled(_) => Ok(false),
+                err => Err(err),
+            })
+            .map_err(crate::support::map_git_error)?;
+        let name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| path.rsplit('/').next().filter(|seg| !seg.is_empty()))
+            .unwrap_or(&path)
+            .to_owned();
+        let workspace = Workspace {
+            id: Ulid::generate().to_string(),
+            name,
+            path,
+            ssh_host_id: Some(host_id.to_owned()),
+            is_git,
+            default_provider: None,
+            created_at: now_ms(),
+        };
         self.store
             .workspaces()
             .insert(&workspace)
@@ -302,6 +352,12 @@ impl WorkspaceService {
         target: WorkspaceOpenTarget,
     ) -> Result<()> {
         let workspace = self.get(workspace_id).await?;
+        if workspace.ssh_host_id.is_some() {
+            return Err(BraidError::new(
+                BraidError::NOT_IMPLEMENTED,
+                "请在 SSH 主机上使用编辑器或终端打开远端目录。",
+            ));
+        }
         let path = PathBuf::from(&workspace.path);
         let metadata = tokio::fs::metadata(&path).await.map_err(|err| {
             BraidError::new(
@@ -361,15 +417,23 @@ impl WorkspaceService {
             return Ok(Arc::clone(&cached.files));
         }
 
-        let root = PathBuf::from(&workspace.path);
-        let files = tokio::task::spawn_blocking(move || scan_workspace_files(&root))
-            .await
-            .map_err(|err| {
-                BraidError::new(
-                    BraidError::INTERNAL,
-                    format!("File indexing task failed: {err}"),
-                )
-            })??;
+        let files = match WorkspaceBackend::for_workspace(&self.store, workspace).await? {
+            WorkspaceBackend::Local => {
+                let root = PathBuf::from(&workspace.path);
+                tokio::task::spawn_blocking(move || scan_workspace_files(&root))
+                    .await
+                    .map_err(|err| {
+                        BraidError::new(
+                            BraidError::INTERNAL,
+                            format!("File indexing task failed: {err}"),
+                        )
+                    })??
+            }
+            WorkspaceBackend::Remote(ssh) => ssh
+                .list_files(&workspace.path, MAX_INDEXED_FILES)
+                .await
+                .map_err(map_ssh_error)?,
+        };
 
         let files = Arc::new(files);
         self.file_cache.write().insert(

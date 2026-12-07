@@ -53,7 +53,7 @@ impl ServerState {
 }
 
 #[tokio::main]
-async fn main() {
+pub async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--version") {
         let ver = std::env::var("FAKE_CODEX_VERSION").unwrap_or_else(|_| "0.173.0".to_string());
@@ -876,7 +876,11 @@ async fn run_turn(
 
     if prompt.contains("file-edit") {
         let fc_id = format!("fc-{codex_turn_id}");
-        let file_path = format!("{}\\src\\math.js", rec.cwd);
+        let file_path = if rec.cwd.starts_with('/') && !rec.cwd.starts_with("//") {
+            format!("{}/src/math.js", rec.cwd)
+        } else {
+            format!("{}\\src\\math.js", rec.cwd)
+        };
         let diff = "@@ -1,3 +1,6 @@\n export function add(a, b) { return a + b; }\n+export function multiply(a, b) { return a * b; }\n";
         state.send(json!({
             "method": "item/started",

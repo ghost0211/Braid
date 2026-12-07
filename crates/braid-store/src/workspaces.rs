@@ -36,21 +36,22 @@ impl Workspaces<'_> {
             .await
     }
 
-    /// Creates a workspace. Both its ID and path must be unique.
+    /// Creates a workspace. The path is unique within the local machine or a single SSH host.
     pub async fn insert(&self, workspace: &Workspace) -> Result<()> {
         let workspace = workspace.clone();
         self.0
             .run(move |db| {
                 db.execute(
-                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, created_at, ssh_host_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         workspace.id,
                         workspace.name,
                         workspace.path,
                         workspace.is_git,
                         workspace.default_provider,
-                        workspace.created_at
+                        workspace.created_at,
+                        workspace.ssh_host_id
                     ],
                 )?;
                 Ok(())
@@ -106,6 +107,7 @@ fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
         id: row.get("id")?,
         name: row.get("name")?,
         path: row.get("path")?,
+        ssh_host_id: row.get("ssh_host_id")?,
         is_git: row.get("is_git")?,
         default_provider: row.get("default_provider")?,
         created_at: row.get("created_at")?,

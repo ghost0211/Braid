@@ -293,3 +293,48 @@ pub enum DiagnosticsDirTarget {
     Data,
     Logs,
 }
+
+/// Connection settings for a host reachable through the local OpenSSH client.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostConfig {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub identity_file: Option<String>,
+    #[serde(default)]
+    pub extra_ssh_args: Vec<String>,
+    pub default_remote_root: Option<String>,
+    pub agy_command: Option<String>,
+    pub codex_command: Option<String>,
+    #[serde(default = "ssh_host_enabled")]
+    pub enabled: bool,
+}
+
+fn ssh_host_enabled() -> bool {
+    true
+}
+
+/// Results from a non-interactive remote environment check.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTestResult {
+    pub reachable: bool,
+    pub os: Option<String>,
+    pub remote_home: Option<String>,
+    pub git_version: Option<String>,
+    pub agy_version: Option<String>,
+    pub codex_version: Option<String>,
+    pub error: Option<String>,
+}
+
+/// An entry in a remote directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDirEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}

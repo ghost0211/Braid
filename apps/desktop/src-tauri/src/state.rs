@@ -1,6 +1,7 @@
 //! Desktop application state, startup assembly, provider configuration injection,
 //! diagnostics export, and graceful shutdown coordination.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +12,11 @@ use braid_acp::{AcpPoolConfig, ProcessMode};
 use braid_core::BraidCore;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::Provider;
+use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
     DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    SshHostConfig,
 };
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
@@ -25,7 +28,7 @@ use braid_provider_codex::{
 use braid_provider_mock::MockProvider;
 use braid_store::Store;
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 use tracing::{info, warn};
 
 use crate::logging::{utc_timestamp_compact, utc_timestamp_iso};
@@ -41,8 +44,45 @@ pub(crate) struct AppState {
     agy_provider: Arc<AgyProvider>,
     codex_provider: Arc<CodexProvider>,
     provider_config_write: Mutex<()>,
+    ssh_routing: RwLock<()>,
+    ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
+}
+
+struct RemoteProviders {
+    agy: Arc<AgyProvider>,
+    codex: Arc<CodexProvider>,
+}
+
+impl RemoteProviders {
+    fn register(core: &BraidCore, ssh: Ssh) -> Self {
+        let enabled = ssh.host().enabled;
+        let agy = Arc::new(agy_provider_with_config(
+            AgyConfig::new()
+                .with_ssh(ssh.clone())
+                .with_log_dir(core.store().paths().logs()),
+            AcpPoolConfig::default(),
+        ));
+        let codex = Arc::new(codex_provider_with_config(
+            CodexConfig::new().with_ssh(ssh),
+            CodexPoolConfig::default(),
+        ));
+        core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
+        let providers = Self { agy, codex };
+        providers.set_enabled(core, enabled);
+        providers
+    }
+
+    fn set_enabled(&self, core: &BraidCore, enabled: bool) {
+        core.set_provider_enabled(&self.agy.id(), enabled);
+        core.set_provider_enabled(&self.codex.id(), enabled);
+    }
+
+    async fn shutdown(&self) {
+        tokio::join!(self.agy.shutdown_pool(), self.codex.shutdown_pool());
+    }
 }
 
 impl AppState {
@@ -102,6 +142,17 @@ impl AppState {
             registered_providers.push(id);
         }
 
+        let mut ssh_providers = HashMap::new();
+        for host in store.ssh_hosts().list().await.map_err(ssh_store_error)? {
+            let id = host.id.clone();
+            match Ssh::new(host) {
+                Ok(ssh) => {
+                    ssh_providers.insert(id, RemoteProviders::register(&core, ssh));
+                }
+                Err(error) => warn!(host_id = %id, %error, "Could not register saved SSH host"),
+            }
+        }
+
         match core.recover_interrupted_tasks().await {
             Ok(recovered) if !recovered.is_empty() => {
                 info!(
@@ -128,6 +179,8 @@ impl AppState {
             agy_provider,
             codex_provider,
             provider_config_write: Mutex::new(()),
+            ssh_routing: RwLock::new(()),
+            ssh_providers: Mutex::new(ssh_providers),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
@@ -136,6 +189,73 @@ impl AppState {
     /// Returns the underlying [`BraidCore`] facade.
     pub(crate) fn core(&self) -> &Arc<BraidCore> {
         &self.core
+    }
+
+    pub(crate) async fn lock_ssh_routing(&self) -> RwLockReadGuard<'_, ()> {
+        self.ssh_routing.read().await
+    }
+
+    pub(crate) async fn ssh_host_save(&self, host: SshHostConfig) -> Result<SshHostConfig> {
+        let ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
+        let _route = self.ssh_routing.write().await;
+        let mut providers = self.ssh_providers.lock().await;
+        let hosts = self.core.store().ssh_hosts();
+        let existing = hosts.get(&host.id).await.map_err(ssh_store_error)?;
+        let toggle_only = existing.is_some_and(|mut old| {
+            old.enabled = host.enabled;
+            old == host
+        }) && providers.contains_key(&host.id);
+        if !toggle_only {
+            self.ensure_host_idle(&host.id).await?;
+        }
+        hosts.save(&host).await.map_err(ssh_store_error)?;
+        if let Some(current) = providers.get(&host.id).filter(|_| toggle_only) {
+            current.set_enabled(&self.core, host.enabled);
+        } else {
+            let new = RemoteProviders::register(&self.core, ssh);
+            if let Some(old) = providers.insert(host.id.clone(), new) {
+                old.shutdown().await;
+            }
+        }
+        Ok(host)
+    }
+
+    pub(crate) async fn ssh_host_delete(&self, host_id: &str) -> Result<()> {
+        let _route = self.ssh_routing.write().await;
+        let mut providers = self.ssh_providers.lock().await;
+        self.ensure_host_idle(host_id).await?;
+        if !self
+            .core
+            .store()
+            .ssh_hosts()
+            .delete(host_id)
+            .await
+            .map_err(ssh_store_error)?
+        {
+            return Err(BraidError::new(BraidError::NOT_FOUND, "SSH 主机不存在。"));
+        }
+        if let Some(old) = providers.remove(host_id) {
+            self.core.registry().unregister(&old.agy.id());
+            self.core.registry().unregister(&old.codex.id());
+            old.shutdown().await;
+        }
+        Ok(())
+    }
+
+    async fn ensure_host_idle(&self, id: &str) -> Result<()> {
+        for kind in ["agy", "codex"] {
+            if self
+                .core
+                .has_live_provider_tasks(&format!("ssh:{id}:{kind}"))
+                .await?
+            {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "此 SSH 主机仍有活跃会话，请先结束会话后再编辑连接或移除主机。",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Reads persisted per-provider configuration (`provider_configs.config_json`).
@@ -357,6 +477,18 @@ impl AppState {
             tokio::join!(
                 self.agy_provider.shutdown_pool(),
                 self.codex_provider.shutdown_pool(),
+                async {
+                    let providers = self.ssh_providers.lock().await;
+                    let mut drains = tokio::task::JoinSet::new();
+                    for provider in providers.values() {
+                        let agy = Arc::clone(&provider.agy);
+                        let codex = Arc::clone(&provider.codex);
+                        drains.spawn(async move {
+                            tokio::join!(agy.shutdown_pool(), codex.shutdown_pool());
+                        });
+                    }
+                    while drains.join_next().await.is_some() {}
+                },
             );
         })
         .await
@@ -371,6 +503,10 @@ impl AppState {
         self.shutdown_completed.store(true, Ordering::Release);
         info!("Braid desktop shutdown complete");
     }
+}
+
+fn ssh_store_error(error: braid_store::StoreError) -> BraidError {
+    BraidError::new(BraidError::INTERNAL, error.to_string())
 }
 
 fn normalize_provider_id(provider_id: &str) -> Result<&str> {
@@ -608,6 +744,56 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn ssh_host_changes_register_both_providers_and_persist_across_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_in(directory.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+        let mut host: SshHostConfig = serde_json::from_value(json!({
+            "id": "offline", "name": "Development", "host": "offline.invalid"
+        }))
+        .unwrap();
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(state.core().registry().get("ssh:offline:agy").is_ok());
+        assert!(state.core().registry().get("ssh:offline:codex").is_ok());
+        host.name = "Build host".into();
+        host.enabled = false;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(!state.core().is_provider_enabled("ssh:offline:agy"));
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert_eq!(
+            restarted.core().store().ssh_hosts().list().await.unwrap(),
+            [host.clone()]
+        );
+        assert!(!restarted.core().is_provider_enabled("ssh:offline:codex"));
+        host.enabled = true;
+        restarted.ssh_host_save(host).await.unwrap();
+        assert_eq!(
+            restarted
+                .core()
+                .registry()
+                .get("ssh:offline:codex")
+                .unwrap()
+                .display_name(),
+            "Codex · Build host"
+        );
+        restarted.ssh_host_delete("offline").await.unwrap();
+        assert!(restarted.core().registry().get("ssh:offline:agy").is_err());
+        assert!(
+            restarted
+                .core()
+                .store()
+                .ssh_hosts()
+                .list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        state.core().shutdown().await;
+        restarted.core().shutdown().await;
+    }
+
+    #[tokio::test]
     async fn provider_enabled_loads_legacy_config_and_persists_across_startup() {
         let data_dir = tempfile::tempdir().unwrap();
         let store = Store::open_in(data_dir.path()).await.unwrap();
@@ -822,6 +1008,7 @@ mod tests {
                 id: "ws-1".into(),
                 name: "demo".into(),
                 path: ws_dir.path().to_string_lossy().into_owned(),
+                ssh_host_id: None,
                 is_git: false,
                 default_provider: Some("agy".into()),
                 created_at: 1_700_000_000_000,

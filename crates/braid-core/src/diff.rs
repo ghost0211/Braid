@@ -15,6 +15,7 @@ use tracing::warn;
 use crate::error::{BraidError, Result};
 use crate::event_bus::EventBus;
 use crate::support::{map_git_error, map_store_error, repo_relative_path, resolve_task_path};
+use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_repo_relative};
 
 /// Maximum file size (2 MiB) for inline text previews in `file_read`.
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
@@ -41,7 +42,9 @@ impl DiffService {
     /// Reads Git branch and working-tree counts for a task's working directory.
     pub async fn git_status(&self, task_id: &str) -> Result<GitStatus> {
         let task = self.get_task(task_id).await?;
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
         git.status(Path::new(&task.cwd))
             .await
             .map_err(map_git_error)
@@ -61,7 +64,9 @@ impl DiffService {
             return Ok(Vec::new());
         };
 
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
         git.diff_summary(Path::new(&task.cwd), &baseline, DiffTarget::WorkingDir)
             .await
             .map_err(map_git_error)
@@ -93,7 +98,9 @@ impl DiffService {
             .map(DiffTarget::Tree)
             .unwrap_or(DiffTarget::WorkingDir);
 
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
         git.diff_summary(Path::new(&task.cwd), &baseline, target)
             .await
             .map_err(map_git_error)
@@ -103,11 +110,16 @@ impl DiffService {
     pub async fn diff_file(&self, task_id: &str, path: &str, scope: &str) -> Result<FileDiff> {
         let task = self.get_task(task_id).await?;
         let cwd = Path::new(&task.cwd);
-        let resolved = resolve_task_path(cwd, path).await?;
-
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
         let repo_root = git.repo_root(cwd).await.map_err(map_git_error)?;
-        let repo_rel = repo_relative_path(&repo_root, &resolved).await?;
+        let repo_rel = if git.is_remote() {
+            remote_repo_relative(&task.cwd, &repo_root, path)?
+        } else {
+            let resolved = resolve_task_path(cwd, path).await?;
+            repo_relative_path(&repo_root, &resolved).await?
+        };
 
         let turns = self
             .store
@@ -155,6 +167,18 @@ impl DiffService {
     /// Reads a file confined within the task's working directory for preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         let task = self.get_task(task_id).await?;
+        if let WorkspaceBackend::Remote(ssh) =
+            WorkspaceBackend::for_task(&self.store, &task).await?
+        {
+            let relative = remote_file_relative(&task.cwd, path)?;
+            return ssh
+                .read_file(&task.cwd, &relative)
+                .await
+                .map_err(crate::ssh::map_ssh_error)?
+                .ok_or_else(|| {
+                    BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
+                });
+        }
         let resolved = resolve_task_path(Path::new(&task.cwd), path).await?;
 
         let metadata = tokio::fs::metadata(&resolved.absolute)
@@ -245,11 +269,16 @@ impl DiffService {
         }
 
         let cwd = Path::new(&task.cwd);
-        let resolved = resolve_task_path(cwd, path).await?;
-
-        let git = self.require_git()?;
+        let git = WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())?;
         let repo_root = git.repo_root(cwd).await.map_err(map_git_error)?;
-        let repo_rel = repo_relative_path(&repo_root, &resolved).await?;
+        let repo_rel = if git.is_remote() {
+            remote_repo_relative(&task.cwd, &repo_root, path)?
+        } else {
+            let resolved = resolve_task_path(cwd, path).await?;
+            repo_relative_path(&repo_root, &resolved).await?
+        };
 
         let turns = self
             .store
@@ -356,14 +385,5 @@ impl DiffService {
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("Task '{task_id}' not found"))
             })
-    }
-
-    fn require_git(&self) -> Result<&Git> {
-        self.git.as_ref().ok_or_else(|| {
-            BraidError::new(
-                BraidError::PROVIDER_UNAVAILABLE,
-                "Git executable is not available on this system",
-            )
-        })
     }
 }

@@ -6,8 +6,10 @@ import {
   ListFilter,
   Plus,
   Search,
+  Server,
   SquarePen,
 } from "lucide-react";
+import { useState } from "react";
 import { addWorkspace, newTask, reportError } from "../../app/actions";
 import {
   DropdownMenu,
@@ -18,9 +20,11 @@ import {
 } from "../../components/ui";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
 import { TaskRow } from "./TaskRow";
 import { groupTasks, pinnedGroupId, scratchGroupId } from "./task-groups";
 
@@ -131,6 +135,8 @@ function FilterMenuButton() {
 
 /** Codex-style minimalist sidebar with free-chat sessions above and project folders below. */
 export function Sidebar() {
+  const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
+  const hosts = useSshHostsStore((state) => state.hosts);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const pendingCount = useApprovalsStore((state) => state.pending.length);
@@ -234,15 +240,23 @@ export function Sidebar() {
           <span>项目</span>
           <div className="sidebar-section-actions">
             <FilterMenuButton />
-            <IconButton
-              label="添加工作区"
-              className="sidebar-section-icon"
-              onClick={() => {
-                void addWorkspace().catch(reportError);
-              }}
-            >
-              <Plus size={14} />
-            </IconButton>
+            <DropdownMenu.Root>
+              <DropdownMenu.Trigger asChild>
+                <IconButton label="添加工作区" className="sidebar-section-icon">
+                  <Plus size={14} />
+                </IconButton>
+              </DropdownMenu.Trigger>
+              <DropdownMenu.Content align="end">
+                <DropdownMenu.Item
+                  onSelect={() => void addWorkspace().catch(reportError)}
+                >
+                  <Folder size={14} aria-hidden="true" /> 本地目录
+                </DropdownMenu.Item>
+                <DropdownMenu.Item onSelect={() => setRemoteDialogOpen(true)}>
+                  <Server size={14} aria-hidden="true" /> SSH 远程目录
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Root>
           </div>
         </div>
 
@@ -268,6 +282,9 @@ export function Sidebar() {
 
         {projectGroups.map((group) => {
           const expanded = !collapsedGroups.includes(group.id);
+          const sshHostId = group.workspace?.sshHostId;
+          const hostName =
+            hosts.find(({ id }) => id === sshHostId)?.name ?? sshHostId;
           const FolderIcon =
             expanded && group.tasks.length > 0 ? FolderOpen : Folder;
           return (
@@ -281,11 +298,23 @@ export function Sidebar() {
                   type="button"
                   className="sidebar-project-toggle"
                   aria-expanded={expanded}
-                  title={group.workspace?.path ?? group.label}
+                  title={
+                    sshHostId
+                      ? `${hostName} · ${group.workspace?.path}`
+                      : (group.workspace?.path ?? group.label)
+                  }
                   onClick={() => toggleGroup(group.id)}
                 >
                   <FolderIcon size={14} aria-hidden="true" />
                   <span className="sidebar-project-name">{group.label}</span>
+                  {sshHostId && (
+                    <Server
+                      size={12}
+                      className="sidebar-ssh-icon"
+                      role="img"
+                      aria-label={`SSH · ${hostName}`}
+                    />
+                  )}
                 </button>
                 {group.workspace && (
                   <IconButton
@@ -322,6 +351,10 @@ export function Sidebar() {
           </p>
         )}
       </ScrollArea>
+      <RemoteWorkspaceDialog
+        open={remoteDialogOpen}
+        setOpen={setRemoteDialogOpen}
+      />
     </aside>
   );
 }

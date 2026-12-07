@@ -6,10 +6,11 @@ use braid_protocol::{
     GitBranchList, GitStatus, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
     Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
     ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
-    ProviderProcessMode, ProviderStatus, ProviderUsage, SearchHit, Settings, SlashCommand,
-    StopReason, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot,
-    TaskStatus, TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem,
-    Workspace, WorkspaceId, WorkspaceOpenTarget, WorktreeInfo,
+    ProviderProcessMode, ProviderStatus, ProviderUsage, RemoteDirEntry, SearchHit, Settings,
+    SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
+    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
+    ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
+    WorkspaceOpenTarget, WorktreeInfo,
 };
 use ts_rs::{Config, TS};
 
@@ -96,7 +97,10 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         ProviderProcessMode,
         ProviderStatus,
         ProviderUsage,
+        RemoteDirEntry,
         SearchHit,
+        SshHostConfig,
+        SshTestResult,
         Settings,
         SlashCommand,
         StopReason,

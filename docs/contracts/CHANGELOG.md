@@ -62,3 +62,8 @@
   - `workspace_git_branches(workspaceId: WorkspaceId) -> GitBranchList`（TS 方法名 `workspaceGitBranches`）。
   - `workspace_git_checkout(workspaceId: WorkspaceId, branch: string, create: boolean) -> GitBranchList`（TS 方法名 `workspaceGitCheckout`）。
 - **影响的工作包**：WP-44、WP-45、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-git`、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-mock`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。
+
+## v1.5 · 2026-12-07 · WP-46（兼容追加）
+
+- 新增 `SshHostConfig`、`SshTestResult`、`RemoteDirEntry` 和可省略的 `Workspace.sshHostId`。缺省或为 `null` 时表示本地工作区。
+- 新增 `ssh_host_list`、`ssh_host_save`、`ssh_host_delete`、`ssh_host_test`、`ssh_config_aliases`、`ssh_list_dir`、`workspace_add_remote`。

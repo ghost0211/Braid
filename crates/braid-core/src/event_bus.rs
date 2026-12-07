@@ -271,7 +271,7 @@ impl EventBus {
         }
     }
 
-    /// Flushes all currently buffered delta events to the store and broadcast stream.
+    /// Applies queued provider events and flushes buffered deltas before returning.
     pub async fn flush(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(BusCommand::FlushAll { reply: tx }).is_ok() {
@@ -331,6 +331,12 @@ impl WorkerContext {
                             let _ = reply.send(());
                         }
                         Some(BusCommand::FlushAll { reply }) => {
+                            // Drain the events already queued without waiting for ongoing streams.
+                            for _ in 0..sink_rx.len() {
+                                if let Ok(msg) = sink_rx.try_recv() {
+                                    self.handle_sink_message(msg).await;
+                                }
+                            }
                             self.flush_all_deltas().await;
                             let _ = reply.send(());
                         }
@@ -989,19 +995,22 @@ impl WorkerContext {
     }
 
     async fn snapshot_and_compute_diff(&self, task: &Task, turn_id: &str) -> Option<DiffStats> {
-        let git = self.git.as_ref()?;
-        let is_git_workspace = task.worktree.is_some()
-            || self
-                .store
-                .workspaces()
-                .get(&task.workspace_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|ws| ws.is_git);
-        if !is_git_workspace {
+        let workspace = self
+            .store
+            .workspaces()
+            .get(&task.workspace_id)
+            .await
+            .ok()
+            .flatten()?;
+        if task.worktree.is_none() && !workspace.is_git {
             return None;
         }
+        let git =
+            crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
+                .await
+                .ok()?
+                .git(self.git.as_ref())
+                .ok()?;
 
         let cwd = Path::new(&task.cwd);
         let end_tree = match git.snapshot(cwd).await {
