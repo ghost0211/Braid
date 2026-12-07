@@ -211,6 +211,7 @@ impl Provider for MockProvider {
             model: None,
             already_imported_task_id: None,
             matched_workspace_id: None,
+            source: Some("mock".into()),
         })
         .collect())
     }

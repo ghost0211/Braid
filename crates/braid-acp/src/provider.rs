@@ -27,6 +27,54 @@ use crate::pool::{
 use crate::types::{AcpContentBlock, PromptParams, PromptResult, SessionListResult, SessionUpdate};
 use ulid::Ulid;
 
+/// One external history source scanned by [`AcpProvider::list_external_sessions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSessionSource {
+    /// Optional logical source tag stored in [`ExternalSessionInfo::source`]
+    /// (for example `"antigravity-cli"` or `"antigravity-desktop"`).
+    pub source_id: Option<String>,
+    /// Stable suffix appended to the flavor ID when isolating history pool keys
+    /// (for example `"history"` or `"history:desktop"`).
+    pub pool_key_suffix: String,
+    /// Optional namespace prefix prepended to raw ACP session IDs from this source
+    /// (for example `Some("desktop:".into())`).
+    pub session_id_prefix: Option<String>,
+    /// Process-level launch profile used to query this source.
+    pub launch: AcpLaunch,
+    /// Host environment variables stripped before spawning this source.
+    pub env_remove: Vec<String>,
+}
+
+/// Resolved wire routing target for a persisted ACP session ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAcpSession {
+    /// Raw ACP session ID transmitted over JSON-RPC (`session/load`, `session/resume`,
+    /// `session/prompt`, `session/cancel`, `session/close`, config updates, etc.).
+    pub wire_session_id: String,
+    /// Optional namespace prefix preserved on `TaskEvent::SessionStarted` and
+    /// [`AcpSession::provider_session_id`].
+    pub id_prefix: Option<String>,
+    /// Optional suffix appended to the flavor ID when acquiring a live pooled process so
+    /// non-default sources stay isolated from default CLI pools and command probes.
+    pub live_pool_suffix: Option<String>,
+    /// Suffix appended to the flavor ID when acquiring a history replay connection.
+    pub history_pool_suffix: String,
+    /// Process-level launch profile for this session.
+    pub launch: AcpLaunch,
+    /// Host environment variables stripped before spawning this session.
+    pub env_remove: Vec<String>,
+}
+
+impl ResolvedAcpSession {
+    /// Re-attaches [`Self::id_prefix`] (if any) to a wire-level ACP session ID.
+    pub fn encode_provider_session_id(&self, wire_id: &str) -> String {
+        match &self.id_prefix {
+            Some(prefix) => format!("{prefix}{wire_id}"),
+            None => wire_id.to_string(),
+        }
+    }
+}
+
 /// Provider-specific flavor plugged into [`AcpProvider`].
 ///
 /// Downstream providers (such as `braid-provider-agy` or `braid-provider-claude`)
@@ -45,6 +93,36 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Parses the vendor's session-list timestamp, in Unix milliseconds.
     fn external_session_timestamp(&self, _timestamp: &str) -> Option<i64> {
         None
+    }
+
+    /// Declares external history sources to scan when [`Self::supports_external_sessions`]
+    /// returns `true`. Defaults to a single source matching [`Self::launch`].
+    fn external_session_sources(&self, spec: &SessionSpec) -> Vec<ExternalSessionSource> {
+        vec![ExternalSessionSource {
+            source_id: None,
+            pool_key_suffix: "history".to_string(),
+            session_id_prefix: None,
+            launch: self.launch(spec),
+            env_remove: self.env_remove(spec),
+        }]
+    }
+
+    /// Resolves a persisted `provider_session_id` (which may carry a source namespace prefix
+    /// such as `desktop:<raw_id>`) into the wire session ID and process launch profile used by
+    /// `load_external_history` and `resume`.
+    fn resolve_session(
+        &self,
+        spec: &SessionSpec,
+        provider_session_id: &str,
+    ) -> Result<ResolvedAcpSession> {
+        Ok(ResolvedAcpSession {
+            wire_session_id: provider_session_id.to_string(),
+            id_prefix: None,
+            live_pool_suffix: None,
+            history_pool_suffix: "history".to_string(),
+            launch: self.launch(spec),
+            env_remove: self.env_remove(spec),
+        })
     }
 
     /// Human-readable provider display name.
@@ -170,9 +248,9 @@ impl<F: AcpFlavor> AcpProvider<F> {
         self.pool.shutdown_all().await;
     }
 
-    async fn history_connection(&self) -> Result<ConnectionLease> {
+    fn history_spec() -> SessionSpec {
         let temp = std::env::temp_dir();
-        let spec = SessionSpec {
+        SessionSpec {
             task_id: "__acp_history__".into(),
             cwd: temp.clone(),
             model: None,
@@ -182,19 +260,105 @@ impl<F: AcpFlavor> AcpProvider<F> {
             extra_args: Vec::new(),
             env: Vec::new(),
             raw_log_path: temp.join("braid-acp-history").join("process.jsonl"),
-        };
-        let launch = self.flavor.launch(&spec);
-        // Separate pool key so closing a replay cannot close a user's live session with the same ID.
-        self.pool
-            .acquire(
-                &format!("{}:history", self.flavor.id()),
-                &launch,
-                &self.flavor.env_remove(&spec),
-                &spec.task_id,
-                &spec.cwd,
-                &spec.raw_log_path,
-            )
-            .await
+        }
+    }
+
+    async fn history_connection_for(
+        pool: &AcpProcessPool,
+        flavor_id: &str,
+        pool_key_suffix: &str,
+        launch: &AcpLaunch,
+        env_remove: &[String],
+        spec: &SessionSpec,
+    ) -> Result<ConnectionLease> {
+        // Separate pool key so closing a replay cannot close a user's live session with the same ID,
+        // and each external source stays isolated in its own pooled process.
+        pool.acquire(
+            &format!("{flavor_id}:{pool_key_suffix}"),
+            launch,
+            env_remove,
+            &spec.task_id,
+            &spec.cwd,
+            &spec.raw_log_path,
+        )
+        .await
+    }
+
+    async fn list_source_sessions(
+        flavor: Arc<F>,
+        pool: AcpProcessPool,
+        source: ExternalSessionSource,
+        spec: Arc<SessionSpec>,
+        cwd: Option<PathBuf>,
+    ) -> Result<Vec<ExternalSessionInfo>> {
+        let lease = Self::history_connection_for(
+            &pool,
+            &flavor.id(),
+            &source.pool_key_suffix,
+            &source.launch,
+            &source.env_remove,
+            &spec,
+        )
+        .await?;
+        let conn = lease.connection();
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let params = cursor.as_ref().map_or_else(
+                || serde_json::json!({}),
+                |cursor| serde_json::json!({ "cursor": cursor }),
+            );
+            let response = conn.request("session/list", params).await?;
+            cursor = response
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let page: SessionListResult = serde_json::from_value(response).map_err(|err| {
+                AcpError::Protocol(format!("Invalid session/list response: {err}"))
+            })?;
+            entries.extend(page.sessions.into_iter().filter_map(|entry| {
+                let path = entry.normalized_cwd();
+                if entry.session_id.is_empty()
+                    || cwd.as_deref().is_some_and(|filter| {
+                        !external_cwd_matches(
+                            &path.to_lowercase(),
+                            &filter.to_string_lossy().to_lowercase(),
+                        )
+                    })
+                {
+                    return None;
+                }
+                let provider_session_id = match &source.session_id_prefix {
+                    Some(prefix) => format!("{prefix}{}", entry.session_id),
+                    None => entry.session_id,
+                };
+                Some(ExternalSessionInfo {
+                    provider: flavor.id(),
+                    provider_session_id,
+                    title: entry
+                        .title
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| format!("{} 历史会话", flavor.display_name())),
+                    cwd: (!path.is_empty()).then_some(path),
+                    updated_at: entry
+                        .updated_at
+                        .as_deref()
+                        .and_then(|ts| flavor.external_session_timestamp(ts)),
+                    model: None,
+                    already_imported_task_id: None,
+                    matched_workspace_id: None,
+                    source: source.source_id.clone(),
+                })
+            }));
+            if !cursor
+                .as_ref()
+                .is_some_and(|cursor| seen.insert(cursor.clone()))
+            {
+                break;
+            }
+        }
+        Ok(entries)
     }
 
     fn extra_mapper_fn(&self) -> ExtraMapperFn {
@@ -244,60 +408,80 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         if !self.supports_external_sessions() {
             return Ok(Vec::new());
         }
-        let lease = self.history_connection().await?;
-        let conn = lease.connection();
+        let spec = Arc::new(Self::history_spec());
+        let sources = self.flavor.external_session_sources(&spec);
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let cwd_buf = cwd.map(Path::to_path_buf);
         let mut entries = Vec::new();
-        let mut cursor = None;
-        let mut seen = std::collections::HashSet::new();
-        loop {
-            let params = cursor.as_ref().map_or_else(
-                || serde_json::json!({}),
-                |cursor| serde_json::json!({ "cursor": cursor }),
-            );
-            let response = conn.request("session/list", params).await?;
-            cursor = response
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let page: SessionListResult = serde_json::from_value(response).map_err(|err| {
-                AcpError::Protocol(format!("Invalid session/list response: {err}"))
-            })?;
-            entries.extend(page.sessions.into_iter().filter_map(|entry| {
-                let path = entry.normalized_cwd();
-                if entry.session_id.is_empty()
-                    || cwd.is_some_and(|filter| {
-                        !external_cwd_matches(
-                            &path.to_lowercase(),
-                            &filter.to_string_lossy().to_lowercase(),
-                        )
-                    })
-                {
-                    return None;
+        let mut first_error = None;
+        let mut any_success = false;
+
+        if sources.len() == 1 {
+            let source = sources.into_iter().next().unwrap();
+            entries = Self::list_source_sessions(
+                Arc::clone(&self.flavor),
+                self.pool.clone(),
+                source,
+                Arc::clone(&spec),
+                cwd_buf,
+            )
+            .await?;
+        } else {
+            let mut set = tokio::task::JoinSet::new();
+            for source in sources {
+                let source_id = source.source_id.clone();
+                let flavor = Arc::clone(&self.flavor);
+                let pool = self.pool.clone();
+                let spec_clone = Arc::clone(&spec);
+                let cwd_clone = cwd_buf.clone();
+                set.spawn(async move {
+                    let res =
+                        Self::list_source_sessions(flavor, pool, source, spec_clone, cwd_clone)
+                            .await;
+                    (source_id, res)
+                });
+            }
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok((_, Ok(mut list))) => {
+                        any_success = true;
+                        entries.append(&mut list);
+                    }
+                    Ok((source_id, Err(err))) => {
+                        warn!(
+                            provider = %self.flavor.id(),
+                            source = ?source_id,
+                            error = %err,
+                            "Failed to list external sessions for ACP source"
+                        );
+                        first_error.get_or_insert(err);
+                    }
+                    Err(err) => {
+                        warn!(
+                            provider = %self.flavor.id(),
+                            error = %err,
+                            "External session scan task failed"
+                        );
+                        first_error.get_or_insert_with(|| {
+                            BraidError::new(BraidError::INTERNAL, err.to_string())
+                        });
+                    }
                 }
-                Some(ExternalSessionInfo {
-                    provider: self.flavor.id(),
-                    provider_session_id: entry.session_id,
-                    title: entry
-                        .title
-                        .filter(|title| !title.trim().is_empty())
-                        .unwrap_or_else(|| format!("{} 历史会话", self.display_name())),
-                    cwd: (!path.is_empty()).then_some(path),
-                    updated_at: entry
-                        .updated_at
-                        .as_deref()
-                        .and_then(|ts| self.flavor.external_session_timestamp(ts)),
-                    model: None,
-                    already_imported_task_id: None,
-                    matched_workspace_id: None,
-                })
-            }));
-            if !cursor
-                .as_ref()
-                .is_some_and(|cursor| seen.insert(cursor.clone()))
-            {
-                break;
+            }
+            if !any_success && let Some(err) = first_error {
+                return Err(err);
             }
         }
+
+        entries.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then_with(|| left.provider_session_id.cmp(&right.provider_session_id))
+        });
         Ok(entries)
     }
 
@@ -305,14 +489,27 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         if !self.supports_external_sessions() {
             return Err(BraidError::not_implemented("ACP external history"));
         }
-        let lease = self.history_connection().await?;
+        let spec = Self::history_spec();
+        let resolved = self.flavor.resolve_session(&spec, id)?;
+        let lease = Self::history_connection_for(
+            &self.pool,
+            &self.flavor.id(),
+            &resolved.history_pool_suffix,
+            &resolved.launch,
+            &resolved.env_remove,
+            &spec,
+        )
+        .await?;
         let fallback = std::env::temp_dir();
         let load_cwd = if cwd.is_absolute() && cwd.is_dir() {
             cwd
         } else {
             &fallback
         };
-        let (setup, updates) = lease.connection().replay_history(id, load_cwd).await?;
+        let (setup, updates) = lease
+            .connection()
+            .replay_history(&resolved.wire_session_id, load_cwd)
+            .await?;
         let mut mapper = AcpMapper::new(cwd);
         let mut events = Vec::new();
         let mut turn = None;
@@ -455,7 +652,8 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         }
 
         Ok(Box::new(AcpSession {
-            session_id,
+            wire_session_id: session_id.clone(),
+            provider_session_id: session_id,
             flavor: Arc::clone(&self.flavor),
             lease: parking_lot::Mutex::new(Some(lease)),
             conn,
@@ -469,14 +667,17 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         provider_session_id: &str,
         sink: EventSink,
     ) -> Result<Box<dyn ProviderSession>> {
-        let launch = self.flavor.launch(&spec);
-        let env_remove = self.flavor.env_remove(&spec);
+        let resolved = self.flavor.resolve_session(&spec, provider_session_id)?;
+        let pool_provider_id = match &resolved.live_pool_suffix {
+            Some(suffix) => format!("{}:{suffix}", self.flavor.id()),
+            None => self.flavor.id(),
+        };
         let lease = self
             .pool
             .acquire(
-                &self.flavor.id(),
-                &launch,
-                &env_remove,
+                &pool_provider_id,
+                &resolved.launch,
+                &resolved.env_remove,
                 &spec.task_id,
                 &spec.cwd,
                 &spec.raw_log_path,
@@ -498,6 +699,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             ));
         }
 
+        let wire_session_id = resolved.wire_session_id.as_str();
         let initial_state = SessionState {
             sink,
             mapper: AcpMapper::with_path_kind(
@@ -515,34 +717,31 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             current_model: None,
             current_mode: None,
         };
-        let session_arc = conn.register_session(
-            provider_session_id,
-            spec.raw_log_path.clone(),
-            initial_state,
-        );
+        let session_arc =
+            conn.register_session(wire_session_id, spec.raw_log_path.clone(), initial_state);
 
         // Prefer `session/resume` (does not replay history chunks); fall back to `session/load`.
         let setup_res = if can_resume {
-            match conn.session_resume(provider_session_id, &spec.cwd).await {
+            match conn.session_resume(wire_session_id, &spec.cwd).await {
                 Ok(setup) => Ok(setup),
                 Err(err) if err.is_method_not_found() && can_load => {
                     debug!(
-                        session_id = %provider_session_id,
+                        session_id = %wire_session_id,
                         "session/resume returned -32601; falling back to session/load"
                     );
                     session_arc.lock().suppressing_load_replay = true;
-                    conn.session_load(provider_session_id, &spec.cwd).await
+                    conn.session_load(wire_session_id, &spec.cwd).await
                 }
                 Err(err) => Err(err),
             }
         } else {
-            conn.session_load(provider_session_id, &spec.cwd).await
+            conn.session_load(wire_session_id, &spec.cwd).await
         };
 
         let setup = match setup_res {
             Ok(setup) => setup,
             Err(err) => {
-                conn.unregister_session(provider_session_id);
+                conn.unregister_session(wire_session_id);
                 lease.release();
                 return Err(BraidError::from(err));
             }
@@ -559,25 +758,26 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         // so always re-apply persisted task settings via `configure_session`.
         if let Err(err) = self
             .flavor
-            .configure_session(&conn, provider_session_id, &spec)
+            .configure_session(&conn, wire_session_id, &spec)
             .await
         {
-            conn.unregister_session(provider_session_id);
-            let _ = conn.session_close(provider_session_id).await;
+            conn.unregister_session(wire_session_id);
+            let _ = conn.session_close(wire_session_id).await;
             lease.release();
             return Err(err);
         }
 
-        let resolved_id = setup
+        let resolved_wire_id = setup
             .session_id
             .clone()
             .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| provider_session_id.to_string());
+            .unwrap_or_else(|| resolved.wire_session_id.clone());
+        let external_session_id = resolved.encode_provider_session_id(&resolved_wire_id);
 
         {
             let mut state = session_arc.lock();
             let started = build_session_started_event(
-                resolved_id.clone(),
+                external_session_id.clone(),
                 &setup,
                 None,
                 state.current_model.clone().or_else(|| spec.model.clone()),
@@ -587,7 +787,8 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         }
 
         Ok(Box::new(AcpSession {
-            session_id: resolved_id,
+            wire_session_id: resolved_wire_id,
+            provider_session_id: external_session_id,
             flavor: Arc::clone(&self.flavor),
             lease: parking_lot::Mutex::new(Some(lease)),
             conn,
@@ -641,7 +842,10 @@ fn finish_replay_turn(
 
 /// Active session inside a pooled [`AcpConnection`].
 pub struct AcpSession<F: AcpFlavor> {
-    session_id: String,
+    /// Raw ACP session ID used on JSON-RPC wire calls and dispatcher registration.
+    wire_session_id: String,
+    /// Persisted Braid provider session ID (preserves any source namespace prefix such as `desktop:`).
+    provider_session_id: String,
     flavor: Arc<F>,
     conn: Arc<AcpConnection>,
     lease: parking_lot::Mutex<Option<ConnectionLease>>,
@@ -655,21 +859,22 @@ impl<F: AcpFlavor> AcpSession<F> {
     }
 
     fn cancel_pending_permissions(&self) {
-        let pending: Vec<_> = if let Some(session_arc) = self.conn.get_session(&self.session_id) {
-            session_arc
-                .lock()
-                .pending_permissions
-                .drain()
-                .map(|(_, wire_id)| wire_id)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let pending: Vec<_> =
+            if let Some(session_arc) = self.conn.get_session(&self.wire_session_id) {
+                session_arc
+                    .lock()
+                    .pending_permissions
+                    .drain()
+                    .map(|(_, wire_id)| wire_id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         for wire_id in pending {
             if let Err(err) = self.conn.reply_permission_cancelled(wire_id) {
                 debug!(
-                    session_id = %self.session_id,
+                    session_id = %self.wire_session_id,
                     error = %err,
                     "Failed to reply cancelled for pending permission"
                 );
@@ -681,7 +886,7 @@ impl<F: AcpFlavor> AcpSession<F> {
 #[async_trait]
 impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
     fn provider_session_id(&self) -> &str {
-        &self.session_id
+        &self.provider_session_id
     }
 
     async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
@@ -692,7 +897,7 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
             ));
         }
 
-        let Some(session_arc) = self.conn.get_session(&self.session_id) else {
+        let Some(session_arc) = self.conn.get_session(&self.wire_session_id) else {
             return Err(BraidError::new(
                 BraidError::PROVIDER_UNAVAILABLE,
                 "ACP session is no longer registered",
@@ -704,7 +909,10 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
             if state.current_turn_id.is_some() {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
-                    format!("Session `{}` already has an active turn", self.session_id),
+                    format!(
+                        "Session `{}` already has an active turn",
+                        self.provider_session_id
+                    ),
                 ));
             }
             state.current_turn_id = Some(turn_id.clone());
@@ -720,14 +928,17 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         let acp_blocks: Vec<AcpContentBlock> =
             content.iter().map(AcpContentBlock::from_braid).collect();
         let params = serde_json::to_value(PromptParams {
-            session_id: self.session_id.clone(),
+            session_id: self.wire_session_id.clone(),
             prompt: acp_blocks,
         })
         .map_err(|e| BraidError::new(BraidError::INTERNAL, e.to_string()))?;
 
         // Queue `session/prompt` onto stdin synchronously so an immediate `cancel()`
         // always arrives strictly after `session/prompt`.
-        let pending = match self.conn.start_prompt_request(&self.session_id, params) {
+        let pending = match self
+            .conn
+            .start_prompt_request(&self.wire_session_id, params)
+        {
             Ok(p) => p,
             Err(err) => {
                 session_arc.lock().current_turn_id = None;
@@ -736,7 +947,7 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         };
 
         let started_at = Instant::now();
-        let session_id = self.session_id.clone();
+        let session_id = self.wire_session_id.clone();
         let conn = Arc::clone(&self.conn);
         tokio::spawn(async move {
             let result = pending.wait(None).await;
@@ -822,32 +1033,32 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         // Per ACP v1 spec, reply `cancelled` to any pending permission requests before/with cancel.
         self.cancel_pending_permissions();
         self.conn
-            .notify_cancel(&self.session_id)
+            .notify_cancel(&self.wire_session_id)
             .map_err(BraidError::from)
     }
 
     async fn set_model(&self, model: &str) -> Result<()> {
         self.flavor
-            .set_model(&self.conn, &self.session_id, model)
+            .set_model(&self.conn, &self.wire_session_id, model)
             .await
     }
 
     async fn set_mode(&self, mode: &str) -> Result<()> {
         self.flavor
-            .set_mode(&self.conn, &self.session_id, mode)
+            .set_mode(&self.conn, &self.wire_session_id, mode)
             .await
     }
 
     async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
         self.flavor
-            .set_effort(&self.conn, &self.session_id, effort)
+            .set_effort(&self.conn, &self.wire_session_id, effort)
             .await
     }
 
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()> {
         let wire_id = self
             .conn
-            .get_session(&self.session_id)
+            .get_session(&self.wire_session_id)
             .and_then(|s| s.lock().pending_permissions.remove(request_id))
             .ok_or_else(|| {
                 BraidError::from(AcpError::PermissionNotFound(request_id.to_string()))
@@ -863,8 +1074,8 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
             return Ok(());
         }
         self.cancel_pending_permissions();
-        let close_res = self.conn.session_close(&self.session_id).await;
-        self.conn.unregister_session(&self.session_id);
+        let close_res = self.conn.session_close(&self.wire_session_id).await;
+        self.conn.unregister_session(&self.wire_session_id);
         self.conn.flush_raw_logs().await;
         if let Some(lease) = self.lease.lock().take() {
             lease.release();
@@ -877,7 +1088,7 @@ impl<F: AcpFlavor> Drop for AcpSession<F> {
     fn drop(&mut self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.cancel_pending_permissions();
-            self.conn.unregister_session(&self.session_id);
+            self.conn.unregister_session(&self.wire_session_id);
             if let Some(lease) = self.lease.lock().take() {
                 lease.release();
             }

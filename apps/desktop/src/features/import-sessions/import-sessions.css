@@ -1,7 +1,7 @@
 .ui-dialog.import-sessions {
   display: flex;
   flex-direction: column;
-  width: min(800px, calc(100vw - 32px));
+  width: min(860px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   padding: 0;
   overflow: hidden;
@@ -57,6 +57,7 @@
   color: var(--text-secondary);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -169,18 +170,27 @@
   font-weight: 600;
 }
 
-.import-sessions-dot {
+.import-sessions-dot,
+.import-sessions-source-dot {
   flex: 0 0 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--p-acp);
 }
 
-.import-sessions-dot[data-provider="agy"] {
+.import-sessions-source-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+}
+
+.import-sessions-dot[data-provider="agy"],
+.import-sessions-source-dot[data-provider="agy"] {
   background: var(--p-agy);
 }
 
-.import-sessions-dot[data-provider="codex"] {
+.import-sessions-dot[data-provider="codex"],
+.import-sessions-source-dot[data-provider="codex"] {
   background: var(--p-codex);
 }
 
@@ -193,6 +203,24 @@
 .import-sessions-meta {
   margin-top: 3px;
   white-space: nowrap;
+}
+
+.import-sessions-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.import-sessions-source[data-source="antigravity-desktop"] {
+  border-color: var(--border-strong);
+  background: var(--bg-selected);
+  color: var(--text-primary);
 }
 
 .import-sessions-project {

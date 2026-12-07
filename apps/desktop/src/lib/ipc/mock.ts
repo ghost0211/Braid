@@ -1791,10 +1791,27 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         output: { terminal: { output: "12 tests passed", exitCode: 0 } },
         locations: null,
       });
+      const isDesktopAgy =
+        session.source === "antigravity-desktop" ||
+        session.providerSessionId.startsWith("desktop:");
+      const sourceDisplayName =
+        session.source === "antigravity-desktop"
+          ? "Antigravity 桌面版"
+          : session.source === "antigravity-cli"
+            ? "Antigravity CLI"
+            : session.source === "codex"
+              ? "Codex"
+              : (providers.get(task.provider)?.displayName ?? task.provider);
       emitTaskEvent(task, turnId, {
         type: "messageDelta",
         itemId,
-        text: `已完成检查并保存结果。
+        text: isDesktopAgy
+          ? `已从 Antigravity 桌面版数据目录读取完整历史上下文。
+
+- 保留原会话所属项目目录与 \`desktop:\` 命名空间标识
+- 后续发送消息将自动路由至 \`--app-data-dir antigravity\` 进程池续聊
+- 导入阶段仅执行回放与关闭，未消耗任何额外 token`
+          : `已完成检查并保存结果。
 
 - 保留原始会话的项目目录和上下文
 - 为中文及含空格的 Windows 路径补充了回归用例
@@ -1811,7 +1828,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       emitTaskEvent(task, null, {
         type: "notice",
         level: "info",
-        message: `已从 ${providers.get(task.provider)?.displayName ?? task.provider} 导入历史会话，可直接继续对话`,
+        message: `已从 ${sourceDisplayName} 导入历史会话，可直接继续对话`,
       });
       emitTaskUpdated(task);
       return structuredClone(task);

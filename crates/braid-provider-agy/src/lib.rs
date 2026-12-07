@@ -14,7 +14,7 @@
 //! - Vendor-specific mapping of `update_steps` tool calls into
 //!   [`TaskEvent::PlanUpdated`]
 
-mod history;
+pub mod history;
 pub mod launch;
 pub mod mapping;
 pub mod models;
@@ -26,8 +26,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use braid_acp::provider::{ExternalSessionSource, ResolvedAcpSession};
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
-use braid_core::error::Result;
+use braid_core::error::{BraidError, Result};
 use braid_core::provider::SessionSpec;
 use braid_core::ssh::Ssh;
 use braid_protocol::{
@@ -38,7 +39,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use crate::launch::{build_launch, collect_host_env_remove, default_braid_log_dir};
+use crate::launch::{
+    build_launch, build_launch_with_app_data_dir, collect_host_env_remove, default_braid_log_dir,
+};
 use crate::mapping::map_extra_update;
 use crate::models::{effort_to_agy_value, split_model_and_effort};
 use crate::probe::{fetch_agy_models, find_agy_executable, probe_agy};
@@ -104,9 +107,20 @@ pub struct AgyConfig {
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `agy`.
     pub env: Vec<(String, String)>,
+    /// Optional override for Antigravity Desktop `--app-data-dir` discovery.
+    ///
+    /// - `None`: auto-detect `~/.gemini/antigravity` (or `BRAID_AGY_DESKTOP_APP_DATA_DIR`).
+    /// - `Some("")`: disable Antigravity Desktop external session discovery.
+    /// - `Some(value)`: enable with `--app-data-dir <value>` (absolute paths must exist).
+    pub desktop_app_data_dir: Option<String>,
 }
 
 impl AgyConfig {
+    /// Returns `true` when this configuration targets a remote SSH host.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
     /// Configures this adapter to run using the specified SSH transport.
     pub fn with_ssh(mut self, ssh: Ssh) -> Self {
         self.remote = Some(ssh);
@@ -151,6 +165,12 @@ impl AgyConfig {
     /// Sets extra environment variables passed to `agy`.
     pub fn with_env(mut self, env: Vec<(String, String)>) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Overrides Antigravity Desktop `--app-data-dir` discovery (pass `""` to disable).
+    pub fn with_desktop_app_data_dir(mut self, dir: impl Into<String>) -> Self {
+        self.desktop_app_data_dir = Some(dir.into());
         self
     }
 }
@@ -325,6 +345,64 @@ impl AcpFlavor for AgyFlavor {
 
     fn external_session_timestamp(&self, timestamp: &str) -> Option<i64> {
         history::timestamp_ms(timestamp)
+    }
+
+    fn external_session_sources(&self, spec: &SessionSpec) -> Vec<ExternalSessionSource> {
+        let config = self.config();
+        if config.remote.is_some() {
+            return Vec::new();
+        }
+        let env_remove = collect_host_env_remove();
+        let mut sources = vec![ExternalSessionSource {
+            source_id: Some(history::SOURCE_ANTIGRAVITY_CLI.to_string()),
+            pool_key_suffix: "history".to_string(),
+            session_id_prefix: None,
+            launch: build_launch(&config, spec),
+            env_remove: env_remove.clone(),
+        }];
+        if let Some(desktop_dir) = history::detect_desktop_app_data_dir(&config, &spec.extra_args) {
+            sources.push(ExternalSessionSource {
+                source_id: Some(history::SOURCE_ANTIGRAVITY_DESKTOP.to_string()),
+                pool_key_suffix: "history:desktop".to_string(),
+                session_id_prefix: Some(history::DESKTOP_SESSION_PREFIX.to_string()),
+                launch: build_launch_with_app_data_dir(&config, spec, &desktop_dir),
+                env_remove,
+            });
+        }
+        sources
+    }
+
+    fn resolve_session(
+        &self,
+        spec: &SessionSpec,
+        provider_session_id: &str,
+    ) -> Result<ResolvedAcpSession> {
+        let config = self.config();
+        let env_remove = collect_host_env_remove();
+        if config.remote.is_none()
+            && let Some(raw_id) = history::strip_desktop_session_prefix(provider_session_id)
+        {
+            if raw_id.trim().is_empty() {
+                return Err(BraidError::new("invalid_input", "桌面版会话 ID 不能为空"));
+            }
+            let desktop_dir = history::desktop_app_data_dir_for_session(&config);
+            return Ok(ResolvedAcpSession {
+                wire_session_id: raw_id.to_string(),
+                id_prefix: Some(history::DESKTOP_SESSION_PREFIX.to_string()),
+                live_pool_suffix: Some("desktop".to_string()),
+                history_pool_suffix: "history:desktop".to_string(),
+                launch: build_launch_with_app_data_dir(&config, spec, &desktop_dir),
+                env_remove,
+            });
+        }
+        Ok(ResolvedAcpSession {
+            wire_session_id: provider_session_id.to_string(),
+            id_prefix: None,
+            live_pool_suffix: None,
+            history_pool_suffix: "history".to_string(),
+            launch: build_launch(&config, spec),
+            env_remove,
+        })
     }
 
     fn launch(&self, spec: &SessionSpec) -> AcpLaunch {
@@ -696,5 +774,84 @@ mod tests {
         assert_eq!(launch.program, custom_exe);
         assert!(launch.args.iter().any(|arg| arg == "--verbose"));
         assert_eq!(launch.env, vec![("BRAID_TEST".into(), "1".into())]);
+    }
+
+    #[test]
+    fn resolves_cli_and_desktop_sources_and_session_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let flavor = AgyFlavor::with_config(
+            AgyConfig::new()
+                .with_executable(dir.path().join("fake-agy.exe"))
+                .with_log_dir(dir.path())
+                .with_desktop_app_data_dir("antigravity"),
+        );
+        let spec = spec_with(ApprovalPolicy::Ask, None);
+
+        let sources = flavor.external_session_sources(&spec);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(
+            sources[0].source_id.as_deref(),
+            Some(history::SOURCE_ANTIGRAVITY_CLI)
+        );
+        assert_eq!(sources[0].session_id_prefix, None);
+        assert!(
+            !sources[0]
+                .launch
+                .args
+                .iter()
+                .any(|arg| arg == "--app-data-dir")
+        );
+
+        assert_eq!(
+            sources[1].source_id.as_deref(),
+            Some(history::SOURCE_ANTIGRAVITY_DESKTOP)
+        );
+        assert_eq!(
+            sources[1].session_id_prefix.as_deref(),
+            Some(history::DESKTOP_SESSION_PREFIX)
+        );
+        assert!(
+            sources[1]
+                .launch
+                .args
+                .windows(2)
+                .any(|w| w == ["--app-data-dir", "antigravity"])
+        );
+
+        let desktop_route = flavor
+            .resolve_session(&spec, "desktop:raw-uuid-42")
+            .unwrap();
+        assert_eq!(desktop_route.wire_session_id, "raw-uuid-42");
+        assert_eq!(
+            desktop_route.encode_provider_session_id("raw-uuid-42"),
+            "desktop:raw-uuid-42"
+        );
+        assert_eq!(desktop_route.live_pool_suffix.as_deref(), Some("desktop"));
+        assert_eq!(desktop_route.history_pool_suffix, "history:desktop");
+        assert!(
+            desktop_route
+                .launch
+                .args
+                .windows(2)
+                .any(|w| w == ["--app-data-dir", "antigravity"])
+        );
+
+        let cli_route = flavor.resolve_session(&spec, "cli-uuid-99").unwrap();
+        assert_eq!(cli_route.wire_session_id, "cli-uuid-99");
+        assert_eq!(
+            cli_route.encode_provider_session_id("cli-uuid-99"),
+            "cli-uuid-99"
+        );
+        assert_eq!(cli_route.live_pool_suffix, None);
+        assert_eq!(cli_route.history_pool_suffix, "history");
+        assert!(
+            !cli_route
+                .launch
+                .args
+                .iter()
+                .any(|arg| arg == "--app-data-dir")
+        );
+
+        assert!(flavor.resolve_session(&spec, "desktop:").is_err());
     }
 }

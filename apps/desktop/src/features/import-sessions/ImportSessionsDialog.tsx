@@ -20,11 +20,46 @@ export function openImportSessions() {
   useImportSessions.setState({ open: true });
 }
 
-const providers = [
-  { id: "", name: "全部" },
-  { id: "agy", name: "Antigravity" },
-  { id: "codex", name: "Codex" },
-] as const;
+type SourceFilter = "all" | "antigravity-desktop" | "antigravity-cli" | "codex";
+
+const sourceFilters: readonly {
+  id: SourceFilter;
+  name: string;
+  providerId: string | null;
+}[] = [
+  { id: "all", name: "全部", providerId: null },
+  {
+    id: "antigravity-desktop",
+    name: "Antigravity 桌面版",
+    providerId: "agy",
+  },
+  { id: "antigravity-cli", name: "Antigravity CLI", providerId: "agy" },
+  { id: "codex", name: "Codex", providerId: "codex" },
+];
+
+function resolveSessionSource(session: ExternalSessionInfo): string {
+  if (session.source) return session.source;
+  if (session.provider === "agy") {
+    return session.providerSessionId.startsWith("desktop:")
+      ? "antigravity-desktop"
+      : "antigravity-cli";
+  }
+  return session.provider;
+}
+
+function sourceDisplayName(session: ExternalSessionInfo): string {
+  const source = resolveSessionSource(session);
+  switch (source) {
+    case "antigravity-desktop":
+      return "Antigravity 桌面版";
+    case "antigravity-cli":
+      return "Antigravity CLI";
+    case "codex":
+      return "Codex";
+    default:
+      return session.provider;
+  }
+}
 
 const relativeTime = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
 
@@ -57,7 +92,7 @@ function ImportSessionsContent() {
   const current = workspaces.find(
     (workspace) => workspace.id === activeWorkspaceId,
   );
-  const [provider, setProvider] = useState("");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [currentOnly, setCurrentOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [autoAdd, setAutoAdd] = useState(false);
@@ -70,13 +105,15 @@ function ImportSessionsContent() {
   const [importError, setImportError] = useState("");
   const [result, setResult] = useState("");
   const workspaceId = currentOnly ? current?.id : undefined;
+  const requestProviderId =
+    sourceFilters.find((item) => item.id === sourceFilter)?.providerId ?? null;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Refresh reissues the scan with the current filters.
   useEffect(() => {
     let active = true;
     setLoading(true);
     setScanError("");
-    void api.providerListExternalSessions(provider || null, workspaceId).then(
+    void api.providerListExternalSessions(requestProviderId, workspaceId).then(
       (entries) => {
         if (!active) return;
         setSessions(entries);
@@ -92,16 +129,21 @@ function ImportSessionsContent() {
     return () => {
       active = false;
     };
-  }, [provider, workspaceId, revision]);
+  }, [requestProviderId, workspaceId, revision]);
 
   const needle = query.trim().toLocaleLowerCase();
-  const visible = sessions.filter(
-    (session) =>
-      !needle ||
-      [session.title, session.cwd].some((text) =>
-        text?.toLocaleLowerCase().includes(needle),
-      ),
-  );
+  const visible = sessions.filter((session) => {
+    if (
+      sourceFilter !== "all" &&
+      resolveSessionSource(session) !== sourceFilter
+    ) {
+      return false;
+    }
+    if (!needle) return true;
+    return [session.title, session.cwd, sourceDisplayName(session)].some(
+      (text) => text?.toLocaleLowerCase().includes(needle),
+    );
+  });
   const chosen = visible.filter(
     (session) =>
       !session.alreadyImportedTaskId && selected.has(sessionKey(session)),
@@ -191,7 +233,8 @@ function ImportSessionsContent() {
           <div>
             <Dialog.Title>导入历史会话</Dialog.Title>
             <Dialog.Description>
-              从本机导入 Antigravity 或 Codex 的对话，在 Braid 中继续。
+              从本机导入 Antigravity 桌面版、Antigravity CLI 或 Codex 的对话，在
+              Braid 中继续。
             </Dialog.Description>
           </div>
           <IconButton label="关闭导入弹窗" onClick={close} disabled={busy}>
@@ -199,18 +242,15 @@ function ImportSessionsContent() {
           </IconButton>
         </header>
         <div className="import-sessions-filters">
-          <fieldset
-            className="import-sessions-providers"
-            aria-label="Provider 筛选"
-          >
-            {providers.map(({ id, name }) => (
+          <fieldset className="import-sessions-providers" aria-label="来源筛选">
+            {sourceFilters.map(({ id, name }) => (
               <button
                 key={id}
                 type="button"
-                aria-pressed={provider === id}
+                aria-pressed={sourceFilter === id}
                 onClick={() => {
                   setSelected(new Set());
-                  setProvider(id);
+                  setSourceFilter(id);
                 }}
                 disabled={busy}
               >
@@ -270,6 +310,7 @@ function ImportSessionsContent() {
             <ul aria-label="历史会话">
               {visible.map((session) => {
                 const key = sessionKey(session);
+                const source = resolveSessionSource(session);
                 const importedId = session.alreadyImportedTaskId;
                 const workspace = workspaces.find(
                   (item) => item.id === session.matchedWorkspaceId,
@@ -302,6 +343,7 @@ function ImportSessionsContent() {
                           aria-hidden="true"
                           className="import-sessions-dot"
                           data-provider={session.provider}
+                          data-source={source}
                         />
                         <span
                           className="import-sessions-title"
@@ -311,9 +353,18 @@ function ImportSessionsContent() {
                         </span>
                       </div>
                       <div className="import-sessions-meta">
-                        <span>
-                          {providers.find(({ id }) => id === session.provider)
-                            ?.name ?? session.provider}
+                        <span
+                          className="import-sessions-source"
+                          data-provider={session.provider}
+                          data-source={source}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="import-sessions-source-dot"
+                            data-provider={session.provider}
+                            data-source={source}
+                          />
+                          {sourceDisplayName(session)}
                         </span>
                         <span className="import-sessions-project">
                           {workspace?.name ??

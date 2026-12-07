@@ -3,4 +3,4 @@
 /**
  * Metadata for a session saved by a local provider.
  */
-export type ExternalSessionInfo = { provider: string, providerSessionId: string, title: string, cwd: string | null, updatedAt: number | null, model: string | null, alreadyImportedTaskId: string | null, matchedWorkspaceId: string | null, };
+export type ExternalSessionInfo = { provider: string, providerSessionId: string, title: string, cwd: string | null, updatedAt: number | null, model: string | null, alreadyImportedTaskId: string | null, matchedWorkspaceId: string | null, source?: string | null, };
