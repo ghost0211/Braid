@@ -21,6 +21,9 @@
 | W6-A | 3 | WP-44、WP-45、WP-47 | `v0.1.0-alpha.1` 实测反馈打磨（三包文件边界完全隔离，可并行开） |
 | W6-B | 1 | WP-46 | WP-44、WP-45、WP-47 已合并（进行中：SSH 远程 Agent 与完整远程工作区） |
 | W6-C | 3 | WP-48、WP-49、WP-53 | WP-46 合并后三路并行（WP-48 UI/项目管理/额度刷新；WP-49 导入历史会话；WP-53 设置页 Codex 布局） |
+| W6-D / W6-E | 9（分批） | WP-54 ~ WP-62 | 已全部合入 `main` 并发布 `v0.1.0-alpha.4` |
+| M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
+| M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（集成终端、跨 Agent 转交、产物面板） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -73,6 +76,9 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-48 | `d:\proj\Braid-wp48` | `wp/48-sidebar-effort-quota-polish` |
 | WP-49 | `d:\proj\Braid-wp49` | `wp/49-import-external-sessions` |
 | WP-53 | `d:\proj\Braid-wp53` | `wp/53-settings-codex-layout` |
+| WP-63 | `d:\proj\Braid-wp63` | `wp/63-timeline-search-schedule-polish` |
+| WP-64 | `d:\proj\Braid-wp64` | `wp/64-provider-opencode` |
+| WP-65 | `d:\proj\Braid-wp65` | `wp/65-provider-pi` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1168,4 +1174,76 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 识别 schedule（提取 DurationSeconds/Prompt/CronExpression）与 manage_task，渲染专用等待文案与前端实时倒计时；存在运行中后台命令或定时等待时，在输入框上方展示克制的后台任务汇总条，点击定位展开。
 - 失败态修复：transcript.ts 的 finalizeStreaming 在 error 与异常 turnCompleted 时把残留 inProgress/pending 工具置为 failed 停转；前后端对 TaskStatus::Failed 均放开模型/思考强度切换与直接发新消息自动恢复（自动清理失效进程并重置崩溃熔断计数）。
 - 空项目在 Sidebar.tsx / WorkspaceRowMenu.tsx 中允许正常展开/收起并切换文件夹开合图标，展开无会话时缩进显示弱化的「暂无聊天」（筛选生效无命中时显示「无匹配会话」）。
+```
+
+### WP-63 体验精修与高频遗留项（工作区 `d:\proj\Braid-wp63`）
+
+```text
+你负责 Braid 项目的工作包 WP-63（对话快速跳转圆点间距收紧、全局搜索命中按 seq 滚动定位高亮、定时任务运行历史异步追踪 TurnCompleted 真实终态与耗时、首次启动引导第 2 步允许跳过工作区）。
+当前工作区是该工作包专用的 git worktree，分支 wp/63-timeline-search-schedule-polish，已基于最新 main（v0.1.0-alpha.4），零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-63-timeline-search-schedule-polish.md。
+2. 查看 apps/desktop/src/features/conversation/{conversation.css, ConversationView.tsx}、apps/desktop/src/stores/ui.ts、apps/desktop/src/features/palette/CommandPalette.tsx、crates/braid-store/src/schedules.rs、crates/braid-core/src/{schedules.rs, core.rs}、apps/desktop/src/features/schedules/SchedulesView.tsx 与 apps/desktop/src/features/onboarding/OnboardingView.tsx。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更、零 SQLite 迁移、零新增 Cargo / npm 依赖。
+- 与 WP-64/WP-65 的隔离红线：严禁修改根 Cargo.toml、Cargo.lock、apps/desktop/src-tauri/**、crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/styles/{tokens.css, ui.css}、apps/desktop/src/features/{settings/**, import-sessions/**}、apps/desktop/src/features/conversation/ConversationHeader.tsx 与 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Rust 离线定时终态追踪与重启清理测试 + 前端全套单测），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp63-*.png，写 docs/handoff/WP-63.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 对话跳转圆点间距：在 conversation.css 中将 .turn-timeline-track 的 gap 设为 0，.turn-timeline-node 调整为 width: 16px; height: 9px，圆点 span 为 5px × 5px（中心距 9px），dayPill 高度 16px、条身 4px × 12px，保证热区连续且 40+ 轮时不再把顶部往日长条顶出可视区。
+- 全局搜索定位：在 ui.ts 新增 pendingScrollTarget 与 selectTaskAtSeq(taskId, seq)，CommandPalette 点击消息结果时调用；ConversationView 在 transcript 与 rows 就绪后滚动到含目标 seq 的行（若位于折叠步骤组内则自动展开）并施加短暂柔和高亮（全部使用 tokens.css 语义色）。
+- 定时任务终态追踪：派发前先订阅 event_bus，派发成功后调用 attach_run_task 关联 task_id 并保持 running 状态返回，后台监听 TurnCompleted 或 TaskUpdated 终态事件异步回写 succeeded/failed/cancelled 与真实 finished_at，同时按 notify_mode 发送完成/失败通知；core 启动恢复时把遗留 running 记录置为 failed；SchedulesView 在收到 schedule_updated 时自动刷新运行历史。
+- 首次启动引导：OnboardingView 第 2 步增加「跳过，先自由对话」次要按钮允许零工作区继续第 3 步并落盘 onboarded: true；顺手把 providerOrder 预留为 { agy: 0, codex: 1, opencode: 2, pi: 3, claude: 4, mock: 5 }。
+```
+
+### WP-64 OpenCode Provider（工作区 `d:\proj\Braid-wp64`）
+
+```text
+你负责 Braid 项目的工作包 WP-64（接入本机 OpenCode Provider，复用 crates/braid-acp 对接 opencode acp，支持模型/思考档位/模式切换、权限审批、恢复、原生 fork 与本机历史会话导入）。
+当前工作区是该工作包专用的 git worktree，分支 wp/64-provider-opencode，已基于最新 main（v0.1.0-alpha.4），零契约变更、零新增外部依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-64-provider-opencode.md。
+2. 参考现有实现：crates/braid-acp/src/{provider.rs, mapper.rs, pool.rs}、crates/braid-provider-agy/src/{lib.rs, launch.rs, models.rs, probe.rs}、apps/desktop/src-tauri/src/state.rs、apps/desktop/src/features/settings/provider-meta.ts、apps/desktop/src/features/import-sessions/ImportSessionsDialog.tsx。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更、零新增外部 Cargo / npm 依赖（新建 crates/braid-provider-opencode 仅复用根 Cargo.toml 的 workspace 依赖）。
+- 仅在共享注册文件（Cargo.toml、src-tauri/Cargo.toml、state.rs、tokens.css、ui.css、provider-meta.ts、ConversationHeader.tsx、ImportSessionsDialog.tsx、import-sessions.css）做最小追加式改动；严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、crates/braid-provider-{agy, codex}/**、crates/braid-store/**、apps/desktop/src/features/{conversation/ConversationView.tsx, conversation/conversation.css, palette/**, schedules/**, onboarding/**} 与 docs/STATUS.md。
+- 不要读取或打印任何 opencode 凭据文件；Rust 常规测试不得依赖真实 opencode CLI（真机测试标 #[ignore]，并兼容 Windows 8.3 短路径）；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含离线假 ACP 集成测试 + 手动运行 #[ignore] 本机真机冒烟测试并清理测试会话），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp64-*.png，写 docs/handoff/WP-64.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 本机已核验 opencode v2.4.5：opencode acp 原生支持 ACP v1（loadSession、image、embeddedContext、session/list、session/fork、session/resume、session/close），session/new 返回 configOptions（id=model、id=effort[low/high/max/default]、id=mode[build/plan]）；opencode models 快速列出 provider/model 不创建空会话。
+- probe 与 list_models 优先用 opencode --version 与 opencode models（零空会话残留），未登录映射 NotLoggedIn 并提示 `opencode auth login`。
+- 启用 supports_external_sessions() -> true 复用 braid-acp 的 session/list 与 session/load，并在 ImportSessionsDialog 增加 OpenCode 来源筛选。
+```
+
+### WP-65 Pi Agent Provider（工作区 `d:\proj\Braid-wp65`）
+
+```text
+你负责 Braid 项目的工作包 WP-65（接入本机 Pi Agent Provider，基于官方 pi --mode rpc JSONL 协议实现独立 crates/braid-provider-pi，支持多提供商模型、思考强度、实时文本/思考/工具输出流、扩展弹窗审批、斜杠命令、会话恢复与原生 clone fork）。
+当前工作区是该工作包专用的 git worktree，分支 wp/65-provider-pi，已基于最新 main（v0.1.0-alpha.4），零契约变更、零新增外部依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-65-provider-pi.md。
+2. 查阅本机官方 Pi RPC 协议文档（只读，切勿读取 ~/.pi 下的任何凭据文件）：C:\Users\chentao\AppData\Roaming\npm\node_modules\@earendil-works\pi-coding-agent\docs\{rpc.md, rpc-commands.md, json.md, rpc-extension-ui.md}，并参考 crates/braid-provider-codex/src/{lib.rs, transport.rs, mapper.rs, probe.rs} 与 apps/desktop/src-tauri/src/state.rs。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更、零新增外部 Cargo / npm 依赖（新建 crates/braid-provider-pi 仅复用根 Cargo.toml 的 workspace 依赖与 braid-core::process）。
+- 仅在共享注册文件（Cargo.toml、src-tauri/Cargo.toml、state.rs、tokens.css、ui.css、provider-meta.ts、ConversationHeader.tsx）做最小追加式改动；严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、crates/braid-acp/**、crates/braid-provider-{agy, codex}/**、crates/braid-store/**、apps/desktop/src/features/{conversation/ConversationView.tsx, conversation/conversation.css, palette/**, schedules/**, onboarding/**, import-sessions/**} 与 docs/STATUS.md。
+- 不要读取或打印任何 ~/.pi 凭据/密钥文件；Rust 常规测试不得依赖真实 pi CLI（真机测试标 #[ignore]，并兼容 Windows 8.3 短路径）；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含离线假 RPC 集成测试 + 手动运行 #[ignore] 本机真机冒烟测试），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp65-*.png，写 docs/handoff/WP-65.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 本机已核验 pi 1.8.0 四个关键细节，务必落实：
+  1) 严格按字节 LF (\n) 分帧并严格按命令 id 关联 response——启动时和运行中用户扩展会异步插队推送 extension_ui_request（如 setStatus/notify/setWidget），绝不能按行顺序匹配响应；
+  2) probe / list_models / list_commands 必须传 --mode rpc --no-session 防污染会话目录；真实业务任务不传 --no-session，通过 get_state 记录 sessionFile 用于 --session 恢复与 clone 原生 fork；
+  3) 模型 ID 内部可能自带 `/`（如 provider="agy-router", id="codex/gpt-6-luna"），统一编码为 "{provider}/{id}" 且反解 set_model 时必须用 split_once('/') 拆回 (provider, modelId)；
+  4) 以 agent_settled { aborted } 作为轮次终态信号（若 prompt 响应 disposition == "handled" 则直接完成本轮），同时将 tool_execution_update 的 partialResult 映射为实时工具/终端输出，将 confirm/select 类型的 extension_ui_request 桥接为 PermissionRequested 审批（input/editor 安全回复 cancelled: true 避免挂死）。
 ```
