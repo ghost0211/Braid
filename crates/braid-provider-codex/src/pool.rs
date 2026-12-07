@@ -15,8 +15,8 @@
 //! - Crash broadcast delivering `TaskEvent::Error { recoverable: true }` to every
 //!   active thread on an unexpectedly exited process
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
@@ -43,9 +43,10 @@ use crate::transport::{
     JSONRPC_METHOD_NOT_FOUND, TransportHandler, extract_thread_id,
 };
 use crate::types::{
-    AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, InitializeResponse,
-    ModelListResponse, ReviewStartResponse, ServerRequestResolvedNotification, SkillsListResponse,
-    ThreadSetupResponse, TurnLifecycleNotification, TurnStartResponse,
+    AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, HistoryThread,
+    InitializeResponse, ModelListResponse, ReviewStartResponse, ServerRequestResolvedNotification,
+    SkillsListResponse, ThreadListResponse, ThreadReadResponse, ThreadSetupResponse,
+    TurnLifecycleNotification, TurnStartResponse,
 };
 use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provider_usage};
 
@@ -646,6 +647,60 @@ impl CodexConnection {
             }
         }
         commands
+    }
+
+    /// Pages through native interactive history, including archived threads.
+    pub(crate) async fn list_threads(&self) -> Result<Vec<HistoryThread>> {
+        let mut threads = Vec::new();
+        let mut ids = HashSet::new();
+        for archived in [false, true] {
+            let mut cursor = None;
+            let mut cursors = HashSet::new();
+            loop {
+                let result = self.transport.request(
+                    "thread/list",
+                    json!({ "sortKey": "updated_at", "limit": 100, "cursor": cursor, "archived": archived }),
+                    Some(self.request_timeout),
+                    None,
+                ).await.map_err(BraidError::from)?;
+                let page: ThreadListResponse = serde_json::from_value(result).map_err(|err| {
+                    CodexError::Protocol(format!("Invalid thread/list response: {err}"))
+                })?;
+                threads.extend(page.data.into_iter().filter(|thread| {
+                    !thread.info.id.is_empty() && ids.insert(thread.info.id.clone())
+                }));
+                cursor = page.next_cursor;
+                if !cursor
+                    .as_ref()
+                    .is_some_and(|cursor| cursors.insert(cursor.clone()))
+                {
+                    break;
+                }
+            }
+        }
+        Ok(threads)
+    }
+
+    /// Reads stored turns without subscribing to the thread or starting a turn.
+    pub(crate) async fn read_thread(&self, id: &str) -> Result<HistoryThread> {
+        let result = self
+            .transport
+            .request(
+                "thread/read",
+                json!({ "threadId": id, "includeTurns": true }),
+                Some(self.request_timeout),
+                None,
+            )
+            .await
+            .map_err(BraidError::from)?;
+        let response: ThreadReadResponse = serde_json::from_value(result)
+            .map_err(|err| CodexError::Protocol(format!("Invalid thread/read response: {err}")))?;
+        if response.thread.info.id != id {
+            return Err(
+                CodexError::Protocol("thread/read returned a different thread".into()).into(),
+            );
+        }
+        Ok(response.thread)
     }
 
     /// Starts a new persistent thread (`thread/start`).

@@ -9,11 +9,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
-use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, Effort, ModeInfo, ModelInfo, PermissionOption, ProviderCapabilities, ProviderId,
-    ProviderInfo, ProviderStatus, ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
-    UsageItem,
+    ContentBlock, Effort, ExternalSessionInfo, ModeInfo, ModelInfo, PermissionOption,
+    ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, ProviderUsage, SlashCommand,
+    StopReason, TaskEvent, TurnId, UsageItem,
 };
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
@@ -187,6 +187,70 @@ impl Provider for MockProvider {
             }],
             fetched_at: now_ms,
         }))
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        true
+    }
+
+    async fn list_external_sessions(&self, cwd: Option<&Path>) -> Result<Vec<ExternalSessionInfo>> {
+        if cwd.is_some() {
+            return Ok(Vec::new());
+        }
+        Ok([
+            ("mock-native-1", "核对项目说明"),
+            ("mock-native-2", "补充回归测试"),
+        ]
+        .into_iter()
+        .map(|(id, title)| ExternalSessionInfo {
+            provider: self.id(),
+            provider_session_id: id.into(),
+            title: title.into(),
+            cwd: None,
+            updated_at: None,
+            model: None,
+            already_imported_task_id: None,
+            matched_workspace_id: None,
+        })
+        .collect())
+    }
+
+    async fn load_external_history(&self, id: &str, _cwd: &Path) -> Result<ExternalHistory> {
+        let session = self
+            .list_external_sessions(None)
+            .await?
+            .into_iter()
+            .find(|session| session.provider_session_id == id)
+            .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "Mock history not found"))?;
+        let turn_id = Ulid::generate().to_string();
+        let item_id = Ulid::generate().to_string();
+        let events = [
+            TaskEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                content: vec![ContentBlock::Text {
+                    text: session.title.clone(),
+                }],
+            },
+            TaskEvent::MessageDelta {
+                item_id: item_id.clone(),
+                text: "已完成离线示例。".into(),
+            },
+            TaskEvent::MessageDone { item_id },
+            TaskEvent::TurnCompleted {
+                turn_id: turn_id.clone(),
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 500,
+            },
+        ]
+        .into_iter()
+        .map(|event| (Some(turn_id.clone()), event))
+        .collect();
+        Ok(ExternalHistory {
+            title: Some(session.title),
+            events,
+            ..Default::default()
+        })
     }
 
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {

@@ -8,8 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use braid_protocol::{
-    FileChangeKind, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    ContentBlock, FileChangeKind, FileLocation, NoticeLevel, PermissionKind, PermissionOption,
+    PlanEntry, PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus,
+    TurnId,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -18,7 +19,7 @@ use crate::path::{normalize_codex_path_for, workspace_relative_path_for};
 use crate::types::{
     CommandAction, CommandExecutionRequestApprovalParams, ErrorNotification,
     FileChangePatchUpdatedNotification, FileChangeRequestApprovalParams, FileUpdateChange,
-    ItemCompletedNotification, ItemDeltaNotification, ItemStartedNotification,
+    HistoryTurn, ItemCompletedNotification, ItemDeltaNotification, ItemStartedNotification,
     LegacyApplyPatchApprovalParams, LegacyExecCommandApprovalParams,
     McpToolCallProgressNotification, ModelReroutedNotification, PatchChangeKind,
     PermissionsRequestApprovalParams, ReasoningSummaryPartAddedNotification,
@@ -1437,6 +1438,172 @@ impl CodexMapper {
         workspace_relative_path_for(raw, &self.workspace_cwd, self.remote)
             .unwrap_or_else(|| normalize_codex_path_for(raw, self.remote))
     }
+}
+
+/// Converts stored items through the live item mapper with fresh Braid turn IDs.
+pub(crate) fn map_external_history(
+    thread_id: &str,
+    cwd: &Path,
+    turns: Vec<HistoryTurn>,
+    preview: &str,
+) -> Vec<(Option<TurnId>, TaskEvent)> {
+    const MAX_TURNS: usize = 4_000;
+    const MAX_ITEMS: usize = 20_000;
+    let mut retained_items = 0usize;
+    let retained_turns = turns
+        .iter()
+        .rev()
+        .take(MAX_TURNS)
+        .take_while(|turn| {
+            retained_items = retained_items.saturating_add(turn.items.len());
+            retained_items <= MAX_ITEMS
+        })
+        .count();
+    let skipped = turns.len() - retained_turns;
+    let mut events = Vec::new();
+    if skipped != 0 {
+        events.push((
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: format!("历史记录超出导入上限，已省略 {skipped} 个较早轮次。"),
+            },
+        ));
+    }
+    let mut mapper = CodexMapper::new(cwd);
+    for HistoryTurn { info, items } in turns
+        .into_iter()
+        .skip(skipped)
+        .filter(|turn| !turn.items.is_empty())
+    {
+        let mut turn_id = None;
+        for item in items {
+            let is_user = item.get("type").and_then(Value::as_str) == Some("userMessage");
+            if is_user && let Some(previous) = turn_id.take() {
+                append_history_completion(
+                    &mut events,
+                    &mut mapper,
+                    previous,
+                    thread_id,
+                    Default::default(),
+                );
+            }
+            let braid_id = turn_id.get_or_insert_with(|| {
+                mapper.begin_turn();
+                let id = Ulid::generate().to_string();
+                events.push((
+                    Some(id.clone()),
+                    TaskEvent::TurnStarted {
+                        turn_id: id.clone(),
+                        content: if is_user {
+                            history_user_blocks(&item)
+                        } else {
+                            Vec::new()
+                        },
+                    },
+                ));
+                id
+            });
+            if is_user {
+                continue;
+            }
+            let started = mapper.map_item_started(ItemStartedNotification {
+                thread_id: thread_id.to_owned(),
+                turn_id: info.id.clone(),
+                item: item.clone(),
+                started_at_ms: None,
+            });
+            let completed = mapper.map_item_completed(ItemCompletedNotification {
+                thread_id: thread_id.to_owned(),
+                turn_id: info.id.clone(),
+                item,
+                completed_at_ms: None,
+            });
+            events.extend(
+                started
+                    .into_iter()
+                    .chain(completed)
+                    .map(|event| (Some(braid_id.clone()), event)),
+            );
+        }
+        if let Some(turn_id) = turn_id {
+            append_history_completion(&mut events, &mut mapper, turn_id, thread_id, info);
+        }
+    }
+    if !events
+        .iter()
+        .any(|(_, event)| matches!(event, TaskEvent::TurnStarted { .. }))
+    {
+        let message = if preview.trim().is_empty() {
+            "Codex 未返回可导入的历史消息。".into()
+        } else {
+            format!("Codex 未返回完整历史。会话预览：{preview}")
+        };
+        events.push((
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            },
+        ));
+    }
+    events
+}
+
+fn append_history_completion(
+    events: &mut Vec<(Option<TurnId>, TaskEvent)>,
+    mapper: &mut CodexMapper,
+    turn_id: TurnId,
+    thread_id: &str,
+    turn: crate::types::TurnInfo,
+) {
+    let notification = TurnLifecycleNotification {
+        thread_id: thread_id.to_owned(),
+        turn,
+    };
+    events.extend(
+        mapper
+            .map_turn_completed(turn_id.clone(), &notification, 0)
+            .into_iter()
+            .map(|event| (Some(turn_id.clone()), event)),
+    );
+}
+
+fn history_user_blocks(item: &Value) -> Vec<ContentBlock> {
+    item.get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| match block.get("type")?.as_str()? {
+            "text" => Some(ContentBlock::Text {
+                text: block.get("text")?.as_str()?.to_owned(),
+            }),
+            "image" => {
+                let url = block.get("url").and_then(Value::as_str);
+                if let Some((mime_type, data)) = url
+                    .and_then(|url| url.strip_prefix("data:"))
+                    .and_then(|url| url.split_once(";base64,"))
+                {
+                    Some(ContentBlock::Image {
+                        mime_type: mime_type.to_owned(),
+                        data_base64: data.to_owned(),
+                    })
+                } else {
+                    Some(ContentBlock::Text {
+                        text: "[图片附件]".into(),
+                    })
+                }
+            }
+            "localImage" | "localAudio" | "skill" | "mention" => Some(ContentBlock::FileRef {
+                path: block.get("path")?.as_str()?.to_owned(),
+                range: None,
+            }),
+            "audio" => Some(ContentBlock::Text {
+                text: "[音频附件]".into(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn map_exec_or_patch_status(status: &str) -> ToolStatus {

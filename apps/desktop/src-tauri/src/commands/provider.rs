@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use braid_core::error::Result;
 use braid_protocol::{
-    ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage, SlashCommand, WorkspaceId,
+    ExternalSessionInfo, ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage,
+    SlashCommand, WorkspaceId,
 };
 use tauri::State;
 
@@ -36,6 +37,18 @@ pub(super) async fn provider_usage(
     provider_id: ProviderId,
 ) -> Result<Option<ProviderUsage>> {
     state.core().provider_usage(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_list_external_sessions(
+    state: State<'_, Arc<AppState>>,
+    provider_id: Option<ProviderId>,
+    workspace_id: Option<WorkspaceId>,
+) -> Result<Vec<ExternalSessionInfo>> {
+    state
+        .core()
+        .provider_list_external_sessions(provider_id.as_deref(), workspace_id.as_deref())
+        .await
 }
 
 #[tauri::command]

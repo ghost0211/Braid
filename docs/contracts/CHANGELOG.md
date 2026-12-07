@@ -67,3 +67,9 @@
 
 - 新增 `SshHostConfig`、`SshTestResult`、`RemoteDirEntry` 和可省略的 `Workspace.sshHostId`。缺省或为 `null` 时表示本地工作区。
 - 新增 `ssh_host_list`、`ssh_host_save`、`ssh_host_delete`、`ssh_host_test`、`ssh_config_aliases`、`ssh_list_dir`、`workspace_add_remote`。
+
+## 2026-12-07 · WP-49（兼容追加）
+
+- 本机历史会话扫描需要统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
+- 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
+- 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。

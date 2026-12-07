@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage,
-    SlashCommand, TaskEvent, TaskId, TurnId,
+    ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
+    ProviderUsage, SlashCommand, TaskEvent, TaskId, TurnId,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::error::Result;
+use crate::error::{BraidError, Result};
 
 /// Agent adapter responsible for discovery and starting or restoring sessions.
 #[async_trait]
@@ -25,6 +25,25 @@ pub trait Provider: Send + Sync {
     /// Lists slash commands supported by this adapter, optionally scoped to `cwd`.
     async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         Ok(Vec::new())
+    }
+    /// Whether this adapter supports importing sessions from the local machine.
+    fn supports_external_sessions(&self) -> bool {
+        false
+    }
+    /// Lists local sessions, optionally matching a project directory.
+    async fn list_external_sessions(
+        &self,
+        _cwd: Option<&Path>,
+    ) -> Result<Vec<ExternalSessionInfo>> {
+        Ok(Vec::new())
+    }
+    /// Reads an existing session without starting a new turn.
+    async fn load_external_history(
+        &self,
+        _provider_session_id: &str,
+        _cwd: &Path,
+    ) -> Result<ExternalHistory> {
+        Err(BraidError::not_implemented("external history"))
     }
     /// Fetches current usage when the provider exposes it.
     async fn usage(&self) -> Result<Option<ProviderUsage>>;
@@ -60,6 +79,36 @@ pub trait ProviderSession: Send + Sync {
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()>;
     /// Stops the provider session and releases its resources.
     async fn shutdown(&self) -> Result<()>;
+}
+
+/// Replayed transcript and metadata returned by a local provider.
+#[derive(Debug, Default)]
+pub struct ExternalHistory {
+    pub model: Option<String>,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub events: Vec<(Option<TurnId>, TaskEvent)>,
+}
+
+/// Compares native session directories, including Windows separator and casing variants.
+pub fn external_cwd_matches(left: &str, right: &str) -> bool {
+    fn windows_key(value: &str) -> String {
+        let path = value.replace('\\', "/").to_lowercase();
+        if let Some(unc) = path.strip_prefix("//?/unc/") {
+            return format!("//{}", unc.trim_end_matches('/'));
+        }
+        path.strip_prefix("//?/")
+            .unwrap_or(&path)
+            .trim_end_matches('/')
+            .to_owned()
+    }
+    let windows_path =
+        |path: &str| path.as_bytes().get(1) == Some(&b':') || path.starts_with(r"\\");
+    if cfg!(windows) || windows_path(left) || windows_path(right) {
+        windows_key(left) == windows_key(right)
+    } else {
+        Path::new(left) == Path::new(right)
+    }
 }
 
 /// Launch parameters for a task's provider session.

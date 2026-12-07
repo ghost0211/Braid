@@ -8,10 +8,12 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
-use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::provider::{
+    EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec, external_cwd_matches,
+};
 use braid_protocol::{
-    ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage, SlashCommand,
-    StopReason, TaskEvent, TurnId,
+    ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
+    ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -22,7 +24,8 @@ use crate::pool::{
     AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, CommandsCallbackFn, ConnectionLease,
     ExtraMapperFn, ProcessMode, SessionState,
 };
-use crate::types::{AcpContentBlock, PromptParams, PromptResult};
+use crate::types::{AcpContentBlock, PromptParams, PromptResult, SessionListResult, SessionUpdate};
+use ulid::Ulid;
 
 /// Provider-specific flavor plugged into [`AcpProvider`].
 ///
@@ -33,6 +36,16 @@ use crate::types::{AcpContentBlock, PromptParams, PromptResult};
 pub trait AcpFlavor: Send + Sync + 'static {
     /// Stable provider identifier (e.g. `"agy"`, `"claude"`, `"acp:<name>"`).
     fn id(&self) -> ProviderId;
+
+    /// Enables native history import for flavors whose replay behavior is supported.
+    fn supports_external_sessions(&self) -> bool {
+        false
+    }
+
+    /// Parses the vendor's session-list timestamp, in Unix milliseconds.
+    fn external_session_timestamp(&self, _timestamp: &str) -> Option<i64> {
+        None
+    }
 
     /// Human-readable provider display name.
     fn display_name(&self) -> &str;
@@ -157,6 +170,33 @@ impl<F: AcpFlavor> AcpProvider<F> {
         self.pool.shutdown_all().await;
     }
 
+    async fn history_connection(&self) -> Result<ConnectionLease> {
+        let temp = std::env::temp_dir();
+        let spec = SessionSpec {
+            task_id: "__acp_history__".into(),
+            cwd: temp.clone(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: Vec::new(),
+            env: Vec::new(),
+            raw_log_path: temp.join("braid-acp-history").join("process.jsonl"),
+        };
+        let launch = self.flavor.launch(&spec);
+        // Separate pool key so closing a replay cannot close a user's live session with the same ID.
+        self.pool
+            .acquire(
+                &format!("{}:history", self.flavor.id()),
+                &launch,
+                &self.flavor.env_remove(&spec),
+                &spec.task_id,
+                &spec.cwd,
+                &spec.raw_log_path,
+            )
+            .await
+    }
+
     fn extra_mapper_fn(&self) -> ExtraMapperFn {
         let flavor = Arc::clone(&self.flavor);
         Arc::new(move |update: &Value| flavor.extra_mapping(update))
@@ -194,6 +234,154 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
         self.flavor.usage().await
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        self.flavor.supports_external_sessions()
+    }
+
+    async fn list_external_sessions(&self, cwd: Option<&Path>) -> Result<Vec<ExternalSessionInfo>> {
+        if !self.supports_external_sessions() {
+            return Ok(Vec::new());
+        }
+        let lease = self.history_connection().await?;
+        let conn = lease.connection();
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let params = cursor.as_ref().map_or_else(
+                || serde_json::json!({}),
+                |cursor| serde_json::json!({ "cursor": cursor }),
+            );
+            let response = conn.request("session/list", params).await?;
+            cursor = response
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let page: SessionListResult = serde_json::from_value(response).map_err(|err| {
+                AcpError::Protocol(format!("Invalid session/list response: {err}"))
+            })?;
+            entries.extend(page.sessions.into_iter().filter_map(|entry| {
+                let path = entry.normalized_cwd();
+                if entry.session_id.is_empty()
+                    || cwd.is_some_and(|filter| {
+                        !external_cwd_matches(
+                            &path.to_lowercase(),
+                            &filter.to_string_lossy().to_lowercase(),
+                        )
+                    })
+                {
+                    return None;
+                }
+                Some(ExternalSessionInfo {
+                    provider: self.flavor.id(),
+                    provider_session_id: entry.session_id,
+                    title: entry
+                        .title
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| format!("{} 历史会话", self.display_name())),
+                    cwd: (!path.is_empty()).then_some(path),
+                    updated_at: entry
+                        .updated_at
+                        .as_deref()
+                        .and_then(|ts| self.flavor.external_session_timestamp(ts)),
+                    model: None,
+                    already_imported_task_id: None,
+                    matched_workspace_id: None,
+                })
+            }));
+            if !cursor
+                .as_ref()
+                .is_some_and(|cursor| seen.insert(cursor.clone()))
+            {
+                break;
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn load_external_history(&self, id: &str, cwd: &Path) -> Result<ExternalHistory> {
+        if !self.supports_external_sessions() {
+            return Err(BraidError::not_implemented("ACP external history"));
+        }
+        let lease = self.history_connection().await?;
+        let fallback = std::env::temp_dir();
+        let load_cwd = if cwd.is_absolute() && cwd.is_dir() {
+            cwd
+        } else {
+            &fallback
+        };
+        let (setup, updates) = lease.connection().replay_history(id, load_cwd).await?;
+        let mut mapper = AcpMapper::new(cwd);
+        let mut events = Vec::new();
+        let mut turn = None;
+        let mut user_blocks = Vec::new();
+        let mut title = None;
+        let mut model = setup.models.and_then(|models| models.current_model_id);
+        let mut last_was_user = false;
+        for raw in updates {
+            let Ok(update) = SessionUpdate::from_value(&raw) else {
+                continue;
+            };
+            if let SessionUpdate::UserMessageChunk(chunk) = update {
+                if !last_was_user {
+                    finish_replay_turn(&mut mapper, &mut events, turn.take());
+                }
+                last_was_user = true;
+                match chunk.content {
+                    AcpContentBlock::Text { text } => {
+                        if let Some(ContentBlock::Text { text: previous }) = user_blocks.last_mut()
+                        {
+                            previous.push_str(&text);
+                        } else {
+                            user_blocks.push(ContentBlock::Text { text });
+                        }
+                    }
+                    AcpContentBlock::Image { mime_type, data } => {
+                        user_blocks.push(ContentBlock::Image {
+                            mime_type,
+                            data_base64: data,
+                        })
+                    }
+                    AcpContentBlock::Other => {}
+                }
+                continue;
+            }
+            // Metadata between user chunks must not split a single message.
+            if matches!(
+                &update,
+                SessionUpdate::AgentMessageChunk(_)
+                    | SessionUpdate::AgentThoughtChunk(_)
+                    | SessionUpdate::ToolCall(_)
+                    | SessionUpdate::ToolCallUpdate(_)
+                    | SessionUpdate::Plan(_)
+                    | SessionUpdate::PlanUpdate(_)
+            ) {
+                start_replay_turn(&mut events, &mut turn, &mut user_blocks);
+                last_was_user = false;
+            }
+            let mut mapped = mapper.map_update(update);
+            mapped.extend(self.flavor.extra_mapping(&raw));
+            for event in mapped {
+                match event {
+                    TaskEvent::TitleSuggested { title: suggested } => title = Some(suggested),
+                    TaskEvent::ModelChanged { model: selected } => model = Some(selected),
+                    TaskEvent::CommandsAvailable { .. } | TaskEvent::ModeChanged { .. } => {}
+                    others => events.push((turn.clone(), others)),
+                }
+            }
+        }
+        if !user_blocks.is_empty() {
+            start_replay_turn(&mut events, &mut turn, &mut user_blocks);
+        }
+        finish_replay_turn(&mut mapper, &mut events, turn);
+        Ok(ExternalHistory {
+            model,
+            title,
+            events,
+            ..Default::default()
+        })
     }
 
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {
@@ -405,6 +593,49 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             conn,
             closed: AtomicBool::new(false),
         }))
+    }
+}
+
+fn start_replay_turn(
+    events: &mut Vec<(Option<TurnId>, TaskEvent)>,
+    turn: &mut Option<TurnId>,
+    content: &mut Vec<ContentBlock>,
+) {
+    if turn.is_some() {
+        return;
+    }
+    let turn_id = Ulid::generate().to_string();
+    events.push((
+        Some(turn_id.clone()),
+        TaskEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            content: std::mem::take(content),
+        },
+    ));
+    *turn = Some(turn_id);
+}
+
+fn finish_replay_turn(
+    mapper: &mut AcpMapper,
+    events: &mut Vec<(Option<TurnId>, TaskEvent)>,
+    turn: Option<TurnId>,
+) {
+    if let Some(turn_id) = turn {
+        events.extend(
+            mapper
+                .finish_turn()
+                .into_iter()
+                .map(|event| (Some(turn_id.clone()), event)),
+        );
+        events.push((
+            Some(turn_id.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 0,
+            },
+        ));
     }
 }
 

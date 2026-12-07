@@ -200,6 +200,7 @@ struct ConnectionDispatcher {
     remote: bool,
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionState>>>>,
     probe_commands: Mutex<ProbeCommandsState>,
+    history_replays: Mutex<HashMap<String, Vec<Value>>>,
     raw_log: RawLogRouter,
     connection: OnceLock<Weak<AcpConnection>>,
 }
@@ -217,6 +218,11 @@ impl TransportHandler for ConnectionDispatcher {
                 return;
             }
         };
+
+        if let Some(updates) = self.history_replays.lock().get_mut(&parsed.session_id) {
+            updates.push(parsed.update);
+            return;
+        }
 
         let session = {
             let map = self.sessions.lock();
@@ -761,6 +767,34 @@ impl AcpConnection {
         Ok(setup)
     }
 
+    /// Captures replay notifications on the transport reader before the load reply is delivered.
+    pub(crate) async fn replay_history(
+        &self,
+        id: &str,
+        cwd: &Path,
+    ) -> Result<(SessionSetupResult, Vec<Value>)> {
+        use std::collections::hash_map::Entry;
+        if let Entry::Vacant(entry) = self.dispatcher.history_replays.lock().entry(id.to_owned()) {
+            entry.insert(Vec::new());
+        } else {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "ACP session is already being imported",
+            ));
+        }
+        let result = self.session_load(id, cwd).await;
+        let close = self.session_close(id).await;
+        let updates = self
+            .dispatcher
+            .history_replays
+            .lock()
+            .remove(id)
+            .unwrap_or_default();
+        let setup = result?;
+        close?;
+        Ok((setup, updates))
+    }
+
     pub(crate) async fn session_load(
         &self,
         session_id: &str,
@@ -1149,6 +1183,7 @@ impl AcpProcessPool {
             remote,
             sessions: Mutex::new(HashMap::new()),
             probe_commands: Mutex::new(ProbeCommandsState::default()),
+            history_replays: Mutex::new(HashMap::new()),
             raw_log: raw_log.clone(),
             connection: OnceLock::new(),
         });

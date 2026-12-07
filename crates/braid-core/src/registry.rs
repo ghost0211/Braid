@@ -162,6 +162,16 @@ impl ProviderRegistry {
         join_all(futures).await
     }
 
+    /// Selects registered local adapters that implement the import protocol.
+    pub(crate) fn external_session_providers(&self) -> Vec<String> {
+        self.providers
+            .read()
+            .iter()
+            .filter(|(_, provider)| provider.supports_external_sessions())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Forces a fresh probe of the given provider and broadcasts [`CoreEvent::ProviderUpdated`]
     /// if the provider state changed.
     pub async fn probe(&self, provider_id: &str) -> Result<ProviderInfo> {

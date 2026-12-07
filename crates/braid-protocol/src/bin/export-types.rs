@@ -2,15 +2,15 @@ use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, pat
 
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths,
-    DiffStats, Effort, FileChangeKind, FileDiff, FileDiffSummary, FileLocation, FileReadResult,
-    GitBranchList, GitStatus, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
-    Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
-    ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
-    ProviderProcessMode, ProviderStatus, ProviderUsage, RemoteDirEntry, SearchHit, Settings,
-    SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
-    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
-    ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
-    WorkspaceOpenTarget, WorktreeInfo,
+    DiffStats, Effort, ExternalSessionInfo, FileChangeKind, FileDiff, FileDiffSummary,
+    FileLocation, FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput, ItemId,
+    MergeStrategy, ModeInfo, ModelInfo, NoticeLevel, Notification, PendingApproval, PermissionKind,
+    PermissionOption, PlanEntry, PlanStatus, ProviderCapabilities, ProviderConfig,
+    ProviderEnvEntry, ProviderId, ProviderInfo, ProviderProcessMode, ProviderStatus, ProviderUsage,
+    RemoteDirEntry, SearchHit, Settings, SlashCommand, SshHostConfig, SshTestResult, StopReason,
+    TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus,
+    TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace,
+    WorkspaceId, WorkspaceOpenTarget, WorktreeInfo,
 };
 use ts_rs::{Config, TS};
 
@@ -73,6 +73,8 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         DiagnosticsPaths,
         DiffStats,
         Effort,
+        ExternalSessionInfo,
+        ImportExternalSessionInput,
         FileChangeKind,
         FileDiff,
         FileDiffSummary,

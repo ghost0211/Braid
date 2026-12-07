@@ -33,11 +33,13 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
-use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::provider::{
+    EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec, external_cwd_matches,
+};
 use braid_core::ssh::Ssh;
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
-    ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
+    ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId,
+    ProviderInfo, ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
@@ -338,6 +340,29 @@ impl CodexProvider {
         Ok(models)
     }
 
+    async fn history_connection(&self) -> Result<ConnectionLease> {
+        let temp = std::env::temp_dir();
+        let cfg = self.config();
+        if cfg.remote.is_some() {
+            return Err(BraidError::not_implemented("remote Codex history"));
+        }
+        let spec = SessionSpec {
+            task_id: "__codex_history__".into(),
+            cwd: temp.clone(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: Vec::new(),
+            env: Vec::new(),
+            raw_log_path: temp.join("braid-codex-logs").join("history.jsonl"),
+        };
+        let launch = build_launch(&cfg, &spec);
+        self.pool
+            .acquire(&self.id, &launch, &spec.task_id, &spec.raw_log_path)
+            .await
+    }
+
     async fn resolve_session_models(&self, conn: &crate::pool::CodexConnection) -> Vec<ModelInfo> {
         if let Some(cached) = self.cached_models.lock().clone() {
             return cached;
@@ -488,6 +513,60 @@ impl Provider for CodexProvider {
                 }
             }
         }
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        self.config().remote.is_none()
+    }
+
+    async fn list_external_sessions(
+        &self,
+        filter: Option<&Path>,
+    ) -> Result<Vec<ExternalSessionInfo>> {
+        if !self.supports_external_sessions() {
+            return Ok(Vec::new());
+        }
+        let lease = self.history_connection().await?;
+        let threads = lease.connection().list_threads().await?;
+        Ok(threads
+            .into_iter()
+            .filter_map(|thread| {
+                let cwd = crate::path::normalize_codex_path_for(&thread.info.cwd, false);
+                if filter
+                    .is_some_and(|filter| !external_cwd_matches(&cwd, &filter.to_string_lossy()))
+                {
+                    return None;
+                }
+                Some(ExternalSessionInfo {
+                    title: thread.title().unwrap_or_else(|| "Codex 历史会话".into()),
+                    provider: self.id(),
+                    provider_session_id: thread.info.id,
+                    cwd: (!cwd.is_empty()).then_some(cwd),
+                    updated_at: thread
+                        .updated_at
+                        .and_then(|seconds| seconds.checked_mul(1000)),
+                    model: thread.info.model,
+                    already_imported_task_id: None,
+                    matched_workspace_id: None,
+                })
+            })
+            .collect())
+    }
+
+    async fn load_external_history(&self, id: &str, cwd: &Path) -> Result<ExternalHistory> {
+        let lease = self.history_connection().await?;
+        let thread = lease.connection().read_thread(id).await?;
+        let native_cwd = crate::path::normalize_codex_path_for(&thread.info.cwd, false);
+        let native_cwd = (!native_cwd.is_empty()).then_some(native_cwd);
+        let mapper_cwd = native_cwd.as_deref().map_or(cwd, Path::new);
+        let title = thread.title();
+        let events = mapper::map_external_history(id, mapper_cwd, thread.turns, &thread.preview);
+        Ok(ExternalHistory {
+            model: thread.info.model,
+            title,
+            cwd: native_cwd,
+            events,
+        })
     }
 
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {
@@ -1625,5 +1704,444 @@ mod tests {
             provider.config().executable,
             Some(PathBuf::from(r"C:\custom\codex.exe"))
         );
+    }
+}
+
+#[cfg(test)]
+mod external_history_tests {
+    use std::fs::{self, OpenOptions};
+    use std::io::{self, BufRead, Write};
+    use std::process::Command;
+
+    use braid_core::BraidCore;
+    use braid_protocol::{ImportExternalSessionInput, TaskEvent, TaskStatus};
+    use braid_provider_agy::{AgyConfig, agy_provider_with_config};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const FAKE_PROVIDER: &str = "BRAID_WP49_TEST_PROVIDER";
+    const FAKE_PROJECT: &str = "BRAID_WP49_TEST_PROJECT";
+    const FAKE_LOG: &str = "BRAID_WP49_TEST_LOG";
+    const FAKE_HARNESS: &str = "BRAID_WP49_TEST_HARNESS";
+    const ACP_ID: &str = "agy-external-project";
+    const CODEX_ID: &str = "codex-external-project";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imports_history_and_resumes_fake_acp_and_codex() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("项目 Space");
+        fs::create_dir(&project).unwrap();
+        let cwd = project.to_str().unwrap();
+        let launcher = build_fake_launcher(temp.path());
+        let log = temp.path().join("requests.jsonl");
+        let test_exe = std::env::current_exe().unwrap();
+        let env = |provider: &str| {
+            vec![
+                (FAKE_PROVIDER.to_owned(), provider.to_owned()),
+                (FAKE_PROJECT.to_owned(), cwd.to_owned()),
+                (FAKE_LOG.to_owned(), log.to_str().unwrap().to_owned()),
+                (
+                    FAKE_HARNESS.to_owned(),
+                    test_exe.to_str().unwrap().to_owned(),
+                ),
+            ]
+        };
+
+        let store_dir = temp.path().join("store");
+        let core = BraidCore::open_in(&store_dir).await.unwrap();
+        let agy = Arc::new(agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs"))
+                .with_env(env("agy")),
+            Default::default(),
+        ));
+        let codex = Arc::new(codex_provider_with_config(
+            CodexConfig::new()
+                .with_executable(&launcher)
+                .with_env(env("codex")),
+            Default::default(),
+        ));
+        core.register_provider(agy.clone());
+        core.register_provider(codex.clone());
+        let workspace = core.workspace_add(cwd).await.unwrap();
+
+        let all = core
+            .provider_list_external_sessions(None, None)
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].updated_at, Some(1_800_000_000_000));
+        let encoded = all
+            .iter()
+            .find(|entry| entry.provider_session_id == "agy-encoded")
+            .unwrap();
+        assert!(encoded.title.ends_with('�'));
+        assert_eq!(
+            encoded
+                .cwd
+                .as_deref()
+                .unwrap()
+                .replace('\\', "/")
+                .to_lowercase(),
+            "d:/work space/项目"
+        );
+        assert_eq!(encoded.updated_at, Some(1_700_000_000_123));
+        let encoded_filter = agy
+            .list_external_sessions(Some(Path::new("D:/WORK SPACE/项目/")))
+            .await
+            .unwrap();
+        assert_eq!(encoded_filter.len(), 1);
+        assert_eq!(encoded_filter[0].provider_session_id, "agy-encoded");
+        let matched = core
+            .provider_list_external_sessions(None, Some(&workspace.id))
+            .await
+            .unwrap();
+        assert_eq!(matched.len(), 2);
+        assert!(
+            matched
+                .iter()
+                .all(|row| row.matched_workspace_id.as_deref() == Some(&workspace.id))
+        );
+
+        for (provider, id, load, resume, prompt) in [
+            (
+                "agy",
+                ACP_ID,
+                "session/load",
+                "session/resume",
+                "session/prompt",
+            ),
+            (
+                "codex",
+                CODEX_ID,
+                "thread/read",
+                "thread/resume",
+                "turn/start",
+            ),
+        ] {
+            let entry = matched.iter().find(|row| row.provider == provider).unwrap();
+            let input = ImportExternalSessionInput {
+                provider: provider.into(),
+                provider_session_id: id.into(),
+                workspace_id: None,
+                title: None,
+                // Exercise native metadata lookup when the caller supplies only the ID.
+                cwd: None,
+                auto_add_workspace: false,
+            };
+            let (imported, duplicate) = tokio::join!(
+                core.task_import_external_session(input.clone()),
+                core.task_import_external_session(input),
+            );
+            let task = imported.unwrap();
+            assert_eq!(duplicate.unwrap().id, task.id);
+            assert_eq!(task.status, TaskStatus::Disconnected);
+            assert_eq!(task.provider_session_id.as_deref(), Some(id));
+            assert_eq!(task.workspace_id, workspace.id);
+            assert_eq!(task.title, entry.title);
+            assert_eq!(task.model.as_deref(), Some("history-model"));
+
+            // Open a second Store to assert replay is committed to SQLite.
+            let reopened = BraidCore::open_in(&store_dir).await.unwrap();
+            let store = reopened.store();
+            let events = store.events().after(&task.id, 0, 100).await.unwrap();
+            assert_eq!(events.len() as u64, task.last_event_seq);
+            assert!(events.iter().any(|e| matches!(&e.event,
+                TaskEvent::TurnStarted { content, .. } if content == &[ContentBlock::Text { text: "历史问题".into() }])));
+            assert!(events.iter().any(|e| matches!(&e.event,
+                TaskEvent::ReasoningDelta { text, .. } if text == "历史思考")));
+            assert!(events.iter().any(|e| matches!(&e.event,
+                TaskEvent::MessageDelta { text, .. } if text == "历史回答")));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(&e.event, TaskEvent::MessageDone { .. }))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(&e.event, TaskEvent::ToolCallStarted { .. }))
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(&e.event, TaskEvent::ToolCallUpdated { .. }))
+            );
+            assert!(
+                matches!(&events.last().unwrap().event, TaskEvent::Notice { message, .. } if message.contains("可直接继续对话"))
+            );
+            assert_eq!(store.turns().list_by_task(&task.id).await.unwrap().len(), 1);
+            assert!(
+                core.provider_list_external_sessions(Some(provider), Some(&workspace.id))
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|row| row.already_imported_task_id.as_deref() == Some(&task.id))
+            );
+
+            let requests = fake_requests(&log);
+            assert_eq!(
+                requests
+                    .iter()
+                    .filter(|request| request["method"] == load)
+                    .count(),
+                1
+            );
+            assert!(
+                requests
+                    .iter()
+                    .all(|request| request["method"] != prompt && request["method"] != resume)
+            );
+            if provider == "agy" {
+                let index = requests
+                    .iter()
+                    .position(|request| request["method"] == load)
+                    .unwrap();
+                assert_eq!(requests[index]["params"]["sessionId"], id);
+                assert_eq!(requests[index + 1]["method"], "session/close");
+                assert_eq!(requests[index + 1]["params"]["sessionId"], id);
+                assert!(events.iter().any(|e| matches!(
+                    &e.event,
+                    TaskEvent::ContextUpdated {
+                        used_tokens: 31,
+                        ..
+                    }
+                )));
+            } else {
+                assert!(requests.iter().any(|request| request["method"] == load
+                    && request["params"]["includeTurns"] == true));
+                assert!(
+                    requests
+                        .iter()
+                        .any(|request| request["method"] == "thread/list"
+                            && request["params"]["cursor"] == "next-page")
+                );
+            }
+
+            let turn = core
+                .task_prompt(
+                    &task.id,
+                    vec![ContentBlock::Text {
+                        text: "继续".into(),
+                    }],
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    let events = core.task_events(&task.id, task.last_event_seq, 100).await.unwrap();
+                    if events.iter().any(|event| matches!(&event.event,
+                        TaskEvent::TurnCompleted { turn_id, .. } if turn_id == &turn))
+                    {
+                        assert!(events.iter().any(|event| matches!(&event.event, TaskEvent::MessageDelta { text, .. } if text.contains("原上下文已恢复"))));
+                        assert!(events.iter().all(|event| !matches!(&event.event, TaskEvent::MessageDelta { text, .. } if text.contains("历史回答"))));
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            }).await.expect("resumed turn did not finish");
+            let requests = fake_requests(&log);
+            let index = requests
+                .iter()
+                .position(|request| request["method"] == resume)
+                .unwrap();
+            let field = if provider == "agy" {
+                "sessionId"
+            } else {
+                "threadId"
+            };
+            assert_eq!(requests[index]["params"][field], id);
+            assert!(
+                requests[index + 1..]
+                    .iter()
+                    .any(|request| request["method"] == prompt && request["params"][field] == id)
+            );
+        }
+        assert_eq!(core.task_list(None).await.unwrap().len(), 2);
+        core.shutdown().await;
+        agy.shutdown_pool().await;
+        codex.shutdown_pool().await;
+    }
+
+    fn fake_requests(log: &Path) -> Vec<Value> {
+        fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .map(|entry| serde_json::from_str(entry).unwrap())
+            .collect()
+    }
+
+    fn build_fake_launcher(dir: &Path) -> PathBuf {
+        let source = dir.join("launch.rs");
+        let binary = dir.join(format!("wp49-fake{}", std::env::consts::EXE_SUFFIX));
+        // A tiny native launcher accepts CLI-specific argv on Windows and Unix while
+        // the ignored child test supplies the fake protocol with existing serde dependencies.
+        fs::write(&source, r#"
+fn main() {
+    let mode = std::env::var("BRAID_WP49_TEST_PROVIDER").unwrap();
+    match std::env::args().nth(1).as_deref() {
+        Some("--version") if mode == "agy" => println!("agy 1.5.24"),
+        Some("--version") => println!("codex-cli 0.173.1"),
+        Some("models") if mode == "agy" => println!("history-model\tHistory Model"),
+        Some("acp" | "app-server") => {
+            let child = std::process::Command::new(std::env::var_os("BRAID_WP49_TEST_HARNESS").unwrap())
+                .args(["--exact", "external_history_tests::fake_protocol_child", "--ignored", "--nocapture"])
+                .status().unwrap();
+            std::process::exit(child.code().unwrap_or(1));
+        }
+        other => panic!("Unexpected fake CLI arguments: {other:?}"),
+    }
+}
+"#).unwrap();
+        let result = Command::new("rustc")
+            .arg(source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        binary
+    }
+
+    #[test]
+    #[ignore = "JSON-RPC fixture invoked only by the offline integration test"]
+    fn fake_protocol_child() {
+        let provider = std::env::var(FAKE_PROVIDER).unwrap();
+        let cwd = std::env::var(FAKE_PROJECT).unwrap();
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::env::var_os(FAKE_LOG).unwrap())
+            .unwrap();
+        let mut output = io::stdout().lock();
+        // Keep the libtest progress prefix out of the first JSON-RPC message.
+        writeln!(output).unwrap();
+        let mut send = |message: Value| {
+            writeln!(output, "{message}").unwrap();
+            output.flush().unwrap();
+        };
+        let acp_setup = json!({
+            "sessionId": ACP_ID, "models": { "currentModelId": "history-model", "availableModels": [] },
+        });
+        let codex_info = json!({ "id": CODEX_ID, "name": "Codex 项目历史", "cwd": cwd,
+            "model": "history-model", "updatedAt": 1_800_000_000_i64, "preview": "历史问题" });
+        let acp_update = |update| {
+            json!({
+                "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": ACP_ID, "update": update }
+            })
+        };
+        for line in io::stdin().lock().lines() {
+            let line = line.unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            log.write_all(format!("{line}\n").as_bytes()).unwrap();
+            let Some(id) = request.get("id") else {
+                continue;
+            };
+            let params = &request["params"];
+            let method = request["method"].as_str().unwrap();
+            let result = match method {
+                "initialize" if provider == "agy" => json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "list": {}, "resume": {}, "close": {} } }
+                }),
+                "initialize" => {
+                    json!({ "userAgent": "fake", "codexHome": cwd, "platformFamily": "test", "platformOs": "test" })
+                }
+                "account/read" => {
+                    json!({ "account": { "type": "apiKey" }, "requiresOpenaiAuth": false })
+                }
+                "account/rateLimits/read" => {
+                    json!({ "rateLimits": { "limitId": "codex", "primary": null } })
+                }
+                "model/list" => {
+                    json!({ "data": [{ "id": "history-model", "model": "history-model", "displayName": "History Model" }] })
+                }
+                "skills/list" => json!({ "data": [] }),
+                "session/list" => json!({ "sessions": [
+                    { "sessionId": ACP_ID, "cwd": cwd.replace('\\', "/"), "title": "Antigravity 项目历史", "updatedAt": "2024-08-01T12:00:00Z" },
+                    { "sessionId": "agy-encoded", "cwd": "/d%3A/Work%20Space/%E9%A1%B9%E7%9B%AE", "title": "路径容错�", "updatedAt": "2023-11-15T06:13:20.12345+08:00" }
+                ] }),
+                "session/load" => {
+                    assert_eq!(params["sessionId"], ACP_ID);
+                    for update in [
+                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "历史" } }),
+                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "问题" } }),
+                        json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "历史思考" } }),
+                        json!({ "sessionUpdate": "tool_call", "toolCallId": "read", "title": "读取说明", "kind": "read", "status": "pending" }),
+                        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "read", "status": "completed", "rawOutput": "说明内容" }),
+                        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "历史回答" } }),
+                        json!({ "sessionUpdate": "usage_update", "used": 31, "size": 1024 }),
+                    ] {
+                        send(acp_update(update));
+                    }
+                    acp_setup.clone()
+                }
+                "session/resume" => {
+                    assert_eq!(params["sessionId"], ACP_ID);
+                    acp_setup.clone()
+                }
+                "session/prompt" => {
+                    assert_eq!(params["sessionId"], ACP_ID);
+                    send(acp_update(
+                        json!({"sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "原上下文已恢复" }}),
+                    ));
+                    json!({ "stopReason": "end_turn" })
+                }
+                "thread/list" if params["archived"] == true => json!({ "data": [] }),
+                "thread/list" if params["cursor"] == "next-page" => json!({ "data": [
+                    { "id": "codex-other", "cwd": "C:\\Other", "name": null, "preview": "目录外会话", "updatedAt": 10 }
+                ] }),
+                "thread/list" => {
+                    assert_eq!(params["sortKey"], "updated_at");
+                    json!({ "data": [codex_info], "nextCursor": "next-page" })
+                }
+                "thread/read" => {
+                    assert_eq!(params["threadId"], CODEX_ID);
+                    assert_eq!(params["includeTurns"], true);
+                    let mut thread = codex_info.clone();
+                    thread["turns"] = json!([{ "id": "historical-turn", "status": "completed", "items": [
+                        { "type": "userMessage", "id": "user", "content": [{ "type": "text", "text": "历史问题" }] },
+                        { "type": "reasoning", "id": "think", "summary": ["历史思考"], "content": [] },
+                        { "type": "commandExecution", "id": "exec", "command": "git status", "cwd": cwd,
+                          "status": "completed", "exitCode": 0, "aggregatedOutput": "clean" },
+                        { "type": "agentMessage", "id": "agent", "text": "历史回答" }
+                    ] }]);
+                    json!({ "thread": thread })
+                }
+                "thread/resume" => {
+                    assert_eq!(params["threadId"], CODEX_ID);
+                    assert_eq!(params["excludeTurns"], true);
+                    json!({ "thread": codex_info, "cwd": cwd, "model": "history-model" })
+                }
+                "turn/start" => {
+                    assert_eq!(params["threadId"], CODEX_ID);
+                    send(
+                        json!({ "id": id, "result": { "turn": { "id": "next-turn", "status": "inProgress" } } }),
+                    );
+                    send(
+                        json!({ "method": "item/completed", "params": { "threadId": CODEX_ID, "turnId": "next-turn",
+                        "item": { "id": "next-item", "type": "agentMessage", "text": "原上下文已恢复" } } }),
+                    );
+                    send(
+                        json!({ "method": "turn/completed", "params": { "threadId": CODEX_ID,
+                        "turn": { "id": "next-turn", "status": "completed" } } }),
+                    );
+                    continue;
+                }
+                "session/close"
+                | "session/set_config_option"
+                | "session/set_mode"
+                | "thread/settings/update"
+                | "thread/unsubscribe" => json!({}),
+                other => panic!("Unexpected fake protocol method: {other}"),
+            };
+            send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        }
     }
 }
