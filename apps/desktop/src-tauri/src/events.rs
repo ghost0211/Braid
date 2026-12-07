@@ -16,6 +16,10 @@ pub(crate) const EVENT_TASK_UPDATED: &str = "braid://task-updated";
 pub(crate) const EVENT_PROVIDER_UPDATED: &str = "braid://provider-updated";
 /// Event name for user notifications (`Notification`).
 pub(crate) const EVENT_NOTIFICATION: &str = "braid://notification";
+/// Event name for scheduled task updates (`ScheduledTask`).
+pub(crate) const EVENT_SCHEDULE_UPDATED: &str = "braid://schedule-updated";
+/// Event name for scheduled task deletions (`String` schedule ID).
+pub(crate) const EVENT_SCHEDULE_DELETED: &str = "braid://schedule-deleted";
 
 /// Spawns a background task forwarding [`BraidCore`] broadcasts to the Tauri frontend.
 pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidCore>) {
@@ -50,6 +54,16 @@ pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidC
                 Ok(CoreEvent::Notification(note)) => {
                     if let Err(err) = app.emit(EVENT_NOTIFICATION, &note) {
                         debug!(error = %err, "Failed to emit braid://notification");
+                    }
+                }
+                Ok(CoreEvent::ScheduleUpdated(schedule)) => {
+                    if let Err(err) = app.emit(EVENT_SCHEDULE_UPDATED, &schedule) {
+                        debug!(error = %err, "Failed to emit braid://schedule-updated");
+                    }
+                }
+                Ok(CoreEvent::ScheduleDeleted(schedule_id)) => {
+                    if let Err(err) = app.emit(EVENT_SCHEDULE_DELETED, &schedule_id) {
+                        debug!(error = %err, "Failed to emit braid://schedule-deleted");
                     }
                 }
                 Err(RecvError::Lagged(skipped)) => {

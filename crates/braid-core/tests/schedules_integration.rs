@@ -1,0 +1,264 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use braid_core::{BraidCore, CoreEvent};
+use braid_protocol::{
+    ApprovalPolicy, CreateScheduleInput, ScheduleNotifyMode, ScheduleRepeatKind, TaskStatus,
+    UpdateSchedulePatch,
+};
+use braid_provider_mock::MockProvider;
+use braid_store::Store;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+async fn wait_for_task_status(
+    core: &BraidCore,
+    rx: &mut tokio::sync::broadcast::Receiver<CoreEvent>,
+    task_id: &str,
+    target: TaskStatus,
+) {
+    if let Ok(task) = core.task_get(task_id).await
+        && task.status == target
+    {
+        return;
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match rx.recv().await {
+                Ok(CoreEvent::TaskUpdated(task)) if task.id == task_id && task.status == target => {
+                    return;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Ok(task) = core.task_get(task_id).await
+                        && task.status == target
+                    {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("event bus closed while waiting for task status");
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for task status");
+}
+
+#[tokio::test]
+async fn background_runner_fires_once_advances_atomically_reuses_chat_and_disables_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open_in(dir.path()).await.unwrap();
+    // Fast poll interval exercises the real background Tokio loop cleanly.
+    let core = BraidCore::with_schedule_poll_interval(store, None, Duration::from_millis(25));
+    core.register_provider(Arc::new(MockProvider::new().with_speed(1000.0)));
+    let mut events = core.subscribe();
+
+    // 1. Background due trigger + auto-disable for `once` schedule.
+    let fire_at = now_ms() + 80;
+    let once_sched = core
+        .schedule_create(CreateScheduleInput {
+            title: Some("一次性背景检查".into()),
+            prompt: "总结当前仓库状态".into(),
+            workspace_id: None,
+            provider: Some("mock".into()),
+            model: None,
+            effort: None,
+            approval_policy: Some(ApprovalPolicy::FullAuto),
+            repeat_kind: ScheduleRepeatKind::Once,
+            time_of_day: None,
+            days_of_week: None,
+            interval_minutes: None,
+            run_at: Some(fire_at),
+            timezone_offset_minutes: 480,
+            enabled: Some(true),
+            notify_mode: Some(ScheduleNotifyMode::All),
+            new_chat_each_run: Some(true),
+        })
+        .await
+        .unwrap();
+    assert_eq!(once_sched.next_run_at, Some(fire_at));
+
+    // Wait for the background Tokio loop to pick up and execute the due `once` task.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let runs = core.schedule_runs(&once_sched.id, None).await.unwrap();
+            if let Some(first) = runs.first()
+                && first.status == "succeeded"
+                && first.task_id.is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background loop should fire due once schedule");
+
+    let refreshed_once = core
+        .schedule_list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == once_sched.id)
+        .unwrap();
+    assert!(!refreshed_once.enabled, "once schedule must auto-disable");
+    assert_eq!(refreshed_once.next_run_at, None);
+    assert_eq!(refreshed_once.last_run_status.as_deref(), Some("succeeded"));
+    let once_runs = core.schedule_runs(&once_sched.id, None).await.unwrap();
+    assert_eq!(once_runs.len(), 1);
+    assert_eq!(once_runs[0].triggered_by, "schedule");
+    let once_task_id = once_runs[0].task_id.clone().unwrap();
+    wait_for_task_status(&core, &mut events, &once_task_id, TaskStatus::Idle).await;
+
+    // 2. Concurrent ticks must not double-fire a repeating schedule, and `new_chat_each_run = false`
+    //    must reuse the same task on the next run.
+    let mut reusable = core
+        .schedule_create(CreateScheduleInput {
+            title: None, // auto-generated from prompt
+            prompt: "持续跟踪依赖更新".into(),
+            workspace_id: None,
+            provider: None, // auto-selects ready MockProvider
+            model: None,
+            effort: None,
+            approval_policy: Some(ApprovalPolicy::FullAuto),
+            repeat_kind: ScheduleRepeatKind::IntervalMinutes,
+            time_of_day: None,
+            days_of_week: None,
+            interval_minutes: Some(15),
+            run_at: None,
+            timezone_offset_minutes: 480,
+            enabled: Some(true),
+            notify_mode: Some(ScheduleNotifyMode::Important),
+            new_chat_each_run: Some(false),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reusable.title, "持续跟踪依赖更新");
+    assert!(reusable.next_run_at.unwrap() > 0);
+
+    // Force due timestamp in store so we can race two concurrent `schedule_tick_at` calls.
+    let due_ts = now_ms() - 10;
+    reusable.next_run_at = Some(due_ts);
+    core.store().schedules().update(&reusable).await.unwrap();
+
+    let (a, b) = tokio::join!(
+        core.schedule_tick_at(due_ts + 5),
+        core.schedule_tick_at(due_ts + 5)
+    );
+    assert_eq!(
+        a.unwrap() + b.unwrap(),
+        1,
+        "concurrent ticks must fire at most once"
+    );
+
+    let runs_after_first = core.schedule_runs(&reusable.id, None).await.unwrap();
+    assert_eq!(runs_after_first.len(), 1);
+    let first_task_id = runs_after_first[0].task_id.clone().unwrap();
+    wait_for_task_status(&core, &mut events, &first_task_id, TaskStatus::Idle).await;
+
+    let after_first = core
+        .schedule_list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == reusable.id)
+        .unwrap();
+    assert!(
+        after_first.next_run_at.unwrap() > due_ts + 5,
+        "next_run_at must advance strictly past trigger time"
+    );
+    let advanced_next_run = after_first.next_run_at.unwrap();
+
+    // 3. Manual `schedule_run_now` reuses `first_task_id` and preserves `next_run_at`.
+    let manual_run = core.schedule_run_now(&reusable.id).await.unwrap();
+    assert_eq!(manual_run.triggered_by, "manual");
+    assert_eq!(manual_run.status, "succeeded");
+    assert_eq!(
+        manual_run.task_id.as_deref(),
+        Some(first_task_id.as_str()),
+        "new_chat_each_run = false must reuse existing unarchived task"
+    );
+    wait_for_task_status(&core, &mut events, &first_task_id, TaskStatus::Idle).await;
+
+    let after_manual = core
+        .schedule_list()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == reusable.id)
+        .unwrap();
+    assert_eq!(
+        after_manual.next_run_at,
+        Some(advanced_next_run),
+        "manual run must not disturb next_run_at cadence"
+    );
+    let turns = core
+        .store()
+        .turns()
+        .list_by_task(&first_task_id)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 2, "reused conversation should have 2 turns");
+
+    // 4. Patch update disables schedule and clears `next_run_at`.
+    let patched = core
+        .schedule_update(
+            &reusable.id,
+            UpdateSchedulePatch {
+                enabled: Some(false),
+                model: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!patched.enabled);
+    assert_eq!(patched.next_run_at, None);
+
+    // 5. Silent notify mode produces no schedule notification events.
+    let silent = core
+        .schedule_create(CreateScheduleInput {
+            title: Some("静默任务".into()),
+            prompt: "静默执行检查".into(),
+            workspace_id: None,
+            provider: Some("mock".into()),
+            model: None,
+            effort: None,
+            approval_policy: Some(ApprovalPolicy::FullAuto),
+            repeat_kind: ScheduleRepeatKind::Daily,
+            time_of_day: Some("23:55".into()),
+            days_of_week: None,
+            interval_minutes: None,
+            run_at: None,
+            timezone_offset_minutes: 480,
+            enabled: Some(true),
+            notify_mode: Some(ScheduleNotifyMode::Silent),
+            new_chat_each_run: Some(true),
+        })
+        .await
+        .unwrap();
+    let mut silent_rx = core.subscribe();
+    let silent_run = core.schedule_run_now(&silent.id).await.unwrap();
+    assert_eq!(silent_run.status, "succeeded");
+    let mut saw_schedule_notice = false;
+    while let Ok(evt) = silent_rx.try_recv() {
+        if let CoreEvent::Notification(note) = evt
+            && note.message.contains("静默任务")
+        {
+            saw_schedule_notice = true;
+        }
+    }
+    assert!(
+        !saw_schedule_notice,
+        "silent schedule must not broadcast notifications"
+    );
+
+    core.shutdown().await;
+}

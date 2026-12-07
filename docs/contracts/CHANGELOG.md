@@ -97,3 +97,24 @@
   - 新增 `ConversationDensity`（`"compact" | "balanced" | "detailed"`，缺省 `"compact"`）。
   - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
   - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。
+
+## v1.9 · 2026-12-07 · WP-61（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加定时任务（Scheduled Tasks）DTO、事件与 CRUD/立即运行 IPC 命令，不修改任何既有类型、字段或命令语义。
+
+- **动机**：配合 Windows 系统托盘后台常驻能力（WP-54）提供周期性与一次性定时任务调度、历史运行追踪与关联会话跳转。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ScheduleRepeatKind`（`"daily" | "weekdays" | "weekly" | "hourly" | "intervalMinutes" | "once"`）
+  - `ScheduleNotifyMode`（`"all" | "important" | "silent"`，默认 `"important"`）
+  - `ScheduledTask`、`ScheduledTaskRun`、`CreateScheduleInput`、`UpdateSchedulePatch`
+- **新增事件（`braid-core` → Tauri → 前端）**：
+  - `CoreEvent::ScheduleUpdated(ScheduledTask)` → `braid://schedule-updated`
+  - `CoreEvent::ScheduleDeleted(String)` → `braid://schedule-deleted`
+- **新增 IPC Commands**：
+  - `schedule_list() -> ScheduledTask[]`
+  - `schedule_create(input: CreateScheduleInput) -> ScheduledTask`
+  - `schedule_update(scheduleId: string, patch: UpdateSchedulePatch) -> ScheduledTask`
+  - `schedule_delete(scheduleId: string) -> ()`
+  - `schedule_run_now(scheduleId: string) -> ScheduledTaskRun`
+  - `schedule_runs(scheduleId: string, limit?: number | null) -> ScheduledTaskRun[]`
+- **影响的工作包**：WP-61、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（迁移 `0006_scheduled_tasks.sql`）、`braid-core`、Tauri 命令/事件桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。

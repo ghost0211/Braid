@@ -3,6 +3,7 @@
 mod db;
 mod events;
 pub mod paths;
+mod schedules;
 mod search;
 mod settings;
 mod ssh_hosts;
@@ -21,6 +22,7 @@ use serde_json::Value;
 use db::Database;
 pub use events::{EventInput, Events};
 pub use paths::DataPaths;
+pub use schedules::Schedules;
 pub use settings::{ProviderConfigs, SettingsRepository};
 pub use ssh_hosts::SshHosts;
 pub use tasks::{TaskRuntimePatch, Tasks};
@@ -130,6 +132,11 @@ impl Store {
     /// Accesses provider-specific JSON settings.
     pub fn provider_configs(&self) -> ProviderConfigs<'_> {
         ProviderConfigs(&self.db)
+    }
+
+    /// Accesses persisted scheduled tasks and execution runs.
+    pub fn schedules(&self) -> Schedules<'_> {
+        Schedules(&self.db)
     }
 }
 
