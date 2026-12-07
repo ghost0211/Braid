@@ -13,12 +13,15 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { useProviderConfigsStore } from "../settings/provider-meta";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
+import { BranchPicker } from "./BranchPicker";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
   alignEffortForModel,
   approvalLabels,
   approvalOptions,
+  useProviderCommands,
   useProviderModels,
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
@@ -42,7 +45,11 @@ export function NewTaskView() {
   const setNewTaskWorkspaceId = useUiStore(
     (state) => state.setNewTaskWorkspaceId,
   );
-  const providers = useProvidersStore((state) => state.providers);
+  const allProviders = useProvidersStore((state) => state.providers);
+  const providerConfigs = useProviderConfigsStore((state) => state.configs);
+  const providers = allProviders.filter(
+    ({ id }) => providerConfigs[id]?.enabled !== false,
+  );
   const settings = useSettingsStore((state) => state.settings);
 
   const workspace =
@@ -58,6 +65,7 @@ export function NewTaskView() {
   const [effort, setEffort] = useState<Effort | null>(null);
   const [approval, setApproval] = useState<ApprovalPolicy>();
   const [worktree, setWorktree] = useState(false);
+  const [baseBranch, setBaseBranch] = useState<string | null>(null);
 
   const ready = providers.filter(({ status }) => status === "ready");
   const provider =
@@ -65,6 +73,10 @@ export function NewTaskView() {
       .map((preferred) => ready.find(({ id }) => id === preferred))
       .find(Boolean) ?? ready[0];
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
+  const { commands, pending: commandsPending } = useProviderCommands(
+    provider?.id,
+    workspace?.id ?? null,
+  );
   const model =
     models.find(({ id }) => id === modelId) ??
     models.find(({ isDefault }) => isDefault) ??
@@ -84,6 +96,7 @@ export function NewTaskView() {
     setProviderId(undefined);
     setModelId(undefined);
     setEffort(null);
+    setBaseBranch(null);
   }
 
   function handleSelectProvider(nextProviderId: string) {
@@ -107,13 +120,17 @@ export function NewTaskView() {
     const before = useUiStore.getState();
     const targetWorkspaceId = workspace?.id ?? "";
     try {
+      const useWorktree = Boolean(
+        worktreeEnabled && workspace?.isGit && worktree,
+      );
       const task = await api.taskCreate({
         workspaceId: targetWorkspaceId,
         provider: provider.id,
         model: model?.id ?? null,
         effort: activeEffort,
         approvalPolicy: policy,
-        useWorktree: Boolean(worktreeEnabled && workspace?.isGit && worktree),
+        useWorktree,
+        baseBranch: useWorktree ? baseBranch : null,
         initialPrompt,
       });
       useTasksStore.getState().upsert(task);
@@ -145,12 +162,14 @@ export function NewTaskView() {
           label="描述任务"
           placeholder={
             workspace
-              ? `在 ${workspace.name} 中工作，@ 引用文件`
-              : "输入任何问题，直接开始自由对话"
+              ? `在 ${workspace.name} 中工作，@ 引用文件，/ 使用命令`
+              : "输入任何问题，/ 使用命令"
           }
           submitLabel="创建并打开任务"
           workspaceId={workspace?.id ?? null}
           imageSupport={provider?.capabilities.images === true}
+          commands={commands}
+          commandsPending={commandsPending}
           draft={draft}
           update={(change) => useDraftsStore.getState().update(draftId, change)}
           disabled={!provider}
@@ -255,12 +274,25 @@ export function NewTaskView() {
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
 
+              {workspace?.isGit && (
+                <BranchPicker
+                  workspace={workspace}
+                  worktree={worktree}
+                  baseBranch={baseBranch}
+                  onBaseBranchChange={setBaseBranch}
+                  disabled={pending}
+                />
+              )}
+
               {worktreeEnabled && workspace?.isGit && (
                 <div className="prompt-worktree">
                   <Switch
                     aria-label="独立 worktree"
                     checked={worktree}
-                    onCheckedChange={setWorktree}
+                    onCheckedChange={(checked) => {
+                      setWorktree(checked);
+                      if (!checked) setBaseBranch(null);
+                    }}
                     disabled={pending}
                   />
                   <span>Worktree</span>

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage};
+use braid_protocol::{
+    ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage, SlashCommand, WorkspaceId,
+};
 use tauri::State;
 
 use crate::state::AppState;
@@ -34,6 +36,18 @@ pub(super) async fn provider_usage(
     provider_id: ProviderId,
 ) -> Result<Option<ProviderUsage>> {
     state.core().provider_usage(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_commands(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+    workspace_id: Option<WorkspaceId>,
+) -> Result<Vec<SlashCommand>> {
+    state
+        .core()
+        .provider_commands(&provider_id, workspace_id.as_deref())
+        .await
 }
 
 #[tauri::command]

@@ -46,6 +46,11 @@ export const tauriApi: BraidApi = {
   providerModels: (providerId, refresh) =>
     invoke("provider_models", { providerId, refresh }),
   providerUsage: (providerId) => invoke("provider_usage", { providerId }),
+  providerCommands: (providerId, workspaceId) =>
+    invoke("provider_commands", {
+      providerId,
+      workspaceId: workspaceId ?? null,
+    }),
   providerConfigGet: (providerId) =>
     invoke("provider_config_get", { providerId }),
   providerConfigSet: (providerId, config) =>
@@ -58,6 +63,10 @@ export const tauriApi: BraidApi = {
     invoke("workspace_open_external", { workspaceId, target }),
   workspaceSearchFiles: (workspaceId, query, limit) =>
     invoke("workspace_search_files", { workspaceId, query, limit }),
+  workspaceGitBranches: (workspaceId) =>
+    invoke("workspace_git_branches", { workspaceId }),
+  workspaceGitCheckout: (workspaceId, branch, create) =>
+    invoke("workspace_git_checkout", { workspaceId, branch, create }),
 
   taskList: (filter) => invoke("task_list", { filter }),
   taskSearch: (query, workspaceId, limit) =>

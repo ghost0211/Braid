@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { SCRATCH_WORKSPACE_ID } from "../../stores/workspaces";
@@ -133,5 +134,49 @@ describe("ConversationHeader minimalist WP-36 layout", () => {
     expect(screen.queryByRole("button", { name: /切换右面板/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /全屏审阅/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /当前分支/ })).toBeNull();
+  });
+
+  test("shows current Git branch badge and summary popover for non-worktree Git project tasks", async () => {
+    const gitStatusSpy = vi.spyOn(api, "gitStatus").mockResolvedValue({
+      branch: "feat/wp45-demo",
+      ahead: 2,
+      behind: 1,
+      changed: 4,
+      untracked: 1,
+      isWorktree: false,
+    });
+    const plainTask = makeTask({
+      id: "task-header-plain-git",
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      diffStats: { files: 1, additions: 5, deletions: 1 },
+    });
+    useTasksStore.getState().upsert(plainTask);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={plainTask.id} />
+      </TooltipProvider>,
+    );
+
+    const trigger = await screen.findByRole("button", {
+      name: "当前分支 feat/wp45-demo",
+    });
+    expect(trigger.textContent).toContain("feat/wp45-demo");
+    expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
+
+    fireEvent.click(trigger);
+    expect(await screen.findByText("当前 Git 分支")).toBeTruthy();
+    expect(screen.getByText("领先 2 · 落后 1")).toBeTruthy();
+    expect(screen.getByText("已修改 4 · 未跟踪 1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看改动" }));
+    await waitFor(() => {
+      expect(useUiStore.getState().rightTab).toBe("changes");
+      expect(useUiStore.getState().rightPanelOpen).toBe(true);
+    });
+
+    gitStatusSpy.mockRestore();
   });
 });

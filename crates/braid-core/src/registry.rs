@@ -1,12 +1,14 @@
 //! Provider registration, capability probing, and TTL-cached model discovery.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use braid_protocol::{
     ModelInfo, ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, ProviderUsage,
+    SlashCommand,
 };
 use futures::future::join_all;
 use parking_lot::RwLock;
@@ -31,13 +33,16 @@ impl<T> CachedEntry<T> {
     }
 }
 
-/// Manages registered [`Provider`] adapters and caches probe/model metadata.
+type CommandsCacheMap = HashMap<(ProviderId, String), CachedEntry<Vec<SlashCommand>>>;
+
+/// Manages registered [`Provider`] adapters and caches probe/model/command metadata.
 pub struct ProviderRegistry {
     providers: RwLock<Vec<(ProviderId, Arc<dyn Provider>)>>,
     disabled: RwLock<HashSet<ProviderId>>,
     config_generation: AtomicU64,
     probe_cache: RwLock<HashMap<ProviderId, CachedEntry<ProviderInfo>>>,
     models_cache: RwLock<HashMap<ProviderId, CachedEntry<Vec<ModelInfo>>>>,
+    commands_cache: RwLock<CommandsCacheMap>,
     events_tx: broadcast::Sender<CoreEvent>,
     cache_ttl: Duration,
 }
@@ -56,6 +61,7 @@ impl ProviderRegistry {
             config_generation: AtomicU64::new(0),
             probe_cache: RwLock::new(HashMap::new()),
             models_cache: RwLock::new(HashMap::new()),
+            commands_cache: RwLock::new(HashMap::new()),
             events_tx,
             cache_ttl,
         }
@@ -210,11 +216,69 @@ impl ProviderRegistry {
         self.config_generation.fetch_add(1, Ordering::Relaxed);
         self.probe_cache.write().remove(provider_id);
         self.models_cache.write().remove(provider_id);
+        self.commands_cache
+            .write()
+            .retain(|(id, _), _| id != provider_id);
     }
 
     fn enabled_generation(&self, provider_id: &str) -> Option<u64> {
         let disabled = self.disabled.read();
         (!disabled.contains(provider_id)).then(|| self.config_generation.load(Ordering::Relaxed))
+    }
+
+    /// Returns available slash commands for `(provider_id, cwd)`, using the 10-minute
+    /// TTL cache and falling back to [`Provider::list_commands`].
+    pub async fn list_commands(
+        &self,
+        provider_id: &str,
+        cwd: Option<&Path>,
+    ) -> Result<Vec<SlashCommand>> {
+        let provider = self.get_registered(provider_id)?;
+        let Some(generation) = self.enabled_generation(provider_id) else {
+            return Ok(Vec::new());
+        };
+        let cwd_key = normalize_cwd_cache_key(cwd);
+        if let Some(cached) = self.fresh_commands(provider_id, &cwd_key) {
+            return Ok(cached);
+        }
+
+        let commands = provider.list_commands(cwd).await;
+        let disabled = self.disabled.read();
+        if disabled.contains(provider_id) {
+            return Ok(Vec::new());
+        }
+        let commands = commands?;
+        if !commands.is_empty() && self.config_generation.load(Ordering::Relaxed) == generation {
+            self.commands_cache.write().insert(
+                (provider_id.to_owned(), cwd_key),
+                CachedEntry {
+                    value: commands.clone(),
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+        Ok(commands)
+    }
+
+    /// Hot-updates the `(provider_id, cwd)` slash-command cache when an active session
+    /// reports [`braid_protocol::TaskEvent::CommandsAvailable`].
+    pub fn update_commands_cache(
+        &self,
+        provider_id: &str,
+        cwd: Option<&Path>,
+        commands: Vec<SlashCommand>,
+    ) {
+        if commands.is_empty() {
+            return;
+        }
+        let cwd_key = normalize_cwd_cache_key(cwd);
+        self.commands_cache.write().insert(
+            (provider_id.to_owned(), cwd_key),
+            CachedEntry {
+                value: commands,
+                fetched_at: Instant::now(),
+            },
+        );
     }
 
     fn fresh_probe(&self, provider_id: &str) -> Option<ProviderInfo> {
@@ -237,6 +301,14 @@ impl ProviderRegistry {
         let cache = self.models_cache.read();
         cache
             .get(provider_id)
+            .filter(|entry| entry.is_fresh(self.cache_ttl))
+            .map(|entry| entry.value.clone())
+    }
+
+    fn fresh_commands(&self, provider_id: &str, cwd_key: &str) -> Option<Vec<SlashCommand>> {
+        let cache = self.commands_cache.read();
+        cache
+            .get(&(provider_id.to_owned(), cwd_key.to_owned()))
             .filter(|entry| entry.is_fresh(self.cache_ttl))
             .map(|entry| entry.value.clone())
     }
@@ -290,5 +362,19 @@ fn disabled_info(provider_id: &str, provider: &dyn Provider) -> ProviderInfo {
             usage: false,
         },
         status_detail: Some("已停用".into()),
+    }
+}
+
+fn normalize_cwd_cache_key(cwd: Option<&Path>) -> String {
+    match cwd {
+        Some(path) => {
+            let trimmed = path.to_string_lossy().trim().to_owned();
+            if cfg!(windows) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                trimmed
+            }
+        }
+        None => String::new(),
     }
 }

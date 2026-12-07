@@ -1,0 +1,404 @@
+import type { GitBranchList, Workspace } from "@braid/protocol-ts";
+import {
+  Check,
+  ChevronLeft,
+  GitBranch,
+  LoaderCircle,
+  Plus,
+  Search,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Popover, Tooltip, toast } from "../../components/ui";
+import { api } from "../../lib/ipc";
+import { promptError } from "./prompt";
+
+export interface BranchPickerProps {
+  workspace: Workspace;
+  worktree: boolean;
+  baseBranch: string | null;
+  onBaseBranchChange: (branch: string | null) => void;
+  disabled?: boolean;
+}
+
+/**
+ * Git branch trigger + floating search/checkout/create-branch popover for NewTaskView.
+ * Visual layout follows `docs/ui/ref-branch-picker.png`, using only `tokens.css` variables.
+ */
+export function BranchPicker({
+  workspace,
+  worktree,
+  baseBranch,
+  onBaseBranchChange,
+  disabled = false,
+}: BranchPickerProps) {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"list" | "create">("list");
+  const [branchList, setBranchList] = useState<GitBranchList | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [search, setSearch] = useState("");
+  const [newBranch, setNewBranch] = useState("");
+  const [error, setError] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const createInputRef = useRef<HTMLInputElement>(null);
+  const latestWorkspaceIdRef = useRef(workspace.id);
+  latestWorkspaceIdRef.current = workspace.id;
+
+  const loadBranches = useCallback(async (workspaceId: string) => {
+    setLoading(true);
+    try {
+      const next = await api.workspaceGitBranches(workspaceId);
+      if (latestWorkspaceIdRef.current !== workspaceId) return;
+      setBranchList(next);
+      setError("");
+    } catch (failure) {
+      if (latestWorkspaceIdRef.current !== workspaceId) return;
+      setError(promptError(failure));
+    } finally {
+      if (latestWorkspaceIdRef.current === workspaceId) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    setBranchList(null);
+    setOpen(false);
+    setMode("list");
+    setSearch("");
+    setNewBranch("");
+    setError("");
+    void loadBranches(workspace.id);
+  }, [workspace.id, loadBranches]);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = window.requestAnimationFrame(() => {
+      if (mode === "create") {
+        createInputRef.current?.focus();
+      } else {
+        searchInputRef.current?.focus();
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, mode]);
+
+  const currentBranch = branchList?.current ?? null;
+  const detachedLabel = branchList?.detachedHead
+    ? `HEAD@${branchList.detachedHead}`
+    : null;
+  const effectiveBranch = worktree
+    ? (baseBranch ?? currentBranch ?? detachedLabel)
+    : (currentBranch ?? detachedLabel);
+  const displayLabel = effectiveBranch ?? (loading ? "…" : "HEAD");
+
+  const filteredBranches = (branchList?.branches ?? []).filter((branch) => {
+    const q = search.trim().toLowerCase();
+    return !q || branch.toLowerCase().includes(q);
+  });
+
+  function handleOpenChange(nextOpen: boolean) {
+    setOpen(nextOpen);
+    if (nextOpen) {
+      setMode("list");
+      setSearch("");
+      setError("");
+      void loadBranches(workspace.id);
+    } else {
+      setMode("list");
+      setError("");
+    }
+  }
+
+  async function handleSelectBranch(branch: string) {
+    if (submitting) return;
+    setError("");
+
+    if (worktree) {
+      onBaseBranchChange(branch);
+      setOpen(false);
+      toast(`Worktree 将基于分支 ${branch} 创建`, "info");
+      return;
+    }
+
+    if (branch === branchList?.current) {
+      setOpen(false);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const updated = await api.workspaceGitCheckout(
+        workspace.id,
+        branch,
+        false,
+      );
+      if (latestWorkspaceIdRef.current !== workspace.id) return;
+      setBranchList(updated);
+      setOpen(false);
+      toast(`已切换到分支 ${branch}`);
+    } catch (failure) {
+      if (latestWorkspaceIdRef.current !== workspace.id) return;
+      const msg = promptError(failure);
+      setError(msg);
+      toast(`切换分支失败：${msg}`, "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCreateBranch() {
+    const trimmed = newBranch.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const updated = await api.workspaceGitCheckout(
+        workspace.id,
+        trimmed,
+        true,
+      );
+      if (latestWorkspaceIdRef.current !== workspace.id) return;
+      setBranchList(updated);
+      if (worktree) {
+        onBaseBranchChange(trimmed);
+      }
+      setNewBranch("");
+      setMode("list");
+      setOpen(false);
+      toast(
+        worktree
+          ? `已创建并检出分支 ${trimmed}（设为 Worktree 基线）`
+          : `已创建并检出分支 ${trimmed}`,
+      );
+    } catch (failure) {
+      if (latestWorkspaceIdRef.current !== workspace.id) return;
+      const msg = promptError(failure);
+      setError(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const tooltipContent = worktree
+    ? `Worktree 将基于 ${displayLabel} 创建（点击选择基线分支或新建分支）`
+    : branchList?.isDirty
+      ? `当前分支 ${displayLabel}（工作区有未提交改动）`
+      : `当前分支 ${displayLabel}（点击切换或新建分支）`;
+
+  return (
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
+      <Tooltip content={tooltipContent} side="top">
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className="prompt-ghost-trigger prompt-branch-trigger"
+            data-worktree-base={worktree ? "true" : undefined}
+            aria-label={`选择分支，当前 ${displayLabel}`}
+            disabled={disabled}
+          >
+            <GitBranch size={13} aria-hidden="true" />
+            <span className="prompt-branch-label">{displayLabel}</span>
+            {branchList?.isDirty && !worktree && (
+              <span className="prompt-branch-dirty-dot" aria-hidden="true" />
+            )}
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
+
+      <Popover.Content
+        align="start"
+        side="top"
+        sideOffset={8}
+        className="branch-picker-popover"
+        onEscapeKeyDown={(event) => {
+          if (mode === "create") {
+            event.preventDefault();
+            setMode("list");
+            setError("");
+          }
+        }}
+      >
+        {mode === "list" ? (
+          <div className="branch-picker-panel">
+            <div className="branch-picker-search-row">
+              <Search
+                size={14}
+                className="branch-picker-search-icon"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                className="branch-picker-search-input"
+                placeholder={`搜索 ${workspace.name} 分支`}
+                aria-label={`搜索 ${workspace.name} 分支`}
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                disabled={submitting}
+              />
+              {(loading || submitting) && (
+                <LoaderCircle
+                  size={13}
+                  className="branch-picker-spinner"
+                  aria-hidden="true"
+                />
+              )}
+            </div>
+
+            {worktree && (
+              <div className="branch-picker-worktree-hint" role="status">
+                Worktree 将基于 <code>{displayLabel}</code> 创建
+              </div>
+            )}
+
+            <div className="branch-picker-section-title">
+              {worktree ? "选择基线分支" : "分支"}
+            </div>
+
+            <div
+              className="branch-picker-list"
+              role="listbox"
+              aria-label="本地分支"
+            >
+              {filteredBranches.length > 0 ? (
+                filteredBranches.map((branch) => {
+                  const isActive = worktree
+                    ? branch === (baseBranch ?? currentBranch)
+                    : branch === currentBranch;
+                  return (
+                    <button
+                      key={branch}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      className="branch-picker-option"
+                      data-active={isActive || undefined}
+                      disabled={submitting}
+                      onClick={() => void handleSelectBranch(branch)}
+                    >
+                      <GitBranch
+                        size={13}
+                        className="branch-picker-option-icon"
+                        aria-hidden="true"
+                      />
+                      <span className="branch-picker-option-name">
+                        {branch}
+                      </span>
+                      {worktree && branch === currentBranch && !isActive && (
+                        <span className="branch-picker-option-tag">当前</span>
+                      )}
+                      {isActive && (
+                        <Check
+                          size={14}
+                          className="branch-picker-check"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })
+              ) : (
+                <div className="branch-picker-empty" role="status">
+                  {loading ? "正在加载分支…" : "没有匹配的本地分支"}
+                </div>
+              )}
+            </div>
+
+            {error && (
+              <div className="branch-picker-error" role="alert">
+                {error}
+              </div>
+            )}
+
+            <div className="branch-picker-footer">
+              <button
+                type="button"
+                className="branch-picker-create-trigger"
+                disabled={submitting}
+                onClick={() => {
+                  setError("");
+                  setMode("create");
+                }}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>创建并检出新分支…</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="branch-picker-create-panel">
+            <div className="branch-picker-create-head">
+              <button
+                type="button"
+                className="composer-model-back"
+                disabled={submitting}
+                onClick={() => {
+                  setMode("list");
+                  setError("");
+                }}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+                <span>返回</span>
+              </button>
+              <span className="branch-picker-create-title">
+                创建并检出新分支
+              </span>
+            </div>
+
+            <div className="branch-picker-create-body">
+              <input
+                ref={createInputRef}
+                type="text"
+                className="branch-picker-create-input"
+                placeholder="输入新分支名，如 feat/login"
+                aria-label="新分支名称"
+                value={newBranch}
+                disabled={submitting}
+                onChange={(event) => {
+                  setNewBranch(event.target.value);
+                  if (error) setError("");
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void handleCreateBranch();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setMode("list");
+                    setError("");
+                  }
+                }}
+              />
+              {error && (
+                <div className="branch-picker-error" role="alert">
+                  {error}
+                </div>
+              )}
+              <div className="branch-picker-create-actions">
+                <Button
+                  variant="ghost"
+                  disabled={submitting}
+                  onClick={() => {
+                    setMode("list");
+                    setError("");
+                  }}
+                >
+                  取消
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!newBranch.trim() || submitting}
+                  onClick={() => void handleCreateBranch()}
+                >
+                  {submitting ? "创建中…" : "创建并检出"}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Popover.Content>
+    </Popover.Root>
+  );
+}

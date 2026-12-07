@@ -1,6 +1,7 @@
 //! Generic [`AcpProvider`] and [`AcpFlavor`] abstraction implementing
 //! [`braid_core::provider::Provider`] and [`braid_core::provider::ProviderSession`].
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -9,8 +10,8 @@ use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage, StopReason,
-    TaskEvent, TurnId,
+    ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage, SlashCommand,
+    StopReason, TaskEvent, TurnId,
 };
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -18,8 +19,8 @@ use tracing::{debug, warn};
 use crate::error::AcpError;
 use crate::mapper::{AcpMapper, build_session_started_event, map_prompt_result};
 use crate::pool::{
-    AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, ConnectionLease, ExtraMapperFn,
-    ProcessMode, SessionState,
+    AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, CommandsCallbackFn, ConnectionLease,
+    ExtraMapperFn, ProcessMode, SessionState,
 };
 use crate::types::{AcpContentBlock, PromptParams, PromptResult};
 
@@ -53,6 +54,20 @@ pub trait AcpFlavor: Send + Sync + 'static {
 
     /// Lists models offered by this provider.
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+
+    /// Lists slash commands offered by this provider for an optional workspace
+    /// working directory.
+    async fn list_commands(
+        &self,
+        _pool: &AcpProcessPool,
+        _cwd: Option<&Path>,
+    ) -> Result<Vec<SlashCommand>> {
+        Ok(Vec::new())
+    }
+
+    /// Invoked whenever any live session receives `available_commands_update`,
+    /// allowing flavors to hot-update their command cache.
+    fn on_commands_available(&self, _cwd: Option<&Path>, _commands: &[SlashCommand]) {}
 
     /// Optionally reports account/quota usage for this provider.
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
@@ -146,6 +161,13 @@ impl<F: AcpFlavor> AcpProvider<F> {
         let flavor = Arc::clone(&self.flavor);
         Arc::new(move |update: &Value| flavor.extra_mapping(update))
     }
+
+    fn commands_callback_fn(&self, cwd: PathBuf) -> CommandsCallbackFn {
+        let flavor = Arc::clone(&self.flavor);
+        Arc::new(move |commands: &[SlashCommand]| {
+            flavor.on_commands_available(Some(cwd.as_path()), commands);
+        })
+    }
 }
 
 #[async_trait]
@@ -164,6 +186,10 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         self.flavor.list_models().await
+    }
+
+    async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
+        self.flavor.list_commands(&self.pool, cwd).await
     }
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
@@ -202,6 +228,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             mapper,
             current_turn_id: None,
             extra_mapper: self.extra_mapper_fn(),
+            on_commands_available: Some(self.commands_callback_fn(spec.cwd.clone())),
             buffering_startup: true,
             startup_buffer: Vec::new(),
             suppressing_load_replay: false,
@@ -285,6 +312,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             mapper: AcpMapper::new(&spec.cwd),
             current_turn_id: None,
             extra_mapper: self.extra_mapper_fn(),
+            on_commands_available: Some(self.commands_callback_fn(spec.cwd.clone())),
             buffering_startup: true,
             startup_buffer: Vec::new(),
             suppressing_load_replay: !can_resume && can_load,

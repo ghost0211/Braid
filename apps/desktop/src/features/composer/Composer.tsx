@@ -1,4 +1,4 @@
-import type { Effort, ModelInfo, Task } from "@braid/protocol-ts";
+import type { Effort, ModelInfo, SlashCommand, Task } from "@braid/protocol-ts";
 import { Clock3, Pencil, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, IconButton, Tooltip, toast } from "../../components/ui";
@@ -19,6 +19,7 @@ import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
   alignEffortForModel,
   approvalLabels,
+  useProviderCommands,
   useProviderModels,
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
@@ -28,7 +29,7 @@ interface QueueEditorProps {
   item: QueuedPrompt;
   task: Task;
   imageSupport: boolean;
-  commands: ReturnType<typeof useAvailableCommands>;
+  commands: readonly SlashCommand[];
 }
 
 function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
@@ -66,7 +67,16 @@ function TaskComposer({ task }: { task: Task }) {
   const draft = useDraftsStore((state) => state.drafts[task.id] ?? emptyDraft);
   const queue = useQueueStore((state) => state.queues[task.id]);
   const imageSupport = provider?.capabilities.images === true;
-  const commands = useAvailableCommands(task.id);
+  const isScratch = isScratchWorkspace(task.workspaceId);
+  const liveCommands = useAvailableCommands(task.id);
+  const { commands: fallbackCommands, pending: fallbackCommandsPending } =
+    useProviderCommands(
+      task.provider,
+      isScratch ? null : task.workspaceId,
+      liveCommands.length === 0,
+    );
+  const commands = liveCommands.length > 0 ? liveCommands : fallbackCommands;
+  const commandsPending = liveCommands.length === 0 && fallbackCommandsPending;
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
   const [changingModel, setChangingModel] = useState(false);
@@ -77,7 +87,6 @@ function TaskComposer({ task }: { task: Task }) {
   const canSend = canPrompt(task.status);
   const running = !canSend && task.status !== "failed";
   const editable = !task.archived && task.status !== "failed";
-  const isScratch = isScratchWorkspace(task.workspaceId);
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&
@@ -237,6 +246,7 @@ function TaskComposer({ task }: { task: Task }) {
         workspaceId={isScratch ? null : task.workspaceId}
         imageSupport={imageSupport}
         commands={commands}
+        commandsPending={commandsPending}
         disabled={!editable || changingModel}
         onSubmit={submit}
         onStop={

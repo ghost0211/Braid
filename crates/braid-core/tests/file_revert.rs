@@ -293,6 +293,7 @@ async fn file_revert_rejects_active_tasks_with_conflict() {
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("运行中回滚校验".into()),
             initial_prompt: text_prompt("keep running"),
         })
@@ -340,6 +341,7 @@ async fn file_revert_rejects_active_tasks_with_conflict() {
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("审批中回滚校验".into()),
             initial_prompt: text_prompt("/mock permission"),
         })
@@ -393,6 +395,7 @@ async fn file_revert_restores_modified_deleted_renamed_deletes_added_and_emits_n
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("按文件回滚完整校验".into()),
             initial_prompt: text_prompt("/mock tool-heavy"),
         })

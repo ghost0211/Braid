@@ -1,4 +1,4 @@
-import type { ModeInfo, Task } from "@braid/protocol-ts";
+import type { GitStatus, ModeInfo, Task } from "@braid/protocol-ts";
 import {
   Check,
   Copy,
@@ -84,9 +84,35 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
+  const [branchOpen, setBranchOpen] = useState(false);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [busy, setBusy] = useState<"stop" | "delete" | "title" | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleEditingRef = useRef(false);
+
+  const plainGitTaskId =
+    task && !isScratchWorkspace(task.workspaceId) && !task.worktree
+      ? task.id
+      : null;
+
+  useEffect(() => {
+    if (!plainGitTaskId) {
+      setGitStatus(null);
+      return;
+    }
+    let active = true;
+    void api.gitStatus(plainGitTaskId).then(
+      (status) => {
+        if (active) setGitStatus(status);
+      },
+      () => {
+        if (active) setGitStatus(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [plainGitTaskId]);
 
   useEffect(() => {
     if (!editingTitle) return;
@@ -291,6 +317,80 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                   }}
                 >
                   合并与管理
+                </Button>
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+        )}
+
+        {!isScratch && !task.worktree && gitStatus?.branch && (
+          <Popover.Root
+            open={branchOpen}
+            onOpenChange={(nextOpen) => {
+              setBranchOpen(nextOpen);
+              if (nextOpen && plainGitTaskId) {
+                void api.gitStatus(plainGitTaskId).then(setGitStatus, () => {});
+              }
+            }}
+          >
+            <Tooltip content={`当前 Git 分支 ${gitStatus.branch}`}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  className="conversation-worktree-link"
+                  aria-label={`当前分支 ${gitStatus.branch}`}
+                >
+                  <GitBranch size={12} aria-hidden="true" />
+                  <span>{gitStatus.branch}</span>
+                </button>
+              </Popover.Trigger>
+            </Tooltip>
+            <Popover.Content
+              align="start"
+              className="conversation-worktree-pop"
+            >
+              <div className="conversation-worktree-pop-title">
+                当前 Git 分支
+              </div>
+              <dl className="conversation-worktree-pop-list">
+                <div>
+                  <dt>分支</dt>
+                  <dd>
+                    <code>{gitStatus.branch}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>提交偏移</dt>
+                  <dd>
+                    {gitStatus.ahead > 0 || gitStatus.behind > 0
+                      ? `领先 ${gitStatus.ahead} · 落后 ${gitStatus.behind}`
+                      : "无未同步提交偏移"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>工作区状态</dt>
+                  <dd>
+                    {gitStatus.changed + gitStatus.untracked > 0
+                      ? `已修改 ${gitStatus.changed} · 未跟踪 ${gitStatus.untracked}`
+                      : "工作区干净"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>工作目录</dt>
+                  <dd>
+                    <code>{task.cwd}</code>
+                  </dd>
+                </div>
+              </dl>
+              <div className="conversation-worktree-pop-actions">
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    useUiStore.getState().openRightPanel("changes");
+                    setBranchOpen(false);
+                  }}
+                >
+                  查看改动
                 </Button>
               </div>
             </Popover.Content>

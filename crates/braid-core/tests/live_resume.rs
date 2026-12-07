@@ -214,6 +214,7 @@ async fn live_force_kill_restart_recovers_and_resumes_agy_and_codex() {
                 effort: Some(Effort::Low),
                 approval_policy: ApprovalPolicy::Ask,
                 use_worktree: false,
+                base_branch: None,
                 title: Some("Live Resume agy".into()),
                 initial_prompt: text_prompt(
                     "Do not use any tools. Remember the project tag ORBIT77 for this test and reply with only OK.",
@@ -227,6 +228,7 @@ async fn live_force_kill_restart_recovers_and_resumes_agy_and_codex() {
                 effort: Some(Effort::Low),
                 approval_policy: ApprovalPolicy::Ask,
                 use_worktree: false,
+                base_branch: None,
                 title: Some("Live Resume codex".into()),
                 initial_prompt: text_prompt(
                     "Do not use any tools. Remember the project tag QUARTZ88 for this test and reply with only OK.",
@@ -417,6 +419,7 @@ async fn live_manual_kill_codex_process_marks_failed_and_retry_recovers_context(
             effort: Some(Effort::Low),
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("Live Kill & Retry Codex".into()),
             initial_prompt: text_prompt(
                 "Do not use any tools. Remember the project tag COBALT66 for this test and reply with only OK.",

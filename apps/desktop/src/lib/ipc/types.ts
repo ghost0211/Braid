@@ -7,6 +7,7 @@ import type {
   FileDiff,
   FileDiffSummary,
   FileReadResult,
+  GitBranchList,
   GitStatus,
   MergeStrategy,
   ModelInfo,
@@ -18,6 +19,7 @@ import type {
   ProviderUsage,
   SearchHit,
   Settings,
+  SlashCommand,
   Task,
   TaskEventEnvelope,
   TaskFilter,
@@ -48,6 +50,10 @@ export interface BraidApi {
     refresh?: boolean,
   ): Promise<ModelInfo[]>;
   providerUsage(providerId: ProviderId): Promise<ProviderUsage | null>;
+  providerCommands(
+    providerId: ProviderId,
+    workspaceId?: WorkspaceId | null,
+  ): Promise<SlashCommand[]>;
   providerConfigGet(providerId: ProviderId): Promise<ProviderConfig>;
   providerConfigSet(
     providerId: ProviderId,
@@ -66,6 +72,12 @@ export interface BraidApi {
     query: string,
     limit: number,
   ): Promise<string[]>;
+  workspaceGitBranches(workspaceId: WorkspaceId): Promise<GitBranchList>;
+  workspaceGitCheckout(
+    workspaceId: WorkspaceId,
+    branch: string,
+    create: boolean,
+  ): Promise<GitBranchList>;
 
   taskList(filter?: TaskFilter): Promise<Task[]>;
   taskSearch(

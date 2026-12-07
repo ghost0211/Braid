@@ -9,6 +9,7 @@ import type {
   FileDiff,
   FileDiffSummary,
   FileReadResult,
+  GitBranchList,
   GitStatus,
   MergeStrategy,
   Notification,
@@ -378,6 +379,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const workspaceFiles = new Map<string, string[]>(
     Object.entries(seed.workspaceFiles),
   );
+  const workspaceBranches = new Map<WorkspaceId, GitBranchList>(
+    Object.entries(seed.workspaceBranches).map(([wsId, info]) => [
+      wsId,
+      structuredClone(info),
+    ]),
+  );
   const fileContents = new Map(Object.entries(seed.fileContents));
   const tasks = new Map<TaskId, Task>(
     seed.tasks.map((task) => [task.id, task]),
@@ -659,7 +666,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     });
     emitTaskEvent(task, null, {
       type: "commandsAvailable",
-      commands: structuredClone(seed.commands),
+      commands: structuredClone(
+        seed.commandsByProvider[task.provider] ?? seed.commands,
+      ),
     });
   }
 
@@ -1013,6 +1022,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(seed.usageByProvider[providerId] ?? null);
     },
 
+    providerCommands: async (providerId, _workspaceId) => {
+      if (!providers.has(providerId)) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      return structuredClone(
+        seed.commandsByProvider[providerId] ?? seed.commands,
+      );
+    },
+
     providerConfigGet: async (providerId) => {
       const id = providerId.trim();
       if (id.length === 0) {
@@ -1062,6 +1080,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       };
       workspaces.set(ws.id, ws);
       workspaceFiles.set(ws.id, ["README.md", "package.json"]);
+      workspaceBranches.set(ws.id, {
+        current: "main",
+        detachedHead: null,
+        branches: ["main"],
+        isDirty: false,
+      });
       return structuredClone(ws);
     },
 
@@ -1075,6 +1099,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       requireWorkspace(workspaceId);
       workspaces.delete(workspaceId);
       workspaceFiles.delete(workspaceId);
+      workspaceBranches.delete(workspaceId);
       for (const [taskId, task] of tasks.entries()) {
         if (task.workspaceId === workspaceId) {
           await mockApi.taskDelete(taskId);
@@ -1107,6 +1132,86 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return allFiles
         .filter((filePath) => filePath.toLowerCase().includes(needle))
         .slice(0, max);
+    },
+
+    workspaceGitBranches: async (workspaceId) => {
+      const ws = requireWorkspace(workspaceId);
+      if (!ws.isGit) {
+        throw makeError(
+          "conflict",
+          `工作区 '${ws.name}' 不是 Git 仓库，无法读取分支列表。`,
+        );
+      }
+      const existing = workspaceBranches.get(workspaceId) ?? {
+        current: "main",
+        detachedHead: null,
+        branches: ["main"],
+        isDirty: false,
+      };
+      workspaceBranches.set(workspaceId, existing);
+      return structuredClone(existing);
+    },
+
+    workspaceGitCheckout: async (workspaceId, branch, create) => {
+      const ws = requireWorkspace(workspaceId);
+      if (!ws.isGit) {
+        throw makeError(
+          "conflict",
+          `工作区 '${ws.name}' 不是 Git 仓库，无法切换分支。`,
+        );
+      }
+      const trimmed = branch.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed !== branch ||
+        trimmed.startsWith("-") ||
+        /[\s~^:?*[\]\\]/.test(trimmed) ||
+        trimmed.includes("..")
+      ) {
+        throw makeError("conflict", `无效的 Git 分支名：'${branch}'`);
+      }
+      const runningTask = [...tasks.values()].find(
+        (t) =>
+          t.workspaceId === workspaceId &&
+          t.worktree === null &&
+          activeTurns.has(t.id),
+      );
+      if (runningTask) {
+        throw makeError(
+          "conflict",
+          `工作区 '${ws.name}' 当前有运行中的非 worktree 任务（${runningTask.title}），请等待任务结束后再切换分支。`,
+        );
+      }
+      const state = workspaceBranches.get(workspaceId) ?? {
+        current: "main",
+        detachedHead: null,
+        branches: ["main"],
+        isDirty: false,
+      };
+      const exists = state.branches.includes(trimmed);
+      if (create) {
+        if (exists) {
+          throw makeError(
+            "conflict",
+            `分支 '${trimmed}' 已存在，请更换分支名或直接切换。`,
+          );
+        }
+        state.branches = [trimmed, ...state.branches];
+        state.current = trimmed;
+        state.detachedHead = null;
+      } else {
+        if (!exists) {
+          throw makeError("not_found", `本地分支 '${trimmed}' 不存在。`);
+        }
+        state.branches = [
+          trimmed,
+          ...state.branches.filter((item) => item !== trimmed),
+        ];
+        state.current = trimmed;
+        state.detachedHead = null;
+      }
+      workspaceBranches.set(workspaceId, state);
+      return structuredClone(state);
     },
 
     taskSearch: async (query, workspaceId, limit) =>
@@ -1175,12 +1280,14 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           ? firstText.text.text.trim().slice(0, 40) || "新任务"
           : "新任务";
       const slug = id.slice(-8).toLowerCase();
+      const currentWsBranch = workspaceBranches.get(ws.id)?.current ?? "main";
+      const resolvedBaseBranch = input.baseBranch?.trim() || currentWsBranch;
       const worktree =
         !isScratch && input.useWorktree
           ? {
               path: `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
               branch: `braid/task-${slug}`,
-              baseBranch: "main",
+              baseBranch: resolvedBaseBranch,
               baseCommit: "a1b2c3d4",
             }
           : null;
@@ -1406,8 +1513,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const summaries = store?.summaries ?? [];
       const untracked = summaries.filter((s) => s.change === "added").length;
       const changed = summaries.length - untracked;
+      const wsBranch =
+        workspaceBranches.get(task.workspaceId)?.current ?? "main";
       return {
-        branch: task.worktree?.branch ?? "main",
+        branch: task.worktree?.branch ?? wsBranch,
         ahead: task.worktree ? 1 : 0,
         behind: 0,
         changed,

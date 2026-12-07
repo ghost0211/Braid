@@ -141,7 +141,12 @@ impl SessionManager {
             let title_hint = explicit_title.as_deref().or(fallback_title.as_deref());
             let prepared = self
                 .worktrees
-                .prepare_for_task(&workspace, &task_id, title_hint)
+                .prepare_for_task(
+                    &workspace,
+                    &task_id,
+                    title_hint,
+                    input.base_branch.as_deref(),
+                )
                 .await?;
             (prepared.cwd, Some(prepared.info))
         } else {

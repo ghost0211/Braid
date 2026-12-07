@@ -4,9 +4,12 @@ import type {
   ModelInfo,
   ProviderId,
   ProviderInfo,
+  SlashCommand,
+  WorkspaceId,
 } from "@braid/protocol-ts";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
+import { isScratchWorkspace } from "../../stores/workspaces";
 
 export const effortLabels: Record<Effort, string> = {
   low: "低",
@@ -102,4 +105,74 @@ export function useProviderModels(providerId?: ProviderId) {
         : emptyModels,
     failed: result?.providerId === providerId && result?.failed,
   };
+}
+
+const emptyCommands: readonly SlashCommand[] = [];
+const COMMANDS_CACHE_TTL_MS = 5 * 60 * 1000;
+const commandsCache = new Map<
+  string,
+  { commands: SlashCommand[]; fetchedAt: number }
+>();
+
+/** Clears the lightweight frontend command cache (useful for tests). */
+export function clearProviderCommandsCache() {
+  commandsCache.clear();
+}
+
+export function useProviderCommands(
+  providerId?: ProviderId,
+  workspaceId?: WorkspaceId | null,
+  enabled = true,
+) {
+  const normalizedWorkspaceId =
+    workspaceId && !isScratchWorkspace(workspaceId) ? workspaceId : undefined;
+  const cacheKey = providerId
+    ? `${providerId}::${normalizedWorkspaceId ?? ""}`
+    : null;
+
+  const cached = cacheKey && enabled ? commandsCache.get(cacheKey) : undefined;
+  const cachedFresh =
+    cached && Date.now() - cached.fetchedAt < COMMANDS_CACHE_TTL_MS
+      ? cached.commands
+      : undefined;
+
+  const [state, setState] = useState<{
+    key: string;
+    commands: readonly SlashCommand[];
+  }>();
+
+  useEffect(() => {
+    if (!enabled || !providerId || !cacheKey) return;
+    const hit = commandsCache.get(cacheKey);
+    if (hit && Date.now() - hit.fetchedAt < COMMANDS_CACHE_TTL_MS) {
+      setState({ key: cacheKey, commands: hit.commands });
+      return;
+    }
+
+    let active = true;
+    void api.providerCommands(providerId, normalizedWorkspaceId).then(
+      (commands) => {
+        if (!active) return;
+        commandsCache.set(cacheKey, { commands, fetchedAt: Date.now() });
+        setState({ key: cacheKey, commands });
+      },
+      () => {
+        if (active) setState({ key: cacheKey, commands: emptyCommands });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [enabled, providerId, normalizedWorkspaceId, cacheKey]);
+
+  if (!enabled || !cacheKey) {
+    return { commands: emptyCommands, pending: false };
+  }
+  if (state?.key === cacheKey) {
+    return { commands: state.commands, pending: false };
+  }
+  if (cachedFresh) {
+    return { commands: cachedFresh, pending: false };
+  }
+  return { commands: emptyCommands, pending: true };
 }

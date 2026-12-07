@@ -67,12 +67,13 @@ impl WorktreeService {
     }
 
     /// Allocates and checks out a dedicated Git worktree and `braid/<task-slug>` branch
-    /// for a new task under `workspace`.
+    /// for a new task under `workspace`, optionally starting from `base_branch` (defaults to `"HEAD"`).
     pub async fn prepare_for_task(
         &self,
         workspace: &Workspace,
         task_id: &str,
         title_hint: Option<&str>,
+        base_branch: Option<&str>,
     ) -> Result<PreparedWorktree> {
         let git = self.require_git()?;
         let ws_path = Path::new(&workspace.path);
@@ -87,6 +88,16 @@ impl WorktreeService {
         }
 
         let repo_root = git.repo_root(ws_path).await.map_err(map_git_error)?;
+        let base_ref = base_branch
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .unwrap_or("HEAD");
+        if base_ref != "HEAD" {
+            git.verify_base_ref(&repo_root, base_ref)
+                .await
+                .map_err(map_git_error)?;
+        }
+
         let canonical_repo = canonical_clean(&repo_root).await;
         let canonical_ws = canonical_clean(ws_path).await;
         let relative_subdir = relative_subdir(&canonical_ws, &canonical_repo);
@@ -97,7 +108,7 @@ impl WorktreeService {
         let branch = format!("braid/{slug}");
 
         let info = git
-            .worktree_add(&repo_root, &worktree_path, &branch, "HEAD")
+            .worktree_add(&repo_root, &worktree_path, &branch, base_ref)
             .await
             .map_err(map_git_error)?;
 

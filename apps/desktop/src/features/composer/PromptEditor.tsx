@@ -44,6 +44,7 @@ interface PromptEditorProps {
   workspaceId: WorkspaceId | null;
   imageSupport: boolean;
   commands?: readonly SlashCommand[];
+  commandsPending?: boolean;
   kind: "task" | "new" | "edit";
   label: string;
   placeholder?: string;
@@ -69,6 +70,7 @@ export function PromptEditor({
   workspaceId,
   imageSupport,
   commands = noCommands,
+  commandsPending = false,
   kind,
   label,
   placeholder,
@@ -106,10 +108,15 @@ export function PromptEditor({
     trigger,
     commands,
   );
+  const effectivePending =
+    trigger?.kind === "command"
+      ? Boolean(commandsPending && commands.length === 0)
+      : pending;
   const expanded = Boolean(
     trigger &&
       ((trigger.kind === "file" && !isScratch) ||
-        (trigger.kind === "command" && commands.length > 0)),
+        (trigger.kind === "command" &&
+          (commands.length > 0 || commandsPending))),
   );
   const selected = options[highlight] ? highlight : 0;
   const mentions = findFileMentions(draft.text).filter(
@@ -290,7 +297,7 @@ export function PromptEditor({
         setHighlight((selected + step + options.length) % options.length);
         return;
       }
-      if (event.key === "Enter" && options[selected]) {
+      if ((event.key === "Enter" || event.key === "Tab") && options[selected]) {
         event.preventDefault();
         if (!event.repeat) choose(options[selected]);
         return;
@@ -300,7 +307,7 @@ export function PromptEditor({
     const shortcut = event.ctrlKey || event.metaKey;
     if (!shortcut && event.shiftKey === enterToSend) return;
     event.preventDefault();
-    if (!event.repeat && !(expanded && pending && !shortcut))
+    if (!event.repeat && !(expanded && effectivePending && !shortcut))
       submit(kind === "new" && shortcut);
   }
 
@@ -510,8 +517,10 @@ export function PromptEditor({
           </div>
           {!options.length && (
             <div className="prompt-suggestion-status" role="status">
-              {pending
-                ? "搜索中…"
+              {effectivePending
+                ? trigger?.kind === "command"
+                  ? "正在加载命令…"
+                  : "搜索中…"
                 : (error ??
                   (trigger?.kind === "file"
                     ? "没有匹配的文件"

@@ -21,8 +21,10 @@ use crate::approval::ApprovalBroker;
 use crate::error::{BraidError, Result};
 use crate::lifecycle::{CrashDecision, SessionLifecycle};
 use crate::provider::{EventSink, ProviderSession, SinkMessage};
+use crate::registry::ProviderRegistry;
 use crate::scheduler::TaskScheduler;
 use crate::support::{extract_fallback_title, map_store_error, now_ms};
+use crate::workspace::is_scratch_workspace_id;
 
 /// Default broadcast channel capacity for [`CoreEvent`] subscribers.
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 4096;
@@ -122,6 +124,7 @@ impl EventBus {
     pub(crate) fn spawn_with_window(
         store: Store,
         git: Option<Git>,
+        registry: Arc<ProviderRegistry>,
         approvals: Arc<ApprovalBroker>,
         sessions: SessionMap,
         lifecycle: Arc<SessionLifecycle>,
@@ -137,6 +140,7 @@ impl EventBus {
         let worker_ctx = WorkerContext {
             store,
             git,
+            registry,
             approvals,
             sessions,
             lifecycle,
@@ -291,6 +295,7 @@ impl EventBus {
 struct WorkerContext {
     store: Store,
     git: Option<Git>,
+    registry: Arc<ProviderRegistry>,
     approvals: Arc<ApprovalBroker>,
     sessions: SessionMap,
     lifecycle: Arc<SessionLifecycle>,
@@ -717,6 +722,33 @@ impl WorkerContext {
                 if let Some(task) = updated {
                     let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
                 }
+            }
+
+            TaskEvent::CommandsAvailable { commands } => {
+                if !commands.is_empty()
+                    && let Ok(Some(task)) = self.store.tasks().get(task_id).await
+                {
+                    if is_scratch_workspace_id(&task.workspace_id) {
+                        self.registry
+                            .update_commands_cache(&task.provider, None, commands.clone());
+                    } else {
+                        self.registry.update_commands_cache(
+                            &task.provider,
+                            Some(Path::new(&task.cwd)),
+                            commands.clone(),
+                        );
+                        if let Ok(Some(ws)) = self.store.workspaces().get(&task.workspace_id).await
+                            && ws.path != task.cwd
+                        {
+                            self.registry.update_commands_cache(
+                                &task.provider,
+                                Some(Path::new(&ws.path)),
+                                commands.clone(),
+                            );
+                        }
+                    }
+                }
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
             }
 
             TaskEvent::TurnCompleted {

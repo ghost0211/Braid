@@ -1,6 +1,7 @@
 import type {
   FileDiff,
   FileDiffSummary,
+  GitBranchList,
   ModeInfo,
   ModelInfo,
   PendingApproval,
@@ -36,7 +37,9 @@ export interface SeedState {
   modesByProvider: Record<ProviderId, ModeInfo[]>;
   usageByProvider: Record<ProviderId, ProviderUsage | null>;
   commands: SlashCommand[];
+  commandsByProvider: Record<ProviderId, SlashCommand[]>;
   workspaces: Workspace[];
+  workspaceBranches: Record<string, GitBranchList>;
   workspaceFiles: Record<string, string[]>;
   fileContents: Record<string, MockFileEntry>;
   tasks: Task[];
@@ -310,6 +313,116 @@ export function createSeedState(): SeedState {
     },
   ];
 
+  const commandsByProvider: Record<ProviderId, SlashCommand[]> = {
+    agy: [
+      {
+        name: "goal",
+        description: "持续推进直至目标全部验收通过",
+        inputHint: "<goal>",
+      },
+      {
+        name: "compact",
+        description: "压缩当前会话上下文，释放上下文窗口",
+        inputHint: null,
+      },
+      {
+        name: "plan",
+        description: "执行前先细致规划实施步骤",
+        inputHint: null,
+      },
+      {
+        name: "browser",
+        description: "调用内置浏览器 Agent 处理网页交互任务",
+        inputHint: null,
+      },
+      {
+        name: "schedule",
+        description: "创建定时或周期性自动化提醒任务",
+        inputHint: null,
+      },
+      {
+        name: "grill-me",
+        description: "通过交互式访谈逐项对齐设计方案",
+        inputHint: null,
+      },
+      {
+        name: "teamwork",
+        description: "启动多 Agent 协作处理大型项目",
+        inputHint: null,
+      },
+      {
+        name: "learn",
+        description: "复盘本次经验并沉淀为可复用技能或规则",
+        inputHint: null,
+      },
+      {
+        name: "boost",
+        description: "启用深度规划与多视角核验编排模式",
+        inputHint: null,
+      },
+      {
+        name: "code-reviewer",
+        description: "以只读方式审查改动并输出可执行修改建议",
+        inputHint: null,
+      },
+      {
+        name: "stitch::generate-design",
+        description: "根据提示词或设计稿生成 Stitch 界面方案",
+        inputHint: null,
+      },
+      {
+        name: "mock",
+        description: "回放指定的 mock fixture 场景",
+        inputHint: "<scenario>",
+      },
+    ],
+    codex: [
+      {
+        name: "compact",
+        description: "压缩当前会话上下文，释放上下文窗口",
+        inputHint: null,
+      },
+      {
+        name: "review",
+        description:
+          "审阅当前未提交改动，或指定 branch:<分支名> / 自定义审阅说明",
+        inputHint: "[branch:<分支名> | 审阅说明]",
+      },
+      {
+        name: "plan",
+        description: "切换为规划模式（可附带任务描述直接开始规划）",
+        inputHint: "[任务描述]",
+      },
+      {
+        name: "default",
+        description: "切回默认执行模式（可附带任务描述继续执行）",
+        inputHint: "[任务描述]",
+      },
+      {
+        name: "goal",
+        description: "设置当前会话目标（/goal <目标> 或 /goal clear 清除）",
+        inputHint: "<目标> | clear",
+      },
+      {
+        name: "review-pr",
+        description: "全面审阅当前 PR 变更并给出风险点",
+        inputHint: null,
+      },
+      {
+        name: "stitch::generate-design",
+        description: "根据提示词生成 Stitch 页面设计",
+        inputHint: null,
+      },
+      {
+        name: "mock",
+        description: "回放指定的 mock fixture 场景",
+        inputHint: "<scenario>",
+      },
+    ],
+    claude: commands,
+    mock: commands,
+  };
+
   const workspaces: Workspace[] = [
     {
       id: "ws-braid",
@@ -328,6 +441,21 @@ export function createSeedState(): SeedState {
       createdAt: BASE_TS + 10_000,
     },
   ];
+
+  const workspaceBranches: Record<string, GitBranchList> = {
+    "ws-braid": {
+      current: "main",
+      detachedHead: null,
+      branches: ["main", "feat/slash-commands", "fix/windows-paths"],
+      isDirty: false,
+    },
+    "ws-erow-api": {
+      current: "develop",
+      detachedHead: null,
+      branches: ["develop", "main", "release/v2.4"],
+      isDirty: true,
+    },
+  };
 
   const workspaceFiles: Record<string, string[]> = {
     "ws-braid": [
@@ -995,7 +1123,9 @@ export function createSeedState(): SeedState {
     modesByProvider,
     usageByProvider,
     commands,
+    commandsByProvider,
     workspaces,
+    workspaceBranches,
     workspaceFiles,
     fileContents,
     tasks,

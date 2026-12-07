@@ -17,6 +17,7 @@ struct ThreadRecord {
     mode: String,
     approval_policy: String,
     effort: String,
+    goal: Option<String>,
     turn_count: u64,
     cumulative_input: i64,
     cumulative_output: i64,
@@ -306,6 +307,7 @@ async fn main() {
                         mode: "default".into(),
                         approval_policy: approval_policy.clone(),
                         effort: "low".into(),
+                        goal: None,
                         turn_count: 0,
                         cumulative_input: 0,
                         cumulative_output: 0,
@@ -366,6 +368,7 @@ async fn main() {
                         mode: "default".into(),
                         approval_policy: approval_policy.clone(),
                         effort: "low".into(),
+                        goal: None,
                         turn_count: 0,
                         cumulative_input: 0,
                         cumulative_output: 0,
@@ -457,6 +460,177 @@ async fn main() {
                     state.send(json!({ "id": req_id, "result": {} }));
                 }
             }
+            "thread/compact/start" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(req_id) = id {
+                    state.send(json!({ "id": req_id, "result": {} }));
+                }
+                let compact_mode =
+                    std::env::var("FAKE_CODEX_COMPACT_MODE").unwrap_or_else(|_| "async".into());
+                if compact_mode != "sync" {
+                    let turn_num = state.next_turn_num.fetch_add(1, Ordering::Relaxed);
+                    let codex_turn_id = format!("codex-compact-{turn_num}");
+                    let state_clone = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        state_clone.send(json!({
+                            "method": "turn/started",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": codex_turn_id, "status": "inProgress", "items": [] }
+                            }
+                        }));
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        state_clone.send(json!({
+                            "method": "item/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turnId": codex_turn_id,
+                                "item": { "type": "contextCompaction", "id": format!("cmp-{codex_turn_id}") }
+                            }
+                        }));
+                        state_clone.send(json!({
+                            "method": "thread/compacted",
+                            "params": { "threadId": tid, "turnId": codex_turn_id }
+                        }));
+                        state_clone.send(json!({
+                            "method": "turn/completed",
+                            "params": {
+                                "threadId": tid,
+                                "turn": { "id": codex_turn_id, "status": "completed", "items": [], "durationMs": 25 }
+                            }
+                        }));
+                    });
+                }
+            }
+            "review/start" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let delivery = params
+                    .get("delivery")
+                    .and_then(Value::as_str)
+                    .unwrap_or("inline")
+                    .to_string();
+                let target = params.get("target").cloned().unwrap_or(Value::Null);
+                let turn_num = state.next_turn_num.fetch_add(1, Ordering::Relaxed);
+                let codex_turn_id = format!("codex-review-{turn_num}");
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "reviewThreadId": tid,
+                            "turn": { "id": codex_turn_id, "status": "inProgress", "items": [] }
+                        }
+                    }));
+                }
+                let state_clone = Arc::clone(&state);
+                tokio::spawn(async move {
+                    state_clone.send(json!({
+                        "method": "turn/started",
+                        "params": {
+                            "threadId": tid,
+                            "turn": { "id": codex_turn_id, "status": "inProgress", "items": [] }
+                        }
+                    }));
+                    state_clone.send(json!({
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": tid,
+                            "turnId": codex_turn_id,
+                            "item": { "type": "enteredReviewMode", "id": format!("rev-in-{codex_turn_id}"), "review": "inline" }
+                        }
+                    }));
+                    let msg_id = format!("msg-{codex_turn_id}");
+                    let body = format!(
+                        "review delivery={delivery} target={}",
+                        serde_json::to_string(&target).unwrap_or_default()
+                    );
+                    state_clone.send(json!({
+                        "method": "item/agentMessage/delta",
+                        "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": msg_id, "delta": body }
+                    }));
+                    state_clone.send(json!({
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": tid,
+                            "turnId": codex_turn_id,
+                            "item": { "type": "agentMessage", "id": msg_id, "text": body }
+                        }
+                    }));
+                    state_clone.send(json!({
+                        "method": "item/completed",
+                        "params": {
+                            "threadId": tid,
+                            "turnId": codex_turn_id,
+                            "item": { "type": "exitedReviewMode", "id": format!("rev-out-{codex_turn_id}") }
+                        }
+                    }));
+                    state_clone.send(json!({
+                        "method": "turn/completed",
+                        "params": {
+                            "threadId": tid,
+                            "turn": { "id": codex_turn_id, "status": "completed", "items": [], "durationMs": 30 }
+                        }
+                    }));
+                });
+            }
+            "thread/goal/set" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let origin = params.get("origin").and_then(Value::as_str).unwrap_or("");
+                let status = params.get("status").and_then(Value::as_str).unwrap_or("");
+                let objective = params
+                    .get("objective")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if origin != "user" || status != "active" || objective.is_none() {
+                    if let Some(req_id) = id {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": { "code": -32602, "message": "invalid thread/goal/set params" }
+                        }));
+                    }
+                } else {
+                    if let Some(rec) = state.threads.lock().get_mut(&tid) {
+                        rec.goal = objective;
+                    }
+                    if let Some(req_id) = id {
+                        state.send(json!({ "id": req_id, "result": {} }));
+                    }
+                }
+            }
+            "thread/goal/clear" => {
+                let tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let origin = params.get("origin").and_then(Value::as_str).unwrap_or("");
+                if origin != "user" {
+                    if let Some(req_id) = id {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": { "code": -32602, "message": "invalid thread/goal/clear params" }
+                        }));
+                    }
+                } else {
+                    if let Some(rec) = state.threads.lock().get_mut(&tid) {
+                        rec.goal = None;
+                    }
+                    if let Some(req_id) = id {
+                        state.send(json!({ "id": req_id, "result": {} }));
+                    }
+                }
+            }
             "turn/start" => {
                 let tid = params
                     .get("threadId")
@@ -479,6 +653,7 @@ async fn main() {
                         mode: "default".into(),
                         approval_policy: "untrusted".into(),
                         effort: "low".into(),
+                        goal: None,
                         turn_count: 0,
                         cumulative_input: 0,
                         cumulative_output: 0,
@@ -773,8 +948,13 @@ async fn run_turn(
         }
     }));
     tokio::time::sleep(Duration::from_millis(15)).await;
+    let goal_suffix = rec
+        .goal
+        .as_deref()
+        .map(|g| format!(" goal={g}"))
+        .unwrap_or_default();
     let body = format!(
-        "reply tid={tid} pid={pid} model={} mode={} effort={} policy={} prompt={prompt}",
+        "reply tid={tid} pid={pid} model={} mode={} effort={} policy={}{goal_suffix} prompt={prompt}",
         rec.model, rec.mode, rec.effort, rec.approval_policy
     );
     state.send(json!({

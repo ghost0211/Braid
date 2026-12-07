@@ -285,6 +285,25 @@ pub struct TurnStartResponse {
     pub turn: TurnInfo,
 }
 
+/// Result of `review/start`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewStartResponse {
+    #[serde(default)]
+    pub review_thread_id: String,
+    pub turn: TurnInfo,
+}
+
+/// Payload of `thread/compacted`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextCompactedNotification {
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub turn_id: String,
+}
+
 /// Payload of `turn/started` and `turn/completed`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

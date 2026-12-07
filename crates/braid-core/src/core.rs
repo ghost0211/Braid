@@ -1,15 +1,16 @@
 //! Top-level [`BraidCore`] facade exposing a 1-to-1 API for Tauri IPC commands.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult, GitStatus,
-    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderUsage, Settings, Task,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TurnId, Workspace, WorkspaceOpenTarget,
+    ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult,
+    GitBranchList, GitStatus, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
+    ProviderUsage, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
+    TaskStatus, TurnId, Workspace, WorkspaceOpenTarget,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -19,7 +20,7 @@ use tracing::{debug, warn};
 
 use crate::approval::ApprovalBroker;
 use crate::diff::DiffService;
-use crate::error::Result;
+use crate::error::{BraidError, Result};
 use crate::event_bus::{
     CoreEvent, DEFAULT_BROADCAST_CAPACITY, DEFAULT_DELTA_WINDOW, EventBus, SessionMap,
 };
@@ -28,13 +29,14 @@ use crate::provider::Provider;
 use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
 use crate::scheduler::TaskScheduler;
 use crate::session::SessionManager;
-use crate::support::map_store_error;
-use crate::workspace::WorkspaceService;
+use crate::support::{map_git_error, map_store_error};
+use crate::workspace::{WorkspaceService, is_scratch_workspace_id};
 use crate::worktree::WorktreeService;
 
 /// Application core facade matching the IPC command table in `docs/02-architecture.md` §6.1.
 pub struct BraidCore {
     store: Store,
+    git: Option<Git>,
     registry: Arc<ProviderRegistry>,
     approvals: Arc<ApprovalBroker>,
     event_bus: Arc<EventBus>,
@@ -146,6 +148,7 @@ impl BraidCore {
         let event_bus = Arc::new(EventBus::spawn_with_window(
             store.clone(),
             git.clone(),
+            Arc::clone(&registry),
             Arc::clone(&approvals),
             Arc::clone(&live_sessions),
             Arc::clone(&lifecycle),
@@ -174,7 +177,11 @@ impl BraidCore {
             Arc::clone(&live_sessions),
         ));
         let workspaces = Arc::new(WorkspaceService::new(store.clone(), git.clone()));
-        let diffs = Arc::new(DiffService::new(store.clone(), git, Arc::clone(&event_bus)));
+        let diffs = Arc::new(DiffService::new(
+            store.clone(),
+            git.clone(),
+            Arc::clone(&event_bus),
+        ));
 
         let (bg_shutdown_tx, bg_shutdown_rx) = watch::channel(false);
         let mut bg_handles = Vec::with_capacity(3);
@@ -273,6 +280,7 @@ impl BraidCore {
 
         Self {
             store,
+            git,
             registry,
             approvals,
             event_bus,
@@ -438,6 +446,27 @@ impl BraidCore {
         self.registry.usage(provider_id).await
     }
 
+    /// Lists available slash commands for `provider_id`, optionally scoped to a non-scratch workspace.
+    pub async fn provider_commands(
+        &self,
+        provider_id: &str,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<SlashCommand>> {
+        let cwd = match workspace_id {
+            Some(ws_id) if !is_scratch_workspace_id(ws_id) => self
+                .store
+                .workspaces()
+                .get(ws_id)
+                .await
+                .map_err(map_store_error)?
+                .map(|ws| PathBuf::from(ws.path)),
+            _ => None,
+        };
+        self.registry
+            .list_commands(provider_id, cwd.as_deref())
+            .await
+    }
+
     // -------------------------------------------------------------------------
     // Workspaces (IPC §6.1)
     // -------------------------------------------------------------------------
@@ -476,6 +505,106 @@ impl BraidCore {
         self.workspaces
             .search_files(workspace_id, query, limit)
             .await
+    }
+
+    /// Lists local Git branches and HEAD state for a registered Git workspace.
+    pub async fn workspace_git_branches(&self, workspace_id: &str) -> Result<GitBranchList> {
+        let workspace = self.require_git_workspace(workspace_id).await?;
+        let git = self.require_git()?;
+        git.list_branches(Path::new(&workspace.path))
+            .await
+            .map_err(map_git_error)
+    }
+
+    /// Checks out an existing local branch (`create == false`) or creates and checks out
+    /// a new local branch (`create == true`) inside a registered Git workspace.
+    ///
+    /// Rejects with `CONFLICT` when any non-worktree task in this workspace is currently active
+    /// (`Starting`, `Running`, or `AwaitingApproval`) so live agent edits are never disrupted.
+    pub async fn workspace_git_checkout(
+        &self,
+        workspace_id: &str,
+        branch: &str,
+        create: bool,
+    ) -> Result<GitBranchList> {
+        let workspace = self.require_git_workspace(workspace_id).await?;
+        let git = self.require_git()?;
+
+        let tasks = self
+            .store
+            .tasks()
+            .list(Some(TaskFilter {
+                workspace_id: Some(workspace.id.clone()),
+                provider: None,
+                status: None,
+                archived: None,
+                query: None,
+            }))
+            .await
+            .map_err(map_store_error)?;
+
+        if let Some(active) = tasks.iter().find(|task| {
+            task.worktree.is_none()
+                && matches!(
+                    task.status,
+                    TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
+                )
+        }) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "工作区 '{}' 当前有运行中的非 worktree 任务（{}），为避免影响正在执行的 Agent，请等待任务结束或改用独立 Worktree。",
+                    workspace.name, active.title
+                ),
+            ));
+        }
+
+        let updated = git
+            .checkout_branch(Path::new(&workspace.path), branch, create)
+            .await
+            .map_err(map_git_error)?;
+        self.workspaces.invalidate_file_cache(&workspace.id);
+        Ok(updated)
+    }
+
+    async fn require_git_workspace(&self, workspace_id: &str) -> Result<Workspace> {
+        if is_scratch_workspace_id(workspace_id) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "无项目自由会话不支持 Git 分支操作。",
+            ));
+        }
+        let workspace = self
+            .store
+            .workspaces()
+            .get(workspace_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Workspace '{workspace_id}' not found"),
+                )
+            })?;
+        if !workspace.is_git {
+            let git = self.require_git()?;
+            if !git.is_repo(Path::new(&workspace.path)).await {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    format!("工作区 '{}' 不是 Git 仓库。", workspace.name),
+                ));
+            }
+        }
+        Ok(workspace)
+    }
+
+    fn require_git(&self) -> Result<&Git> {
+        self.git.as_ref().ok_or_else(|| {
+            BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                "Git executable is not available on this system",
+            )
+        })
     }
 
     // -------------------------------------------------------------------------
@@ -771,6 +900,7 @@ mod tests {
                 effort: None,
                 approval_policy: ApprovalPolicy::Ask,
                 use_worktree: false,
+                base_branch: None,
                 title: None,
                 initial_prompt: vec![],
             })

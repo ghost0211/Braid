@@ -1,11 +1,11 @@
 //! Provider and session interfaces used by all agent adapters.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage,
-    TaskEvent, TaskId, TurnId,
+    SlashCommand, TaskEvent, TaskId, TurnId,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -22,6 +22,10 @@ pub trait Provider: Send + Sync {
     async fn probe(&self) -> ProviderInfo;
     /// Lists the adapter's available models.
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+    /// Lists slash commands supported by this adapter, optionally scoped to `cwd`.
+    async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
+        Ok(Vec::new())
+    }
     /// Fetches current usage when the provider exposes it.
     async fn usage(&self) -> Result<Option<ProviderUsage>>;
     /// Starts an isolated session that reports events through the sink.
