@@ -400,6 +400,28 @@
   padding: 2px 8px 14px;
 }
 
+.sidebar-batch {
+  display: grid;
+  flex: none;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.sidebar-batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.sidebar-batch-actions .ui-button {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: inherit;
+}
+
 :where(.sidebar-task-list) .ui-scroll-viewport > div {
   table-layout: fixed;
   width: 100%;
@@ -644,6 +666,28 @@
   background: var(--bg-selected);
 }
 
+.sidebar-project-row[data-bulk-selected="true"],
+.task-row[data-bulk-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-sidebar));
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+.task-row-title-input {
+  flex: 1;
+  min-width: 0;
+  margin-inline: 8px 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.task-row[data-indented="true"] .task-row-title-input {
+  margin-inline-start: 24px;
+}
+
 .task-row-select {
   flex: 1;
   display: flex;
@@ -696,7 +740,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--status-done);
 }
 
 .task-row-status-dot[data-kind="failed"] > span {

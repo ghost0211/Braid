@@ -15,7 +15,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { newTask, reportError } from "../../app/actions";
 import {
   Button,
@@ -32,13 +32,35 @@ import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import type { BulkMenuAction } from "./multi-select";
+import { BulkContextItems } from "./TaskRow";
 
 interface WorkspaceRowMenuProps {
   workspace: Workspace;
   expanded: boolean;
   hasTasks: boolean;
   hostName?: string;
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
+  bulkActions?: readonly BulkMenuAction[];
+}
+
+/** Drops tasks and selection belonging to projects the backend has removed. */
+export function forgetRemovedWorkspaceTasks(ids: ReadonlySet<string>) {
+  const remaining = useTasksStore
+    .getState()
+    .tasks.filter((task) => !ids.has(task.workspaceId));
+  useTasksStore.setState({ tasks: remaining });
+  const ui = useUiStore.getState();
+  if (ui.newTaskWorkspaceId && ids.has(ui.newTaskWorkspaceId)) {
+    ui.setNewTaskWorkspaceId(null);
+  }
+  if (
+    ui.selectedTaskId &&
+    !remaining.some((task) => task.id === ui.selectedTaskId)
+  ) {
+    useUiStore.setState({ selectedTaskId: null });
+    if (ui.view === "main" || ui.view === "review") ui.openNewTask(null);
+  }
 }
 
 type MenuAction =
@@ -61,6 +83,7 @@ export function WorkspaceRowMenu({
   hasTasks,
   hostName,
   onToggle,
+  bulkActions,
 }: WorkspaceRowMenuProps) {
   const [dialog, setDialog] = useState<"edit" | "remove" | null>(null);
   const [name, setName] = useState(workspace.name);
@@ -220,23 +243,7 @@ export function WorkspaceRowMenu({
     setBusy(true);
     try {
       await removeWorkspace(workspace.id);
-      const remainingTasks = useTasksStore
-        .getState()
-        .tasks.filter((task) => task.workspaceId !== workspace.id);
-      useTasksStore.setState({ tasks: remainingTasks });
-      const ui = useUiStore.getState();
-      if (ui.newTaskWorkspaceId === workspace.id) {
-        ui.setNewTaskWorkspaceId(null);
-      }
-      if (
-        ui.selectedTaskId &&
-        !remainingTasks.some((task) => task.id === ui.selectedTaskId)
-      ) {
-        useUiStore.setState({ selectedTaskId: null });
-        if (ui.view === "main" || ui.view === "review") {
-          ui.openNewTask(null);
-        }
-      }
+      forgetRemovedWorkspaceTasks(new Set([workspace.id]));
       setDialog(null);
     } catch (error) {
       reportError(error);
@@ -289,12 +296,14 @@ export function WorkspaceRowMenu({
             className="sidebar-project-row"
             data-pinned={workspace.pinned || undefined}
             data-archived={workspace.archived || undefined}
+            data-bulk-selected={Boolean(bulkActions) || undefined}
             data-workspace-id={workspace.id}
           >
             <button
               type="button"
               className="sidebar-project-toggle"
               aria-expanded={expanded}
+              aria-pressed={bulkActions ? true : undefined}
               title={
                 workspace.sshHostId
                   ? `${hostName} · ${workspace.path}`
@@ -348,7 +357,13 @@ export function WorkspaceRowMenu({
             </div>
           </div>
         </ContextMenu.Trigger>
-        <ContextMenu.Content>{renderContextItems()}</ContextMenu.Content>
+        <ContextMenu.Content>
+          {bulkActions ? (
+            <BulkContextItems actions={bulkActions} />
+          ) : (
+            renderContextItems()
+          )}
+        </ContextMenu.Content>
       </ContextMenu.Root>
 
       <Dialog.Root

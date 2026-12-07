@@ -224,6 +224,7 @@
 
 .conversation-view {
   position: relative;
+  container-type: inline-size;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -259,6 +260,185 @@
   width: 100%;
   max-width: var(--content-width);
   margin: 0 auto;
+}
+
+.turn-timeline-rail {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  left: 8px;
+  display: flex;
+  max-height: calc(100% - 48px);
+  transform: translateY(-50%);
+}
+
+.turn-timeline-track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.turn-timeline-node {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 15px;
+  color: var(--text-tertiary);
+}
+
+.turn-timeline-node[data-kind="dayPill"] {
+  height: 19px;
+}
+
+.turn-timeline-node > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.62;
+  transition:
+    opacity var(--motion-fast),
+    transform var(--motion-fast);
+}
+
+.turn-timeline-node[data-kind="dayPill"] > span {
+  width: 4px;
+  height: 14px;
+}
+
+.turn-timeline-node:is(:hover, :focus-visible, [aria-expanded="true"]) > span {
+  opacity: 1;
+  transform: scale(1.15);
+}
+
+.turn-timeline-node[aria-current="location"] > span {
+  background: var(--text-primary);
+  opacity: 1;
+}
+
+.turn-timeline-node:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  border-radius: var(--radius-chip);
+}
+
+.turn-timeline-panel {
+  position: absolute;
+  left: calc(100% + 6px);
+  display: grid;
+  gap: 7px;
+  width: 280px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-floating);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.turn-timeline-panel[data-kind="dayPill"] {
+  grid-template-rows: auto minmax(0, 1fr);
+  width: 300px;
+  padding: 8px;
+}
+
+.turn-timeline-preview {
+  display: grid;
+  gap: 7px;
+}
+
+.turn-timeline-question,
+.turn-timeline-answer {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+}
+
+.turn-timeline-question {
+  font-weight: 500;
+  -webkit-line-clamp: 2;
+}
+
+.turn-timeline-answer {
+  color: var(--text-secondary);
+  -webkit-line-clamp: 3;
+}
+
+.turn-timeline-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-timeline-day-heading {
+  display: grid;
+  gap: 1px;
+  padding: 2px 5px 5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.turn-timeline-day-heading > span {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-timeline-day-list {
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.turn-timeline-day-list > button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 5px;
+  border-radius: var(--radius-chip);
+  text-align: left;
+}
+
+.turn-timeline-day-list > button:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+
+.turn-timeline-day-list > button[aria-current="location"] {
+  background: var(--bg-selected);
+}
+
+.turn-timeline-day-list > button > span:first-child {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-timeline-day-list > button > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (width < 520px) {
+  .turn-timeline-rail {
+    display: none;
+  }
+}
+
+@container (width >= 520px) {
+  .conversation-view:has(.turn-timeline-rail) .conversation-row {
+    padding-inline: 34px;
+  }
 }
 
 .conversation-skeleton {
@@ -344,9 +524,12 @@
 }
 
 /* Compact soft user bubble */
-.conversation-user {
+.conversation-user-message {
   width: fit-content;
   max-width: min(85%, 640px);
+}
+
+.conversation-user {
   margin: 8px 0 4px;
   padding: 9px 14px;
   border-radius: 14px;
@@ -411,14 +594,19 @@ button.conversation-attachment:hover {
   align-items: center;
   gap: 2px;
   margin-top: 4px;
-  opacity: 0;
-  pointer-events: none;
+  opacity: 0.72;
   transition: opacity var(--motion-fast);
 }
 
-.conversation-agent:is(:hover, :focus-within) .conversation-message-actions {
+.conversation-user-message .conversation-message-actions {
+  justify-content: flex-end;
+  margin-top: 0;
+  opacity: 0.55;
+}
+
+:is(.conversation-agent, .conversation-user-message):is(:hover, :focus-within)
+  .conversation-message-actions {
   opacity: 1;
-  pointer-events: auto;
 }
 
 .conversation-row-icon-button {
@@ -435,11 +623,15 @@ button.conversation-attachment:hover {
   color: var(--text-primary);
 }
 
-.conversation-copy-markdown {
-  min-height: 24px;
-  padding: 1px 6px;
+.conversation-row-icon-button:disabled {
+  opacity: 0.5;
+}
+
+.conversation-message-time {
+  margin-inline-start: 4px;
   color: var(--text-tertiary);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Quiet single-line reasoning */

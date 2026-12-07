@@ -4,13 +4,13 @@ import {
   Copy,
   ExternalLink,
   FileJson,
-  Folder,
   GitBranch,
   LoaderCircle,
   Maximize2,
   MessageSquare,
   MoreHorizontal,
   PanelRight,
+  Server,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -30,8 +30,12 @@ import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useTranscript } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
-import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import { setReviewEntryHint } from "../changes/review/utils";
+import "./conversation-header.css";
 
 const modeLabels: Record<string, string> = {
   default: "询问",
@@ -75,6 +79,9 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
   const providerInfo = useProvidersStore((state) =>
     state.providers.find((provider) => provider.id === task?.provider),
+  );
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find(({ id }) => id === task?.workspaceId),
   );
   const rightPanelOpen = useUiStore((state) => state.rightPanelOpen);
   const toggleRightPanel = useUiStore((state) => state.toggleRightPanel);
@@ -202,9 +209,28 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   return (
     <header className="conversation-head" data-task-id={task.id}>
       <div className="conversation-title-wrap">
-        <span className="conversation-kind-icon" aria-hidden="true">
-          {isScratch ? <MessageSquare size={15} /> : <Folder size={15} />}
-        </span>
+        {isScratch ? (
+          <span className="conversation-kind-icon" aria-hidden="true">
+            <MessageSquare size={15} />
+          </span>
+        ) : (
+          workspace && (
+            <span className="conversation-title-prefix">
+              {workspace.sshHostId && (
+                <Server size={13} role="img" aria-label="SSH 项目" />
+              )}
+              <span
+                className="conversation-project-name"
+                title={workspace.name}
+              >
+                {workspace.name}
+              </span>
+              <span className="conversation-title-separator" aria-hidden="true">
+                /
+              </span>
+            </span>
+          )
+        )}
 
         {editingTitle ? (
           <input
@@ -215,6 +241,8 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
             onChange={(event) => setTitleDraft(event.target.value)}
             onBlur={() => void commitTitle()}
             onKeyDown={(event) => {
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 void commitTitle();

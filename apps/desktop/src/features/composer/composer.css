@@ -477,8 +477,8 @@
 }
 
 .prompt-send-btn--stop {
-  background: var(--text-primary);
-  color: var(--bg-panel);
+  background: var(--status-error);
+  color: var(--text-on-error);
 }
 
 /* Unified Model + Effort Picker (Codex-style slider + model list) */

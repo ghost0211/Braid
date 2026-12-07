@@ -18,6 +18,7 @@
   --accent: #6e8cff;
   --bg-send: #eceef1;
   --text-on-send: #111316;
+  --text-on-error: #ffffff;
   --status-running: #6e8cff;
   --status-approval: #f5a524;
   --status-done: #3fb950;
@@ -78,6 +79,7 @@
   --accent: #315efb;
   --bg-send: #262928;
   --text-on-send: #ffffff;
+  --text-on-error: #ffffff;
   --status-running: #315efb;
   --status-approval: #d48806;
   --status-done: #1f883d;
