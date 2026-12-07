@@ -47,12 +47,22 @@ fn main() {
     }
 }
 
+fn canonical_test_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_str()
+        .and_then(|value| value.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .unwrap_or(canonical)
+}
+
 fn launch_with_fake_tools(executable: &Path) {
     let temp = tempfile::Builder::new()
         .prefix("braid 测试 'ssh-")
         .tempdir()
         .unwrap();
-    let tool_dir = temp.path().join("tools");
+    let root = canonical_test_path(temp.path());
+    let tool_dir = root.join("tools");
     fs::create_dir(&tool_dir).unwrap();
     for name in ["ssh", "fake agy", "fake codex"] {
         fs::copy(
@@ -69,7 +79,7 @@ fn launch_with_fake_tools(executable: &Path) {
     let path = env::var_os("PATH").unwrap();
     let path = env::join_paths([tool_dir].into_iter().chain(env::split_paths(&path))).unwrap();
     let status = Command::new(executable)
-        .env(TEST_ROOT, temp.path())
+        .env(TEST_ROOT, &root)
         .env(TEST_SH, &shell)
         .env("PATH", path)
         .status()

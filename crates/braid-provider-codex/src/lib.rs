@@ -1730,8 +1730,14 @@ mod external_history_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn imports_history_and_resumes_fake_acp_and_codex() {
         let temp = tempfile::tempdir().unwrap();
-        let project = temp.path().join("项目 Space");
-        fs::create_dir(&project).unwrap();
+        let raw_project = temp.path().join("项目 Space");
+        fs::create_dir(&raw_project).unwrap();
+        let canonical = fs::canonicalize(&raw_project).unwrap();
+        let project = canonical
+            .to_str()
+            .and_then(|value| value.strip_prefix(r"\\?\"))
+            .map(PathBuf::from)
+            .unwrap_or(canonical);
         let cwd = project.to_str().unwrap();
         let launcher = build_fake_launcher(temp.path());
         let log = temp.path().join("requests.jsonl");
