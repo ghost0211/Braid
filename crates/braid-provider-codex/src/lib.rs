@@ -548,6 +548,7 @@ impl Provider for CodexProvider {
                     model: thread.info.model,
                     already_imported_task_id: None,
                     matched_workspace_id: None,
+                    source: Some("codex".into()),
                 })
             })
             .collect())
@@ -1724,7 +1725,11 @@ mod external_history_tests {
     const FAKE_PROJECT: &str = "BRAID_WP49_TEST_PROJECT";
     const FAKE_LOG: &str = "BRAID_WP49_TEST_LOG";
     const FAKE_HARNESS: &str = "BRAID_WP49_TEST_HARNESS";
+    const FAKE_APP_DATA_DIR: &str = "BRAID_WP49_TEST_APP_DATA_DIR";
+    const FAKE_FAIL_SOURCE: &str = "BRAID_WP49_TEST_FAIL_SOURCE";
     const ACP_ID: &str = "agy-external-project";
+    const ACP_DESKTOP_RAW_ID: &str = "agy-desktop-project";
+    const ACP_DESKTOP_ID: &str = "desktop:agy-desktop-project";
     const CODEX_ID: &str = "codex-external-project";
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1760,6 +1765,7 @@ mod external_history_tests {
             AgyConfig::new()
                 .with_executable(&launcher)
                 .with_log_dir(temp.path().join("agy-logs"))
+                .with_desktop_app_data_dir("")
                 .with_env(env("agy")),
             Default::default(),
         ));
@@ -1779,10 +1785,12 @@ mod external_history_tests {
             .unwrap();
         assert_eq!(all.len(), 4);
         assert_eq!(all[0].updated_at, Some(1_800_000_000_000));
+        assert_eq!(all[0].source.as_deref(), Some("codex"));
         let encoded = all
             .iter()
             .find(|entry| entry.provider_session_id == "agy-encoded")
             .unwrap();
+        assert_eq!(encoded.source.as_deref(), Some("antigravity-cli"));
         assert!(encoded.title.ends_with('�'));
         assert_eq!(
             encoded
@@ -1971,6 +1979,332 @@ mod external_history_tests {
         codex.shutdown_pool().await;
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn imports_agy_desktop_and_cli_sources_and_resumes_across_restarts() {
+        let temp = tempfile::tempdir().unwrap();
+        let raw_project = temp.path().join("桌面项目 Space");
+        fs::create_dir(&raw_project).unwrap();
+        let canonical = fs::canonicalize(&raw_project).unwrap();
+        let project = canonical
+            .to_str()
+            .and_then(|value| value.strip_prefix(r"\\?\"))
+            .map(PathBuf::from)
+            .unwrap_or(canonical);
+        let cwd = project.to_str().unwrap();
+        let launcher = build_fake_launcher(temp.path());
+        let log = temp.path().join("desktop-requests.jsonl");
+        let test_exe = std::env::current_exe().unwrap();
+        let base_env = |fail_source: Option<&str>| {
+            let mut vars = vec![
+                (FAKE_PROVIDER.to_owned(), "agy".to_owned()),
+                (FAKE_PROJECT.to_owned(), cwd.to_owned()),
+                (FAKE_LOG.to_owned(), log.to_str().unwrap().to_owned()),
+                (
+                    FAKE_HARNESS.to_owned(),
+                    test_exe.to_str().unwrap().to_owned(),
+                ),
+            ];
+            if let Some(target) = fail_source {
+                vars.push((FAKE_FAIL_SOURCE.to_owned(), target.to_owned()));
+            }
+            vars
+        };
+
+        // 1. Single-source degradation: desktop fails -> CLI still succeeds; CLI fails -> desktop
+        // still succeeds; both fail -> returns Err.
+        let desktop_fails = agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs-fail-desktop"))
+                .with_desktop_app_data_dir("antigravity")
+                .with_env(base_env(Some("antigravity"))),
+            Default::default(),
+        );
+        let cli_only = desktop_fails.list_external_sessions(None).await.unwrap();
+        assert!(!cli_only.is_empty());
+        assert!(
+            cli_only
+                .iter()
+                .all(|entry| entry.source.as_deref() == Some("antigravity-cli"))
+        );
+        desktop_fails.shutdown_pool().await;
+
+        let cli_fails = agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs-fail-cli"))
+                .with_desktop_app_data_dir("antigravity")
+                .with_env(base_env(Some("default"))),
+            Default::default(),
+        );
+        let desktop_only = cli_fails.list_external_sessions(None).await.unwrap();
+        assert_eq!(desktop_only.len(), 1);
+        assert_eq!(
+            desktop_only[0].source.as_deref(),
+            Some("antigravity-desktop")
+        );
+        assert_eq!(desktop_only[0].provider_session_id, ACP_DESKTOP_ID);
+        cli_fails.shutdown_pool().await;
+
+        let both_fail = agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs-fail-both"))
+                .with_desktop_app_data_dir("antigravity")
+                .with_env(base_env(Some("all"))),
+            Default::default(),
+        );
+        assert!(both_fail.list_external_sessions(None).await.is_err());
+        both_fail.shutdown_pool().await;
+
+        // Clear log before running the full scan -> import -> resume -> restart -> resume flow.
+        let _ = fs::remove_file(&log);
+
+        let store_dir = temp.path().join("desktop-store");
+        let core = BraidCore::open_in(&store_dir).await.unwrap();
+        let agy = Arc::new(agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs-dual"))
+                .with_desktop_app_data_dir("antigravity")
+                .with_env(base_env(None)),
+            Default::default(),
+        ));
+        core.register_provider(agy.clone());
+        let workspace = core.workspace_add(cwd).await.unwrap();
+
+        // 2. Dual-source scan returns both CLI and Desktop entries sorted by updated_at descending.
+        let listed = core
+            .provider_list_external_sessions(Some("agy"), None)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0].provider_session_id, ACP_DESKTOP_ID);
+        assert_eq!(listed[0].source.as_deref(), Some("antigravity-desktop"));
+        assert_eq!(
+            listed[0].matched_workspace_id.as_deref(),
+            Some(workspace.id.as_str())
+        );
+        assert_eq!(listed[1].provider_session_id, ACP_ID);
+        assert_eq!(listed[1].source.as_deref(), Some("antigravity-cli"));
+        assert!(listed[0].updated_at > listed[1].updated_at);
+        assert!(listed[1].updated_at > listed[2].updated_at);
+
+        // 3. Import the desktop session concurrently -> idempotent dedup, zero prompt, bare wire ID
+        // on --app-data-dir antigravity, followed immediately by session/close.
+        let input = ImportExternalSessionInput {
+            provider: "agy".into(),
+            provider_session_id: ACP_DESKTOP_ID.into(),
+            workspace_id: None,
+            title: None,
+            cwd: None,
+            auto_add_workspace: false,
+        };
+        let (first, second) = tokio::join!(
+            core.task_import_external_session(input.clone()),
+            core.task_import_external_session(input),
+        );
+        let task = first.unwrap();
+        assert_eq!(second.unwrap().id, task.id);
+        assert_eq!(task.status, TaskStatus::Disconnected);
+        assert_eq!(task.provider_session_id.as_deref(), Some(ACP_DESKTOP_ID));
+        assert_eq!(task.workspace_id, workspace.id);
+        assert_eq!(task.title, "Antigravity 桌面版会话");
+
+        let events = core.task_events(&task.id, 0, 100).await.unwrap();
+        assert!(events.iter().any(|e| matches!(&e.event,
+            TaskEvent::TurnStarted { content, .. } if content == &[ContentBlock::Text { text: "桌面版历史问题".into() }])));
+        assert!(events.iter().any(|e| matches!(&e.event,
+            TaskEvent::MessageDelta { text, .. } if text == "桌面版历史回答")));
+
+        let after_import_requests = fake_requests(&log);
+        let load_idx = after_import_requests
+            .iter()
+            .position(|req| req["method"] == "session/load")
+            .unwrap();
+        assert_eq!(
+            after_import_requests[load_idx]["_appDataDir"],
+            "antigravity"
+        );
+        assert_eq!(
+            after_import_requests[load_idx]["params"]["sessionId"],
+            ACP_DESKTOP_RAW_ID
+        );
+        assert_eq!(
+            after_import_requests[load_idx + 1]["method"],
+            "session/close"
+        );
+        assert_eq!(
+            after_import_requests[load_idx + 1]["_appDataDir"],
+            "antigravity"
+        );
+        assert_eq!(
+            after_import_requests[load_idx + 1]["params"]["sessionId"],
+            ACP_DESKTOP_RAW_ID
+        );
+        assert!(
+            after_import_requests
+                .iter()
+                .all(|req| req["method"] != "session/prompt" && req["method"] != "session/resume")
+        );
+
+        let rescanned = core
+            .provider_list_external_sessions(Some("agy"), Some(&workspace.id))
+            .await
+            .unwrap();
+        assert!(rescanned.iter().any(|row| {
+            row.provider_session_id == ACP_DESKTOP_ID
+                && row.source.as_deref() == Some("antigravity-desktop")
+                && row.already_imported_task_id.as_deref() == Some(task.id.as_str())
+        }));
+
+        // 4. First lazy resume: sends session/resume + session/prompt with bare wire ID to
+        // --app-data-dir antigravity, and preserves `desktop:` prefix in SQLite & SessionStarted.
+        let turn1 = core
+            .task_prompt(
+                &task.id,
+                vec![ContentBlock::Text {
+                    text: "第一次续聊".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let after_seq_1 = task.last_event_seq;
+        let last_seq_1 = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let events = core.task_events(&task.id, after_seq_1, 100).await.unwrap();
+                if events.iter().any(|ev| {
+                    matches!(&ev.event, TaskEvent::TurnCompleted { turn_id, .. } if turn_id == &turn1)
+                }) {
+                    assert!(events.iter().any(|ev| matches!(
+                        &ev.event,
+                        TaskEvent::SessionStarted { provider_session_id, .. }
+                            if provider_session_id == ACP_DESKTOP_ID
+                    )));
+                    assert!(events.iter().any(|ev| matches!(
+                        &ev.event,
+                        TaskEvent::MessageDelta { text, .. } if text.contains("桌面版上下文已恢复")
+                    )));
+                    break events.last().unwrap().seq;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("first desktop resumed turn did not finish");
+
+        let persisted_after_first = core.task_get(&task.id).await.unwrap();
+        assert_eq!(
+            persisted_after_first.provider_session_id.as_deref(),
+            Some(ACP_DESKTOP_ID)
+        );
+
+        let requests_after_first = fake_requests(&log);
+        let resume1_idx = requests_after_first
+            .iter()
+            .position(|req| req["method"] == "session/resume")
+            .unwrap();
+        assert_eq!(
+            requests_after_first[resume1_idx]["_appDataDir"],
+            "antigravity"
+        );
+        assert_eq!(
+            requests_after_first[resume1_idx]["params"]["sessionId"],
+            ACP_DESKTOP_RAW_ID
+        );
+        assert!(requests_after_first[resume1_idx + 1..].iter().any(|req| {
+            req["method"] == "session/prompt"
+                && req["_appDataDir"] == "antigravity"
+                && req["params"]["sessionId"] == ACP_DESKTOP_RAW_ID
+        }));
+
+        // 5. Simulate disconnect/app restart by shutting down Core + pool and reopening SQLite,
+        // then sending a second turn to confirm routing still targets --app-data-dir antigravity.
+        core.shutdown().await;
+        agy.shutdown_pool().await;
+
+        let reopened_core = BraidCore::open_in(&store_dir).await.unwrap();
+        let agy2 = Arc::new(agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&launcher)
+                .with_log_dir(temp.path().join("agy-logs-dual-restart"))
+                .with_desktop_app_data_dir("antigravity")
+                .with_env(base_env(None)),
+            Default::default(),
+        ));
+        reopened_core.register_provider(agy2.clone());
+
+        let persisted_before_second = reopened_core.task_get(&task.id).await.unwrap();
+        assert_eq!(
+            persisted_before_second.provider_session_id.as_deref(),
+            Some(ACP_DESKTOP_ID)
+        );
+
+        let before_second_count = fake_requests(&log).len();
+        let turn2 = reopened_core
+            .task_prompt(
+                &task.id,
+                vec![ContentBlock::Text {
+                    text: "重启后二次续聊".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                let events = reopened_core
+                    .task_events(&task.id, last_seq_1, 100)
+                    .await
+                    .unwrap();
+                if events.iter().any(|ev| {
+                    matches!(&ev.event, TaskEvent::TurnCompleted { turn_id, .. } if turn_id == &turn2)
+                }) {
+                    assert!(events.iter().any(|ev| matches!(
+                        &ev.event,
+                        TaskEvent::SessionStarted { provider_session_id, .. }
+                            if provider_session_id == ACP_DESKTOP_ID
+                    )));
+                    assert!(events.iter().any(|ev| matches!(
+                        &ev.event,
+                        TaskEvent::MessageDelta { text, .. } if text.contains("桌面版上下文已恢复")
+                    )));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("second desktop resumed turn after restart did not finish");
+
+        let second_requests = &fake_requests(&log)[before_second_count..];
+        let resume2_idx = second_requests
+            .iter()
+            .position(|req| req["method"] == "session/resume")
+            .unwrap();
+        assert_eq!(second_requests[resume2_idx]["_appDataDir"], "antigravity");
+        assert_eq!(
+            second_requests[resume2_idx]["params"]["sessionId"],
+            ACP_DESKTOP_RAW_ID
+        );
+        assert!(second_requests[resume2_idx + 1..].iter().any(|req| {
+            req["method"] == "session/prompt"
+                && req["_appDataDir"] == "antigravity"
+                && req["params"]["sessionId"] == ACP_DESKTOP_RAW_ID
+        }));
+        assert_eq!(
+            reopened_core
+                .task_get(&task.id)
+                .await
+                .unwrap()
+                .provider_session_id
+                .as_deref(),
+            Some(ACP_DESKTOP_ID)
+        );
+
+        reopened_core.shutdown().await;
+        agy2.shutdown_pool().await;
+    }
+
     fn fake_requests(log: &Path) -> Vec<Value> {
         fs::read_to_string(log)
             .unwrap()
@@ -1987,12 +2321,25 @@ mod external_history_tests {
         fs::write(&source, r#"
 fn main() {
     let mode = std::env::var("BRAID_WP49_TEST_PROVIDER").unwrap();
-    match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut app_data_dir = "default".to_string();
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--app-data-dir" || arg == "--app_data_dir" {
+            if let Some(val) = iter.next() {
+                app_data_dir = val.clone();
+            }
+        } else if let Some(val) = arg.strip_prefix("--app-data-dir=").or_else(|| arg.strip_prefix("--app_data_dir=")) {
+            app_data_dir = val.to_string();
+        }
+    }
+    match args.get(1).map(String::as_str) {
         Some("--version") if mode == "agy" => println!("agy 1.5.24"),
         Some("--version") => println!("codex-cli 0.173.1"),
         Some("models") if mode == "agy" => println!("history-model\tHistory Model"),
         Some("acp" | "app-server") => {
             let child = std::process::Command::new(std::env::var_os("BRAID_WP49_TEST_HARNESS").unwrap())
+                .env("BRAID_WP49_TEST_APP_DATA_DIR", app_data_dir)
                 .args(["--exact", "external_history_tests::fake_protocol_child", "--ignored", "--nocapture"])
                 .status().unwrap();
             std::process::exit(child.code().unwrap_or(1));
@@ -2020,6 +2367,15 @@ fn main() {
     fn fake_protocol_child() {
         let provider = std::env::var(FAKE_PROVIDER).unwrap();
         let cwd = std::env::var(FAKE_PROJECT).unwrap();
+        let app_data_dir =
+            std::env::var(FAKE_APP_DATA_DIR).unwrap_or_else(|_| "default".to_owned());
+        let fail_source = std::env::var(FAKE_FAIL_SOURCE).ok();
+        let is_desktop = app_data_dir == "antigravity";
+        let active_acp_id = if is_desktop {
+            ACP_DESKTOP_RAW_ID
+        } else {
+            ACP_ID
+        };
         let mut log = OpenOptions::new()
             .create(true)
             .append(true)
@@ -2033,24 +2389,42 @@ fn main() {
             output.flush().unwrap();
         };
         let acp_setup = json!({
-            "sessionId": ACP_ID, "models": { "currentModelId": "history-model", "availableModels": [] },
+            "sessionId": active_acp_id, "models": { "currentModelId": "history-model", "availableModels": [] },
         });
         let codex_info = json!({ "id": CODEX_ID, "name": "Codex 项目历史", "cwd": cwd,
             "model": "history-model", "updatedAt": 1_800_000_000_i64, "preview": "历史问题" });
         let acp_update = |update| {
             json!({
-                "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": ACP_ID, "update": update }
+                "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": active_acp_id, "update": update }
             })
         };
         for line in io::stdin().lock().lines() {
             let line = line.unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
-            log.write_all(format!("{line}\n").as_bytes()).unwrap();
+            let mut request: Value = serde_json::from_str(&line).unwrap();
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert(
+                    "_appDataDir".to_owned(),
+                    Value::String(app_data_dir.clone()),
+                );
+            }
+            log.write_all(format!("{request}\n").as_bytes()).unwrap();
             let Some(id) = request.get("id") else {
                 continue;
             };
             let params = &request["params"];
             let method = request["method"].as_str().unwrap();
+            if method == "session/list"
+                && fail_source
+                    .as_deref()
+                    .is_some_and(|target| target == "all" || target == app_data_dir)
+            {
+                send(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": format!("simulated failure for {app_data_dir}") }
+                }));
+                continue;
+            }
             let result = match method {
                 "initialize" if provider == "agy" => json!({
                     "protocolVersion": 1,
@@ -2069,19 +2443,27 @@ fn main() {
                     json!({ "data": [{ "id": "history-model", "model": "history-model", "displayName": "History Model" }] })
                 }
                 "skills/list" => json!({ "data": [] }),
+                "session/list" if is_desktop => json!({ "sessions": [
+                    { "sessionId": ACP_DESKTOP_RAW_ID, "cwd": cwd.replace('\\', "/"), "title": "Antigravity 桌面版会话", "updatedAt": "2024-09-15T12:00:00Z" }
+                ] }),
                 "session/list" => json!({ "sessions": [
                     { "sessionId": ACP_ID, "cwd": cwd.replace('\\', "/"), "title": "Antigravity 项目历史", "updatedAt": "2024-08-01T12:00:00Z" },
                     { "sessionId": "agy-encoded", "cwd": "/d%3A/Work%20Space/%E9%A1%B9%E7%9B%AE", "title": "路径容错�", "updatedAt": "2023-11-15T06:13:20.12345+08:00" }
                 ] }),
                 "session/load" => {
-                    assert_eq!(params["sessionId"], ACP_ID);
+                    assert_eq!(params["sessionId"], active_acp_id);
+                    let (q1, q2, answer) = if is_desktop {
+                        ("桌面版", "历史问题", "桌面版历史回答")
+                    } else {
+                        ("历史", "问题", "历史回答")
+                    };
                     for update in [
-                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "历史" } }),
-                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "问题" } }),
+                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": q1 } }),
+                        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": q2 } }),
                         json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "历史思考" } }),
                         json!({ "sessionUpdate": "tool_call", "toolCallId": "read", "title": "读取说明", "kind": "read", "status": "pending" }),
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": "read", "status": "completed", "rawOutput": "说明内容" }),
-                        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "历史回答" } }),
+                        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": answer } }),
                         json!({ "sessionUpdate": "usage_update", "used": 31, "size": 1024 }),
                     ] {
                         send(acp_update(update));
@@ -2089,13 +2471,18 @@ fn main() {
                     acp_setup.clone()
                 }
                 "session/resume" => {
-                    assert_eq!(params["sessionId"], ACP_ID);
+                    assert_eq!(params["sessionId"], active_acp_id);
                     acp_setup.clone()
                 }
                 "session/prompt" => {
-                    assert_eq!(params["sessionId"], ACP_ID);
+                    assert_eq!(params["sessionId"], active_acp_id);
+                    let reply = if is_desktop {
+                        "桌面版上下文已恢复"
+                    } else {
+                        "原上下文已恢复"
+                    };
                     send(acp_update(
-                        json!({"sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "原上下文已恢复" }}),
+                        json!({"sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": reply }}),
                     ));
                     json!({ "stopReason": "end_turn" })
                 }

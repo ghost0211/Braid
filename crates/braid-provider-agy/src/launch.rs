@@ -22,6 +22,7 @@ use braid_protocol::ApprovalPolicy;
 use tracing::warn;
 
 use crate::AgyConfig;
+use crate::history::strip_app_data_dir_args;
 
 /// Environment variable prefixes stripped from inherited host environments.
 pub const STRIPPED_ENV_PREFIXES: &[&str] = &["AGY_", "ANTIGRAVITY_", "JETSKI_"];
@@ -74,6 +75,14 @@ pub fn default_braid_log_dir() -> PathBuf {
 /// (never `spec.task_id` or `spec.cwd`) so identical launch profiles share a
 /// pooled `agy` process.
 pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
+    build_launch_inner(config, spec, None)
+}
+
+fn build_launch_inner(
+    config: &AgyConfig,
+    spec: &SessionSpec,
+    app_data_dir_override: Option<&str>,
+) -> AcpLaunch {
     let program = config.resolved_executable().unwrap_or_else(|| {
         config
             .executable
@@ -97,8 +106,20 @@ pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
         };
     }
 
-    let mut combined_extra = config.extra_args.clone();
-    combined_extra.extend(spec.extra_args.iter().cloned());
+    let mut combined_extra = if app_data_dir_override.is_some() {
+        strip_app_data_dir_args(&config.extra_args)
+    } else {
+        config.extra_args.clone()
+    };
+    if app_data_dir_override.is_some() {
+        combined_extra.extend(strip_app_data_dir_args(&spec.extra_args));
+    } else {
+        combined_extra.extend(spec.extra_args.iter().cloned());
+    }
+    if let Some(app_data_dir) = app_data_dir_override {
+        combined_extra.push("--app-data-dir".to_string());
+        combined_extra.push(app_data_dir.to_string());
+    }
 
     if let Some(user_log_path) = find_explicit_log_file(&combined_extra) {
         ensure_parent_dir(&user_log_path);
@@ -119,6 +140,20 @@ pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
     let env = merge_env(&config.env, &spec.env);
 
     AcpLaunch { program, args, env }
+}
+
+/// Builds an [`AcpLaunch`] routed to a specific `--app-data-dir` (for example `"antigravity"`
+/// for Antigravity Desktop history replay and resume).
+///
+/// Any conflicting `--app-data-dir` / `--app_data_dir` entries in `extra_args` are stripped
+/// first so the returned process signature deterministically targets `app_data_dir` and
+/// receives an isolated `--log-file` and [`braid_acp::PoolKey`].
+pub fn build_launch_with_app_data_dir(
+    config: &AgyConfig,
+    spec: &SessionSpec,
+    app_data_dir: &str,
+) -> AcpLaunch {
+    build_launch_inner(config, spec, Some(app_data_dir))
 }
 
 fn default_executable_name() -> &'static str {
@@ -302,5 +337,55 @@ mod tests {
             1
         );
         assert!(launch.args.iter().any(|a| a == "--disable-telemetry"));
+    }
+
+    #[test]
+    fn app_data_dir_launch_isolates_pool_key_and_overrides_conflicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("agy-logs");
+        let cfg = AgyConfig::new()
+            .with_executable(dir.path().join("fake-agy.exe"))
+            .with_log_dir(&log_dir)
+            .with_extra_args(vec!["--app-data-dir".into(), "other".into()]);
+        let spec = dummy_spec("t1", "C:\\repo", ApprovalPolicy::Ask);
+
+        let cli_cfg = AgyConfig::new()
+            .with_executable(dir.path().join("fake-agy.exe"))
+            .with_log_dir(&log_dir);
+        let cli_launch = build_launch(&cli_cfg, &spec);
+        let desktop_launch = build_launch_with_app_data_dir(&cfg, &spec, "antigravity");
+
+        assert!(
+            desktop_launch
+                .args
+                .windows(2)
+                .any(|w| w == ["--app-data-dir", "antigravity"])
+        );
+        assert!(
+            !desktop_launch.args.iter().any(|arg| arg == "other"),
+            "conflicting --app-data-dir value should be stripped"
+        );
+
+        let cli_key = PoolKey::compute("agy", &cli_launch, &[], ProcessMode::Shared, "t1");
+        let desktop_key = PoolKey::compute(
+            "agy:desktop",
+            &desktop_launch,
+            &[],
+            ProcessMode::Shared,
+            "t1",
+        );
+        let cli_history_key =
+            PoolKey::compute("agy:history", &cli_launch, &[], ProcessMode::Shared, "h1");
+        let desktop_history_key = PoolKey::compute(
+            "agy:history:desktop",
+            &desktop_launch,
+            &[],
+            ProcessMode::Shared,
+            "h1",
+        );
+
+        assert_ne!(cli_key, desktop_key);
+        assert_ne!(cli_history_key, desktop_history_key);
+        assert_ne!(desktop_key, desktop_history_key);
     }
 }
