@@ -89,6 +89,10 @@
   - **详细**：逐条展示全部步骤并默认展开思考与命令输出，适合排错审查。
 - 切换后立即持久化到 SQLite，切回会话页立刻按新密度渲染。
 
+### 3.4 顺手清理会话流两处视觉瑕疵（`ConversationView.tsx` + `conversation.css`）
+- **移除突兀的蓝色块状流式光标（`.conversation-stream-caret`）**：原先放在 `<Markdown>` 外部的 `6×14px` 闪烁蓝色竖块会被块级段落挤到下一行最左侧，视觉突兀且易误解为渲染故障。移除该可见蓝色方块光标（可仅保留 `<span className="sr-only" role="status">正在输出</span>` 供无障碍播报），使流式文字干净平滑输出。
+- **修复悬浮复制工具栏遮挡正文**：原先 `.conversation-message-actions` 使用 `position: absolute; top: -2px; right: 0;` 会直接盖住 Agent 回复第一行右侧文字。将其改为消息底部的轻量工具条（或放在消息下方左对齐行，不覆盖正文区域，流式输出中隐藏、输出完成或悬浮时轻量呈现）。
+
 ## 4. 验收标准
 1. 契约 `ConversationDensity` 与 `Settings.conversation_density`（缺省 `Compact`）兼容追加并通过 `pnpm gen:types` 同步；`braid-store` 单测覆盖旧配置缺失该字段反序列化为 `Compact`。
 2. `rows.ts` 与会话组件单测覆盖：
