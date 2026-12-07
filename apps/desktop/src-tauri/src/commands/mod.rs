@@ -20,6 +20,7 @@ use tauri::{Builder, Runtime};
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
         provider::provider_list,
+        provider::provider_list_external_sessions,
         provider::provider_probe,
         provider::provider_models,
         provider::provider_usage,
@@ -44,6 +45,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_list,
         task::task_get,
         task::task_create,
+        task::task_import_external_session,
         task::task_events,
         search::task_search,
         task::task_prompt,

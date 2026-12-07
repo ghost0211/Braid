@@ -393,3 +393,36 @@ pub struct RemoteDirEntry {
     pub path: String,
     pub is_dir: bool,
 }
+
+/// Metadata for a session saved by a local provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSessionInfo {
+    pub provider: ProviderId,
+    pub provider_session_id: String,
+    pub title: String,
+    pub cwd: Option<String>,
+    pub updated_at: Option<i64>,
+    pub model: Option<String>,
+    pub already_imported_task_id: Option<TaskId>,
+    pub matched_workspace_id: Option<WorkspaceId>,
+}
+
+/// Selects a provider session and its target workspace in Braid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportExternalSessionInput {
+    pub provider: ProviderId,
+    pub provider_session_id: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub auto_add_workspace: bool,
+}

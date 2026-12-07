@@ -8,10 +8,11 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult,
-    GitBranchList, GitStatus, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
-    ProviderUsage, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskStatus, TurnId, Workspace, WorkspaceOpenTarget, WorkspacePatch,
+    ContentBlock, CreateTaskInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary,
+    FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput, MergeStrategy, ModelInfo,
+    PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage, Settings, SlashCommand, Task,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, Workspace,
+    WorkspaceOpenTarget, WorkspacePatch,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -26,7 +27,7 @@ use crate::event_bus::{
     CoreEvent, DEFAULT_BROADCAST_CAPACITY, DEFAULT_DELTA_WINDOW, EventBus, SessionMap,
 };
 use crate::lifecycle::{LifecycleConfig, SessionLifecycle};
-use crate::provider::Provider;
+use crate::provider::{Provider, external_cwd_matches};
 use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
 use crate::scheduler::TaskScheduler;
 use crate::session::SessionManager;
@@ -60,6 +61,12 @@ impl Drop for BraidCore {
 }
 
 impl BraidCore {
+    /// Opens the store under a specified data directory and initializes the core.
+    pub async fn open_in(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let store = Store::open_in(data_dir).await.map_err(map_store_error)?;
+        Ok(Self::new(store).await)
+    }
+
     /// Constructs a new `BraidCore` backed by `store`, auto-detecting the system Git binary.
     pub async fn new(store: Store) -> Self {
         let git = match Git::detect().await {
@@ -480,6 +487,114 @@ impl BraidCore {
     // Workspaces (IPC §6.1)
     // -------------------------------------------------------------------------
 
+    /// Scans enabled, ready local adapters and annotates their native history with Braid IDs.
+    pub async fn provider_list_external_sessions(
+        &self,
+        provider_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<ExternalSessionInfo>> {
+        let workspaces = self.workspace_list().await?;
+        let cwd = if let Some(id) = workspace_id {
+            let workspace = workspaces.iter().find(|ws| ws.id == id).ok_or_else(|| {
+                BraidError::new(BraidError::NOT_FOUND, format!("Workspace '{id}' not found"))
+            })?;
+            if workspace.ssh_host_id.is_some() {
+                return Ok(Vec::new());
+            }
+            Some(Path::new(&workspace.path))
+        } else {
+            None
+        };
+
+        let ids = match provider_id {
+            Some(id) => vec![id.to_owned()],
+            None => self.registry.external_session_providers(),
+        };
+        let results = futures::future::join_all(ids.into_iter().map(|id| async move {
+            let provider = match self.registry.get(&id) {
+                Ok(provider) if provider.supports_external_sessions() => provider,
+                Ok(_) => return None,
+                Err(err) if provider_id.is_some() => return Some(Err(err)),
+                Err(_) => return None,
+            };
+            let info = match self.registry.cached_or_probe(&id).await {
+                Ok(info) => info,
+                Err(err) => return Some(Err(err)),
+            };
+            if !self.registry.is_enabled(&id) {
+                return None;
+            }
+            if info.status != ProviderStatus::Ready {
+                return provider_id.map(|_| {
+                    Err(BraidError::new(
+                        BraidError::PROVIDER_UNAVAILABLE,
+                        info.status_detail
+                            .unwrap_or_else(|| format!("{} 当前不可用", info.display_name)),
+                    ))
+                });
+            }
+            Some(provider.list_external_sessions(cwd).await)
+        }))
+        .await;
+        let mut sessions = Vec::new();
+        let mut first_error = None;
+        let mut any_success = false;
+        for result in results.into_iter().flatten() {
+            match result {
+                Ok(entries) => {
+                    any_success = true;
+                    sessions.extend(entries);
+                }
+                Err(err) => {
+                    warn!(%err, "Could not list external sessions");
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        if !any_success && let Some(err) = first_error {
+            return Err(err);
+        }
+
+        let tasks = self.task_list(None).await?;
+        let mut imported = HashMap::new();
+        for task in &tasks {
+            if let Some(id) = &task.provider_session_id {
+                imported
+                    .entry((task.provider.as_str(), id.as_str()))
+                    .or_insert(&task.id);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        sessions.retain(|session| {
+            seen.insert((
+                session.provider.clone(),
+                session.provider_session_id.clone(),
+            ))
+        });
+        for session in &mut sessions {
+            session.already_imported_task_id = imported
+                .get(&(
+                    session.provider.as_str(),
+                    session.provider_session_id.as_str(),
+                ))
+                .map(|id| (*id).clone());
+            session.matched_workspace_id = session.cwd.as_deref().and_then(|cwd| {
+                workspaces
+                    .iter()
+                    .find(|ws| ws.ssh_host_id.is_none() && external_cwd_matches(cwd, &ws.path))
+                    .map(|ws| ws.id.clone())
+            });
+        }
+        sessions.sort_by(|left, right| {
+            right
+                .updated_at
+                .cmp(&left.updated_at)
+                .then_with(|| left.provider.cmp(&right.provider))
+                .then_with(|| left.provider_session_id.cmp(&right.provider_session_id))
+        });
+        Ok(sessions)
+    }
+
     /// Lists registered workspaces.
     pub async fn workspace_list(&self) -> Result<Vec<Workspace>> {
         self.workspaces.list().await
@@ -650,6 +765,18 @@ impl BraidCore {
     // -------------------------------------------------------------------------
     // Tasks (IPC §6.1)
     // -------------------------------------------------------------------------
+
+    /// Imports history without starting a session; the write survives an interrupted IPC waiter.
+    pub async fn task_import_external_session(
+        &self,
+        input: ImportExternalSessionInput,
+    ) -> Result<Task> {
+        let sessions = Arc::clone(&self.sessions);
+        let workspaces = Arc::clone(&self.workspaces);
+        tokio::spawn(async move { sessions.import_external_session(input, &workspaces).await })
+            .await
+            .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?
+    }
 
     /// Lists tasks matching the optional filter.
     pub async fn task_list(&self, filter: Option<TaskFilter>) -> Result<Vec<Task>> {

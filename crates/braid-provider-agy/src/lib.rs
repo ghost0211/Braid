@@ -14,6 +14,7 @@
 //! - Vendor-specific mapping of `update_steps` tool calls into
 //!   [`TaskEvent::PlanUpdated`]
 
+mod history;
 pub mod launch;
 pub mod mapping;
 pub mod models;
@@ -316,6 +317,14 @@ impl AcpFlavor for AgyFlavor {
 
     fn display_name(&self) -> &str {
         &self.display_name
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        self.config().remote.is_none()
+    }
+
+    fn external_session_timestamp(&self, timestamp: &str) -> Option<i64> {
+        history::timestamp_ms(timestamp)
     }
 
     fn launch(&self, spec: &SessionSpec) -> AcpLaunch {

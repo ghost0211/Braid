@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, DiffStats, NoticeLevel, StopReason, Task, TaskEvent,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId,
+    ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, ImportExternalSessionInput,
+    NoticeLevel, StopReason, Task, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
+    TaskStatus, TurnId,
 };
 use braid_store::{Store, TaskRuntimePatch};
 use parking_lot::Mutex;
@@ -18,11 +19,13 @@ use crate::approval::ApprovalBroker;
 use crate::error::{BraidError, Result};
 use crate::event_bus::{EventBus, SessionMap};
 use crate::lifecycle::SessionLifecycle;
-use crate::provider::{ProviderSession, SessionSpec};
+use crate::provider::{ExternalHistory, ProviderSession, SessionSpec, external_cwd_matches};
 use crate::registry::ProviderRegistry;
 use crate::scheduler::{AcquireOutcome, QueuedTask, TaskScheduler};
 use crate::support::{extract_fallback_title, map_store_error, now_ms, paths_equal};
-use crate::workspace::{SCRATCH_WORKSPACE_ID, ensure_scratch_workspace, is_scratch_workspace_id};
+use crate::workspace::{
+    SCRATCH_WORKSPACE_ID, WorkspaceService, ensure_scratch_workspace, is_scratch_workspace_id,
+};
 use crate::worktree::WorktreeService;
 
 const DEFAULT_TASK_TITLE: &str = "新任务";
@@ -39,6 +42,7 @@ pub struct SessionManager {
     scheduler: Arc<TaskScheduler>,
     sessions: SessionMap,
     task_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
+    import_lock: tokio::sync::Mutex<()>,
 }
 
 impl SessionManager {
@@ -66,6 +70,7 @@ impl SessionManager {
             scheduler,
             sessions,
             task_locks: Mutex::new(HashMap::new()),
+            import_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -101,6 +106,224 @@ impl SessionManager {
         self.store
             .events()
             .after(task_id, after_seq, limit)
+            .await
+            .map_err(map_store_error)
+    }
+
+    /// Imports one provider session and publishes it once the replay is persisted.
+    pub(crate) async fn import_external_session(
+        &self,
+        input: ImportExternalSessionInput,
+        workspaces: &WorkspaceService,
+    ) -> Result<Task> {
+        let _import = self.import_lock.lock().await;
+        let id = input.provider_session_id.as_str();
+        if id.trim().is_empty() {
+            return Err(BraidError::new("invalid_input", "会话 ID 不能为空"));
+        }
+        let tasks = self.list_tasks(None).await?;
+        if let Some(task) = tasks.into_iter().find(|task| {
+            task.provider == input.provider && task.provider_session_id.as_deref() == Some(id)
+        }) {
+            return Ok(task);
+        }
+        let provider = self.registry.get(&input.provider)?;
+        if !provider.supports_external_sessions() {
+            return Err(BraidError::not_implemented("external history"));
+        }
+        let local_workspaces = workspaces.list().await?;
+        let explicit_workspace = match input.workspace_id.as_deref() {
+            Some(id) if !is_scratch_workspace_id(id) => {
+                let workspace = local_workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == id)
+                    .ok_or_else(|| {
+                        BraidError::new(
+                            BraidError::NOT_FOUND,
+                            format!("Workspace '{id}' not found"),
+                        )
+                    })?;
+                if workspace.ssh_host_id.is_some() {
+                    return Err(BraidError::new(
+                        BraidError::INVALID_PATH,
+                        "历史会话只能导入本机项目",
+                    ));
+                }
+                Some(workspace)
+            }
+            _ => None,
+        };
+        let listed = if input.cwd.as_deref().is_none_or(str::is_empty) {
+            provider
+                .list_external_sessions(None)
+                .await?
+                .into_iter()
+                .find(|session| session.provider_session_id == id)
+        } else {
+            None
+        };
+        let cwd_hint = listed
+            .as_ref()
+            .and_then(|session| session.cwd.clone())
+            .or(input.cwd.filter(|cwd| !cwd.is_empty()));
+        let fallback = explicit_workspace
+            .map(|ws| PathBuf::from(&ws.path))
+            .unwrap_or_else(std::env::temp_dir);
+        let ExternalHistory {
+            model,
+            cwd,
+            title,
+            mut events,
+        } = provider
+            .load_external_history(id, cwd_hint.as_deref().map_or(&fallback, Path::new))
+            .await?;
+        let source_cwd = cwd.filter(|cwd| !cwd.is_empty()).or(cwd_hint);
+        let matched = source_cwd.as_deref().and_then(|cwd| {
+            local_workspaces
+                .iter()
+                .find(|ws| ws.ssh_host_id.is_none() && external_cwd_matches(&ws.path, cwd))
+        });
+        let workspace = if input
+            .workspace_id
+            .as_deref()
+            .is_some_and(is_scratch_workspace_id)
+        {
+            ensure_scratch_workspace(&self.store).await?
+        } else if let Some(workspace) = explicit_workspace.or(matched) {
+            workspace.clone()
+        } else if let Some(cwd) = source_cwd.as_deref().filter(|cwd| {
+            input.auto_add_workspace && Path::new(cwd).is_absolute() && Path::new(cwd).is_dir()
+        }) {
+            match workspaces.add(cwd).await {
+                Ok(workspace) => workspace,
+                Err(err) if err.code == BraidError::CONFLICT => workspaces
+                    .list()
+                    .await?
+                    .into_iter()
+                    .find(|ws| ws.ssh_host_id.is_none() && external_cwd_matches(&ws.path, cwd))
+                    .ok_or(err)?,
+                Err(err) => return Err(err),
+            }
+        } else {
+            ensure_scratch_workspace(&self.store).await?
+        };
+
+        let task_id = Ulid::generate().to_string();
+        let task_lock = self.task_lock(&task_id);
+        let _task = task_lock.lock().await;
+        let now = now_ms();
+        let task = Task {
+            id: task_id.clone(),
+            workspace_id: workspace.id,
+            title: input
+                .title
+                .filter(|title| !title.trim().is_empty())
+                .or(title)
+                .or_else(|| listed.as_ref().map(|session| session.title.clone()))
+                .unwrap_or_else(|| format!("{} 历史会话", provider.display_name())),
+            provider: input.provider,
+            model: model.or_else(|| listed.and_then(|session| session.model)),
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Disconnected,
+            unread: false,
+            // A scratch task can still resume in its original local directory.
+            cwd: source_cwd
+                .filter(|cwd| Path::new(cwd).is_absolute() && Path::new(cwd).is_dir())
+                .unwrap_or(workspace.path),
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+            last_event_seq: 0,
+        };
+        events.push((
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: format!(
+                    "已从 {} 导入历史会话，可直接继续对话",
+                    provider.display_name()
+                ),
+            },
+        ));
+        self.store
+            .tasks()
+            .insert(&task)
+            .await
+            .map_err(map_store_error)?;
+        let saved = self.save_external_history(&task, id, events).await;
+        match saved {
+            Ok(task) => {
+                self.event_bus.init_task_meta(&task_id, true);
+                self.event_bus.broadcast_task_updated(task.clone());
+                Ok(task)
+            }
+            Err(err) => {
+                if let Err(cleanup) = self.store.tasks().delete(&task_id).await {
+                    warn!(%task_id, %cleanup, "Could not remove incomplete history import");
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn save_external_history(
+        &self,
+        task: &Task,
+        provider_session_id: &str,
+        events: Vec<(Option<TurnId>, TaskEvent)>,
+    ) -> Result<Task> {
+        let ts = task.created_at;
+        let mut stored_events = Vec::with_capacity(events.len());
+        for (turn, event) in events {
+            match &event {
+                TaskEvent::TurnStarted { turn_id, .. } => {
+                    self.store
+                        .turns()
+                        .insert(&task.id, turn_id, ts)
+                        .await
+                        .map_err(map_store_error)?;
+                }
+                TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    usage,
+                    ..
+                } => {
+                    self.store
+                        .turns()
+                        .finish(turn_id, ts, stop_reason.clone(), usage.clone())
+                        .await
+                        .map_err(map_store_error)?;
+                }
+                _ => {}
+            }
+            stored_events.push((turn, event, ts));
+        }
+        // Store appends replay in one indexed batch, bypassing live-turn side effects.
+        self.store
+            .events()
+            .append(&task.id, stored_events)
+            .await
+            .map_err(map_store_error)?;
+        self.store
+            .tasks()
+            .update_runtime(
+                &task.id,
+                TaskRuntimePatch {
+                    provider_session_id: Some(Some(provider_session_id.to_owned())),
+                    ..Default::default()
+                },
+            )
             .await
             .map_err(map_store_error)
     }

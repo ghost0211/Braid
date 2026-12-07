@@ -68,8 +68,13 @@
 - 新增 `SshHostConfig`、`SshTestResult`、`RemoteDirEntry` 和可省略的 `Workspace.sshHostId`。缺省或为 `null` 时表示本地工作区。
 - 新增 `ssh_host_list`、`ssh_host_save`、`ssh_host_delete`、`ssh_host_test`、`ssh_config_aliases`、`ssh_list_dir`、`workspace_add_remote`。
 
-## v1.6 · 2026-12-07 · WP-48（兼容追加）
+## v1.6 · 2026-12-07 · WP-48 / WP-49（兼容追加）
 
-- `Workspace` 兼容追加 `pinned: boolean`、`archived: boolean`（Rust 均带 `#[serde(default)]`，缺省为 `false`）。
-- 新增 `WorkspacePatch { name?, defaultProvider?, pinned?, archived? }`（`defaultProvider: null` 表示清空项目默认 Provider，省略表示保持不变）。
-- 新增 IPC Command `workspace_update(workspaceId: WorkspaceId, patch: WorkspacePatch) -> Workspace`（TS 方法名 `workspaceUpdate`）。
+- **WP-48 工作区元数据与编辑**：
+  - `Workspace` 兼容追加 `pinned: boolean`、`archived: boolean`（Rust 均带 `#[serde(default)]`，缺省为 `false`）。
+  - 新增 `WorkspacePatch { name?, defaultProvider?, pinned?, archived? }`（`defaultProvider: null` 表示清空项目默认 Provider，省略表示保持不变）。
+  - 新增 IPC Command `workspace_update(workspaceId: WorkspaceId, patch: WorkspacePatch) -> Workspace`（TS 方法名 `workspaceUpdate`）。
+- **WP-49 导入本机历史会话**：
+  - 本机历史会话扫描统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
+  - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
+  - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。

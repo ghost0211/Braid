@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, Effort, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskSnapshot, TurnId,
+    ContentBlock, CreateTaskInput, Effort, ImportExternalSessionInput, Task, TaskEventEnvelope,
+    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TurnId,
 };
 use tauri::State;
 
@@ -48,6 +48,14 @@ pub(super) async fn task_create(
     let _route = state.lock_ssh_routing().await;
     let task = state.core().task_create(input).await?;
     Ok(snapshot(&state, task).await)
+}
+
+#[tauri::command]
+pub(super) async fn task_import_external_session(
+    state: State<'_, Arc<AppState>>,
+    input: ImportExternalSessionInput,
+) -> Result<Task> {
+    state.core().task_import_external_session(input).await
 }
 
 #[tauri::command]

@@ -278,6 +278,52 @@ pub struct ThreadInfo {
     pub cwd: String,
 }
 
+/// Metadata shared by `thread/list` and `thread/read`.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HistoryThread {
+    #[serde(flatten)]
+    pub info: ThreadInfo,
+    #[serde(default)]
+    pub preview: String,
+    pub updated_at: Option<i64>,
+    #[serde(default)]
+    pub turns: Vec<HistoryTurn>,
+}
+
+impl HistoryThread {
+    pub fn title(&self) -> Option<String> {
+        self.info
+            .name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| (!self.preview.trim().is_empty()).then_some(self.preview.as_str()))
+            .map(str::to_owned)
+    }
+}
+
+/// One page of an app-server thread scan.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadListResponse {
+    pub data: Vec<HistoryThread>,
+    pub next_cursor: Option<String>,
+}
+
+/// Snapshot of all turns returned by `thread/read`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ThreadReadResponse {
+    pub thread: HistoryThread,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HistoryTurn {
+    #[serde(flatten)]
+    pub info: TurnInfo,
+    #[serde(default)]
+    pub items: Vec<Value>,
+}
+
 /// Result of `turn/start`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
