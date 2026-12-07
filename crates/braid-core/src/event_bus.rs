@@ -30,6 +30,12 @@ use crate::workspace::is_scratch_workspace_id;
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 4096;
 /// Default delta coalescing window (40ms).
 pub const DEFAULT_DELTA_WINDOW: Duration = Duration::from_millis(40);
+/// Effective context window ceiling for Antigravity (`agy` and `ssh:*:agy`) sessions.
+pub const AGY_EFFECTIVE_CONTEXT_WINDOW: u64 = 512_000;
+
+fn is_agy_provider(provider: &str) -> bool {
+    provider == "agy" || provider.ends_with(":agy")
+}
 
 /// High-level events pushed from [`crate::BraidCore`] to UI / IPC subscribers.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,13 +50,15 @@ pub enum CoreEvent {
     Notification(Notification),
 }
 
-/// Per-task ephemeral metadata tracked across turns for title fallback and crash handling.
+/// Per-task ephemeral metadata tracked across turns for title fallback, context calibration, and crash handling.
 #[derive(Debug, Default)]
 pub(crate) struct TaskTrackingMeta {
     pub has_explicit_title: bool,
     pub has_suggested_title: bool,
+    pub has_fallback_title: bool,
     pub first_prompt_fallback: Option<String>,
     pub active_turn_id: Option<TurnId>,
+    pub provider: Option<String>,
 }
 
 /// Shared session map held by both `SessionManager` and `EventBus`.
@@ -185,13 +193,21 @@ impl EventBus {
             .send(CoreEvent::Notification(notification));
     }
 
-    /// Records initial title metadata when a task is created.
-    pub(crate) fn init_task_meta(&self, task_id: &str, has_explicit_title: bool) {
+    /// Records initial title and provider metadata when a task is created.
+    pub(crate) fn init_task_meta(
+        &self,
+        task_id: &str,
+        has_explicit_title: bool,
+        has_fallback_title: bool,
+        provider: Option<String>,
+    ) {
         let mut map = self.task_meta.lock();
         map.insert(
             task_id.to_owned(),
             TaskTrackingMeta {
                 has_explicit_title,
+                has_fallback_title,
+                provider,
                 ..Default::default()
             },
         );
@@ -203,6 +219,32 @@ impl EventBus {
         map.entry(task_id.to_owned())
             .or_default()
             .has_explicit_title = true;
+    }
+
+    /// Returns whether the first user prompt on an untitled task may immediately populate a fallback title.
+    pub(crate) fn should_apply_prompt_fallback(
+        &self,
+        task_id: &str,
+        is_default_title: bool,
+    ) -> bool {
+        if !is_default_title {
+            return false;
+        }
+        let map = self.task_meta.lock();
+        match map.get(task_id) {
+            Some(entry) => {
+                !entry.has_explicit_title && !entry.has_suggested_title && !entry.has_fallback_title
+            }
+            None => true,
+        }
+    }
+
+    /// Marks that a fallback title from the first prompt has already been applied without locking out AI upgrades.
+    pub(crate) fn mark_fallback_title(&self, task_id: &str) {
+        let mut map = self.task_meta.lock();
+        let entry = map.entry(task_id.to_owned()).or_default();
+        entry.has_fallback_title = true;
+        entry.first_prompt_fallback = None;
     }
 
     /// Records the active turn and captures the first prompt's fallback title candidate.
@@ -217,12 +259,15 @@ impl EventBus {
         let entry = map.entry(task_id.to_owned()).or_default();
         entry.active_turn_id = Some(turn_id);
         if turn_idx == 0 {
-            if entry.first_prompt_fallback.is_none() {
+            if !entry.has_explicit_title
+                && !entry.has_suggested_title
+                && !entry.has_fallback_title
+                && entry.first_prompt_fallback.is_none()
+            {
                 entry.first_prompt_fallback = fallback_title;
             }
         } else {
-            // Only the first turn can populate the fallback title.
-            entry.has_explicit_title = true;
+            entry.first_prompt_fallback = None;
         }
     }
 
@@ -529,6 +574,18 @@ impl WorkerContext {
             self.lifecycle.touch_activity(&task_id);
         }
 
+        if let TaskEvent::ContextUpdated {
+            ref mut context_window,
+            ..
+        } = event
+            && *context_window > AGY_EFFECTIVE_CONTEXT_WINDOW
+        {
+            let provider = self.task_provider(&task_id).await;
+            if provider.as_deref().is_some_and(is_agy_provider) {
+                *context_window = AGY_EFFECTIVE_CONTEXT_WINDOW;
+            }
+        }
+
         let ts = now_ms();
         let mut batch: Vec<EventInput> = Vec::with_capacity(2);
         let has_flushed_delta = if let Some(delta) = self.pending_deltas.remove(&task_id) {
@@ -596,6 +653,7 @@ impl WorkerContext {
                     entry.active_turn_id = Some(turn_id.clone());
                     if !entry.has_explicit_title
                         && !entry.has_suggested_title
+                        && !entry.has_fallback_title
                         && entry.first_prompt_fallback.is_none()
                     {
                         entry.first_prompt_fallback = extract_fallback_title(content);
@@ -657,12 +715,20 @@ impl WorkerContext {
 
             TaskEvent::TitleSuggested { title } => {
                 let trimmed = title.trim();
-                let updated = if !trimmed.is_empty() {
-                    self.task_meta
-                        .lock()
-                        .entry(task_id.clone())
-                        .or_default()
-                        .has_suggested_title = true;
+                let allow_update = if trimmed.is_empty() {
+                    false
+                } else {
+                    let mut meta = self.task_meta.lock();
+                    let entry = meta.entry(task_id.clone()).or_default();
+                    if entry.has_explicit_title {
+                        false
+                    } else {
+                        entry.has_suggested_title = true;
+                        entry.first_prompt_fallback = None;
+                        true
+                    }
+                };
+                let updated = if allow_update {
                     self.store
                         .tasks()
                         .update(
@@ -934,21 +1000,25 @@ impl WorkerContext {
         // Snapshot end_tree and compute cumulative task DiffStats reusing end_tree (WP-19 guidance).
         let diff_stats = self.snapshot_and_compute_diff(&task, turn_id).await;
 
-        // Apply fallback title after the first turn if neither explicit nor suggested title exists.
+        // Apply fallback title after the first turn only if not already set on creation/prompt or by AI.
         let fallback_title = {
             let mut meta = self.task_meta.lock();
             let entry = meta.entry(task_id.to_owned()).or_default();
-            if !entry.has_explicit_title && !entry.has_suggested_title {
+            if !entry.has_explicit_title && !entry.has_suggested_title && !entry.has_fallback_title
+            {
                 let title = entry.first_prompt_fallback.take();
                 if title.is_some() {
-                    entry.has_explicit_title = true;
+                    entry.has_fallback_title = true;
                 }
                 title
             } else {
+                entry.first_prompt_fallback = None;
                 None
             }
         };
-        if let Some(title) = fallback_title {
+        if let Some(title) = fallback_title
+            && task.title != title
+        {
             let _ = self
                 .store
                 .tasks()
@@ -1128,6 +1198,33 @@ impl WorkerContext {
         (updated, true)
     }
 
+    async fn task_provider(&self, task_id: &str) -> Option<String> {
+        if let Some(provider) = self
+            .task_meta
+            .lock()
+            .get(task_id)
+            .and_then(|entry| entry.provider.clone())
+        {
+            return Some(provider);
+        }
+        let provider = self
+            .store
+            .tasks()
+            .get(task_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|task| task.provider);
+        if let Some(ref provider_id) = provider {
+            self.task_meta
+                .lock()
+                .entry(task_id.to_owned())
+                .or_default()
+                .provider = Some(provider_id.clone());
+        }
+        provider
+    }
+
     async fn handle_crash_post_actions(&self, task_id: &str, decision: CrashDecision) {
         if decision.breaker_tripped {
             let notice_msg = SessionLifecycle::circuit_breaker_notice(decision);
@@ -1166,5 +1263,218 @@ impl WorkerContext {
         {
             let _ = tx.send(task_id.to_owned());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lifecycle::LifecycleConfig;
+    use braid_protocol::{ApprovalPolicy, Workspace};
+
+    async fn setup_event_bus() -> (tempfile::TempDir, Store, EventBus) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(&dir.path().join("data"))
+            .await
+            .expect("open store");
+        let (broadcast_tx, _) = broadcast::channel(64);
+        let registry = Arc::new(ProviderRegistry::new(broadcast_tx.clone()));
+        let approvals = Arc::new(ApprovalBroker::new());
+        let sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
+        let lifecycle = Arc::new(SessionLifecycle::new(LifecycleConfig::default()));
+        let scheduler = Arc::new(TaskScheduler::new(store.clone()));
+        let bus = EventBus::spawn_with_window(
+            store.clone(),
+            None,
+            registry,
+            approvals,
+            sessions,
+            lifecycle,
+            scheduler,
+            None,
+            broadcast_tx,
+            Duration::from_millis(5),
+        );
+        (dir, store, bus)
+    }
+
+    async fn insert_test_task(store: &Store, id: &str, provider: &str, title: &str) {
+        let now = now_ms();
+        let ws_id = "ws-test";
+        if store.workspaces().get(ws_id).await.unwrap().is_none() {
+            store
+                .workspaces()
+                .insert(&Workspace {
+                    id: ws_id.into(),
+                    name: "test".into(),
+                    path: "/tmp/test".into(),
+                    ssh_host_id: None,
+                    is_git: false,
+                    default_provider: None,
+                    pinned: false,
+                    archived: false,
+                    created_at: now,
+                })
+                .await
+                .unwrap();
+        }
+        store
+            .tasks()
+            .insert(&Task {
+                id: id.into(),
+                workspace_id: ws_id.into(),
+                title: title.into(),
+                provider: provider.into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                status: TaskStatus::Running,
+                unread: false,
+                cwd: "/tmp/test".into(),
+                worktree: None,
+                provider_session_id: None,
+                diff_stats: DiffStats {
+                    files: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                pinned: false,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+                last_event_seq: 0,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn calibrates_agy_and_remote_agy_context_window_to_512k_without_touching_codex() {
+        let (_dir, store, bus) = setup_event_bus().await;
+        let mut rx = bus.subscribe();
+
+        insert_test_task(&store, "task-agy", "agy", "agy task").await;
+        insert_test_task(&store, "task-ssh-agy", "ssh:host1:agy", "remote agy task").await;
+        insert_test_task(&store, "task-codex-272k", "codex", "codex 272k").await;
+        insert_test_task(&store, "task-codex-1m", "codex", "codex 1m").await;
+        insert_test_task(
+            &store,
+            "task-ssh-codex",
+            "ssh:host1:codex",
+            "remote codex 1m",
+        )
+        .await;
+
+        let cases = [
+            ("task-agy", 1_048_576_u64, AGY_EFFECTIVE_CONTEXT_WINDOW),
+            ("task-agy", 256_000_u64, 256_000_u64),
+            ("task-ssh-agy", 1_048_576_u64, AGY_EFFECTIVE_CONTEXT_WINDOW),
+            ("task-codex-272k", 272_000_u64, 272_000_u64),
+            ("task-codex-1m", 1_000_000_u64, 1_000_000_u64),
+            ("task-ssh-codex", 1_000_000_u64, 1_000_000_u64),
+        ];
+
+        for (task_id, raw_window, expected_window) in cases {
+            let env = bus
+                .publish_immediate(
+                    task_id.into(),
+                    Some("turn-1".into()),
+                    TaskEvent::ContextUpdated {
+                        used_tokens: 16_400,
+                        context_window: raw_window,
+                        instructions_tokens: None,
+                        last_usage: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+            assert!(
+                matches!(
+                    env.event,
+                    TaskEvent::ContextUpdated {
+                        context_window,
+                        ..
+                    } if context_window == expected_window
+                ),
+                "returned envelope mismatch for {task_id} (raw={raw_window})"
+            );
+
+            let broadcast = rx.recv().await.unwrap();
+            assert!(
+                matches!(
+                    broadcast,
+                    CoreEvent::TaskEvent(TaskEventEnvelope {
+                        event: TaskEvent::ContextUpdated { context_window, .. },
+                        ..
+                    }) if context_window == expected_window
+                ),
+                "broadcast mismatch for {task_id} (raw={raw_window})"
+            );
+
+            let persisted = store.events().after(task_id, 0, 100).await.unwrap();
+            let last = persisted.last().unwrap();
+            assert!(
+                matches!(
+                    last.event,
+                    TaskEvent::ContextUpdated {
+                        context_window,
+                        ..
+                    } if context_window == expected_window
+                ),
+                "persisted mismatch for {task_id} (raw={raw_window})"
+            );
+        }
+
+        bus.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn title_suggested_upgrades_fallback_title_but_respects_explicit_title() {
+        let (_dir, store, bus) = setup_event_bus().await;
+        insert_test_task(&store, "task-title", "agy", "首条提示词摘要").await;
+        bus.init_task_meta("task-title", false, true, Some("agy".into()));
+
+        bus.publish_immediate(
+            "task-title".into(),
+            None,
+            TaskEvent::TitleSuggested {
+                title: "AI 精炼标题".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let after_ai = store.tasks().get("task-title").await.unwrap().unwrap();
+        assert_eq!(after_ai.title, "AI 精炼标题");
+
+        bus.mark_explicit_title("task-title");
+        store
+            .tasks()
+            .update(
+                "task-title",
+                TaskPatch {
+                    title: Some("用户手动标题".into()),
+                    pinned: None,
+                    archived: None,
+                    unread: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        bus.publish_immediate(
+            "task-title".into(),
+            None,
+            TaskEvent::TitleSuggested {
+                title: "后续 AI 标题不应覆盖".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let after_explicit = store.tasks().get("task-title").await.unwrap().unwrap();
+        assert_eq!(after_explicit.title, "用户手动标题");
+
+        bus.shutdown().await;
     }
 }

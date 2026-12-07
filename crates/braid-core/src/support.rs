@@ -407,13 +407,15 @@ pub(crate) async fn repo_relative_path(
     Ok(segments.join("/"))
 }
 
-/// Builds a fallback task title from the first prompt (at most 40 Unicode characters).
+/// Builds a fallback task title from the first meaningful line of the prompt (at most 40 Unicode characters).
 pub(crate) fn extract_fallback_title(content: &[ContentBlock]) -> Option<String> {
     for block in content {
         if let ContentBlock::Text { text } = block {
-            let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !collapsed.is_empty() {
-                return Some(collapsed.chars().take(40).collect());
+            for line in text.lines() {
+                let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() {
+                    return Some(collapsed.chars().take(40).collect());
+                }
             }
         }
     }
@@ -475,5 +477,15 @@ mod tests {
         let prompt = "一二三四五六七八九十".repeat(6); // 60 CJK chars
         let title = extract_fallback_title(&[ContentBlock::Text { text: prompt }]).unwrap();
         assert_eq!(title.chars().count(), 40);
+    }
+
+    #[test]
+    fn fallback_title_extracts_first_non_empty_line_and_collapses_spaces() {
+        let prompt = "\n   \t \n  修复   登录超时   问题  \n第二行详细背景信息不应拼入标题";
+        let title = extract_fallback_title(&[ContentBlock::Text {
+            text: prompt.to_owned(),
+        }])
+        .unwrap();
+        assert_eq!(title, "修复 登录超时 问题");
     }
 }
