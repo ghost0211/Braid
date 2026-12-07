@@ -11,6 +11,7 @@ import { useProviderConfigsStore } from "../settings/provider-meta";
 
 const inflightSnapshots = new Map<string, ProviderUsage | null>();
 let lastManualRefreshAt: number | null = null;
+const lastRefreshAtByScope = new Map<string, number>();
 const refreshListeners = new Set<() => void>();
 
 export function isQuotaProviderEnabled(
@@ -45,24 +46,38 @@ function keepLatestUsage(providerId: string, snapshot: ProviderUsage): void {
 export function resetManualUsageRefreshState(): void {
   inflightSnapshots.clear();
   lastManualRefreshAt = null;
+  lastRefreshAtByScope.clear();
   notifyRefreshState();
 }
 
 /**
- * Manually fetches quota snapshots for all ready usage-capable providers.
+ * Manually fetches quota snapshots for a specific subset of ready usage-capable providers.
  * Never called on timers, startup, or turn completion — strictly user-initiated.
  */
-export async function refreshAllProviderUsage(): Promise<void> {
+export async function refreshProviderUsageFor(
+  providerIds: readonly string[],
+  scopeKey?: string,
+): Promise<void> {
+  const idSet = new Set(providerIds);
   const { providers, loadUsage, usage } = useProvidersStore.getState();
   const { configs } = useProviderConfigsStore.getState();
   const targets = providers.filter(
     (provider) =>
+      idSet.has(provider.id) &&
       isQuotaProviderEnabled(provider, configs[provider.id]) &&
       canQueryUsage(provider),
   );
-  if (targets.length === 0) {
-    lastManualRefreshAt = Date.now();
+  const recordTimestamp = () => {
+    const now = Date.now();
+    if (scopeKey !== undefined) {
+      lastRefreshAtByScope.set(scopeKey, now);
+    } else {
+      lastManualRefreshAt = now;
+    }
     notifyRefreshState();
+  };
+  if (targets.length === 0) {
+    recordTimestamp();
     return;
   }
 
@@ -82,19 +97,35 @@ export async function refreshAllProviderUsage(): Promise<void> {
     }),
   );
 
-  lastManualRefreshAt = Date.now();
-  notifyRefreshState();
+  recordTimestamp();
 }
 
-/** Returns manual refresh trigger, loading state, and last refresh timestamp. */
+/**
+ * Manually fetches quota snapshots for all ready usage-capable providers.
+ * Never called on timers, startup, or turn completion — strictly user-initiated.
+ */
+export async function refreshAllProviderUsage(): Promise<void> {
+  const { providers } = useProvidersStore.getState();
+  await refreshProviderUsageFor(providers.map(({ id }) => id));
+}
+
+/** Returns manual refresh triggers (global and per-scope), loading state, and refresh timestamps. */
 export function useManualProviderUsageRefresh() {
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshingScopes, setRefreshingScopes] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [lastRefreshedAt, setLastRefreshedAt] = useState<number | null>(
     lastManualRefreshAt,
   );
+  const [lastRefreshedAtByScope, setLastRefreshedAtByScope] = useState<
+    Record<string, number>
+  >(() => Object.fromEntries(lastRefreshAtByScope));
 
   useEffect(() => {
-    const sync = () => setLastRefreshedAt(lastManualRefreshAt);
+    const sync = () => {
+      setLastRefreshedAt(lastManualRefreshAt);
+      setLastRefreshedAtByScope(Object.fromEntries(lastRefreshAtByScope));
+    };
     refreshListeners.add(sync);
     sync();
     return () => {
@@ -102,16 +133,58 @@ export function useManualProviderUsageRefresh() {
     };
   }, []);
 
+  const beginScope = useCallback((key: string) => {
+    setRefreshingScopes((prev) => {
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+
+  const endScope = useCallback((key: string) => {
+    setRefreshingScopes((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
   const refreshAll = useCallback(async () => {
-    setRefreshing(true);
+    beginScope("__all__");
     try {
       await refreshAllProviderUsage();
     } finally {
-      setRefreshing(false);
+      endScope("__all__");
     }
-  }, []);
+  }, [beginScope, endScope]);
 
-  return { refreshing, lastRefreshedAt, refreshAll };
+  const refreshFor = useCallback(
+    async (providerIds: readonly string[], scopeKey: string) => {
+      beginScope(scopeKey);
+      try {
+        await refreshProviderUsageFor(providerIds, scopeKey);
+      } finally {
+        endScope(scopeKey);
+      }
+    },
+    [beginScope, endScope],
+  );
+
+  const isScopeRefreshing = useCallback(
+    (scopeKey: string) =>
+      refreshingScopes.has(scopeKey) || refreshingScopes.has("__all__"),
+    [refreshingScopes],
+  );
+
+  return {
+    refreshing: refreshingScopes.size > 0,
+    isScopeRefreshing,
+    lastRefreshedAt,
+    lastRefreshedAtByScope,
+    refreshAll,
+    refreshFor,
+  };
 }
 
 /**

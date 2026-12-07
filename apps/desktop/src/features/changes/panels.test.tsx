@@ -1,3 +1,4 @@
+import type { Task, TaskEvent, TaskEventEnvelope } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -10,7 +11,7 @@ import {
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
-import { api } from "../../lib/ipc";
+import { api, type BraidApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -265,5 +266,194 @@ describe("WP-20 Right Panel", () => {
     await waitFor(() => {
       expect(openLogsSpy).toHaveBeenCalledWith("logs");
     });
+  });
+
+  test("InfoPanel displays live context and lastUsage tokens mid-turn without double counting on turnCompleted", async () => {
+    let listener: Parameters<BraidApi["onTaskEvent"]>[0] | undefined;
+    vi.spyOn(api, "onTaskEvent").mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+    vi.spyOn(api, "taskEvents").mockResolvedValueOnce([]);
+    vi.spyOn(api, "diagnosticsRawLog").mockResolvedValueOnce(
+      "C:\\logs\\live-codex.jsonl",
+    );
+
+    const liveTask: Task = {
+      id: "task-live-codex",
+      workspaceId: "ws-braid",
+      title: "实时 Token 验证",
+      provider: "codex",
+      model: "gpt-5.4",
+      mode: "default",
+      effort: "medium",
+      approvalPolicy: "ask",
+      status: "running",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "codex-live-1",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lastEventSeq: 0,
+    };
+    useTasksStore.getState().upsert(liveTask);
+    act(() => {
+      useUiStore.getState().selectTask(liveTask.id);
+    });
+
+    renderWithUi(<InfoPanel />);
+    await screen.findByText("codex-live-1");
+
+    const emit = (seq: number, event: TaskEvent, turnId = "turn-1") => {
+      const env: TaskEventEnvelope = {
+        taskId: liveTask.id,
+        seq,
+        ts: Date.now(),
+        turnId,
+        event,
+      };
+      act(() => {
+        listener?.(env);
+      });
+    };
+
+    emit(1, {
+      type: "turnStarted",
+      turnId: "turn-1",
+      content: [{ text: { text: "实现实时统计" } }],
+    });
+    emit(2, {
+      type: "contextUpdated",
+      usedTokens: 13_736,
+      contextWindow: 475_000,
+      instructionsTokens: null,
+      lastUsage: {
+        input: 13_619,
+        output: 117,
+        cached: 9_600,
+        reasoning: 42,
+      },
+    });
+
+    expect(screen.getByText("13.7K / 475K")).toBeTruthy();
+    expect(screen.getByText("3%")).toBeTruthy();
+    expect(screen.getByText("实时")).toBeTruthy();
+    expect(screen.getByText("13,619")).toBeTruthy();
+    expect(screen.getByText("117")).toBeTruthy();
+    expect(screen.getByText("9,600")).toBeTruthy();
+    expect(screen.getByText("42")).toBeTruthy();
+    expect(screen.getByText("13,736")).toBeTruthy();
+
+    emit(3, {
+      type: "turnCompleted",
+      turnId: "turn-1",
+      stopReason: "endTurn",
+      usage: {
+        input: 14_000,
+        output: 250,
+        cached: 9_800,
+        reasoning: 60,
+      },
+      durationMs: 3200,
+    });
+
+    expect(screen.queryByText("实时")).toBeNull();
+    expect(screen.getByText("14,000")).toBeTruthy();
+    expect(screen.getByText("250")).toBeTruthy();
+    expect(screen.getByText("9,800")).toBeTruthy();
+    expect(screen.getByText("60")).toBeTruthy();
+    expect(screen.getByText("14,250")).toBeTruthy();
+    const turnsLabel = screen.getByText("完成轮次");
+    expect(turnsLabel.parentElement?.textContent).toContain("1");
+  });
+
+  test("InfoPanel displays agy 512K calibrated live context without lastUsage and increments turns on null-usage turnCompleted", async () => {
+    let listener: Parameters<BraidApi["onTaskEvent"]>[0] | undefined;
+    vi.spyOn(api, "onTaskEvent").mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+    vi.spyOn(api, "taskEvents").mockResolvedValueOnce([]);
+    vi.spyOn(api, "diagnosticsRawLog").mockResolvedValueOnce(
+      "C:\\logs\\live-agy.jsonl",
+    );
+
+    const agyTask: Task = {
+      id: "task-live-agy",
+      workspaceId: "ws-braid",
+      title: "agy 512K 实时验证",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: null,
+      approvalPolicy: "ask",
+      status: "running",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "agy-live-1",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lastEventSeq: 0,
+    };
+    useTasksStore.getState().upsert(agyTask);
+    act(() => {
+      useUiStore.getState().selectTask(agyTask.id);
+    });
+
+    renderWithUi(<InfoPanel />);
+    await screen.findByText("agy-live-1");
+
+    const emit = (seq: number, event: TaskEvent, turnId = "turn-agy-1") => {
+      const env: TaskEventEnvelope = {
+        taskId: agyTask.id,
+        seq,
+        ts: Date.now(),
+        turnId,
+        event,
+      };
+      act(() => {
+        listener?.(env);
+      });
+    };
+
+    emit(1, {
+      type: "turnStarted",
+      turnId: "turn-agy-1",
+      content: [{ text: { text: "分析上下文窗口" } }],
+    });
+    emit(2, {
+      type: "contextUpdated",
+      usedTokens: 16_400,
+      contextWindow: 1_048_576,
+      instructionsTokens: null,
+      lastUsage: null,
+    });
+
+    expect(screen.getByText("16.4K / 512K")).toBeTruthy();
+    expect(screen.getByText("3%")).toBeTruthy();
+    expect(screen.getByText("实时")).toBeTruthy();
+    expect(screen.getByText("输入 (上下文)")).toBeTruthy();
+    expect(screen.getAllByText("16,400").length).toBeGreaterThanOrEqual(2);
+
+    emit(3, {
+      type: "turnCompleted",
+      turnId: "turn-agy-1",
+      stopReason: "endTurn",
+      usage: null,
+      durationMs: 2100,
+    });
+
+    expect(screen.queryByText("实时")).toBeNull();
+    expect(screen.getByText("16.4K / 512K")).toBeTruthy();
+    const turnsLabel = screen.getByText("完成轮次");
+    expect(turnsLabel.parentElement?.textContent).toContain("1");
   });
 });
