@@ -190,6 +190,7 @@ async fn mock_lifecycle_seq_continuity_approval_and_crash_recovery() {
                 pinned: Some(true),
                 archived: None,
                 unread: Some(false),
+                approval_policy: None,
             },
         )
         .await

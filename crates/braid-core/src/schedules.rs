@@ -6,16 +6,16 @@ use std::time::Duration;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateScheduleInput, CreateTaskInput, Notification,
     ProviderStatus, ScheduleNotifyMode, ScheduleRepeatKind, ScheduledTask, ScheduledTaskRun,
-    UpdateSchedulePatch, Workspace,
+    StopReason, Task, TaskEvent, TaskStatus, UpdateSchedulePatch, Workspace,
 };
 use braid_store::Store;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex, OnceCell, broadcast, watch};
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{debug, warn};
 use ulid::Ulid;
 
 use crate::error::{BraidError, Result};
-use crate::event_bus::EventBus;
+use crate::event_bus::{CoreEvent, EventBus};
 use crate::registry::ProviderRegistry;
 use crate::session::SessionManager;
 use crate::support::{map_store_error, now_ms};
@@ -215,6 +215,63 @@ pub struct ScheduleRunner {
     registry: Arc<ProviderRegistry>,
     event_bus: Arc<EventBus>,
     sessions: Arc<SessionManager>,
+    shutdown_rx: watch::Receiver<bool>,
+    watchers: Arc<Mutex<JoinSet<()>>>,
+    recovered: Arc<OnceCell<()>>,
+}
+
+struct DispatchedRun {
+    task_id: String,
+    after_seq: u64,
+    turn_id: Option<String>,
+}
+
+impl DispatchedRun {
+    fn matches_turn(&self, turn_id: &str) -> bool {
+        self.turn_id.as_deref().is_none_or(|id| id == turn_id)
+    }
+
+    fn terminal_task(&self, task: &Task) -> Option<RunCompletion> {
+        if task.id != self.task_id
+            || (self.turn_id.is_some() && task.last_event_seq <= self.after_seq)
+        {
+            return None;
+        }
+        let (status, error) = match task.status {
+            TaskStatus::Failed => ("failed", Some("会话执行失败")),
+            TaskStatus::Cancelled => ("cancelled", None),
+            TaskStatus::Disconnected => ("failed", Some("会话已断开")),
+            _ => return None,
+        };
+        Some(RunCompletion {
+            status,
+            error: error.map(str::to_owned),
+            finished_at: task.updated_at,
+        })
+    }
+}
+
+struct RunCompletion {
+    status: &'static str,
+    error: Option<String>,
+    finished_at: i64,
+}
+
+impl RunCompletion {
+    fn from_turn(reason: StopReason, finished_at: i64) -> Self {
+        let (status, error) = match reason {
+            StopReason::Cancelled => ("cancelled", None),
+            StopReason::Error => ("failed", Some("会话执行失败".to_owned())),
+            StopReason::EndTurn | StopReason::MaxTokens | StopReason::Refusal => {
+                ("succeeded", None)
+            }
+        };
+        Self {
+            status,
+            error,
+            finished_at,
+        }
+    }
 }
 
 impl ScheduleRunner {
@@ -224,12 +281,16 @@ impl ScheduleRunner {
         registry: Arc<ProviderRegistry>,
         event_bus: Arc<EventBus>,
         sessions: Arc<SessionManager>,
+        shutdown_rx: watch::Receiver<bool>,
     ) -> Self {
         Self {
             store,
             registry,
             event_bus,
             sessions,
+            shutdown_rx,
+            watchers: Arc::new(Mutex::new(JoinSet::new())),
+            recovered: Arc::new(OnceCell::new()),
         }
     }
 
@@ -271,6 +332,31 @@ impl ScheduleRunner {
                 }
             }
         })
+    }
+
+    /// Marks executions interrupted by the previous app process as failed once per startup.
+    pub(crate) async fn recover_interrupted_runs(&self) -> Result<()> {
+        self.recovered
+            .get_or_try_init(|| async {
+                let schedules = self
+                    .store
+                    .schedules()
+                    .fail_stale_running_runs(now_ms(), "应用退出时任务尚未完成")
+                    .await
+                    .map_err(map_store_error)?;
+                for schedule in schedules {
+                    self.event_bus.broadcast_schedule_updated(schedule);
+                }
+                Ok(())
+            })
+            .await
+            .copied()
+    }
+
+    /// Waits for running listeners to observe the shared shutdown signal.
+    pub(crate) async fn join_watchers(&self) {
+        let mut watchers = self.watchers.lock().await;
+        while watchers.join_next().await.is_some() {}
     }
 
     /// Lists all persisted scheduled tasks.
@@ -524,6 +610,7 @@ impl ScheduleRunner {
 
     /// Triggers a scheduled task immediately without modifying its regular `next_run_at` cadence.
     pub async fn run_now(&self, schedule_id: &str) -> Result<ScheduledTaskRun> {
+        self.recover_interrupted_runs().await?;
         let now = now_ms();
         let run_id = Ulid::generate().to_string();
         let (schedule, run) = self
@@ -538,6 +625,7 @@ impl ScheduleRunner {
 
     /// Scans for all enabled schedules due at or before `now` and executes each at most once.
     pub async fn tick_once(&self, now: i64) -> Result<usize> {
+        self.recover_interrupted_runs().await?;
         let due_list = self
             .store
             .schedules()
@@ -595,96 +683,160 @@ impl ScheduleRunner {
             });
         }
 
-        let outcome = self.dispatch_schedule_execution(schedule).await;
-        let finished_at = now_ms();
-
-        match outcome {
-            Ok(task_id) => {
-                if let Ok((updated_schedule, updated_run)) = self
-                    .store
-                    .schedules()
-                    .finish_run(
-                        &schedule.id,
-                        &run.id,
-                        Some(&task_id),
-                        "succeeded",
-                        None,
-                        finished_at,
-                    )
-                    .await
-                {
-                    if let Some(saved) = updated_schedule {
-                        self.event_bus.broadcast_schedule_updated(saved);
-                    }
-                    if let Some(saved_run) = updated_run {
-                        run = saved_run;
-                    }
-                } else {
-                    run.task_id = Some(task_id.clone());
-                    run.status = "succeeded".to_owned();
-                    run.finished_at = Some(finished_at);
-                }
-
-                if matches!(
-                    schedule.notify_mode,
-                    ScheduleNotifyMode::All | ScheduleNotifyMode::Important
-                ) {
-                    self.event_bus.broadcast_notification(Notification {
-                        kind: "info".into(),
-                        task_id,
-                        message: format!("定时任务「{}」已执行", schedule.title),
-                    });
-                }
-            }
+        let events = self.event_bus.subscribe();
+        let dispatched = match self.dispatch_schedule_execution(schedule).await {
+            Ok(dispatched) => dispatched,
             Err(err) => {
-                warn!(
-                    schedule_id = %schedule.id,
-                    title = %schedule.title,
-                    error = %err,
-                    "Scheduled task execution failed"
-                );
-                if let Ok((updated_schedule, updated_run)) = self
-                    .store
-                    .schedules()
-                    .finish_run(
-                        &schedule.id,
-                        &run.id,
-                        None,
-                        "failed",
-                        Some(&err.message),
-                        finished_at,
-                    )
-                    .await
-                {
-                    if let Some(saved) = updated_schedule {
-                        self.event_bus.broadcast_schedule_updated(saved);
-                    }
-                    if let Some(saved_run) = updated_run {
-                        run = saved_run;
-                    }
-                } else {
-                    run.status = "failed".to_owned();
-                    run.error = Some(err.message.clone());
-                    run.finished_at = Some(finished_at);
-                }
+                warn!(schedule_id = %schedule.id, error = %err, "Scheduled task dispatch failed");
+                let completion = RunCompletion {
+                    status: "failed",
+                    error: Some(err.message),
+                    finished_at: now_ms(),
+                };
+                return self.complete_run(schedule, run, completion).await;
+            }
+        };
 
-                if matches!(
-                    schedule.notify_mode,
-                    ScheduleNotifyMode::All | ScheduleNotifyMode::Important
-                ) {
-                    self.event_bus.broadcast_notification(Notification {
-                        kind: "error".into(),
-                        task_id: schedule.last_task_id.clone().unwrap_or_default(),
-                        message: format!("定时任务「{}」执行失败：{}", schedule.title, err.message),
-                    });
-                }
+        run.task_id = Some(dispatched.task_id.clone());
+        match self
+            .store
+            .schedules()
+            .attach_run_task(&schedule.id, &run.id, &dispatched.task_id)
+            .await
+        {
+            Ok(Some(saved)) => self.event_bus.broadcast_schedule_updated(saved),
+            Ok(None) => return run, // The schedule was deleted during dispatch.
+            Err(err) => {
+                warn!(run_id = %run.id, error = %err, "Failed to link dispatched task to schedule run")
             }
         }
 
+        let runner = self.clone();
+        let schedule = schedule.clone();
+        let tracked_run = run.clone();
+        let mut watchers = self.watchers.lock().await;
+        while watchers.try_join_next().is_some() {}
+        watchers.spawn(async move {
+            if let Some(completion) = runner.watch_run(dispatched, events).await {
+                runner
+                    .complete_run(&schedule, tracked_run, completion)
+                    .await;
+            }
+        });
         run
     }
 
-    async fn dispatch_schedule_execution(&self, schedule: &ScheduledTask) -> Result<String> {
+    async fn watch_run(
+        &self,
+        dispatched: DispatchedRun,
+        mut events: broadcast::Receiver<CoreEvent>,
+    ) -> Option<RunCompletion> {
+        let mut shutdown = self.shutdown_rx.clone();
+        let mut last_error = None;
+        while !*shutdown.borrow() {
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => return None,
+                event = events.recv() => match event {
+                    Ok(CoreEvent::TaskEvent(env))
+                        if env.task_id == dispatched.task_id && env.seq > dispatched.after_seq =>
+                    {
+                        match env.event {
+                            TaskEvent::TurnCompleted { turn_id, stop_reason, .. }
+                                if dispatched.matches_turn(&turn_id) =>
+                            {
+                                return Some(RunCompletion::from_turn(stop_reason, env.ts));
+                            }
+                            TaskEvent::Error { message, .. } => last_error = Some((message, env.ts)),
+                            _ => {}
+                        }
+                    }
+                    Ok(CoreEvent::TaskUpdated(task)) => {
+                        if let Some(mut completion) = dispatched.terminal_task(&task) {
+                            if let Some((message, timestamp)) = last_error
+                                && task.status == TaskStatus::Failed
+                            {
+                                completion.error = Some(message);
+                                completion.finished_at = timestamp;
+                            }
+                            return Some(completion);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Turn rows retain the exact completion time even if the event was dropped.
+                        if let Ok(turns) = self.store.turns().list_by_task(&dispatched.task_id).await
+                            && let Some(turn) = turns.into_iter().find(|turn| dispatched.matches_turn(&turn.id))
+                            && let (Some(reason), Some(ended_at)) = (turn.stop_reason, turn.ended_at)
+                        {
+                            return Some(RunCompletion::from_turn(reason, ended_at));
+                        }
+                        if let Ok(task) = self.sessions.get_task(&dispatched.task_id).await
+                            && let Some(completion) = dispatched.terminal_task(&task)
+                        {
+                            return Some(completion);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    async fn complete_run(
+        &self,
+        schedule: &ScheduledTask,
+        mut run: ScheduledTaskRun,
+        completion: RunCompletion,
+    ) -> ScheduledTaskRun {
+        match self
+            .store
+            .schedules()
+            .finish_run(
+                &schedule.id,
+                &run.id,
+                run.task_id.as_deref(),
+                completion.status,
+                completion.error.as_deref(),
+                completion.finished_at,
+            )
+            .await
+        {
+            Ok((saved_schedule, Some(saved_run))) => {
+                if let Some(saved) = saved_schedule {
+                    self.event_bus.broadcast_schedule_updated(saved);
+                }
+                run = saved_run;
+                if schedule.notify_mode != ScheduleNotifyMode::Silent {
+                    let (kind, result) = match run.status.as_str() {
+                        "failed" => (
+                            "error",
+                            format!("执行失败：{}", run.error.as_deref().unwrap_or_default()),
+                        ),
+                        "cancelled" => ("info", "已取消".to_owned()),
+                        _ => ("info", "已完成".to_owned()),
+                    };
+                    self.event_bus.broadcast_notification(Notification {
+                        kind: kind.into(),
+                        task_id: run
+                            .task_id
+                            .clone()
+                            .or_else(|| schedule.last_task_id.clone())
+                            .unwrap_or_default(),
+                        message: format!("定时任务「{}」{result}", schedule.title),
+                    });
+                }
+            }
+            Ok((_, None)) => {}
+            Err(err) => {
+                warn!(run_id = %run.id, error = %err, "Failed to save scheduled run completion")
+            }
+        }
+        run
+    }
+
+    async fn dispatch_schedule_execution(&self, schedule: &ScheduledTask) -> Result<DispatchedRun> {
         let content = vec![ContentBlock::Text {
             text: schedule.prompt.clone(),
         }];
@@ -701,8 +853,12 @@ impl ScheduleRunner {
             && !existing.archived
         {
             self.registry.ensure_enabled(&existing.provider)?;
-            self.sessions.prompt(&existing.id, content).await?;
-            return Ok(existing.id);
+            let turn_id = self.sessions.prompt(&existing.id, content).await?;
+            return Ok(DispatchedRun {
+                task_id: existing.id,
+                after_seq: existing.last_event_seq,
+                turn_id: Some(turn_id),
+            });
         }
 
         let workspace = match schedule.workspace_id.as_deref() {
@@ -735,7 +891,11 @@ impl ScheduleRunner {
             })
             .await?;
 
-        Ok(task.id)
+        Ok(DispatchedRun {
+            task_id: task.id,
+            after_seq: 0,
+            turn_id: None,
+        })
     }
 
     async fn require_workspace(&self, workspace_id: &str) -> Result<Workspace> {

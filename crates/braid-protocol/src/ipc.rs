@@ -242,6 +242,9 @@ pub struct TaskPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub unread: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub approval_policy: Option<ApprovalPolicy>,
 }
 
 /// Mutable workspace metadata. Omitted fields are left unchanged.

@@ -94,6 +94,7 @@ async fn indexes_titles_prompts_and_streamed_messages_and_cascades_deletion() ->
                 pinned: None,
                 archived: None,
                 unread: None,
+                approval_policy: None,
             },
         )
         .await?;

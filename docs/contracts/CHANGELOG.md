@@ -1,5 +1,9 @@
 # Braid 契约变更记录
 
+## v1.11 · 2026-12-07 · WP-63（兼容追加）
+
+`TaskPatch` 末尾新增可选的 `approvalPolicy`，支持已有会话切换审批策略。省略或传入 `null` 时沿用已保存的策略。同步影响 `braid-core`、`braid-store`、生成的 TypeScript 类型与桌面 mock。沿用现有 SQLite 列。
+
 ## v1 · 2026-12-04 · WP-01
 
 冻结架构第 4～6 节的领域模型、Provider 接口与 IPC。该版本是 W1 各工作包的共同依赖。

@@ -141,10 +141,12 @@ impl Tasks<'_> {
             let updated = db.query_row(
                 "UPDATE tasks SET title = coalesce(?2, title), pinned = coalesce(?3, pinned),
                     archived = coalesce(?4, archived), unread = coalesce(?5, unread),
-                    updated_at = CASE WHEN ?2 IS NULL AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NULL
+                    approval_policy = coalesce(?6, approval_policy),
+                    updated_at = CASE WHEN ?2 IS NULL AND ?3 IS NULL AND ?4 IS NULL AND ?5 IS NULL AND ?6 IS NULL
                         THEN updated_at ELSE max(updated_at, CAST(unixepoch('subsec') * 1000 AS INTEGER)) END
                  WHERE id = ?1 RETURNING *",
-                params![id, patch.title, patch.pinned, patch.archived, patch.unread],
+                params![id, patch.title, patch.pinned, patch.archived, patch.unread,
+                    patch.approval_policy.as_ref().map(enum_text).transpose()?],
                 task_from_row,
             ).optional()?;
             updated.ok_or(StoreError::NotFound { entity: "task", id })
