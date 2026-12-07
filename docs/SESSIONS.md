@@ -1144,3 +1144,28 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 聊天侧栏「新聊天」正下方新增「新建任务」按钮，点击直接打开「设置定时任务」弹窗（标题/说明、项目、重复[每天/工作日/每周/每小时/自定义间隔/仅一次]、时间、可折叠「高级」区[启用开关、通知策略、每次运行都开启新聊天、Provider、模型、思考强度、审批策略]）。
 - 后台调度引擎到期触发时务必先原子推进 next_run_at 再执行任务，避免重复触发；应用关闭/shutdown 时优雅停止调度循环。
 ```
+
+### WP-62 会话体验精修、撤回编辑重发、终端实时流、等待任务、失败态修复与空项目展示（工作区 `d:\proj\Braid-wp62`）
+
+```text
+你负责 Braid 项目的工作包 WP-62（用户消息气泡靠右与限高展开、Codex 原生 thread/revert 与 agy fork+归档撤回重发、终端尾部实时流式与耗时、大模型等待任务与后台任务状态条、失败态工具停转与放开输入/换模型、空项目展开显示「暂无聊天」）。
+当前工作区是该工作包专用的 git worktree，分支 wp/62-conversation-polish-revert-streaming，已基于最新 main（含 WP-54 ~ WP-61），零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-62-conversation-polish-revert-streaming-and-empty-project.md。
+2. 查看 crates/braid-protocol/src/{ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/{events.rs, turns.rs}、crates/braid-core/src/{provider.rs, session.rs, core.rs, diff.rs}、crates/braid-acp/src/{provider.rs, types.rs}、crates/braid-provider-codex/src/{pool.rs, lib.rs, mapper.rs}、apps/desktop/src-tauri/src/commands/{task.rs, mod.rs}、apps/desktop/src/stores/{transcript.ts, queue.ts}、apps/desktop/src/features/composer/Composer.tsx、apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css}、apps/desktop/src/features/sidebar/{Sidebar.tsx, WorkspaceRowMenu.tsx} 与 apps/desktop/src/styles/shell.css。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零新增 Cargo / npm 依赖（严禁修改根 Cargo.toml、package.json、pnpm-lock.yaml、Cargo.lock）；不要修改 docs/STATUS.md；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 契约按 v1.10 兼容追加 EditAndResendInput 与 task_edit_and_resend(input) -> Task IPC 命令，运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- 完成后逐条自测验收标准（含 Rust 离线单测与前端单测），运行 pnpm check 全绿，保存至少 4 张验收截图到 docs/handoff/assets/wp62-*.png，写 docs/handoff/WP-62.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 用户消息气泡靠右对齐（max-width: min(82%, 620px)），默认限高约 5–6 行（140px），超出时底部柔和渐变并点击展开/收起，联动 virtualizer.measure() 防重叠。
+- task_edit_and_resend：Codex 优先通过 thread/read(includeTurns: true) 映射第 turn_index 轮服务端 beforeTurnId 并调原生 thread/revert 原地截断 SQLite 事件后在原会话重发；agy 等不支持原生 revert 的 Provider 在目标消息前截断 fork 新会话并自动将原会话 archived = true 归档，再于新会话立即发送编辑后消息；若勾选 revert_files 且目标轮次有 baseline_tree 则先安全恢复工作区改动；同时普通末尾 task_fork 对 agy 优先复用已实测可用的原生 session/fork。
+- 终端流式输出：Codex 侧对高频 item/commandExecution/outputDelta 做约 100ms 节流合并（结束前冲刷最终内容），前端 TerminalOutput 在 streaming/inProgress 态切换为 tail 尾部实时预览并自动滚底；对 agy 等非流式 inProgress 命令展示实时已运行耗时。
+- 识别 schedule（提取 DurationSeconds/Prompt/CronExpression）与 manage_task，渲染专用等待文案与前端实时倒计时；存在运行中后台命令或定时等待时，在输入框上方展示克制的后台任务汇总条，点击定位展开。
+- 失败态修复：transcript.ts 的 finalizeStreaming 在 error 与异常 turnCompleted 时把残留 inProgress/pending 工具置为 failed 停转；前后端对 TaskStatus::Failed 均放开模型/思考强度切换与直接发新消息自动恢复（自动清理失效进程并重置崩溃熔断计数）。
+- 空项目在 Sidebar.tsx / WorkspaceRowMenu.tsx 中允许正常展开/收起并切换文件夹开合图标，展开无会话时缩进显示弱化的「暂无聊天」（筛选生效无命中时显示「无匹配会话」）。
+```
