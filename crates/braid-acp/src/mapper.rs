@@ -14,7 +14,7 @@ use serde_json::Value;
 use similar::TextDiff;
 use ulid::Ulid;
 
-use crate::path::{normalize_acp_path, workspace_relative_path};
+use crate::path::{normalize_acp_path_for, workspace_relative_path_for};
 use crate::types::{
     AcpPlanEntry, AcpToolCall, AcpToolCallContent, AcpToolCallLocation, AcpToolCallUpdate,
     AcpTurnUsage, PromptResult, RequestPermissionParams, SessionConfigOption, SessionSetupResult,
@@ -25,6 +25,7 @@ use crate::types::{
 /// responses for a single task session into normalized Braid [`TaskEvent`]s.
 pub struct AcpMapper {
     workspace_cwd: PathBuf,
+    remote: bool,
     active_message_id: Option<String>,
     active_reasoning_id: Option<String>,
     tool_states: HashMap<String, ToolStatus>,
@@ -39,7 +40,12 @@ pub struct AcpMapper {
 impl AcpMapper {
     /// Creates a mapper bound to a task's working directory (`SessionSpec.cwd`).
     pub fn new(workspace_cwd: impl Into<PathBuf>) -> Self {
+        Self::with_path_kind(workspace_cwd, false)
+    }
+
+    pub(crate) fn with_path_kind(workspace_cwd: impl Into<PathBuf>, remote: bool) -> Self {
         Self {
+            remote,
             workspace_cwd: workspace_cwd.into(),
             active_message_id: None,
             active_reasoning_id: None,
@@ -247,7 +253,7 @@ impl AcpMapper {
             .or_else(|| tc.name.clone())
             .unwrap_or_else(|| tc.tool_call_id.clone());
         let input = tc.raw_input.or(tc.args);
-        let locations = map_locations(&tc.locations);
+        let locations = map_locations(&tc.locations, self.remote);
         let status = tc
             .status
             .as_deref()
@@ -317,7 +323,10 @@ impl AcpMapper {
                 .unwrap_or(ToolStatus::InProgress),
         };
 
-        let locations = update.locations.as_deref().map(map_locations);
+        let locations = update
+            .locations
+            .as_deref()
+            .map(|locations| map_locations(locations, self.remote));
         let content_slice = update.content.as_deref().unwrap_or(&[]);
         let (output, file_changes) = self.extract_tool_output_and_changes(
             &update.tool_call_id,
@@ -354,8 +363,9 @@ impl AcpMapper {
                     old_text,
                     new_text,
                 } => {
-                    let normalized = normalize_acp_path(path);
-                    let rel_path = workspace_relative_path(path, &self.workspace_cwd);
+                    let normalized = normalize_acp_path_for(path, self.remote);
+                    let rel_path =
+                        workspace_relative_path_for(path, &self.workspace_cwd, self.remote);
                     let header_path = rel_path.as_deref().unwrap_or(&normalized);
                     let unified_diff =
                         generate_unified_diff(header_path, old_text.as_deref(), new_text);
@@ -694,11 +704,11 @@ fn extract_config_value(options: &[SessionConfigOption], category: &str) -> Opti
         .and_then(|opt| opt.current_value_str().map(ToString::to_string))
 }
 
-fn map_locations(locations: &[AcpToolCallLocation]) -> Vec<FileLocation> {
+fn map_locations(locations: &[AcpToolCallLocation], remote: bool) -> Vec<FileLocation> {
     locations
         .iter()
         .map(|loc| FileLocation {
-            path: normalize_acp_path(&loc.path),
+            path: normalize_acp_path_for(&loc.path, remote),
             line: loc.line,
         })
         .collect()

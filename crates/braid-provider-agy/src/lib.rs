@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
+use braid_core::ssh::Ssh;
 use braid_protocol::{
     ApprovalPolicy, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
     SlashCommand, TaskEvent,
@@ -69,15 +70,15 @@ struct AgyCommandCache {
     latest: Option<(Vec<SlashCommand>, Instant)>,
 }
 
-fn cwd_cache_key(cwd: Option<&Path>) -> String {
+fn cwd_cache_key(cwd: Option<&Path>, remote: bool) -> String {
     match cwd {
         None => "__global__".to_owned(),
         Some(path) => {
             let trimmed = path
                 .to_string_lossy()
-                .trim_end_matches(['/', '\\'])
+                .trim_end_matches(|ch| ch == '/' || (!remote && ch == '\\'))
                 .to_owned();
-            if cfg!(windows) {
+            if cfg!(windows) && !remote {
                 trimmed.to_ascii_lowercase()
             } else {
                 trimmed
@@ -94,6 +95,7 @@ pub type AgyProvider = AcpProvider<AgyFlavor>;
 pub struct AgyConfig {
     /// Optional explicit path (or command name) to the `agy` executable.
     pub executable: Option<PathBuf>,
+    remote: Option<Ssh>,
     /// Optional directory where `agy acp --log-file` logs are written.
     /// Defaults to Braid's log directory (`%APPDATA%\Braid\logs` on Windows).
     pub log_dir: Option<PathBuf>,
@@ -104,6 +106,24 @@ pub struct AgyConfig {
 }
 
 impl AgyConfig {
+    /// Configures this adapter to run using the specified SSH transport.
+    pub fn with_ssh(mut self, ssh: Ssh) -> Self {
+        self.remote = Some(ssh);
+        self
+    }
+
+    fn ssh_program(&self) -> Option<&str> {
+        self.remote
+            .as_ref()
+            .map(|ssh| ssh.host().agy_command.as_deref().unwrap_or("agy"))
+    }
+
+    fn resolved_executable(&self) -> Option<PathBuf> {
+        self.ssh_program()
+            .map(PathBuf::from)
+            .or_else(|| find_agy_executable(self.executable.as_deref()))
+    }
+
     /// Creates an [`AgyConfig`] using auto-discovery and default Braid log paths.
     pub fn new() -> Self {
         Self::default()
@@ -136,6 +156,8 @@ impl AgyConfig {
 
 /// [`AcpFlavor`] implementation for Antigravity CLI (`agy`).
 pub struct AgyFlavor {
+    id: String,
+    display_name: String,
     config: RwLock<AgyConfig>,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
     cached_commands: Mutex<AgyCommandCache>,
@@ -157,6 +179,16 @@ impl AgyFlavor {
     /// Creates an [`AgyFlavor`] with custom [`AgyConfig`].
     pub fn with_config(config: AgyConfig) -> Self {
         Self {
+            id: config
+                .remote
+                .as_ref()
+                .map(|ssh| format!("ssh:{}:agy", ssh.host().id))
+                .unwrap_or_else(|| PROVIDER_ID.into()),
+            display_name: config
+                .remote
+                .as_ref()
+                .map(|ssh| format!("{DISPLAY_NAME} · {}", ssh.host().name))
+                .unwrap_or_else(|| DISPLAY_NAME.into()),
             config: RwLock::new(config),
             cached_models: Mutex::new(None),
             cached_commands: Mutex::new(AgyCommandCache::default()),
@@ -195,7 +227,7 @@ impl AgyFlavor {
     }
 
     fn lookup_cached_commands(&self, cwd: Option<&Path>) -> Option<Vec<SlashCommand>> {
-        let key = cwd_cache_key(cwd);
+        let key = cwd_cache_key(cwd, self.config.read().remote.is_some());
         let cache = self.cached_commands.lock();
         if let Some((cmds, at)) = cache.by_cwd.get(&key)
             && at.elapsed() < COMMAND_CACHE_TTL
@@ -219,9 +251,10 @@ impl AgyFlavor {
         let now = Instant::now();
         let owned = commands.to_vec();
         let mut cache = self.cached_commands.lock();
-        cache
-            .by_cwd
-            .insert(cwd_cache_key(cwd), (owned.clone(), now));
+        cache.by_cwd.insert(
+            cwd_cache_key(cwd, self.config.read().remote.is_some()),
+            (owned.clone(), now),
+        );
         cache.latest = Some((owned, now));
     }
 
@@ -278,11 +311,11 @@ pub fn target_mode_for_spec(spec: &SessionSpec) -> &str {
 #[async_trait]
 impl AcpFlavor for AgyFlavor {
     fn id(&self) -> ProviderId {
-        PROVIDER_ID.to_string()
+        self.id.clone()
     }
 
     fn display_name(&self) -> &str {
-        DISPLAY_NAME
+        &self.display_name
     }
 
     fn launch(&self, spec: &SessionSpec) -> AcpLaunch {
@@ -301,6 +334,21 @@ impl AcpFlavor for AgyFlavor {
             *self.cached_models.lock() = Some(models);
         }
         outcome.info.capabilities.usage = true;
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
+        if config.remote.is_some() {
+            use braid_protocol::ProviderStatus;
+            match outcome.info.status {
+                ProviderStatus::NotLoggedIn => {
+                    outcome.info.status_detail = Some("请在远端终端完成 agy 登录后重试。".into())
+                }
+                ProviderStatus::NotInstalled => {
+                    outcome.info.status_detail =
+                        Some("请在远端安装 agy，或在 SSH 主机设置中填写 CLI 的绝对路径。".into())
+                }
+                _ => {}
+            }
+        }
         outcome.info
     }
 
@@ -327,17 +375,24 @@ impl AcpFlavor for AgyFlavor {
         }
 
         let config = self.config();
-        if find_agy_executable(config.executable.as_deref()).is_none() {
+        if config.resolved_executable().is_none() {
             debug!("Skipping agy slash-command probe because agy executable was not found");
             return Ok(Vec::new());
         }
 
         let probe_cwd = cwd
-            .filter(|dir| dir.exists())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
+            .filter(|dir| config.remote.is_some() || dir.exists())
+            .map(Path::to_path_buf);
+        let probe_cwd = match (probe_cwd, config.remote.as_ref()) {
+            (Some(cwd), _) => cwd,
+            (None, Some(ssh)) => match ssh.test().await.remote_home {
+                Some(home) => PathBuf::from(home),
+                None => return Ok(Vec::new()),
+            },
+            (None, None) => std::env::temp_dir(),
+        };
 
-        let lease = if let Some(existing) = pool.try_acquire_any_live(PROVIDER_ID).await {
+        let lease = if let Some(existing) = pool.try_acquire_any_live(&self.id).await {
             existing
         } else {
             let log_dir = config.log_dir.clone().unwrap_or_else(default_braid_log_dir);
@@ -358,7 +413,7 @@ impl AcpFlavor for AgyFlavor {
             let spawn_cwd = std::env::temp_dir();
             match pool
                 .acquire(
-                    PROVIDER_ID,
+                    &self.id,
                     &launch,
                     &env_remove,
                     &spec.task_id,

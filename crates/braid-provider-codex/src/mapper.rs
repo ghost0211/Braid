@@ -14,7 +14,7 @@ use braid_protocol::{
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use crate::path::{normalize_codex_path, workspace_relative_path};
+use crate::path::{normalize_codex_path_for, workspace_relative_path_for};
 use crate::types::{
     CommandAction, CommandExecutionRequestApprovalParams, ErrorNotification,
     FileChangePatchUpdatedNotification, FileChangeRequestApprovalParams, FileUpdateChange,
@@ -123,6 +123,7 @@ impl ApprovalRequestKind {
 /// Pure-function state machine mapping Codex `app-server` events for one thread.
 pub struct CodexMapper {
     workspace_cwd: PathBuf,
+    remote: bool,
     open_messages: HashSet<String>,
     streamed_messages: HashSet<String>,
     open_reasonings: HashMap<String, Option<i64>>,
@@ -151,7 +152,12 @@ pub struct CodexMapper {
 impl CodexMapper {
     /// Creates a mapper bound to a task's workspace working directory.
     pub fn new(workspace_cwd: impl Into<PathBuf>) -> Self {
+        Self::with_path_kind(workspace_cwd, false)
+    }
+
+    pub(crate) fn with_path_kind(workspace_cwd: impl Into<PathBuf>, remote: bool) -> Self {
         Self {
+            remote,
             workspace_cwd: workspace_cwd.into(),
             open_messages: HashSet::new(),
             streamed_messages: HashSet::new(),
@@ -666,7 +672,10 @@ impl CodexMapper {
                     detail_parts.push(format!("命令：{cmd}"));
                 }
                 if let Some(cwd) = parsed.cwd.as_deref().filter(|s| !s.is_empty()) {
-                    detail_parts.push(format!("目录：{}", normalize_codex_path(cwd)));
+                    detail_parts.push(format!(
+                        "目录：{}",
+                        normalize_codex_path_for(cwd, self.remote)
+                    ));
                 }
                 if let Some(net) = &parsed.network_approval_context
                     && !net.host.is_empty()
@@ -732,7 +741,8 @@ impl CodexMapper {
                     .get(&parsed.item_id)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                let title = format_file_change_title(cached_changes, &self.workspace_cwd);
+                let title =
+                    format_file_change_title(cached_changes, &self.workspace_cwd, self.remote);
 
                 let mut detail_parts = Vec::new();
                 if let Some(reason) = parsed.reason.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -743,7 +753,10 @@ impl CodexMapper {
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                 {
-                    detail_parts.push(format!("授权根目录：{}", normalize_codex_path(root)));
+                    detail_parts.push(format!(
+                        "授权根目录：{}",
+                        normalize_codex_path_for(root, self.remote)
+                    ));
                 }
                 if !cached_changes.is_empty() {
                     let summary = cached_changes
@@ -960,7 +973,7 @@ impl CodexMapper {
                 let cwd = item
                     .get("cwd")
                     .and_then(Value::as_str)
-                    .map(normalize_codex_path)
+                    .map(|path| normalize_codex_path_for(path, self.remote))
                     .unwrap_or_default();
                 let actions: Vec<CommandAction> = item
                     .get("commandActions")
@@ -968,8 +981,10 @@ impl CodexMapper {
                     .unwrap_or_default();
 
                 let kind = infer_command_tool_kind(&actions);
-                let title = format_command_title(&command, &actions, &self.workspace_cwd);
-                let locations = extract_command_locations(&actions, &self.workspace_cwd);
+                let title =
+                    format_command_title(&command, &actions, &self.workspace_cwd, self.remote);
+                let locations =
+                    extract_command_locations(&actions, &self.workspace_cwd, self.remote);
 
                 events.push(TaskEvent::ToolCallStarted {
                     item_id: id.clone(),
@@ -994,7 +1009,7 @@ impl CodexMapper {
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
                 let kind = infer_file_change_tool_kind(&changes);
-                let title = format_file_change_title(&changes, &self.workspace_cwd);
+                let title = format_file_change_title(&changes, &self.workspace_cwd, self.remote);
                 let locations = changes
                     .iter()
                     .map(|c| FileLocation {
@@ -1287,9 +1302,11 @@ impl CodexMapper {
                 if status == ToolStatus::Completed {
                     let multi = changes.len() > 1;
                     for (idx, change) in changes.iter().enumerate() {
-                        let Some(rel_path) =
-                            workspace_relative_path(&change.path, &self.workspace_cwd)
-                        else {
+                        let Some(rel_path) = workspace_relative_path_for(
+                            &change.path,
+                            &self.workspace_cwd,
+                            self.remote,
+                        ) else {
                             continue;
                         };
                         let (final_path, file_change_kind) = match &change.kind {
@@ -1297,7 +1314,11 @@ impl CodexMapper {
                             PatchChangeKind::Delete => (rel_path, FileChangeKind::Deleted),
                             PatchChangeKind::Update {
                                 move_path: Some(dest),
-                            } => match workspace_relative_path(dest, &self.workspace_cwd) {
+                            } => match workspace_relative_path_for(
+                                dest,
+                                &self.workspace_cwd,
+                                self.remote,
+                            ) {
                                 Some(dest_rel) if dest_rel != rel_path => {
                                     (dest_rel, FileChangeKind::Renamed { from: rel_path })
                                 }
@@ -1413,8 +1434,8 @@ impl CodexMapper {
     }
 
     fn display_path(&self, raw: &str) -> String {
-        workspace_relative_path(raw, &self.workspace_cwd)
-            .unwrap_or_else(|| normalize_codex_path(raw))
+        workspace_relative_path_for(raw, &self.workspace_cwd, self.remote)
+            .unwrap_or_else(|| normalize_codex_path_for(raw, self.remote))
     }
 }
 
@@ -1478,12 +1499,18 @@ fn concise_command_preview(raw_command: &str, actions: &[CommandAction]) -> Stri
     truncate_text(raw_command.trim(), 90)
 }
 
-fn format_command_title(raw_command: &str, actions: &[CommandAction], cwd: &Path) -> String {
+fn format_command_title(
+    raw_command: &str,
+    actions: &[CommandAction],
+    cwd: &Path,
+    remote: bool,
+) -> String {
     if actions.len() == 1 {
         match &actions[0] {
             CommandAction::Read { path, name, .. } => {
                 let target = if !path.is_empty() {
-                    workspace_relative_path(path, cwd).unwrap_or_else(|| normalize_codex_path(path))
+                    workspace_relative_path_for(path, cwd, remote)
+                        .unwrap_or_else(|| normalize_codex_path_for(path, remote))
                 } else {
                     name.clone()
                 };
@@ -1498,8 +1525,8 @@ fn format_command_title(raw_command: &str, actions: &[CommandAction], cwd: &Path
             }
             CommandAction::ListFiles { path, .. } => {
                 if let Some(p) = path.as_deref().filter(|s| !s.is_empty()) {
-                    let target =
-                        workspace_relative_path(p, cwd).unwrap_or_else(|| normalize_codex_path(p));
+                    let target = workspace_relative_path_for(p, cwd, remote)
+                        .unwrap_or_else(|| normalize_codex_path_for(p, remote));
                     return format!("列出文件 {target}");
                 }
             }
@@ -1514,7 +1541,11 @@ fn format_command_title(raw_command: &str, actions: &[CommandAction], cwd: &Path
     }
 }
 
-fn extract_command_locations(actions: &[CommandAction], cwd: &Path) -> Vec<FileLocation> {
+fn extract_command_locations(
+    actions: &[CommandAction],
+    cwd: &Path,
+    remote: bool,
+) -> Vec<FileLocation> {
     let mut out = Vec::new();
     for action in actions {
         let raw_path = match action {
@@ -1525,8 +1556,8 @@ fn extract_command_locations(actions: &[CommandAction], cwd: &Path) -> Vec<FileL
             _ => None,
         };
         if let Some(p) = raw_path {
-            let display =
-                workspace_relative_path(p, cwd).unwrap_or_else(|| normalize_codex_path(p));
+            let display = workspace_relative_path_for(p, cwd, remote)
+                .unwrap_or_else(|| normalize_codex_path_for(p, remote));
             if !out.iter().any(|l: &FileLocation| l.path == display) {
                 out.push(FileLocation {
                     path: display,
@@ -1557,21 +1588,21 @@ fn infer_file_change_tool_kind(changes: &[FileUpdateChange]) -> ToolKind {
     ToolKind::Edit
 }
 
-fn format_file_change_title(changes: &[FileUpdateChange], cwd: &Path) -> String {
+fn format_file_change_title(changes: &[FileUpdateChange], cwd: &Path, remote: bool) -> String {
     if changes.is_empty() {
         return "修改文件".to_string();
     }
     if changes.len() == 1 {
-        let rel = workspace_relative_path(&changes[0].path, cwd)
-            .unwrap_or_else(|| normalize_codex_path(&changes[0].path));
+        let rel = workspace_relative_path_for(&changes[0].path, cwd, remote)
+            .unwrap_or_else(|| normalize_codex_path_for(&changes[0].path, remote));
         return match &changes[0].kind {
             PatchChangeKind::Add => format!("新建文件：{rel}"),
             PatchChangeKind::Delete => format!("删除文件：{rel}"),
             PatchChangeKind::Update {
                 move_path: Some(dest),
             } => {
-                let dest_rel = workspace_relative_path(dest, cwd)
-                    .unwrap_or_else(|| normalize_codex_path(dest));
+                let dest_rel = workspace_relative_path_for(dest, cwd, remote)
+                    .unwrap_or_else(|| normalize_codex_path_for(dest, remote));
                 format!("移动文件：{rel} -> {dest_rel}")
             }
             _ => format!("修改文件：{rel}"),

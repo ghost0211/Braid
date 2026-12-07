@@ -124,6 +124,7 @@ impl SessionManager {
                 })?
         };
 
+        crate::ssh::ensure_provider_target(&input.provider, workspace.ssh_host_id.as_deref())?;
         let provider = self.registry.get(&input.provider)?;
 
         let explicit_title = input

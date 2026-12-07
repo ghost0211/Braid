@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::ssh::Ssh;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
     ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
@@ -117,6 +118,7 @@ pub fn merge_builtin_and_skill_commands(skills: Vec<SlashCommand>) -> Vec<SlashC
 pub struct CodexConfig {
     /// Optional explicit path (or command name) to the `codex` executable.
     pub executable: Option<PathBuf>,
+    remote: Option<Ssh>,
     /// Additional process-level CLI arguments appended to `codex app-server --stdio`.
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `codex`.
@@ -124,6 +126,24 @@ pub struct CodexConfig {
 }
 
 impl CodexConfig {
+    /// Configures this adapter to run using the specified SSH transport.
+    pub fn with_ssh(mut self, ssh: Ssh) -> Self {
+        self.remote = Some(ssh);
+        self
+    }
+
+    fn ssh_program(&self) -> Option<&str> {
+        self.remote
+            .as_ref()
+            .map(|ssh| ssh.host().codex_command.as_deref().unwrap_or("codex"))
+    }
+
+    fn resolved_executable(&self) -> Option<PathBuf> {
+        self.ssh_program()
+            .map(PathBuf::from)
+            .or_else(|| find_codex_executable(self.executable.as_deref()))
+    }
+
     /// Creates a [`CodexConfig`] using automatic executable discovery.
     pub fn new() -> Self {
         Self::default()
@@ -153,7 +173,7 @@ impl CodexConfig {
 /// [`ApprovalPolicy::FullAuto`] appends `-c approval_policy="never" -c sandbox_mode="danger-full-access"`
 /// so FullAuto tasks automatically isolate into a dedicated pooled process (ADR-001).
 pub fn build_launch(config: &CodexConfig, spec: &SessionSpec) -> CodexLaunch {
-    let program = find_codex_executable(config.executable.as_deref()).unwrap_or_else(|| {
+    let program = config.resolved_executable().unwrap_or_else(|| {
         config
             .executable
             .clone()
@@ -170,6 +190,15 @@ pub fn build_launch(config: &CodexConfig, spec: &SessionSpec) -> CodexLaunch {
 
     args.extend(config.extra_args.iter().cloned());
     args.extend(spec.extra_args.iter().cloned());
+
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        return CodexLaunch {
+            program: ssh.executable().to_path_buf(),
+            args: ssh.agent_argv(program, &args),
+            env: Vec::new(),
+        };
+    }
 
     let env = merge_env(&config.env, &spec.env);
 
@@ -201,6 +230,8 @@ fn merge_env(base: &[(String, String)], overrides: &[(String, String)]) -> Vec<(
 
 /// Braid [`Provider`] backed by `codex app-server` and an ADR-001 [`CodexProcessPool`].
 pub struct CodexProvider {
+    id: String,
+    display_name: String,
     config: RwLock<CodexConfig>,
     pool: CodexProcessPool,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
@@ -228,6 +259,16 @@ impl CodexProvider {
         });
         let pool = CodexProcessPool::with_usage_callback(pool_config, Some(callback));
         Self {
+            id: config
+                .remote
+                .as_ref()
+                .map(|ssh| format!("ssh:{}:codex", ssh.host().id))
+                .unwrap_or_else(|| PROVIDER_ID.into()),
+            display_name: config
+                .remote
+                .as_ref()
+                .map(|ssh| format!("{DISPLAY_NAME} · {}", ssh.host().name))
+                .unwrap_or_else(|| DISPLAY_NAME.into()),
             config: RwLock::new(config),
             pool,
             cached_models: Mutex::new(None),
@@ -327,21 +368,37 @@ pub fn codex_provider_with_config(
 #[async_trait]
 impl Provider for CodexProvider {
     fn id(&self) -> ProviderId {
-        PROVIDER_ID.to_string()
+        self.id.clone()
     }
 
     fn display_name(&self) -> &str {
-        DISPLAY_NAME
+        &self.display_name
     }
 
     async fn probe(&self) -> ProviderInfo {
         let cfg = self.config();
-        let outcome = probe_codex(&cfg).await;
+        let mut outcome = probe_codex(&cfg).await;
         if let Some(models) = outcome.models {
             *self.cached_models.lock() = Some(models);
         }
         if let Some(usage) = outcome.usage {
             *self.cached_usage.lock() = Some(usage);
+        }
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
+        if cfg.remote.is_some() {
+            use braid_protocol::ProviderStatus;
+            match outcome.info.status {
+                ProviderStatus::NotLoggedIn => {
+                    outcome.info.status_detail =
+                        Some("请在远端终端运行 codex login 后重试。".into())
+                }
+                ProviderStatus::NotInstalled => {
+                    outcome.info.status_detail =
+                        Some("请在远端安装 codex，或在 SSH 主机设置中填写 CLI 的绝对路径。".into())
+                }
+                _ => {}
+            }
         }
         outcome.info
     }
@@ -360,9 +417,9 @@ impl Provider for CodexProvider {
         }
 
         let cfg = self.config();
-        if find_codex_executable(cfg.executable.as_deref()).is_some() {
+        if cfg.resolved_executable().is_some() {
             let probe_cwd = cwd
-                .filter(|dir| dir.exists())
+                .filter(|dir| cfg.remote.is_some() || dir.exists())
                 .map(Path::to_path_buf)
                 .unwrap_or_else(std::env::temp_dir);
             let probe_log_path = std::env::temp_dir()
@@ -382,7 +439,7 @@ impl Provider for CodexProvider {
             let launch = build_launch(&cfg, &spec);
             match self
                 .pool
-                .acquire(PROVIDER_ID, &launch, &spec.task_id, &probe_log_path)
+                .acquire(&self.id, &launch, &spec.task_id, &probe_log_path)
                 .await
             {
                 Ok(lease) => {
@@ -438,7 +495,7 @@ impl Provider for CodexProvider {
         let launch = build_launch(&cfg, &spec);
         let lease = self
             .pool
-            .acquire(PROVIDER_ID, &launch, &spec.task_id, &spec.raw_log_path)
+            .acquire(&self.id, &launch, &spec.task_id, &spec.raw_log_path)
             .await?;
         let conn = lease.connection();
 
@@ -493,7 +550,7 @@ impl Provider for CodexProvider {
                 .and_then(parse_codex_effort)
         });
 
-        let mut state = ThreadSessionState::new(sink, spec.cwd.clone());
+        let mut state = ThreadSessionState::new(sink, spec.cwd.clone(), cfg.remote.is_some());
         state
             .mapper
             .seed_initial_settings(active_model.clone(), Some(initial_mode.clone()));
@@ -545,7 +602,7 @@ impl Provider for CodexProvider {
         let launch = build_launch(&cfg, &spec);
         let lease = self
             .pool
-            .acquire(PROVIDER_ID, &launch, &spec.task_id, &spec.raw_log_path)
+            .acquire(&self.id, &launch, &spec.task_id, &spec.raw_log_path)
             .await?;
         let conn = lease.connection();
 
@@ -553,7 +610,7 @@ impl Provider for CodexProvider {
         let initial_mode = normalize_initial_mode(spec.mode.as_deref());
         let effective_policy = effective_policy_for_mode(policy_map, &initial_mode);
 
-        let mut state = ThreadSessionState::new(sink, spec.cwd.clone());
+        let mut state = ThreadSessionState::new(sink, spec.cwd.clone(), cfg.remote.is_some());
         state.mapper.seed_initial_settings(
             trimmed_non_empty(spec.model.as_deref()).map(ToString::to_string),
             Some(initial_mode.clone()),

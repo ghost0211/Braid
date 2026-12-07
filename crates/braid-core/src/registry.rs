@@ -82,6 +82,16 @@ impl ProviderRegistry {
         self.invalidate(&id);
     }
 
+    /// Unregisters a provider and invalidates its cached metadata.
+    pub fn unregister(&self, id: &str) {
+        let mut disabled = self.disabled.write();
+        self.providers
+            .write()
+            .retain(|(provider_id, _)| provider_id != id);
+        disabled.remove(id);
+        self.invalidate(id);
+    }
+
     /// Returns a registered provider by ID.
     pub fn get(&self, provider_id: &str) -> Result<Arc<dyn Provider>> {
         self.ensure_enabled(provider_id)?;
@@ -237,7 +247,7 @@ impl ProviderRegistry {
         let Some(generation) = self.enabled_generation(provider_id) else {
             return Ok(Vec::new());
         };
-        let cwd_key = normalize_cwd_cache_key(cwd);
+        let cwd_key = normalize_cwd_cache_key(provider_id, cwd);
         if let Some(cached) = self.fresh_commands(provider_id, &cwd_key) {
             return Ok(cached);
         }
@@ -271,7 +281,7 @@ impl ProviderRegistry {
         if commands.is_empty() {
             return;
         }
-        let cwd_key = normalize_cwd_cache_key(cwd);
+        let cwd_key = normalize_cwd_cache_key(provider_id, cwd);
         self.commands_cache.write().insert(
             (provider_id.to_owned(), cwd_key),
             CachedEntry {
@@ -365,7 +375,11 @@ fn disabled_info(provider_id: &str, provider: &dyn Provider) -> ProviderInfo {
     }
 }
 
-fn normalize_cwd_cache_key(cwd: Option<&Path>) -> String {
+fn normalize_cwd_cache_key(provider_id: &str, cwd: Option<&Path>) -> String {
+    if let Some(path) = cwd.filter(|_| crate::ssh::provider_host(provider_id).is_some()) {
+        return crate::ssh::normalize_posix_path(&path.to_string_lossy());
+    }
+
     match cwd {
         Some(path) => {
             let trimmed = path.to_string_lossy().trim().to_owned();

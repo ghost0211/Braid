@@ -197,6 +197,7 @@ struct ProbeCommandsState {
 }
 
 struct ConnectionDispatcher {
+    remote: bool,
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionState>>>>,
     probe_commands: Mutex<ProbeCommandsState>,
     raw_log: RawLogRouter,
@@ -335,6 +336,11 @@ impl TransportHandler for ConnectionDispatcher {
     }
 
     fn on_closed(&self, reason: String, intentional: bool) {
+        let reason = if self.remote {
+            braid_core::ssh::connection_hint(&reason)
+        } else {
+            reason
+        };
         {
             let mut probe = self.probe_commands.lock();
             probe.waiters.clear();
@@ -1120,10 +1126,15 @@ impl AcpProcessPool {
         task_raw_log_path: &Path,
         cfg: &AcpPoolConfig,
     ) -> Result<Arc<AcpConnection>> {
+        let remote = braid_core::ssh::provider_host(&key.provider_id).is_some();
         let options = SpawnOptions::new(
             launch.program.clone(),
             launch.args.clone(),
-            spawn_cwd.to_path_buf(),
+            if remote {
+                std::env::temp_dir()
+            } else {
+                spawn_cwd.to_path_buf()
+            },
             launch.env.clone(),
         )
         .with_env_remove(env_remove.to_vec());
@@ -1135,6 +1146,7 @@ impl AcpProcessPool {
         let raw_log = RawLogRouter::new(process_log_path);
 
         let dispatcher = Arc::new(ConnectionDispatcher {
+            remote,
             sessions: Mutex::new(HashMap::new()),
             probe_commands: Mutex::new(ProbeCommandsState::default()),
             raw_log: raw_log.clone(),
@@ -1176,6 +1188,11 @@ impl AcpProcessPool {
             Ok(val) => val,
             Err(err) => {
                 conn.shutdown_now().await;
+                if remote && conn.is_closed() {
+                    let message =
+                        braid_core::ssh::connection_hint(&conn.recent_stderr().join("\n"));
+                    return Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, message));
+                }
                 return Err(BraidError::from(err));
             }
         };

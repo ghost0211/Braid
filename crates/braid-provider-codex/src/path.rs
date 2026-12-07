@@ -6,6 +6,29 @@
 
 use std::path::Path;
 
+pub(crate) fn normalize_codex_path_for(raw: &str, remote: bool) -> String {
+    if !remote {
+        return normalize_codex_path(raw);
+    }
+    let path = if raw
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
+        percent_decode_utf8(strip_file_scheme(raw))
+    } else {
+        raw.to_owned()
+    };
+    braid_core::ssh::normalize_posix_path(&path)
+}
+
+pub(crate) fn workspace_relative_path_for(path: &str, cwd: &Path, remote: bool) -> Option<String> {
+    if remote {
+        braid_core::ssh::posix_workspace_relative(&normalize_codex_path_for(path, true), cwd)
+    } else {
+        workspace_relative_path(path, cwd)
+    }
+}
+
 /// Normalizes a wire path from Codex (Windows native, `/C:/...`, `file://`,
 /// or percent-encoded) into a clean local path string.
 pub fn normalize_codex_path(raw: &str) -> String {
@@ -80,7 +103,10 @@ pub fn workspace_relative_path(raw_path: &str, workspace_cwd: &Path) -> Option<S
 }
 
 fn strip_file_scheme(input: &str) -> &str {
-    if input.len() >= 7 && input[..7].eq_ignore_ascii_case("file://") {
+    if input
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("file://"))
+    {
         let rest = &input[7..];
         if let Some(after_localhost) = rest
             .strip_prefix("localhost/")

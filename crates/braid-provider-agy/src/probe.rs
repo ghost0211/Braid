@@ -178,9 +178,26 @@ enum CliRunError {
 async fn run_agy_cli(
     executable: &Path,
     args: &[&str],
-    extra_env: &[(String, String)],
+    config: &AgyConfig,
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let output = match tokio::time::timeout(timeout, ssh.agent_output(program, args)).await {
+            Ok(Ok(output)) if output.status.code() == Some(127) => {
+                return Err(CliRunError::NotFound);
+            }
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => return Err(CliRunError::Spawn(io::Error::other(error))),
+            Err(_) => return Err(CliRunError::Timeout(timeout)),
+        };
+        return Ok(CliOutput {
+            exit_code: output.status.code(),
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
     let mut cmd = Command::new(executable);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -191,7 +208,7 @@ async fn run_agy_cli(
     for key in collect_host_env_remove() {
         cmd.env_remove(key);
     }
-    for (k, v) in extra_env {
+    for (k, v) in &config.env {
         cmd.env(k, v);
     }
 
@@ -345,7 +362,7 @@ fn build_provider_info(
 
 /// Probes `agy` installation, version, and login readiness.
 pub async fn probe_agy(config: &AgyConfig) -> ProbeOutcome {
-    let Some(executable) = find_agy_executable(config.executable.as_deref()) else {
+    let Some(executable) = config.resolved_executable() else {
         let detail = match &config.executable {
             Some(configured) => format!(
                 "配置的 agy 可执行文件不存在：{}。{INSTALL_GUIDANCE}",
@@ -362,8 +379,7 @@ pub async fn probe_agy(config: &AgyConfig) -> ProbeOutcome {
     let exe_str = executable.to_string_lossy().into_owned();
     debug!(executable = %exe_str, "Probing agy CLI");
 
-    let version = match run_agy_cli(&executable, &["--version"], &config.env, VERSION_TIMEOUT).await
-    {
+    let version = match run_agy_cli(&executable, &["--version"], config, VERSION_TIMEOUT).await {
         Ok(out) if out.success => parse_version_output(&out.stdout, &out.stderr),
         Ok(out) => {
             let snippet = first_meaningful_error_line(&out.stderr, &out.stdout)
@@ -413,7 +429,7 @@ pub async fn probe_agy(config: &AgyConfig) -> ProbeOutcome {
         }
     };
 
-    match run_agy_cli(&executable, &["models"], &config.env, MODELS_TIMEOUT).await {
+    match run_agy_cli(&executable, &["models"], config, MODELS_TIMEOUT).await {
         Ok(out) if out.success => {
             let models = parse_models_tsv(&out.stdout);
             if models.is_empty() {
@@ -472,10 +488,11 @@ pub async fn probe_agy(config: &AgyConfig) -> ProbeOutcome {
 
 /// Fetches and parses available models by invoking `agy models`.
 pub async fn fetch_agy_models(config: &AgyConfig) -> Result<Vec<ModelInfo>> {
-    let executable = find_agy_executable(config.executable.as_deref())
+    let executable = config
+        .resolved_executable()
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
 
-    match run_agy_cli(&executable, &["models"], &config.env, MODELS_TIMEOUT).await {
+    match run_agy_cli(&executable, &["models"], config, MODELS_TIMEOUT).await {
         Ok(out) if out.success => {
             let models = parse_models_tsv(&out.stdout);
             if models.is_empty() {

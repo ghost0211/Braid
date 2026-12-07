@@ -63,6 +63,9 @@ fn open_connection(paths: &DataPaths) -> Result<Connection> {
     fs::create_dir_all(paths.data_dir())?;
     let mut connection = Connection::open(paths.database())?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    // Rebuilding the referenced workspaces table requires enforcement to be
+    // suspended until the migration has checked all foreign keys.
+    connection.pragma_update(None, "foreign_keys", false)?;
     migrate(&mut connection)?;
     connection.pragma_update(None, "foreign_keys", true)?;
     let mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;

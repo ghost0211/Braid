@@ -22,7 +22,6 @@ use braid_protocol::ApprovalPolicy;
 use tracing::warn;
 
 use crate::AgyConfig;
-use crate::probe::find_agy_executable;
 
 /// Environment variable prefixes stripped from inherited host environments.
 pub const STRIPPED_ENV_PREFIXES: &[&str] = &["AGY_", "ANTIGRAVITY_", "JETSKI_"];
@@ -75,7 +74,7 @@ pub fn default_braid_log_dir() -> PathBuf {
 /// (never `spec.task_id` or `spec.cwd`) so identical launch profiles share a
 /// pooled `agy` process.
 pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
-    let program = find_agy_executable(config.executable.as_deref()).unwrap_or_else(|| {
+    let program = config.resolved_executable().unwrap_or_else(|| {
         config
             .executable
             .clone()
@@ -85,6 +84,17 @@ pub fn build_launch(config: &AgyConfig, spec: &SessionSpec) -> AcpLaunch {
     let mut args = vec!["acp".to_string()];
     if spec.approval_policy == ApprovalPolicy::FullAuto {
         args.push("--dangerously-skip-permissions".to_string());
+    }
+
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        args.extend(config.extra_args.iter().cloned());
+        args.extend(spec.extra_args.iter().cloned());
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        return AcpLaunch {
+            program: ssh.executable().to_path_buf(),
+            args: ssh.agent_argv(program, &args),
+            env: Vec::new(),
+        };
     }
 
     let mut combined_extra = config.extra_args.clone();

@@ -25,3 +25,5 @@ pub use scheduler::{AcquireOutcome, QueuedTask, SchedulerSnapshot, TaskScheduler
 pub use session::SessionManager;
 pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
+
+pub mod ssh;
