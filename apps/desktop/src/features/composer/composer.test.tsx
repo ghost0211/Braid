@@ -684,3 +684,55 @@ test("BranchPicker searches, switches, creates branches with error retention, an
   taskCreateSpy.mockRestore();
   await api.workspaceGitCheckout("ws-braid", "main", false);
 }, 20_000);
+
+test("shows clear Worktree tooltip on hover and supports smooth pointer dragging on the slim effort slider", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  useUiStore.getState().openNewTask("ws-braid");
+  render(<App />);
+
+  const worktreeSwitch = await screen.findByRole(
+    "switch",
+    { name: "独立 worktree" },
+    waitOptions,
+  );
+  const worktreeContainer = worktreeSwitch.closest(".prompt-worktree");
+  expect(worktreeContainer).toBeTruthy();
+  fireEvent.focus(worktreeSwitch);
+  fireEvent.pointerMove(worktreeContainer as HTMLElement);
+  const tooltip = await screen.findByRole("tooltip", {}, waitOptions);
+  expect(tooltip.textContent).toContain("独立 Git Worktree");
+
+  // Open effort slider and drag across track starting from a stop dot
+  const modelTrigger = await screen.findByRole(
+    "button",
+    { name: "选择 Provider 与模型" },
+    waitOptions,
+  );
+  await waitFor(
+    () => expect((modelTrigger as HTMLButtonElement).disabled).toBe(false),
+    waitOptions,
+  );
+  fireEvent.click(modelTrigger);
+  const slider = await screen.findByRole(
+    "slider",
+    { name: "思考档位" },
+    waitOptions,
+  );
+  vi.spyOn(slider, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    right: 200,
+    top: 0,
+    bottom: 20,
+    width: 200,
+    height: 20,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  fireEvent.pointerDown(slider, { button: 0, clientX: 10, pointerId: 1 });
+  expect(modelTrigger.textContent).toContain("低");
+  fireEvent.pointerMove(slider, { clientX: 190, pointerId: 1 });
+  expect(modelTrigger.textContent).toContain("极高");
+  fireEvent.pointerUp(slider, { pointerId: 1 });
+}, 20_000);

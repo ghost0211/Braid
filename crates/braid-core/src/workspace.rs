@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::ssh::map_ssh_error;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
-use braid_protocol::{TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget};
+use braid_protocol::{TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch};
 use braid_store::Store;
 use ignore::WalkBuilder;
 use parking_lot::RwLock;
@@ -73,6 +73,8 @@ pub async fn ensure_scratch_workspace(store: &Store) -> Result<Workspace> {
         ssh_host_id: None,
         is_git: false,
         default_provider: None,
+        pinned: false,
+        archived: false,
         created_at: 0,
     };
 
@@ -209,6 +211,8 @@ impl WorkspaceService {
             ssh_host_id: None,
             is_git,
             default_provider,
+            pinned: false,
+            archived: false,
             created_at: now_ms(),
         };
 
@@ -256,6 +260,8 @@ impl WorkspaceService {
             ssh_host_id: Some(host_id.to_owned()),
             is_git,
             default_provider: None,
+            pinned: false,
+            archived: false,
             created_at: now_ms(),
         };
         self.store
@@ -264,6 +270,42 @@ impl WorkspaceService {
             .await
             .map_err(map_store_error)?;
         Ok(workspace)
+    }
+
+    /// Updates mutable workspace metadata (display name, default provider, pinned, archived).
+    pub async fn update(&self, workspace_id: &str, mut patch: WorkspacePatch) -> Result<Workspace> {
+        if is_scratch_workspace_id(workspace_id) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Cannot modify the built-in scratch workspace",
+            ));
+        }
+        let existing = self.get(workspace_id).await?;
+        if let Some(name) = patch.name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(BraidError::new(
+                    BraidError::INVALID_PATH,
+                    "项目名称不能为空",
+                ));
+            }
+            patch.name = Some(trimmed.to_owned());
+        }
+        if let Some(default_provider) = patch.default_provider {
+            let normalized = default_provider.and_then(|value| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            });
+            if let Some(provider_id) = normalized.as_deref() {
+                crate::ssh::ensure_provider_target(provider_id, existing.ssh_host_id.as_deref())?;
+            }
+            patch.default_provider = Some(normalized);
+        }
+        self.store
+            .workspaces()
+            .update(workspace_id, patch)
+            .await
+            .map_err(map_store_error)
     }
 
     /// Removes a workspace after shutting down and deleting all tasks belonging to it.
@@ -803,5 +845,99 @@ mod tests {
         assert!(subseq > distant);
         assert!(fuzzy_score("src/main.rs", "zzz").is_none());
         assert!(fuzzy_score("文档/中文 指南.md", "指南").is_some());
+    }
+
+    #[tokio::test]
+    async fn workspace_update_validates_and_persists_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(dir.path().join("data"))
+            .await
+            .expect("store");
+        let service = WorkspaceService::new(store.clone(), None);
+        let first_dir = dir.path().join("alpha");
+        let second_dir = dir.path().join("beta");
+        std::fs::create_dir_all(&first_dir).expect("alpha dir");
+        std::fs::create_dir_all(&second_dir).expect("beta dir");
+
+        let first = service
+            .add(&first_dir.to_string_lossy())
+            .await
+            .expect("add alpha");
+        let second = service
+            .add(&second_dir.to_string_lossy())
+            .await
+            .expect("add beta");
+
+        let blank_err = service
+            .update(
+                &second.id,
+                WorkspacePatch {
+                    name: Some("   ".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("blank name rejected");
+        assert_eq!(blank_err.code, BraidError::INVALID_PATH);
+
+        let host_err = service
+            .update(
+                &second.id,
+                WorkspacePatch {
+                    default_provider: Some(Some("ssh:dev:codex".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("remote provider on local workspace rejected");
+        assert_eq!(host_err.code, BraidError::CONFLICT);
+
+        let scratch_err = service
+            .update(
+                SCRATCH_WORKSPACE_ID,
+                WorkspacePatch {
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect_err("scratch workspace cannot be modified");
+        assert_eq!(scratch_err.code, BraidError::CONFLICT);
+
+        let updated = service
+            .update(
+                &second.id,
+                WorkspacePatch {
+                    name: Some("  核心项目  ".into()),
+                    default_provider: Some(Some("codex".into())),
+                    pinned: Some(true),
+                    archived: Some(false),
+                },
+            )
+            .await
+            .expect("update beta");
+        assert_eq!(updated.name, "核心项目");
+        assert_eq!(updated.default_provider.as_deref(), Some("codex"));
+        assert!(updated.pinned);
+        assert!(!updated.archived);
+
+        let listed = service.list().await.expect("list");
+        assert_eq!(listed[0].id, second.id);
+        assert_eq!(listed[1].id, first.id);
+
+        let cleared = service
+            .update(
+                &second.id,
+                WorkspacePatch {
+                    default_provider: Some(None),
+                    archived: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("clear default_provider and archive");
+        assert_eq!(cleared.default_provider, None);
+        assert!(cleared.pinned);
+        assert!(cleared.archived);
     }
 }

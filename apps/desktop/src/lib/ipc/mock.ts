@@ -32,6 +32,7 @@ import type {
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
+  WorkspacePatch,
 } from "@braid/protocol-ts";
 import { ulid } from "ulid";
 import {
@@ -376,6 +377,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     path: `${MOCK_DIAGNOSTICS_PATHS.dataDir}\\scratch`,
     isGit: false,
     defaultProvider: null,
+    pinned: false,
+    archived: false,
     createdAt: 0,
   };
   const workspaceFiles = new Map<string, string[]>(
@@ -1168,6 +1171,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         createdAt: Date.now(),
         sshHostId,
         defaultProvider: null,
+        pinned: false,
+        archived: false,
       };
       workspaces.set(ws.id, ws);
       workspaceFiles.set(ws.id, ["README.md", "src/main.ts", "docs/setup.md"]);
@@ -1243,6 +1248,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     workspaceList: async () =>
       [...workspaces.values()]
         .filter((item) => item.id !== SCRATCH_WORKSPACE_ID)
+        .sort(
+          (a, b) =>
+            Number(b.pinned) - Number(a.pinned) ||
+            a.createdAt - b.createdAt ||
+            a.id.localeCompare(b.id),
+        )
         .map((item) => structuredClone(item)),
 
     workspaceAdd: async (path) => {
@@ -1267,6 +1278,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         path: trimmed,
         isGit: true,
         defaultProvider: settings.defaultProvider,
+        pinned: false,
+        archived: false,
         createdAt: Date.now(),
       };
       workspaces.set(ws.id, ws);
@@ -1277,6 +1290,43 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         branches: ["main"],
         isDirty: false,
       });
+      return structuredClone(ws);
+    },
+
+    workspaceUpdate: async (workspaceId, patch: WorkspacePatch) => {
+      if (isScratchWorkspaceId(workspaceId)) {
+        throw makeError(
+          "conflict",
+          "Cannot modify the built-in scratch workspace",
+        );
+      }
+      const ws = requireWorkspace(workspaceId);
+      if (patch.name !== undefined && patch.name !== null) {
+        const trimmed = patch.name.trim();
+        if (trimmed.length === 0) {
+          throw makeError("invalid_path", "项目名称不能为空");
+        }
+        ws.name = trimmed;
+      }
+      if ("defaultProvider" in patch && patch.defaultProvider !== undefined) {
+        const normalized = patch.defaultProvider?.trim() || null;
+        if (normalized) {
+          const expectedPrefix = ws.sshHostId ? `ssh:${ws.sshHostId}:` : null;
+          const matchesHost = expectedPrefix
+            ? normalized.startsWith(expectedPrefix)
+            : !normalized.startsWith("ssh:");
+          if (!matchesHost) {
+            throw makeError("conflict", "请选择与工作区位于同一主机的 Agent。");
+          }
+        }
+        ws.defaultProvider = normalized;
+      }
+      if (typeof patch.pinned === "boolean") {
+        ws.pinned = patch.pinned;
+      }
+      if (typeof patch.archived === "boolean") {
+        ws.archived = patch.archived;
+      }
       return structuredClone(ws);
     },
 

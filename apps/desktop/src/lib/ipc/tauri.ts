@@ -68,6 +68,8 @@ export const tauriApi: BraidApi = {
 
   workspaceList: () => invoke("workspace_list"),
   workspaceAdd: (path) => invoke("workspace_add", { path }),
+  workspaceUpdate: (workspaceId, patch) =>
+    invoke("workspace_update", { workspaceId, patch }),
   workspaceRemove: (workspaceId) => invoke("workspace_remove", { workspaceId }),
   workspaceOpenExternal: (workspaceId, target) =>
     invoke("workspace_open_external", { workspaceId, target }),

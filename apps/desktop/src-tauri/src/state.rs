@@ -1011,6 +1011,8 @@ mod tests {
                 ssh_host_id: None,
                 is_git: false,
                 default_provider: Some("agy".into()),
+                pinned: false,
+                archived: false,
                 created_at: 1_700_000_000_000,
             };
             store.workspaces().insert(&ws).await.unwrap();

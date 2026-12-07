@@ -11,7 +11,7 @@ use braid_protocol::{
     ContentBlock, CreateTaskInput, Effort, FileDiff, FileDiffSummary, FileReadResult,
     GitBranchList, GitStatus, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
     ProviderUsage, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskStatus, TurnId, Workspace, WorkspaceOpenTarget,
+    TaskStatus, TurnId, Workspace, WorkspaceOpenTarget, WorkspacePatch,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -513,6 +513,15 @@ impl BraidCore {
             .list_dir(path)
             .await
             .map_err(crate::ssh::map_ssh_error)
+    }
+
+    /// Updates mutable workspace metadata (display name, default provider, pinned, archived).
+    pub async fn workspace_update(
+        &self,
+        workspace_id: &str,
+        patch: WorkspacePatch,
+    ) -> Result<Workspace> {
+        self.workspaces.update(workspace_id, patch).await
     }
 
     /// Removes a workspace and shuts down/deletes all tasks belonging to it.

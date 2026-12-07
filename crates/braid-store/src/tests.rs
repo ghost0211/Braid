@@ -6,7 +6,7 @@ use std::{
 
 use braid_protocol::{
     ApprovalPolicy, DiffStats, Effort, StopReason, Task, TaskEvent, TaskFilter, TaskPatch,
-    TaskStatus, Theme, TokenUsage, Workspace, WorktreeInfo,
+    TaskStatus, Theme, TokenUsage, Workspace, WorkspacePatch, WorktreeInfo,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -29,6 +29,8 @@ pub(crate) fn workspace(id: &str) -> Workspace {
         ssh_host_id: None,
         is_git: true,
         default_provider: Some("agy".into()),
+        pinned: false,
+        archived: false,
         created_at: 10,
     }
 }
@@ -93,7 +95,49 @@ async fn workspace_crud_and_settings() -> Result<()> {
     repo.insert(&first).await?;
     repo.insert(&second).await?;
     assert_eq!(repo.get(&first.id).await?, Some(first.clone()));
-    assert_eq!(repo.list().await?, [second, first.clone()]);
+    assert_eq!(repo.list().await?, [second.clone(), first.clone()]);
+
+    let updated = repo
+        .update(
+            &first.id,
+            WorkspacePatch {
+                name: Some("已重命名项目".into()),
+                default_provider: Some(Some("codex".into())),
+                pinned: Some(true),
+                archived: Some(false),
+            },
+        )
+        .await?;
+    assert_eq!(updated.name, "已重命名项目");
+    assert_eq!(updated.default_provider.as_deref(), Some("codex"));
+    assert!(updated.pinned);
+    assert!(!updated.archived);
+    // Pinned workspaces sort before unpinned ones regardless of creation time.
+    assert_eq!(repo.list().await?, [updated.clone(), second.clone()]);
+
+    let cleared = repo
+        .update(
+            &first.id,
+            WorkspacePatch {
+                name: None,
+                default_provider: Some(None),
+                pinned: None,
+                archived: Some(true),
+            },
+        )
+        .await?;
+    assert_eq!(cleared.name, "已重命名项目");
+    assert_eq!(cleared.default_provider, None);
+    assert!(cleared.pinned);
+    assert!(cleared.archived);
+    assert!(matches!(
+        repo.update("missing", WorkspacePatch::default()).await,
+        Err(StoreError::NotFound {
+            entity: "workspace",
+            ..
+        })
+    ));
+
     let duplicate = Workspace {
         id: "duplicate-path".into(),
         ..first.clone()
@@ -419,14 +463,17 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
 
     for _ in 0..2 {
         let store = Store::open_in(directory.path()).await?;
-        assert_eq!(store.workspaces().get("old").await?.unwrap().name, "旧项目");
+        let migrated = store.workspaces().get("old").await?.unwrap();
+        assert_eq!(migrated.name, "旧项目");
+        assert!(!migrated.pinned);
+        assert!(!migrated.archived);
         assert_eq!(store.settings().get().await?.idle_reclaim_minutes, 45);
         store
             .db
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    4
+                    5
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -499,13 +546,63 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 4
+            supported: 5
         })
     ));
     assert_eq!(
         connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
         99
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn migrates_version_four_local_and_ssh_workspaces_idempotently() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("braid.db");
+    let v4 = db::open_version_four(&database)?;
+    v4.execute_batch(
+        "INSERT INTO workspaces (id, name, path, is_git, default_provider, created_at, ssh_host_id)
+         VALUES ('local-1', '本地项目', 'D:/本地 项目', 1, 'agy', 100, NULL),
+                ('remote-1', '远端项目', '/home/dev/repo', 1, NULL, 200, 'dev-gpu');",
+    )?;
+    drop(v4);
+
+    for attempt in 0..2 {
+        let store = Store::open_in(directory.path()).await?;
+        let local = store.workspaces().get("local-1").await?.unwrap();
+        let remote = store.workspaces().get("remote-1").await?.unwrap();
+        assert_eq!(local.ssh_host_id, None);
+        assert_eq!(remote.ssh_host_id.as_deref(), Some("dev-gpu"));
+        if attempt == 0 {
+            assert!(!local.pinned && !local.archived);
+            assert!(!remote.pinned && !remote.archived);
+            store
+                .workspaces()
+                .update(
+                    "remote-1",
+                    WorkspacePatch {
+                        pinned: Some(true),
+                        archived: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+        } else {
+            assert!(remote.pinned && !remote.archived);
+            assert_eq!(store.workspaces().list().await?[0].id, "remote-1");
+        }
+        store
+            .db
+            .run(|db| {
+                assert_eq!(
+                    db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
+                    5
+                );
+                Ok(())
+            })
+            .await?;
+    }
     Ok(())
 }
 

@@ -25,6 +25,8 @@ const sampleWorkspace: Workspace = {
   path: "D:\\proj\\Braid",
   isGit: true,
   defaultProvider: "agy",
+  pinned: false,
+  archived: false,
   createdAt: 1,
 };
 

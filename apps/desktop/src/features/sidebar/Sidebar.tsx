@@ -27,6 +27,7 @@ import { useWorkspacesStore } from "../../stores/workspaces";
 import { RemoteWorkspaceDialog } from "./RemoteWorkspaceDialog";
 import { TaskRow } from "./TaskRow";
 import { groupTasks, pinnedGroupId, scratchGroupId } from "./task-groups";
+import { WorkspaceRowMenu } from "./WorkspaceRowMenu";
 
 function FilterMenuButton() {
   const filters = useUiStore((state) => state.sidebarFilters);
@@ -293,39 +294,28 @@ export function Sidebar() {
               className="sidebar-project-group"
               aria-label={group.label}
             >
-              <div className="sidebar-project-row">
-                <button
-                  type="button"
-                  className="sidebar-project-toggle"
-                  aria-expanded={expanded}
-                  title={
-                    sshHostId
-                      ? `${hostName} · ${group.workspace?.path}`
-                      : (group.workspace?.path ?? group.label)
-                  }
-                  onClick={() => toggleGroup(group.id)}
-                >
-                  <FolderIcon size={14} aria-hidden="true" />
-                  <span className="sidebar-project-name">{group.label}</span>
-                  {sshHostId && (
-                    <Server
-                      size={12}
-                      className="sidebar-ssh-icon"
-                      role="img"
-                      aria-label={`SSH · ${hostName}`}
-                    />
-                  )}
-                </button>
-                {group.workspace && (
-                  <IconButton
-                    label={`在 ${group.label} 新建任务`}
-                    className="sidebar-project-add"
-                    onClick={() => newTask(group.id)}
+              {group.workspace ? (
+                <WorkspaceRowMenu
+                  workspace={group.workspace}
+                  expanded={expanded}
+                  hasTasks={group.tasks.length > 0}
+                  hostName={hostName ?? undefined}
+                  onToggle={() => toggleGroup(group.id)}
+                />
+              ) : (
+                <div className="sidebar-project-row">
+                  <button
+                    type="button"
+                    className="sidebar-project-toggle"
+                    aria-expanded={expanded}
+                    title={group.label}
+                    onClick={() => toggleGroup(group.id)}
                   >
-                    <Plus size={13} />
-                  </IconButton>
-                )}
-              </div>
+                    <FolderIcon size={14} aria-hidden="true" />
+                    <span className="sidebar-project-name">{group.label}</span>
+                  </button>
+                </div>
+              )}
               {expanded && group.tasks.length > 0 && (
                 <div className="sidebar-project-tasks">
                   {group.tasks.map((task) => (

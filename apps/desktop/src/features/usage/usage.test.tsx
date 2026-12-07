@@ -248,7 +248,7 @@ test("ContextWindowRing opens only on click (never hover), closes on Escape, swi
   expect(screen.getByText("56.3% · 23.4K / 41.5K")).toBeTruthy();
 });
 
-test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refreshes only on click and handles empty Codex quota & passive updates", async () => {
+test("AccountQuotaRing never polls in background; auto-refreshes on popover open with short debounce, keeps manual refresh, and handles passive updates", async () => {
   const { emit, unsubscribe } = captureTaskEvents();
   const loadSpy = vi.spyOn(api, "providerUsage");
   const tasks = await api.taskList();
@@ -279,19 +279,15 @@ test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refr
   const quotaBtn = screen.getByRole("button", { name: "账号额度" });
   expect(quotaBtn.hasAttribute("data-quota-level")).toBe(false);
 
-  // Hover/focus does NOT open popover
+  // Hover/focus does NOT open popover or query providers
   fireEvent.mouseEnter(quotaBtn);
   fireEvent.focus(quotaBtn);
-  expect(screen.queryByText("点击刷新以查看各厂商最新额度")).toBeNull();
-
-  // Click opens popover with manual-refresh prompt
-  fireEvent.click(quotaBtn);
-  expect(screen.getByText("点击刷新以查看各厂商最新额度")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "刷新账号额度" })).toBeNull();
   expect(loadSpy).not.toHaveBeenCalled();
 
-  // Click Refresh -> triggers api.providerUsage for ready usage-capable providers
+  // Click opens popover and immediately auto-triggers api.providerUsage for ready usage-capable providers
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "刷新账号额度" }));
+    fireEvent.click(quotaBtn);
   });
   expect(loadSpy.mock.calls.map(([id]) => id)).toEqual([
     "agy",
@@ -313,9 +309,34 @@ test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refr
     }).dataset.quotaLevel,
   ).toBe("approval");
 
+  // Rapid close & reopen within the short debounce window does NOT hammer providerUsage
+  fireEvent.click(quotaBtn);
+  await act(() => vi.advanceTimersByTimeAsync(1_500));
+  await act(async () => {
+    fireEvent.click(quotaBtn);
+  });
+  expect(loadSpy).toHaveBeenCalledTimes(3);
+
+  // Manual refresh button inside the open popover still triggers immediately
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "刷新账号额度" }));
+  });
+  expect(loadSpy).toHaveBeenCalledTimes(6);
+
+  // Closing and staying closed for 10 minutes performs ZERO background polling
+  fireEvent.click(quotaBtn);
+  await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+  expect(loadSpy).toHaveBeenCalledTimes(6);
+
+  // Reopening after the debounce window triggers a fresh auto-refresh
+  await act(async () => {
+    fireEvent.click(quotaBtn);
+  });
+  expect(loadSpy).toHaveBeenCalledTimes(9);
+
   // Passive usageUpdated event from Codex updates live without invoking providerUsage
   emit(codexTask.id, { type: "usageUpdated", usage: quotaSnapshot(96.3) });
-  expect(loadSpy).toHaveBeenCalledTimes(3);
+  expect(loadSpy).toHaveBeenCalledTimes(9);
   expect(quotaBtn.dataset.quotaLevel).toBeUndefined();
   expect(screen.getByText("Codex · 每周")).toBeTruthy();
   expect(screen.getByText("已用 96.3%")).toBeTruthy();
@@ -341,7 +362,7 @@ test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refr
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
-test("disabled providers are hidden from the quota popover and manual refresh", async () => {
+test("disabled providers are hidden from the quota popover and auto-refresh on open", async () => {
   const loadSpy = vi.spyOn(api, "providerUsage");
   await useProvidersStore.getState().load();
   const providers = useProvidersStore.getState().providers;
@@ -358,11 +379,12 @@ test("disabled providers are hidden from the quota popover and manual refresh", 
         <AccountQuotaRing />
       </TooltipProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "账号额度" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "账号额度" }));
+    });
     const refresh = screen.getByRole<HTMLButtonElement>("button", {
       name: "刷新账号额度",
     });
-    await act(async () => fireEvent.click(refresh));
     expect(loadSpy.mock.calls.map(([id]) => id)).toEqual(["agy", "mock"]);
     expect(screen.queryByText("Codex")).toBeNull();
 

@@ -26,7 +26,7 @@ export interface ModelEffortPickerProps {
   onSelectEffort: (effort: Effort | null) => void;
 }
 
-const SLIDER_PAD_PX = 15;
+const SLIDER_PAD_PX = 10;
 
 function defaultThumbIndex(efforts: readonly Effort[]): number {
   const med = efforts.indexOf("medium");
@@ -85,6 +85,7 @@ export function ModelEffortPicker({
   const [panelView, setPanelView] = useState<"slider" | "models">("slider");
   const draggingRef = useRef(false);
   const lastDragIndexRef = useRef<number | null>(null);
+  const suppressStopClickRef = useRef(false);
 
   const selectedModel =
     models.find((item) => item.id === selectedModelId) ??
@@ -130,10 +131,8 @@ export function ModelEffortPicker({
 
   function handleTrackPointerDown(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || disabled || !supportsEffort) return;
-    const target = event.target as HTMLElement | null;
-    // Let individual stop buttons handle simple clicks cleanly while still allowing drag anywhere.
-    if (target?.closest("button.effort-slider-stop")) return;
     draggingRef.current = true;
+    suppressStopClickRef.current = true;
     const track = event.currentTarget;
     track.setPointerCapture?.(event.pointerId);
     const idx = indexFromClientX(track, event.clientX, efforts.length);
@@ -157,6 +156,9 @@ export function ModelEffortPicker({
   function handleTrackPointerEnd() {
     draggingRef.current = false;
     lastDragIndexRef.current = null;
+    queueMicrotask(() => {
+      suppressStopClickRef.current = false;
+    });
   }
 
   function handleTrackKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -230,7 +232,7 @@ export function ModelEffortPicker({
                   onClick={() => setPanelView("models")}
                 >
                   <span>{modelName}</span>
-                  <ChevronRight size={14} aria-hidden="true" />
+                  <ChevronRight size={12} aria-hidden="true" />
                 </button>
               ) : (
                 <div className="effort-slider-model-static">{modelName}</div>
@@ -272,7 +274,13 @@ export function ModelEffortPicker({
                     aria-pressed={effectiveEffort === value}
                     data-active={isSelected || undefined}
                     data-filled={isFilled || undefined}
-                    onClick={() => onSelectEffort(value)}
+                    onClick={() => {
+                      if (suppressStopClickRef.current) {
+                        suppressStopClickRef.current = false;
+                        return;
+                      }
+                      onSelectEffort(value);
+                    }}
                   >
                     <span className="effort-slider-dot" aria-hidden="true" />
                   </button>

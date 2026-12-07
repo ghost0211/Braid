@@ -58,4 +58,5 @@ export type { ToolStatus } from "./ToolStatus.js";
 export type { UsageItem } from "./UsageItem.js";
 export type { Workspace } from "./Workspace.js";
 export type { WorkspaceOpenTarget } from "./WorkspaceOpenTarget.js";
+export type { WorkspacePatch } from "./WorkspacePatch.js";
 export type { WorktreeInfo } from "./WorktreeInfo.js";

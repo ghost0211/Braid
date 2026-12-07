@@ -1,4 +1,4 @@
-use braid_protocol::Workspace;
+use braid_protocol::{Workspace, WorkspacePatch};
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::Value;
 
@@ -8,12 +8,12 @@ use crate::{Database, Result, StoreError, optional_json_column, require_row};
 pub struct Workspaces<'a>(pub(crate) &'a Database);
 
 impl Workspaces<'_> {
-    /// Lists workspaces in creation order.
+    /// Lists workspaces with pinned projects first, then in creation order.
     pub async fn list(&self) -> Result<Vec<Workspace>> {
         self.0
             .run(|db| {
                 let mut statement =
-                    db.prepare("SELECT * FROM workspaces ORDER BY created_at, id")?;
+                    db.prepare("SELECT * FROM workspaces ORDER BY pinned DESC, created_at, id")?;
                 let rows = statement.query_map([], workspace_from_row)?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
             })
@@ -42,19 +42,55 @@ impl Workspaces<'_> {
         self.0
             .run(move |db| {
                 db.execute(
-                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, created_at, ssh_host_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, pinned, archived, created_at, ssh_host_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         workspace.id,
                         workspace.name,
                         workspace.path,
                         workspace.is_git,
                         workspace.default_provider,
+                        workspace.pinned,
+                        workspace.archived,
                         workspace.created_at,
                         workspace.ssh_host_id
                     ],
                 )?;
                 Ok(())
+            })
+            .await
+    }
+
+    /// Applies a metadata patch and returns the updated workspace.
+    pub async fn update(&self, id: &str, patch: WorkspacePatch) -> Result<Workspace> {
+        let id = id.to_owned();
+        self.0
+            .run(move |db| {
+                let default_provider_set = patch.default_provider.is_some();
+                let default_provider_value = patch.default_provider.flatten();
+                let updated = db
+                    .query_row(
+                        "UPDATE workspaces SET
+                            name = coalesce(?2, name),
+                            default_provider = CASE WHEN ?3 THEN ?4 ELSE default_provider END,
+                            pinned = coalesce(?5, pinned),
+                            archived = coalesce(?6, archived)
+                         WHERE id = ?1 RETURNING *",
+                        params![
+                            id,
+                            patch.name,
+                            default_provider_set,
+                            default_provider_value,
+                            patch.pinned,
+                            patch.archived,
+                        ],
+                        workspace_from_row,
+                    )
+                    .optional()?;
+                updated.ok_or(StoreError::NotFound {
+                    entity: "workspace",
+                    id,
+                })
             })
             .await
     }
@@ -110,6 +146,8 @@ fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
         ssh_host_id: row.get("ssh_host_id")?,
         is_git: row.get("is_git")?,
         default_provider: row.get("default_provider")?,
+        pinned: row.get("pinned")?,
+        archived: row.get("archived")?,
         created_at: row.get("created_at")?,
     })
 }

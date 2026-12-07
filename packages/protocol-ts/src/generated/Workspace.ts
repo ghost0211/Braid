@@ -3,4 +3,4 @@
 /**
  * A local or SSH project directory.
  */
-export type Workspace = { id: string, name: string, path: string, sshHostId?: string | null, isGit: boolean, defaultProvider: string | null, createdAt: number, };
+export type Workspace = { id: string, name: string, path: string, sshHostId?: string | null, isGit: boolean, defaultProvider: string | null, pinned: boolean, archived: boolean, createdAt: number, };

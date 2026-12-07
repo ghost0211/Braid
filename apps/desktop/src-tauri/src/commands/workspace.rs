@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{Workspace, WorkspaceId, WorkspaceOpenTarget};
+use braid_protocol::{Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch};
 use tauri::State;
 
 use crate::state::AppState;
@@ -17,6 +17,16 @@ pub(super) async fn workspace_add(
     path: String,
 ) -> Result<Workspace> {
     state.core().workspace_add(&path).await
+}
+
+#[tauri::command]
+pub(super) async fn workspace_update(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: WorkspaceId,
+    patch: WorkspacePatch,
+) -> Result<Workspace> {
+    let _route = state.lock_ssh_routing().await;
+    state.core().workspace_update(&workspace_id, patch).await
 }
 
 #[tauri::command]

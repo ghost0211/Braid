@@ -91,6 +91,10 @@ pub struct Workspace {
     pub ssh_host_id: Option<String>,
     pub is_git: bool,
     pub default_provider: Option<ProviderId>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub created_at: i64,
 }
 

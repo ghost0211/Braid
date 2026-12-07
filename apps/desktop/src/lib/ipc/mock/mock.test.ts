@@ -636,4 +636,45 @@ describe("createMockApi", () => {
     expect(updates).toEqual(["xHigh", null]);
     unsub();
   });
+
+  test("workspaceUpdate renames, changes/clears defaultProvider, pins, archives, and enforces host scoping", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const initial = await api.workspaceList();
+    expect(initial.map((ws) => ws.id)).toEqual(["ws-braid", "ws-erow-api"]);
+
+    await expect(
+      api.workspaceUpdate("ws-erow-api", { name: "   " }),
+    ).rejects.toMatchObject({ code: "invalid_path" });
+    await expect(
+      api.workspaceUpdate("ws-erow-api", { defaultProvider: "ssh:dev:codex" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      api.workspaceUpdate("__scratch__", { pinned: true }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    const updated = await api.workspaceUpdate("ws-erow-api", {
+      name: "  Erow API 后端  ",
+      defaultProvider: "agy",
+      pinned: true,
+    });
+    expect(updated).toMatchObject({
+      id: "ws-erow-api",
+      name: "Erow API 后端",
+      defaultProvider: "agy",
+      pinned: true,
+      archived: false,
+    });
+    expect((await api.workspaceList()).map((ws) => ws.id)).toEqual([
+      "ws-erow-api",
+      "ws-braid",
+    ]);
+
+    const cleared = await api.workspaceUpdate("ws-erow-api", {
+      defaultProvider: null,
+      archived: true,
+    });
+    expect(cleared.defaultProvider).toBeNull();
+    expect(cleared.pinned).toBe(true);
+    expect(cleared.archived).toBe(true);
+  });
 });

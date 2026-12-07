@@ -2,7 +2,7 @@ import type { ApprovalPolicy, Effort, ModelInfo } from "@braid/protocol-ts";
 import { Check, Folder, FolderPlus, MessageSquare, Server } from "lucide-react";
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
-import { DropdownMenu, Switch } from "../../components/ui";
+import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -159,6 +159,9 @@ export function NewTaskView() {
     }
   }
 
+  const selectableWorkspaces = workspaces.filter(
+    (ws) => !ws.archived || ws.id === workspace?.id,
+  );
   const policyLabel = approvalLabels[policy];
 
   return (
@@ -249,20 +252,24 @@ export function NewTaskView() {
                       <Check size={14} className="prompt-menu-check" />
                     )}
                   </DropdownMenu.Item>
-                  {workspaces.length > 0 && (
+                  {selectableWorkspaces.length > 0 && (
                     <>
                       <DropdownMenu.Separator className="ui-menu-separator" />
                       <DropdownMenu.Label className="ui-menu-label">
                         项目目录
                       </DropdownMenu.Label>
-                      {workspaces.map((ws) => (
+                      {selectableWorkspaces.map((ws) => (
                         <DropdownMenu.Item
                           key={ws.id}
                           className="ui-menu-item"
                           title={ws.path}
                           onSelect={() => selectProject(ws.id)}
                         >
-                          <Folder size={14} />
+                          {ws.sshHostId ? (
+                            <Server size={14} />
+                          ) : (
+                            <Folder size={14} />
+                          )}
                           <span>{ws.name}</span>
                           {workspace?.id === ws.id && (
                             <Check size={14} className="prompt-menu-check" />
@@ -295,18 +302,23 @@ export function NewTaskView() {
               )}
 
               {worktreeEnabled && workspace?.isGit && (
-                <div className="prompt-worktree">
-                  <Switch
-                    aria-label="独立 worktree"
-                    checked={worktree}
-                    onCheckedChange={(checked) => {
-                      setWorktree(checked);
-                      if (!checked) setBaseBranch(null);
-                    }}
-                    disabled={pending}
-                  />
-                  <span>Worktree</span>
-                </div>
+                <Tooltip
+                  content="开启后将在独立 Git Worktree 副本与临时分支中运行，不污染主项目目录，适合多任务并行修改同一仓库。"
+                  side="top"
+                >
+                  <div className="prompt-worktree">
+                    <Switch
+                      aria-label="独立 worktree"
+                      checked={worktree}
+                      onCheckedChange={(checked) => {
+                        setWorktree(checked);
+                        if (!checked) setBaseBranch(null);
+                      }}
+                      disabled={pending}
+                    />
+                    <span>Worktree</span>
+                  </div>
+                </Tooltip>
               )}
             </>
           }
