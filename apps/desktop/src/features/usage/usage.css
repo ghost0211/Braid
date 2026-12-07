@@ -159,11 +159,16 @@
   font-size: 12px;
 }
 
-.provider-quota-pct {
+.provider-quota-pct,
+.provider-quota-value {
   white-space: nowrap;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+}
+
+.provider-quota-value {
+  text-align: right;
 }
 
 .provider-quota-pct[data-quota-level="approval"] {
@@ -223,41 +228,6 @@
 
 .sidebar-provider[data-quota-level="error"] .ui-provider-dot {
   background: var(--status-error);
-}
-
-/* Left rail bottom quota ring button */
-.rail-quota-track {
-  stroke: var(--text-tertiary);
-  opacity: 0.55;
-  transition:
-    stroke var(--motion-fast),
-    opacity var(--motion-fast);
-}
-
-.rail-quota-btn:hover .rail-quota-track,
-.rail-quota-btn[data-active="true"] .rail-quota-track {
-  stroke: var(--text-secondary);
-  opacity: 0.9;
-}
-
-.rail-quota-btn[data-has-usage="true"] .rail-quota-track {
-  stroke: var(--border-strong);
-  opacity: 1;
-}
-
-.rail-quota-fill {
-  stroke: var(--text-secondary);
-  transition:
-    stroke var(--motion-fast),
-    stroke-dashoffset var(--motion-standard);
-}
-
-.rail-quota-btn[data-quota-level="approval"] .rail-quota-fill {
-  stroke: var(--status-approval);
-}
-
-.rail-quota-btn[data-quota-level="error"] .rail-quota-fill {
-  stroke: var(--status-error);
 }
 
 /* Composer context window ring & Antigravity-style popover */

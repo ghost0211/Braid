@@ -99,6 +99,45 @@ test("general settings persist immediately via useSettingsStore", async () => {
   );
 });
 
+test("concurrency limit persists 0 ↔ 1 and clamps typed values at 20", async () => {
+  await useSettingsStore.getState().save({ maxConcurrentTasks: 0 });
+  renderSettings("general");
+
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "并发任务上限",
+  });
+  const minus = screen.getByRole<HTMLButtonElement>("button", {
+    name: "减少并发任务上限",
+  });
+  expect(input.value).toBe("0");
+  expect(minus.disabled).toBe(true);
+  expect(screen.getByText(/设为 0 表示不限制并发/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "增加并发任务上限" }));
+  await waitFor(async () =>
+    expect((await api.settingsGet()).maxConcurrentTasks).toBe(1),
+  );
+  expect(input.value).toBe("1");
+  fireEvent.click(minus);
+  await waitFor(async () =>
+    expect((await api.settingsGet()).maxConcurrentTasks).toBe(0),
+  );
+  expect(input.value).toBe("0");
+
+  fireEvent.change(input, { target: { value: "25" } });
+  fireEvent.blur(input);
+  await waitFor(async () =>
+    expect((await api.settingsGet()).maxConcurrentTasks).toBe(20),
+  );
+  expect(input.value).toBe("20");
+  fireEvent.change(input, { target: { value: "0" } });
+  fireEvent.blur(input);
+  await waitFor(async () =>
+    expect((await api.settingsGet()).maxConcurrentTasks).toBe(0),
+  );
+  expect(input.value).toBe("0");
+});
+
 test("appearance settings apply theme, density, and font size immediately", async () => {
   renderSettings("appearance");
 
@@ -196,6 +235,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
     executable: "D:\\工具 目录\\agy.exe",
     extraArgs: ["--verbose", "--profile=dev"],
     env: [{ key: "BRAID_LOG", value: "debug" }],
+    enabled: true,
   });
   const storedRaw = localStorage.getItem("braid:provider-configs");
   expect(storedRaw).toContain("perTask");
@@ -207,6 +247,48 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
         executable: "D:\\工具 目录\\agy.exe",
       }),
     ),
+  );
+});
+
+test("provider switch persists the disabled state and probes only after re-enabling", async () => {
+  const probe = vi.spyOn(api, "providerProbe");
+  const save = vi.spyOn(api, "providerConfigSet");
+  renderSettings("providers");
+
+  const card = screen.getByLabelText("Codex 配置卡片");
+  const toggle = within(card).getByRole<HTMLButtonElement>("switch", {
+    name: "启用 Codex",
+  });
+  const detect = within(card).getByRole<HTMLButtonElement>("button", {
+    name: "重新检测 Codex",
+  });
+  const login = within(card).getByRole<HTMLButtonElement>("button", {
+    name: "复制 Codex 登录命令",
+  });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(toggle);
+  await waitFor(async () => {
+    expect((await api.providerConfigGet("codex")).enabled).toBe(false);
+    expect(toggle.disabled).toBe(false);
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(within(card).getByText("已停用")).toBeTruthy();
+  expect(detect.disabled).toBe(true);
+  expect(login.disabled).toBe(true);
+  expect(probe).not.toHaveBeenCalled();
+  fireEvent.click(
+    within(card).getByRole("button", { name: "启动配置与进程模式" }),
+  );
+  expect(within(card).getByLabelText("自定义可执行路径")).toBeTruthy();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(card.getAttribute("data-status")).toBe("ready"));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect((await api.providerConfigGet("codex")).enabled).toBe(true);
+  expect(probe).toHaveBeenCalledExactlyOnceWith("codex");
+  expect(save.mock.invocationCallOrder[1]).toBeLessThan(
+    probe.mock.invocationCallOrder[0],
   );
 });
 

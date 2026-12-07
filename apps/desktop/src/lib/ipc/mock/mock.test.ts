@@ -434,8 +434,10 @@ describe("createMockApi", () => {
       executable: null,
       extraArgs: [],
       env: [],
+      enabled: true,
     });
     const savedCfg = await api.providerConfigSet("agy", {
+      enabled: false,
       processMode: "perTask",
       executable: "  D:\\工具 目录\\agy.exe  ",
       extraArgs: [" --verbose ", ""],
@@ -445,6 +447,7 @@ describe("createMockApi", () => {
       ],
     });
     expect(savedCfg).toEqual({
+      enabled: false,
       processMode: "perTask",
       executable: "D:\\工具 目录\\agy.exe",
       extraArgs: ["--verbose"],

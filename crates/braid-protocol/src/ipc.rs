@@ -232,8 +232,8 @@ pub struct ProviderEnvEntry {
     pub value: String,
 }
 
-/// Per-provider launch and process pooling configuration stored in `provider_configs.config_json`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// Per-provider availability, launch, and process pooling settings stored in `provider_configs.config_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
     #[serde(default)]
@@ -244,6 +244,24 @@ pub struct ProviderConfig {
     pub extra_args: Vec<String>,
     #[serde(default)]
     pub env: Vec<ProviderEnvEntry>,
+    #[serde(default = "default_provider_enabled")]
+    pub enabled: bool,
+}
+
+const fn default_provider_enabled() -> bool {
+    true
+}
+
+impl Default for ProviderConfig {
+    fn default() -> Self {
+        Self {
+            process_mode: ProviderProcessMode::default(),
+            executable: None,
+            extra_args: Vec::new(),
+            env: Vec::new(),
+            enabled: default_provider_enabled(),
+        }
+    }
 }
 
 /// Local filesystem directories used by Braid for storage and logs.

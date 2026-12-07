@@ -25,6 +25,7 @@ use braid_provider_codex::{
 use braid_provider_mock::MockProvider;
 use braid_store::Store;
 use serde_json::json;
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use crate::logging::{utc_timestamp_compact, utc_timestamp_iso};
@@ -39,6 +40,7 @@ pub(crate) struct AppState {
     core: Arc<BraidCore>,
     agy_provider: Arc<AgyProvider>,
     codex_provider: Arc<CodexProvider>,
+    provider_config_write: Mutex<()>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
@@ -88,12 +90,16 @@ impl AppState {
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex_provider) as Arc<dyn Provider>);
+        core.set_provider_enabled(AGY_PROVIDER_ID, agy_config.enabled);
+        core.set_provider_enabled(CODEX_PROVIDER_ID, codex_config.enabled);
 
         let mut registered_providers = vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID];
         if should_register_mock(&store).await {
             let mock = Arc::new(MockProvider::new());
             core.register_provider(mock as Arc<dyn Provider>);
-            registered_providers.push(braid_provider_mock::PROVIDER_ID);
+            let id = braid_provider_mock::PROVIDER_ID;
+            core.set_provider_enabled(id, load_provider_config(&store, id).await?.enabled);
+            registered_providers.push(id);
         }
 
         match core.recover_interrupted_tasks().await {
@@ -121,6 +127,7 @@ impl AppState {
             core,
             agy_provider,
             codex_provider,
+            provider_config_write: Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
@@ -144,6 +151,7 @@ impl AppState {
         config: ProviderConfig,
     ) -> Result<ProviderConfig> {
         let id = normalize_provider_id(provider_id)?;
+        let _write = self.provider_config_write.lock().await;
         let sanitized = sanitize_provider_config(config);
         let mut value = serde_json::to_value(&sanitized).map_err(|err| {
             BraidError::new(
@@ -153,7 +161,7 @@ impl AppState {
         })?;
 
         // Preserve optional extension keys stored in `provider_configs.config_json`
-        // (such as `maxConcurrentTasks` or `enabled`) when updating standard ProviderConfig fields.
+        // (such as `maxConcurrentTasks`) when updating standard ProviderConfig fields.
         if let Ok(Some(serde_json::Value::Object(mut existing))) =
             self.core.store().provider_configs().get(id).await
             && let serde_json::Value::Object(updated_fields) = value
@@ -171,6 +179,10 @@ impl AppState {
             .await
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
         self.core.notify_limits_changed();
+        let was_enabled = self.core.is_provider_enabled(id);
+        if !sanitized.enabled {
+            self.core.set_provider_enabled(id, false);
+        }
 
         if id == AGY_PROVIDER_ID {
             let (flavor_cfg, pool_mode) =
@@ -200,6 +212,21 @@ impl AppState {
                 env_count = sanitized.env.len(),
                 "Applied updated provider_configs to CodexProvider"
             );
+        }
+
+        if sanitized.enabled {
+            self.core.set_provider_enabled(id, true);
+        } else if was_enabled && matches!(id, AGY_PROVIDER_ID | CODEX_PROVIDER_ID) {
+            // The pool API drains all connections. When a task still owns one, leave it
+            // running and let each unleased connection use the pool's normal idle timeout.
+            match self.core.has_live_provider_tasks(id).await {
+                Ok(false) if id == AGY_PROVIDER_ID => self.agy_provider.shutdown_pool().await,
+                Ok(false) => self.codex_provider.shutdown_pool().await,
+                Ok(true) => {}
+                Err(err) => {
+                    warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                }
+            }
         }
 
         Ok(sanitized)
@@ -390,6 +417,7 @@ pub(crate) fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig
         executable,
         extra_args,
         env,
+        enabled: config.enabled,
     }
 }
 
@@ -580,6 +608,69 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn provider_enabled_loads_legacy_config_and_persists_across_startup() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let fake_exe = data_dir.path().join("missing-agy.exe");
+        store
+            .provider_configs()
+            .set("agy", &json!({ "executable": fake_exe }))
+            .await
+            .unwrap();
+
+        let state = AppState::initialize(store.clone()).await.unwrap();
+        let config = state.provider_config_get("agy").await.unwrap();
+        assert!(config.enabled);
+        assert!(ProviderConfig::default().enabled);
+        assert!(state.core().is_provider_enabled("agy"));
+
+        state
+            .provider_config_set(
+                "agy",
+                ProviderConfig {
+                    enabled: false,
+                    ..config
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!state.provider_config_get("agy").await.unwrap().enabled);
+        assert!(!state.core().is_provider_enabled("agy"));
+        assert_eq!(
+            state
+                .core()
+                .provider_probe("agy")
+                .await
+                .unwrap()
+                .status_detail
+                .as_deref(),
+            Some("已停用")
+        );
+        assert!(state.core().provider_usage("agy").await.unwrap().is_none());
+        state.run_shutdown().await;
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(!restarted.core().is_provider_enabled("agy"));
+        let config = restarted.provider_config_get("agy").await.unwrap();
+        restarted
+            .provider_config_set(
+                "agy",
+                ProviderConfig {
+                    enabled: true,
+                    ..config
+                },
+            )
+            .await
+            .unwrap();
+        assert!(restarted.core().is_provider_enabled("agy"));
+        let detected = restarted.core().provider_probe("agy").await.unwrap();
+        assert_eq!(detected.status, ProviderStatus::NotInstalled);
+        assert_ne!(detected.status_detail.as_deref(), Some("已停用"));
+        assert!(restarted.provider_config_get("agy").await.unwrap().enabled);
+        restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
     async fn initializes_injects_provider_config_and_exports_sanitized_diagnostics() {
         let data_dir = tempfile::tempdir().unwrap();
         let store = Store::open_in(data_dir.path()).await.unwrap();
@@ -599,6 +690,7 @@ mod tests {
                     process_mode: ProviderProcessMode::PerTask,
                     executable: Some(format!("  {}  ", fake_exe.display())),
                     extra_args: vec![" --verbose ".into(), "".into()],
+                    enabled: true,
                     env: vec![
                         ProviderEnvEntry {
                             key: " SUPER_SECRET_KEY ".into(),
@@ -713,6 +805,7 @@ mod tests {
                 process_mode: ProviderProcessMode::PerTask,
                 executable: Some(fake_exe.to_string_lossy().into_owned()),
                 extra_args: vec!["--flag=1".into()],
+                enabled: true,
                 env: vec![ProviderEnvEntry {
                     key: "CUSTOM_VAR".into(),
                     value: "ok".into(),
@@ -816,6 +909,7 @@ mod tests {
                     executable: None,
                     extra_args: vec!["--flag".into()],
                     env: vec![],
+                    enabled: true,
                 },
             )
             .await

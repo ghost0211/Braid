@@ -293,6 +293,39 @@ impl BraidCore {
         self.registry.register(provider);
     }
 
+    /// Applies the configured availability of a provider.
+    pub fn set_provider_enabled(&self, provider_id: &str, enabled: bool) {
+        self.registry.set_enabled(provider_id, enabled);
+    }
+
+    /// Returns whether the provider is enabled in settings.
+    pub fn is_provider_enabled(&self, provider_id: &str) -> bool {
+        self.registry.is_enabled(provider_id)
+    }
+
+    /// Checks whether draining a provider's pool could disrupt a task.
+    pub async fn has_live_provider_tasks(&self, provider_id: &str) -> Result<bool> {
+        let tasks = self
+            .task_list(Some(TaskFilter {
+                provider: Some(provider_id.to_owned()),
+                workspace_id: None,
+                status: None,
+                archived: None,
+                query: None,
+            }))
+            .await?;
+        let sessions = self.live_sessions.read();
+        Ok(tasks.iter().any(|task| {
+            sessions.contains_key(&task.id)
+                || matches!(
+                    task.status,
+                    braid_protocol::TaskStatus::Starting
+                        | braid_protocol::TaskStatus::Running
+                        | braid_protocol::TaskStatus::AwaitingApproval
+                )
+        }))
+    }
+
     /// Subscribes to [`CoreEvent`] broadcasts (`TaskEvent`, `TaskUpdated`, `ProviderUpdated`, `Notification`).
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.event_bus.subscribe()
@@ -461,6 +494,7 @@ impl BraidCore {
 
     /// Creates a task, starts its session, and sends its initial prompt when present.
     pub async fn task_create(&self, input: CreateTaskInput) -> Result<Task> {
+        self.registry.ensure_enabled(&input.provider)?;
         self.sessions.create_task(input).await
     }
 
@@ -621,5 +655,138 @@ impl BraidCore {
     /// Returns the filesystem path to the task's raw JSON-RPC protocol log.
     pub async fn diagnostics_raw_log(&self, task_id: &str) -> Result<String> {
         self.sessions.diagnostics_raw_log(task_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use braid_protocol::{ApprovalPolicy, ProviderStatus};
+
+    use super::*;
+    use crate::error::BraidError;
+    use crate::provider::{EventSink, ProviderSession, SessionSpec};
+
+    #[derive(Default)]
+    struct CountingProvider {
+        probes: AtomicUsize,
+        usage_queries: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Provider for CountingProvider {
+        fn id(&self) -> String {
+            "counting".into()
+        }
+
+        fn display_name(&self) -> &str {
+            "Counting Provider"
+        }
+
+        async fn probe(&self) -> ProviderInfo {
+            self.probes.fetch_add(1, Ordering::Relaxed);
+            ProviderInfo {
+                id: self.id(),
+                display_name: self.display_name().into(),
+                status: ProviderStatus::Ready,
+                version: None,
+                executable: None,
+                capabilities: braid_protocol::ProviderCapabilities {
+                    load_session: false,
+                    set_model: false,
+                    set_mode: false,
+                    images: false,
+                    slash_commands: false,
+                    plan: false,
+                    usage: true,
+                },
+                status_detail: None,
+            }
+        }
+
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            panic!("disabled provider must not enumerate models")
+        }
+
+        async fn usage(&self) -> Result<Option<ProviderUsage>> {
+            self.usage_queries.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(ProviderUsage {
+                items: vec![],
+                fetched_at: 0,
+            }))
+        }
+
+        async fn start(&self, _: SessionSpec, _: EventSink) -> Result<Box<dyn ProviderSession>> {
+            panic!("disabled provider must not start a session")
+        }
+
+        async fn resume(
+            &self,
+            _: SessionSpec,
+            _: &str,
+            _: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            panic!("disabled provider must not resume a session")
+        }
+    }
+
+    #[tokio::test]
+    async fn disabled_provider_skips_cli_calls_and_conflicts_on_create_until_reenabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let core = BraidCore::with_git(store, None);
+        let provider = Arc::new(CountingProvider::default());
+        core.register_provider(provider.clone());
+        let id = provider.id();
+
+        assert_eq!(
+            core.provider_list().await.unwrap()[0].status,
+            ProviderStatus::Ready
+        );
+        assert!(core.provider_usage(&id).await.unwrap().is_some());
+        core.set_provider_enabled(&id, false);
+
+        let disabled = &core.provider_list().await.unwrap()[0];
+        assert_eq!(disabled.status, ProviderStatus::NotInstalled);
+        assert_eq!(disabled.status_detail.as_deref(), Some("已停用"));
+        assert!(!disabled.capabilities.usage);
+        assert_eq!(core.provider_probe(&id).await.unwrap(), *disabled);
+        assert!(
+            core.provider_models(&id, Some(true))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(core.provider_usage(&id).await.unwrap().is_none());
+        assert_eq!(provider.probes.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.usage_queries.load(Ordering::Relaxed), 1);
+        let error = core
+            .task_create(CreateTaskInput {
+                workspace_id: "missing".into(),
+                provider: id.clone(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                title: None,
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, BraidError::CONFLICT);
+        assert!(core.task_list(None).await.unwrap().is_empty());
+
+        core.set_provider_enabled(&id, true);
+        assert_eq!(
+            core.provider_list().await.unwrap()[0].status,
+            ProviderStatus::Ready
+        );
+        assert_eq!(provider.probes.load(Ordering::Relaxed), 2);
+        assert!(core.provider_usage(&id).await.unwrap().is_some());
+        assert_eq!(provider.usage_queries.load(Ordering::Relaxed), 2);
+        core.shutdown().await;
     }
 }

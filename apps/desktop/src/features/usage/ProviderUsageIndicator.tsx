@@ -1,9 +1,14 @@
 import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
-import { RefreshCw } from "lucide-react";
+import { Gauge, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Popover, ProviderDot } from "../../components/ui";
+import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
-import { useManualProviderUsageRefresh } from "./useProviderUsageRefresh";
+import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  canQueryUsage,
+  isQuotaProviderEnabled,
+  useManualProviderUsageRefresh,
+} from "./useProviderUsageRefresh";
 import "./usage.css";
 
 const providerStatuses = {
@@ -85,14 +90,16 @@ function QuotaCard({
               <div className="provider-quota" key={item.label}>
                 <div className="provider-quota-heading">
                   <span className="provider-quota-label">{item.label}</span>
-                  {percent !== null && (
+                  {percent !== null ? (
                     <span
                       className="provider-quota-pct"
                       data-quota-level={quotaLevel(percent)}
                     >
                       已用 {percentFormat.format(percent)}%
                     </span>
-                  )}
+                  ) : item.detail ? (
+                    <span className="provider-quota-value">{item.detail}</span>
+                  ) : null}
                 </div>
                 {percent !== null && (
                   <progress
@@ -127,22 +134,25 @@ function QuotaCard({
   );
 }
 
-const RAIL_RING_RADIUS = 6.5;
-const RAIL_RING_CIRCUMFERENCE = 2 * Math.PI * RAIL_RING_RADIUS;
-
 /**
- * Click-to-open account quota ring mounted at the bottom of the left 48px icon rail.
+ * Click-to-open account quota mounted at the bottom of the left 48px icon rail.
  * Never triggers background polling; users click "刷新" inside the popover to query providers.
  */
 export function AccountQuotaRing() {
   const providers = useProvidersStore((state) => state.providers);
+  const configs = useProviderConfigsStore((state) => state.configs);
   const usageByProvider = useProvidersStore((state) => state.usage);
   const { refreshing, lastRefreshedAt, refreshAll } =
     useManualProviderUsageRefresh();
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
 
-  const fetchedEntries = Object.values(usageByProvider);
+  const enabledProviders = providers.filter((provider) =>
+    isQuotaProviderEnabled(provider, configs[provider.id]),
+  );
+  const fetchedEntries = enabledProviders
+    .map(({ id }) => usageByProvider[id])
+    .filter((entry) => entry !== undefined);
   const hasAnyFetched = fetchedEntries.length > 0 || lastRefreshedAt !== null;
   const hasAnyItems = fetchedEntries.some(
     (entry) => (entry?.items.length ?? 0) > 0,
@@ -162,24 +172,7 @@ export function AccountQuotaRing() {
     return () => window.clearInterval(timer);
   }, [open, hasAnyItems]);
 
-  const maxUsed = providers.reduce(
-    (max, provider) =>
-      Math.max(max, maxProviderUsage(usageByProvider[provider.id])),
-    0,
-  );
-  const clamped = hasAnyItems ? Math.max(0, Math.min(100, maxUsed)) : 0;
-  const dashOffset =
-    RAIL_RING_CIRCUMFERENCE *
-    (1 - (clamped > 0 ? Math.max(clamped, 6) : 0) / 100);
-  const level = hasAnyItems ? quotaLevel(maxUsed) : undefined;
-  const warning =
-    level === "error"
-      ? " · 配额已达 95%"
-      : level === "approval"
-        ? " · 配额已达 80%"
-        : "";
-
-  const visibleProviders = [...providers].sort((a, b) => {
+  const visibleProviders = enabledProviders.sort((a, b) => {
     const aHas =
       (usageByProvider[a.id]?.items.length ?? 0) > 0
         ? 2
@@ -195,47 +188,22 @@ export function AccountQuotaRing() {
     return bHas - aHas;
   });
 
-  const hasReadyQueryable = providers.some(
-    (provider) => provider.status === "ready" && provider.capabilities.usage,
-  );
+  const hasReadyQueryable = visibleProviders.some(canQueryUsage);
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          className="app-rail-btn rail-quota-btn"
-          aria-label={`账号额度${warning}`}
-          data-active={open || undefined}
-          data-quota-level={level}
-          data-has-usage={hasAnyItems || undefined}
-        >
-          <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-            <circle
-              className="rail-quota-track"
-              cx="9"
-              cy="9"
-              r={RAIL_RING_RADIUS}
-              fill="none"
-              strokeWidth="1.75"
-            />
-            {hasAnyItems && (
-              <circle
-                className="rail-quota-fill"
-                cx="9"
-                cy="9"
-                r={RAIL_RING_RADIUS}
-                fill="none"
-                strokeWidth="1.75"
-                strokeLinecap="round"
-                strokeDasharray={RAIL_RING_CIRCUMFERENCE}
-                strokeDashoffset={dashOffset}
-                transform="rotate(-90 9 9)"
-              />
-            )}
-          </svg>
-        </button>
-      </Popover.Trigger>
+      <Tooltip content="账号额度" side="right">
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="账号额度"
+            data-active={open || undefined}
+          >
+            <Gauge size={17} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Content
         side="right"
         align="end"
@@ -268,12 +236,16 @@ export function AccountQuotaRing() {
           </button>
         </div>
 
-        {!hasAnyFetched ? (
+        {visibleProviders.length === 0 ? (
+          <div className="account-quota-empty">
+            {providers.length > 0
+              ? "所有 Provider 均已停用"
+              : "暂无 Provider 状态信息"}
+          </div>
+        ) : !hasAnyFetched ? (
           <div className="account-quota-empty">
             点击刷新以查看各厂商最新额度
           </div>
-        ) : visibleProviders.length === 0 ? (
-          <div className="account-quota-empty">暂无 Provider 状态信息</div>
         ) : (
           <div className="provider-usage-list">
             {visibleProviders.map((provider) => (

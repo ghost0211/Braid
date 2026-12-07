@@ -88,6 +88,7 @@ fn provider_config_and_diagnostics_round_trip() {
             key: "BRAID_LOG".into(),
             value: "debug".into(),
         }],
+        enabled: true,
     };
     let wire = serde_json::to_value(&custom).unwrap();
     assert_eq!(
@@ -96,7 +97,8 @@ fn provider_config_and_diagnostics_round_trip() {
             "processMode": "perTask",
             "executable": r"D:\工具 目录\agy.exe",
             "extraArgs": ["--verbose"],
-            "env": [{ "key": "BRAID_LOG", "value": "debug" }]
+            "env": [{ "key": "BRAID_LOG", "value": "debug" }],
+            "enabled": true
         })
     );
     assert_eq!(

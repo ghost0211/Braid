@@ -1,14 +1,26 @@
-import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
+import type {
+  ProviderConfig,
+  ProviderInfo,
+  ProviderUsage,
+} from "@braid/protocol-ts";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
+import { useProviderConfigsStore } from "../settings/provider-meta";
 
 const inflightSnapshots = new Map<string, ProviderUsage | null>();
 let lastManualRefreshAt: number | null = null;
 const refreshListeners = new Set<() => void>();
 
-function canQueryUsage(provider: ProviderInfo): boolean {
+export function isQuotaProviderEnabled(
+  provider: ProviderInfo,
+  config?: ProviderConfig,
+): boolean {
+  return config?.enabled ?? provider.statusDetail !== "已停用";
+}
+
+export function canQueryUsage(provider: ProviderInfo): boolean {
   return provider.status === "ready" && provider.capabilities.usage;
 }
 
@@ -42,7 +54,12 @@ export function resetManualUsageRefreshState(): void {
  */
 export async function refreshAllProviderUsage(): Promise<void> {
   const { providers, loadUsage, usage } = useProvidersStore.getState();
-  const targets = providers.filter(canQueryUsage);
+  const { configs } = useProviderConfigsStore.getState();
+  const targets = providers.filter(
+    (provider) =>
+      isQuotaProviderEnabled(provider, configs[provider.id]) &&
+      canQueryUsage(provider),
+  );
   if (targets.length === 0) {
     lastManualRefreshAt = Date.now();
     notifyRefreshState();
@@ -108,7 +125,11 @@ export function useProviderUsageRefresh() {
     const stopEvents = api.onTaskEvent(({ taskId, event }) => {
       if (event.type !== "usageUpdated") return;
       const receive = (providerId: string) => {
-        if (!active) return;
+        if (
+          !active ||
+          !useProviderConfigsStore.getState().getConfig(providerId).enabled
+        )
+          return;
         const snapshot = inflightSnapshots.get(providerId);
         if (snapshot && snapshot.fetchedAt > event.usage.fetchedAt) return;
         if (inflightSnapshots.has(providerId)) {

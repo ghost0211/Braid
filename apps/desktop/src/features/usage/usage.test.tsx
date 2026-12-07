@@ -17,6 +17,10 @@ import {
   useTranscriptStore,
 } from "../../stores/transcript";
 import {
+  defaultProviderConfig,
+  useProviderConfigsStore,
+} from "../settings/provider-meta";
+import {
   ContextWindowRing,
   computeCacheHitRate,
   contextOccupancyLevel,
@@ -58,7 +62,7 @@ function captureTaskEvents() {
   };
 }
 
-function quotaSnapshot(percent: number): ProviderUsage {
+function quotaSnapshot(percent: number, credits = "0 credits"): ProviderUsage {
   return {
     fetchedAt: Date.now(),
     items: [
@@ -75,6 +79,7 @@ function quotaSnapshot(percent: number): ProviderUsage {
         detail: "You have used some of your weekly limit.",
       },
       { label: "备用额度", usedPercent: null, resetsAt: null, detail: null },
+      { label: "Credits", usedPercent: null, resetsAt: null, detail: credits },
     ],
   };
 }
@@ -301,20 +306,30 @@ test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refr
     screen.queryByText(/You have used some of your weekly limit/),
   ).toBeNull();
   expect(screen.getByText("当前配置未上报官方额度")).toBeTruthy();
-  // agy has 84% -> approval level
-  expect(quotaBtn.dataset.quotaLevel).toBe("approval");
+  expect(quotaBtn.dataset.quotaLevel).toBeUndefined();
+  expect(
+    screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "Claude / GPT · 每周已用额度",
+    }).dataset.quotaLevel,
+  ).toBe("approval");
 
   // Passive usageUpdated event from Codex updates live without invoking providerUsage
-  emit(codexTask.id, { type: "usageUpdated", usage: quotaSnapshot(95) });
+  emit(codexTask.id, { type: "usageUpdated", usage: quotaSnapshot(96.3) });
   expect(loadSpy).toHaveBeenCalledTimes(3);
-  expect(quotaBtn.dataset.quotaLevel).toBe("error");
+  expect(quotaBtn.dataset.quotaLevel).toBeUndefined();
   expect(screen.getByText("Codex · 每周")).toBeTruthy();
-  expect(screen.getByText("已用 95%")).toBeTruthy();
-  expect(
-    screen
-      .getByRole("progressbar", { name: "Codex · 每周已用额度" })
-      .getAttribute("value"),
-  ).toBe("95");
+  expect(screen.getByText("已用 96.3%")).toBeTruthy();
+  const high = screen.getByRole("progressbar", {
+    name: "Codex · 每周已用额度",
+  });
+  expect(high.getAttribute("value")).toBe("96.3");
+  expect(high.dataset.quotaLevel).toBe("error");
+  expect(screen.getByText("0 credits")).toBeTruthy();
+  emit(codexTask.id, {
+    type: "usageUpdated",
+    usage: quotaSnapshot(96.3, "无限制"),
+  });
+  expect(screen.getByText("无限制")).toBeTruthy();
   expect(
     screen.queryByRole("progressbar", { name: "备用额度已用额度" }),
   ).toBeNull();
@@ -324,6 +339,49 @@ test("AccountQuotaRing never polls on mount, timer ticks, or turnCompleted; refr
 
   unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
+});
+
+test("disabled providers are hidden from the quota popover and manual refresh", async () => {
+  const loadSpy = vi.spyOn(api, "providerUsage");
+  await useProvidersStore.getState().load();
+  const providers = useProvidersStore.getState().providers;
+  const previousConfigs = useProviderConfigsStore.getState().configs;
+  useProviderConfigsStore.setState({
+    configs: {
+      ...previousConfigs,
+      codex: { ...defaultProviderConfig, enabled: false },
+    },
+  });
+  try {
+    render(
+      <TooltipProvider>
+        <AccountQuotaRing />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "账号额度" }));
+    const refresh = screen.getByRole<HTMLButtonElement>("button", {
+      name: "刷新账号额度",
+    });
+    await act(async () => fireEvent.click(refresh));
+    expect(loadSpy.mock.calls.map(([id]) => id)).toEqual(["agy", "mock"]);
+    expect(screen.queryByText("Codex")).toBeNull();
+
+    act(() =>
+      useProviderConfigsStore.setState({
+        configs: Object.fromEntries(
+          providers.map(({ id }) => [
+            id,
+            { ...defaultProviderConfig, enabled: false },
+          ]),
+        ),
+      }),
+    );
+    expect(screen.getByText("所有 Provider 均已停用")).toBeTruthy();
+    expect(refresh.disabled).toBe(true);
+  } finally {
+    cleanup();
+    useProviderConfigsStore.setState({ configs: previousConfigs });
+  }
 });
 
 test("resolves a task outside the store and preserves newer passive usageUpdated during manual refresh", async () => {

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { shouldShowOnboarding } from "../features/onboarding";
+import { useProviderConfigsStore } from "../features/settings/provider-meta";
 import { useProvidersStore } from "../stores/providers";
 import { bindAppearance, useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
@@ -22,7 +23,15 @@ async function load() {
   const workspaces = useWorkspacesStore.getState();
 
   // Probe providers concurrently so initial UI interactivity never waits on CLI/network checks.
-  const providersPromise = providers.load();
+  const providersPromise = providers
+    .load()
+    .then(() =>
+      useProviderConfigsStore
+        .getState()
+        .loadConfigs(
+          useProvidersStore.getState().providers.map(({ id }) => id),
+        ),
+    );
 
   const localResults = await Promise.allSettled([
     settings.load(),
