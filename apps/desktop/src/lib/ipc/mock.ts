@@ -97,6 +97,7 @@ function defaultProviderConfig(): ProviderConfig {
     extraArgs: [],
     env: [],
     enabled: true,
+    disabledModels: [],
   };
 }
 
@@ -128,12 +129,24 @@ function sanitizeProviderConfig(raw: unknown): ProviderConfig {
         .map((item) => ({ key: item.key.trim(), value: item.value }))
         .filter((item) => item.key.length > 0)
     : [];
+  const seenDisabled = new Set<string>();
+  const disabledModels: string[] = [];
+  if (Array.isArray(record.disabledModels)) {
+    for (const item of record.disabledModels) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed.length === 0 || seenDisabled.has(trimmed)) continue;
+      seenDisabled.add(trimmed);
+      disabledModels.push(trimmed);
+    }
+  }
   return {
     processMode,
     executable,
     extraArgs,
     env,
     enabled: record.enabled !== false,
+    disabledModels,
   };
 }
 
@@ -365,8 +378,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const speed = sanitizeSpeed(options?.speed);
   const seed = createSeedState();
 
+  const seedProviders = new Map<ProviderId, ProviderInfo>(
+    seed.providers.map((provider) => [provider.id, structuredClone(provider)]),
+  );
   const providers = new Map<ProviderId, ProviderInfo>(
-    seed.providers.map((provider) => [provider.id, provider]),
+    seed.providers.map((provider) => [provider.id, structuredClone(provider)]),
   );
   const sshHosts = new Map<string, SshHostConfig>();
   const workspaces = new Map<WorkspaceId, Workspace>(
@@ -1077,6 +1093,85 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     return id.startsWith("ssh:") ? id.split(":")[2] : id;
   }
 
+  function parseRemoteProviderId(
+    id: string,
+  ): { hostId: string; kind: "agy" | "codex" } | null {
+    if (!id.startsWith("ssh:")) return null;
+    const rest = id.slice(4);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) return null;
+    const hostId = rest.slice(0, sep);
+    const kind = rest.slice(sep + 1);
+    if (kind !== "agy" && kind !== "codex") return null;
+    return { hostId, kind };
+  }
+
+  function isValidRemoteCommand(command: string): boolean {
+    if (/[\r\n\0]|PRIVATE KEY-----/i.test(command)) return false;
+    if (command.startsWith("/")) {
+      return !command.split("/").includes("..");
+    }
+    return !command.startsWith("-") && /^[A-Za-z0-9._-]+$/.test(command);
+  }
+
+  function makeDisabledProviderInfo(
+    id: string,
+    displayName: string,
+  ): ProviderInfo {
+    return {
+      id,
+      displayName,
+      status: "notInstalled",
+      version: null,
+      executable: null,
+      capabilities: {
+        loadSession: false,
+        setModel: false,
+        setMode: false,
+        images: false,
+        slashCommands: false,
+        plan: false,
+        usage: false,
+      },
+      statusDetail: "已停用",
+    };
+  }
+
+  function isProviderEffectivelyEnabled(id: string): boolean {
+    const cfg = providerConfigs.get(id) ?? defaultProviderConfig();
+    const remote = parseRemoteProviderId(id);
+    if (remote) {
+      const host = sshHosts.get(remote.hostId);
+      return Boolean(host?.enabled) && cfg.enabled;
+    }
+    return cfg.enabled;
+  }
+
+  function buildRemoteProviderInfo(
+    host: SshHostConfig,
+    kind: "agy" | "codex",
+  ): ProviderInfo | null {
+    const base = seedProviders.get(kind);
+    if (!base) return null;
+    const id = `ssh:${host.id}:${kind}`;
+    const displayName = `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`;
+    const cfg = providerConfigs.get(id) ?? defaultProviderConfig();
+    if (!host.enabled || !cfg.enabled) {
+      return makeDisabledProviderInfo(id, displayName);
+    }
+    return {
+      ...structuredClone(base),
+      id,
+      displayName,
+      executable:
+        cfg.executable ??
+        (kind === "agy" ? host.agyCommand : host.codexCommand) ??
+        kind,
+      status: "ready",
+      statusDetail: null,
+    };
+  }
+
   function hostTasksActive(id: string) {
     return [...tasks.values()].some(
       (task) =>
@@ -1091,19 +1186,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       validateSshHost(host);
       sshHosts.set(host.id, structuredClone(host));
       for (const kind of ["agy", "codex"] as const) {
-        const base = providers.get(kind);
-        if (base) {
-          const id = `ssh:${host.id}:${kind}`;
-          const provider: ProviderInfo = {
-            ...base,
-            id,
-            displayName: `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
-            executable:
-              (kind === "agy" ? host.agyCommand : host.codexCommand) ?? kind,
-            status: host.enabled ? "ready" : "error",
-            statusDetail: host.enabled ? null : "已停用",
-          };
-          providers.set(id, provider);
+        const provider = buildRemoteProviderInfo(host, kind);
+        if (provider) {
+          providers.set(provider.id, provider);
           emitProviderUpdated(provider);
         }
       }
@@ -1222,17 +1307,62 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         ),
 
     providerProbe: async (providerId) => {
-      const provider = providers.get(providerId);
-      if (!provider) {
+      const existing = providers.get(providerId);
+      if (!existing) {
         throw makeError("not_found", `Provider '${providerId}' not found`);
       }
-      emitProviderUpdated(provider);
-      return structuredClone(provider);
+      if (!isProviderEffectivelyEnabled(providerId)) {
+        const disabled = makeDisabledProviderInfo(
+          providerId,
+          existing.displayName,
+        );
+        providers.set(providerId, disabled);
+        emitProviderUpdated(disabled);
+        return structuredClone(disabled);
+      }
+      const remote = parseRemoteProviderId(providerId);
+      if (remote) {
+        const host = sshHosts.get(remote.hostId);
+        if (host) {
+          const refreshed =
+            existing.statusDetail === "已停用"
+              ? (buildRemoteProviderInfo(host, remote.kind) ?? existing)
+              : {
+                  ...existing,
+                  executable:
+                    providerConfigs.get(providerId)?.executable ??
+                    (remote.kind === "agy"
+                      ? host.agyCommand
+                      : host.codexCommand) ??
+                    remote.kind,
+                };
+          providers.set(providerId, refreshed);
+          emitProviderUpdated(refreshed);
+          return structuredClone(refreshed);
+        }
+      } else if (existing.statusDetail === "已停用") {
+        const base = seedProviders.get(providerId);
+        if (base) {
+          const cfg = providerConfigs.get(providerId);
+          const restored: ProviderInfo = {
+            ...structuredClone(base),
+            executable: cfg?.executable ?? base.executable,
+          };
+          providers.set(providerId, restored);
+          emitProviderUpdated(restored);
+          return structuredClone(restored);
+        }
+      }
+      emitProviderUpdated(existing);
+      return structuredClone(existing);
     },
 
     providerModels: async (providerId, _refresh) => {
       if (!providers.has(providerId)) {
         throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      if (!isProviderEffectivelyEnabled(providerId)) {
+        return [];
       }
       return structuredClone(
         seed.modelsByProvider[providerKind(providerId)] ?? [],
@@ -1273,8 +1403,54 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("invalid_path", "Provider ID cannot be empty");
       }
       const sanitized = sanitizeProviderConfig(config);
+      const remote = parseRemoteProviderId(id);
+      if (
+        remote &&
+        sshHosts.has(remote.hostId) &&
+        sanitized.executable !== null &&
+        !isValidRemoteCommand(sanitized.executable)
+      ) {
+        throw makeError(
+          "invalid_path",
+          "远端 Agent 命令须为命令名或 POSIX 绝对路径。",
+        );
+      }
       providerConfigs.set(id, sanitized);
       savePersistedProviderConfigs(providerConfigs);
+
+      if (remote) {
+        const host = sshHosts.get(remote.hostId);
+        if (host) {
+          const existing = providers.get(id);
+          if (!host.enabled || !sanitized.enabled) {
+            const disabled = makeDisabledProviderInfo(
+              id,
+              existing?.displayName ??
+                `${remote.kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
+            );
+            providers.set(id, disabled);
+            emitProviderUpdated(disabled);
+          } else if (existing && existing.statusDetail !== "已停用") {
+            const updated: ProviderInfo = {
+              ...existing,
+              executable:
+                sanitized.executable ??
+                (remote.kind === "agy" ? host.agyCommand : host.codexCommand) ??
+                remote.kind,
+            };
+            providers.set(id, updated);
+            emitProviderUpdated(updated);
+          }
+        }
+      } else {
+        const existing = providers.get(id);
+        if (existing && !sanitized.enabled) {
+          const disabled = makeDisabledProviderInfo(id, existing.displayName);
+          providers.set(id, disabled);
+          emitProviderUpdated(disabled);
+        }
+      }
+
       return structuredClone(sanitized);
     },
 
@@ -1651,7 +1827,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         : null;
       if (
         remoteHostId !== (ws.sshHostId ?? null) ||
-        (remoteHostId && !requireSshHost(remoteHostId).enabled)
+        (remoteHostId &&
+          (!requireSshHost(remoteHostId).enabled ||
+            !isProviderEffectivelyEnabled(input.provider)))
       ) {
         throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
       }

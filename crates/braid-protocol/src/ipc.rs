@@ -320,6 +320,8 @@ pub struct ProviderConfig {
     pub env: Vec<ProviderEnvEntry>,
     #[serde(default = "default_provider_enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub disabled_models: Vec<String>,
 }
 
 const fn default_provider_enabled() -> bool {
@@ -334,6 +336,7 @@ impl Default for ProviderConfig {
             extra_args: Vec::new(),
             env: Vec::new(),
             enabled: default_provider_enabled(),
+            disabled_models: Vec::new(),
         }
     }
 }

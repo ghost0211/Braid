@@ -7,9 +7,10 @@ import type {
   SlashCommand,
   WorkspaceId,
 } from "@braid/protocol-ts";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/ipc";
 import { isScratchWorkspace } from "../../stores/workspaces";
+import { useProviderConfigsStore } from "../settings/provider-meta";
 
 export const effortLabels: Record<Effort, string> = {
   low: "低",
@@ -74,6 +75,20 @@ export function providerUnavailable(provider: ProviderInfo) {
 }
 
 const emptyModels: ModelInfo[] = [];
+const emptyDisabledModels: readonly string[] = [];
+const rawModelsCache = new Map<ProviderId, readonly ModelInfo[]>();
+
+/** Clears the cached unfiltered provider model catalog (useful for tests). */
+export function clearProviderModelsCache() {
+  rawModelsCache.clear();
+}
+
+/** Returns the unfiltered model catalog last fetched for `providerId`, if available. */
+export function getCachedProviderModels(
+  providerId?: ProviderId,
+): readonly ModelInfo[] | undefined {
+  return providerId ? rawModelsCache.get(providerId) : undefined;
+}
 
 export function useProviderModels(providerId?: ProviderId) {
   const [result, setResult] = useState<{
@@ -81,11 +96,29 @@ export function useProviderModels(providerId?: ProviderId) {
     models: ModelInfo[];
     failed?: boolean;
   }>();
+  const disabledModels = useProviderConfigsStore((state) =>
+    providerId
+      ? (state.configs[providerId]?.disabledModels ?? emptyDisabledModels)
+      : emptyDisabledModels,
+  );
+  const configLoaded = useProviderConfigsStore((state) =>
+    providerId ? Boolean(state.loaded[providerId]) : true,
+  );
+
+  useEffect(() => {
+    if (!providerId || configLoaded) return;
+    void useProviderConfigsStore
+      .getState()
+      .loadConfig(providerId)
+      .catch(() => undefined);
+  }, [providerId, configLoaded]);
+
   useEffect(() => {
     if (!providerId) return;
     let active = true;
     void api.providerModels(providerId).then(
       (models) => {
+        rawModelsCache.set(providerId, models);
         if (active) setResult({ providerId, models });
       },
       () => {
@@ -98,11 +131,22 @@ export function useProviderModels(providerId?: ProviderId) {
     };
   }, [providerId]);
 
+  const rawModels =
+    result?.providerId === providerId
+      ? (result?.models ?? emptyModels)
+      : emptyModels;
+
+  const models = useMemo(() => {
+    if (rawModels.length === 0 || disabledModels.length === 0) {
+      return rawModels;
+    }
+    const disabledSet = new Set(disabledModels);
+    return rawModels.filter((model) => !disabledSet.has(model.id));
+  }, [rawModels, disabledModels]);
+
   return {
-    models:
-      result?.providerId === providerId
-        ? (result?.models ?? emptyModels)
-        : emptyModels,
+    models,
+    allModels: rawModels,
     failed: result?.providerId === providerId && result?.failed,
   };
 }

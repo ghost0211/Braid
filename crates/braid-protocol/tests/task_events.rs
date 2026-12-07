@@ -80,6 +80,20 @@ fn provider_config_and_diagnostics_round_trip() {
     assert_eq!(default_cfg.executable, None);
     assert!(default_cfg.extra_args.is_empty());
     assert!(default_cfg.env.is_empty());
+    assert!(default_cfg.enabled);
+    assert!(default_cfg.disabled_models.is_empty());
+
+    // Legacy payloads without `disabledModels` deserialize cleanly with an empty blacklist.
+    let legacy_cfg: ProviderConfig = serde_json::from_value(json!({
+        "processMode": "shared",
+        "executable": null,
+        "extraArgs": [],
+        "env": [],
+        "enabled": false
+    }))
+    .unwrap();
+    assert!(!legacy_cfg.enabled);
+    assert!(legacy_cfg.disabled_models.is_empty());
 
     let custom = ProviderConfig {
         process_mode: ProviderProcessMode::PerTask,
@@ -90,6 +104,7 @@ fn provider_config_and_diagnostics_round_trip() {
             value: "debug".into(),
         }],
         enabled: true,
+        disabled_models: vec!["gemini-pro-orchestrator".into(), "claude-sonnet-5-5".into()],
     };
     let wire = serde_json::to_value(&custom).unwrap();
     assert_eq!(
@@ -99,7 +114,8 @@ fn provider_config_and_diagnostics_round_trip() {
             "executable": r"D:\工具 目录\agy.exe",
             "extraArgs": ["--verbose"],
             "env": [{ "key": "BRAID_LOG", "value": "debug" }],
-            "enabled": true
+            "enabled": true,
+            "disabledModels": ["gemini-pro-orchestrator", "claude-sonnet-5-5"]
         })
     );
     assert_eq!(

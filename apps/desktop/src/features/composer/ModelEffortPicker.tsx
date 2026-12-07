@@ -4,10 +4,19 @@ import type {
   ProviderId,
   ProviderInfo,
 } from "@braid/protocol-ts";
-import { Check, ChevronLeft, ChevronRight } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Settings } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
-import { effortLabels, providerLabel, providerUnavailable } from "./options";
+import { useUiStore } from "../../stores/ui";
+import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  effortLabels,
+  getCachedProviderModels,
+  providerLabel,
+  providerUnavailable,
+} from "./options";
+
+const emptyDisabledModels: readonly string[] = [];
 
 export interface ModelEffortPickerProps {
   /** All known providers (required when `allowProviderSwitch` is true). */
@@ -87,11 +96,35 @@ export function ModelEffortPicker({
   const lastDragIndexRef = useRef<number | null>(null);
   const suppressStopClickRef = useRef(false);
 
+  const providerId = provider?.id ?? providerFallbackId;
+  const disabledModels = useProviderConfigsStore((state) =>
+    providerId
+      ? (state.configs[providerId]?.disabledModels ?? emptyDisabledModels)
+      : emptyDisabledModels,
+  );
+
+  const enabledSelectedModel = models.find(
+    (item) => item.id === selectedModelId,
+  );
+  const cachedCatalog = getCachedProviderModels(providerId);
+  const disabledSelectedModel =
+    !allowProviderSwitch && !enabledSelectedModel && selectedModelId
+      ? cachedCatalog?.find((item) => item.id === selectedModelId)
+      : undefined;
   const selectedModel =
-    models.find((item) => item.id === selectedModelId) ??
+    enabledSelectedModel ??
+    disabledSelectedModel ??
     (allowProviderSwitch
       ? (models.find((item) => item.isDefault) ?? models[0])
       : undefined);
+
+  const isCurrentModelDisabled =
+    !allowProviderSwitch &&
+    Boolean(selectedModelId) &&
+    !enabledSelectedModel &&
+    (Boolean(disabledSelectedModel) ||
+      disabledModels.includes(selectedModelId ?? ""));
+  const allModelsDisabled = models.length === 0 && disabledModels.length > 0;
 
   const efforts = selectedModel?.efforts ?? [];
   const supportsEffort = efforts.length > 0;
@@ -101,7 +134,10 @@ export function ModelEffortPicker({
   const providerName = provider
     ? providerLabel(provider)
     : (providerFallbackId ?? "未就绪");
-  const modelName = selectedModel?.displayName ?? selectedModelId ?? "默认模型";
+  const modelName =
+    selectedModel?.displayName ??
+    selectedModelId ??
+    (allModelsDisabled ? "已停用全部模型" : "默认模型");
   const effortTriggerText = effectiveEffort
     ? effortLabels[effectiveEffort]
     : null;
@@ -185,7 +221,9 @@ export function ModelEffortPicker({
     !disabled &&
     (allowProviderSwitch
       ? providers.length > 0
-      : (canSwitchModel && models.length > 0) || supportsEffort);
+      : (canSwitchModel && models.length > 0) ||
+        supportsEffort ||
+        allModelsDisabled);
 
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
@@ -224,7 +262,8 @@ export function ModelEffortPicker({
               >
                 {sliderHeading}
               </div>
-              {canSwitchModel && (models.length > 0 || allowProviderSwitch) ? (
+              {(canSwitchModel && (models.length > 0 || allowProviderSwitch)) ||
+              allModelsDisabled ? (
                 <button
                   type="button"
                   className="effort-slider-model-btn"
@@ -361,11 +400,17 @@ export function ModelEffortPicker({
               </div>
             )}
 
-            {models.length > 0 && (
+            {models.length > 0 ? (
               <div className="composer-model-section">
                 <div className="composer-model-section-title">
                   {allowProviderSwitch ? "模型" : `${providerName} 模型`}
                 </div>
+                {isCurrentModelDisabled && (
+                  <div className="branch-picker-worktree-hint" role="status">
+                    当前会话模型「{modelName}
+                    」已在设置中停用，可继续对话或改选以下已启用模型。
+                  </div>
+                )}
                 <div className="composer-model-list">
                   {models.map((item) => {
                     const active =
@@ -394,6 +439,28 @@ export function ModelEffortPicker({
                   })}
                 </div>
               </div>
+            ) : (
+              allModelsDisabled && (
+                <div className="composer-model-section">
+                  <div className="composer-model-section-title">
+                    {allowProviderSwitch ? "模型" : `${providerName} 模型`}
+                  </div>
+                  <div className="branch-picker-worktree-hint" role="status">
+                    该 Agent 已停用全部模型，请在设置中至少启用一个模型。
+                  </div>
+                  <button
+                    type="button"
+                    className="composer-model-option"
+                    onClick={() => {
+                      setOpen(false);
+                      useUiStore.getState().openSettings("providers");
+                    }}
+                  >
+                    <Settings size={13} aria-hidden="true" />
+                    <span>前往设置启用模型</span>
+                  </button>
+                </div>
+              )
             )}
           </div>
         )}
