@@ -1,0 +1,83 @@
+# WP-59：会话标题项目名分隔、侧栏双击重命名、Ctrl 多选批量操作与完成绿点
+
+| 字段 | 值 |
+|---|---|
+| 编号 | WP-59 |
+| 波次 | W6-D（与 WP-54 ~ WP-58 协同，纯前端零契约变更） |
+| 依赖 | WP-48（已合并） |
+| 目标分支 | `wp/59-header-rename-multiselect-dot` |
+| 协议变更 | 无 |
+
+## 1. 背景与目标
+实机日常使用中发现四项高频效率与视觉细节优化：
+1. 会话顶部标题栏当前仅显示文件夹图标加会话标题，缺少所属项目名；希望像 Antigravity 一样以 `项目名称 / 会话标题` 形式展示，一眼看清当前对话属于哪个项目。
+2. 侧栏会话行当前需要点右键或 `...` 菜单才能重命名，希望直接支持双击会话行快速内联修改标题（顶部标题栏双击重命名同步保持）。
+3. 批量清理会话与项目不便，需要支持按住 `Ctrl`（macOS 兼容 `Cmd`）多选多个会话实现批量归档/删除，同时也支持按住 `Ctrl` 多选多个项目实现批量归档/移除。
+4. 任务完成后的未读提示小圆点目前是蓝色（`--accent`），容易与运行中蓝色混淆，希望改为语义绿色（`--status-done`）。
+
+## 2. 负责范围
+仅修改以下文件（以及新增对应测试、交接文档与验收截图）：
+- 会话顶部标题栏：
+  - `apps/desktop/src/features/conversation/ConversationHeader.tsx`
+  - `apps/desktop/src/features/conversation/conversation-header.css`（新建并由 `ConversationHeader.tsx` 引入，专门放置面包屑标题样式，严禁触碰 WP-58 正在修改的 `conversation.css`！）
+  - `apps/desktop/src/features/conversation/ConversationHeader.test.tsx`
+- 侧栏双击重命名与多选批量操作：
+  - `apps/desktop/src/features/sidebar/multi-select.ts`（新建：纯函数多选切换、Shift 区间连选、互斥清理逻辑）
+  - `apps/desktop/src/features/sidebar/TaskRow.tsx`（双击内联重命名、Ctrl/Shift 多选回调、多选高亮与右键多选批量菜单联动）
+  - `apps/desktop/src/features/sidebar/WorkspaceRowMenu.tsx`（支持项目行 Ctrl/Shift 多选回调、多选高亮与右键多选批量菜单联动）
+  - `apps/desktop/src/features/sidebar/Sidebar.tsx`（管理互斥的会话/项目多选态、批量操作栏、批量删除/移除二次确认弹窗与 `Escape` 退出多选；**不要改动「添加工作区」下拉菜单区域**，WP-54 在该处有小改动）
+  - `apps/desktop/src/features/sidebar/WorkspaceRowMenu.test.tsx`（或新建 `SidebarMultiSelect.test.tsx` 覆盖双击重命名与会话/项目多选批量归档/删除）
+- 样式与完成绿点：
+  - `apps/desktop/src/styles/shell.css`（`.task-row-status-dot[data-kind="unread"] > span` 改为 `var(--status-done)`，补充多选高亮、内联重命名输入框与批量操作栏样式）
+  - `apps/desktop/src/styles/ui.css`（仅修改 `.ui-status[data-status="unread"] > span` 的 `background: var(--status-done)`，**不要触碰 `.ui-menu` / `.ui-menu-item` 区域**，WP-54 正在改该区域）
+
+### 并行隔离红线（WP-54 ~ WP-58 正在并行或待合并）
+- 严禁修改 `Cargo.toml`、`crates/**`、`packages/protocol-ts/**`、`apps/desktop/src-tauri/**`、`apps/desktop/src/lib/ipc/**`、`apps/desktop/src/components/ui/**`、`apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}`、`apps/desktop/src/features/{composer/**, settings/**, changes/**, usage/**, import-sessions/**}`、`apps/desktop/src/app/**` 与 `docs/STATUS.md`。
+
+## 3. 详细需求
+
+### 3.1 会话顶部标题改为「项目名称 / 会话标题」（`ConversationHeader.tsx`）
+- 读取 `useWorkspacesStore` 中与 `task.workspaceId` 匹配的工作区名称：
+  - **项目会话（非自由会话）**：顶部标题栏呈现为 `<项目名> / <会话标题>`（参照 Antigravity 风格：项目名使用 `--text-secondary`、`/` 分隔符使用 `--text-tertiary` 且两侧留适当间距、会话标题使用 `--text-primary`；若为 SSH 远程项目，可在项目名前保留小巧克制的 `<Server size={13} />` 图标提示远程归属；本地项目去掉笨重文件夹图标，直接清爽显示 `项目名 / 会话标题`）。
+  - **无项目自由会话（`isScratch`）**：保持轻量消息图标 + 会话标题，不显示多余的 `/`。
+- 空间不足时优先在项目名与会话标题各自做 `text-overflow: ellipsis` 合理收缩，确保 `/` 和右侧按钮不挤压错位。
+- 双击 `<会话标题>` 仍原地进入内联重命名输入框，重命名时保留左侧 `<项目名> /` 不消失。
+
+### 3.2 双击会话修改标题（`TaskRow.tsx` + `ConversationHeader.tsx`）
+- 在侧栏 `TaskRow` 中，双击会话行（未按 `Ctrl`/`Meta`/`Shift` 且非多选操作时）原地切换为简洁内联 `<input>`（自动聚焦全选）：
+  - `Enter` 提交保存（去除首尾空白，空字符串或未改动则还原取消）；
+  - `Escape` 取消并还原原标题；
+  - 失焦（`onBlur`）提交保存；
+  - 阻止输入框内单击/按键冒泡到行选中或全局快捷键。
+- 右键菜单 / `...` 菜单中的「重命名」保持可用，保存后侧栏与顶部标题栏即时同步更新。
+
+### 3.3 按住 Ctrl 多选会话与项目进行批量归档或删除（`Sidebar.tsx` + `TaskRow.tsx` + `WorkspaceRowMenu.tsx`）
+- **多选交互规则**：
+  - **会话多选**：按住 `Ctrl`（macOS 兼容 `Meta/Cmd`）点击任意会话行，切换该会话的选中态（不跳转打开会话）；按住 `Shift` 点击同列表另一会话，区间连选两项之间的可见会话。
+  - **项目多选**：按住 `Ctrl`（macOS 兼容 `Meta/Cmd`）点击任意项目行，切换该项目的选中态（不触发展开/收起）；按住 `Shift` 点击另一项目，区间连选两项之间的可见项目。
+  - **互斥清晰**：多选会话时自动清空已选项目；多选项目时自动清空已选会话，避免误操作。
+  - **退出多选**：普通左键单击（不按修饰键）正常打开会话/展开项目并自动退出多选；按 `Escape` 或点击批量栏「取消」退出多选；当列表数据变化（例如某项被删）时自动剔除无效 ID。
+- **批量操作栏与右键菜单联动**：
+  - 当已选数量 ≥ 1 时，在侧栏底部浮现紧凑清晰的批量操作条：
+    - **已选 N 个会话**：显示计数、一键「归档」（若所选会话已全部归档则显示「取消归档」）、「删除」（危险按钮）与「取消」。
+    - **已选 N 个项目**：显示计数、一键「归档」（若所选项目已全部归档则显示「取消归档」）、「移除」（危险按钮）与「取消」。
+  - **右键联动**：在已多选状态下，右键点击任一**被选中的**会话或项目，右键菜单直接切换为批量操作项（「归档/取消归档所选 N 个…」「删除/移除所选 N 个…」「取消多选」）；右键点击未选中的项则仍按单条处理。
+- **安全二次确认与边界处理**：
+  - 批量归档/取消归档：逐条/并发调用既有 `useTasksStore.getState().update(id, { archived })` 或 `useWorkspacesStore.getState().update(id, { archived })`，完成后提示 toast 并清空多选；部分失败时给出清晰错误提示。
+  - 批量删除会话：弹出二次确认框（显示将删除 N 个会话；若包含运行中/待审批会话，显式警示将一并终止），确认后逐条调用 `useTasksStore.getState().remove(id)`，若当前选中任务被删除由既有 store/UI 回退安全切换视图。
+  - 批量移除项目：弹出二次确认框，明确说明「仅从 Braid 移除这 N 个项目记录及其关联任务，不会删除硬盘上的文件」（若关联任务中有运行中任务给出提示），确认后逐条调用 `useWorkspacesStore.getState().remove(id)`。
+
+### 3.4 任务完成未读提示改用绿色小圆点
+- 将 [shell.css](file:///d:/proj/Braid/apps/desktop/src/styles/shell.css#L695-L700) 中 `.task-row-status-dot[data-kind="unread"] > span` 的背景色从 `var(--accent)` 改为 `var(--status-done)`（暗色 `#3fb950` / 浅色 `#1f883d`）。
+- 将 [ui.css](file:///d:/proj/Braid/apps/desktop/src/styles/ui.css#L186-L191) 中 `.ui-status[data-status="unread"] > span` 的背景色同步改为 `var(--status-done)`，保持全局完成未读视觉一致。
+
+## 4. 验收标准
+1. `ConversationHeader.test.tsx` 验证项目会话渲染 `<项目名> / <会话标题>`、自由会话不显示 `/`、双击会话标题重命名保留项目名前缀。
+2. 侧栏单测覆盖：
+   - 双击侧栏会话行原地内联重命名（Enter 提交、Escape 取消、空标题拦截）；
+   - Ctrl+点击与 Shift+点击多选会话，批量归档/取消归档、二次确认批量删除，普通点击与 Escape 退出多选；
+   - Ctrl+点击多选项目（与会话多选互斥），批量归档/取消归档、二次确认批量移除（提示不删硬盘文件）；
+   - 右键已选中项触发批量操作菜单。
+3. 未读完成态在浅色与深色主题下均显示 `var(--status-done)` 绿色小圆点。
+4. `pnpm check` 全绿，保存至少 3 张界面验收截图到 `docs/handoff/assets/wp59-*.png`（`项目名 / 会话标题` 顶栏与完成绿点、侧栏 Ctrl 多选会话及批量操作栏、侧栏 Ctrl 多选项目及批量移除确认/操作栏）。
+5. 写交接文档 `docs/handoff/WP-59.md`，列出完整验收证据与遗留问题。

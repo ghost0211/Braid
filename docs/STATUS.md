@@ -53,6 +53,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-56 | 导入历史会话支持 Antigravity 桌面版与 CLI 版双来源 | W6-D | 进行中 | wp/56-agy-desktop-history-import | `agy acp --app-data-dir antigravity` 桌面版导入、`desktop:` 路由续聊与来源筛选 |
 | WP-57 | 即时标题、agy 512K 上下文、Info 实时 Token 与额度分标签/可用视角 | W6-D | 进行中 | wp/57-title-context-info-polish | 首条提示词即时落标题 + agy 512K 封顶 + Info 实时 Token + 额度本机/SSH 分标签按需刷新与可用百分比 |
 | WP-58 | 会话过程步骤默认折叠与「会话信息密度」设置 | W6-D | 进行中 | wp/58-conversation-activity-density | 工具/编辑/命令/思考过程默认聚合折叠 + 外观页三档「会话信息密度」设置（精简/标准/详细） |
+| WP-59 | 会话标题项目名分隔、双击重命名、Ctrl 多选批量操作与完成绿点 | W6-D | 进行中 | wp/59-header-rename-multiselect-dot | `项目名 / 标题` 顶栏 + 侧栏双击内联重命名 + Ctrl/Shift 多选批量归档/删除 + 未读完成绿点 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |
