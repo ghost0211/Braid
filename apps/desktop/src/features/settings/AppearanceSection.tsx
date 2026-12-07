@@ -1,4 +1,4 @@
-import type { Density, Theme } from "@braid/protocol-ts";
+import type { ConversationDensity, Density, Theme } from "@braid/protocol-ts";
 import { Monitor, Moon, Sun } from "lucide-react";
 import { reportError } from "../../app/actions";
 import { Button } from "../../components/ui";
@@ -47,13 +47,39 @@ const densityOptions: readonly {
   },
 ];
 
+const conversationDensityOptions: readonly {
+  value: ConversationDensity;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "compact",
+    label: "精简（默认）",
+    description:
+      "默认折叠工具调用、文件改动、命令执行与思考过程为单行摘要，点击展开。",
+  },
+  {
+    value: "balanced",
+    label: "标准",
+    description: "逐条展示每步单行摘要，点击单条展开输入输出详情。",
+  },
+  {
+    value: "detailed",
+    label: "详细",
+    description: "逐条展示全部步骤并默认展开思考与命令输出，适合排错审查。",
+  },
+];
+
 const fontSizePresets = [12, 13, 14, 15, 16] as const;
 
-/** Appearance settings section: theme, density, and base font size. */
+/** Appearance settings section: theme, density, conversation density, and base font size. */
 export function AppearanceSection() {
   const settings = useSettingsStore((state) => state.settings);
   const setTheme = useSettingsStore((state) => state.setTheme);
   const setDensity = useSettingsStore((state) => state.setDensity);
+  const setConversationDensity = useSettingsStore(
+    (state) => state.setConversationDensity,
+  );
   const save = useSettingsStore((state) => state.save);
 
   const updateFontSize = (next: number) => {
@@ -144,6 +170,48 @@ export function AppearanceSection() {
                     checked={active}
                     onChange={() => {
                       void setDensity(option.value).catch(reportError);
+                    }}
+                  />
+                  <span className="settings-segment-title">{option.label}</span>
+                  <span className="settings-segment-desc">
+                    {option.description}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="settings-row settings-row--stacked">
+          <div className="settings-row-info">
+            <span className="settings-row-label">会话信息密度</span>
+            <span className="settings-row-desc">
+              控制对话流中思考过程、工具调用、文件改动与命令执行的默认折叠程度。
+            </span>
+          </div>
+          <div
+            className="settings-segmented"
+            role="radiogroup"
+            aria-label="会话信息密度"
+          >
+            {conversationDensityOptions.map((option) => {
+              const active = settings.conversationDensity === option.value;
+              return (
+                <label
+                  key={option.value}
+                  className="settings-segment"
+                  data-active={active}
+                >
+                  <input
+                    type="radio"
+                    className="sr-only"
+                    name="appearance-conversation-density"
+                    value={option.value}
+                    checked={active}
+                    onChange={() => {
+                      void setConversationDensity(option.value).catch(
+                        reportError,
+                      );
                     }}
                   />
                   <span className="settings-segment-title">{option.label}</span>

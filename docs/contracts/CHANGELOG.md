@@ -79,7 +79,7 @@
   - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
   - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。
 
-## v1.7 · 2026-12-07 · WP-54 / WP-55 / WP-56（兼容追加）
+## v1.7 · 2026-12-07 · WP-54 / WP-55 / WP-56 / WP-58（兼容追加）
 
 - **WP-54 Windows 托盘与退出控制**：
   - `Settings` 追加 `closeToTray: boolean`（Rust `close_to_tray: bool`）。旧设置缺省为 `true`，Windows 主窗口关闭后可在系统托盘继续运行任务。
@@ -93,3 +93,7 @@
   - `ExternalSessionInfo` 追加可选可空字段 `source?: string | null`（Rust `source: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`），标准来源值约定为 `"antigravity-desktop"`、`"antigravity-cli"`、`"codex"`。
   - 桌面版会话的 `providerSessionId` 使用 `desktop:<raw_session_id>` 前缀编码落库，CLI 版保持无前缀 `<raw_session_id>` 兼容存量任务。
   - 涉及 `braid-protocol`、`@braid/protocol-ts`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-mock` 与前端导入弹窗及 mock。均为向后兼容追加。
+- **WP-58 会话过程步骤折叠与信息密度设置**：
+  - 新增 `ConversationDensity`（`"compact" | "balanced" | "detailed"`，缺省 `"compact"`）。
+  - `Settings` 末尾追加 `conversationDensity: ConversationDensity`（Rust `conversation_density: ConversationDensity`，`#[serde(default)]`，缺省 `ConversationDensity::Compact`）。
+  - 涉及协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store` 与前端设置/会话视图。均为向后兼容追加。

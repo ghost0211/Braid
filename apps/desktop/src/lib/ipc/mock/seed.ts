@@ -1122,6 +1122,7 @@ export function createSeedState(): SeedState {
     locale: "zh-CN",
     onboarded: true,
     closeToTray: true,
+    conversationDensity: "compact",
   };
 
   return {

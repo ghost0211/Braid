@@ -104,7 +104,15 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
     label: "外观",
     icon: Palette,
     group: "app",
-    keywords: ["appearance", "视觉", "界面", "样式"],
+    keywords: [
+      "appearance",
+      "视觉",
+      "界面",
+      "样式",
+      "信息密度",
+      "折叠",
+      "工具",
+    ],
     entries: [
       {
         label: "主题配色",
@@ -124,6 +132,21 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       {
         label: "界面密度",
         keywords: ["密度", "紧凑", "舒适", "行高", "间距", "density"],
+      },
+      {
+        label: "会话信息密度",
+        keywords: [
+          "会话信息密度",
+          "信息密度",
+          "折叠",
+          "工具",
+          "精简",
+          "标准",
+          "详细",
+          "compact",
+          "balanced",
+          "detailed",
+        ],
       },
       {
         label: "基础字号与排版预览",

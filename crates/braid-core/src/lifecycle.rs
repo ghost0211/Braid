@@ -550,7 +550,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use braid_protocol::{ApprovalPolicy, Density, TaskEventEnvelope, Theme};
+    use braid_protocol::{ApprovalPolicy, ConversationDensity, Density, TaskEventEnvelope, Theme};
 
     use super::*;
 
@@ -569,6 +569,7 @@ mod tests {
             locale: "zh-CN".into(),
             onboarded: false,
             close_to_tray: true,
+            conversation_density: ConversationDensity::Compact,
         }
     }
 

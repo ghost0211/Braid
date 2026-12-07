@@ -1,4 +1,9 @@
-import type { Density, Settings, Theme } from "@braid/protocol-ts";
+import type {
+  ConversationDensity,
+  Density,
+  Settings,
+  Theme,
+} from "@braid/protocol-ts";
 import { create } from "zustand";
 import { api, isMockApi } from "../lib/ipc";
 
@@ -17,16 +22,17 @@ const defaultSettings: Settings = {
   locale: "zh-CN",
   onboarded: false,
   closeToTray: true,
+  conversationDensity: "compact",
 };
 
 function storedAppearance(): Partial<
-  Pick<Settings, "theme" | "density" | "fontSize">
+  Pick<Settings, "theme" | "density" | "fontSize" | "conversationDensity">
 > {
   if (!isMockApi) return {};
   try {
     const value = JSON.parse(localStorage.getItem(appearanceKey) ?? "null");
     if (!value) return {};
-    const { theme, density, fontSize } = value;
+    const { theme, density, fontSize, conversationDensity } = value;
     return {
       ...((theme === "dark" || theme === "light" || theme === "system") && {
         theme,
@@ -34,6 +40,9 @@ function storedAppearance(): Partial<
       ...((density === "compact" || density === "comfortable") && { density }),
       ...(typeof fontSize === "number" &&
         Number.isFinite(fontSize) && { fontSize }),
+      ...((conversationDensity === "compact" ||
+        conversationDensity === "balanced" ||
+        conversationDensity === "detailed") && { conversationDensity }),
     };
   } catch {
     return {};
@@ -46,6 +55,9 @@ interface SettingsState {
   save: (patch: Partial<Settings>) => Promise<Settings>;
   setTheme: (theme: Theme) => Promise<Settings>;
   setDensity: (density: Density) => Promise<Settings>;
+  setConversationDensity: (
+    conversationDensity: ConversationDensity,
+  ) => Promise<Settings>;
 }
 
 /** Settings from IPC, with browser-only persistence for appearance in mock mode. */
@@ -70,11 +82,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
         const settings = await api.settingsSet({ ...get().settings, ...patch });
         set({ settings });
         if (isMockApi) {
-          const { theme, density, fontSize } = settings;
+          const { theme, density, fontSize, conversationDensity } = settings;
           try {
             localStorage.setItem(
               appearanceKey,
-              JSON.stringify({ theme, density, fontSize }),
+              JSON.stringify({ theme, density, fontSize, conversationDensity }),
             );
           } catch {
             /* Storage may be blocked by the host. */
@@ -84,6 +96,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       }),
     setTheme: (theme) => get().save({ theme }),
     setDensity: (density) => get().save({ density }),
+    setConversationDensity: (conversationDensity) =>
+      get().save({ conversationDensity }),
   };
 });
 

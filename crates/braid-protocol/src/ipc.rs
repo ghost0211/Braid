@@ -125,6 +125,8 @@ pub struct Settings {
     pub onboarded: bool,
     #[serde(default = "default_close_to_tray")]
     pub close_to_tray: bool,
+    #[serde(default)]
+    pub conversation_density: ConversationDensity,
 }
 
 const fn default_close_to_tray() -> bool {
@@ -145,6 +147,19 @@ pub enum Theme {
 pub enum Density {
     Compact,
     Comfortable,
+}
+
+/// Controls default collapsing and verbosity of intermediate agent steps in conversation view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ConversationDensity {
+    /// Collapse consecutive thinking, tool, file-edit, and command steps into one summary row (default).
+    #[default]
+    Compact,
+    /// Show each step as a single-line summary row with details collapsed until clicked.
+    Balanced,
+    /// Show every step individually and expand thinking, tool inputs, and command outputs by default.
+    Detailed,
 }
 
 /// A matching task title or a text message in its transcript.

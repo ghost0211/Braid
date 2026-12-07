@@ -1,16 +1,17 @@
 use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, path::Path};
 
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths,
-    DiffStats, Effort, ExternalSessionInfo, FileChangeKind, FileDiff, FileDiffSummary,
-    FileLocation, FileReadResult, GitBranchList, GitStatus, ImportExternalSessionInput, ItemId,
-    MergeStrategy, ModeInfo, ModelInfo, NoticeLevel, Notification, PendingApproval, PermissionKind,
-    PermissionOption, PlanEntry, PlanStatus, ProviderCapabilities, ProviderConfig,
-    ProviderEnvEntry, ProviderId, ProviderInfo, ProviderProcessMode, ProviderStatus, ProviderUsage,
-    RemoteDirEntry, SearchHit, Settings, SlashCommand, SshHostConfig, SshTestResult, StopReason,
-    TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus,
-    TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace,
-    WorkspaceId, WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
+    ApprovalPolicy, ContentBlock, ConversationDensity, CreateTaskInput, Density,
+    DiagnosticsDirTarget, DiagnosticsPaths, DiffStats, Effort, ExternalSessionInfo, FileChangeKind,
+    FileDiff, FileDiffSummary, FileLocation, FileReadResult, GitBranchList, GitStatus,
+    ImportExternalSessionInput, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
+    Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
+    ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
+    ProviderProcessMode, ProviderStatus, ProviderUsage, RemoteDirEntry, SearchHit, Settings,
+    SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
+    TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
+    ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
 };
 use ts_rs::{Config, TS};
 
@@ -67,6 +68,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
     export_types!(
         ApprovalPolicy,
         ContentBlock,
+        ConversationDensity,
         CreateTaskInput,
         Density,
         DiagnosticsDirTarget,
