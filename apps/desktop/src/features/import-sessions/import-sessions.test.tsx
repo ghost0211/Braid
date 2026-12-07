@@ -62,10 +62,55 @@ afterEach(() => {
 });
 
 describe("导入历史会话", () => {
-  it("从命令面板打开，并组合 Provider、项目和关键词筛选", async () => {
+  it("从命令面板打开，支持 4 组来源筛选并清晰展示来源标签", async () => {
     const scan = vi.spyOn(api, "providerListExternalSessions");
     const dialog = await showDialog(true);
-    expect(dialog.getAllByRole("listitem")).toHaveLength(6);
+    expect(dialog.getAllByRole("listitem")).toHaveLength(8);
+    expect(
+      dialog.getAllByText("Antigravity 桌面版").length,
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      dialog.getAllByText("Antigravity CLI").length,
+    ).toBeGreaterThanOrEqual(4);
+    expect(dialog.getAllByText("Codex").length).toBeGreaterThanOrEqual(4);
+
+    // 切换到 Antigravity 桌面版：后端请求 providerId = "agy"，前端仅展示桌面版来源
+    fireEvent.click(dialog.getByRole("button", { name: "Antigravity 桌面版" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(2),
+    );
+    expect(scan).toHaveBeenLastCalledWith("agy", undefined);
+    expect(
+      dialog.getByText("排查 Antigravity 桌面版历史续聊链路"),
+    ).toBeDefined();
+    expect(dialog.getByText("评审双栏看板响应式断点设计")).toBeDefined();
+
+    // 切换到 Antigravity CLI：复用同一 providerId = "agy" 的结果，不重复触发扫描
+    const agyScanCount = scan.mock.calls.length;
+    fireEvent.click(dialog.getByRole("button", { name: "Antigravity CLI" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(3),
+    );
+    expect(scan).toHaveBeenCalledTimes(agyScanCount);
+    expect(dialog.getByText("梳理工作区的导入与切换流程")).toBeDefined();
+
+    // 切换到 Codex 并切回全部
+    fireEvent.click(dialog.getByRole("button", { name: "Codex" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(3),
+    );
+    expect(scan).toHaveBeenLastCalledWith("codex", undefined);
+
+    fireEvent.click(dialog.getByRole("button", { name: "全部" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(8),
+    );
+    expect(scan).toHaveBeenLastCalledWith(null, undefined);
+  });
+
+  it("支持组合来源、仅当前项目、关键词搜索与刷新列表", async () => {
+    const scan = vi.spyOn(api, "providerListExternalSessions");
+    const dialog = await showDialog();
 
     fireEvent.click(dialog.getByRole("button", { name: "Codex" }));
     await waitFor(() =>
@@ -76,6 +121,7 @@ describe("导入历史会话", () => {
       expect(dialog.getAllByRole("listitem")).toHaveLength(1),
     );
     expect(scan).toHaveBeenLastCalledWith("codex", "ws-braid");
+
     fireEvent.change(dialog.getByRole("searchbox"), {
       target: { value: "windows" },
     });
@@ -97,7 +143,7 @@ describe("导入历史会话", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("显示单条导入进度，保存后打开断开状态的任务及历史", async () => {
+  it("导入 Antigravity 桌面版会话，保留 desktop: 前缀并在保存后打开历史对话", async () => {
     const original = api.taskImportExternalSession;
     let release = () => {};
     const gate = new Promise<void>((resolve) => {
@@ -110,9 +156,13 @@ describe("导入历史会话", () => {
         return original(input);
       });
     const dialog = await showDialog();
+    fireEvent.click(dialog.getByRole("button", { name: "Antigravity 桌面版" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(2),
+    );
     fireEvent.click(
       dialog.getByRole("button", {
-        name: "导入 补齐 Windows 中文路径的回归用例",
+        name: "导入 排查 Antigravity 桌面版历史续聊链路",
       }),
     );
     expect(dialog.getByText("导入中")).toBeDefined();
@@ -127,15 +177,17 @@ describe("导入历史会话", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(importTask).toHaveBeenCalledWith(
       expect.objectContaining({
-        provider: "codex",
-        providerSessionId: "codex-history-1",
+        provider: "agy",
+        providerSessionId: "desktop:agy-desktop-1",
         autoAddWorkspace: false,
       }),
     );
     const id = useUiStore.getState().selectedTaskId;
     expect(id).toBeTruthy();
-    if (!id) throw new Error("Imported task was not opened");
-    expect((await api.taskGet(id)).status).toBe("disconnected");
+    if (!id) throw new Error("Imported desktop task was not opened");
+    const task = await api.taskGet(id);
+    expect(task.status).toBe("disconnected");
+    expect(task.providerSessionId).toBe("desktop:agy-desktop-1");
     expect(
       (await api.taskEvents(id, 0, 100)).map(({ event }) => event.type),
     ).toContain("toolCallUpdated");

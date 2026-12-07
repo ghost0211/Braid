@@ -1133,7 +1133,17 @@ export function createSeedState(): SeedState {
     externalSessions: [
       [
         "agy",
+        "desktop:agy-desktop-1",
+        "antigravity-desktop",
+        "排查 Antigravity 桌面版历史续聊链路",
+        workspaces[0]?.path,
+        "gemini-4-neon",
+        5,
+      ],
+      [
+        "agy",
         "agy-history-1",
+        "antigravity-cli",
         "梳理工作区的导入与切换流程",
         workspaces[0]?.path,
         "gemini-4-neon",
@@ -1142,6 +1152,7 @@ export function createSeedState(): SeedState {
       [
         "codex",
         "codex-history-1",
+        "codex",
         "补齐 Windows 中文路径的回归用例",
         workspaces[0]?.path,
         "gpt-5.4",
@@ -1150,14 +1161,25 @@ export function createSeedState(): SeedState {
       [
         "agy",
         "agy-session-seed-1",
+        "antigravity-cli",
         "登录流程补充 OTP 校验",
         workspaces[0]?.path,
         "gemini-4-neon",
         64,
       ],
       [
+        "agy",
+        "desktop:agy-desktop-2",
+        "antigravity-desktop",
+        "评审双栏看板响应式断点设计",
+        workspaces[1]?.path,
+        "gemini-4-hydrogen",
+        112,
+      ],
+      [
         "codex",
         "codex-history-2",
+        "codex",
         "整理会话存储与索引说明",
         workspaces[1]?.path,
         "gpt-5.4",
@@ -1166,6 +1188,7 @@ export function createSeedState(): SeedState {
       [
         "agy",
         "agy-history-2",
+        "antigravity-cli",
         "检查导出预览的样式与换行",
         "D:/proj/文档工作台",
         "gemini-4-neon",
@@ -1174,14 +1197,16 @@ export function createSeedState(): SeedState {
       [
         "codex",
         "codex-history-3",
+        "codex",
         "记录本地开发环境的启动步骤",
         null,
         null,
         1510,
       ],
-    ].map(([provider, id, title, cwd, model, minutes]) => ({
+    ].map(([provider, id, source, title, cwd, model, minutes]) => ({
       provider: String(provider),
       providerSessionId: String(id),
+      source: String(source),
       title: String(title),
       cwd: typeof cwd === "string" ? cwd : null,
       model: typeof model === "string" ? model : null,
