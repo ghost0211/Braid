@@ -22,6 +22,7 @@ import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
 import { SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
+import { UpdaterHost } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
 import { useApprovalsStore } from "../stores/approvals";
@@ -41,7 +42,6 @@ const rightContent = {
 const pageViews = {
   board: BoardView,
   review: ReviewView,
-  settings: SettingsView,
   onboarding: OnboardingView,
 };
 
@@ -272,6 +272,8 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const [panelWidth, setPanelWidth] = useState(380);
   const {
     view,
+    settingsCategory,
+    settingsOpenNonce,
     sidebarCollapsed,
     sidebarMobileOpen,
     rightPanelOpen,
@@ -286,7 +288,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const showMobileSidebar = narrow && sidebarMobileOpen;
   const maxSidebar = Math.max(
     190,
-    Math.min(360, width - 48 - 420 - (showRight && !drawer ? 320 : 0)),
+    Math.min(360, width - 48 - 420 - (showRight && !drawer ? 336 : 16)),
   );
   const sidebar = Math.min(sidebarWidth, maxSidebar);
   const maxPanel = Math.max(
@@ -294,12 +296,15 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     Math.min(
       Math.floor(width / 2),
       drawer
-        ? width - 48
-        : width - 48 - (showDesktopSidebar ? sidebar : 0) - 420,
+        ? width - 64
+        : width - 48 - (showDesktopSidebar ? sidebar : 0) - 436,
     ),
   );
   const panel = Math.min(panelWidth, maxPanel);
-  const Page = view === "main" || view === "newTask" ? null : pageViews[view];
+  const Page =
+    view === "main" || view === "newTask" || view === "settings"
+      ? null
+      : pageViews[view];
 
   return (
     <div className="app-shell">
@@ -308,6 +313,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         className="shell-body"
         data-narrow={narrow}
         data-mobile-sidebar={showMobileSidebar}
+        data-sidebar-open={showDesktopSidebar}
         data-drawer={drawer}
       >
         <AppIconRail narrow={narrow} />
@@ -341,44 +347,54 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             </div>
           </>
         )}
-        <main className="shell-main" data-ipc={ipc} data-view={view}>
-          {view === "main" ? (
-            <Conversation />
-          ) : view === "newTask" ? (
-            <NewTaskPage />
-          ) : (
-            Page && (
+        <div className="shell-workspace" data-right-open={showRight && !drawer}>
+          <main className="shell-main" data-ipc={ipc} data-view={view}>
+            {view === "main" ? (
+              <Conversation />
+            ) : view === "newTask" ? (
+              <NewTaskPage />
+            ) : view === "settings" ? (
               <div className="feature-page">
-                <Page />
+                <SettingsView
+                  key={`${settingsCategory}-${settingsOpenNonce}`}
+                  initialCategory={settingsCategory}
+                />
               </div>
-            )
-          )}
-        </main>
-        {showRight && (
-          <>
-            {drawer && (
-              <button
-                type="button"
-                className="shell-backdrop"
-                aria-label="收起任务详情"
-                onClick={toggleRightPanel}
-              />
+            ) : (
+              Page && (
+                <div className="feature-page">
+                  <Page />
+                </div>
+              )
             )}
-            <div className="right-frame" style={{ width: panel }}>
-              <ResizablePanels
-                label="调整右面板宽度"
-                controls="braid-right-panel"
-                side="right"
-                value={panel}
-                min={320}
-                max={maxPanel}
-                onResize={setPanelWidth}
-              />
-              <RightPanel />
-            </div>
-          </>
-        )}
+          </main>
+          {showRight && (
+            <>
+              {drawer && (
+                <button
+                  type="button"
+                  className="shell-backdrop right-backdrop"
+                  aria-label="收起任务详情"
+                  onClick={toggleRightPanel}
+                />
+              )}
+              <div className="right-frame" style={{ width: panel }}>
+                <ResizablePanels
+                  label="调整右面板宽度"
+                  controls="braid-right-panel"
+                  side="right"
+                  value={panel}
+                  min={320}
+                  max={maxPanel}
+                  onResize={setPanelWidth}
+                />
+                <RightPanel />
+              </div>
+            </>
+          )}
+        </div>
       </div>
+      <UpdaterHost />
     </div>
   );
 }

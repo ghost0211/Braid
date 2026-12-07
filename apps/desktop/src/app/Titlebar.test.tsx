@@ -1,0 +1,434 @@
+import type { Task } from "@braid/protocol-ts";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { TooltipProvider } from "../components/ui";
+import {
+  resetUpdaterAdapter,
+  setUpdaterAdapter,
+  useUpdaterStore,
+} from "../features/updater";
+import { api } from "../lib/ipc";
+import { useApprovalsStore } from "../stores/approvals";
+import { useSettingsStore } from "../stores/settings";
+import { useTasksStore } from "../stores/tasks";
+import { useUiStore } from "../stores/ui";
+import { Titlebar } from "./Titlebar";
+
+const mockState = vi.hoisted(() => ({
+  isTauri: false,
+  maximized: false,
+  resizeListeners: [] as Array<() => void>,
+  unlistenCount: 0,
+  minimize: vi.fn<() => Promise<void>>(),
+  toggleMaximize: vi.fn<() => Promise<void>>(),
+  close: vi.fn<() => Promise<void>>(),
+  isMaximized: vi.fn<() => Promise<boolean>>(),
+  onResized: vi.fn<(cb: () => void) => Promise<() => void>>(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => mockState.isTauri,
+  invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    minimize: mockState.minimize,
+    toggleMaximize: mockState.toggleMaximize,
+    close: mockState.close,
+    isMaximized: mockState.isMaximized,
+    onResized: mockState.onResized,
+  }),
+}));
+
+function makeTask(id: string, overrides: Partial<Task> = {}): Task {
+  return {
+    id,
+    workspaceId: "ws-1",
+    title: `Task ${id}`,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    status: "idle",
+    unread: false,
+    cwd: "D:\\proj\\demo",
+    worktree: null,
+    providerSessionId: null,
+    diffStats: { files: 0, additions: 0, deletions: 0 },
+    pinned: false,
+    archived: false,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    lastEventSeq: 0,
+    ...overrides,
+  };
+}
+
+function renderTitlebar() {
+  return render(
+    <TooltipProvider delayDuration={0}>
+      <Titlebar />
+    </TooltipProvider>,
+  );
+}
+
+function openMenu(label: string) {
+  const trigger = screen.getByRole("button", { name: label });
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+  fireEvent.click(trigger);
+}
+
+beforeEach(() => {
+  mockState.isTauri = false;
+  mockState.maximized = false;
+  mockState.resizeListeners = [];
+  mockState.unlistenCount = 0;
+  mockState.minimize.mockReset().mockResolvedValue(undefined);
+  mockState.close.mockReset().mockResolvedValue(undefined);
+  mockState.isMaximized
+    .mockReset()
+    .mockImplementation(async () => mockState.maximized);
+  mockState.toggleMaximize.mockReset().mockImplementation(async () => {
+    mockState.maximized = !mockState.maximized;
+  });
+  mockState.onResized.mockReset().mockImplementation(async (cb) => {
+    mockState.resizeListeners.push(cb);
+    return () => {
+      mockState.unlistenCount += 1;
+      mockState.resizeListeners = mockState.resizeListeners.filter(
+        (fn) => fn !== cb,
+      );
+    };
+  });
+
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: 1280,
+  });
+
+  useTasksStore.setState({ tasks: [], ready: true });
+  useApprovalsStore.setState({ pending: [], inboxOpen: false });
+  useSettingsStore.setState((state) => ({
+    settings: { ...state.settings, theme: "dark" },
+  }));
+  useUiStore.setState({
+    view: "main",
+    selectedTaskId: null,
+    newTaskWorkspaceId: null,
+    settingsCategory: "general",
+    settingsOpenNonce: 0,
+    sidebarCollapsed: false,
+    sidebarMobileOpen: false,
+    rightPanelOpen: false,
+    paletteOpen: false,
+    navHistory: [],
+    navIndex: -1,
+    canGoBack: false,
+    canGoForward: false,
+  });
+  useUpdaterStore.getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  resetUpdaterAdapter();
+  vi.restoreAllMocks();
+});
+
+describe("Titlebar window maximize/restore icon", () => {
+  test("tracks Tauri window isMaximized and onResized state changes and cleans up listener", async () => {
+    mockState.isTauri = true;
+    mockState.maximized = false;
+
+    const { unmount } = renderTitlebar();
+
+    const maxBtn = await screen.findByRole("button", { name: "最大化窗口" });
+    expect(maxBtn.dataset.maximized).toBe("false");
+    expect(maxBtn.querySelector('[data-window-icon="maximize"]')).toBeTruthy();
+
+    fireEvent.click(maxBtn);
+
+    await waitFor(() => {
+      const restoreBtn = screen.getByRole("button", { name: "还原窗口" });
+      expect(restoreBtn.dataset.maximized).toBe("true");
+      expect(
+        restoreBtn.querySelector('[data-window-icon="restore"]'),
+      ).toBeTruthy();
+    });
+    expect(mockState.toggleMaximize).toHaveBeenCalledTimes(1);
+
+    // Simulate OS Snap / double-click restoring window through onResized event.
+    mockState.maximized = false;
+    act(() => {
+      for (const listener of mockState.resizeListeners) listener();
+    });
+
+    await waitFor(() => {
+      const btn = screen.getByRole("button", { name: "最大化窗口" });
+      expect(btn.dataset.maximized).toBe("false");
+      expect(btn.querySelector('[data-window-icon="maximize"]')).toBeTruthy();
+    });
+
+    unmount();
+    expect(mockState.unlistenCount).toBe(1);
+  });
+});
+
+describe("Navigation history in useUiStore and Titlebar", () => {
+  test("navigates back and forward, deduplicates consecutive views, caps at 50, and prunes deleted tasks", () => {
+    const task1 = makeTask("t1");
+    const task2 = makeTask("t2");
+    useTasksStore.setState({ tasks: [task1, task2], ready: true });
+
+    renderTitlebar();
+
+    const backBtn = screen.getByRole("button", {
+      name: "后退",
+    }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole("button", {
+      name: "前进",
+    }) as HTMLButtonElement;
+
+    expect(backBtn.disabled).toBe(true);
+    expect(forwardBtn.disabled).toBe(true);
+
+    act(() => {
+      useUiStore.getState().selectTask("t1");
+      useUiStore.getState().selectTask("t1"); // duplicate ignored
+      useUiStore.getState().selectTask("t2");
+      useUiStore.getState().setView("board");
+      useUiStore.getState().setView("board"); // duplicate ignored
+      useUiStore.getState().setView("settings");
+    });
+
+    expect(useUiStore.getState().navHistory).toHaveLength(4);
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(true);
+
+    fireEvent.click(backBtn);
+    expect(useUiStore.getState().view).toBe("board");
+    expect(forwardBtn.disabled).toBe(false);
+
+    fireEvent.click(backBtn);
+    expect(useUiStore.getState().view).toBe("main");
+    expect(useUiStore.getState().selectedTaskId).toBe("t2");
+
+    fireEvent.click(forwardBtn);
+    expect(useUiStore.getState().view).toBe("board");
+
+    // Deleting t2 removes invalid t2 entries from history.
+    act(() => {
+      useTasksStore.setState({ tasks: [task1] });
+    });
+
+    expect(
+      useUiStore
+        .getState()
+        .navHistory.some(
+          (entry) => entry.view === "main" && entry.selectedTaskId === "t2",
+        ),
+    ).toBe(false);
+
+    fireEvent.click(backBtn);
+    expect(useUiStore.getState().view).toBe("main");
+    expect(useUiStore.getState().selectedTaskId).toBe("t1");
+
+    // Verify 50-step cap.
+    act(() => {
+      for (let i = 0; i < 65; i += 1) {
+        useUiStore.getState().setView(i % 2 === 0 ? "board" : "settings");
+      }
+    });
+    expect(useUiStore.getState().navHistory.length).toBeLessThanOrEqual(50);
+  });
+});
+
+describe("Titlebar menus and responsive collapse", () => {
+  test("binds real actions across File, Edit, View, and Help menus", async () => {
+    const taskWithDiff = makeTask("t-diff", {
+      diffStats: { files: 2, additions: 14, deletions: 3 },
+    });
+    useTasksStore.setState({ tasks: [taskWithDiff], ready: true });
+    useUiStore.getState().selectTask("t-diff");
+
+    const exportSpy = vi
+      .spyOn(api, "diagnosticsExport")
+      .mockResolvedValue("D:\\tmp\\diag.json");
+    const openDirSpy = vi
+      .spyOn(api, "diagnosticsOpenDir")
+      .mockResolvedValue(undefined);
+    const setThemeSpy = vi
+      .spyOn(useSettingsStore.getState(), "setTheme")
+      .mockImplementation(async (theme) => {
+        useSettingsStore.setState((state) => ({
+          settings: { ...state.settings, theme },
+        }));
+        return useSettingsStore.getState().settings;
+      });
+
+    setUpdaterAdapter({
+      isDesktopRuntime: () => false,
+      isDevBuild: () => true,
+      getCurrentVersion: async () => "0.1.0",
+      checkUpdate: async () => null,
+      relaunchApp: async () => undefined,
+      openExternalUrl: async () => undefined,
+    });
+
+    renderTitlebar();
+
+    // File -> 新建聊天
+    openMenu("文件");
+    const newChatItem = await screen.findByRole("menuitem", {
+      name: /新建聊天/,
+    });
+    fireEvent.click(newChatItem);
+    expect(useUiStore.getState().view).toBe("newTask");
+
+    // File -> 导出诊断包
+    openMenu("文件");
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: /导出诊断包/ }),
+    );
+    await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1));
+
+    // Edit -> 全局搜索
+    openMenu("编辑");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /全局搜索/ }));
+    expect(useUiStore.getState().paletteOpen).toBe(true);
+    act(() => useUiStore.getState().setPaletteOpen(false));
+
+    // View -> 全屏审阅 & 外观主题
+    act(() => useUiStore.getState().selectTask("t-diff"));
+    openMenu("视图");
+    const reviewItem = await screen.findByRole("menuitem", {
+      name: /全屏审阅/,
+    });
+    expect(reviewItem.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(reviewItem);
+    expect(useUiStore.getState().view).toBe("review");
+
+    openMenu("视图");
+    const lightOption = await screen.findByRole("menuitemradio", {
+      name: "浅色",
+    });
+    fireEvent.click(lightOption);
+    await waitFor(() => expect(setThemeSpy).toHaveBeenCalledWith("light"));
+
+    // Help -> 快捷键一览 / 打开日志目录 / 关于 Braid
+    openMenu("帮助");
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "快捷键一览" }),
+    );
+    expect(useUiStore.getState().view).toBe("settings");
+    expect(useUiStore.getState().settingsCategory).toBe("shortcuts");
+
+    openMenu("帮助");
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "打开日志目录" }),
+    );
+    await waitFor(() => expect(openDirSpy).toHaveBeenCalledWith("logs"));
+
+    openMenu("帮助");
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "关于 Braid" }),
+    );
+    expect(useUpdaterStore.getState().aboutOpen).toBe(true);
+  });
+
+  test("disables Fullscreen Review when current task has no changes", async () => {
+    const cleanTask = makeTask("t-clean");
+    useTasksStore.setState({ tasks: [cleanTask], ready: true });
+    useUiStore.getState().selectTask("t-clean");
+
+    renderTitlebar();
+    openMenu("视图");
+    const reviewItem = await screen.findByRole("menuitem", {
+      name: /全屏审阅/,
+    });
+    expect(reviewItem.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  test("collapses four menus into compact menu button below 640px and displays update capsule", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 560,
+    });
+    useUpdaterStore.setState({
+      status: "available",
+      updateInfo: {
+        currentVersion: "0.1.0-alpha.1",
+        version: "0.1.0-alpha.2",
+      },
+    });
+
+    renderTitlebar();
+
+    expect(screen.queryByRole("button", { name: "文件" })).toBeNull();
+    expect(screen.getByRole("button", { name: "打开应用菜单" })).toBeTruthy();
+
+    const updatePill = screen.getByRole("button", {
+      name: /新版本 v0\.1\.0-alpha\.2/,
+    });
+    fireEvent.click(updatePill);
+    expect(useUpdaterStore.getState().dialogOpen).toBe(true);
+
+    // Ensure window controls remain present and accessible.
+    const controls = screen.getByRole("group", { name: "窗口控制" });
+    expect(
+      within(controls).getByRole("button", { name: "关闭窗口" }),
+    ).toBeTruthy();
+  });
+
+  test("restores focus to editable input for Edit menu select-all, copy, and paste", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const readText = vi.fn().mockResolvedValue(" + pasted");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText, readText },
+    });
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Titlebar />
+        <textarea aria-label="编辑测试输入框" defaultValue="hello braid" />
+      </TooltipProvider>,
+    );
+
+    const textarea = screen.getByLabelText(
+      "编辑测试输入框",
+    ) as HTMLTextAreaElement;
+    textarea.focus();
+    textarea.setSelectionRange(0, 5);
+
+    openMenu("编辑");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /复制/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("hello"));
+
+    textarea.focus();
+    textarea.setSelectionRange(11, 11);
+    openMenu("编辑");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /粘贴/ }));
+    await waitFor(() => expect(textarea.value).toBe("hello braid + pasted"));
+
+    textarea.focus();
+    openMenu("编辑");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /全选/ }));
+    await waitFor(() => {
+      expect(textarea.selectionStart).toBe(0);
+      expect(textarea.selectionEnd).toBe(textarea.value.length);
+    });
+  });
+});
