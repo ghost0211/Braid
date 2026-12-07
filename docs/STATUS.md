@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）以及 W6-D / W6-E（WP-54 ~ WP-62）全部已合入 `main` 并发布 `v0.1.0-alpha.4`（2026-12-07）。现已启动 **M3**：第一批 **M3-A（WP-63、WP-64、WP-65）** 三路并行推进中（WP-40 Claude Code 按用户决定暂缓，改为接入本机 OpenCode 与 Pi Agent）；M3-A 合入后开启 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）**。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）以及 **M3-A（WP-63、WP-64、WP-65）** 全部已合入本地 `main`（2026-12-08）；WP-40 Claude Code 按用户决定暂缓；下一步开启 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）**。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -57,9 +57,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-60 | 缺失设置项补齐、视图与布局记忆及孤立 Worktree 清理 | W6-D | 已合并 | wp/60-settings-persistence-and-worktree-prune | 契约 v1.8、看板/Diff 默认模式记忆 + Worktree 默认值 + 自动更新开关与检查 + 侧栏/右栏/折叠记忆 + `worktree_prune` 真后端 |
 | WP-61 | 定时任务（Scheduled Tasks / Automations） | W6-D | 已合并 | wp/61-scheduled-tasks | 契约 v1.9 + 迁移 0006、左侧 Dock 定时任务图标 + 新聊天下方「新建任务」+ Codex 风格模板/设置弹窗 + Rust 后台定时调度 |
 | WP-62 | 会话体验精修、撤回编辑重发、终端实时流、等待任务、失败态修复与空项目展示 | W6-E | 已合并 | wp/62-conversation-polish-revert-streaming | 契约 v1.10、用户气泡靠右限高 + Codex 原生 revert/agy fork 归档撤回重发 + 终端尾部流式 + schedule 等待倒计时 + failed 态修复 + 空项目展开「暂无聊天」 |
-| WP-63 | 体验精修与高频遗留项（圆点间距、权限可切换、步骤图标、图/文附件、搜索定位、定时终态、引导跳过） | M3-A | 进行中 | wp/63-timeline-search-schedule-polish | 契约 v1.11（TaskPatch.approvalPolicy），与 WP-64/65 文件隔离 |
-| WP-64 | OpenCode Provider（`opencode acp`） | M3-A | 进行中 | wp/64-provider-opencode | 复用 `braid-acp`，本机实测 `opencode v2.4.5` 原生支持 ACP v1 与历史导入 |
-| WP-65 | Pi Agent Provider（`pi --mode rpc`） | M3-A | 进行中 | wp/65-provider-pi | 原生 JSONL RPC 客户端，本机实测 `pi 1.8.0` 支持多提供商模型、思考档位、流式工具与 fork |
+| WP-63 | 体验精修与高频遗留项（圆点间距、权限可切换、步骤图标、图/文附件、搜索定位、定时终态、引导跳过） | M3-A | 已合并 | wp/63-timeline-search-schedule-polish | 契约 v1.11（TaskPatch.approvalPolicy），8 张验收图 + 权限热会话重置 + 定时异步终态追踪 |
+| WP-64 | OpenCode Provider（`opencode acp`） | M3-A | 已合并 | wp/64-provider-opencode | 复用 `braid-acp`，本机 `opencode v2.4.5` 真机 2/2 通过（12 模型、原生 fork、历史导入与清理） |
+| WP-65 | Pi Agent Provider（`pi --mode rpc`） | M3-A | 已合并 | wp/65-provider-pi | 原生 JSONL RPC 客户端，本机 `pi 1.8.0` 真机冒烟通过（18 模型、18 命令、实时工具流、审批与 clone fork） |
 | WP-40 | Claude Code 与通用 ACP | M3 | 暂缓 | | 用户明确暂不接入 Claude Code，优先支持 OpenCode（WP-64）与 Pi Agent（WP-65） |
 | WP-41 | 集成终端 | M3-B | 未开始 | | M3-A 合并后开启 |
 | WP-42 | 跨 Agent 转交 | M3-B | 未开始 | | fork 已在 WP-59/WP-62 落地，M3-B 聚焦跨 Provider 转交与互链 |
@@ -72,10 +72,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 （联调中发现、暂不处理的问题）
 - WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
 - WP-30 ChatGPT 订阅账号真实 rate limit 窗口采样待在 OpenAI 订阅账号环境联调 WP-33 时补测（当前本机为自定义网关 `requiresOpenaiAuth=false`）。
-- WP-31 设置页「清理孤立 worktree」（`worktree_prune`）、自定义 worktree 根目录与默认合并策略持久化配置留待后续契约版本接入（当前可通过 `BRAID_WORKTREE_DIR` 与弹窗策略选择使用）。
-- WP-32 搜索结果打开任务后的消息级滚动定位（复用返回的 `seq`）与 Windows 系统通知横幅手动实点留待后续优化。
+- WP-31 自定义 worktree 根目录持久化配置留待后续迭代（`worktree_prune` 与默认合并策略已在 WP-60 落地，当前可通过 `BRAID_WORKTREE_DIR` 覆盖根目录）。
+- WP-32 Windows 系统通知横幅手动实点留待后续实机抽测（搜索结果按 `seq` 消息级滚动定位已在 WP-63 落地）。
 - WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
-- WP-36 首次启动引导页（`OnboardingView`）第 2 步仍保留“添加至少一个工作区”初始校验（已完成引导后清空工作区可零门槛自由对话），后续如希望首次启动也可跳过可一并调整。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。
 - WP-19 1000 文件修改的 `snapshot + diff_summary` 在 Windows 下约 3.0–3.3s（目标 < 2s），后续优化。
 - 远程显示适配器刷新率 32 Hz 下实测满帧 32 fps 零丢帧，本地 60 Hz 物理显示器流式 60fps 留待 M4（WP-51）补测。
