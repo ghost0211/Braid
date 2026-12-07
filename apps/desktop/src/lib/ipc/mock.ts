@@ -92,6 +92,7 @@ function defaultProviderConfig(): ProviderConfig {
     executable: null,
     extraArgs: [],
     env: [],
+    enabled: true,
   };
 }
 
@@ -123,7 +124,13 @@ function sanitizeProviderConfig(raw: unknown): ProviderConfig {
         .map((item) => ({ key: item.key.trim(), value: item.value }))
         .filter((item) => item.key.length > 0)
     : [];
-  return { processMode, executable, extraArgs, env };
+  return {
+    processMode,
+    executable,
+    extraArgs,
+    env,
+    enabled: record.enabled !== false,
+  };
 }
 
 function loadPersistedProviderConfigs(): Map<ProviderId, ProviderConfig> {

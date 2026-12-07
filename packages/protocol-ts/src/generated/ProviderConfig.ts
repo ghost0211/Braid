@@ -3,6 +3,6 @@ import type { ProviderEnvEntry } from "./ProviderEnvEntry.js";
 import type { ProviderProcessMode } from "./ProviderProcessMode.js";
 
 /**
- * Per-provider launch and process pooling configuration stored in `provider_configs.config_json`.
+ * Per-provider availability, launch, and process pooling settings stored in `provider_configs.config_json`.
  */
-export type ProviderConfig = { processMode: ProviderProcessMode, executable: string | null, extraArgs: Array<string>, env: Array<ProviderEnvEntry>, };
+export type ProviderConfig = { processMode: ProviderProcessMode, executable: string | null, extraArgs: Array<string>, env: Array<ProviderEnvEntry>, enabled: boolean, };

@@ -130,18 +130,24 @@ fn append_snapshot_items(
             detail,
         });
     }
-    if let Some(credits) = &snapshot.credits
-        && (credits.unlimited || credits.has_credits || credits.balance.is_some())
-    {
+    if let Some(credits) = &snapshot.credits {
         let detail = if credits.unlimited {
-            Some("无限制".to_string())
+            "无限制".to_owned()
+        } else if let Some(balance) = credits.balance.as_deref().filter(|s| !s.trim().is_empty()) {
+            let amount = balance.trim();
+            let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            if amount.split_once('.').map_or_else(
+                || is_digits(amount),
+                |(whole, fraction)| is_digits(whole) && is_digits(fraction),
+            ) {
+                format!("{amount} credits")
+            } else {
+                balance.to_owned()
+            }
+        } else if !credits.has_credits {
+            "0 credits".to_owned()
         } else {
-            credits
-                .balance
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
+            return;
         };
         let label = match bucket_prefix {
             Some(p) => format!("{p} · Credits"),
@@ -151,7 +157,7 @@ fn append_snapshot_items(
             label,
             used_percent: None,
             resets_at: None,
-            detail,
+            detail: Some(detail),
         });
     }
 }
@@ -196,6 +202,35 @@ mod tests {
             ..Default::default()
         };
         assert!(snapshot_to_provider_usage(&empty, 1_700_000_000_000).is_none());
+    }
+
+    #[test]
+    fn credits_show_a_balance_or_unlimited_without_a_progress_bar() {
+        for (balance, unlimited, has_credits, expected) in [
+            (Some("0"), false, false, Some("0 credits")),
+            (Some("12.5"), false, true, Some("12.5 credits")),
+            (Some("12 credits"), false, true, Some("12 credits")),
+            (Some("0"), true, true, Some("无限制")),
+            (None, false, false, Some("0 credits")),
+            (Some("   "), false, false, Some("0 credits")),
+            (None, false, true, None),
+        ] {
+            let snapshot = RateLimitSnapshot {
+                credits: Some(CreditsSnapshot {
+                    has_credits,
+                    unlimited,
+                    balance: balance.map(str::to_owned),
+                }),
+                ..Default::default()
+            };
+            let usage = snapshot_to_provider_usage(&snapshot, 0);
+            let item = usage.as_ref().map(|usage| &usage.items[0]);
+            assert_eq!(item.and_then(|item| item.detail.as_deref()), expected);
+            if let Some(item) = item {
+                assert_eq!(item.label, "Credits");
+                assert_eq!(item.used_percent, None);
+            }
+        }
     }
 
     #[test]

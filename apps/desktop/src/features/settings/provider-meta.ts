@@ -19,6 +19,7 @@ export const defaultProviderConfig: ProviderConfig = {
   executable: null,
   extraArgs: [],
   env: [],
+  enabled: true,
 };
 
 export const providerStatusLabels: Record<ProviderStatus, string> = {
@@ -156,7 +157,13 @@ function sanitizeConfig(raw: unknown): ProviderConfig {
         .map((item) => ({ key: item.key.trim(), value: item.value }))
         .filter((item) => item.key.length > 0)
     : [];
-  return { processMode, executable, extraArgs, env };
+  return {
+    processMode,
+    executable,
+    extraArgs,
+    env,
+    enabled: record.enabled !== false,
+  };
 }
 
 function loadStoredConfigs(): Record<ProviderId, ProviderConfig> {
@@ -190,7 +197,10 @@ function persistLocalConfigs(
 const pendingWrites = new Map<ProviderId, Promise<void>>();
 const writeGenerations = new Map<ProviderId, number>();
 
-function enqueuePersist(providerId: ProviderId, config: ProviderConfig): void {
+function enqueuePersist(
+  providerId: ProviderId,
+  config: ProviderConfig,
+): Promise<void> {
   const gen = (writeGenerations.get(providerId) ?? 0) + 1;
   writeGenerations.set(providerId, gen);
   const previous = pendingWrites.get(providerId) ?? Promise.resolve();
@@ -208,14 +218,12 @@ function enqueuePersist(providerId: ProviderId, config: ProviderConfig): void {
           return { configs: updated };
         });
       }
-    })
-    .catch((error) => {
-      console.error(
-        `Could not persist provider config for ${providerId}`,
-        error,
-      );
     });
   pendingWrites.set(providerId, next);
+  void next.catch((error) =>
+    console.error(`Could not persist provider config for ${providerId}`, error),
+  );
+  return next;
 }
 
 interface ProviderConfigsState {
@@ -227,7 +235,7 @@ interface ProviderConfigsState {
   updateConfig: (
     providerId: ProviderId,
     patch: Partial<ProviderConfig>,
-  ) => ProviderConfig;
+  ) => Promise<void>;
   resetAll: () => void;
 }
 
@@ -242,6 +250,7 @@ export const useProviderConfigsStore = create<ProviderConfigsState>(
     getConfig: (providerId) =>
       get().configs[providerId] ?? defaultProviderConfig,
     loadConfig: async (providerId) => {
+      await pendingWrites.get(providerId)?.catch(() => undefined);
       const startGen = writeGenerations.get(providerId) ?? 0;
       const remote = sanitizeConfig(await api.providerConfigGet(providerId));
       // Do not overwrite an optimistic local edit that started while loading.
@@ -276,8 +285,7 @@ export const useProviderConfigsStore = create<ProviderConfigsState>(
       const next = { ...get().configs, [providerId]: merged };
       set({ configs: next });
       persistLocalConfigs(next);
-      enqueuePersist(providerId, merged);
-      return merged;
+      return enqueuePersist(providerId, merged);
     },
     resetAll: () => {
       pendingWrites.clear();
