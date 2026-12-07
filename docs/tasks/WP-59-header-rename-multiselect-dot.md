@@ -27,12 +27,14 @@
   - `apps/desktop/src/features/sidebar/WorkspaceRowMenu.tsx`（支持项目行 Ctrl/Shift 多选回调、多选高亮与右键多选批量菜单联动）
   - `apps/desktop/src/features/sidebar/Sidebar.tsx`（管理互斥的会话/项目多选态、批量操作栏、批量删除/移除二次确认弹窗与 `Escape` 退出多选；**不要改动「添加工作区」下拉菜单区域**，WP-54 在该处有小改动）
   - `apps/desktop/src/features/sidebar/WorkspaceRowMenu.test.tsx`（或新建 `SidebarMultiSelect.test.tsx` 覆盖双击重命名与会话/项目多选批量归档/删除）
-- 样式与完成绿点：
+- 样式与完成绿点、红色停止按钮：
+  - `apps/desktop/src/styles/tokens.css`（仅补充 `--text-on-error: #ffffff;` 语义 token，严禁改动既有色值）
   - `apps/desktop/src/styles/shell.css`（`.task-row-status-dot[data-kind="unread"] > span` 改为 `var(--status-done)`，补充多选高亮、内联重命名输入框与批量操作栏样式）
   - `apps/desktop/src/styles/ui.css`（仅修改 `.ui-status[data-status="unread"] > span` 的 `background: var(--status-done)`，**不要触碰 `.ui-menu` / `.ui-menu-item` 区域**，WP-54 正在改该区域）
+  - `apps/desktop/src/features/composer/composer.css`（仅修改 `.prompt-send-btn--stop` 样式，严禁触碰 `composer/**` 其余 tsx/ts 文件）
 
 ### 并行隔离红线（WP-54 ~ WP-58 正在并行或待合并）
-- 严禁修改 `Cargo.toml`、`crates/**`、`packages/protocol-ts/**`、`apps/desktop/src-tauri/**`、`apps/desktop/src/lib/ipc/**`、`apps/desktop/src/components/ui/**`、`apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}`、`apps/desktop/src/features/{composer/**, settings/**, changes/**, usage/**, import-sessions/**}`、`apps/desktop/src/app/**` 与 `docs/STATUS.md`。
+- 严禁修改 `Cargo.toml`、`crates/**`、`packages/protocol-ts/**`、`apps/desktop/src-tauri/**`、`apps/desktop/src/lib/ipc/**`、`apps/desktop/src/components/ui/**`、`apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}`、`apps/desktop/src/features/composer/*.{ts,tsx}`、`apps/desktop/src/features/{settings/**, changes/**, usage/**, import-sessions/**}`、`apps/desktop/src/app/**` 与 `docs/STATUS.md`。
 
 ## 3. 详细需求
 
@@ -71,6 +73,10 @@
 - 将 [shell.css](file:///d:/proj/Braid/apps/desktop/src/styles/shell.css#L695-L700) 中 `.task-row-status-dot[data-kind="unread"] > span` 的背景色从 `var(--accent)` 改为 `var(--status-done)`（暗色 `#3fb950` / 浅色 `#1f883d`）。
 - 将 [ui.css](file:///d:/proj/Braid/apps/desktop/src/styles/ui.css#L186-L191) 中 `.ui-status[data-status="unread"] > span` 的背景色同步改为 `var(--status-done)`，保持全局完成未读视觉一致。
 
+### 3.5 会话运行中的停止按钮改为红色（`composer.css` + `tokens.css`）
+- 在 `apps/desktop/src/styles/tokens.css` 的深色与浅色主题下补充 `--text-on-error: #ffffff;`。
+- 将 `apps/desktop/src/features/composer/composer.css` 中 `.prompt-send-btn--stop` 从黑白反色改为醒目语义红底白方块：`background: var(--status-error); color: var(--text-on-error);`（悬浮态保持清晰反馈），使运行中的「停止」与空闲态「发送」按钮一眼区分。
+
 ## 4. 验收标准
 1. `ConversationHeader.test.tsx` 验证项目会话渲染 `<项目名> / <会话标题>`、自由会话不显示 `/`、双击会话标题重命名保留项目名前缀。
 2. 侧栏单测覆盖：
@@ -78,6 +84,6 @@
    - Ctrl+点击与 Shift+点击多选会话，批量归档/取消归档、二次确认批量删除，普通点击与 Escape 退出多选；
    - Ctrl+点击多选项目（与会话多选互斥），批量归档/取消归档、二次确认批量移除（提示不删硬盘文件）；
    - 右键已选中项触发批量操作菜单。
-3. 未读完成态在浅色与深色主题下均显示 `var(--status-done)` 绿色小圆点。
-4. `pnpm check` 全绿，保存至少 3 张界面验收截图到 `docs/handoff/assets/wp59-*.png`（`项目名 / 会话标题` 顶栏与完成绿点、侧栏 Ctrl 多选会话及批量操作栏、侧栏 Ctrl 多选项目及批量移除确认/操作栏）。
+3. 未读完成态在浅色与深色主题下均显示 `var(--status-done)` 绿色小圆点；会话运行中输入框停止按钮在浅色与深色主题下均显示 `var(--status-error)` 红底白方块。
+4. `pnpm check` 全绿，保存至少 3 张界面验收截图到 `docs/handoff/assets/wp59-*.png`（`项目名 / 会话标题` 顶栏与完成绿点及红色停止按钮、侧栏 Ctrl 多选会话及批量操作栏、侧栏 Ctrl 多选项目及批量操作栏）。
 5. 写交接文档 `docs/handoff/WP-59.md`，列出完整验收证据与遗留问题。

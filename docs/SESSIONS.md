@@ -1079,12 +1079,12 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 
 开工前：
 1. 阅读 AGENTS.md 与 docs/tasks/WP-59-header-rename-multiselect-dot.md。
-2. 查看 apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}、apps/desktop/src/features/sidebar/{Sidebar.tsx, TaskRow.tsx, WorkspaceRowMenu.tsx, WorkspaceRowMenu.test.tsx}、apps/desktop/src/styles/{shell.css, ui.css, tokens.css}。
+2. 查看 apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}、apps/desktop/src/features/sidebar/{Sidebar.tsx, TaskRow.tsx, WorkspaceRowMenu.tsx, WorkspaceRowMenu.test.tsx}、apps/desktop/src/features/composer/composer.css、apps/desktop/src/styles/{shell.css, ui.css, tokens.css}。
 3. 用几句话复述目标、负责范围、与 WP-54 ~ WP-58 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
 
 规则：
-- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、crates/**、packages/protocol-ts/**、apps/desktop/src-tauri/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}、apps/desktop/src/features/{composer/**, settings/**, changes/**, usage/**, import-sessions/**}、apps/desktop/src/app/** 与 docs/STATUS.md。
-- ConversationHeader 的新增样式放在独立新建文件 apps/desktop/src/features/conversation/conversation-header.css 并由 ConversationHeader.tsx 引入（不要碰 conversation.css）；Sidebar.tsx 不要改「添加工作区」下拉项区域；ui.css 仅改 .ui-status[data-status="unread"] > span 的背景色（不要碰 .ui-menu / .ui-menu-item 区域）。
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、crates/**、packages/protocol-ts/**、apps/desktop/src-tauri/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}、apps/desktop/src/features/composer/*.{ts,tsx}、apps/desktop/src/features/{settings/**, changes/**, usage/**, import-sessions/**}、apps/desktop/src/app/** 与 docs/STATUS.md。
+- ConversationHeader 的新增样式放在独立新建文件 apps/desktop/src/features/conversation/conversation-header.css 并由 ConversationHeader.tsx 引入（不要碰 conversation.css）；Sidebar.tsx 不要改「添加工作区」下拉项区域；ui.css 仅改 .ui-status[data-status="unread"] > span 的背景色（不要碰 .ui-menu / .ui-menu-item 区域）；composer.css 仅改 .prompt-send-btn--stop 停止按钮样式。
 - 零契约变更、零新增依赖；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp59-*.png，写 docs/handoff/WP-59.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
@@ -1092,5 +1092,5 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 顶栏标题改为 Antigravity 风格「项目名 / 会话标题」（项目名与 / 分隔符柔和弱化，自由会话不带 /，SSH 远程项目保留小巧 Server 图标），双击会话标题重命名保留项目名前缀。
 - 侧栏 TaskRow 支持双击原地内联重命名（Enter 提交、Escape 取消、blur 保存、空串拦截）。
 - 侧栏同时支持按住 Ctrl（macOS 兼容 Cmd）及 Shift 多选会话或项目（会话与项目多选互斥，普通点击或 Escape 退出），底部浮现批量操作栏（归档/取消归档、带二次确认的删除/移除、取消）且右键已选中项自动联动批量菜单。
-- 任务完成后的未读提示小点在 shell.css 与 ui.css 统一改为 var(--status-done) 语义绿色。
+- 任务完成后的未读提示小点在 shell.css 与 ui.css 统一改为 var(--status-done) 语义绿色；运行中停止按钮 .prompt-send-btn--stop 在 composer.css 改为红底白方块（background: var(--status-error); color: var(--text-on-error)），在 tokens.css 补充 --text-on-error: #ffffff。
 ```
