@@ -1,0 +1,1733 @@
+//! Pure-function event mapper translating Pi `--mode rpc` session events and
+//! `extension_ui_request` records into Braid [`TaskEvent`]s.
+//!
+//! Designed with zero I/O so both live sessions and offline unit/replay tests
+//! exercise the exact same state machine.
+
+use std::collections::{HashMap, HashSet};
+
+use braid_protocol::{
+    ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, StopReason,
+    TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+};
+use serde_json::{Value, json};
+use ulid::Ulid;
+
+use crate::types::{PiExtensionUiRequest, PiSessionStatsData, PiSessionTokens, PiUsage};
+
+/// Upper bound on displayed live tool output (256 KiB).
+const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
+
+/// Prompt payload formatted for Pi's `prompt` RPC command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiPromptPayload {
+    pub message: String,
+    pub images: Vec<Value>,
+}
+
+/// Converts Braid [`ContentBlock`]s into Pi's `(message, images)` payload.
+///
+/// [`ContentBlock::FileRef`] is strictly formatted as a path reference (`@{path}` or
+/// `@{path}:{start}-{end}`); file contents are NEVER read from disk.
+pub fn content_blocks_to_pi_prompt(content: &[ContentBlock]) -> PiPromptPayload {
+    let mut message_parts = Vec::new();
+    let mut images = Vec::new();
+
+    for block in content {
+        match block {
+            ContentBlock::Text { text } => {
+                if !text.is_empty() {
+                    message_parts.push(text.clone());
+                }
+            }
+            ContentBlock::FileRef { path, range } => {
+                let reference = match range {
+                    Some((start, end)) => format!("@{path}:{start}-{end}"),
+                    None => format!("@{path}"),
+                };
+                message_parts.push(reference);
+            }
+            ContentBlock::Image {
+                mime_type,
+                data_base64,
+            } => {
+                let mime = if mime_type.trim().is_empty() {
+                    "image/png"
+                } else {
+                    mime_type.trim()
+                };
+                images.push(json!({
+                    "type": "image",
+                    "data": data_base64,
+                    "mimeType": mime,
+                }));
+            }
+        }
+    }
+
+    PiPromptPayload {
+        message: message_parts.join("\n"),
+        images,
+    }
+}
+
+/// Classifies a Pi tool name into a Braid [`ToolKind`].
+pub fn classify_pi_tool_kind(tool_name: &str) -> ToolKind {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "read" | "grep" | "find" | "ls" => ToolKind::Read,
+        "edit" | "write" => ToolKind::Edit,
+        "bash" | "powershell" => ToolKind::Execute,
+        "delete" | "remove" => ToolKind::Delete,
+        "move" | "rename" => ToolKind::Move,
+        "fetch" | "web_fetch" | "webfetch" => ToolKind::Fetch,
+        name if name.starts_with("mcp__") => ToolKind::Mcp,
+        _ => ToolKind::Other,
+    }
+}
+
+/// Deferred Pi extension dialog awaiting user response via `respond_permission`.
+#[derive(Debug, Clone)]
+pub struct PendingExtensionDialog {
+    pub wire_id: String,
+    pub kind: ExtensionDialogKind,
+}
+
+/// Supported blocking Pi extension UI dialog variants.
+#[derive(Debug, Clone)]
+pub enum ExtensionDialogKind {
+    Confirm,
+    Select { options: Vec<String> },
+}
+
+impl PendingExtensionDialog {
+    /// Builds the `extension_ui_response` JSON frame for `option_id`.
+    pub fn build_reply(&self, option_id: &str) -> Value {
+        match &self.kind {
+            ExtensionDialogKind::Confirm => match option_id {
+                "confirm" | "allow" | "allow_once" | "allow_always" | "accept" => json!({
+                    "type": "extension_ui_response",
+                    "id": self.wire_id,
+                    "confirmed": true,
+                }),
+                "cancel" => json!({
+                    "type": "extension_ui_response",
+                    "id": self.wire_id,
+                    "confirmed": false,
+                }),
+                _ => json!({
+                    "type": "extension_ui_response",
+                    "id": self.wire_id,
+                    "confirmed": false,
+                }),
+            },
+            ExtensionDialogKind::Select { options } => {
+                if option_id == "cancel" {
+                    return self.build_cancel_reply();
+                }
+                if let Some(idx_str) = option_id.strip_prefix("opt:")
+                    && let Ok(idx) = idx_str.parse::<usize>()
+                    && let Some(selected) = options.get(idx)
+                {
+                    return json!({
+                        "type": "extension_ui_response",
+                        "id": self.wire_id,
+                        "value": selected,
+                    });
+                }
+                if let Some(exact) = options.iter().find(|opt| opt.as_str() == option_id) {
+                    return json!({
+                        "type": "extension_ui_response",
+                        "id": self.wire_id,
+                        "value": exact,
+                    });
+                }
+                self.build_cancel_reply()
+            }
+        }
+    }
+
+    /// Builds a cancellation response used during `cancel()` or `shutdown()`.
+    pub fn build_cancel_reply(&self) -> Value {
+        json!({
+            "type": "extension_ui_response",
+            "id": self.wire_id,
+            "cancelled": true,
+        })
+    }
+}
+
+/// Outcome of mapping an inbound `extension_ui_request`.
+#[derive(Debug)]
+pub enum ExtensionUiOutcome {
+    /// No wire reply needed; emit these optional Braid events (e.g. `Notice`).
+    FireAndForget(Vec<TaskEvent>),
+    /// Immediately send `reply` back to Pi (e.g. unsupported `input`/`editor`) and emit `events`.
+    ImmediateReply {
+        reply: Value,
+        events: Vec<TaskEvent>,
+    },
+    /// Emit `PermissionRequested` and store `pending` until `respond_permission(request_id, ...)`.
+    PromptPermission {
+        request_id: String,
+        pending: PendingExtensionDialog,
+        events: Vec<TaskEvent>,
+    },
+}
+
+/// Pure-function state machine mapping Pi RPC session events for one session.
+pub struct PiMapper {
+    message_seq: u64,
+    open_text_items: HashMap<usize, String>,
+    streamed_text_indices: HashSet<usize>,
+    closed_text_indices: HashSet<usize>,
+    open_thinking_items: HashMap<usize, String>,
+    streamed_thinking_indices: HashSet<usize>,
+    closed_thinking_indices: HashSet<usize>,
+    started_tools: HashSet<String>,
+    tool_kinds: HashMap<String, ToolKind>,
+    tool_names: HashMap<String, String>,
+    /// Cumulative usage from finalized assistant messages during the active Braid turn.
+    completed_turn_input: u64,
+    completed_turn_output: u64,
+    completed_turn_cached: u64,
+    completed_turn_reasoning: u64,
+    saw_completed_usage: bool,
+    /// Latest streaming `message_update.usage` for the in-flight assistant message.
+    inflight_usage: Option<PiUsage>,
+    /// Latest context window size known from the selected model or `get_session_stats`.
+    known_context_window: Option<u64>,
+    /// Session cumulative token baseline captured at the start of the active Braid turn.
+    turn_start_session_tokens: Option<PiSessionTokens>,
+    /// Last assistant message terminal stopReason (`"stop"`, `"length"`, `"error"`, `"aborted"`).
+    last_assistant_stop_reason: Option<String>,
+    /// Last assistant errorMessage, emitted once on turn failure.
+    last_assistant_error: Option<String>,
+    emitted_turn_error: bool,
+}
+
+impl Default for PiMapper {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PiMapper {
+    /// Creates a fresh [`PiMapper`].
+    pub fn new() -> Self {
+        Self {
+            message_seq: 0,
+            open_text_items: HashMap::new(),
+            streamed_text_indices: HashSet::new(),
+            closed_text_indices: HashSet::new(),
+            open_thinking_items: HashMap::new(),
+            streamed_thinking_indices: HashSet::new(),
+            closed_thinking_indices: HashSet::new(),
+            started_tools: HashSet::new(),
+            tool_kinds: HashMap::new(),
+            tool_names: HashMap::new(),
+            completed_turn_input: 0,
+            completed_turn_output: 0,
+            completed_turn_cached: 0,
+            completed_turn_reasoning: 0,
+            saw_completed_usage: false,
+            inflight_usage: None,
+            known_context_window: None,
+            turn_start_session_tokens: None,
+            last_assistant_stop_reason: None,
+            last_assistant_error: None,
+            emitted_turn_error: false,
+        }
+    }
+
+    /// Updates the known model context window (e.g. from `get_state.model.contextWindow`).
+    pub fn set_context_window(&mut self, context_window: Option<u64>) {
+        if let Some(w) = context_window.filter(|&w| w > 0) {
+            self.known_context_window = Some(w);
+        }
+    }
+
+    /// Resets per-turn accumulators at the start of a new Braid turn.
+    pub fn begin_turn(&mut self, session_tokens_baseline: Option<PiSessionTokens>) {
+        self.completed_turn_input = 0;
+        self.completed_turn_output = 0;
+        self.completed_turn_cached = 0;
+        self.completed_turn_reasoning = 0;
+        self.saw_completed_usage = false;
+        self.inflight_usage = None;
+        self.last_assistant_stop_reason = None;
+        self.last_assistant_error = None;
+        self.emitted_turn_error = false;
+        if let Some(baseline) = session_tokens_baseline {
+            self.turn_start_session_tokens = Some(baseline);
+        }
+    }
+
+    /// Closes any still-open streaming text or thinking blocks in deterministic order.
+    pub fn finish_open_streams(&mut self) -> Vec<TaskEvent> {
+        let mut events = Vec::new();
+
+        let mut think_keys: Vec<usize> = self.open_thinking_items.keys().copied().collect();
+        think_keys.sort_unstable();
+        for idx in think_keys {
+            if let Some(item_id) = self.open_thinking_items.remove(&idx) {
+                self.closed_thinking_indices.insert(idx);
+                if self.streamed_thinking_indices.contains(&idx) {
+                    events.push(TaskEvent::ReasoningDone {
+                        item_id,
+                        duration_ms: None,
+                    });
+                }
+            }
+        }
+
+        let mut text_keys: Vec<usize> = self.open_text_items.keys().copied().collect();
+        text_keys.sort_unstable();
+        for idx in text_keys {
+            if let Some(item_id) = self.open_text_items.remove(&idx) {
+                self.closed_text_indices.insert(idx);
+                if self.streamed_text_indices.contains(&idx) {
+                    events.push(TaskEvent::MessageDone { item_id });
+                }
+            }
+        }
+
+        events
+    }
+
+    /// Maps an inbound Pi session event (excluding `agent_settled`, which is finalized
+    /// via [`Self::finalize_turn`]).
+    pub fn map_event(&mut self, event_type: &str, raw: &Value) -> Vec<TaskEvent> {
+        match event_type {
+            "message_start" => self.map_message_start(raw),
+            "message_update" => self.map_message_update(raw),
+            "message_end" => self.map_message_end(raw),
+            "tool_execution_start" => self.map_tool_execution_start(raw),
+            "tool_execution_update" => self.map_tool_execution_update(raw),
+            "tool_execution_end" => self.map_tool_execution_end(raw),
+            "auto_retry_start" => self.map_auto_retry_start(raw),
+            "auto_retry_end" => self.map_auto_retry_end(raw),
+            "compaction_start" => self.map_compaction_start(raw),
+            "compaction_end" => self.map_compaction_end(raw),
+            "extension_error" => self.map_extension_error(raw),
+            "session_info_changed" => self.map_session_info_changed(raw),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Maps an inbound `extension_ui_request` frame into fire-and-forget events,
+    /// an immediate cancellation reply (`input`/`editor`), or a Braid approval prompt
+    /// (`confirm`/`select`).
+    pub fn map_extension_ui_request(&self, req: &PiExtensionUiRequest) -> ExtensionUiOutcome {
+        match req.method.as_str() {
+            "notify" => {
+                let message = req
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                if message.is_empty() {
+                    return ExtensionUiOutcome::FireAndForget(Vec::new());
+                }
+                let level = match req.notify_type.as_deref() {
+                    Some("error") => NoticeLevel::Error,
+                    Some("warning") => NoticeLevel::Warning,
+                    _ => NoticeLevel::Info,
+                };
+                ExtensionUiOutcome::FireAndForget(vec![TaskEvent::Notice {
+                    level,
+                    message: message.to_string(),
+                }])
+            }
+            "setStatus" | "setWidget" | "setTitle" | "set_editor_text" => {
+                ExtensionUiOutcome::FireAndForget(Vec::new())
+            }
+            "confirm" => {
+                let request_id = Ulid::generate().to_string();
+                let title = req
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Pi 扩展确认")
+                    .to_string();
+                let detail = req
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let options = vec![
+                    PermissionOption {
+                        id: "confirm".into(),
+                        label: "确认".into(),
+                        kind: PermissionKind::AllowOnce,
+                    },
+                    PermissionOption {
+                        id: "cancel".into(),
+                        label: "取消".into(),
+                        kind: PermissionKind::RejectOnce,
+                    },
+                ];
+                ExtensionUiOutcome::PromptPermission {
+                    request_id: request_id.clone(),
+                    pending: PendingExtensionDialog {
+                        wire_id: req.id.clone(),
+                        kind: ExtensionDialogKind::Confirm,
+                    },
+                    events: vec![TaskEvent::PermissionRequested {
+                        request_id,
+                        item_id: None,
+                        title,
+                        detail,
+                        options,
+                    }],
+                }
+            }
+            "select" => {
+                let raw_options = req.options.clone().unwrap_or_default();
+                if raw_options.is_empty() {
+                    return ExtensionUiOutcome::ImmediateReply {
+                        reply: json!({
+                            "type": "extension_ui_response",
+                            "id": req.id,
+                            "cancelled": true,
+                        }),
+                        events: Vec::new(),
+                    };
+                }
+                let request_id = Ulid::generate().to_string();
+                let title = req
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Pi 扩展选择")
+                    .to_string();
+                let detail = req
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+
+                let mut options: Vec<PermissionOption> = raw_options
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, label)| PermissionOption {
+                        id: format!("opt:{idx}"),
+                        label: label.clone(),
+                        kind: classify_select_option_kind(label),
+                    })
+                    .collect();
+                if !options.iter().any(|o| {
+                    matches!(
+                        o.kind,
+                        PermissionKind::RejectOnce | PermissionKind::RejectAlways
+                    )
+                }) {
+                    options.push(PermissionOption {
+                        id: "cancel".into(),
+                        label: "取消".into(),
+                        kind: PermissionKind::RejectOnce,
+                    });
+                }
+
+                ExtensionUiOutcome::PromptPermission {
+                    request_id: request_id.clone(),
+                    pending: PendingExtensionDialog {
+                        wire_id: req.id.clone(),
+                        kind: ExtensionDialogKind::Select {
+                            options: raw_options,
+                        },
+                    },
+                    events: vec![TaskEvent::PermissionRequested {
+                        request_id,
+                        item_id: None,
+                        title,
+                        detail,
+                        options,
+                    }],
+                }
+            }
+            "input" | "editor" => {
+                let label = req
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(req.method.as_str());
+                ExtensionUiOutcome::ImmediateReply {
+                    reply: json!({
+                        "type": "extension_ui_response",
+                        "id": req.id,
+                        "cancelled": true,
+                    }),
+                    events: vec![TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "Pi 扩展请求了暂不支持的文本输入对话框（{label}），已自动取消以避免会话阻塞。"
+                        ),
+                    }],
+                }
+            }
+            _ => ExtensionUiOutcome::FireAndForget(Vec::new()),
+        }
+    }
+
+    /// Computes final closing events, optional [`TaskEvent::Error`], optional
+    /// [`TaskEvent::ContextUpdated`], and [`TaskEvent::TurnCompleted`] on `agent_settled`.
+    pub fn finalize_turn(
+        &mut self,
+        turn_id: TurnId,
+        aborted: bool,
+        cancel_requested: bool,
+        duration_ms: u64,
+        session_stats: Option<&PiSessionStatsData>,
+    ) -> Vec<TaskEvent> {
+        let mut events = self.finish_open_streams();
+
+        let stop_reason = if aborted || cancel_requested {
+            StopReason::Cancelled
+        } else {
+            match self.last_assistant_stop_reason.as_deref() {
+                Some("aborted") => StopReason::Cancelled,
+                Some("length") => StopReason::MaxTokens,
+                Some("error") => StopReason::Error,
+                _ => StopReason::EndTurn,
+            }
+        };
+
+        if stop_reason == StopReason::Error
+            && !self.emitted_turn_error
+            && let Some(err_msg) = self
+                .last_assistant_error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            self.emitted_turn_error = true;
+            events.push(TaskEvent::Error {
+                message: err_msg.to_string(),
+                recoverable: true,
+                raw: None,
+            });
+        }
+
+        let usage = self.compute_turn_usage(session_stats);
+
+        if let Some(ctx_event) = self.build_context_updated(session_stats, usage.as_ref()) {
+            events.push(ctx_event);
+        }
+
+        // Advance cumulative baseline for the next turn.
+        if let Some(tokens) = session_stats.and_then(|s| s.tokens.clone()) {
+            self.turn_start_session_tokens = Some(tokens);
+        }
+
+        events.push(TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason,
+            usage,
+            duration_ms,
+        });
+
+        self.reset_turn_ephemeral();
+        events
+    }
+
+    fn compute_turn_usage(&self, stats: Option<&PiSessionStatsData>) -> Option<TokenUsage> {
+        // 1. Prefer accumulated assistant message usage (`message_end` + any trailing `message_update`).
+        let mut input = self.completed_turn_input;
+        let mut output = self.completed_turn_output;
+        let mut cached = self.completed_turn_cached;
+        let mut reasoning = self.completed_turn_reasoning;
+        let mut have_usage = self.saw_completed_usage;
+
+        if let Some(inflight) = &self.inflight_usage {
+            let inflight_input = inflight
+                .input
+                .saturating_add(inflight.cache_read)
+                .saturating_add(inflight.cache_write);
+            if inflight_input > 0
+                || inflight.output > 0
+                || inflight.cache_read > 0
+                || inflight.reasoning.unwrap_or(0) > 0
+            {
+                input = input.saturating_add(inflight_input);
+                output = output.saturating_add(inflight.output);
+                cached = cached.saturating_add(inflight.cache_read);
+                reasoning = reasoning.saturating_add(inflight.reasoning.unwrap_or(0));
+                have_usage = true;
+            }
+        }
+
+        if have_usage && (input > 0 || output > 0 || cached > 0 || reasoning > 0) {
+            return Some(TokenUsage {
+                input,
+                output,
+                cached: (cached > 0).then_some(cached),
+                reasoning: (reasoning > 0).then_some(reasoning),
+            });
+        }
+
+        // 2. Fallback: delta from `get_session_stats.tokens` against the turn-start baseline.
+        let latest = stats?.tokens.as_ref()?;
+        let base = self
+            .turn_start_session_tokens
+            .as_ref()
+            .cloned()
+            .unwrap_or_default();
+
+        let delta_raw_in = latest.input.saturating_sub(base.input);
+        let delta_cache_read = latest.cache_read.saturating_sub(base.cache_read);
+        let delta_cache_write = latest.cache_write.saturating_sub(base.cache_write);
+        let delta_input = delta_raw_in
+            .saturating_add(delta_cache_read)
+            .saturating_add(delta_cache_write);
+        let delta_output = latest.output.saturating_sub(base.output);
+
+        if delta_input == 0 && delta_output == 0 && delta_cache_read == 0 {
+            return None;
+        }
+
+        Some(TokenUsage {
+            input: delta_input,
+            output: delta_output,
+            cached: (delta_cache_read > 0).then_some(delta_cache_read),
+            reasoning: None,
+        })
+    }
+
+    fn build_context_updated(
+        &mut self,
+        stats: Option<&PiSessionStatsData>,
+        last_usage: Option<&TokenUsage>,
+    ) -> Option<TaskEvent> {
+        if let Some(ctx) = stats.and_then(|s| s.context_usage.as_ref())
+            && let Some(window) = ctx.context_window.filter(|&w| w > 0)
+        {
+            self.known_context_window = Some(window);
+            if let Some(used_tokens) = ctx.tokens {
+                return Some(TaskEvent::ContextUpdated {
+                    used_tokens,
+                    context_window: window,
+                    instructions_tokens: None,
+                    last_usage: last_usage.cloned(),
+                });
+            }
+        }
+
+        let window = self.known_context_window?;
+        let usage = last_usage?;
+        let used_tokens = usage.input.saturating_add(usage.output);
+        if used_tokens == 0 {
+            return None;
+        }
+        Some(TaskEvent::ContextUpdated {
+            used_tokens,
+            context_window: window,
+            instructions_tokens: None,
+            last_usage: Some(usage.clone()),
+        })
+    }
+
+    fn reset_turn_ephemeral(&mut self) {
+        self.completed_turn_input = 0;
+        self.completed_turn_output = 0;
+        self.completed_turn_cached = 0;
+        self.completed_turn_reasoning = 0;
+        self.saw_completed_usage = false;
+        self.inflight_usage = None;
+        self.last_assistant_stop_reason = None;
+        self.last_assistant_error = None;
+        self.emitted_turn_error = false;
+        self.started_tools.clear();
+        self.tool_kinds.clear();
+        self.tool_names.clear();
+    }
+
+    fn next_text_item_id(&mut self, content_index: usize) -> String {
+        let seq = self.message_seq;
+        self.open_text_items
+            .entry(content_index)
+            .or_insert_with(|| format!("pi-msg-{seq}-{content_index}"))
+            .clone()
+    }
+
+    fn next_thinking_item_id(&mut self, content_index: usize) -> String {
+        let seq = self.message_seq;
+        self.open_thinking_items
+            .entry(content_index)
+            .or_insert_with(|| format!("pi-think-{seq}-{content_index}"))
+            .clone()
+    }
+
+    fn map_message_start(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let role = raw
+            .pointer("/message/role")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if role == "assistant" {
+            let events = self.finish_open_streams();
+            self.message_seq += 1;
+            self.streamed_text_indices.clear();
+            self.closed_text_indices.clear();
+            self.streamed_thinking_indices.clear();
+            self.closed_thinking_indices.clear();
+            self.inflight_usage = None;
+            return events;
+        }
+        Vec::new()
+    }
+
+    fn map_message_update(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        if let Some(usage_val) = raw.get("usage")
+            && let Ok(usage) = serde_json::from_value::<PiUsage>(usage_val.clone())
+        {
+            self.inflight_usage = Some(usage);
+        }
+
+        let Some(evt) = raw.get("assistantMessageEvent") else {
+            return Vec::new();
+        };
+        let Some(evt_type) = evt.get("type").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        let content_index = evt.get("contentIndex").and_then(Value::as_u64).unwrap_or(0) as usize;
+
+        match evt_type {
+            "text_start" => {
+                if self.message_seq == 0 {
+                    self.message_seq = 1;
+                }
+                let _ = self.next_text_item_id(content_index);
+                Vec::new()
+            }
+            "text_delta" => {
+                let delta = evt.get("delta").and_then(Value::as_str).unwrap_or("");
+                if delta.is_empty() {
+                    return Vec::new();
+                }
+                if self.message_seq == 0 {
+                    self.message_seq = 1;
+                }
+                let mut events = self.close_open_thinking();
+                let item_id = self.next_text_item_id(content_index);
+                self.streamed_text_indices.insert(content_index);
+                events.push(TaskEvent::MessageDelta {
+                    item_id,
+                    text: delta.to_string(),
+                });
+                events
+            }
+            "text_end" => {
+                let content = evt.get("content").and_then(Value::as_str).unwrap_or("");
+                let mut events = Vec::new();
+                let item_id = self
+                    .open_text_items
+                    .remove(&content_index)
+                    .unwrap_or_else(|| format!("pi-msg-{}-{content_index}", self.message_seq));
+                let already_streamed = self.streamed_text_indices.contains(&content_index);
+                if !already_streamed && !content.is_empty() {
+                    events.push(TaskEvent::MessageDelta {
+                        item_id: item_id.clone(),
+                        text: content.to_string(),
+                    });
+                    self.streamed_text_indices.insert(content_index);
+                }
+                if self.streamed_text_indices.contains(&content_index) {
+                    events.push(TaskEvent::MessageDone { item_id });
+                }
+                self.closed_text_indices.insert(content_index);
+                events
+            }
+            "thinking_start" => {
+                if self.message_seq == 0 {
+                    self.message_seq = 1;
+                }
+                let _ = self.next_thinking_item_id(content_index);
+                Vec::new()
+            }
+            "thinking_delta" => {
+                let delta = evt.get("delta").and_then(Value::as_str).unwrap_or("");
+                if delta.is_empty() {
+                    return Vec::new();
+                }
+                if self.message_seq == 0 {
+                    self.message_seq = 1;
+                }
+                let item_id = self.next_thinking_item_id(content_index);
+                self.streamed_thinking_indices.insert(content_index);
+                vec![TaskEvent::ReasoningDelta {
+                    item_id,
+                    text: delta.to_string(),
+                }]
+            }
+            "thinking_end" => {
+                let content = evt.get("content").and_then(Value::as_str).unwrap_or("");
+                let mut events = Vec::new();
+                let item_id = self
+                    .open_thinking_items
+                    .remove(&content_index)
+                    .unwrap_or_else(|| format!("pi-think-{}-{content_index}", self.message_seq));
+                let already_streamed = self.streamed_thinking_indices.contains(&content_index);
+                if !already_streamed && !content.is_empty() {
+                    events.push(TaskEvent::ReasoningDelta {
+                        item_id: item_id.clone(),
+                        text: content.to_string(),
+                    });
+                    self.streamed_thinking_indices.insert(content_index);
+                }
+                if self.streamed_thinking_indices.contains(&content_index) {
+                    events.push(TaskEvent::ReasoningDone {
+                        item_id,
+                        duration_ms: None,
+                    });
+                }
+                self.closed_thinking_indices.insert(content_index);
+                events
+            }
+            "toolcall_start" => {
+                let tool_id = evt
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let tool_name = evt
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool");
+                let Some(id) = tool_id else {
+                    return Vec::new();
+                };
+
+                let mut events = self.finish_open_streams();
+                let kind = classify_pi_tool_kind(tool_name);
+                self.tool_kinds.insert(id.to_string(), kind.clone());
+                self.tool_names
+                    .insert(id.to_string(), tool_name.to_string());
+                if self.started_tools.insert(id.to_string()) {
+                    events.push(TaskEvent::ToolCallStarted {
+                        item_id: id.to_string(),
+                        kind,
+                        title: format_tool_title(tool_name, None),
+                        input: None,
+                        locations: Vec::new(),
+                    });
+                }
+                events
+            }
+            "toolcall_end" => {
+                let Some(tc) = evt.get("toolCall") else {
+                    return Vec::new();
+                };
+                let tool_id = tc
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(id) = tool_id else {
+                    return Vec::new();
+                };
+                let tool_name = tc
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .or_else(|| self.tool_names.get(id).map(String::as_str))
+                    .unwrap_or("tool");
+                let args = tc.get("arguments").cloned();
+                let kind = classify_pi_tool_kind(tool_name);
+                let title = format_tool_title(tool_name, args.as_ref());
+                let locations = extract_tool_locations(args.as_ref());
+
+                self.tool_kinds.insert(id.to_string(), kind.clone());
+                self.tool_names
+                    .insert(id.to_string(), tool_name.to_string());
+
+                if self.started_tools.insert(id.to_string()) {
+                    let mut events = self.finish_open_streams();
+                    events.push(TaskEvent::ToolCallStarted {
+                        item_id: id.to_string(),
+                        kind,
+                        title,
+                        input: args,
+                        locations,
+                    });
+                    events
+                } else {
+                    vec![TaskEvent::ToolCallUpdated {
+                        item_id: id.to_string(),
+                        status: ToolStatus::InProgress,
+                        title: Some(title),
+                        output: None,
+                        locations: (!locations.is_empty()).then_some(locations),
+                    }]
+                }
+            }
+            "error" => {
+                if let Some(err_msg) = evt
+                    .pointer("/error/errorMessage")
+                    .and_then(Value::as_str)
+                    .or_else(|| evt.get("error").and_then(Value::as_str))
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    self.last_assistant_stop_reason = Some("error".to_string());
+                    self.last_assistant_error = Some(err_msg.to_string());
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn map_message_end(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(message) = raw.get("message") else {
+            return Vec::new();
+        };
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        if role != "assistant" {
+            return Vec::new();
+        }
+
+        let mut events = Vec::new();
+
+        // Emit any content blocks that were not delivered via streaming deltas.
+        if let Some(blocks) = message.get("content").and_then(Value::as_array) {
+            if self.message_seq == 0 {
+                self.message_seq = 1;
+            }
+            for (idx, block) in blocks.iter().enumerate() {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("thinking") => {
+                        if !self.streamed_thinking_indices.contains(&idx)
+                            && !self.closed_thinking_indices.contains(&idx)
+                            && let Some(text) = block
+                                .get("thinking")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        {
+                            let item_id = self.next_thinking_item_id(idx);
+                            self.streamed_thinking_indices.insert(idx);
+                            events.push(TaskEvent::ReasoningDelta {
+                                item_id: item_id.clone(),
+                                text: text.to_string(),
+                            });
+                            self.open_thinking_items.remove(&idx);
+                            self.closed_thinking_indices.insert(idx);
+                            events.push(TaskEvent::ReasoningDone {
+                                item_id,
+                                duration_ms: None,
+                            });
+                        }
+                    }
+                    Some("text") => {
+                        if !self.streamed_text_indices.contains(&idx)
+                            && !self.closed_text_indices.contains(&idx)
+                            && let Some(text) = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                        {
+                            let item_id = self.next_text_item_id(idx);
+                            self.streamed_text_indices.insert(idx);
+                            events.push(TaskEvent::MessageDelta {
+                                item_id: item_id.clone(),
+                                text: text.to_string(),
+                            });
+                            self.open_text_items.remove(&idx);
+                            self.closed_text_indices.insert(idx);
+                            events.push(TaskEvent::MessageDone { item_id });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        events.extend(self.finish_open_streams());
+
+        // Accumulate authoritative assistant message usage into this turn's totals.
+        if let Some(usage_val) = message.get("usage")
+            && let Ok(usage) = serde_json::from_value::<PiUsage>(usage_val.clone())
+        {
+            let msg_input = usage
+                .input
+                .saturating_add(usage.cache_read)
+                .saturating_add(usage.cache_write);
+            if msg_input > 0
+                || usage.output > 0
+                || usage.cache_read > 0
+                || usage.reasoning.unwrap_or(0) > 0
+            {
+                self.completed_turn_input = self.completed_turn_input.saturating_add(msg_input);
+                self.completed_turn_output =
+                    self.completed_turn_output.saturating_add(usage.output);
+                self.completed_turn_cached =
+                    self.completed_turn_cached.saturating_add(usage.cache_read);
+                self.completed_turn_reasoning = self
+                    .completed_turn_reasoning
+                    .saturating_add(usage.reasoning.unwrap_or(0));
+                self.saw_completed_usage = true;
+            }
+            self.inflight_usage = None;
+        }
+
+        if let Some(stop_reason) = message.get("stopReason").and_then(Value::as_str) {
+            self.last_assistant_stop_reason = Some(stop_reason.to_string());
+        }
+        if let Some(err_msg) = message
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            self.last_assistant_error = Some(err_msg.to_string());
+        }
+
+        events
+    }
+
+    fn map_tool_execution_start(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(tool_id) = raw
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let tool_name = raw
+            .get("toolName")
+            .and_then(Value::as_str)
+            .or_else(|| self.tool_names.get(tool_id).map(String::as_str))
+            .unwrap_or("tool");
+        let args = raw.get("args").cloned();
+        let kind = classify_pi_tool_kind(tool_name);
+        let title = format_tool_title(tool_name, args.as_ref());
+        let locations = extract_tool_locations(args.as_ref());
+
+        self.tool_kinds.insert(tool_id.to_string(), kind.clone());
+        self.tool_names
+            .insert(tool_id.to_string(), tool_name.to_string());
+
+        if self.started_tools.insert(tool_id.to_string()) {
+            let mut events = self.finish_open_streams();
+            events.push(TaskEvent::ToolCallStarted {
+                item_id: tool_id.to_string(),
+                kind,
+                title,
+                input: args,
+                locations,
+            });
+            events
+        } else {
+            vec![TaskEvent::ToolCallUpdated {
+                item_id: tool_id.to_string(),
+                status: ToolStatus::InProgress,
+                title: Some(title),
+                output: None,
+                locations: (!locations.is_empty()).then_some(locations),
+            }]
+        }
+    }
+
+    fn map_tool_execution_update(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(tool_id) = raw
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let tool_name = raw
+            .get("toolName")
+            .and_then(Value::as_str)
+            .or_else(|| self.tool_names.get(tool_id).map(String::as_str))
+            .unwrap_or("tool");
+        let kind = self
+            .tool_kinds
+            .entry(tool_id.to_string())
+            .or_insert_with(|| classify_pi_tool_kind(tool_name))
+            .clone();
+
+        let partial = raw.get("partialResult");
+        let text = partial.and_then(extract_tool_result_text);
+        let output = text.map(|s| build_tool_output(&kind, s, None));
+
+        if output.is_none() {
+            return Vec::new();
+        }
+
+        vec![TaskEvent::ToolCallUpdated {
+            item_id: tool_id.to_string(),
+            status: ToolStatus::InProgress,
+            title: None,
+            output,
+            locations: None,
+        }]
+    }
+
+    fn map_tool_execution_end(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(tool_id) = raw
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let tool_name = raw
+            .get("toolName")
+            .and_then(Value::as_str)
+            .or_else(|| self.tool_names.get(tool_id).map(String::as_str))
+            .unwrap_or("tool");
+        let kind = self
+            .tool_kinds
+            .entry(tool_id.to_string())
+            .or_insert_with(|| classify_pi_tool_kind(tool_name))
+            .clone();
+        let is_error = raw.get("isError").and_then(Value::as_bool).unwrap_or(false);
+
+        let result_val = raw.get("result");
+        let exit_code = result_val
+            .and_then(|r| {
+                r.pointer("/details/exitCode")
+                    .or_else(|| r.get("exitCode"))
+                    .and_then(Value::as_i64)
+            })
+            .and_then(|c| i32::try_from(c).ok());
+        let output = result_val
+            .and_then(extract_tool_result_text)
+            .map(|s| build_tool_output(&kind, s, exit_code));
+
+        vec![TaskEvent::ToolCallUpdated {
+            item_id: tool_id.to_string(),
+            status: if is_error {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Completed
+            },
+            title: None,
+            output,
+            locations: None,
+        }]
+    }
+
+    fn map_auto_retry_start(&self, raw: &Value) -> Vec<TaskEvent> {
+        let attempt = raw.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+        let max_attempts = raw.get("maxAttempts").and_then(Value::as_u64).unwrap_or(1);
+        let err_msg = raw
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .unwrap_or("临时错误");
+        vec![TaskEvent::Notice {
+            level: NoticeLevel::Warning,
+            message: format!(
+                "Pi 遇到临时错误，正在第 {attempt}/{max_attempts} 次自动重试：{err_msg}"
+            ),
+        }]
+    }
+
+    fn map_auto_retry_end(&self, raw: &Value) -> Vec<TaskEvent> {
+        let success = raw.get("success").and_then(Value::as_bool).unwrap_or(true);
+        if success {
+            return Vec::new();
+        }
+        let final_error = raw
+            .get("finalError")
+            .and_then(Value::as_str)
+            .unwrap_or("重试次数已耗尽");
+        vec![TaskEvent::Notice {
+            level: NoticeLevel::Error,
+            message: format!("Pi 自动重试失败：{final_error}"),
+        }]
+    }
+
+    fn map_compaction_start(&self, raw: &Value) -> Vec<TaskEvent> {
+        let reason = match raw.get("reason").and_then(Value::as_str) {
+            Some("overflow") => "上下文超限，正在自动压缩…",
+            Some("manual") => "正在压缩会话上下文…",
+            _ => "正在自动压缩会话上下文…",
+        };
+        vec![TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message: format!("Pi {reason}"),
+        }]
+    }
+
+    fn map_compaction_end(&self, raw: &Value) -> Vec<TaskEvent> {
+        let aborted = raw.get("aborted").and_then(Value::as_bool).unwrap_or(false);
+        if aborted {
+            return vec![TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: "Pi 上下文压缩已取消。".into(),
+            }];
+        }
+        if let Some(err_msg) = raw
+            .get("errorMessage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return vec![TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: format!("Pi 上下文压缩失败：{err_msg}"),
+            }];
+        }
+        let tokens_before = raw.pointer("/result/tokensBefore").and_then(Value::as_u64);
+        let message = match tokens_before {
+            Some(tokens) => format!("Pi 上下文压缩完成（压缩前 {tokens} tokens）。"),
+            None => "Pi 上下文压缩完成。".into(),
+        };
+        vec![TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message,
+        }]
+    }
+
+    fn map_extension_error(&self, raw: &Value) -> Vec<TaskEvent> {
+        let event = raw
+            .get("event")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let error = raw
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error");
+        vec![TaskEvent::Notice {
+            level: NoticeLevel::Warning,
+            message: format!("Pi 扩展异常（{event}）：{error}"),
+        }]
+    }
+
+    fn map_session_info_changed(&self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(name) = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        vec![TaskEvent::TitleSuggested {
+            title: name.to_string(),
+        }]
+    }
+
+    fn close_open_thinking(&mut self) -> Vec<TaskEvent> {
+        let mut events = Vec::new();
+        let mut keys: Vec<usize> = self.open_thinking_items.keys().copied().collect();
+        keys.sort_unstable();
+        for idx in keys {
+            if let Some(item_id) = self.open_thinking_items.remove(&idx) {
+                self.closed_thinking_indices.insert(idx);
+                if self.streamed_thinking_indices.contains(&idx) {
+                    events.push(TaskEvent::ReasoningDone {
+                        item_id,
+                        duration_ms: None,
+                    });
+                }
+            }
+        }
+        events
+    }
+}
+
+fn classify_select_option_kind(label: &str) -> PermissionKind {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.contains("always") || lower.contains("总是") {
+        PermissionKind::AllowAlways
+    } else if lower.contains("block")
+        || lower.contains("deny")
+        || lower.contains("reject")
+        || lower.contains("cancel")
+        || lower == "no"
+        || lower.contains("拒绝")
+        || lower.contains("取消")
+        || lower.contains("阻止")
+    {
+        PermissionKind::RejectOnce
+    } else {
+        PermissionKind::AllowOnce
+    }
+}
+
+fn format_tool_title(tool_name: &str, args: Option<&Value>) -> String {
+    let Some(obj) = args.and_then(Value::as_object) else {
+        return tool_name.to_string();
+    };
+    let preview = match tool_name.to_ascii_lowercase().as_str() {
+        "bash" | "powershell" => obj.get("command").and_then(Value::as_str),
+        "read" | "edit" | "write" | "ls" => obj
+            .get("path")
+            .or_else(|| obj.get("file_path"))
+            .or_else(|| obj.get("filePath"))
+            .and_then(Value::as_str),
+        "grep" | "find" => obj
+            .get("pattern")
+            .or_else(|| obj.get("query"))
+            .or_else(|| obj.get("path"))
+            .and_then(Value::as_str),
+        _ => obj
+            .get("path")
+            .or_else(|| obj.get("command"))
+            .and_then(Value::as_str),
+    };
+    match preview.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) => format!("{tool_name} {}", truncate_chars(detail, 120)),
+        None => tool_name.to_string(),
+    }
+}
+
+fn extract_tool_locations(args: Option<&Value>) -> Vec<FileLocation> {
+    let Some(obj) = args.and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let path = obj
+        .get("path")
+        .or_else(|| obj.get("file_path"))
+        .or_else(|| obj.get("filePath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let line = obj
+        .get("offset")
+        .or_else(|| obj.get("line"))
+        .or_else(|| obj.get("start_line"))
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+    vec![FileLocation {
+        path: path.to_string(),
+        line,
+    }]
+}
+
+fn extract_tool_result_text(result: &Value) -> Option<String> {
+    if let Some(s) = result.as_str() {
+        return (!s.is_empty()).then(|| bound_utf8(s, MAX_TOOL_OUTPUT_BYTES));
+    }
+    let blocks = result.get("content").and_then(Value::as_array)?;
+    let mut parts = Vec::new();
+    for block in blocks {
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            parts.push(text);
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join("\n");
+    (!joined.is_empty()).then(|| bound_utf8(&joined, MAX_TOOL_OUTPUT_BYTES))
+}
+
+fn build_tool_output(kind: &ToolKind, text: String, exit_code: Option<i32>) -> ToolOutput {
+    if *kind == ToolKind::Execute {
+        ToolOutput::Terminal {
+            output: text,
+            exit_code,
+        }
+    } else {
+        ToolOutput::Text { text }
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let single_line = s.replace(['\r', '\n'], " ");
+    let mut out = String::new();
+    for (idx, ch) in single_line.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn bound_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = s[..end].to_string();
+    out.push_str("\n...[truncated]");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PiContextUsage;
+
+    #[test]
+    fn formats_prompt_blocks_without_reading_file_refs() {
+        let payload = content_blocks_to_pi_prompt(&[
+            ContentBlock::Text {
+                text: "Check this file".into(),
+            },
+            ContentBlock::FileRef {
+                path: "/nonexistent/secret/file.rs".into(),
+                range: Some((10, 25)),
+            },
+            ContentBlock::FileRef {
+                path: "README.md".into(),
+                range: None,
+            },
+            ContentBlock::Image {
+                mime_type: "image/png".into(),
+                data_base64: "AQID".into(),
+            },
+        ]);
+
+        assert_eq!(
+            payload.message,
+            "Check this file\n@/nonexistent/secret/file.rs:10-25\n@README.md"
+        );
+        assert_eq!(
+            payload.images,
+            vec![json!({
+                "type": "image",
+                "data": "AQID",
+                "mimeType": "image/png",
+            })]
+        );
+    }
+
+    #[test]
+    fn classifies_pi_tools_accurately() {
+        assert_eq!(classify_pi_tool_kind("read"), ToolKind::Read);
+        assert_eq!(classify_pi_tool_kind("grep"), ToolKind::Read);
+        assert_eq!(classify_pi_tool_kind("find"), ToolKind::Read);
+        assert_eq!(classify_pi_tool_kind("ls"), ToolKind::Read);
+        assert_eq!(classify_pi_tool_kind("edit"), ToolKind::Edit);
+        assert_eq!(classify_pi_tool_kind("write"), ToolKind::Edit);
+        assert_eq!(classify_pi_tool_kind("bash"), ToolKind::Execute);
+        assert_eq!(classify_pi_tool_kind("powershell"), ToolKind::Execute);
+        assert_eq!(classify_pi_tool_kind("mcp__db__query"), ToolKind::Mcp);
+        assert_eq!(classify_pi_tool_kind("custom_tool"), ToolKind::Other);
+    }
+
+    #[test]
+    fn replays_thinking_text_streaming_tool_output_and_usage_stats() {
+        let mut mapper = PiMapper::new();
+        mapper.set_context_window(Some(200_000));
+        mapper.begin_turn(None);
+
+        assert!(
+            mapper
+                .map_event("message_start", &json!({"message": {"role": "assistant"}}))
+                .is_empty()
+        );
+
+        let r1 = mapper.map_event(
+            "message_update",
+            &json!({
+                "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "Step 1"}
+            }),
+        );
+        assert!(matches!(
+            &r1[..],
+            [TaskEvent::ReasoningDelta { text, .. }] if text == "Step 1"
+        ));
+
+        let r2 = mapper.map_event(
+            "message_update",
+            &json!({
+                "assistantMessageEvent": {"type": "thinking_end", "contentIndex": 0, "content": "Step 1"}
+            }),
+        );
+        assert!(matches!(&r2[..], [TaskEvent::ReasoningDone { .. }]));
+
+        let t1 = mapper.map_event(
+            "message_update",
+            &json!({
+                "assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 1, "id": "call_1", "toolName": "bash"}
+            }),
+        );
+        assert!(matches!(
+            &t1[..],
+            [TaskEvent::ToolCallStarted { item_id, kind: ToolKind::Execute, .. }] if item_id == "call_1"
+        ));
+
+        let t2 = mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "call_1",
+                "toolName": "bash",
+                "args": {"command": "cargo test"}
+            }),
+        );
+        assert!(matches!(
+            &t2[..],
+            [TaskEvent::ToolCallUpdated { item_id, status: ToolStatus::InProgress, title: Some(title), .. }]
+                if item_id == "call_1" && title.contains("cargo test")
+        ));
+
+        let t3 = mapper.map_event(
+            "tool_execution_update",
+            &json!({
+                "toolCallId": "call_1",
+                "toolName": "bash",
+                "partialResult": {"content": [{"type": "text", "text": "running 1/3\n"}]}
+            }),
+        );
+        assert!(matches!(
+            &t3[..],
+            [TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::InProgress,
+                output: Some(ToolOutput::Terminal { output, exit_code: None }),
+                ..
+            }] if item_id == "call_1" && output == "running 1/3\n"
+        ));
+
+        let t4 = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "call_1",
+                "toolName": "bash",
+                "isError": true,
+                "result": {"content": [{"type": "text", "text": "failed"}], "details": {"exitCode": 1}}
+            }),
+        );
+        assert!(matches!(
+            &t4[..],
+            [TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Failed,
+                output: Some(ToolOutput::Terminal { output, exit_code: Some(1) }),
+                ..
+            }] if item_id == "call_1" && output == "failed"
+        ));
+
+        let m1 = mapper.map_event(
+            "message_update",
+            &json!({
+                "usage": {"input": 1000, "output": 50, "cacheRead": 500, "cacheWrite": 100, "totalTokens": 1650},
+                "assistantMessageEvent": {"type": "text_delta", "contentIndex": 2, "delta": "All done."}
+            }),
+        );
+        assert!(matches!(
+            &m1[..],
+            [TaskEvent::MessageDelta { text, .. }] if text == "All done."
+        ));
+
+        let stats = PiSessionStatsData {
+            session_file: Some("/tmp/s.jsonl".into()),
+            session_id: Some("s1".into()),
+            tokens: Some(PiSessionTokens {
+                input: 1000,
+                output: 50,
+                cache_read: 500,
+                cache_write: 100,
+                total: 1650,
+            }),
+            context_usage: Some(PiContextUsage {
+                tokens: Some(1650),
+                context_window: Some(200_000),
+                percent: Some(0.825),
+            }),
+        };
+
+        // Leave text stream unclosed so finalize_turn proves it flushes open streams first!
+        let done = mapper.finalize_turn("turn-1".into(), false, false, 320, Some(&stats));
+        assert!(matches!(&done[0], TaskEvent::MessageDone { .. }));
+        assert!(matches!(
+            &done[1],
+            TaskEvent::ContextUpdated {
+                used_tokens: 1650,
+                context_window: 200_000,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &done[2],
+            TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                usage: Some(TokenUsage {
+                    input: 1600,
+                    output: 50,
+                    cached: Some(500),
+                    reasoning: None,
+                }),
+                duration_ms: 320,
+            } if turn_id == "turn-1"
+        ));
+    }
+
+    #[test]
+    fn maps_extension_ui_confirm_select_notify_and_cancels_input_editor() {
+        let mapper = PiMapper::new();
+
+        // confirm -> PermissionRequested + confirmed true/false replies
+        let confirm_req = PiExtensionUiRequest {
+            id: "ui-1".into(),
+            method: "confirm".into(),
+            title: Some("Clear session?".into()),
+            message: Some("All messages will be lost.".into()),
+            ..Default::default()
+        };
+        match mapper.map_extension_ui_request(&confirm_req) {
+            ExtensionUiOutcome::PromptPermission {
+                pending, events, ..
+            } => {
+                assert!(matches!(
+                    &events[..],
+                    [TaskEvent::PermissionRequested { title, detail: Some(detail), options, .. }]
+                        if title == "Clear session?" && detail == "All messages will be lost." && options.len() == 2
+                ));
+                assert_eq!(
+                    pending.build_reply("confirm"),
+                    json!({"type": "extension_ui_response", "id": "ui-1", "confirmed": true})
+                );
+                assert_eq!(
+                    pending.build_reply("cancel"),
+                    json!({"type": "extension_ui_response", "id": "ui-1", "confirmed": false})
+                );
+            }
+            other => panic!("unexpected confirm outcome: {other:?}"),
+        }
+
+        // select -> PermissionRequested + exact option value reply
+        let select_req = PiExtensionUiRequest {
+            id: "ui-2".into(),
+            method: "select".into(),
+            title: Some("Allow dangerous command?".into()),
+            options: Some(vec!["Allow".into(), "Block".into()]),
+            ..Default::default()
+        };
+        match mapper.map_extension_ui_request(&select_req) {
+            ExtensionUiOutcome::PromptPermission {
+                pending, events, ..
+            } => {
+                assert!(matches!(
+                    &events[..],
+                    [TaskEvent::PermissionRequested { options, .. }] if options.len() == 2
+                ));
+                assert_eq!(
+                    pending.build_reply("opt:0"),
+                    json!({"type": "extension_ui_response", "id": "ui-2", "value": "Allow"})
+                );
+                assert_eq!(
+                    pending.build_reply("opt:1"),
+                    json!({"type": "extension_ui_response", "id": "ui-2", "value": "Block"})
+                );
+            }
+            other => panic!("unexpected select outcome: {other:?}"),
+        }
+
+        // input & editor -> immediate cancelled: true + Warning Notice
+        for method in ["input", "editor"] {
+            let req = PiExtensionUiRequest {
+                id: format!("ui-{method}"),
+                method: method.into(),
+                title: Some("Enter text".into()),
+                ..Default::default()
+            };
+            match mapper.map_extension_ui_request(&req) {
+                ExtensionUiOutcome::ImmediateReply { reply, events } => {
+                    assert_eq!(
+                        reply,
+                        json!({"type": "extension_ui_response", "id": format!("ui-{method}"), "cancelled": true})
+                    );
+                    assert!(matches!(
+                        &events[..],
+                        [TaskEvent::Notice {
+                            level: NoticeLevel::Warning,
+                            ..
+                        }]
+                    ));
+                }
+                other => panic!("unexpected {method} outcome: {other:?}"),
+            }
+        }
+
+        // notify -> Notice, setStatus -> empty fire-and-forget
+        let notify = PiExtensionUiRequest {
+            id: "ui-n".into(),
+            method: "notify".into(),
+            message: Some("Blocked".into()),
+            notify_type: Some("warning".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            mapper.map_extension_ui_request(&notify),
+            ExtensionUiOutcome::FireAndForget(events)
+                if matches!(&events[..], [TaskEvent::Notice { level: NoticeLevel::Warning, message }] if message == "Blocked")
+        ));
+
+        let status = PiExtensionUiRequest {
+            id: "ui-s".into(),
+            method: "setStatus".into(),
+            status_key: Some("ext".into()),
+            status_text: Some("Ready".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            mapper.map_extension_ui_request(&status),
+            ExtensionUiOutcome::FireAndForget(events) if events.is_empty()
+        ));
+    }
+
+    #[test]
+    fn maps_aborted_turn_and_retry_compaction_extension_error_notices() {
+        let mut mapper = PiMapper::new();
+        mapper.begin_turn(None);
+
+        let retry = mapper.map_event(
+            "auto_retry_start",
+            &json!({"attempt": 1, "maxAttempts": 3, "errorMessage": "529 overloaded"}),
+        );
+        assert!(matches!(
+            &retry[..],
+            [TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                ..
+            }]
+        ));
+
+        let compact_s = mapper.map_event("compaction_start", &json!({"reason": "overflow"}));
+        assert!(matches!(
+            &compact_s[..],
+            [TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                ..
+            }]
+        ));
+
+        let compact_e = mapper.map_event(
+            "compaction_end",
+            &json!({"aborted": false, "result": {"tokensBefore": 120000}}),
+        );
+        assert!(matches!(
+            &compact_e[..],
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }] if message.contains("120000")
+        ));
+
+        let ext_err = mapper.map_event(
+            "extension_error",
+            &json!({"event": "tool_call", "error": "boom"}),
+        );
+        assert!(matches!(
+            &ext_err[..],
+            [TaskEvent::Notice { level: NoticeLevel::Warning, message }] if message.contains("boom")
+        ));
+
+        let done = mapper.finalize_turn("t-cancel".into(), true, false, 42, None);
+        assert!(matches!(
+            &done[..],
+            [TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::Cancelled,
+                ..
+            }] if turn_id == "t-cancel"
+        ));
+    }
+}

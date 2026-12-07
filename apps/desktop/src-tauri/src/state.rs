@@ -26,6 +26,9 @@ use braid_provider_codex::{
     CodexConfig, CodexProvider, PROVIDER_ID as CODEX_PROVIDER_ID, codex_provider_with_config,
 };
 use braid_provider_mock::MockProvider;
+use braid_provider_pi::{
+    PROVIDER_ID as PI_PROVIDER_ID, PiConfig, PiProvider, pi_provider_with_config,
+};
 use braid_store::Store;
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -43,6 +46,7 @@ pub(crate) struct AppState {
     core: Arc<BraidCore>,
     agy_provider: Arc<AgyProvider>,
     codex_provider: Arc<CodexProvider>,
+    pi_provider: Arc<PiProvider>,
     provider_config_write: Mutex<()>,
     ssh_routing: RwLock<()>,
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
@@ -198,13 +202,18 @@ impl AppState {
         };
         let codex_provider = Arc::new(codex_provider_with_config(codex_cfg, codex_pool_cfg));
 
+        let pi_config = load_provider_config(&store, PI_PROVIDER_ID).await?;
+        let pi_provider = Arc::new(pi_provider_with_config(to_pi_settings(&pi_config)));
+
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&pi_provider) as Arc<dyn Provider>);
         core.set_provider_enabled(AGY_PROVIDER_ID, agy_config.enabled);
         core.set_provider_enabled(CODEX_PROVIDER_ID, codex_config.enabled);
+        core.set_provider_enabled(PI_PROVIDER_ID, pi_config.enabled);
 
-        let mut registered_providers = vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID];
+        let mut registered_providers = vec![AGY_PROVIDER_ID, CODEX_PROVIDER_ID, PI_PROVIDER_ID];
         if should_register_mock(&store).await {
             let mock = Arc::new(MockProvider::new());
             core.register_provider(mock as Arc<dyn Provider>);
@@ -251,6 +260,7 @@ impl AppState {
             core,
             agy_provider,
             codex_provider,
+            pi_provider,
             provider_config_write: Mutex::new(()),
             ssh_routing: RwLock::new(()),
             ssh_providers: Mutex::new(ssh_providers),
@@ -355,6 +365,7 @@ impl AppState {
         enum LiveTarget {
             LocalAgy,
             LocalCodex,
+            LocalPi,
             RemoteAgy {
                 provider: Arc<AgyProvider>,
                 ssh: Ssh,
@@ -378,6 +389,8 @@ impl AppState {
             LiveTarget::LocalAgy
         } else if id == CODEX_PROVIDER_ID {
             LiveTarget::LocalCodex
+        } else if id == PI_PROVIDER_ID {
+            LiveTarget::LocalPi
         } else if let Some((host_id, kind)) = parse_remote_provider_id(id) {
             let remote_entry = {
                 let providers = self.ssh_providers.lock().await;
@@ -497,6 +510,17 @@ impl AppState {
                         "Applied updated provider_configs to CodexProvider"
                     );
                 }
+                LiveTarget::LocalPi => {
+                    self.pi_provider.set_config(to_pi_settings(&sanitized));
+                    self.core
+                        .register_provider(Arc::clone(&self.pi_provider) as Arc<dyn Provider>);
+                    info!(
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to PiProvider"
+                    );
+                }
                 LiveTarget::RemoteAgy { provider, ssh, .. } => {
                     let (flavor_cfg, pool_mode) = to_remote_agy_settings(
                         &sanitized,
@@ -553,6 +577,13 @@ impl AppState {
                     Ok(true) => {}
                     Err(err) => {
                         warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                    }
+                },
+                LiveTarget::LocalPi => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.pi_provider.shutdown_all().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether Pi provider is idle")
                     }
                 },
                 LiveTarget::RemoteAgy { provider, .. } => {
@@ -613,6 +644,7 @@ impl AppState {
         let providers = self.core.provider_list().await?;
         let agy_cfg = self.provider_config_get(AGY_PROVIDER_ID).await?;
         let codex_cfg = self.provider_config_get(CODEX_PROVIDER_ID).await?;
+        let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
 
         let log_files = list_log_filenames(&logs_dir);
         let now = SystemTime::now();
@@ -648,6 +680,12 @@ impl AppState {
                 "hasCustomExecutable": codex_cfg.executable.is_some(),
                 "extraArgCount": codex_cfg.extra_args.len(),
                 "envEntryCount": codex_cfg.env.len(),
+            },
+            "piConfigSummary": {
+                "processMode": pi_cfg.process_mode,
+                "hasCustomExecutable": pi_cfg.executable.is_some(),
+                "extraArgCount": pi_cfg.extra_args.len(),
+                "envEntryCount": pi_cfg.env.len(),
             },
             "logFiles": log_files,
         });
@@ -705,6 +743,7 @@ impl AppState {
             tokio::join!(
                 self.agy_provider.shutdown_pool(),
                 self.codex_provider.shutdown_pool(),
+                self.pi_provider.shutdown_all(),
                 async {
                     let providers = self.ssh_providers.lock().await;
                     let mut drains = tokio::task::JoinSet::new();
@@ -866,6 +905,27 @@ pub(crate) fn to_codex_settings(config: &ProviderConfig) -> (CodexConfig, CodexP
         ProviderProcessMode::PerTask => CodexProcessMode::PerTask,
     };
     (codex, mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into [`PiConfig`].
+pub(crate) fn to_pi_settings(config: &ProviderConfig) -> PiConfig {
+    let mut pi = PiConfig::new();
+    if let Some(exe) = &config.executable {
+        pi = pi.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        pi = pi.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        pi = pi.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+    pi
 }
 
 async fn load_provider_config(store: &Store, provider_id: &str) -> Result<ProviderConfig> {
@@ -1201,6 +1261,36 @@ mod tests {
         assert_eq!(parsed["agyConfigSummary"]["processMode"], "perTask");
         assert_eq!(parsed["agyConfigSummary"]["hasCustomExecutable"], true);
         assert_eq!(parsed["agyConfigSummary"]["envEntryCount"], 1);
+        assert!(parsed["piConfigSummary"].is_object());
+        assert!(state.core().registry().get(PI_PROVIDER_ID).is_ok());
+
+        // Verify PiProvider hot-updates runtime configuration via provider_config_set.
+        let fake_pi_exe = data_dir.path().join("missing-pi").join("pi.cmd");
+        let saved_pi = state
+            .provider_config_set(
+                PI_PROVIDER_ID,
+                ProviderConfig {
+                    executable: Some(format!("  {}  ", fake_pi_exe.display())),
+                    extra_args: vec!["--offline".into()],
+                    env: vec![ProviderEnvEntry {
+                        key: "PI_TEST_FLAG".into(),
+                        value: "1".into(),
+                    }],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved_pi.executable.as_deref(),
+            Some(fake_pi_exe.to_string_lossy().as_ref())
+        );
+        let live_pi_cfg = state.pi_provider.config();
+        assert_eq!(live_pi_cfg.executable, Some(fake_pi_exe));
+        assert_eq!(live_pi_cfg.extra_args, vec!["--offline"]);
+        assert_eq!(live_pi_cfg.env, vec![("PI_TEST_FLAG".into(), "1".into())]);
+        let pi_probe = state.core().provider_probe(PI_PROVIDER_ID).await.unwrap();
+        assert_eq!(pi_probe.status, ProviderStatus::NotInstalled);
 
         // Verify MockProvider is registered in debug builds and works through BraidCore.
         if cfg!(debug_assertions) {

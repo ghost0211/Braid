@@ -1,0 +1,642 @@
+//! Offline end-to-end integration tests for `braid-provider-pi` using `fake_pi`.
+//!
+//! Zero dependency on a real `pi` CLI installation. Verifies:
+//! - Probe (Ready / NotLoggedIn / NotInstalled) with async startup `extension_ui_request` interleaving
+//! - `--no-session` enforced for probe/list_models/list_commands and omitted for real sessions
+//! - Multi-provider model IDs containing `/` (`agy-router/codex/gpt-6-luna`) and `thinkingLevelMap`
+//! - Full streaming turn (thinking, bash tool partialResult, U+2028 text, images, `@path` FileRef, usage & context stats)
+//! - Extension UI dialogs (`confirm`, `select`, and safe auto-cancel for `input`)
+//! - Extension `disposition: "handled"` immediate turn completion
+//! - `cancel()` (`clear_queue` + `abort` -> `StopReason::Cancelled`)
+//! - Session persistence, `--session` resume, native `clone` fork, and `set_mode("read-only")`
+//! - Windows 8.3 short-path compatibility & 0 lingering child/grandchild processes after shutdown
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
+use braid_protocol::{
+    ApprovalPolicy, ContentBlock, Effort, NoticeLevel, ProviderStatus, StopReason, TaskEvent,
+    TokenUsage, ToolKind, ToolOutput, ToolStatus,
+};
+use braid_provider_pi::PiProvider;
+use braid_provider_pi::launch::PiConfig;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+fn fake_pi_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fake_pi"))
+}
+
+fn make_spec(task_id: &str, cwd: &Path, raw_log_path: PathBuf) -> SessionSpec {
+    SessionSpec {
+        task_id: task_id.into(),
+        cwd: cwd.to_path_buf(),
+        model: None,
+        mode: None,
+        effort: None,
+        approval_policy: ApprovalPolicy::Ask,
+        extra_args: Vec::new(),
+        env: Vec::new(),
+        raw_log_path,
+    }
+}
+
+async fn recv_until(
+    rx: &mut mpsc::UnboundedReceiver<SinkMessage>,
+    mut predicate: impl FnMut(&TaskEvent) -> bool,
+) -> Vec<SinkMessage> {
+    let mut collected = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            !rem.is_zero(),
+            "timed out waiting for expected event; saw: {collected:?}"
+        );
+        let msg = tokio::time::timeout(rem, rx.recv())
+            .await
+            .expect("recv timeout")
+            .expect("sink channel closed unexpectedly");
+        let matched = predicate(&msg.event);
+        collected.push(msg);
+        if matched {
+            return collected;
+        }
+    }
+}
+
+#[tokio::test]
+async fn probe_models_and_commands_use_no_session_and_survive_async_ui_interleaving() {
+    let dir = tempfile::tempdir().unwrap();
+    let args_log = dir.path().join("invocations.jsonl");
+
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![(
+            "FAKE_PI_ARGS_LOG".into(),
+            args_log.to_string_lossy().into_owned(),
+        )]);
+    let provider = PiProvider::with_config(cfg);
+
+    let info = provider.probe().await;
+    assert_eq!(info.id, "pi");
+    assert_eq!(info.display_name, "Pi");
+    assert_eq!(info.status, ProviderStatus::Ready);
+    assert_eq!(info.version.as_deref(), Some("1.8.0"));
+    assert!(info.capabilities.load_session);
+    assert!(info.capabilities.set_model);
+    assert!(info.capabilities.set_mode);
+    assert!(info.capabilities.images);
+    assert!(info.capabilities.slash_commands);
+    assert!(!info.capabilities.plan);
+    assert!(!info.capabilities.usage);
+
+    // list_models hits warm TTL cache from probe, returning slash-containing ID and thinkingLevelMap efforts.
+    let models = provider.list_models().await.unwrap();
+    assert_eq!(models.len(), 3);
+    assert_eq!(models[0].id, "agy-router/codex/gpt-6-luna");
+    assert!(models[0].is_default);
+    assert_eq!(
+        models[0].efforts,
+        vec![
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max
+        ]
+    );
+    assert_eq!(models[2].id, "local/llama-fast");
+    assert!(models[2].efforts.is_empty());
+
+    // list_commands runs in target cwd and caches per cwd.
+    let sub_cwd = dir.path().join("项目 空间");
+    std::fs::create_dir_all(&sub_cwd).unwrap();
+    let cmds = provider.list_commands(Some(&sub_cwd)).await.unwrap();
+    assert!(
+        cmds.iter()
+            .any(|c| c.name == "ext-handled" && c.description.contains("项目 空间"))
+    );
+    assert!(cmds.iter().any(|c| c.name == "fix-tests"));
+    assert!(cmds.iter().any(|c| c.name == "skill:rust"));
+
+    // Verify every RPC metadata invocation passed `--mode rpc --no-session`.
+    let log_text = std::fs::read_to_string(&args_log).unwrap();
+    let rpc_invocations: Vec<Value> = log_text
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| {
+            v["args"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|a| a == "rpc"))
+        })
+        .collect();
+    assert!(
+        rpc_invocations.len() >= 2,
+        "expected probe + commands RPC invocations, got {rpc_invocations:?}"
+    );
+    for inv in rpc_invocations {
+        let args = inv["args"].as_array().unwrap();
+        assert!(
+            args.iter().any(|a| a == "--no-session"),
+            "metadata invocation must pass --no-session: {args:?}"
+        );
+    }
+
+    // Empty model list reports NotLoggedIn with `pi auth` guidance.
+    let unauth_cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![("FAKE_PI_AUTH".into(), "empty".into())]);
+    let unauth_provider = PiProvider::with_config(unauth_cfg);
+    let unauth_info = unauth_provider.probe().await;
+    assert_eq!(unauth_info.status, ProviderStatus::NotLoggedIn);
+    assert!(
+        unauth_info
+            .status_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("`pi auth`")
+    );
+}
+
+#[tokio::test]
+async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("pi sessions");
+    let args_log = dir.path().join("session-args.jsonl");
+    let raw_log = dir.path().join("logs").join("task-1.jsonl");
+    let cwd = dir.path().join("测试 仓库");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![
+            (
+                "FAKE_PI_SESSIONS_DIR".into(),
+                sessions_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_PI_ARGS_LOG".into(),
+                args_log.to_string_lossy().into_owned(),
+            ),
+        ]);
+    let provider = PiProvider::with_config(cfg);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = EventSink::new("task-1".into(), tx);
+    let mut spec = make_spec("task-1", &cwd, raw_log.clone());
+    spec.model = Some("agy-router/codex/gpt-6-luna".into());
+    spec.effort = Some(Effort::XHigh);
+
+    let session = provider.start(spec, sink).await.unwrap();
+    let session_file = session.provider_session_id().to_string();
+    assert!(
+        Path::new(&session_file).is_file(),
+        "real session should persist sessionFile: {session_file}"
+    );
+
+    // 1. Verify SessionStarted + CommandsAvailable.
+    let startup_events = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::CommandsAvailable { .. })
+    })
+    .await;
+    assert!(startup_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::SessionStarted { current_model: Some(model), modes, .. }
+            if model == "agy-router/codex/gpt-6-luna" && modes.len() == 2
+    )));
+
+    // 2. Prompt with Text + FileRef (non-existent file proving never read!) + Image.
+    session
+        .prompt(
+            "turn-1".into(),
+            vec![
+                ContentBlock::Text {
+                    text: "Review".into(),
+                },
+                ContentBlock::FileRef {
+                    path: "does/not/exist.rs".into(),
+                    range: Some((1, 20)),
+                },
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let turn1 = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ReasoningDelta { text, .. } if text == "Analyzing request..."
+    )));
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ToolCallStarted { item_id, kind: ToolKind::Execute, .. } if item_id == "tc-bash-1"
+    )));
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ToolCallUpdated {
+            item_id,
+            status: ToolStatus::InProgress,
+            output: Some(ToolOutput::Terminal { output, exit_code: None }),
+            ..
+        } if item_id == "tc-bash-1" && output == "chunk-1\n"
+    )));
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ToolCallUpdated {
+            item_id,
+            status: ToolStatus::Completed,
+            output: Some(ToolOutput::Terminal { exit_code: Some(0), .. }),
+            ..
+        } if item_id == "tc-bash-1"
+    )));
+    let assistant_text: String = turn1
+        .iter()
+        .filter_map(|m| match &m.event {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(assistant_text.contains("model=agy-router/codex/gpt-6-luna"));
+    assert!(assistant_text.contains("thinking=xhigh"));
+    assert!(assistant_text.contains("images=1"));
+    assert!(assistant_text.contains("@does/not/exist.rs:1-20"));
+    assert!(
+        assistant_text.contains('\u{2028}'),
+        "U+2028 inside JSON string must not split frame: {assistant_text:?}"
+    );
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ContextUpdated {
+            used_tokens: 440,
+            context_window: 200_000,
+            ..
+        }
+    )));
+    assert!(turn1.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::EndTurn,
+            usage: Some(TokenUsage {
+                input: 400,
+                output: 40,
+                cached: Some(100),
+                reasoning: None,
+            }),
+            ..
+        }
+    )));
+
+    // 3. Extension command returning disposition == "handled" completes immediately.
+    session
+        .prompt(
+            "turn-handled".into(),
+            vec![ContentBlock::Text {
+                text: "/ext-handled".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let handled_events =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(handled_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice { level: NoticeLevel::Info, message }
+            if message == "Handled directly by extension"
+    )));
+    assert!(handled_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-handled"
+    )));
+
+    // 4. Blocking extension `confirm` dialog bridged via PermissionRequested + respond_permission.
+    session
+        .prompt(
+            "turn-confirm".into(),
+            vec![ContentBlock::Text {
+                text: "[confirm-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let confirm_wait = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::PermissionRequested { .. })
+    })
+    .await;
+    let confirm_req_id = confirm_wait
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_permission(&confirm_req_id, "confirm")
+        .await
+        .unwrap();
+    let confirm_done =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(confirm_done.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "confirmed=true"
+    )));
+
+    // 5. Blocking extension `select` dialog bridged via PermissionRequested + respond_permission.
+    session
+        .prompt(
+            "turn-select".into(),
+            vec![ContentBlock::Text {
+                text: "[select-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let select_wait = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::PermissionRequested { .. })
+    })
+    .await;
+    let select_req_id = select_wait
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_permission(&select_req_id, "opt:1")
+        .await
+        .unwrap();
+    let select_done = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(select_done.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "selected=Block"
+    )));
+
+    // 6. Unsupported `input` dialog automatically cancelled without hanging.
+    session
+        .prompt(
+            "turn-input".into(),
+            vec![ContentBlock::Text {
+                text: "[input-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let input_done = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(input_done.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Warning,
+            ..
+        }
+    )));
+    assert!(input_done.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "input_cancelled=true"
+    )));
+
+    // 7. Live `set_model` + `set_effort` + `set_mode("read-only")`.
+    session
+        .set_model("anthropic/claude-sonnet-4")
+        .await
+        .unwrap();
+    let model_changed =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::ModelChanged { .. })).await;
+    assert!(model_changed.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ModelChanged { model } if model == "anthropic/claude-sonnet-4"
+    )));
+    session.set_effort(Some(Effort::Low)).await.unwrap();
+    session.set_mode("read-only").await.unwrap();
+    let mode_changed = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::ModeChanged { .. })).await;
+    assert!(mode_changed.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ModeChanged { mode } if mode == "read-only"
+    )));
+
+    session
+        .prompt(
+            "turn-after-switch".into(),
+            vec![ContentBlock::Text {
+                text: "check mode".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let after_switch =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    let switch_text: String = after_switch
+        .iter()
+        .filter_map(|m| match &m.event {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(switch_text.contains("model=anthropic/claude-sonnet-4"));
+    assert!(switch_text.contains("thinking=low"));
+    assert!(switch_text.contains("tools=read,grep,find,ls"));
+
+    // 8. Cancel running turn -> StopReason::Cancelled.
+    session
+        .prompt(
+            "turn-cancel".into(),
+            vec![ContentBlock::Text {
+                text: "[cancel-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let _ = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::MessageDelta { .. })).await;
+    session.cancel().await.unwrap();
+    let cancelled = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(cancelled.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::Cancelled,
+            ..
+        } if turn_id == "turn-cancel"
+    )));
+
+    session.shutdown().await.unwrap();
+
+    // 9. Native fork via `clone` + `get_state` and `--session` resume.
+    let fork_spec = make_spec(
+        "task-fork",
+        &cwd,
+        dir.path().join("logs").join("fork.jsonl"),
+    );
+    let forked_session = provider
+        .fork_session(&fork_spec, &session_file)
+        .await
+        .unwrap()
+        .expect("fork_session should return cloned sessionFile");
+    assert_ne!(forked_session, session_file);
+    assert!(Path::new(&forked_session).is_file());
+
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let resumed = provider
+        .resume(
+            make_spec(
+                "task-resume",
+                &cwd,
+                dir.path().join("logs").join("resume.jsonl"),
+            ),
+            &forked_session,
+            EventSink::new("task-resume".into(), tx2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.provider_session_id(), forked_session);
+    let _ = recv_until(&mut rx2, |ev| {
+        matches!(ev, TaskEvent::SessionStarted { .. })
+    })
+    .await;
+    resumed.shutdown().await.unwrap();
+
+    // 10. Raw JSONL wire log exists and contains valid JSON lines, and real sessions omitted `--no-session`.
+    let raw_contents = std::fs::read_to_string(&raw_log).unwrap();
+    assert!(raw_contents.lines().count() >= 4);
+    for line in raw_contents.lines() {
+        let parsed: Value = serde_json::from_str(line).unwrap();
+        assert!(parsed["dir"] == "in" || parsed["dir"] == "out");
+    }
+
+    let invocations_text = std::fs::read_to_string(&args_log).unwrap();
+    for line in invocations_text.lines() {
+        let parsed: Value = serde_json::from_str(line).unwrap();
+        let args = parsed["args"].as_array().unwrap();
+        assert!(
+            !args.iter().any(|a| a == "--no-session"),
+            "live session / fork / resume must NOT pass --no-session: {args:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_short_path_wrapper_and_zero_lingering_processes_on_shutdown() {
+    use std::process::Command as StdCommand;
+
+    fn is_pid_alive(pid: u32) -> bool {
+        let output = StdCommand::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ 'ALIVE' }} else {{ 'DEAD' }}"
+                ),
+            ])
+            .output()
+            .expect("powershell query");
+        String::from_utf8_lossy(&output.stdout).trim() == "ALIVE"
+    }
+
+    fn windows_short_path(path: &Path) -> PathBuf {
+        let script = format!(
+            "$fso = New-Object -ComObject Scripting.FileSystemObject; \
+             if (Test-Path -LiteralPath '{}' -PathType Container) {{ $fso.GetFolder('{}').ShortPath }} \
+             else {{ $fso.GetFile('{}').ShortPath }}",
+            path.display(),
+            path.display(),
+            path.display(),
+        );
+        let output = StdCommand::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .expect("short path query");
+        let short = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if short.is_empty() {
+            path.to_path_buf()
+        } else {
+            PathBuf::from(short)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let long_dir = dir.path().join("Long Directory Name With Spaces 12345");
+    std::fs::create_dir_all(&long_dir).unwrap();
+
+    // Create a `.cmd` wrapper inside a long-named directory and invoke it through its 8.3 short path.
+    let wrapper_cmd = long_dir.join("pi-wrapper.cmd");
+    std::fs::write(
+        &wrapper_cmd,
+        format!("@echo off\r\n\"{}\" %*\r\n", fake_pi_bin().display()),
+    )
+    .unwrap();
+    let short_cmd = windows_short_path(&wrapper_cmd);
+    let short_cwd = windows_short_path(&long_dir);
+    let sleeper_pid_file = dir.path().join("sleeper.pid");
+
+    let cfg = PiConfig::new().with_executable(&short_cmd).with_env(vec![
+        ("FAKE_PI_SPAWN_SLEEPER".into(), "1".into()),
+        (
+            "FAKE_PI_SLEEPER_PID_FILE".into(),
+            sleeper_pid_file.to_string_lossy().into_owned(),
+        ),
+        (
+            "FAKE_PI_SESSIONS_DIR".into(),
+            dir.path().join("sessions").to_string_lossy().into_owned(),
+        ),
+    ]);
+    let provider = PiProvider::with_config(cfg);
+
+    let probe = provider.probe().await;
+    assert_eq!(probe.status, ProviderStatus::Ready);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(
+                "task-win83",
+                &short_cwd,
+                dir.path().join("logs").join("win83.jsonl"),
+            ),
+            EventSink::new("task-win83".into(), tx),
+        )
+        .await
+        .unwrap();
+    let _ = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::SessionStarted { .. })).await;
+
+    // Wait briefly for sleeper PID file to be written.
+    let mut sleeper_pid = None;
+    for _ in 0..30 {
+        if let Ok(raw) = std::fs::read_to_string(&sleeper_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            sleeper_pid = Some(pid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let sleeper_pid = sleeper_pid.expect("fake_pi should have recorded sleeper grandchild PID");
+    assert!(
+        is_pid_alive(sleeper_pid),
+        "grandchild sleeper should be alive before shutdown"
+    );
+
+    session.shutdown().await.unwrap();
+
+    // Job Object cleanup must leave zero lingering descendant processes.
+    let mut gone = false;
+    for _ in 0..25 {
+        if !is_pid_alive(sleeper_pid) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        gone,
+        "grandchild sleeper pid={sleeper_pid} survived PiSession::shutdown"
+    );
+}
