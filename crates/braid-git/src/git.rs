@@ -241,11 +241,8 @@ impl Git {
         if let Some(ssh) = &self.ssh {
             let entry = self.tree_entry(&root, tree, path).await?;
             let (object, mode) = match entry {
-                Some(entry) if matches!(entry.mode.as_str(), "100644" | "100755") => {
+                Some(entry) if matches!(entry.mode.as_str(), "100644" | "100755" | "120000") => {
                     (entry.object, entry.mode)
-                }
-                Some(entry) if entry.mode == "120000" => {
-                    return Err(GitError::InvalidPath(path.to_owned()));
                 }
                 Some(_) => return Err(GitError::PathIsDirectory(PathBuf::from(path))),
                 None => (String::new(), String::new()),
@@ -773,7 +770,7 @@ const REMOTE_GIT: &str = r#"
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 cd -P "$1" || exit 44
-case "$PWD/" in */.ssh/*) exit 45;; esac
+case "$PWD/" in */.[sS][sS][hH]/*) exit 45;; esac
 shift
 git_braid() {
     git -c core.quotepath=false -c core.fsmonitor=false --literal-pathspecs "$@"
@@ -813,7 +810,7 @@ while [ "$rest" != "${rest#*/}" ]; do
     case "$PWD/" in "${root%/}/"*) ;; *) exit 45;; esac
 done
 file=./$rest
-case "$PWD/$rest" in */.ssh/*|*/.codex/auth.json|*/.gemini/oauth_creds.json) exit 45;; esac
+case "$PWD/$rest" in */.[sS][sS][hH]/*|*/.codex/auth.json|*/.gemini/oauth_creds.json) exit 45;; esac
 [ -L "$file" ] || [ ! -d "$file" ] || exit 46
 if [ -z "$object" ]; then
     rm -f "$file"
@@ -822,8 +819,13 @@ fi
 tmp=$(mktemp -d ./.braid-restore-XXXXXXXX)
 trap 'rm -f "$tmp/value"; rmdir "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-git_braid cat-file blob "$object" > "$tmp/value"
-[ "$mode" != 100755 ] || chmod +x "$tmp/value"
+if [ "$mode" = 120000 ]; then
+    target=$(git_braid cat-file blob "$object" && printf x)
+    ln -s -- "${target%x}" "$tmp/value"
+else
+    git_braid cat-file blob "$object" > "$tmp/value"
+    [ "$mode" != 100755 ] || chmod +x "$tmp/value"
+fi
 # Remove the directory entry itself so mv cannot follow a symlink into a directory.
 if [ -L "$file" ]; then rm -f "$file"; fi
 mv -f "$tmp/value" "$file"

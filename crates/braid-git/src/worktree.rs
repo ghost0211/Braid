@@ -107,8 +107,11 @@ mkdir -p "${1%/*}"
         ];
         self.output_checked_os(&root, &args, None).await?;
 
-        let resolved_path = if self.is_remote() {
-            path.to_path_buf()
+        let resolved_path = if let Some(ssh) = &self.ssh {
+            match ssh.canonical_dir(Some(path_text(path)?)).await {
+                Ok(remote) => PathBuf::from(remote),
+                Err(_) => path.to_path_buf(),
+            }
         } else {
             canonical_or_raw(path).await
         };

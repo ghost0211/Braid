@@ -510,7 +510,7 @@ impl BraidCore {
     ) -> Result<Vec<braid_protocol::RemoteDirEntry>> {
         ssh_for_host(&self.store, host_id)
             .await?
-            .list_dirs(path)
+            .list_dir(path)
             .await
             .map_err(crate::ssh::map_ssh_error)
     }

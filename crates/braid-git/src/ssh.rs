@@ -3,6 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     process::{Output, Stdio},
+    sync::Arc,
     time::Duration,
 };
 
@@ -14,7 +15,9 @@ export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local
 "#;
 
 const AGENT_PATH_SETUP: &str = r#"
-if ! command -v "$1" >/dev/null 2>&1 && [ -r "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+case "$1" in /*) export PATH="${1%/*}:$PATH";; esac
+if { ! command -v "$1" >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; } &&
+   [ -r "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
     export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
     . "$NVM_DIR/nvm.sh" >/dev/null 2>&1
     nvm use --silent default >/dev/null 2>&1 || :
@@ -38,23 +41,32 @@ pub enum SshError {
 /// Git and file operations, and long-lived provider connections.
 #[derive(Debug, Clone)]
 pub struct Ssh {
-    host: SshHostConfig,
+    host: Arc<SshHostConfig>,
     executable: PathBuf,
 }
 
 impl Ssh {
     /// Uses the system OpenSSH executable.
     pub fn new(host: SshHostConfig) -> Result<Self, SshError> {
-        Self::with_executable(
-            host,
-            PathBuf::from(if cfg!(windows) { "ssh.exe" } else { "ssh" }),
-        )
+        let name = if cfg!(windows) { "ssh.exe" } else { "ssh" };
+        let executable = std::env::var_os("PATH")
+            .and_then(|value| {
+                std::env::split_paths(&value)
+                    .filter(|path| path.is_absolute())
+                    .map(|dir| dir.join(name))
+                    .find(|candidate| candidate.is_file())
+            })
+            .unwrap_or_else(|| PathBuf::from(name));
+        Self::with_executable(host, executable)
     }
 
     /// Uses the specified OpenSSH executable, for example a deterministic test shim.
     pub fn with_executable(host: SshHostConfig, executable: PathBuf) -> Result<Self, SshError> {
         validate(&host)?;
-        Ok(Self { host, executable })
+        Ok(Self {
+            host: Arc::new(host),
+            executable,
+        })
     }
 
     /// Local executable for the process pool.
@@ -165,7 +177,7 @@ impl Ssh {
         let output = self
             .output(
                 r#"cd -P "${1:-$HOME}" || exit 44
-case "$PWD/" in */.ssh/*) exit 45;; esac
+case "$PWD/" in */.[sS][sS][hH]/*) exit 45;; esac
 printf '%s\0' "$PWD""#,
                 &[path.unwrap_or("")],
             )
@@ -182,8 +194,8 @@ printf '%s\0' "$PWD""#,
         Ok(path.to_owned())
     }
 
-    /// Lists the immediate directories below a remote path.
-    pub async fn list_dirs(&self, path: Option<&str>) -> Result<Vec<RemoteDirEntry>, SshError> {
+    /// Lists immediate directories and regular files below the selected path.
+    pub async fn list_dir(&self, path: Option<&str>) -> Result<Vec<RemoteDirEntry>, SshError> {
         let dir = self
             .canonical_dir(path.or(self.host.default_remote_root.as_deref()))
             .await?;
@@ -191,20 +203,26 @@ printf '%s\0' "$PWD""#,
             .checked_output(
                 r#"cd -P "$1" || exit 44
 for item in ./* ./.[!.]* ./..?*; do
-    [ -d "$item" ] && [ "${item#./}" != .ssh ] || continue
-    printf '%s\0' "${item#./}"
+    name=${item#./}
+    case "$name" in .[sS][sS][hH]|.[gG][iI][tT]) continue;; esac
+    if [ -d "$item" ]; then printf 'd\0%s\0' "$name"
+    elif [ -f "$item" ] && [ ! -L "$item" ]; then printf 'f\0%s\0' "$name"; fi
 done"#,
                 &[&dir],
             )
             .await?;
-        let mut entries: Vec<_> = nul_strings(&text)
-            .map(|name| RemoteDirEntry {
-                name: name.to_owned(),
-                path: format!("{}/{}", dir.trim_end_matches('/'), name),
-                is_dir: true,
-            })
-            .collect();
-        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let mut fields = text.split(|byte| *byte == 0);
+        let mut entries = Vec::new();
+        while let (Some(kind), Some(name)) = (fields.next(), fields.next()) {
+            if let Ok(name) = std::str::from_utf8(name) {
+                entries.push(RemoteDirEntry {
+                    name: name.to_owned(),
+                    path: format!("{}/{}", dir.trim_end_matches('/'), name),
+                    is_dir: kind == b"d",
+                });
+            }
+        }
+        entries.sort_unstable_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
         Ok(entries)
     }
 
@@ -213,7 +231,7 @@ done"#,
     pub async fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<String>, SshError> {
         let bytes = self.checked_output(r#"
 cd -P "$1" || exit 44
-case "$PWD/" in */.ssh/*) exit 45;; esac
+case "$PWD/" in */.[sS][sS][hH]/*) exit 45;; esac
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 export GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
 if git rev-parse --is-inside-work-tree 2>/dev/null | grep -qx true; then
@@ -252,7 +270,7 @@ case "$2" in
 esac
 case "$PWD/" in "${root%/}/"*) ;; *) exit 45;; esac
 file=./${2##*/}
-case "$PWD/${2##*/}" in */.ssh/*|*/.codex/auth.json|*/.gemini/oauth_creds.json) exit 45;; esac
+case "$PWD/${2##*/}" in */.[sS][sS][hH]/*|*/.[cC][oO][dD][eE][xX]/[aA][uU][tT][hH].[jJ][sS][oO][nN]|*/.[gG][eE][mM][iI][nN][iI]/[oO][aA][uU][tT][hH]_[cC][rR][eE][dD][sS].[jJ][sS][oO][nN]) exit 45;; esac
 [ ! -L "$file" ] || exit 45
 [ -e "$file" ] || exit 44
 [ -f "$file" ] || exit 45
@@ -452,6 +470,15 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
         ));
     }
     if host
+        .identity_file
+        .as_deref()
+        .is_some_and(|path| !Path::new(path).is_absolute() && !path.starts_with("~/"))
+    {
+        return Err(SshError::Invalid(
+            "私钥字段只接受本机绝对路径或 ~/ 开头的文件路径。",
+        ));
+    }
+    if host
         .default_remote_root
         .as_deref()
         .is_some_and(|path| !valid_absolute_path(path))
@@ -511,9 +538,11 @@ pub fn path_text(path: &Path) -> Result<&str, SshError> {
 /// Validates a repo/workspace relative POSIX file path without native path parsing.
 pub fn valid_relative_path(path: &str) -> bool {
     !path.contains('\0')
-        && !path
-            .split('/')
-            .any(|part| matches!(part, "" | "." | ".." | ".git" | ".ssh"))
+        && !path.split('/').any(|part| {
+            matches!(part, "" | "." | "..")
+                || part.eq_ignore_ascii_case(".git")
+                || part.eq_ignore_ascii_case(".ssh")
+        })
 }
 
 fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {

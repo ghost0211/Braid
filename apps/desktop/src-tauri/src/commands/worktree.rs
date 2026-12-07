@@ -12,6 +12,7 @@ pub(super) async fn worktree_merge(
     task_id: TaskId,
     strategy: Option<MergeStrategy>,
 ) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().worktree_merge(&task_id, strategy).await
 }
 
@@ -21,6 +22,7 @@ pub(super) async fn worktree_discard(
     task_id: TaskId,
     delete_branch: Option<bool>,
 ) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().worktree_discard(&task_id, delete_branch).await
 }
 
@@ -30,5 +32,6 @@ pub(super) async fn worktree_commit(
     task_id: TaskId,
     message: String,
 ) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().worktree_commit(&task_id, &message).await
 }

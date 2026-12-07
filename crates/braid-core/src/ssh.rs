@@ -58,6 +58,9 @@ pub fn normalize_posix_path(raw: &str) -> String {
 
 /// Compares a POSIX path to the workspace root using case-sensitive slash boundaries.
 pub fn posix_workspace_relative(path: &str, cwd: &Path) -> Option<String> {
+    if path.is_empty() || path.contains('\0') {
+        return None;
+    }
     let cwd = normalize_posix_path(cwd.to_str()?);
     let full = if path.starts_with('/') {
         normalize_posix_path(path)

@@ -114,6 +114,7 @@ pub(super) async fn task_update(
 
 #[tauri::command]
 pub(super) async fn task_delete(state: State<'_, Arc<AppState>>, task_id: TaskId) -> Result<()> {
+    let _route = state.lock_ssh_routing().await;
     state.core().task_delete(&task_id).await
 }
 

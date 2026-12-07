@@ -330,7 +330,7 @@ pub struct SshTestResult {
     pub error: Option<String>,
 }
 
-/// A remote directory available in the workspace picker.
+/// An entry in a remote directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteDirEntry {

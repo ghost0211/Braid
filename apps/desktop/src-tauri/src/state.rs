@@ -744,6 +744,56 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn ssh_host_changes_register_both_providers_and_persist_across_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_in(directory.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+        let mut host: SshHostConfig = serde_json::from_value(json!({
+            "id": "offline", "name": "Development", "host": "offline.invalid"
+        }))
+        .unwrap();
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(state.core().registry().get("ssh:offline:agy").is_ok());
+        assert!(state.core().registry().get("ssh:offline:codex").is_ok());
+        host.name = "Build host".into();
+        host.enabled = false;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(!state.core().is_provider_enabled("ssh:offline:agy"));
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert_eq!(
+            restarted.core().store().ssh_hosts().list().await.unwrap(),
+            [host.clone()]
+        );
+        assert!(!restarted.core().is_provider_enabled("ssh:offline:codex"));
+        host.enabled = true;
+        restarted.ssh_host_save(host).await.unwrap();
+        assert_eq!(
+            restarted
+                .core()
+                .registry()
+                .get("ssh:offline:codex")
+                .unwrap()
+                .display_name(),
+            "Codex · Build host"
+        );
+        restarted.ssh_host_delete("offline").await.unwrap();
+        assert!(restarted.core().registry().get("ssh:offline:agy").is_err());
+        assert!(
+            restarted
+                .core()
+                .store()
+                .ssh_hosts()
+                .list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        state.core().shutdown().await;
+        restarted.core().shutdown().await;
+    }
+
+    #[tokio::test]
     async fn provider_enabled_loads_legacy_config_and_persists_across_startup() {
         let data_dir = tempfile::tempdir().unwrap();
         let store = Store::open_in(data_dir.path()).await.unwrap();

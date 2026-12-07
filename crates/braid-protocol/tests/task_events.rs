@@ -217,3 +217,27 @@ fn git_branch_list_and_create_task_base_branch_round_trip() {
         with_base
     );
 }
+
+#[test]
+fn v15_workspace_and_ssh_host_defaults_round_trip() {
+    let old = json!({
+        "id": "ws", "name": "Project", "path": "/home/dev/repo",
+        "isGit": true, "defaultProvider": null, "createdAt": 1
+    });
+    let workspace: braid_protocol::Workspace = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(workspace.ssh_host_id, None);
+    assert_eq!(serde_json::to_value(&workspace).unwrap(), old);
+    let remote = braid_protocol::Workspace {
+        ssh_host_id: Some("dev".into()),
+        ..workspace
+    };
+    let wire = serde_json::to_value(&remote).unwrap();
+    assert_eq!(wire["sshHostId"], "dev");
+    assert_eq!(wire["path"], "/home/dev/repo");
+    let config: braid_protocol::SshHostConfig = serde_json::from_value(json!({
+        "id": "dev", "name": "Dev", "host": "dev"
+    }))
+    .unwrap();
+    assert!(config.enabled);
+    assert!(config.extra_ssh_args.is_empty());
+}
