@@ -26,6 +26,7 @@ pub(crate) fn workspace(id: &str) -> Workspace {
         id: id.into(),
         name: format!("项目 {id}"),
         path: format!("D:/我的 工作区/{id}"),
+        ssh_host_id: None,
         is_git: true,
         default_provider: Some("agy".into()),
         created_at: 10,
@@ -425,7 +426,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    3
+                    4
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -498,7 +499,7 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 3
+            supported: 4
         })
     ));
     assert_eq!(

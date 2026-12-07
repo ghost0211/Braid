@@ -822,6 +822,7 @@ mod tests {
                 id: "ws-1".into(),
                 name: "demo".into(),
                 path: ws_dir.path().to_string_lossy().into_owned(),
+                ssh_host_id: None,
                 is_git: false,
                 default_provider: Some("agy".into()),
                 created_at: 1_700_000_000_000,
