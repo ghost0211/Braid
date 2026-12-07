@@ -271,7 +271,7 @@ impl EventBus {
         }
     }
 
-    /// Flushes all currently buffered delta events to the store and broadcast stream.
+    /// Applies queued provider events and flushes buffered deltas before returning.
     pub async fn flush(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(BusCommand::FlushAll { reply: tx }).is_ok() {
@@ -331,6 +331,12 @@ impl WorkerContext {
                             let _ = reply.send(());
                         }
                         Some(BusCommand::FlushAll { reply }) => {
+                            // Drain the events already queued without waiting for ongoing streams.
+                            for _ in 0..sink_rx.len() {
+                                if let Ok(msg) = sink_rx.try_recv() {
+                                    self.handle_sink_message(msg).await;
+                                }
+                            }
                             self.flush_all_deltas().await;
                             let _ = reply.send(());
                         }

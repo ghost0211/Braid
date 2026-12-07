@@ -473,6 +473,8 @@ impl SessionManager {
         self.lifecycle.touch_activity(task_id);
         let live_session = self.sessions.read().get(task_id).cloned();
         if let Some(session) = live_session {
+            // A queued SessionStarted may still carry the initial model and mode.
+            self.event_bus.flush().await;
             session.set_model(model).await?;
         }
 
@@ -501,6 +503,7 @@ impl SessionManager {
         self.lifecycle.touch_activity(task_id);
         let live_session = self.sessions.read().get(task_id).cloned();
         if let Some(session) = live_session {
+            self.event_bus.flush().await;
             session.set_mode(mode).await?;
         }
 
