@@ -1023,27 +1023,28 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 前端 ImportSessionsDialog 升级为「全部 / Antigravity 桌面版 / Antigravity CLI / Codex」4 组来源筛选并在每行清晰展示来源标签。
 ```
 
-### WP-57 首条提示词即时生成标题、agy 512K 上下文校准与 Info 实时 Token（工作区 `d:\proj\Braid-wp57`）
+### WP-57 即时标题、agy 512K 上下文、Info 实时 Token 与额度分标签/可用视角（工作区 `d:\proj\Braid-wp57`）
 
 ```text
-你负责 Braid 项目的工作包 WP-57（首条提示词即时生成标题、agy 512K 上下文校准与 Info 面板实时 Token 展示）。
-当前工作区是该工作包专用的 git worktree，分支 wp/57-title-context-info-polish，与 WP-54 / WP-55 / WP-56 并行且零文件重叠。
+你负责 Braid 项目的工作包 WP-57（首条提示词即时标题、agy 512K 上下文校准、Info 面板实时 Token 与账号额度分标签/可用额度重构）。
+当前工作区是该工作包专用的 git worktree，分支 wp/57-title-context-info-polish，与 WP-54 / WP-55 / WP-56 / WP-58 并行且零文件重叠。
 
 开工前：
 1. 阅读 AGENTS.md 与 docs/tasks/WP-57-title-context-info-polish.md。
-2. 查看 crates/braid-core/src/{session.rs, event_bus.rs, support.rs}、apps/desktop/src/features/changes/{InfoPanel.tsx, changes.css, panels.test.tsx} 与 apps/desktop/src/features/usage/{ContextWindowRing.tsx, usage.test.tsx}。
-3. 用几句话复述目标、负责范围、与 WP-54/WP-55/WP-56 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+2. 查看 crates/braid-core/src/{session.rs, event_bus.rs, support.rs}、apps/desktop/src/features/changes/{InfoPanel.tsx, changes.css, panels.test.tsx} 与 apps/desktop/src/features/usage/{ContextWindowRing.tsx, ProviderUsageIndicator.tsx, useProviderUsageRefresh.ts, usage.css, usage.test.tsx}。
+3. 用几句话复述目标、负责范围、与 WP-54/WP-55/WP-56/WP-58 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
 
 规则：
-- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/**、crates/braid-protocol/**、packages/protocol-ts/**、crates/braid-store/**、crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/core.rs、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/styles/ui.css、apps/desktop/src/features/{sidebar/**, settings/**, composer/**, import-sessions/**}、apps/desktop/src/stores/providers.ts、apps/desktop/src/app/** 与 docs/STATUS.md（WP-54、WP-55、WP-56 正在并行开发）。
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/**、crates/braid-protocol/**、packages/protocol-ts/**、crates/braid-store/**、crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、crates/braid-core/src/core.rs、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/styles/ui.css、apps/desktop/src/features/{sidebar/**, settings/**, composer/**, conversation/**, import-sessions/**}、apps/desktop/src/stores/providers.ts、apps/desktop/src/app/** 与 docs/STATUS.md。
 - 零契约变更、零新增依赖。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp57-*.png，写 docs/handoff/WP-57.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp57-*.png，写 docs/handoff/WP-57.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
 补充说明：
 - 创建带 initial_prompt 且无显式标题的任务（以及空任务发首条 prompt）时，立即用 extract_fallback_title 作为初始标题，不再长时间停在「新任务」；保持 has_explicit_title = false，使后续 agy/codex 的 TitleSuggested 仍可覆盖升级为更精炼的 AI 标题，而用户手动改名后不再被覆盖。
 - EventBus 对 provider == "agy" || provider.ends_with(":agy") 的 ContextUpdated.context_window 封顶校准为 512_000（512K），ContextWindowRing 与 InfoPanel 对存量旧 agy 会话做同等展示兼容，其他 Provider 保持原值不动。
 - InfoPanel 实时展示当前上下文占用（used / contextWindow 与进度条）与运行中本轮实时 Token，turnCompleted 到达时清零临时增量不重复累加，并修复无 usage 的 turnCompleted 不递增完成轮次的 bug。
+- AccountQuotaRing 按「本机」与各 SSH 主机拆分为标签页（无远程主机时不展示多余标签栏）：点开浮层默认仅刷新「本机」标签下的 Provider，切换到某远程标签才按需刷新该远程主机 Provider（保留 4 秒按标签防抖，无后台轮询）；所有百分比由「已用」改为「可用 XX%」与剩余可用进度条（<=5% 红、<=20% 琥珀），并修复 usage.css 的 min-width: 0 / overflow-x: hidden 彻底消除横向滚动条与右侧数字裁切。
 ```
 
 ### WP-58 会话过程步骤默认折叠与「会话信息密度」设置（工作区 `d:\proj\Braid-wp58`）

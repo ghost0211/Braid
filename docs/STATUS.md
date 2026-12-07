@@ -51,7 +51,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-54 | 添加工作区菜单修复、Worktree 基线提示与 Windows 系统托盘 | W6-D | 进行中 | wp/54-menu-fix-and-windows-tray | 全局 DropdownMenu/ContextMenu 项样式根治 + Worktree 基线语义 + 系统托盘与关闭最小化设置 |
 | WP-55 | SSH 远程 Agent 独立配置开关与全 Provider 模型开关过滤 | W6-D | 进行中 | wp/55-ssh-agent-cards-and-model-toggles | SSH 主机内嵌独立 agy/Codex 卡片 + ProviderConfig.disabledModels 全量模型开关 |
 | WP-56 | 导入历史会话支持 Antigravity 桌面版与 CLI 版双来源 | W6-D | 进行中 | wp/56-agy-desktop-history-import | `agy acp --app-data-dir antigravity` 桌面版导入、`desktop:` 路由续聊与来源筛选 |
-| WP-57 | 首条提示词即时生成标题、agy 512K 上下文校准与 Info 实时 Token | W6-D | 进行中 | wp/57-title-context-info-polish | 首条提示词即时落标题 + agy 512K 封顶 + Info 面板实时上下文/Token 与完成轮次修复 |
+| WP-57 | 即时标题、agy 512K 上下文、Info 实时 Token 与额度分标签/可用视角 | W6-D | 进行中 | wp/57-title-context-info-polish | 首条提示词即时落标题 + agy 512K 封顶 + Info 实时 Token + 额度本机/SSH 分标签按需刷新与可用百分比 |
 | WP-58 | 会话过程步骤默认折叠与「会话信息密度」设置 | W6-D | 进行中 | wp/58-conversation-activity-density | 工具/编辑/命令/思考过程默认聚合折叠 + 外观页三档「会话信息密度」设置（精简/标准/详细） |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
