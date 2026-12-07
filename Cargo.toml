@@ -10,6 +10,7 @@ members = [
     "crates/braid-provider-codex",
     "crates/braid-provider-claude",
     "crates/braid-provider-opencode",
+    "crates/braid-provider-pi",
     "crates/braid-git",
     "crates/braid-pty",
 ]

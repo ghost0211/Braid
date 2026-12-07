@@ -94,6 +94,15 @@ const builtinGuides: Record<string, ProviderGuide> = {
     defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\opencode.cmd",
     defaultVersion: "2.4.5",
   },
+  pi: {
+    loginCommand: "pi auth",
+    installHint:
+      "请先安装 Pi Agent CLI（@earendil-works/pi-coding-agent）并确认 pi 在 PATH 中可用。",
+    loginHint:
+      "请在终端运行 pi auth 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
+    defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\pi.cmd",
+    defaultVersion: "1.8.0",
+  },
   mock: {
     loginCommand: "mock",
     installHint: "内置 Mock Agent 无需额外安装。",
