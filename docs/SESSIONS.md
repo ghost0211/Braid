@@ -1045,3 +1045,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - EventBus 对 provider == "agy" || provider.ends_with(":agy") 的 ContextUpdated.context_window 封顶校准为 512_000（512K），ContextWindowRing 与 InfoPanel 对存量旧 agy 会话做同等展示兼容，其他 Provider 保持原值不动。
 - InfoPanel 实时展示当前上下文占用（used / contextWindow 与进度条）与运行中本轮实时 Token，turnCompleted 到达时清零临时增量不重复累加，并修复无 usage 的 turnCompleted 不递增完成轮次的 bug。
 ```
+
+### WP-58 会话过程步骤默认折叠与「会话信息密度」设置（工作区 `d:\proj\Braid-wp58`）
+
+```text
+你负责 Braid 项目的工作包 WP-58（会话过程步骤默认折叠与「会话信息密度」设置）。
+当前工作区是该工作包专用的 git worktree，分支 wp/58-conversation-activity-density，与 WP-54 / WP-55 / WP-56 / WP-57 并行。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-58-conversation-activity-density.md。
+2. 查看 crates/braid-protocol/src/{ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/settings.rs、apps/desktop/src/stores/settings.ts、apps/desktop/src/features/settings/{AppearanceSection.tsx, SettingsNav.tsx} 与 apps/desktop/src/features/conversation/{rows.ts, ConversationView.tsx, conversation.css, ConversationView.test.ts}。
+3. 用几句话复述目标、负责范围、与 WP-54/55/56/57 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src-tauri/**、crates/braid-core/**、crates/braid-acp/**、crates/braid-provider-agy/**、crates/braid-provider-codex/**、apps/desktop/src/components/ui/**、apps/desktop/src/styles/ui.css、apps/desktop/src/features/{sidebar/**, composer/**, changes/**, usage/**, import-sessions/**}、apps/desktop/src/features/settings/{GeneralSection.tsx, ProvidersSection.tsx, SshHostsSection.tsx, provider-meta.ts, settings.css}、apps/desktop/src/stores/providers.ts、apps/desktop/src/app/** 与 docs/STATUS.md。
+- 契约仅新增 ConversationDensity 枚举并在 Settings 末尾追加 conversation_density（缺省 Compact），不要改 ProviderConfig / ExternalSessionInfo / ImportExternalSessionInput，也不要重排 Settings 原有字段；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- 零新增依赖；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp58-*.png（默认精简折叠态会话流、点击展开过程组、外观页会话信息密度设置），写 docs/handoff/WP-58.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 「精简（默认 compact）」将连续的思考、工具调用、修改文件、执行命令、计划与已处理审批聚合成 1 个默认折叠的过程摘要行（稳定 key 基于组首 item.id，流式追加新步骤时绝不丢失用户已展开的状态），点击原地展开/收起；待审批卡片、错误卡片、用户消息与 Agent 正式回复绝不折叠。
+- 「标准（balanced）」逐条展示单行摘要（保留连续 3+ 同类已完成只读/搜索合并），单条详情默认收起；「详细（detailed）」不合并且默认展开思考正文、工具输入与终端输出/Diff。
+- 设置页「外观」新增三档「会话信息密度」单选卡并即时生效，确保虚拟滚动测高在展开/收起与切换密度时无重叠与跳动。
+```
