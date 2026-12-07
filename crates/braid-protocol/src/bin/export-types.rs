@@ -3,13 +3,13 @@ use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, pat
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths,
     DiffStats, Effort, FileChangeKind, FileDiff, FileDiffSummary, FileLocation, FileReadResult,
-    GitStatus, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel, Notification,
-    PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus, ProviderCapabilities,
-    ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo, ProviderProcessMode,
-    ProviderStatus, ProviderUsage, SearchHit, Settings, SlashCommand, StopReason, TaskEvent,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme,
-    TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem, Workspace, WorkspaceId,
-    WorkspaceOpenTarget, WorktreeInfo,
+    GitBranchList, GitStatus, ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel,
+    Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry, PlanStatus,
+    ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
+    ProviderProcessMode, ProviderStatus, ProviderUsage, SearchHit, Settings, SlashCommand,
+    StopReason, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskSnapshot,
+    TaskStatus, TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem,
+    Workspace, WorkspaceId, WorkspaceOpenTarget, WorktreeInfo,
 };
 use ts_rs::{Config, TS};
 
@@ -77,6 +77,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         FileDiffSummary,
         FileLocation,
         FileReadResult,
+        GitBranchList,
         GitStatus,
         MergeStrategy,
         ModeInfo,

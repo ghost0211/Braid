@@ -47,3 +47,17 @@
 - **新增 IPC Command**：
   - `task_set_effort(taskId: TaskId, effort: Effort | null) -> ()`（TS 方法名 `taskSetEffort`）。
 - **影响的工作包**：WP-37、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。
+
+## v1.4 · 2026-12-07 · WP-45（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加 Provider 斜杠命令查询、工作区 Git 分支列表/切换/新建分支以及独立 Worktree 基线分支参数，不修改或删除任何既有字段与命令语义。
+
+- **动机**：支持新建会话页与已有会话页随时补全并执行 `agy` 与 `codex` 的全量 `/` 命令；支持在新建会话页查看、搜索切换、创建并检出 Git 本地分支，并在开启 Worktree 时按指定基线分支创建隔离工作树。
+- **新增 / 追加 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `CreateTaskInput` 追加可选字段 `baseBranch?: string | null`（Rust `base_branch: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`）。
+  - 新增 `GitBranchList { current: string | null, detachedHead: string | null, branches: string[], isDirty: boolean }`。
+- **新增 IPC Commands**：
+  - `provider_commands(providerId: ProviderId, workspaceId?: WorkspaceId | null) -> SlashCommand[]`（TS 方法名 `providerCommands`）。
+  - `workspace_git_branches(workspaceId: WorkspaceId) -> GitBranchList`（TS 方法名 `workspaceGitBranches`）。
+  - `workspace_git_checkout(workspaceId: WorkspaceId, branch: string, create: boolean) -> GitBranchList`（TS 方法名 `workspaceGitCheckout`）。
+- **影响的工作包**：WP-45、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-git`、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-mock`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）。均为向后兼容追加。

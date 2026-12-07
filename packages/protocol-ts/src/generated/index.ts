@@ -18,6 +18,7 @@ export type { FileDiff } from "./FileDiff.js";
 export type { FileDiffSummary } from "./FileDiffSummary.js";
 export type { FileLocation } from "./FileLocation.js";
 export type { FileReadResult } from "./FileReadResult.js";
+export type { GitBranchList } from "./GitBranchList.js";
 export type { GitStatus } from "./GitStatus.js";
 export type { MergeStrategy } from "./MergeStrategy.js";
 export type { ModeInfo } from "./ModeInfo.js";

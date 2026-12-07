@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{GitStatus, TaskId};
+use braid_protocol::{GitBranchList, GitStatus, TaskId, WorkspaceId};
 use tauri::State;
 
 use crate::state::AppState;
@@ -12,4 +12,25 @@ pub(super) async fn git_status(
     task_id: TaskId,
 ) -> Result<GitStatus> {
     state.core().git_status(&task_id).await
+}
+
+#[tauri::command]
+pub(super) async fn workspace_git_branches(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: WorkspaceId,
+) -> Result<GitBranchList> {
+    state.core().workspace_git_branches(&workspace_id).await
+}
+
+#[tauri::command]
+pub(super) async fn workspace_git_checkout(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: WorkspaceId,
+    branch: String,
+    create: bool,
+) -> Result<GitBranchList> {
+    state
+        .core()
+        .workspace_git_checkout(&workspace_id, &branch, create)
+        .await
 }

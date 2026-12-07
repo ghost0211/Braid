@@ -40,6 +40,9 @@ pub struct CreateTaskInput {
     pub effort: Option<Effort>,
     pub approval_policy: ApprovalPolicy,
     pub use_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub base_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub title: Option<String>,
@@ -70,6 +73,16 @@ pub struct GitStatus {
     pub changed: u32,
     pub untracked: u32,
     pub is_worktree: bool,
+}
+
+/// Local Git branches and current HEAD state for a workspace repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchList {
+    pub current: Option<String>,
+    pub detached_head: Option<String>,
+    pub branches: Vec<String>,
+    pub is_dirty: bool,
 }
 
 /// One file in a task or turn diff.

@@ -6,4 +6,4 @@ import type { Effort } from "./Effort.js";
 /**
  * Parameters for creating and starting a task.
  */
-export type CreateTaskInput = { workspaceId: string, provider: string, model?: string | null, mode?: string | null, effort?: Effort | null, approvalPolicy: ApprovalPolicy, useWorktree: boolean, title?: string | null, initialPrompt: Array<ContentBlock>, };
+export type CreateTaskInput = { workspaceId: string, provider: string, model?: string | null, mode?: string | null, effort?: Effort | null, approvalPolicy: ApprovalPolicy, useWorktree: boolean, baseBranch?: string | null, title?: string | null, initialPrompt: Array<ContentBlock>, };

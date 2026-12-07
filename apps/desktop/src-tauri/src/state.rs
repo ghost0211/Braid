@@ -685,6 +685,7 @@ mod tests {
                     effort: None,
                     approval_policy: ApprovalPolicy::Ask,
                     use_worktree: false,
+                    base_branch: None,
                     title: Some("Bridge Smoke".into()),
                     initial_prompt: vec![],
                 })

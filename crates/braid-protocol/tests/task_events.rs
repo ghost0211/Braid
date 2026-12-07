@@ -1,6 +1,7 @@
 use braid_protocol::{
-    DiagnosticsDirTarget, DiagnosticsPaths, FileReadResult, ProviderConfig, ProviderEnvEntry,
-    ProviderProcessMode, TaskEvent, TaskEventEnvelope, TaskFilter, TaskPatch,
+    ApprovalPolicy, ContentBlock, CreateTaskInput, DiagnosticsDirTarget, DiagnosticsPaths,
+    FileReadResult, GitBranchList, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    TaskEvent, TaskEventEnvelope, TaskFilter, TaskPatch,
 };
 use serde_json::{Value, json};
 
@@ -151,4 +152,66 @@ fn context_updated_omits_optional_fields_when_none() {
         })
     );
     assert_eq!(serde_json::from_value::<TaskEvent>(wire).unwrap(), event);
+}
+
+#[test]
+fn git_branch_list_and_create_task_base_branch_round_trip() {
+    let branches = GitBranchList {
+        current: Some("main".into()),
+        detached_head: None,
+        branches: vec!["main".into(), "feat/wp45".into()],
+        is_dirty: true,
+    };
+    let wire = serde_json::to_value(&branches).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "current": "main",
+            "detachedHead": null,
+            "branches": ["main", "feat/wp45"],
+            "isDirty": true
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<GitBranchList>(wire).unwrap(),
+        branches
+    );
+
+    // Backwards compatibility: omitting `baseBranch` deserializes as `None`.
+    let legacy_input: CreateTaskInput = serde_json::from_value(json!({
+        "workspaceId": "ws-1",
+        "provider": "agy",
+        "approvalPolicy": "ask",
+        "useWorktree": false,
+        "initialPrompt": [{"text": {"text": "hello"}}]
+    }))
+    .unwrap();
+    assert_eq!(legacy_input.base_branch, None);
+    assert!(
+        serde_json::to_value(&legacy_input)
+            .unwrap()
+            .get("baseBranch")
+            .is_none()
+    );
+
+    let with_base = CreateTaskInput {
+        workspace_id: "ws-1".into(),
+        provider: "codex".into(),
+        model: None,
+        mode: None,
+        effort: None,
+        approval_policy: ApprovalPolicy::Ask,
+        use_worktree: true,
+        base_branch: Some("release/v1".into()),
+        title: None,
+        initial_prompt: vec![ContentBlock::Text {
+            text: "ship".into(),
+        }],
+    };
+    let with_base_wire = serde_json::to_value(&with_base).unwrap();
+    assert_eq!(with_base_wire["baseBranch"], "release/v1");
+    assert_eq!(
+        serde_json::from_value::<CreateTaskInput>(with_base_wire).unwrap(),
+        with_base
+    );
 }
