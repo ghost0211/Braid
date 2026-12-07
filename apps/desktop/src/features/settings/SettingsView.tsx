@@ -1,90 +1,119 @@
-import {
-  ArrowLeft,
-  Blocks,
-  Keyboard,
-  Palette,
-  SlidersHorizontal,
-  Wrench,
-} from "lucide-react";
-import { useState } from "react";
-import { Button } from "../../components/ui";
+import { ArrowLeft, PanelLeft } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useUiStore } from "../../stores/ui";
 import { AdvancedSection } from "./AdvancedSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { GeneralSection } from "./GeneralSection";
 import { ProvidersSection } from "./ProvidersSection";
+import {
+  exitSettingsView,
+  type SettingsCategory,
+  settingsCategories,
+} from "./SettingsNav";
 import { ShortcutsSection } from "./ShortcutsSection";
 import "./settings.css";
 
-export type SettingsCategory =
-  | "general"
-  | "appearance"
-  | "providers"
-  | "shortcuts"
-  | "advanced";
+export type { SettingsCategory } from "./SettingsNav";
 
-const categories: readonly {
-  id: SettingsCategory;
-  label: string;
-  icon: typeof SlidersHorizontal;
-}[] = [
-  { id: "general", label: "通用", icon: SlidersHorizontal },
-  { id: "appearance", label: "外观", icon: Palette },
-  { id: "providers", label: "Providers", icon: Blocks },
-  { id: "shortcuts", label: "快捷键", icon: Keyboard },
-  { id: "advanced", label: "高级", icon: Wrench },
-];
+function subscribeViewportWidth(notify: () => void) {
+  window.addEventListener("resize", notify);
+  return () => window.removeEventListener("resize", notify);
+}
 
-/** Settings page with left category navigation and instant-save forms. */
+function getViewportWidth() {
+  return typeof window === "undefined" ? 1280 : window.innerWidth;
+}
+
+/** Pure settings content view rendered inside the rounded main frame, with compact nav fallback when sidebar is hidden. */
 export function SettingsView({
-  initialCategory = "general",
+  initialCategory,
+  navHidden,
 }: {
   initialCategory?: SettingsCategory;
+  navHidden?: boolean;
 }) {
-  const [category, setCategory] = useState<SettingsCategory>(initialCategory);
-  const selectedTaskId = useUiStore((state) => state.selectedTaskId);
-  const setView = useUiStore((state) => state.setView);
+  const storeCategory = useUiStore((state) => state.settingsCategory);
+  const settingsOpenNonce = useUiStore((state) => state.settingsOpenNonce);
+  const openSettings = useUiStore((state) => state.openSettings);
+  const toggleSidebar = useUiStore((state) => state.toggleSidebar);
 
-  const handleBack = () => {
-    setView(selectedTaskId ? "main" : "newTask");
-  };
+  const viewportWidth = useSyncExternalStore(
+    subscribeViewportWidth,
+    getViewportWidth,
+  );
+  const showCompactNav = navHidden ?? viewportWidth < 860;
+
+  const [initialOverride] = useState(() =>
+    initialCategory
+      ? {
+          category: initialCategory,
+          storeCategory,
+          nonce: settingsOpenNonce,
+        }
+      : null,
+  );
+
+  const category =
+    initialOverride &&
+    initialOverride.storeCategory === storeCategory &&
+    initialOverride.nonce === settingsOpenNonce
+      ? initialOverride.category
+      : storeCategory;
+
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (category && contentRef.current) {
+      contentRef.current.scrollTop = 0;
+    }
+  }, [category]);
 
   return (
     <div className="settings-page" data-category={category}>
-      <aside className="settings-nav" aria-label="设置分类">
-        <div className="settings-nav-header">
-          <Button
-            variant="ghost"
-            className="settings-back-btn"
-            onClick={handleBack}
-          >
-            <ArrowLeft size={14} aria-hidden="true" />
-            返回
-          </Button>
-          <h1>设置</h1>
+      {showCompactNav && (
+        <div className="settings-compact-bar">
+          <div className="settings-compact-actions">
+            <button
+              type="button"
+              className="settings-compact-action-btn"
+              aria-label="展开设置导航"
+              onClick={toggleSidebar}
+            >
+              <PanelLeft size={14} aria-hidden="true" />
+              <span>设置导航</span>
+            </button>
+            <button
+              type="button"
+              className="settings-compact-action-btn"
+              onClick={exitSettingsView}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span>返回</span>
+            </button>
+          </div>
+          <nav className="settings-compact-tabs" aria-label="设置分类快捷切换">
+            {settingsCategories.map((item) => {
+              const Icon = item.icon;
+              const active = category === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="settings-compact-tab"
+                  data-active={active}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => openSettings(item.id)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
         </div>
-        <nav className="settings-nav-list" aria-label="设置导航">
-          {categories.map((item) => {
-            const Icon = item.icon;
-            const active = category === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="settings-nav-item"
-                data-active={active}
-                aria-current={active ? "page" : undefined}
-                onClick={() => setCategory(item.id)}
-              >
-                <Icon size={15} aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
+      )}
 
-      <div className="settings-content">
+      <div ref={contentRef} className="settings-content">
         <div className="settings-content-inner">
           {category === "general" && <GeneralSection />}
           {category === "appearance" && <AppearanceSection />}

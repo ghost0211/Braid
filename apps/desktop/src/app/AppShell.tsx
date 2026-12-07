@@ -20,7 +20,7 @@ import { Composer, NewTaskView } from "../features/composer";
 import { ConversationHeader, ConversationView } from "../features/conversation";
 import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
-import { SettingsView } from "../features/settings";
+import { SettingsNav, SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
 import { UpdaterHost } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
@@ -175,7 +175,13 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             aria-label="设置"
             aria-current={view === "settings" ? "page" : undefined}
             data-active={view === "settings" || undefined}
-            onClick={() => setView("settings")}
+            onClick={() => {
+              if (view !== "settings") {
+                setView("settings");
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
           >
             <Settings
               size={17}
@@ -272,14 +278,13 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const [panelWidth, setPanelWidth] = useState(380);
   const {
     view,
-    settingsCategory,
-    settingsOpenNonce,
     sidebarCollapsed,
     sidebarMobileOpen,
     rightPanelOpen,
     toggleRightPanel,
     toggleSidebar,
   } = useUiStore();
+  const isSettings = view === "settings";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight =
@@ -319,10 +324,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         <AppIconRail narrow={narrow} />
         {showDesktopSidebar && (
           <div className="sidebar-frame" style={{ width: sidebar }}>
-            <Sidebar />
+            {isSettings ? <SettingsNav /> : <Sidebar />}
             <ResizablePanels
               label="调整侧栏宽度"
-              controls="braid-sidebar"
+              controls={isSettings ? "braid-settings-nav" : "braid-sidebar"}
               side="left"
               value={sidebar}
               min={190}
@@ -336,14 +341,14 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             <button
               type="button"
               className="shell-backdrop sidebar-backdrop"
-              aria-label="收起任务侧栏"
+              aria-label={isSettings ? "收起设置侧栏" : "收起任务侧栏"}
               onClick={toggleSidebar}
             />
             <div
               className="sidebar-frame sidebar-frame--mobile"
               style={{ width: 236 }}
             >
-              <Sidebar />
+              {isSettings ? <SettingsNav /> : <Sidebar />}
             </div>
           </>
         )}
@@ -354,11 +359,8 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             ) : view === "newTask" ? (
               <NewTaskPage />
             ) : view === "settings" ? (
-              <div className="feature-page">
-                <SettingsView
-                  key={`${settingsCategory}-${settingsOpenNonce}`}
-                  initialCategory={settingsCategory}
-                />
+              <div className="feature-page feature-page--settings">
+                <SettingsView navHidden={!showDesktopSidebar} />
               </div>
             ) : (
               Page && (

@@ -15,7 +15,7 @@ import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
-import { SettingsView, useProviderConfigsStore } from "./index";
+import { SettingsNav, SettingsView, useProviderConfigsStore } from "./index";
 
 let unbindAppearance: (() => void) | undefined;
 
@@ -37,7 +37,15 @@ beforeEach(async () => {
     locale: "zh-CN",
     onboarded: true,
   });
-  useUiStore.setState({ view: "settings", selectedTaskId: null });
+  useUiStore.setState({
+    view: "settings",
+    selectedTaskId: null,
+    settingsCategory: "general",
+    settingsOpenNonce: 0,
+    sidebarCollapsed: false,
+    sidebarMobileOpen: false,
+  });
+  useUiStore.getState().resetNavigationHistory();
   unbindAppearance = bindAppearance();
 });
 
@@ -51,10 +59,18 @@ afterEach(() => {
 
 function renderSettings(
   initialCategory?: Parameters<typeof SettingsView>[0]["initialCategory"],
+  options?: { withNav?: boolean; navHidden?: boolean },
 ) {
+  if (initialCategory && options?.withNav) {
+    useUiStore.setState({ settingsCategory: initialCategory });
+  }
   return render(
     <TooltipProvider>
-      <SettingsView initialCategory={initialCategory} />
+      {options?.withNav && <SettingsNav />}
+      <SettingsView
+        initialCategory={options?.withNav ? undefined : initialCategory}
+        navHidden={options?.navHidden}
+      />
       <ToastViewport />
     </TooltipProvider>,
   );
@@ -353,26 +369,121 @@ test("advanced section updates log retention, invokes diagnostics IPC, and opens
   });
 });
 
-test("navigates across all five settings categories and supports system theme", async () => {
-  renderSettings();
+test("navigates across all five settings categories via SettingsNav and supports system theme", async () => {
+  renderSettings("general", { withNav: true });
 
+  const nav = screen.getByRole("complementary", { name: "设置导航" });
+  expect(within(nav).getByText("应用")).toBeTruthy();
+  expect(within(nav).getByText("Agent 与连接")).toBeTruthy();
+  expect(within(nav).getByText("数据与系统")).toBeTruthy();
   expect(screen.getByRole("heading", { name: "通用" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "外观" }));
+  fireEvent.click(within(nav).getByRole("button", { name: "外观" }));
   expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
+  expect(useUiStore.getState().settingsCategory).toBe("appearance");
   fireEvent.click(screen.getByRole("radio", { name: /跟随系统/ }));
   await waitFor(() =>
     expect(useSettingsStore.getState().settings.theme).toBe("system"),
   );
 
-  fireEvent.click(screen.getByRole("button", { name: "Providers" }));
+  fireEvent.click(within(nav).getByRole("button", { name: "Providers" }));
+  expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
+  expect(useUiStore.getState().settingsCategory).toBe("providers");
+
+  fireEvent.click(within(nav).getByRole("button", { name: "快捷键" }));
+  expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
+  expect(useUiStore.getState().settingsCategory).toBe("shortcuts");
+
+  fireEvent.click(within(nav).getByRole("button", { name: "高级" }));
+  expect(screen.getByRole("heading", { name: "高级" })).toBeTruthy();
+  expect(useUiStore.getState().settingsCategory).toBe("advanced");
+});
+
+test("SettingsNav filters categories by keyword, jumps on Enter, and clears cleanly", () => {
+  renderSettings("general", { withNav: true });
+  const nav = screen.getByRole("complementary", { name: "设置导航" });
+  const search = within(nav).getByLabelText<HTMLInputElement>("搜索设置");
+
+  // Keyword matching a nested setting item in Appearance.
+  fireEvent.change(search, { target: { value: "主题" } });
+  expect(within(nav).getByRole("button", { name: /外观/ })).toBeTruthy();
+  expect(within(nav).getByText("匹配：主题配色")).toBeTruthy();
+  expect(within(nav).queryByRole("button", { name: /高级/ })).toBeNull();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(useUiStore.getState().settingsCategory).toBe("appearance");
+  expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
+
+  // Keyword matching SSH remote hosts under Providers.
+  fireEvent.change(search, { target: { value: "SSH" } });
+  const providersBtn = within(nav).getByRole("button", { name: /Providers/ });
+  expect(within(nav).getByText("匹配：SSH 远程主机与 Agent")).toBeTruthy();
+  fireEvent.click(providersBtn);
+  expect(useUiStore.getState().settingsCategory).toBe("providers");
   expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "快捷键" }));
-  expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
+  // Keyword "代理" matches Providers env/proxy config; "日志" matches Advanced.
+  fireEvent.change(search, { target: { value: "代理" } });
+  expect(within(nav).getByRole("button", { name: /Providers/ })).toBeTruthy();
+  fireEvent.change(search, { target: { value: "日志" } });
+  expect(within(nav).getByRole("button", { name: /高级/ })).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(useUiStore.getState().settingsCategory).toBe("advanced");
 
-  fireEvent.click(screen.getByRole("button", { name: "高级" }));
+  // Searching "Provider" prioritizes direct label match "Providers" on Enter.
+  fireEvent.change(search, { target: { value: "Provider" } });
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(useUiStore.getState().settingsCategory).toBe("providers");
+
+  // Unmatched query shows empty state and clear button restores all categories.
+  fireEvent.change(search, { target: { value: "完全不存在的配置项" } });
+  expect(within(nav).getByText("未找到匹配的设置项")).toBeTruthy();
+  fireEvent.click(within(nav).getByRole("button", { name: "清空搜索" }));
+  expect(search.value).toBe("");
+  expect(within(nav).getByRole("button", { name: "通用" })).toBeTruthy();
+  expect(within(nav).getByRole("button", { name: "高级" })).toBeTruthy();
+
+  // Escape clears non-empty search query.
+  fireEvent.change(search, { target: { value: "并发" } });
+  expect(within(nav).getByText("匹配：并发任务上限")).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(search.value).toBe("");
+});
+
+test("SettingsNav back button respects navigation history and falls back to task or newTask", () => {
+  // Without history and without selected task -> newTask.
+  renderSettings("general", { withNav: true });
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(useUiStore.getState().view).toBe("newTask");
+  cleanup();
+
+  // With navigation history from board -> goes back to board and enables forward.
+  useUiStore.getState().resetNavigationHistory();
+  useUiStore.getState().setView("board");
+  useUiStore.getState().openSettings("shortcuts");
+  renderSettings(undefined, { withNav: true });
+  expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回" }));
+  expect(useUiStore.getState().view).toBe("board");
+  expect(useUiStore.getState().canGoForward).toBe(true);
+});
+
+test("SettingsView shows compact category switcher when sidebar is hidden and switches all categories", () => {
+  renderSettings("general", { navHidden: true });
+  const bar = screen.getByRole("navigation", { name: "设置分类快捷切换" });
+
+  fireEvent.click(within(bar).getByRole("button", { name: "外观" }));
+  expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: "Providers" }));
+  expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: "快捷键" }));
+  expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: "高级" }));
   expect(screen.getByRole("heading", { name: "高级" })).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: "通用" }));
+  expect(screen.getByRole("heading", { name: "通用" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "展开设置导航" }));
+  expect(useUiStore.getState().sidebarCollapsed).toBe(true);
 });
 
 test("adds an SSH alias, tests and edits it, and disables and deletes the saved host", async () => {
