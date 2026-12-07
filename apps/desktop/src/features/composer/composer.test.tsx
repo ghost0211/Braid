@@ -20,11 +20,16 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { useProviderConfigsStore } from "../settings/provider-meta";
+import { clearProviderModelsCache } from "./options";
 
 const waitOptions = { timeout: 5_000 };
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  useProviderConfigsStore.getState().resetAll();
+  clearProviderModelsCache();
   useDraftsStore.setState({ drafts: {} });
   useDraftsStore.persist.clearStorage();
 });
@@ -735,4 +740,131 @@ test("shows clear Worktree tooltip on hover and supports smooth pointer dragging
   fireEvent.pointerMove(slider, { clientX: 190, pointerId: 1 });
   expect(modelTrigger.textContent).toContain("极高");
   fireEvent.pointerUp(slider, { pointerId: 1 });
+}, 20_000);
+
+test("filters disabledModels in NewTaskView and existing tasks, preserves disabled model on historical tasks, and guides when all models are disabled", async () => {
+  await useProvidersStore.getState().load();
+  await useProviderConfigsStore.getState().loadConfig("agy");
+  await useProviderConfigsStore.getState().updateConfig("agy", {
+    disabledModels: ["gemini-4-neon", "gemini-pro-orchestrator"],
+  });
+
+  try {
+    // 1. NewTaskView automatically skips the disabled default model (`gemini-4-neon`) and picks `Gemini 4 Carbon`.
+    useUiStore.getState().openNewTask(null);
+    render(<App />);
+
+    const newTrigger = await screen.findByRole(
+      "button",
+      { name: "选择 Provider 与模型" },
+      waitOptions,
+    );
+    await waitFor(
+      () => expect(newTrigger.textContent).toContain("Gemini 4 Carbon"),
+      waitOptions,
+    );
+
+    fireEvent.click(newTrigger);
+    const switchBtn = await screen.findByRole(
+      "button",
+      { name: /切换模型：Gemini 4 Carbon/ },
+      waitOptions,
+    );
+    fireEvent.click(switchBtn);
+    await screen.findByRole(
+      "button",
+      { name: "Gemini 4 Hydrogen" },
+      waitOptions,
+    );
+    expect(screen.queryByRole("button", { name: "Gemini 4 Neon" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Orchestrator (Carbon)" }),
+    ).toBeNull();
+    fireEvent.click(newTrigger);
+
+    // 2. Historical task using the now-disabled `gemini-4-neon` displays gracefully, keeps effort slider, and hides it from selectable models.
+    const historicalTask = await api.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "agy",
+      model: "gemini-4-neon",
+      effort: "medium",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    act(() => {
+      useTasksStore.getState().upsert(historicalTask);
+      useUiStore.getState().selectTask(historicalTask.id);
+    });
+
+    const taskTrigger = await screen.findByRole(
+      "button",
+      { name: "切换模型与思考档位" },
+      waitOptions,
+    );
+    await waitFor(() => {
+      expect(taskTrigger.textContent).toContain("Gemini 4 Neon");
+      expect(taskTrigger.textContent).toContain("中");
+      expect((taskTrigger as HTMLButtonElement).disabled).toBe(false);
+    }, waitOptions);
+
+    fireEvent.click(taskTrigger);
+    const taskSlider = await screen.findByRole(
+      "slider",
+      { name: "思考档位" },
+      waitOptions,
+    );
+    fireEvent.keyDown(taskSlider, { key: "ArrowRight" });
+    await waitFor(() => expect(taskTrigger.textContent).toContain("高"));
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /切换模型：Gemini 4 Neon/ }),
+    );
+    await screen.findByText(/当前会话模型「Gemini 4 Neon」已在设置中停用/);
+    expect(screen.queryByRole("button", { name: "Gemini 4 Neon" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Gemini 4 Hydrogen" }));
+    await waitFor(() =>
+      expect(taskTrigger.textContent).toContain("Gemini 4 Hydrogen"),
+    );
+
+    // 3. Disabling all models shows friendly guidance and navigates to Settings -> Providers.
+    await act(async () => {
+      await useProviderConfigsStore.getState().updateConfig("agy", {
+        disabledModels: [
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-4-hydrogen",
+          "gemini-pro-orchestrator",
+          "claude-sonnet-5-5",
+        ],
+      });
+      useUiStore.getState().openNewTask(null);
+    });
+
+    const emptyTrigger = await screen.findByRole(
+      "button",
+      { name: "选择 Provider 与模型" },
+      waitOptions,
+    );
+    await waitFor(
+      () => expect(emptyTrigger.textContent).toContain("已停用全部模型"),
+      waitOptions,
+    );
+    fireEvent.click(emptyTrigger);
+    await screen.findByText(/该 Agent 已停用全部模型/);
+    fireEvent.click(screen.getByRole("button", { name: "前往设置启用模型" }));
+    await waitFor(() => {
+      expect(useUiStore.getState().view).toBe("settings");
+      expect(useUiStore.getState().settingsCategory).toBe("providers");
+    });
+  } finally {
+    await api.providerConfigSet("agy", {
+      processMode: "shared",
+      executable: null,
+      extraArgs: [],
+      env: [],
+      enabled: true,
+      disabledModels: [],
+    });
+  }
 }, 20_000);

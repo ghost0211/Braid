@@ -253,6 +253,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
     extraArgs: ["--verbose", "--profile=dev"],
     env: [{ key: "BRAID_LOG", value: "debug" }],
     enabled: true,
+    disabledModels: [],
   });
   const storedRaw = localStorage.getItem("braid:provider-configs");
   expect(storedRaw).toContain("perTask");
@@ -531,4 +532,208 @@ test("adds an SSH alias, tests and edits it, and disables and deletes the saved 
     for (const host of await api.sshHostList())
       await useSshHostsStore.getState().remove(host.id);
   }
-});
+}, 15_000);
+
+test("SSH host embeds independent remote Antigravity and Codex cards with per-agent toggle memory and config persistence", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  await useSshHostsStore.getState().save({
+    id: "gpu-node",
+    name: "GPU 开发机",
+    host: "dev-gpu",
+    port: 2222,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev/projects",
+    agyCommand: "/usr/local/bin/agy",
+    codexCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  try {
+    renderSettings("providers");
+
+    const hostCard = await screen.findByRole("article", {
+      name: "GPU 开发机 SSH 主机",
+    });
+    const remoteAgyCard = await within(hostCard).findByLabelText(
+      "Antigravity · GPU 开发机 配置卡片",
+    );
+    const remoteCodexCard = await within(hostCard).findByLabelText(
+      "Codex · GPU 开发机 配置卡片",
+    );
+
+    const agyToggle = within(remoteAgyCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 Antigravity · GPU 开发机" },
+    );
+    const codexToggle = within(remoteCodexCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 Codex · GPU 开发机" },
+    );
+    await waitFor(() => {
+      expect(agyToggle.disabled).toBe(false);
+      expect(codexToggle.disabled).toBe(false);
+    });
+
+    // Remote login command copies SSH login guidance.
+    fireEvent.click(
+      within(remoteAgyCard).getByRole("button", {
+        name: "复制 Antigravity · GPU 开发机 远端登录命令",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "ssh -p 2222 dev@dev-gpu /usr/local/bin/agy --login",
+      ),
+    );
+
+    // Disable only remote Codex; remote Antigravity remains ready.
+    fireEvent.click(codexToggle);
+    await waitFor(async () => {
+      expect(codexToggle.getAttribute("aria-checked")).toBe("false");
+      expect((await api.providerConfigGet("ssh:gpu-node:codex")).enabled).toBe(
+        false,
+      );
+    });
+    expect(remoteCodexCard.getAttribute("data-status")).toBe("disabled");
+    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
+
+    // Disable host master switch: both cards show 主机已停用, switches disabled yet retain checked state.
+    const hostToggle = within(hostCard).getByRole("switch", {
+      name: "启用 SSH 主机 GPU 开发机",
+    });
+    fireEvent.click(hostToggle);
+    await waitFor(() =>
+      expect(hostToggle.getAttribute("aria-checked")).toBe("false"),
+    );
+    expect(agyToggle.disabled).toBe(true);
+    expect(codexToggle.disabled).toBe(true);
+    expect(agyToggle.getAttribute("aria-checked")).toBe("true");
+    expect(codexToggle.getAttribute("aria-checked")).toBe("false");
+    expect(within(remoteAgyCard).getByText("主机已停用")).toBeTruthy();
+
+    // Re-enable host master switch: Antigravity recovers while Codex remembers its disabled state.
+    fireEvent.click(hostToggle);
+    await waitFor(() =>
+      expect(hostToggle.getAttribute("aria-checked")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(remoteAgyCard.getAttribute("data-status")).toBe("ready"),
+    );
+    expect(remoteCodexCard.getAttribute("data-status")).toBe("disabled");
+    expect(codexToggle.getAttribute("aria-checked")).toBe("false");
+
+    // Remote card launch config persists independently.
+    fireEvent.click(
+      within(remoteAgyCard).getByRole("button", { name: "启动配置与进程模式" }),
+    );
+    fireEvent.click(
+      within(remoteAgyCard).getByRole("radio", { name: /每任务独立/ }),
+    );
+    fireEvent.change(
+      within(remoteAgyCard).getByLabelText("自定义远端命令路径"),
+      { target: { value: "/opt/agy-nightly/bin/agy" } },
+    );
+    fireEvent.change(
+      within(remoteAgyCard).getByLabelText("额外启动参数（每行一个参数）"),
+      { target: { value: "--verbose" } },
+    );
+    await waitFor(async () => {
+      const cfg = await api.providerConfigGet("ssh:gpu-node:agy");
+      expect(cfg.processMode).toBe("perTask");
+      expect(cfg.executable).toBe("/opt/agy-nightly/bin/agy");
+      expect(cfg.extraArgs).toEqual(["--verbose"]);
+    });
+    expect(
+      (await api.providerConfigGet("ssh:gpu-node:codex")).processMode,
+    ).toBe("shared");
+  } finally {
+    await useSshHostsStore.getState().remove("gpu-node");
+  }
+}, 15_000);
+
+test("ProviderCard expands model toggles, persists disabledModels, warns when all disabled, and supports 全部启用", async () => {
+  await useSshHostsStore.getState().save({
+    id: "model-host",
+    name: "模型主机",
+    host: "dev-gpu",
+    port: null,
+    user: null,
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: null,
+    agyCommand: null,
+    codexCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  try {
+    renderSettings("providers");
+
+    // 1. Local agy card model toggles & 全部启用
+    const agyCard = await screen.findByLabelText("Antigravity (agy) 配置卡片");
+    const agyModelsToggle = await within(agyCard).findByRole("button", {
+      name: /可用模型（已启用 5 \/ 共 5）/,
+    });
+    fireEvent.click(agyModelsToggle);
+    expect(within(agyCard).getByText("默认")).toBeTruthy();
+
+    const orchestratorSwitch = within(agyCard).getByRole("switch", {
+      name: "启用模型 Orchestrator (Carbon)",
+    });
+    fireEvent.click(orchestratorSwitch);
+    await waitFor(async () => {
+      expect((await api.providerConfigGet("agy")).disabledModels).toEqual([
+        "gemini-pro-orchestrator",
+      ]);
+    });
+    expect(agyCard.textContent).toContain("可用模型（已启用 4 / 共 5）");
+    expect(agyCard.textContent).toContain("4 / 5 个模型");
+
+    fireEvent.click(within(agyCard).getByRole("button", { name: "全部启用" }));
+    await waitFor(async () => {
+      expect((await api.providerConfigGet("agy")).disabledModels).toEqual([]);
+    });
+    expect(agyCard.textContent).toContain("可用模型（已启用 5 / 共 5）");
+
+    // 2. Remote Codex card: disable all models shows warning
+    const remoteCodexCard = await screen.findByLabelText(
+      "Codex · 模型主机 配置卡片",
+    );
+    const remoteModelsToggle = await within(remoteCodexCard).findByRole(
+      "button",
+      { name: /可用模型（已启用 2 \/ 共 2）/ },
+    );
+    fireEvent.click(remoteModelsToggle);
+    fireEvent.click(
+      within(remoteCodexCard).getByRole("switch", {
+        name: "启用模型 GPT-5.3 Codex",
+      }),
+    );
+    fireEvent.click(
+      within(remoteCodexCard).getByRole("switch", {
+        name: "启用模型 GPT-5.2 Codex",
+      }),
+    );
+    await waitFor(async () => {
+      expect(
+        (await api.providerConfigGet("ssh:model-host:codex")).disabledModels,
+      ).toEqual(["gpt-5.3-codex", "gpt-5.2-codex"]);
+    });
+    expect(
+      within(remoteCodexCard).getByText(
+        "已停用全部模型，新建任务时将无法选择该 Agent 的模型。",
+      ),
+    ).toBeTruthy();
+  } finally {
+    await useSshHostsStore.getState().remove("model-host");
+  }
+}, 15_000);

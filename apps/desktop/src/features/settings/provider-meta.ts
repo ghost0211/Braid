@@ -5,6 +5,7 @@ import type {
   ProviderInfo,
   ProviderProcessMode,
   ProviderStatus,
+  SshHostConfig,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { api, isMockApi } from "../../lib/ipc";
@@ -20,7 +21,33 @@ export const defaultProviderConfig: ProviderConfig = {
   extraArgs: [],
   env: [],
   enabled: true,
+  disabledModels: [],
 };
+
+/** Parses `ssh:<host_id>:<agy|codex>` remote provider identifiers. */
+export function parseRemoteProviderId(
+  providerId: ProviderId,
+): { hostId: string; kind: "agy" | "codex" } | null {
+  if (!providerId.startsWith("ssh:")) return null;
+  const rest = providerId.slice(4);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  const hostId = rest.slice(0, sep);
+  const kind = rest.slice(sep + 1);
+  if (kind !== "agy" && kind !== "codex") return null;
+  return { hostId, kind };
+}
+
+/** Validates a remote POSIX command name or absolute path override. */
+export function isValidRemoteCommand(command: string): boolean {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return true;
+  if (/[\r\n\0]|PRIVATE KEY-----/i.test(trimmed)) return false;
+  if (trimmed.startsWith("/")) {
+    return !trimmed.split("/").includes("..");
+  }
+  return !trimmed.startsWith("-") && /^[A-Za-z0-9._-]+$/.test(trimmed);
+}
 
 export const providerStatusLabels: Record<ProviderStatus, string> = {
   ready: "可用",
@@ -70,6 +97,16 @@ const builtinGuides: Record<string, ProviderGuide> = {
 };
 
 function guideFor(providerId: ProviderId): ProviderGuide {
+  const remote = parseRemoteProviderId(providerId);
+  if (remote) {
+    const base = builtinGuides[remote.kind];
+    if (base) {
+      return {
+        ...base,
+        defaultExecutable: remote.kind,
+      };
+    }
+  }
   return (
     builtinGuides[providerId] ?? {
       loginCommand: `${providerId} login`,
@@ -81,10 +118,25 @@ function guideFor(providerId: ProviderId): ProviderGuide {
   );
 }
 
-/** Returns the terminal login command associated with a provider. */
-export function getProviderLoginCommand(provider: ProviderInfo): string {
+/** Returns the terminal login command associated with a provider (or SSH remote login guidance). */
+export function getProviderLoginCommand(
+  provider: ProviderInfo,
+  sshHost?: SshHostConfig,
+): string {
   const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();
   if (fromDetail) return fromDetail;
+  const remote = parseRemoteProviderId(provider.id);
+  if (remote) {
+    const target = sshHost
+      ? `${sshHost.user ? `${sshHost.user}@` : ""}${sshHost.host}`
+      : "<host>";
+    const portArg = sshHost?.port ? ` -p ${sshHost.port}` : "";
+    const remoteCmd =
+      remote.kind === "agy"
+        ? `${sshHost?.agyCommand ?? "agy"} --login`
+        : `${sshHost?.codexCommand ?? "codex"} login`;
+    return `ssh${portArg} ${target} ${remoteCmd}`;
+  }
   return guideFor(provider.id).loginCommand;
 }
 
@@ -157,12 +209,24 @@ function sanitizeConfig(raw: unknown): ProviderConfig {
         .map((item) => ({ key: item.key.trim(), value: item.value }))
         .filter((item) => item.key.length > 0)
     : [];
+  const seenDisabled = new Set<string>();
+  const disabledModels: string[] = [];
+  if (Array.isArray(record.disabledModels)) {
+    for (const item of record.disabledModels) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed.length === 0 || seenDisabled.has(trimmed)) continue;
+      seenDisabled.add(trimmed);
+      disabledModels.push(trimmed);
+    }
+  }
   return {
     processMode,
     executable,
     extraArgs,
     env,
     enabled: record.enabled !== false,
+    disabledModels,
   };
 }
 

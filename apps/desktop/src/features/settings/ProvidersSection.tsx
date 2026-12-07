@@ -1,4 +1,9 @@
-import type { ProviderInfo, ProviderStatus } from "@braid/protocol-ts";
+import type {
+  ModelInfo,
+  ProviderInfo,
+  ProviderStatus,
+  SshHostConfig,
+} from "@braid/protocol-ts";
 import {
   AlertCircle,
   AlertTriangle,
@@ -13,7 +18,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
@@ -33,8 +38,10 @@ import {
   defaultProviderConfig,
   getProviderLoginCommand,
   getProviderStatusHint,
+  isValidRemoteCommand,
   type ProviderEnvEntry,
   type ProviderProcessMode,
+  parseRemoteProviderId,
   providerStatusLabels,
   setMockProviderStatus,
   useProviderConfigsStore,
@@ -71,8 +78,10 @@ const processModeOptions: readonly {
 
 function ProviderStatusBadge({
   status,
+  disabledLabel = "已停用",
 }: {
   status: ProviderStatus | "disabled";
+  disabledLabel?: string;
 }) {
   const Icon =
     status === "disabled"
@@ -95,24 +104,37 @@ function ProviderStatusBadge({
         className={status === "checking" ? "settings-spin" : undefined}
       />
       <span>
-        {status === "disabled" ? "已停用" : providerStatusLabels[status]}
+        {status === "disabled" ? disabledLabel : providerStatusLabels[status]}
       </span>
     </span>
   );
 }
 
-interface ProviderCardProps {
+export interface ProviderCardProps {
   provider: ProviderInfo;
-  modelCount: number | null;
+  models: readonly ModelInfo[] | null;
+  modelsLoading?: boolean;
   probing: boolean;
   onProbe: (providerId: string) => Promise<void>;
+  onLoadModels?: (providerId: string, refresh?: boolean) => Promise<void>;
+  /** For remote SSH cards, reflects whether the parent SSH host master switch is enabled. */
+  hostEnabled?: boolean;
+  /** Parent SSH host settings for remote login guidance and fallback command display. */
+  sshHost?: SshHostConfig;
+  /** Visual variant for nested remote agent cards inside an SSH host group. */
+  nested?: boolean;
 }
 
-function ProviderCard({
+export function ProviderCard({
   provider,
-  modelCount,
+  models,
+  modelsLoading = false,
   probing,
   onProbe,
+  onLoadModels,
+  hostEnabled = true,
+  sshHost,
+  nested = false,
 }: ProviderCardProps) {
   const config = useProviderConfigsStore(
     (state) => state.configs[provider.id] ?? defaultProviderConfig,
@@ -123,6 +145,7 @@ function ProviderCard({
   const updateConfig = useProviderConfigsStore((state) => state.updateConfig);
 
   const [savingEnabled, setSavingEnabled] = useState(false);
+  const [modelsExpanded, setModelsExpanded] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [executableDraft, setExecutableDraft] = useState(
     config.executable ?? "",
@@ -158,37 +181,94 @@ function ProviderCard({
     setExecutableDraft(config.executable ?? "");
   }, [config.executable]);
 
-  const effectiveStatus = !config.enabled
+  const remote = parseRemoteProviderId(provider.id);
+  const isRemote = remote !== null;
+  const effectiveEnabled = hostEnabled && config.enabled;
+  const disabledLabel = !hostEnabled ? "主机已停用" : "已停用";
+  const effectiveStatus = !effectiveEnabled
     ? "disabled"
     : probing || savingEnabled
       ? "checking"
       : provider.status;
   const name = provider.displayName || provider.id;
-  const loginCommand = getProviderLoginCommand(provider);
+  const loginCommand = getProviderLoginCommand(provider, sshHost);
   const statusHint =
-    config.enabled && effectiveStatus !== "checking"
+    effectiveEnabled && effectiveStatus !== "checking"
       ? getProviderStatusHint(provider)
       : null;
+  const hostCommandFallback = remote
+    ? remote.kind === "agy"
+      ? sshHost?.agyCommand
+      : sshHost?.codexCommand
+    : null;
   const displayExecutable =
-    config.executable ?? provider.executable ?? "未检测到";
+    config.executable ??
+    hostCommandFallback ??
+    provider.executable ??
+    (remote ? remote.kind : "未检测到");
+  const remoteCommandInvalid =
+    isRemote &&
+    executableDraft.trim().length > 0 &&
+    !isValidRemoteCommand(executableDraft);
+
+  const disabledModelSet = useMemo(
+    () => new Set(config.disabledModels),
+    [config.disabledModels],
+  );
+  const totalModels = models !== null ? models.length : null;
+  const enabledModelsCount =
+    models !== null
+      ? models.filter((model) => !disabledModelSet.has(model.id)).length
+      : null;
+  const hasDisabledModels =
+    config.disabledModels.length > 0 ||
+    (models !== null &&
+      enabledModelsCount !== null &&
+      enabledModelsCount < models.length);
 
   const persistEnvRows = (
     rows: Array<ProviderEnvEntry & { rowId: string }>,
   ) => {
     setEnvRows(rows);
-    updateConfig(provider.id, {
+    void updateConfig(provider.id, {
       env: rows
         .filter((row) => row.key.trim().length > 0)
         .map(({ key, value }) => ({ key: key.trim(), value })),
-    });
+    }).catch(reportError);
   };
 
   const handleCopyLogin = async () => {
     const ok = await copyTextToClipboard(loginCommand);
     if (ok) {
-      toast(`已复制登录命令：${loginCommand}`);
+      toast(
+        isRemote
+          ? `已复制远端登录命令：${loginCommand}`
+          : `已复制登录命令：${loginCommand}`,
+      );
     } else {
       toast("复制失败，请手动复制命令", "error");
+    }
+  };
+
+  const handleToggleModel = (modelId: string, enabled: boolean) => {
+    const latestDisabled = useProviderConfigsStore
+      .getState()
+      .getConfig(provider.id).disabledModels;
+    const nextDisabled = enabled
+      ? latestDisabled.filter((item) => item !== modelId)
+      : latestDisabled.includes(modelId)
+        ? latestDisabled
+        : [...latestDisabled, modelId];
+    void updateConfig(provider.id, { disabledModels: nextDisabled }).catch(
+      reportError,
+    );
+  };
+
+  const handleToggleModelsSection = () => {
+    const next = !modelsExpanded;
+    setModelsExpanded(next);
+    if (next && effectiveEnabled && models === null) {
+      void onLoadModels?.(provider.id);
     }
   };
 
@@ -196,9 +276,9 @@ function ProviderCard({
     setSavingEnabled(true);
     try {
       await updateConfig(provider.id, { enabled });
-      if (enabled) {
+      if (enabled && hostEnabled) {
         await onProbe(provider.id);
-      } else {
+      } else if (!enabled) {
         useProvidersStore.setState(({ providers }) => ({
           providers: providers.map((item) =>
             item.id === provider.id
@@ -231,11 +311,31 @@ function ProviderCard({
     }
   };
 
+  const modelsSectionLabel = !effectiveEnabled
+    ? `可用模型（${disabledLabel}）`
+    : totalModels !== null && enabledModelsCount !== null
+      ? `可用模型（已启用 ${enabledModelsCount} / 共 ${totalModels}）`
+      : modelsLoading
+        ? "可用模型（加载中…）"
+        : "可用模型";
+
+  const modelCountSummary =
+    effectiveStatus === "disabled" || effectiveStatus === "notInstalled"
+      ? "—"
+      : totalModels === null
+        ? "加载中…"
+        : enabledModelsCount !== null && enabledModelsCount < totalModels
+          ? `${enabledModelsCount} / ${totalModels} 个模型`
+          : `${totalModels} 个模型`;
+
   return (
     <article
-      className="provider-card"
+      className={
+        nested ? "provider-card provider-card--nested" : "provider-card"
+      }
       data-provider-id={provider.id}
       data-status={effectiveStatus}
+      data-remote={isRemote || undefined}
       aria-label={`${name} 配置卡片`}
     >
       <div className="provider-card-header">
@@ -244,30 +344,38 @@ function ProviderCard({
             provider={provider.id}
             muted={effectiveStatus !== "ready"}
           />
-          <strong className="provider-card-name">
-            {provider.displayName || provider.id}
-          </strong>
-          <Chip className="provider-id-chip">{provider.id}</Chip>
-          <ProviderStatusBadge status={effectiveStatus} />
+          <strong className="provider-card-name">{name}</strong>
+          <Chip className="provider-id-chip" title={provider.id}>
+            {remote ? `ssh:${remote.kind}` : provider.id}
+          </Chip>
+          <ProviderStatusBadge
+            status={effectiveStatus}
+            disabledLabel={disabledLabel}
+          />
         </div>
         <div className="provider-card-actions">
           <label
             className="provider-enable-control"
             htmlFor={`provider-enabled-${provider.id}`}
+            title={
+              !hostEnabled ? "主机已停用，请先启用所属 SSH 主机" : undefined
+            }
           >
             <span>启用</span>
             <Switch
               id={`provider-enabled-${provider.id}`}
               aria-label={`启用 ${name}`}
               checked={config.enabled}
-              disabled={!configLoaded || savingEnabled || probing}
+              disabled={
+                !hostEnabled || !configLoaded || savingEnabled || probing
+              }
               onCheckedChange={(enabled) => void handleEnabledChange(enabled)}
             />
           </label>
           <Button
-            disabled={!config.enabled || probing || savingEnabled}
+            disabled={!effectiveEnabled || probing || savingEnabled}
             onClick={() => void onProbe(provider.id)}
-            aria-label={`重新检测 ${provider.displayName || provider.id}`}
+            aria-label={`重新检测 ${name}`}
           >
             <RefreshCw
               size={13}
@@ -277,14 +385,16 @@ function ProviderCard({
             {probing ? "检测中…" : "重新检测"}
           </Button>
           <Button
-            disabled={!config.enabled}
+            disabled={!effectiveEnabled}
             onClick={() => {
               void handleCopyLogin();
             }}
-            aria-label={`复制 ${provider.displayName || provider.id} 登录命令`}
+            aria-label={
+              isRemote ? `复制 ${name} 远端登录命令` : `复制 ${name} 登录命令`
+            }
           >
             <Copy size={13} aria-hidden="true" />
-            复制登录命令
+            {isRemote ? "远端登录命令" : "复制登录命令"}
           </Button>
         </div>
       </div>
@@ -296,14 +406,7 @@ function ProviderCard({
         </div>
         <div className="provider-meta-item">
           <dt>模型数</dt>
-          <dd>
-            {effectiveStatus === "disabled" ||
-            effectiveStatus === "notInstalled"
-              ? "—"
-              : modelCount === null
-                ? "加载中…"
-                : `${modelCount} 个模型`}
-          </dd>
+          <dd>{modelCountSummary}</dd>
         </div>
         <div className="provider-meta-item">
           <dt>进程模式</dt>
@@ -312,7 +415,7 @@ function ProviderCard({
           </dd>
         </div>
         <div className="provider-meta-item provider-meta-item--wide">
-          <dt>可执行路径</dt>
+          <dt>{isRemote ? "远端命令路径" : "可执行路径"}</dt>
           <dd className="settings-mono-path" title={displayExecutable}>
             {displayExecutable}
             {config.executable && (
@@ -331,7 +434,7 @@ function ProviderCard({
         </div>
       )}
 
-      {isMockApi && config.enabled && (
+      {isMockApi && effectiveEnabled && (
         <div className="provider-mock-bar">
           <span className="provider-mock-label">Mock 状态模拟</span>
           <div className="provider-mock-choices">
@@ -355,6 +458,105 @@ function ProviderCard({
           </div>
         </div>
       )}
+
+      <div className="provider-models-section">
+        <div className="provider-models-header">
+          <button
+            type="button"
+            className="provider-config-toggle"
+            aria-expanded={modelsExpanded}
+            onClick={handleToggleModelsSection}
+          >
+            {modelsExpanded ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
+            <span>{modelsSectionLabel}</span>
+          </button>
+          {effectiveEnabled && hasDisabledModels && (totalModels ?? 0) > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="provider-models-reset-btn"
+              onClick={() =>
+                void updateConfig(provider.id, { disabledModels: [] }).catch(
+                  reportError,
+                )
+              }
+            >
+              全部启用
+            </Button>
+          ) : effectiveEnabled && (totalModels ?? 0) > 0 ? (
+            <span className="provider-config-note">
+              关闭后从新建任务和会话模型选择器中隐藏
+            </span>
+          ) : null}
+        </div>
+
+        {modelsExpanded && (
+          <div className="provider-models-panel">
+            {!effectiveEnabled ? (
+              <p className="provider-models-empty">
+                {hostEnabled
+                  ? "启用该 Agent 后可加载并管理可用模型。"
+                  : "开启所属 SSH 主机并启用该 Agent 后可管理可用模型。"}
+              </p>
+            ) : modelsLoading && models === null ? (
+              <p className="provider-models-empty">正在加载模型列表…</p>
+            ) : !models || models.length === 0 ? (
+              <p className="provider-models-empty">
+                暂无可用模型，请确认安装与登录状态后点击「重新检测」。
+              </p>
+            ) : (
+              <>
+                {enabledModelsCount === 0 && (
+                  <div className="provider-models-warning" role="status">
+                    已停用全部模型，新建任务时将无法选择该 Agent 的模型。
+                  </div>
+                )}
+                <ul
+                  className="provider-models-list"
+                  aria-label={`${name} 可用模型列表`}
+                >
+                  {models.map((model) => {
+                    const enabled = !disabledModelSet.has(model.id);
+                    return (
+                      <li
+                        key={model.id}
+                        className="provider-model-row"
+                        data-enabled={enabled}
+                      >
+                        <div className="provider-model-info">
+                          <div className="provider-model-title">
+                            <span className="provider-model-name">
+                              {model.displayName}
+                            </span>
+                            {model.isDefault && (
+                              <Chip className="provider-model-default-chip">
+                                默认
+                              </Chip>
+                            )}
+                          </div>
+                          <code className="provider-model-id">{model.id}</code>
+                        </div>
+                        <Switch
+                          aria-label={`启用模型 ${model.displayName}`}
+                          checked={enabled}
+                          disabled={!configLoaded}
+                          onCheckedChange={(checked) =>
+                            handleToggleModel(model.id, checked)
+                          }
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="provider-config-footer">
         <button
@@ -384,7 +586,7 @@ function ProviderCard({
             <div
               className="settings-segmented settings-segmented--two"
               role="radiogroup"
-              aria-label={`${provider.displayName || provider.id} 进程模式`}
+              aria-label={`${name} 进程模式`}
             >
               {processModeOptions.map((option) => {
                 const active = config.processMode === option.value;
@@ -401,7 +603,9 @@ function ProviderCard({
                       value={option.value}
                       checked={active}
                       onChange={() =>
-                        updateConfig(provider.id, { processMode: option.value })
+                        void updateConfig(provider.id, {
+                          processMode: option.value,
+                        }).catch(reportError)
                       }
                     />
                     <span className="settings-segment-title">
@@ -421,18 +625,31 @@ function ProviderCard({
               className="settings-row-label"
               htmlFor={`provider-exec-${provider.id}`}
             >
-              自定义可执行路径
+              {isRemote ? "自定义远端命令路径" : "自定义可执行路径"}
             </label>
             <Input
               id={`provider-exec-${provider.id}`}
-              placeholder="留空则使用系统自动探测的路径"
+              placeholder={
+                isRemote
+                  ? `留空则沿用 SSH 主机配置或默认远端命令（${remote?.kind ?? "agy"}）`
+                  : "留空则使用系统自动探测的路径"
+              }
               value={executableDraft}
               onChange={(event) => {
                 const next = event.target.value;
                 setExecutableDraft(next);
-                updateConfig(provider.id, { executable: next.trim() || null });
+                if (!isRemote || isValidRemoteCommand(next)) {
+                  void updateConfig(provider.id, {
+                    executable: next.trim() || null,
+                  }).catch(reportError);
+                }
               }}
             />
+            {remoteCommandInvalid && (
+              <p className="provider-field-error" role="status">
+                远端命令须为命令名或 POSIX 绝对路径（不能以 - 开头或包含 ..）。
+              </p>
+            )}
           </div>
 
           <div className="provider-field">
@@ -454,7 +671,9 @@ function ProviderCard({
                   .split(/\r?\n/)
                   .map((line) => line.trim())
                   .filter(Boolean);
-                updateConfig(provider.id, { extraArgs: parsed });
+                void updateConfig(provider.id, { extraArgs: parsed }).catch(
+                  reportError,
+                );
               }}
             />
           </div>
@@ -541,19 +760,25 @@ export function ProvidersSection() {
   const loadProviders = useProvidersStore((state) => state.load);
   const probeProvider = useProvidersStore((state) => state.probe);
 
-  const [modelCounts, setModelCounts] = useState<Record<string, number | null>>(
+  const [modelsByProvider, setModelsByProvider] = useState<
+    Record<string, ModelInfo[] | null>
+  >({});
+  const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>(
     {},
   );
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
   const [probingAll, setProbingAll] = useState(false);
 
-  const fetchModelCount = useCallback(
+  const fetchModels = useCallback(
     async (providerId: string, refresh = false) => {
+      setLoadingModels((prev) => ({ ...prev, [providerId]: true }));
       try {
         const models = await api.providerModels(providerId, refresh);
-        setModelCounts((prev) => ({ ...prev, [providerId]: models.length }));
+        setModelsByProvider((prev) => ({ ...prev, [providerId]: models }));
       } catch {
-        setModelCounts((prev) => ({ ...prev, [providerId]: 0 }));
+        setModelsByProvider((prev) => ({ ...prev, [providerId]: [] }));
+      } finally {
+        setLoadingModels((prev) => ({ ...prev, [providerId]: false }));
       }
     },
     [],
@@ -566,14 +791,15 @@ export function ProvidersSection() {
   }, [providers.length, loadProviders]);
 
   useEffect(() => {
-    if (providers.length === 0) return;
+    if (allProviders.length === 0) return;
     const { loaded, loadConfigs } = useProviderConfigsStore.getState();
-    void loadConfigs(
-      allProviders
-        .map(({ id }) => id)
-        .filter((id) => !id.startsWith("ssh:") && !loaded[id]),
-    );
-  }, [allProviders, providers.length]);
+    const missing = allProviders
+      .map(({ id }) => id)
+      .filter((id) => !loaded[id]);
+    if (missing.length > 0) {
+      void loadConfigs(missing);
+    }
+  }, [allProviders]);
 
   useEffect(() => {
     let cancelled = false;
@@ -581,29 +807,35 @@ export function ProvidersSection() {
       if (
         provider.id.startsWith("ssh:") ||
         !configs[provider.id]?.enabled ||
-        modelCounts[provider.id] !== undefined
+        modelsByProvider[provider.id] !== undefined
       )
         continue;
+      setLoadingModels((prev) => ({ ...prev, [provider.id]: true }));
       void api
         .providerModels(provider.id)
         .then((models) => {
           if (!cancelled) {
-            setModelCounts((prev) => ({
+            setModelsByProvider((prev) => ({
               ...prev,
-              [provider.id]: models.length,
+              [provider.id]: models,
             }));
           }
         })
         .catch(() => {
           if (!cancelled) {
-            setModelCounts((prev) => ({ ...prev, [provider.id]: 0 }));
+            setModelsByProvider((prev) => ({ ...prev, [provider.id]: [] }));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setLoadingModels((prev) => ({ ...prev, [provider.id]: false }));
           }
         });
     }
     return () => {
       cancelled = true;
     };
-  }, [allProviders, configs, modelCounts]);
+  }, [allProviders, configs, modelsByProvider]);
 
   const handleProbe = async (providerId: string) => {
     if (!useProviderConfigsStore.getState().getConfig(providerId).enabled)
@@ -611,7 +843,7 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      await fetchModelCount(providerId, true);
+      await fetchModels(providerId, true);
       toast(
         `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
       );
@@ -641,7 +873,10 @@ export function ProvidersSection() {
       <header className="settings-section-header settings-section-header--row">
         <div>
           <h2 id="settings-providers-h">Providers</h2>
-          <p>管理本地 Agent CLI 的检测状态、登录指引、进程模式与启动参数。</p>
+          <p>
+            管理本地与 SSH 远程 Agent CLI
+            的检测状态、可用模型、进程模式与启动参数。
+          </p>
         </div>
         {providers.length > 0 && (
           <Button
@@ -674,9 +909,11 @@ export function ProvidersSection() {
             <ProviderCard
               key={provider.id}
               provider={provider}
-              modelCount={modelCounts[provider.id] ?? null}
+              models={modelsByProvider[provider.id] ?? null}
+              modelsLoading={Boolean(loadingModels[provider.id])}
               probing={Boolean(probingIds[provider.id])}
               onProbe={handleProbe}
+              onLoadModels={fetchModels}
             />
           ))}
         </div>

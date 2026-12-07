@@ -484,6 +484,7 @@ describe("createMockApi", () => {
       extraArgs: [],
       env: [],
       enabled: true,
+      disabledModels: [],
     });
     const savedCfg = await api.providerConfigSet("agy", {
       enabled: false,
@@ -494,6 +495,12 @@ describe("createMockApi", () => {
         { key: " BRAID_LOG ", value: "debug" },
         { key: "   ", value: "ignored" },
       ],
+      disabledModels: [
+        " gemini-pro-orchestrator ",
+        "",
+        "claude-sonnet-5-5",
+        "gemini-pro-orchestrator",
+      ],
     });
     expect(savedCfg).toEqual({
       enabled: false,
@@ -501,6 +508,7 @@ describe("createMockApi", () => {
       executable: "D:\\工具 目录\\agy.exe",
       extraArgs: ["--verbose"],
       env: [{ key: "BRAID_LOG", value: "debug" }],
+      disabledModels: ["gemini-pro-orchestrator", "claude-sonnet-5-5"],
     });
     expect(await api.providerConfigGet("agy")).toEqual(savedCfg);
 
@@ -676,5 +684,45 @@ describe("createMockApi", () => {
     expect(cleared.defaultProvider).toBeNull();
     expect(cleared.pinned).toBe(true);
     expect(cleared.archived).toBe(true);
+  });
+
+  test("remote SSH providers support independent providerConfigSet, host toggle memory, and disabledModels", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const host = {
+      id: "remote-1",
+      name: "Remote Dev",
+      host: "dev-gpu",
+      port: 22,
+      user: "dev",
+      identityFile: null,
+      extraSshArgs: [],
+      defaultRemoteRoot: "/home/dev/projects",
+      agyCommand: "/usr/local/bin/agy",
+      codexCommand: null,
+      enabled: true,
+    };
+    await api.sshHostSave(host);
+    expect(await api.providerModels("ssh:remote-1:codex")).toHaveLength(2);
+
+    await api.providerConfigSet("ssh:remote-1:codex", {
+      processMode: "perTask",
+      executable: "/opt/bin/codex",
+      extraArgs: ["--verbose"],
+      env: [],
+      enabled: false,
+      disabledModels: ["gpt-5.2-codex"],
+    });
+    expect(await api.providerModels("ssh:remote-1:codex")).toEqual([]);
+    expect(await api.providerModels("ssh:remote-1:agy")).toHaveLength(5);
+
+    // Turning host off then on preserves individual disabled state of remote codex.
+    await api.sshHostSave({ ...host, enabled: false });
+    expect(await api.providerModels("ssh:remote-1:agy")).toEqual([]);
+    await api.sshHostSave({ ...host, enabled: true });
+    expect(await api.providerModels("ssh:remote-1:agy")).toHaveLength(5);
+    expect(await api.providerModels("ssh:remote-1:codex")).toEqual([]);
+    expect(
+      (await api.providerConfigGet("ssh:remote-1:codex")).disabledModels,
+    ).toEqual(["gpt-5.2-codex"]);
   });
 });

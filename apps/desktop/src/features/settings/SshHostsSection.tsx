@@ -1,19 +1,25 @@
-import type { SshHostConfig, SshTestResult } from "@braid/protocol-ts";
+import type {
+  ModelInfo,
+  ProviderInfo,
+  SshHostConfig,
+  SshTestResult,
+} from "@braid/protocol-ts";
+import { CheckCircle2, Plus, Server, XCircle } from "lucide-react";
 import {
-  CheckCircle2,
-  ChevronRight,
-  Plus,
-  Server,
-  XCircle,
-} from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { ulid } from "ulid";
 import { reportError } from "../../app/actions";
-import { Button, Dialog, Input, Switch } from "../../components/ui";
+import { Button, Dialog, Input, Switch, toast } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
-import { providerStatusLabels } from "./provider-meta";
+import { ProviderCard } from "./ProvidersSection";
+import { providerStatusLabels, useProviderConfigsStore } from "./provider-meta";
 
 function newHost(): SshHostConfig {
   return {
@@ -261,12 +267,141 @@ function HostEditor({
   );
 }
 
+function fallbackRemoteProvider(
+  host: SshHostConfig,
+  kind: "agy" | "codex",
+): ProviderInfo {
+  return {
+    id: `ssh:${host.id}:${kind}`,
+    displayName: `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
+    status: host.enabled ? "checking" : "notInstalled",
+    version: null,
+    executable: (kind === "agy" ? host.agyCommand : host.codexCommand) ?? kind,
+    capabilities: {
+      loadSession: false,
+      setModel: false,
+      setMode: false,
+      images: false,
+      slashCommands: false,
+      plan: false,
+      usage: false,
+    },
+    statusDetail: host.enabled ? null : "已停用",
+  };
+}
+
 function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
   const providers = useProvidersStore((state) => state.providers);
+  const probeProvider = useProvidersStore((state) => state.probe);
+  const configs = useProviderConfigsStore((state) => state.configs);
+  const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
   const { save, remove } = useSshHostsStore.getState();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SshTestResult>();
   const [confirming, setConfirming] = useState(false);
+  const [modelsByProvider, setModelsByProvider] = useState<
+    Record<string, ModelInfo[] | null>
+  >({});
+  const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
+
+  const agentIds = useMemo(
+    () => [`ssh:${host.id}:agy`, `ssh:${host.id}:codex`] as const,
+    [host.id],
+  );
+
+  const fetchModels = useCallback(
+    async (providerId: string, refresh = false) => {
+      setLoadingModels((prev) => ({ ...prev, [providerId]: true }));
+      try {
+        const models = await api.providerModels(providerId, refresh);
+        setModelsByProvider((prev) => ({ ...prev, [providerId]: models }));
+      } catch {
+        setModelsByProvider((prev) => ({ ...prev, [providerId]: [] }));
+      } finally {
+        setLoadingModels((prev) => ({ ...prev, [providerId]: false }));
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const missing = agentIds.filter((id) => !loadedConfigs[id]);
+    if (missing.length > 0) {
+      void useProviderConfigsStore.getState().loadConfigs(missing);
+    }
+  }, [agentIds, loadedConfigs]);
+
+  useEffect(() => {
+    if (!host.enabled) return;
+    let cancelled = false;
+    for (const id of agentIds) {
+      const hasRegistered = providers.some((provider) => provider.id === id);
+      if (
+        !hasRegistered ||
+        !loadedConfigs[id] ||
+        !configs[id]?.enabled ||
+        modelsByProvider[id] !== undefined
+      ) {
+        continue;
+      }
+      setLoadingModels((prev) => ({ ...prev, [id]: true }));
+      void api
+        .providerModels(id)
+        .then((models) => {
+          if (!cancelled) {
+            setModelsByProvider((prev) => ({ ...prev, [id]: models }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setModelsByProvider((prev) => ({ ...prev, [id]: [] }));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setLoadingModels((prev) => ({ ...prev, [id]: false }));
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    agentIds,
+    configs,
+    host.enabled,
+    loadedConfigs,
+    modelsByProvider,
+    providers,
+  ]);
+
+  const handleProbe = useCallback(
+    async (providerId: string) => {
+      if (
+        !host.enabled ||
+        !useProviderConfigsStore.getState().getConfig(providerId).enabled
+      ) {
+        return;
+      }
+      setProbingIds((prev) => ({ ...prev, [providerId]: true }));
+      try {
+        const probed = await probeProvider(providerId);
+        await fetchModels(providerId, true);
+        toast(
+          `${probed.displayName || probed.id} 检测完成：${providerStatusLabels[probed.status]}`,
+        );
+      } catch (error) {
+        reportError(error);
+      } finally {
+        setProbingIds((prev) => ({ ...prev, [providerId]: false }));
+      }
+    },
+    [fetchModels, host.enabled, probeProvider],
+  );
+
   const run = async (operation: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -280,9 +415,10 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
   return (
     <article
       className="provider-card ssh-host-card"
+      data-host-enabled={host.enabled}
       aria-label={`${host.name} SSH 主机`}
     >
-      <div className="provider-card-header">
+      <div className="provider-card-header ssh-host-header">
         <div className="provider-card-identity">
           <Server size={16} aria-hidden="true" />
           <strong className="provider-card-name">{host.name}</strong>
@@ -291,6 +427,11 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
             {host.host}
             {host.port ? `:${host.port}` : ""}
           </span>
+          {!host.enabled && (
+            <span className="provider-status-badge" data-status="disabled">
+              主机已停用
+            </span>
+          )}
         </div>
         <div className="provider-card-actions">
           <label
@@ -304,7 +445,18 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
               checked={host.enabled}
               disabled={busy}
               onCheckedChange={(enabled) =>
-                void run(() => save({ ...host, enabled }))
+                void run(async () => {
+                  await save({ ...host, enabled });
+                  await useProvidersStore.getState().load();
+                  if (enabled) {
+                    const cfgState = useProviderConfigsStore.getState();
+                    await Promise.all(
+                      agentIds
+                        .filter((id) => cfgState.getConfig(id).enabled)
+                        .map((id) => fetchModels(id, true)),
+                    );
+                  }
+                })
               }
             />
           </label>
@@ -315,11 +467,12 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
               void run(async () => {
                 setResult(await api.sshHostTest(host));
                 if (host.enabled) {
-                  const probe = useProvidersStore.getState().probe;
-                  await Promise.all([
-                    probe(`ssh:${host.id}:agy`),
-                    probe(`ssh:${host.id}:codex`),
-                  ]);
+                  const cfgState = useProviderConfigsStore.getState();
+                  await Promise.all(
+                    agentIds
+                      .filter((id) => cfgState.getConfig(id).enabled)
+                      .map((id) => handleProbe(id)),
+                  );
                 }
               })
             }
@@ -338,30 +491,29 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
           </Button>
         </div>
       </div>
-      <div className="ssh-agent-status">
+      {result && <ConnectionResult result={result} />}
+      <div className="ssh-agent-cards">
         {(["agy", "codex"] as const).map((kind) => {
-          const provider = providers.find(
-            ({ id }) => id === `ssh:${host.id}:${kind}`,
-          );
-          const status = !host.enabled
-            ? "已停用"
-            : provider
-              ? providerStatusLabels[provider.status]
-              : "检测中";
+          const providerId = `ssh:${host.id}:${kind}`;
+          const provider =
+            providers.find(({ id }) => id === providerId) ??
+            fallbackRemoteProvider(host, kind);
           return (
-            <span
-              key={kind}
-              className="provider-status-badge"
-              data-status={host.enabled ? provider?.status : "disabled"}
-              title={provider?.statusDetail ?? undefined}
-            >
-              {kind === "agy" ? "Antigravity" : "Codex"}{" "}
-              <ChevronRight size={11} aria-hidden="true" /> {status}
-            </span>
+            <ProviderCard
+              key={providerId}
+              provider={provider}
+              models={modelsByProvider[providerId] ?? null}
+              modelsLoading={Boolean(loadingModels[providerId])}
+              probing={Boolean(probingIds[providerId])}
+              onProbe={handleProbe}
+              onLoadModels={fetchModels}
+              hostEnabled={host.enabled}
+              sshHost={host}
+              nested
+            />
           );
         })}
       </div>
-      {result && <ConnectionResult result={result} />}
       <Dialog.Root
         open={confirming}
         onOpenChange={(open) => {
