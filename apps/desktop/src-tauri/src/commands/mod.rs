@@ -1,5 +1,6 @@
 //! Tauri command registration for the Braid IPC contract.
 
+pub(crate) mod app;
 mod approval;
 mod diagnostics;
 mod diff;
@@ -19,6 +20,7 @@ use tauri::{Builder, Runtime};
 
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.invoke_handler(tauri::generate_handler![
+        app::app_exit,
         provider::provider_list,
         provider::provider_list_external_sessions,
         provider::provider_probe,

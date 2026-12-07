@@ -6,4 +6,4 @@ import type { Theme } from "./Theme.js";
 /**
  * Application-wide user settings.
  */
-export type Settings = { theme: Theme, density: Density, fontSize: number, enterToSend: boolean, defaultProvider: string | null, defaultApprovalPolicy: ApprovalPolicy, maxConcurrentTasks: number, idleReclaimMinutes: number, externalEditor: string | null, rawLogRetentionDays: number, locale: string, onboarded: boolean, };
+export type Settings = { theme: Theme, density: Density, fontSize: number, enterToSend: boolean, defaultProvider: string | null, defaultApprovalPolicy: ApprovalPolicy, maxConcurrentTasks: number, idleReclaimMinutes: number, externalEditor: string | null, rawLogRetentionDays: number, locale: string, onboarded: boolean, closeToTray: boolean, };

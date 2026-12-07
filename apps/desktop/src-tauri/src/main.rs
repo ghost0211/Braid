@@ -4,6 +4,7 @@ mod commands;
 mod events;
 mod logging;
 mod state;
+mod tray;
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use tauri_plugin_window_state::StateFlags;
 use tracing::{error, info};
 
 use crate::state::AppState;
+use crate::tray::TraySettings;
 
 fn main() {
     let log_path = match DataPaths::resolve() {
@@ -36,17 +38,25 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
-            let state = tauri::async_runtime::block_on(async {
+            let (state, close_to_tray) = tauri::async_runtime::block_on(async {
                 let store = Store::open().await?;
-                AppState::initialize(store)
-                    .await
-                    .map_err(anyhow::Error::from)
+                let close_to_tray = store.settings().get().await?.close_to_tray;
+                let state = AppState::initialize(store).await?;
+                Ok::<_, anyhow::Error>((state, close_to_tray))
             })?;
             let state = Arc::new(state);
             events::spawn_event_bridge(app.handle().clone(), Arc::clone(state.core()));
             app.manage(state);
+            app.manage(TraySettings::new(close_to_tray));
+            #[cfg(windows)]
+            if let Err(err) = tray::install(app) {
+                tracing::warn!(error = %err, "Could not initialize the system tray");
+            }
             Ok(())
         });
+
+    #[cfg(windows)]
+    let builder = builder.on_window_event(tray::on_window_event);
 
     let app = commands::register(builder)
         .build(tauri::generate_context!())

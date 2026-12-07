@@ -33,5 +33,8 @@ braid-provider-claude = { path = "../../../crates/braid-provider-claude" }
 braid-git = { path = "../../../crates/braid-git" }
 braid-pty = { path = "../../../crates/braid-pty" }
 
+[target.'cfg(windows)'.dependencies]
+tauri = { workspace = true, features = ["tray-icon"] }
+
 [dev-dependencies]
 tempfile.workspace = true

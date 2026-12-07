@@ -2029,6 +2029,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(settings);
     },
 
+    appExit: async () => {},
+
     diagnosticsRawLog: async (taskId) => {
       requireTask(taskId);
       return `${MOCK_DIAGNOSTICS_PATHS.rawLogsDir}\\${taskId}.jsonl`;

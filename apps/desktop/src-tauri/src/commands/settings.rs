@@ -4,7 +4,7 @@ use braid_core::error::Result;
 use braid_protocol::Settings;
 use tauri::State;
 
-use crate::state::AppState;
+use crate::{state::AppState, tray::TraySettings};
 
 #[tauri::command]
 pub(super) async fn settings_get(state: State<'_, Arc<AppState>>) -> Result<Settings> {
@@ -14,7 +14,11 @@ pub(super) async fn settings_get(state: State<'_, Arc<AppState>>) -> Result<Sett
 #[tauri::command]
 pub(super) async fn settings_set(
     state: State<'_, Arc<AppState>>,
+    tray: State<'_, TraySettings>,
     settings: Settings,
 ) -> Result<Settings> {
-    state.core().settings_set(settings).await
+    let _save = tray.settings_write.lock().await;
+    let settings = state.core().settings_set(settings).await?;
+    tray.set_close_to_tray(settings.close_to_tray);
+    Ok(settings)
 }

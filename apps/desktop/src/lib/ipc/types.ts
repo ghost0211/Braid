@@ -153,6 +153,7 @@ export interface BraidApi {
 
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;
+  appExit(): Promise<void>;
 
   diagnosticsRawLog(taskId: TaskId): Promise<string>;
   diagnosticsPaths(): Promise<DiagnosticsPaths>;
