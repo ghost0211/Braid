@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）均已合入 main 并发布 `v0.1.0-alpha.3`（2026-12-07，已实机验证从 `v0.1.0-alpha.2` 应用内热更新）。**W6-D** 前五包 **WP-54 ~ WP-58** 已全部合入本地 `main`（待统一推送）；下一步双路并行 **WP-59**（项目名/标题顶栏、双击重命名、Ctrl 多选批量操作、完成绿点、红色停止按钮与 Antigravity 风格对话快速跳转栏）与 **WP-60**（看板默认视图、Diff 默认模式、Worktree 默认值、自动更新控制、面板布局记忆与孤立 Worktree 清理）；M3（WP-40 ~ WP-43）继续暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）与 M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）均已合入 main 并发布 `v0.1.0-alpha.3`（2026-12-07，已实机验证从 `v0.1.0-alpha.2` 应用内热更新）。**W6-D** 前五包 **WP-54 ~ WP-58** 已全部合入本地 `main`（待统一推送）；下一批待派发 **WP-59**（项目名/标题顶栏、双击重命名、Ctrl 多选、绿点/红停、Antigravity 风格对话快速跳转栏、消息复制与 `task_fork` 会话分支）、**WP-60**（看板/Diff 默认视图记忆、Worktree 默认值、自动更新控制、面板布局记忆与 `worktree_prune`）与 **WP-61**（Codex 风格定时任务：Dock 栏图标、新建任务入口、模板与设置弹窗、SQLite 迁移 `0006` 与 Rust 后台调度器）；M3（WP-40 ~ WP-43）继续暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -53,8 +53,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-56 | 导入历史会话支持 Antigravity 桌面版与 CLI 版双来源 | W6-D | 已合并 | wp/56-agy-desktop-history-import | 契约 v1.7、`agy acp --app-data-dir antigravity` 桌面版导入、`desktop:` 路由续聊与 4 组来源筛选 |
 | WP-57 | 即时标题、agy 512K 上下文、Info 实时 Token 与额度分标签/可用视角 | W6-D | 已合并 | wp/57-title-context-info-polish | 首条提示词即时落标题 + agy 512K 封顶 + Info 实时 Token + 额度本机/SSH 分标签按需刷新与可用百分比 |
 | WP-58 | 会话过程步骤默认折叠与「会话信息密度」设置 | W6-D | 已合并 | wp/58-conversation-activity-density | 契约 v1.7、工具/编辑/命令/思考过程默认聚合折叠 + 外观页三档「会话信息密度」设置（精简/标准/详细） |
-| WP-59 | 顶栏面包屑、双击重命名、Ctrl 多选、绿点/红停与对话快速跳转栏 | W6-D | 未开始 | wp/59-header-rename-multiselect-dot | `项目名 / 标题` + 双击内联重命名 + Ctrl/Shift 多选批量操作 + 绿点/红停 + Antigravity 风格左侧对话快速跳转栏 |
-| WP-60 | 缺失设置项补齐、视图与布局记忆及孤立 Worktree 清理 | W6-D | 未开始 | wp/60-settings-persistence-and-worktree-prune | 看板/Diff 默认模式记忆 + Worktree 默认值 + 自动更新开关与检查 + 侧栏/右栏/折叠记忆 + `worktree_prune` 真后端 |
+| WP-59 | 顶栏面包屑、双击重命名、Ctrl 多选、绿点/红停、对话跳转与消息复制/分支 | W6-D | 未开始 | wp/59-header-rename-multiselect-dot | `项目名 / 标题` + 双击重命名 + Ctrl/Shift 多选 + 绿点/红停 + 左侧对话快速跳转栏 + 消息复制与 `task_fork` 分支 |
+| WP-60 | 缺失设置项补齐、视图与布局记忆及孤立 Worktree 清理 | W6-D | 未开始 | wp/60-settings-persistence-and-worktree-prune | 契约 v1.8、看板/Diff 默认模式记忆 + Worktree 默认值 + 自动更新开关与检查 + 侧栏/右栏/折叠记忆 + `worktree_prune` 真后端 |
+| WP-61 | 定时任务（Scheduled Tasks / Automations） | W6-D | 未开始 | wp/61-scheduled-tasks | 契约 v1.9 + 迁移 0006、左侧 Dock 定时任务图标 + 新聊天下方「新建任务」+ Codex 风格模板/设置弹窗 + Rust 后台定时调度 |
 | WP-40 | Claude Code 与通用 ACP | W6 | 未开始 | | |
 | WP-41 | 集成终端 | W6 | 未开始 | | |
 | WP-42 | 转交与 fork | W6 | 未开始 | | |

@@ -3,19 +3,20 @@
 | 字段 | 值 |
 |---|---|
 | 编号 | WP-59 |
-| 波次 | W6-D（与 WP-60 双路并行，纯前端零契约变更） |
+| 波次 | W6-D（与 WP-60、WP-61 协同） |
 | 依赖 | WP-48、WP-54、WP-58（均已合并至 main） |
 | 目标分支 | `wp/59-header-rename-multiselect-dot` |
-| 协议变更 | 无 |
+| 协议变更 | 契约 v1.8 兼容追加 IPC 命令 `task_fork(taskId, upToSeq?) -> Task`（不改动任何现有协议结构体，零 SQLite 迁移） |
 
 ## 1. 背景与目标
-实机日常使用中发现六项高频效率与视觉交互优化，均属纯前端改动、零契约变更：
+实机日常使用中发现七项高频效率与视觉交互优化：
 1. 会话顶部标题栏当前仅显示文件夹图标加会话标题，缺少所属项目名；希望像 Antigravity 一样以 `项目名称 / 会话标题` 形式展示，一眼看清当前对话属于哪个项目。
 2. 侧栏会话行当前需要点右键或 `...` 菜单才能重命名，希望直接支持双击会话行快速内联修改标题（顶部标题栏双击重命名同步保持）。
 3. 批量清理会话与项目不便，需要支持按住 `Ctrl`（macOS 兼容 `Cmd`）及 `Shift` 多选多个会话实现批量归档/删除，同时也支持多选多个项目实现批量归档/移除。
 4. 任务完成后的未读提示小圆点目前是蓝色（`--accent`），容易与运行中蓝色混淆，希望改为语义绿色（`--status-done`）。
 5. 会话运行中的停止按钮目前是黑白反色，与空闲态发送按钮区分度不够，希望改为醒目红色（`--status-error`）。
 6. 长对话来回翻找历史轮次成本高，需要在会话视图左侧增加 **Antigravity 桌面版风格的对话快速跳转栏**：昨天及之前的对话按自然日折叠为竖向圆角长条（悬停弹出当天轮次列表供选择跳转），今天的对话每轮为一个小圆点（悬停预览提问与回复摘要，点击直达该轮）。
+7. 对话消息基础操作补齐：用户自己发出的消息支持一键复制；Agent 每条已完成的回复底部提供「复制」与「分支到新聊天（Fork Conversation）」按钮，从任意历史回复处无损分支出新会话继续探索，不影响原会话。
 
 ## 2. 负责范围
 仅修改以下文件（以及新增对应测试、交接文档与验收截图）：
@@ -23,17 +24,24 @@
   - `apps/desktop/src/features/conversation/ConversationHeader.tsx`
   - `apps/desktop/src/features/conversation/conversation-header.css`（新建并由 `ConversationHeader.tsx` 引入，专门放置面包屑标题样式）
   - `apps/desktop/src/features/conversation/ConversationHeader.test.tsx`
-- 会话左侧快速跳转栏（Antigravity 风格时间轴）：
+- 会话左侧快速跳转栏与消息复制/分支：
   - `apps/desktop/src/features/conversation/turn-timeline.ts`（新建：纯函数提取轮次锚点、按本地日期划分「昨天之前长条 / 今天圆点」、根据可见首行计算当前高亮轮次）
   - `apps/desktop/src/features/conversation/TurnTimelineRail.tsx`（新建：左侧轨道、圆点悬停预览卡、长条悬停按天轮次选择浮层与键盘无障碍支持）
-  - `apps/desktop/src/features/conversation/ConversationView.tsx`（挂载 `TurnTimelineRail`、跟踪当前可见轮次并暴露 `jumpToRow` 跳转回调）
-  - `apps/desktop/src/features/conversation/conversation.css`（补充左侧快速跳转栏、圆点/长条与悬浮卡片样式）
-  - `apps/desktop/src/features/conversation/TurnTimelineRail.test.tsx`（新建：纯函数与组件交互单测）
+  - `apps/desktop/src/features/conversation/ConversationView.tsx`（挂载 `TurnTimelineRail`、跟踪当前可见轮次并暴露 `jumpToRow` 跳转回调；为用户消息补齐复制按钮；在 Agent 回复底部操作栏补齐复制、分支到新聊天按钮与时间戳）
+  - `apps/desktop/src/features/conversation/conversation.css`（补充左侧快速跳转栏、圆点/长条、悬浮卡片以及用户/Agent 消息操作栏样式）
+  - `apps/desktop/src/features/conversation/TurnTimelineRail.test.tsx`（新建：纯函数、时间轴交互与消息复制/分支按钮单测）
+- 会话分支后端与 IPC 桥接（仅追加 `task_fork` 命令，零结构体改动）：
+  - `crates/braid-core/src/session.rs`（实现 `fork_task(task_id, up_to_seq)` 及离线集成单测）
+  - `crates/braid-core/src/core.rs`（仅在任务方法区块暴露 `BraidCore::task_fork`）
+  - `apps/desktop/src-tauri/src/commands/task.rs`（新增 `task_fork` Tauri 命令）
+  - `apps/desktop/src-tauri/src/main.rs`（仅在 `generate_handler!` 注册 `commands::task::task_fork`）
+  - `apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}`（仅追加 `taskFork(taskId, upToSeq?) -> Promise<Task>`，不要改动 `Settings` 或 `seed.ts`）
+  - `docs/contracts/CHANGELOG.md`（记录 `task_fork` 兼容追加）
 - 侧栏双击重命名与多选批量操作：
   - `apps/desktop/src/features/sidebar/multi-select.ts`（新建：纯函数多选切换、Shift 区间连选、互斥清理逻辑）
   - `apps/desktop/src/features/sidebar/TaskRow.tsx`（双击内联重命名、Ctrl/Shift 多选回调、多选高亮与右键多选批量菜单联动）
   - `apps/desktop/src/features/sidebar/WorkspaceRowMenu.tsx`（支持项目行 Ctrl/Shift 多选回调、多选高亮与右键多选批量菜单联动）
-  - `apps/desktop/src/features/sidebar/Sidebar.tsx`（管理互斥的会话/项目多选态、批量操作栏、批量删除/移除二次确认弹窗与 `Escape` 退出多选）
+  - `apps/desktop/src/features/sidebar/Sidebar.tsx`（管理互斥的会话/项目多选态、批量操作栏、批量删除/移除二次确认弹窗与 `Escape` 退出多选；不要触碰顶部「新聊天」按钮区域，留给 WP-61 放置「新建任务」入口）
   - `apps/desktop/src/features/sidebar/SidebarMultiSelect.test.tsx`（新建：覆盖双击重命名与会话/项目多选批量归档/删除）
 - 样式与完成绿点、红色停止按钮：
   - `apps/desktop/src/styles/tokens.css`（仅补充 `--text-on-error: #ffffff;` 语义 token，严禁改动既有色值）
@@ -41,8 +49,8 @@
   - `apps/desktop/src/styles/ui.css`（仅修改 `.ui-status[data-status="unread"] > span` 的 `background: var(--status-done)`，不要触碰 `.ui-menu` / `.ui-menu-item` 区域）
   - `apps/desktop/src/features/composer/composer.css`（仅修改 `.prompt-send-btn--stop` 样式，严禁触碰 `composer/**` 其余 tsx/ts 文件）
 
-### 并行隔离红线（WP-60 同步并行开发中）
-- 严禁修改 `Cargo.toml`、`crates/**`、`packages/protocol-ts/**`、`apps/desktop/src-tauri/**`、`apps/desktop/src/lib/ipc/**`、`apps/desktop/src/components/ui/**`、`apps/desktop/src/stores/**`、`apps/desktop/src/app/**`、`apps/desktop/src/features/{board/**, changes/**, settings/**, updater/**, usage/**, import-sessions/**}`、`apps/desktop/src/features/composer/*.{ts,tsx}`、`docs/contracts/**` 与 `docs/STATUS.md`。
+### 并行隔离红线（WP-60、WP-61 同步并行开发中）
+- 严禁修改 `Cargo.toml`、`crates/braid-protocol/**`、`packages/protocol-ts/**`、`crates/braid-store/**`、`crates/braid-core/src/{worktree.rs, lifecycle.rs}`、`apps/desktop/src-tauri/src/commands/worktree.rs`、`apps/desktop/src/lib/ipc/mock/seed.ts`、`apps/desktop/src/components/ui/**`、`apps/desktop/src/stores/**`、`apps/desktop/src/app/**`、`apps/desktop/src/features/{board/**, changes/**, settings/**, updater/**, usage/**, import-sessions/**, schedules/**}`、`apps/desktop/src/features/composer/*.{ts,tsx}` 与 `docs/STATUS.md`。
 
 ## 3. 详细需求
 
@@ -117,6 +125,28 @@
     - 常规滚动时：根据 `virtualizer.getVirtualItems()` 中首个可见行索引（若处于 `following` 滚底态则默认高亮最后一轮），通过二分/逆向扫描确定 `activeTurnNumber`，实时更新左侧轨道高亮，零额外 DOM 查询开销。
   - **键盘与无障碍**：轨道容器加 `role="navigation" aria-label="对话轮次快速跳转"`；圆点与长条均为 `<button type="button">`；长条支持聚焦/点击展开当天列表，`Escape` 关闭当前浮层。
 
+### 3.7 消息复制与会话分支（`task_fork` + `ConversationView.tsx`）
+参照 Antigravity 桌面版与 Codex 桌面版的消息底部工具条，补齐每轮消息的复制与分支能力：
+- **用户自己发的消息（`UserRow`）**：
+  - 在用户消息气泡正下方右对齐放置轻巧克制的「复制」图标按钮（默认低透明度或悬浮/聚焦显现，不打断阅读节奏）；
+  - 点击将用户消息纯文本内容写入剪贴板，图标短暂切换为勾号（900ms）并弹出 toast「已复制消息」。
+- **Agent 回复消息（`AgentRow`）**：
+  - 在每条已完成（`!item.streaming`）的 Agent 回复底部操作栏（`.conversation-message-actions`）中，以紧凑图标工具条呈现（参照 Antigravity / Codex 布局）：
+    1. **复制**按钮（`Copy` / 勾号反馈，`aria-label="复制回复"`，Tooltip `"复制 Markdown"`）；
+    2. **分支到新聊天**按钮（`GitFork` 图标，`aria-label="分支到新聊天"`，Tooltip `"从此处分支到新聊天"`；分支中禁用防连点）；
+    3. 柔和时间戳（如 `14:14`）。
+  - 点击「分支到新聊天」调用 `api.taskFork(task.id, item.seq)`，成功后调用 `useTasksStore.getState().upsert(forked)` 刷新侧栏并通过 `useUiStore.getState().selectTask(forked.id)` 立即切换进入新分支会话，同时 toast 提示「已分支到新聊天」。
+- **后端 `task_fork(task_id: TaskId, up_to_seq: Option<u64>) -> Task`（`crates/braid-core/src/session.rs` + `core.rs` + `src-tauri`）**：
+  - 校验源任务存在；读取源任务 `events` 中 `seq <= up_to_seq`（若 `up_to_seq` 为 `None` 则取全部历史事件）的完整事件流。
+  - 创建新 `Task`（新 ULID `id`）：
+    - 继承源任务的 `workspace_id`、`provider`、`model`、`mode`、`effort`、`approval_policy`、`cwd`；
+    - 标题默认为 `"<源标题> · 分支"`（避免重复叠加 `· 分支`，若已带则保持简洁），记 `has_explicit_title = true` 避免被自动覆盖；
+    - **`worktree: None`**（关键安全约束：分支任务只沿用当前目录 `cwd`，不接管原任务的隔离 worktree 句柄，防止删除分支任务时误删原任务 worktree！）；
+    - **`provider_session_id: None`**，状态初始化为 **`TaskStatus::Disconnected`**（零 token 消耗、不立刻发起外部 Agent 进程，也不修改原任务任何状态或事件）。
+  - 顺序将截断后的历史事件（跳过未完成的流式状态异常与未决 `PermissionRequested`，保留完整的用户提问、思考、工具、文件改动、Agent 回复、计划与已完成的 `TurnCompleted`）写入新任务的 SQLite `events` 表，并同步生成对应的 `turns` 记录，最后追加一条 `TaskEvent::Notice { level: NoticeLevel::Info, message: "已从「<源标题>」分支到此会话，发送消息将沿着此处上下文继续。" }`；更新新任务 `last_event_seq`、`last_activity`、`updated_at` 并广播 `CoreEvent::TaskUpdated`。
+  - 用户在新分支会话发送第一条消息时，`BraidCore::task_prompt` 复用既有 `reconnect_session` + `SessionLifecycle::build_context_summary` 路径，自动把分支点之前的历史对话摘要注入新会话上下文并正常续聊——**一套实现通用于本地 `agy`、`codex`、SSH 远程 Agent、导入的桌面版/CLI 会话与 `mock`，且支持从任意历史中间轮次精确分支**！
+  - 前端 `mock.ts` 实现同名 `taskFork(taskId, upToSeq?)`，在内存克隆 `eventsByTask` 截断至 `upToSeq`、追加 Notice、以 `disconnected` 状态创建新任务并返回，支持浏览器预览与单测完整体验。
+
 ## 4. 验收标准
 1. `ConversationHeader.test.tsx` 验证项目会话渲染 `<项目名> / <会话标题>`、自由会话不显示 `/`、双击会话标题重命名保留项目名前缀。
 2. `SidebarMultiSelect.test.tsx` 覆盖：
@@ -126,7 +156,9 @@
    - 右键已选中项触发批量操作菜单。
 3. `TurnTimelineRail.test.tsx` 覆盖：
    - 纯函数单测：少于 2 轮隐藏；跨多天（如前天、昨天、今天）准确划分为「按天合并的长条 + 今天逐轮圆点」；`findActiveTurnIndex` 准确映射可见行索引；
-   - 组件与 `ConversationView` 集成单测：悬停今天圆点显示提问/回复预览与 `X / Y`、点击调用跳转到对应行；悬停昨天之前长条弹出当天轮次列表、鼠标移入点击某轮触发跳转并关闭浮层；切换 `conversationDensity` 后跳转目标索引仍精确对应。
-4. 未读完成态在浅色与深色主题下均显示 `var(--status-done)` 绿色小圆点；会话运行中输入框停止按钮在浅色与深色主题下均显示 `var(--status-error)` 红底白方块。
-5. `pnpm check` 全绿，保存至少 4 张界面验收截图到 `docs/handoff/assets/wp59-*.png`（`项目名 / 会话标题` 顶栏与完成绿点及红色停止按钮、侧栏 Ctrl 多选会话及批量操作栏、侧栏 Ctrl 多选项目及批量操作栏、左侧对话快速跳转栏悬停今天圆点预览与悬停昨天之前长条展开当天轮次列表）。
-6. 写交接文档 `docs/handoff/WP-59.md`，列出完整验收证据与遗留问题。
+   - 组件与 `ConversationView` 集成单测：悬停今天圆点显示提问/回复预览与 `X / Y`、点击调用跳转到对应行；悬停昨天之前长条弹出当天轮次列表、鼠标移入点击某轮触发跳转并关闭浮层；切换 `conversationDensity` 后跳转目标索引仍精确对应；
+   - 用户消息复制按钮与 Agent 回复底部复制/分支到新聊天按钮单测：点击复制写入剪贴板、点击「分支到新聊天」携带 `item.seq` 调用 `api.taskFork` 并切换到新分支任务。
+4. Rust 离线集成单测（`crates/braid-core/src/session.rs`）：覆盖 `task_fork` 从多轮对话的**中间某轮** `up_to_seq` 精确截断克隆、新任务状态为 `Disconnected` 且带分支提示 Notice、原任务事件与状态零改动、分支任务 `worktree` 为 `None`、以及在分支任务发首条消息时自动注入截断前历史上下文摘要并正常完成一轮回复。
+5. 未读完成态在浅色与深色主题下均显示 `var(--status-done)` 绿色小圆点；会话运行中输入框停止按钮在浅色与深色主题下均显示 `var(--status-error)` 红底白方块。
+6. `pnpm check` 全绿，保存至少 5 张界面验收截图到 `docs/handoff/assets/wp59-*.png`（`项目名 / 会话标题` 顶栏与完成绿点及红色停止按钮、侧栏 Ctrl 多选会话及批量操作栏、侧栏 Ctrl 多选项目及批量操作栏、左侧对话快速跳转栏悬停今天圆点预览与悬停昨天之前长条展开当天轮次列表、用户消息复制与 Agent 回复底部复制/分支按钮及分支后的新会话）。
+7. 写交接文档 `docs/handoff/WP-59.md`，列出完整验收证据与遗留问题。
