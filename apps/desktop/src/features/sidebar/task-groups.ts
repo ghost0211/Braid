@@ -50,8 +50,18 @@ export function groupTasks(
     kind: "other",
     tasks: [],
   };
+  const workspaceById = new Map(
+    workspaces.map((workspace) => [workspace.id, workspace]),
+  );
+  const visibleWorkspaces = [...workspaces]
+    .sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        Number(a.archived) - Number(b.archived),
+    )
+    .filter((workspace) => filters.showArchived || !workspace.archived);
   const byWorkspace = new Map<string, TaskGroup>(
-    workspaces.map((workspace) => [
+    visibleWorkspaces.map((workspace) => [
       workspace.id,
       {
         id: workspace.id,
@@ -69,6 +79,8 @@ export function groupTasks(
     } else if (isScratchWorkspace(task.workspaceId)) {
       scratch.tasks.push(task);
     } else {
+      const workspace = workspaceById.get(task.workspaceId);
+      if (workspace?.archived && !filters.showArchived) continue;
       const group = byWorkspace.get(task.workspaceId) ?? unassigned;
       group.tasks.push(task);
     }

@@ -1,0 +1,301 @@
+import type { Task, Workspace } from "@braid/protocol-ts";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ToastViewport, TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
+import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
+import { useTasksStore } from "../../stores/tasks";
+import { useUiStore } from "../../stores/ui";
+import { useWorkspacesStore } from "../../stores/workspaces";
+import { Sidebar } from "./Sidebar";
+
+function makeWorkspace(
+  overrides: Partial<Workspace> & { id: string },
+): Workspace {
+  return {
+    name: overrides.id,
+    path: `D:\\proj\\${overrides.id}`,
+    isGit: true,
+    defaultProvider: "agy",
+    pinned: false,
+    archived: false,
+    createdAt: 100,
+    ...overrides,
+  };
+}
+
+function makeTask(
+  overrides: Partial<Task> & { id: string; workspaceId: string },
+): Task {
+  return {
+    title: `任务 ${overrides.id}`,
+    provider: "agy",
+    model: "gemini-4-neon",
+    mode: "default",
+    effort: "medium",
+    approvalPolicy: "ask",
+    status: "idle",
+    unread: false,
+    cwd: "D:\\proj\\alpha",
+    worktree: null,
+    providerSessionId: null,
+    diffStats: { files: 0, additions: 0, deletions: 0 },
+    pinned: false,
+    archived: false,
+    createdAt: 100,
+    updatedAt: 200,
+    lastEventSeq: 1,
+    ...overrides,
+  };
+}
+
+function projectToggle(workspaceId: string): HTMLButtonElement {
+  const toggle = document.querySelector<HTMLButtonElement>(
+    `.sidebar-project-row[data-workspace-id="${workspaceId}"] .sidebar-project-toggle`,
+  );
+  if (!toggle) throw new Error(`Missing project toggle for ${workspaceId}`);
+  return toggle;
+}
+
+beforeEach(async () => {
+  await useProvidersStore.getState().load();
+  useSshHostsStore.setState({ hosts: [] });
+  useUiStore.setState(useUiStore.getInitialState());
+  useTasksStore.setState(useTasksStore.getInitialState());
+  useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useSshHostsStore.setState({ hosts: [] });
+  useUiStore.setState(useUiStore.getInitialState());
+  useTasksStore.setState(useTasksStore.getInitialState());
+  useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
+});
+
+test("supports project row context menu & ... menu: pin sorting, edit rename/provider, local open, archive filter, and non-destructive remove confirmation", async () => {
+  const alpha = makeWorkspace({
+    id: "ws-alpha",
+    name: "Alpha",
+    createdAt: 100,
+    defaultProvider: "agy",
+  });
+  const beta = makeWorkspace({
+    id: "ws-beta",
+    name: "Beta",
+    createdAt: 200,
+    defaultProvider: "codex",
+  });
+  const betaTask = makeTask({
+    id: "task-beta-1",
+    workspaceId: "ws-beta",
+    title: "Beta 普通任务",
+    status: "running",
+  });
+  useWorkspacesStore.setState({
+    workspaces: [alpha, beta],
+    activeWorkspaceId: "ws-alpha",
+  });
+  useTasksStore.setState({ tasks: [betaTask], ready: true });
+
+  const updateSpy = vi
+    .spyOn(api, "workspaceUpdate")
+    .mockImplementation(async (workspaceId, patch) => {
+      const current = useWorkspacesStore
+        .getState()
+        .workspaces.find((ws) => ws.id === workspaceId);
+      if (!current) throw new Error(`Missing workspace ${workspaceId}`);
+      return {
+        ...current,
+        name:
+          patch.name !== undefined && patch.name !== null
+            ? patch.name
+            : current.name,
+        defaultProvider:
+          "defaultProvider" in patch && patch.defaultProvider !== undefined
+            ? patch.defaultProvider
+            : current.defaultProvider,
+        pinned:
+          typeof patch.pinned === "boolean" ? patch.pinned : current.pinned,
+        archived:
+          typeof patch.archived === "boolean"
+            ? patch.archived
+            : current.archived,
+      };
+    });
+  const openExternalSpy = vi
+    .spyOn(api, "workspaceOpenExternal")
+    .mockResolvedValue(undefined);
+  const removeSpy = vi
+    .spyOn(api, "workspaceRemove")
+    .mockResolvedValue(undefined);
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  // 1. Right-click Beta -> Pin project -> Beta moves before Alpha and shows pin mark
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "置顶项目" }));
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith("ws-beta", { pinned: true }),
+  );
+  const projectNamesAfterPin = Array.from(
+    document.querySelectorAll(".sidebar-project-name"),
+  ).map((node) => node.textContent);
+  expect(projectNamesAfterPin).toEqual(["Beta", "Alpha"]);
+  expect(screen.getByRole("img", { name: "已置顶" })).toBeTruthy();
+
+  // 2. Open hover `...` DropdownMenu on Beta -> open in explorer / editor / terminal
+  const moreBtn = screen.getByRole("button", { name: "Beta 更多操作" });
+  fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+  fireEvent.click(moreBtn);
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "在资源管理器中打开" }),
+  );
+  expect(openExternalSpy).toHaveBeenCalledWith("ws-beta", "explorer");
+
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "在外部编辑器中打开" }),
+  );
+  expect(openExternalSpy).toHaveBeenCalledWith("ws-beta", "editor");
+
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "在终端中打开" }),
+  );
+  expect(openExternalSpy).toHaveBeenCalledWith("ws-beta", "terminal");
+
+  // 3. Edit project dialog: rename & clear default provider
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑项目…" }));
+  const editDialog = await screen.findByRole("dialog", { name: "编辑项目" });
+  fireEvent.change(within(editDialog).getByLabelText("项目名称"), {
+    target: { value: "  Beta 核心  " },
+  });
+  fireEvent.change(within(editDialog).getByLabelText("默认 Provider"), {
+    target: { value: "" },
+  });
+  fireEvent.click(within(editDialog).getByRole("button", { name: "保存" }));
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith("ws-beta", {
+      name: "Beta 核心",
+      defaultProvider: null,
+    }),
+  );
+  expect(screen.getByText("Beta 核心")).toBeTruthy();
+
+  // 4. Archive project -> hides project and its normal tasks until "显示归档" is enabled
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "归档项目" }));
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith("ws-beta", { archived: true }),
+  );
+  expect(screen.queryByText("Beta 核心")).toBeNull();
+  expect(screen.queryByText("Beta 普通任务")).toBeNull();
+
+  // Enable "显示归档" -> archived project reappears with archived marker and can be unarchived
+  act(() => useUiStore.getState().setSidebarFilters({ showArchived: true }));
+  expect(screen.getByText("Beta 核心")).toBeTruthy();
+  expect(screen.getByText("已归档")).toBeTruthy();
+  expect(screen.getByText("Beta 普通任务")).toBeTruthy();
+
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "取消归档" }));
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith("ws-beta", { archived: false }),
+  );
+  act(() => useUiStore.getState().setSidebarFilters({ showArchived: false }));
+  expect(screen.getByText("Beta 核心")).toBeTruthy();
+
+  // 5. Remove project -> confirmation clearly states disk files won't be deleted & warns on running task
+  fireEvent.contextMenu(projectToggle("ws-beta"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "移除项目" }));
+  const removeDialog = await screen.findByRole("dialog", { name: "移除项目" });
+  expect(removeDialog.textContent).toContain("不会删除硬盘上的代码文件");
+  expect(removeDialog.textContent).toContain("当前有 1 个运行中任务");
+  expect(useWorkspacesStore.getState().workspaces).toHaveLength(2);
+
+  fireEvent.click(
+    within(removeDialog).getByRole("button", { name: "移除项目" }),
+  );
+  await waitFor(() => expect(removeSpy).toHaveBeenCalledWith("ws-beta"));
+  expect(useWorkspacesStore.getState().workspaces.map((ws) => ws.id)).toEqual([
+    "ws-alpha",
+  ]);
+  expect(useTasksStore.getState().tasks).toHaveLength(0);
+}, 20_000);
+
+test("replaces local open actions with copy remote path on SSH workspaces", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  useSshHostsStore.setState({
+    hosts: [
+      {
+        id: "gpu-box",
+        name: "GPU Server",
+        host: "gpu-box",
+        port: null,
+        user: null,
+        identityFile: null,
+        extraSshArgs: [],
+        defaultRemoteRoot: "/home/dev",
+        agyCommand: null,
+        codexCommand: null,
+        enabled: true,
+      },
+    ],
+  });
+  const remoteWs = makeWorkspace({
+    id: "ws-remote",
+    name: "remote-repo",
+    path: "/home/dev/projects/remote-repo",
+    sshHostId: "gpu-box",
+    defaultProvider: null,
+  });
+  useWorkspacesStore.setState({
+    workspaces: [remoteWs],
+    activeWorkspaceId: "ws-remote",
+  });
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  expect(screen.getByRole("img", { name: "SSH · GPU Server" })).toBeTruthy();
+  fireEvent.contextMenu(projectToggle("ws-remote"));
+  expect(
+    screen.queryByRole("menuitem", { name: "在资源管理器中打开" }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("menuitem", { name: "在外部编辑器中打开" }),
+  ).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "在终端中打开" })).toBeNull();
+
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "复制远端路径" }),
+  );
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("/home/dev/projects/remote-repo"),
+  );
+}, 10_000);

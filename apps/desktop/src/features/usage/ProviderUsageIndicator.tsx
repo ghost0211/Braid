@@ -1,6 +1,6 @@
 import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
 import { Gauge, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
 import { useProviderConfigsStore } from "../settings/provider-meta";
@@ -134,9 +134,12 @@ function QuotaCard({
   );
 }
 
+const OPEN_AUTO_REFRESH_DEBOUNCE_MS = 4_000;
+
 /**
  * Click-to-open account quota mounted at the bottom of the left 48px icon rail.
- * Never triggers background polling; users click "刷新" inside the popover to query providers.
+ * Automatically refreshes once when the user opens the popover (with a short debounce),
+ * never triggers background polling, and keeps a manual refresh button inside the popover.
  */
 export function AccountQuotaRing() {
   const providers = useProvidersStore((state) => state.providers);
@@ -146,6 +149,7 @@ export function AccountQuotaRing() {
     useManualProviderUsageRefresh();
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(Date.now);
+  const lastRefreshStartedAtRef = useRef<number | null>(null);
 
   const enabledProviders = providers.filter((provider) =>
     isQuotaProviderEnabled(provider, configs[provider.id]),
@@ -190,8 +194,27 @@ export function AccountQuotaRing() {
 
   const hasReadyQueryable = visibleProviders.some(canQueryUsage);
 
+  function handleOpenChange(nextOpen: boolean) {
+    setOpen(nextOpen);
+    if (!nextOpen || refreshing || !hasReadyQueryable) return;
+    const nowMs = Date.now();
+    const lastAt = Math.max(
+      lastRefreshStartedAtRef.current ?? Number.NEGATIVE_INFINITY,
+      lastRefreshedAt ?? Number.NEGATIVE_INFINITY,
+    );
+    if (nowMs - lastAt < OPEN_AUTO_REFRESH_DEBOUNCE_MS) return;
+    lastRefreshStartedAtRef.current = nowMs;
+    void refreshAll();
+  }
+
+  function handleManualRefresh() {
+    if (refreshing || !hasReadyQueryable) return;
+    lastRefreshStartedAtRef.current = Date.now();
+    void refreshAll();
+  }
+
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
       <Tooltip content="账号额度" side="right">
         <Popover.Trigger asChild>
           <button
@@ -217,7 +240,9 @@ export function AccountQuotaRing() {
             <span className="account-quota-updated">
               {latestFetchedAt !== null
                 ? `${timeFormat.format(latestFetchedAt)} 更新`
-                : "手动刷新"}
+                : refreshing
+                  ? "刷新中…"
+                  : "点开自动刷新"}
             </span>
           </div>
           <button
@@ -225,7 +250,7 @@ export function AccountQuotaRing() {
             className="account-quota-refresh"
             aria-label="刷新账号额度"
             disabled={refreshing || !hasReadyQueryable}
-            onClick={() => void refreshAll()}
+            onClick={handleManualRefresh}
           >
             <RefreshCw
               size={12}
@@ -244,7 +269,9 @@ export function AccountQuotaRing() {
           </div>
         ) : !hasAnyFetched ? (
           <div className="account-quota-empty">
-            点击刷新以查看各厂商最新额度
+            {refreshing
+              ? "正在查询各厂商最新额度…"
+              : "点击刷新以查看各厂商最新额度"}
           </div>
         ) : (
           <div className="provider-usage-list">
