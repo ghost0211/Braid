@@ -246,3 +246,29 @@ test("ordinary click and Escape exit selection, and removed rows are dropped", (
   fireEvent.keyDown(row("第一"), { key: "Escape" });
   expect(screen.queryByRole("region", { name: "批量操作" })).toBeNull();
 });
+
+test("empty projects toggle their folder and show the appropriate empty state under filtering", () => {
+  setup();
+  act(() => {
+    useUiStore.setState({ collapsedGroups: ["Gamma"] });
+    useUiStore.getState().setSidebarFilters({ showArchived: false });
+  });
+  const project = within(screen.getByRole("region", { name: "Gamma" }));
+  const toggle = project.getByRole("button", { name: "Gamma" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.querySelector("svg")?.classList.contains("lucide-folder")).toBe(
+    true,
+  );
+  expect(project.queryByText("暂无聊天")).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    toggle.querySelector("svg")?.classList.contains("lucide-folder-open"),
+  ).toBe(true);
+  expect(project.getByText("暂无聊天")).toBeTruthy();
+  act(() => useUiStore.getState().setSidebarFilters({ query: "不存在的会话" }));
+  expect(project.getByText("无匹配会话")).toBeTruthy();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(project.queryByText("无匹配会话")).toBeNull();
+});

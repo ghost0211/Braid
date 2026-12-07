@@ -162,7 +162,7 @@ test("completes three-step onboarding in mock mode and does not reappear after r
   await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("agy"));
   expect(screen.getByText("第 1 步：检测本地 Provider")).toBeTruthy();
   expect(screen.getByText("Claude Code")).toBeTruthy();
-  expect(screen.getByText("claude login")).toBeTruthy();
+  expect(await screen.findByText("claude login")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "复制登录命令" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("claude login"));

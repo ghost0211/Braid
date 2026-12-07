@@ -640,6 +640,13 @@
   gap: 1px;
 }
 
+.sidebar-project-empty {
+  padding: 6px 8px 6px 34px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  user-select: none;
+}
+
 .sidebar-empty {
   margin: 12px 8px;
   color: var(--text-tertiary);

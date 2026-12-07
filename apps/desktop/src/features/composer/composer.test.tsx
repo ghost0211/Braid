@@ -197,6 +197,7 @@ test("uses task history for slash commands, preserves drafts, and drains an edit
     useWorktree: false,
     initialPrompt: [{ text: { text: "/mock permission" } }],
   });
+
   useTasksStore.getState().upsert(task);
   useUiStore.getState().selectTask(task.id);
   render(<App />);
@@ -928,3 +929,58 @@ test("initializes NewTaskView worktree switch from settings.defaultUseWorktree, 
     await useSettingsStore.getState().save({ defaultUseWorktree: false });
   }
 }, 20_000);
+
+test("a failed task can switch model and effort and send a new prompt directly", async () => {
+  render(<App />);
+  const task = await api.taskCreate({
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    effort: "medium",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    initialPrompt: [],
+  });
+  await api.taskPrompt(task.id, [{ text: { text: "/mock crash" } }]);
+  await waitFor(
+    async () => expect((await api.taskGet(task.id)).status).toBe("failed"),
+    waitOptions,
+  );
+  act(() => {
+    useTasksStore.getState().upsert({ ...task, status: "failed" });
+    useUiStore.getState().selectTask(task.id);
+  });
+  const trigger = await screen.findByRole(
+    "button",
+    { name: "切换模型与思考档位" },
+    waitOptions,
+  );
+  expect((trigger as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(trigger);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /切换模型：Gemini 4 Neon/ }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Gemini 4 Carbon" }));
+  fireEvent.click(await screen.findByRole("button", { name: "高" }));
+  await waitFor(
+    async () =>
+      expect(await api.taskGet(task.id)).toMatchObject({
+        model: "gemini-4-carbon",
+        effort: "high",
+      }),
+    waitOptions,
+  );
+  fireEvent.keyDown(document.activeElement ?? trigger, { key: "Escape" });
+  const input = await screen.findByRole("textbox", { name: "继续输入" });
+  expect((input as HTMLTextAreaElement).disabled).toBe(false);
+  type(input, "/mock basic-chat");
+  fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+  await waitFor(async () => {
+    const events = await api.taskEvents(task.id, 0, 100);
+    const turns = events.flatMap(({ event }) =>
+      event.type === "turnStarted" ? [event.content] : [],
+    );
+    expect(turns.at(-1)).toEqual([{ text: { text: "/mock basic-chat" } }]);
+    expect((await api.taskGet(task.id)).status).toBe("idle");
+  }, waitOptions);
+});

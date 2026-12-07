@@ -608,4 +608,58 @@ describe("transcript reducer", () => {
       totalReasoning: 160,
     });
   });
+
+  test.each(["error", "cancelled", "endTurn", "crash"] as const)(
+    "settles pending and running tools on %s without restarting them on a late delta",
+    (stop) => {
+      const tool: TaskEvent = {
+        type: "toolCallStarted",
+        itemId: "running",
+        kind: "execute",
+        title: "pnpm check",
+        input: null,
+        locations: [],
+      };
+      const delta = {
+        type: "toolCallUpdated",
+        itemId: "running",
+        status: "inProgress",
+        title: null,
+        output: { terminal: { output: "partial", exitCode: null } },
+        locations: null,
+      } as const;
+      const terminal: TaskEvent =
+        stop === "crash"
+          ? {
+              type: "error",
+              message: "Process exited",
+              recoverable: true,
+              raw: null,
+            }
+          : {
+              type: "turnCompleted",
+              turnId: "turn-1",
+              stopReason: stop,
+              usage: null,
+              durationMs: 80,
+            };
+      const state = applySequentialEvents(createTranscriptState(TASK_ID), [
+        envelope(1, tool, "turn-1"),
+        envelope(2, { ...tool, itemId: "pending" }, "turn-1"),
+        envelope(3, delta, "turn-1"),
+        envelope(4, terminal, "turn-1"),
+        envelope(5, delta, "turn-1"),
+      ]);
+      const status = stop === "endTurn" ? "completed" : "failed";
+      expect(state.items.filter(({ kind }) => kind === "tool")).toMatchObject([
+        {
+          itemId: "running",
+          status,
+          ts: envelope(1, tool, "turn-1").ts,
+          output: delta.output,
+        },
+        { itemId: "pending", status },
+      ]);
+    },
+  );
 });

@@ -85,8 +85,8 @@ function TaskComposer({ task }: { task: Task }) {
     value: Effort | null;
   } | null>(null);
   const canSend = canPrompt(task.status);
-  const running = !canSend && task.status !== "failed";
-  const editable = !task.archived && task.status !== "failed";
+  const running = !canSend;
+  const editable = !task.archived;
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&

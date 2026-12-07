@@ -523,10 +523,60 @@
   bottom: 42px;
 }
 
+.conversation-bottom-tools:has(.conversation-background) {
+  flex: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 22px 6px;
+  width: 100%;
+  max-width: calc(var(--content-width) + 44px);
+  margin-inline: auto;
+}
+
+.conversation-bottom-tools:has(.conversation-background)
+  .conversation-scroll-bottom {
+  position: static;
+  flex-shrink: 0;
+  box-shadow: none;
+}
+
+.conversation-background {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation-background button {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  text-align: left;
+}
+
+.conversation-background button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.conversation-background svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
 /* Compact soft user bubble */
 .conversation-user-message {
   width: fit-content;
-  max-width: min(85%, 640px);
+  max-width: min(82%, 620px);
+  margin-left: auto;
 }
 
 .conversation-user {
@@ -542,6 +592,68 @@
 .conversation-user-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.conversation-user-body[data-expanded="false"] {
+  max-height: 140px;
+  overflow: hidden;
+}
+
+.conversation-user-body[data-expanded="false"][data-overflow="true"] {
+  cursor: pointer;
+  mask-image: linear-gradient(var(--text-primary) 72%, transparent);
+}
+
+.conversation-user-expand {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin: 3px 0 0 auto;
+  padding: 2px 4px;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.conversation-user-expand:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.conversation-user-expand[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+
+.conversation-edit-dialog form {
+  display: grid;
+  gap: 12px;
+}
+
+.conversation-edit-dialog textarea {
+  resize: vertical;
+  max-height: 50vh;
+}
+
+.conversation-edit-revert {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.conversation-edit-revert input {
+  accent-color: var(--accent);
+}
+
+.conversation-edit-error {
+  color: var(--status-error);
+}
+
+.conversation-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .conversation-user-path {
@@ -739,6 +851,12 @@ button.conversation-attachment:hover {
   display: inline-flex;
   flex: none;
   color: var(--text-tertiary);
+}
+
+.conversation-tool-timer {
+  color: var(--text-tertiary);
+  font: 11px var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .conversation-tool[data-status="pending"] .conversation-tool-status,
