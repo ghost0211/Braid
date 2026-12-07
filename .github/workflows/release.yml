@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0-alpha.1)"
+        description: "Release tag (e.g. v0.1.0-alpha.2)"
         required: true
         type: string
       prerelease:
@@ -56,11 +56,25 @@ jobs:
 
           $baseVersion = $Matches['base']
           $preSuffix = $Matches['pre']
+          $semver = $tag.Substring(1)
 
           $tauriConf = Get-Content -Raw -Encoding utf8 "apps/desktop/src-tauri/tauri.conf.json" | ConvertFrom-Json
           $tauriVersion = [string]$tauriConf.version
           if ($tauriVersion -ne $baseVersion) {
             throw "Tag base version ($baseVersion) does not match apps/desktop/src-tauri/tauri.conf.json version ($tauriVersion)."
+          }
+
+          if (-not $tauriConf.bundle.createUpdaterArtifacts) {
+            throw "apps/desktop/src-tauri/tauri.conf.json must enable bundle.createUpdaterArtifacts."
+          }
+
+          $updaterPubkey = [string]$tauriConf.plugins.updater.pubkey
+          if ([string]::IsNullOrWhiteSpace($updaterPubkey)) {
+            throw "apps/desktop/src-tauri/tauri.conf.json is missing plugins.updater.pubkey."
+          }
+          $decodedPubkey = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($updaterPubkey))
+          if ($decodedPubkey -match 'PLACEHOLDER_REPLACE_WITH_PRODUCTION_MINISIGN_PUBKEY') {
+            throw "apps/desktop/src-tauri/tauri.conf.json still contains the placeholder updater pubkey. Replace it with the production minisign public key before releasing (see docs/release.md)."
           }
 
           $desktopPkg = Get-Content -Raw -Encoding utf8 "apps/desktop/package.json" | ConvertFrom-Json
@@ -88,9 +102,10 @@ jobs:
           }
 
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "semver=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "base_version=$baseVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Validated release tag=$tag (base=$baseVersion, prerelease=$isPrerelease)"
+          Write-Host "Validated release tag=$tag (semver=$semver, base=$baseVersion, prerelease=$isPrerelease)"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -132,26 +147,78 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows Release NSIS bundle
-        run: pnpm build:bundle
+        env:
+          RELEASE_SEMVER: ${{ steps.meta.outputs.semver }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing required secret TAURI_SIGNING_PRIVATE_KEY. Configure the Tauri updater minisign private key in GitHub Actions Secrets before publishing a release (see docs/release.md)."
+          }
+
+          $semver = $env:RELEASE_SEMVER
+          if ([string]::IsNullOrWhiteSpace($semver)) {
+            throw "RELEASE_SEMVER environment variable is empty."
+          }
+
+          $nsisDir = "target/release/bundle/nsis"
+          if (Test-Path $nsisDir) {
+            Remove-Item -Recurse -Force $nsisDir
+          }
+
+          $overrideConfigPath = Join-Path $env:RUNNER_TEMP "tauri-release-version.json"
+          $overrideJson = @{ version = $semver } | ConvertTo-Json -Compress
+          [System.IO.File]::WriteAllText(
+            $overrideConfigPath,
+            $overrideJson,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          try {
+            Write-Host "Building signed Windows NSIS installer with version=$semver"
+            pnpm --filter @braid/desktop exec tauri build --bundles nsis --config $overrideConfigPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            if (Test-Path $overrideConfigPath) {
+              Remove-Item -Force $overrideConfigPath
+            }
+          }
 
       - name: Prepare release artifacts and SHA256SUMS
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_SEMVER: ${{ steps.meta.outputs.semver }}
           BASE_VERSION: ${{ steps.meta.outputs.base_version }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          REPO_SLUG: ${{ github.repository }}
         run: |
           $ErrorActionPreference = "Stop"
 
           $tag = $env:RELEASE_TAG
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            throw "RELEASE_TAG environment variable is empty."
+          $semver = $env:RELEASE_SEMVER
+          $repo = if ([string]::IsNullOrWhiteSpace($env:REPO_SLUG)) { "ghost0211/Braid" } else { $env:REPO_SLUG }
+
+          if ([string]::IsNullOrWhiteSpace($tag) -or [string]::IsNullOrWhiteSpace($semver)) {
+            throw "RELEASE_TAG or RELEASE_SEMVER environment variable is empty."
           }
+
           $nsisDir = "target/release/bundle/nsis"
           $installers = @(Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -File)
           if ($installers.Count -ne 1) {
             throw "Expected exactly 1 NSIS installer in '$nsisDir', found $($installers.Count)."
           }
           $nsisInstaller = $installers[0]
+
+          $nsisSigPath = "$($nsisInstaller.FullName).sig"
+          if (-not (Test-Path $nsisSigPath -PathType Leaf)) {
+            throw "Updater signature file not found at '$nsisSigPath'. Verify bundle.createUpdaterArtifacts and TAURI_SIGNING_PRIVATE_KEY."
+          }
+          $signatureContent = (Get-Content -Raw -Encoding utf8 $nsisSigPath).Trim()
+          if ([string]::IsNullOrWhiteSpace($signatureContent)) {
+            throw "Updater signature file '$nsisSigPath' is empty."
+          }
 
           $desktopExe = "target/release/braid-desktop.exe"
           if (-not (Test-Path $desktopExe -PathType Leaf)) {
@@ -171,6 +238,10 @@ jobs:
           $setupFileName = "Braid-$tag-windows-x64-setup.exe"
           $setupDest = Join-Path $artifactsDir $setupFileName
           Copy-Item -Path $nsisInstaller.FullName -Destination $setupDest
+
+          $setupSigFileName = "$setupFileName.sig"
+          $setupSigDest = Join-Path $artifactsDir $setupSigFileName
+          Copy-Item -Path $nsisSigPath -Destination $setupSigDest
 
           Copy-Item -Path $desktopExe -Destination (Join-Path $portableDir "braid-desktop.exe")
 
@@ -196,7 +267,30 @@ jobs:
           $portableZipDest = Join-Path $artifactsDir $portableZipName
           Compress-Archive -Path $portableDir -DestinationPath $portableZipDest -CompressionLevel Optimal
 
-          $hashLines = foreach ($file in @($setupDest, $portableZipDest)) {
+          $releaseLabel = if ($env:IS_PRERELEASE -eq "true") { "Pre-release 测试版" } else { "正式版" }
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          $downloadUrl = "https://github.com/$repo/releases/download/$tag/$setupFileName"
+          $updaterNotes = "Braid $tag（$releaseLabel）。可通过应用内自动更新直接升级，完整更新说明见 GitHub Release：https://github.com/$repo/releases/tag/$tag"
+
+          $latestManifest = [ordered]@{
+            version = $semver
+            notes = $updaterNotes
+            pub_date = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signatureContent
+                url = $downloadUrl
+              }
+            }
+          }
+          $latestJsonPath = Join-Path $artifactsDir "latest.json"
+          [System.IO.File]::WriteAllText(
+            $latestJsonPath,
+            ($latestManifest | ConvertTo-Json -Depth 6) + "`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+
+          $hashLines = foreach ($file in @($setupDest, $setupSigDest, $portableZipDest, $latestJsonPath)) {
             $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
             $name = Split-Path -Leaf $file
             "$hash  $name"
@@ -207,11 +301,11 @@ jobs:
             [System.Text.UTF8Encoding]::new($false)
           )
 
-          $releaseLabel = if ($env:IS_PRERELEASE -eq "true") { "Pre-release 测试版" } else { "正式版" }
           $releaseNotes = @(
             "## Windows 安装与使用说明（$releaseLabel）"
             ""
-            "- **未签名 SmartScreen 提示**：当前版本尚未接入代码签名证书，首次运行安装包或可执行文件时若出现「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
+            "- **应用内自动更新**：已安装 Braid ``v0.1.0-alpha.2`` 及以上 NSIS 版本时，可在标题栏「帮助 → 检查更新…」一键检测签名更新并覆盖升级；也支持自动检测预发布滚动清单。"
+            "- **未签名 SmartScreen 提示**：当前版本尚未接入商业代码签名证书，首次运行安装包或可执行文件时若出现「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
             "- **每用户免管理员安装**：推荐下载 ``$setupFileName``，默认安装到当前用户目录（``%LOCALAPPDATA%\Braid``），无需管理员权限；也可直接解压 ``$portableZipName`` 运行 ``braid-desktop.exe``。"
             "- **升级保留历史数据**：任务记录、工作区与日志保存在 ``%APPDATA%\Braid\``，覆盖安装升级不会清空历史数据（如需隔离环境，可设置环境变量 ``BRAID_DATA_DIR``）。"
             "- **运行前置条件**：Braid 负责本地并行编排外部 Coding Agent，请先在本机安装并登录 ``agy`` 或 ``codex`` CLI，且确保系统具备 WebView2 Runtime（Windows 11 默认内置）。"
@@ -227,6 +321,8 @@ jobs:
 
           Get-ChildItem -Path $artifactsDir | Format-Table Name, Length -AutoSize
           Get-Content -Path (Join-Path $artifactsDir "SHA256SUMS.txt")
+          Write-Host "Generated updater latest.json:"
+          Get-Content -Path $latestJsonPath
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -240,5 +336,46 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             release-artifacts/Braid-*-windows-x64-setup.exe
+            release-artifacts/Braid-*-windows-x64-setup.exe.sig
             release-artifacts/Braid-*-windows-x64-portable.zip
             release-artifacts/SHA256SUMS.txt
+            release-artifacts/latest.json
+
+      - name: Publish rolling updater manifest
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tag = $env:RELEASE_TAG
+          $latestJsonSource = Resolve-Path "release-artifacts/latest.json"
+          $manifestWorkDir = Join-Path $env:RUNNER_TEMP "braid-updater-manifest"
+
+          if (Test-Path $manifestWorkDir) {
+            Remove-Item -Recurse -Force $manifestWorkDir
+          }
+          New-Item -ItemType Directory -Force -Path $manifestWorkDir | Out-Null
+
+          try {
+            Copy-Item -Path $latestJsonSource -Destination (Join-Path $manifestWorkDir "latest.json")
+            Push-Location $manifestWorkDir
+            try {
+              git init -b updater-manifest
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              git add latest.json
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "chore(updater): publish manifest for $tag"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $remoteUrl = "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$($env:REPO_SLUG).git"
+              git push --force $remoteUrl HEAD:refs/heads/updater-manifest
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            if (Test-Path $manifestWorkDir) {
+              Remove-Item -Recurse -Force $manifestWorkDir
+            }
+          }

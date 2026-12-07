@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Least-privilege capabilities for the Braid main window (custom IPC commands, events, frameless window controls, directory picker, notifications, and safe external URL opener; shell and fs plugins are disabled).",
+  "description": "Least-privilege capabilities for the Braid main window (custom IPC commands, events, frameless window controls, app version, directory picker, notifications, safe external URL opener, in-app updater, and process restart/exit; shell and fs plugins are disabled).",
   "windows": ["main"],
   "permissions": [
+    "core:app:allow-version",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",
@@ -22,6 +23,9 @@
     "notification:allow-notify",
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
-    "opener:allow-open-url"
+    "opener:allow-open-url",
+    "updater:default",
+    "process:allow-restart",
+    "process:allow-exit"
   ]
 }

@@ -25,6 +25,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis"],
     "publisher": "Braid",
     "category": "DeveloperTool",
@@ -44,6 +45,18 @@
         "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IFBMQUNFSE9MREVSX1JFUExBQ0VfV0lUSF9QUk9EVUNUSU9OX01JTklTSUdOX1BVQktFWQpSV1FBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQo=",
+      "endpoints": [
+        "https://raw.githubusercontent.com/ghost0211/Braid/updater-manifest/latest.json",
+        "https://github.com/ghost0211/Braid/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
