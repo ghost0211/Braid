@@ -20,7 +20,7 @@ use std::time::Duration;
 use braid_core::error::{BraidError, Result};
 use braid_core::process::{SpawnOptions, spawn_agent_with_options};
 use braid_core::provider::EventSink;
-use braid_protocol::{NoticeLevel, ProviderId, TaskEvent, TurnId};
+use braid_protocol::{NoticeLevel, ProviderId, SlashCommand, TaskEvent, TurnId};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,10 +35,10 @@ use crate::transport::{
     JSONRPC_METHOD_NOT_FOUND, JsonRpcId, PendingRpcCall, TransportHandler,
 };
 use crate::types::{
-    AgentCapabilities, InitializeParams, InitializeResult, RequestPermissionParams,
-    SessionConfigOption, SessionIdParams, SessionNewParams, SessionRestoreParams,
-    SessionSetupResult, SessionUpdate, SessionUpdateNotification, SetConfigOptionParams,
-    SetConfigOptionResult, SetModeParams, SetModelParams,
+    AgentCapabilities, AvailableCommandsUpdate, InitializeParams, InitializeResult,
+    RequestPermissionParams, SessionConfigOption, SessionIdParams, SessionNewParams,
+    SessionRestoreParams, SessionSetupResult, SessionUpdate, SessionUpdateNotification,
+    SetConfigOptionParams, SetConfigOptionResult, SetModeParams, SetModelParams,
 };
 
 /// Default idle reclaim window after the last session closes (ADR-001: 60s).
@@ -94,6 +94,9 @@ impl Default for AcpPoolConfig {
 /// Flavor-supplied hook for mapping vendor-specific `session/update` payloads.
 pub type ExtraMapperFn = Arc<dyn Fn(&Value) -> Vec<TaskEvent> + Send + Sync>;
 
+/// Callback invoked whenever a session receives an `available_commands_update`.
+pub(crate) type CommandsCallbackFn = Arc<dyn Fn(&[SlashCommand]) + Send + Sync>;
+
 /// Composite pool key `(provider_id, launch_signature)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PoolKey {
@@ -140,6 +143,7 @@ pub(crate) struct SessionState {
     pub(crate) mapper: AcpMapper,
     pub(crate) current_turn_id: Option<TurnId>,
     pub(crate) extra_mapper: ExtraMapperFn,
+    pub(crate) on_commands_available: Option<CommandsCallbackFn>,
     pub(crate) buffering_startup: bool,
     pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pub(crate) suppressing_load_replay: bool,
@@ -186,8 +190,15 @@ pub struct AcpConnection {
     pool: Weak<PoolInner>,
 }
 
+#[derive(Default)]
+struct ProbeCommandsState {
+    waiters: HashMap<String, tokio::sync::oneshot::Sender<Vec<SlashCommand>>>,
+    pending: HashMap<String, Vec<SlashCommand>>,
+}
+
 struct ConnectionDispatcher {
     sessions: Mutex<HashMap<String, Arc<Mutex<SessionState>>>>,
+    probe_commands: Mutex<ProbeCommandsState>,
     raw_log: RawLogRouter,
     connection: OnceLock<Weak<AcpConnection>>,
 }
@@ -211,7 +222,28 @@ impl TransportHandler for ConnectionDispatcher {
             map.get(&parsed.session_id).cloned()
         };
         let Some(session_arc) = session else {
-            debug!(session_id = %parsed.session_id, "Received session/update for unregistered session");
+            // Capture `available_commands_update` for unregistered sessions: this
+            // serves lightweight command probes and prevents races when an agent
+            // pushes commands immediately after `session/new` before `register_session`.
+            if let Ok(SessionUpdate::AvailableCommandsUpdate(cmd_update)) =
+                SessionUpdate::from_value(&parsed.update)
+            {
+                let commands = map_available_commands(&cmd_update);
+                let mut probe = self.probe_commands.lock();
+                if let Some(waiter) = probe.waiters.remove(&parsed.session_id) {
+                    let _ = waiter.send(commands);
+                } else {
+                    if probe.pending.len() >= 64 {
+                        probe.pending.clear();
+                    }
+                    probe.pending.insert(parsed.session_id, commands);
+                }
+            } else {
+                debug!(
+                    session_id = %parsed.session_id,
+                    "Received session/update for unregistered session"
+                );
+            }
             return;
         };
 
@@ -252,6 +284,11 @@ impl TransportHandler for ConnectionDispatcher {
         events.extend(extra);
 
         for ev in events {
+            if let TaskEvent::CommandsAvailable { ref commands } = ev
+                && let Some(ref callback) = state.on_commands_available
+            {
+                callback(commands);
+            }
             state.emit(turn_id.clone(), ev);
         }
     }
@@ -298,6 +335,11 @@ impl TransportHandler for ConnectionDispatcher {
     }
 
     fn on_closed(&self, reason: String, intentional: bool) {
+        {
+            let mut probe = self.probe_commands.lock();
+            probe.waiters.clear();
+            probe.pending.clear();
+        }
         if let Some(conn) = self.connection.get().and_then(Weak::upgrade) {
             conn.mark_shutting_down();
             if let Some(pool) = conn.pool.upgrade() {
@@ -327,6 +369,21 @@ impl TransportHandler for ConnectionDispatcher {
             }
         }
     }
+}
+
+fn map_available_commands(update: &AvailableCommandsUpdate) -> Vec<SlashCommand> {
+    update
+        .available_commands
+        .iter()
+        .map(|cmd| SlashCommand {
+            name: cmd.name.clone(),
+            description: cmd.description.clone(),
+            input_hint: cmd
+                .input_hint
+                .clone()
+                .or_else(|| cmd.input.as_ref().and_then(|i| i.hint.clone())),
+        })
+        .collect()
 }
 
 fn is_replay_transcript_update(update: &SessionUpdate) -> bool {
@@ -589,6 +646,15 @@ impl AcpConnection {
         cwd: &Path,
         raw_log_path: &Path,
     ) -> std::result::Result<(String, SessionSetupResult), AcpError> {
+        self.session_new_with_log_target(cwd, LogTarget::Path(raw_log_path.to_path_buf()))
+            .await
+    }
+
+    async fn session_new_with_log_target(
+        &self,
+        cwd: &Path,
+        log_target: LogTarget,
+    ) -> std::result::Result<(String, SessionSetupResult), AcpError> {
         let params = serde_json::to_value(SessionNewParams {
             cwd: cwd.to_string_lossy().into_owned(),
             mcp_servers: Vec::new(),
@@ -601,7 +667,7 @@ impl AcpConnection {
                 "session/new",
                 params,
                 Some(self.request_timeout),
-                Some(LogTarget::Path(raw_log_path.to_path_buf())),
+                Some(log_target),
             )
             .await?;
         let setup: SessionSetupResult = serde_json::from_value(raw)
@@ -612,6 +678,55 @@ impl AcpConnection {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| AcpError::Protocol("session/new response missing sessionId".into()))?;
         Ok((session_id, setup))
+    }
+
+    /// Runs a lightweight, token-free `session/new` probe to collect the initial
+    /// `available_commands_update` notification, then immediately closes the
+    /// temporary session via `session/close`. Never sends `session/prompt`.
+    pub async fn probe_available_commands(
+        &self,
+        cwd: &Path,
+        wait_timeout: Duration,
+    ) -> Result<Vec<SlashCommand>> {
+        let (session_id, _setup) = self
+            .session_new_with_log_target(cwd, LogTarget::Process)
+            .await
+            .map_err(BraidError::from)?;
+
+        let maybe_rx = {
+            let mut probe = self.dispatcher.probe_commands.lock();
+            if let Some(already) = probe.pending.remove(&session_id) {
+                Err(already)
+            } else {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                probe.waiters.insert(session_id.clone(), tx);
+                Ok(rx)
+            }
+        };
+
+        let commands = match maybe_rx {
+            Err(already) => already,
+            Ok(rx) => match tokio::time::timeout(wait_timeout, rx).await {
+                Ok(Ok(cmds)) => cmds,
+                Ok(Err(_)) | Err(_) => Vec::new(),
+            },
+        };
+
+        {
+            let mut probe = self.dispatcher.probe_commands.lock();
+            probe.waiters.remove(&session_id);
+            probe.pending.remove(&session_id);
+        }
+
+        if let Err(err) = self.session_close(&session_id).await {
+            debug!(
+                session_id = %session_id,
+                error = %err,
+                "Ignoring session/close error after command probe"
+            );
+        }
+
+        Ok(commands)
     }
 
     pub(crate) async fn session_resume(
@@ -763,6 +878,22 @@ impl AcpConnection {
             .sessions
             .lock()
             .insert(session_id.to_string(), Arc::clone(&arc));
+
+        // Deliver any `available_commands_update` buffered right after `session/new`.
+        let buffered_commands = self
+            .dispatcher
+            .probe_commands
+            .lock()
+            .pending
+            .remove(session_id);
+        if let Some(commands) = buffered_commands {
+            let mut guard = arc.lock();
+            if let Some(ref callback) = guard.on_commands_available {
+                callback(&commands);
+            }
+            guard.emit(None, TaskEvent::CommandsAvailable { commands });
+        }
+
         arc
     }
 
@@ -915,6 +1046,29 @@ impl AcpProcessPool {
         count
     }
 
+    /// Attempts to acquire a lease on any already-live pooled connection for
+    /// `provider_id`, avoiding spawning a new process when one is already warm.
+    pub async fn try_acquire_any_live(&self, provider_id: &str) -> Option<ConnectionLease> {
+        let slots: Vec<_> = {
+            self.inner
+                .slots
+                .lock()
+                .iter()
+                .filter(|(key, _)| key.provider_id == provider_id)
+                .map(|(_, slot)| Arc::clone(slot))
+                .collect()
+        };
+        for slot in slots {
+            let guard = slot.lock().await;
+            if let Some(conn) = guard.as_ref()
+                && let Some(lease) = conn.try_acquire_lease()
+            {
+                return Some(lease);
+            }
+        }
+        None
+    }
+
     /// Acquires a lease on a live, initialized [`AcpConnection`] matching the
     /// launch parameters, spawning and initializing a new process when needed.
     pub async fn acquire(
@@ -982,6 +1136,7 @@ impl AcpProcessPool {
 
         let dispatcher = Arc::new(ConnectionDispatcher {
             sessions: Mutex::new(HashMap::new()),
+            probe_commands: Mutex::new(ProbeCommandsState::default()),
             raw_log: raw_log.clone(),
             connection: OnceLock::new(),
         });

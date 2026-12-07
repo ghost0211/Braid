@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use braid_core::error::{BraidError, Result};
 use braid_core::process::{SpawnOptions, spawn_agent_with_options};
 use braid_core::provider::EventSink;
-use braid_protocol::{ModelInfo, ProviderId, ProviderUsage, SlashCommand, TaskEvent, TurnId};
+use braid_protocol::{
+    ModelInfo, NoticeLevel, ProviderId, ProviderUsage, SlashCommand, TaskEvent, TurnId,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,8 +44,8 @@ use crate::transport::{
 };
 use crate::types::{
     AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, InitializeResponse,
-    ModelListResponse, ServerRequestResolvedNotification, SkillsListResponse, ThreadSetupResponse,
-    TurnLifecycleNotification, TurnStartResponse,
+    ModelListResponse, ReviewStartResponse, ServerRequestResolvedNotification, SkillsListResponse,
+    ThreadSetupResponse, TurnLifecycleNotification, TurnStartResponse,
 };
 use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provider_usage};
 
@@ -144,6 +146,9 @@ pub(crate) struct ThreadSessionState {
     pub(crate) active_codex_turn_id: Option<String>,
     pub(crate) turn_started_at: Option<Instant>,
     pub(crate) cancel_requested: bool,
+    pub(crate) compact_turn_active: bool,
+    pub(crate) compact_notice_emitted: bool,
+    pub(crate) compact_saw_async_turn: bool,
     pub(crate) buffering_startup: bool,
     pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pub(crate) pending_approvals: HashMap<String, PendingApprovalMeta>,
@@ -159,6 +164,9 @@ impl ThreadSessionState {
             active_codex_turn_id: None,
             turn_started_at: None,
             cancel_requested: false,
+            compact_turn_active: false,
+            compact_notice_emitted: false,
+            compact_saw_async_turn: false,
             buffering_startup: true,
             startup_buffer: Vec::new(),
             pending_approvals: HashMap::new(),
@@ -272,9 +280,26 @@ impl TransportHandler for ConnectionDispatcher {
                     serde_json::from_value::<TurnLifecycleNotification>(notification.params)
                 {
                     let mut state = session_arc.lock();
+                    if state.compact_turn_active {
+                        state.compact_saw_async_turn = true;
+                    }
                     if state.active_codex_turn_id.is_none() {
                         state.active_codex_turn_id = Some(parsed.turn.id);
                     }
+                }
+            }
+            "thread/compacted" => {
+                let mut state = session_arc.lock();
+                if state.compact_turn_active && !state.compact_notice_emitted {
+                    state.compact_notice_emitted = true;
+                    let turn_id = state.active_braid_turn_id.clone();
+                    state.emit(
+                        turn_id,
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: "上下文已压缩".into(),
+                        },
+                    );
                 }
             }
             "turn/completed" => {
@@ -298,9 +323,24 @@ impl TransportHandler for ConnectionDispatcher {
                     .take()
                     .map(|started| started.elapsed().as_millis() as u64)
                     .unwrap_or(0);
+                let need_compact_notice =
+                    state.compact_turn_active && !state.compact_notice_emitted;
                 state.active_codex_turn_id = None;
                 state.cancel_requested = false;
+                state.compact_turn_active = false;
+                state.compact_notice_emitted = false;
+                state.compact_saw_async_turn = false;
                 state.pending_approvals.clear();
+
+                if need_compact_notice {
+                    state.emit(
+                        Some(braid_turn_id.clone()),
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: "上下文已压缩".into(),
+                        },
+                    );
+                }
 
                 let events =
                     state
@@ -325,6 +365,9 @@ impl TransportHandler for ConnectionDispatcher {
                 let turn_id = state.active_braid_turn_id.clone();
                 let events = state.mapper.map_notification(method, &notification.params);
                 for ev in events {
+                    if state.compact_turn_active && matches!(ev, TaskEvent::Notice { .. }) {
+                        state.compact_notice_emitted = true;
+                    }
                     state.emit(turn_id.clone(), ev);
                 }
             }
@@ -399,6 +442,9 @@ impl TransportHandler for ConnectionDispatcher {
                 let mut state = session_arc.lock();
                 let turn_id = state.active_braid_turn_id.take();
                 state.active_codex_turn_id = None;
+                state.compact_turn_active = false;
+                state.compact_notice_emitted = false;
+                state.compact_saw_async_turn = false;
                 state.pending_approvals.clear();
                 let close_events = state.mapper.finish_open_streams();
                 for ev in close_events {
@@ -535,8 +581,17 @@ impl CodexConnection {
 
     /// Queries enabled Codex skills for `cwd` and converts them to [`SlashCommand`]s.
     pub async fn list_skills_as_commands(&self, cwd: &Path) -> Vec<SlashCommand> {
+        self.list_skills_as_commands_opt(Some(cwd)).await
+    }
+
+    /// Queries enabled Codex skills for an optional `cwd` (`None` queries user/global skills)
+    /// and converts them to [`SlashCommand`]s.
+    pub async fn list_skills_as_commands_opt(&self, cwd: Option<&Path>) -> Vec<SlashCommand> {
+        let cwds: Vec<String> = cwd
+            .map(|dir| vec![dir.to_string_lossy().into_owned()])
+            .unwrap_or_default();
         let params = json!({
-            "cwds": [cwd.to_string_lossy().into_owned()],
+            "cwds": cwds,
             "forceReload": false,
         });
         let timeout = self.request_timeout.min(Duration::from_secs(10));
@@ -665,6 +720,86 @@ impl CodexConnection {
             .await?;
         serde_json::from_value(raw)
             .map_err(|e| CodexError::Protocol(format!("Invalid turn/start response: {e}")))
+    }
+
+    /// Triggers thread context compaction (`thread/compact/start`).
+    pub(crate) async fn thread_compact_start(
+        &self,
+        thread_id: &str,
+    ) -> std::result::Result<(), CodexError> {
+        self.transport
+            .request(
+                "thread/compact/start",
+                json!({ "threadId": thread_id }),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Starts an inline automated code review (`review/start`).
+    pub(crate) async fn review_start(
+        &self,
+        thread_id: &str,
+        target: Value,
+    ) -> std::result::Result<ReviewStartResponse, CodexError> {
+        let raw = self
+            .transport
+            .request(
+                "review/start",
+                json!({
+                    "threadId": thread_id,
+                    "delivery": "inline",
+                    "target": target,
+                }),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        serde_json::from_value(raw)
+            .map_err(|e| CodexError::Protocol(format!("Invalid review/start response: {e}")))
+    }
+
+    /// Sets the active user goal for a thread (`thread/goal/set`).
+    pub(crate) async fn thread_goal_set(
+        &self,
+        thread_id: &str,
+        objective: &str,
+    ) -> std::result::Result<(), CodexError> {
+        self.transport
+            .request(
+                "thread/goal/set",
+                json!({
+                    "threadId": thread_id,
+                    "origin": "user",
+                    "objective": objective,
+                    "status": "active",
+                }),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Clears the user goal for a thread (`thread/goal/clear`).
+    pub(crate) async fn thread_goal_clear(
+        &self,
+        thread_id: &str,
+    ) -> std::result::Result<(), CodexError> {
+        self.transport
+            .request(
+                "thread/goal/clear",
+                json!({
+                    "threadId": thread_id,
+                    "origin": "user",
+                }),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Interrupts an in-flight turn (`turn/interrupt`).

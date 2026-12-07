@@ -24,3 +24,7 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "effort_integration"
 harness = false
+
+[[test]]
+name = "commands_integration"
+harness = false

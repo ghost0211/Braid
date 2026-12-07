@@ -319,13 +319,16 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
         .unwrap();
     let thread_id = session.provider_session_id().to_string();
 
-    // Expect SessionStarted + CommandsAvailable (1 enabled skill).
+    // Expect SessionStarted + CommandsAvailable (5 built-ins + 1 enabled skill).
     let first = rx.recv().await.unwrap().event;
     assert!(matches!(first, TaskEvent::SessionStarted { .. }));
     let second = rx.recv().await.unwrap().event;
     assert!(matches!(
         second,
-        TaskEvent::CommandsAvailable { commands } if commands.len() == 1 && commands[0].name == "review-pr"
+        TaskEvent::CommandsAvailable { commands }
+            if commands.len() == 6
+                && commands[0].name == "compact"
+                && commands.iter().any(|c| c.name == "review-pr")
     ));
 
     // 1. Approval round-trip (allow)
@@ -588,4 +591,344 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
     drop(bystander);
     drop(resumed);
     provider.shutdown_pool().await;
+}
+
+#[tokio::test]
+async fn list_commands_and_builtin_slash_command_rpc_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc")),
+            ..Default::default()
+        },
+    );
+
+    // 1. Cold `list_commands` merges 5 native commands + enabled skills without creating a thread.
+    let commands = provider.list_commands(Some(dir.path())).await.unwrap();
+    let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["compact", "review", "plan", "default", "goal", "review-pr"]
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(
+                "slash-cmds",
+                dir.path(),
+                ApprovalPolicy::Ask,
+                dir.path().join("slash-cmds.jsonl"),
+            ),
+            EventSink::new("slash-cmds".into(), tx),
+        )
+        .await
+        .unwrap();
+
+    // Drain SessionStarted + CommandsAvailable.
+    let _ = rx.recv().await.unwrap();
+    let _ = rx.recv().await.unwrap();
+
+    // 2. `/compact` (async path): triggers thread/compact/start, emits Notice + single TurnCompleted.
+    session
+        .prompt(
+            "t-compact-async".into(),
+            vec![ContentBlock::Text {
+                text: "/compact".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let compact_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(
+        compact_evs
+            .iter()
+            .any(|e| matches!(e, TaskEvent::Notice { message, .. } if message.contains("压缩"))),
+        "expected compaction notice, got {compact_evs:?}"
+    );
+    // Ensure watchdog does NOT emit a duplicate TurnCompleted after async completion.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        rx.try_recv().is_err(),
+        "no duplicate TurnCompleted or trailing events expected after /compact"
+    );
+
+    // 3. `/review` (uncommittedChanges, baseBranch, custom)
+    for (turn_id, prompt, expected_substr) in [
+        ("t-rev-1", "/review", r#""type":"uncommittedChanges""#),
+        (
+            "t-rev-2",
+            "/review branch:main",
+            r#""branch":"main","type":"baseBranch""#,
+        ),
+        (
+            "t-rev-3",
+            "/review check auth error handling",
+            r#""instructions":"check auth error handling","type":"custom""#,
+        ),
+    ] {
+        session
+            .prompt(
+                turn_id.into(),
+                vec![ContentBlock::Text {
+                    text: prompt.into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+        let text: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            text.contains("delivery=inline") && text.contains(expected_substr),
+            "unexpected /review output for {prompt:?}: {text:?}"
+        );
+    }
+
+    // 4. `/plan` (bare) and `/default` (bare) switch mode and finish cleanly without turn/start.
+    session
+        .prompt(
+            "t-plan-bare".into(),
+            vec![ContentBlock::Text {
+                text: "/plan".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let plan_bare = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(
+        plan_bare
+            .iter()
+            .any(|e| matches!(e, TaskEvent::ModeChanged { mode } if mode == "plan"))
+    );
+    assert!(
+        plan_bare.iter().any(
+            |e| matches!(e, TaskEvent::Notice { message, .. } if message.contains("规划模式"))
+        )
+    );
+    assert!(
+        !plan_bare
+            .iter()
+            .any(|e| matches!(e, TaskEvent::MessageDelta { .. }))
+    );
+
+    session
+        .prompt(
+            "t-default-bare".into(),
+            vec![ContentBlock::Text {
+                text: "/default".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let default_bare = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(
+        default_bare
+            .iter()
+            .any(|e| matches!(e, TaskEvent::ModeChanged { mode } if mode == "default"))
+    );
+    assert!(
+        default_bare.iter().any(
+            |e| matches!(e, TaskEvent::Notice { message, .. } if message.contains("默认模式"))
+        )
+    );
+
+    // 5. `/plan <rest>` and `/default <rest>` switch mode AND run turn/start with the remainder.
+    session
+        .prompt(
+            "t-plan-rest".into(),
+            vec![ContentBlock::Text {
+                text: "/plan design branch picker".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let plan_rest = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let plan_reply: String = plan_rest
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(plan_reply.contains("mode=plan"));
+    assert!(plan_reply.contains("prompt=design branch picker"));
+
+    session
+        .prompt(
+            "t-default-rest".into(),
+            vec![ContentBlock::Text {
+                text: "/default apply patch".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let default_rest = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let default_reply: String = default_rest
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(default_reply.contains("mode=default"));
+    assert!(default_reply.contains("prompt=apply patch"));
+
+    // 6. `/goal <objective>` and `/goal clear` invoke thread/goal/set & thread/goal/clear.
+    session
+        .prompt(
+            "t-goal-set".into(),
+            vec![ContentBlock::Text {
+                text: "/goal finish wp45".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let goal_set_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(goal_set_evs.iter().any(
+        |e| matches!(e, TaskEvent::Notice { message, .. } if message.contains("finish wp45"))
+    ));
+
+    // Verify server persisted the goal via a normal prompt.
+    session
+        .prompt(
+            "t-goal-check".into(),
+            vec![ContentBlock::Text {
+                text: "status".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let goal_check_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let goal_check_reply: String = goal_check_evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(goal_check_reply.contains("goal=finish wp45"));
+
+    session
+        .prompt(
+            "t-goal-clear".into(),
+            vec![ContentBlock::Text {
+                text: "/goal clear".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let goal_clear_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    assert!(
+        goal_clear_evs
+            .iter()
+            .any(|e| matches!(e, TaskEvent::Notice { message, .. } if message.contains("清除")))
+    );
+
+    session
+        .prompt(
+            "t-goal-cleared".into(),
+            vec![ContentBlock::Text {
+                text: "status".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let goal_cleared_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let goal_cleared_reply: String = goal_cleared_evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(!goal_cleared_reply.contains("goal="));
+
+    // 7. `/compact` with an image attachment must NOT be intercepted (falls through to turn/start).
+    session
+        .prompt(
+            "t-img-compact".into(),
+            vec![
+                ContentBlock::Text {
+                    text: "/compact".into(),
+                },
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let img_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let img_reply: String = img_evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        img_reply.contains("prompt=/compact"),
+        "image-attached /compact must fall through to turn/start, got {img_reply:?}"
+    );
+
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+
+    // 8. `/compact` against a sync-only server (no turn/started or turn/completed notification)
+    //    must still emit Notice("上下文已压缩") and complete cleanly.
+    let sync_provider = CodexProvider::with_config(
+        CodexConfig::new()
+            .with_executable(fake_codex_exe())
+            .with_env(vec![("FAKE_CODEX_COMPACT_MODE".into(), "sync".into())]),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-sync")),
+            ..Default::default()
+        },
+    );
+    let (tx_s, mut rx_s) = mpsc::unbounded_channel();
+    let sync_session = sync_provider
+        .start(
+            make_spec(
+                "slash-compact-sync",
+                dir.path(),
+                ApprovalPolicy::Ask,
+                dir.path().join("slash-compact-sync.jsonl"),
+            ),
+            EventSink::new("slash-compact-sync".into(), tx_s),
+        )
+        .await
+        .unwrap();
+    let _ = rx_s.recv().await.unwrap();
+    let _ = rx_s.recv().await.unwrap();
+
+    sync_session
+        .prompt(
+            "t-compact-sync".into(),
+            vec![ContentBlock::Text {
+                text: "/compact".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let sync_evs = collect_until_turn_completed(&mut rx_s, Duration::from_secs(5)).await;
+    assert!(
+        sync_evs
+            .iter()
+            .any(|e| matches!(e, TaskEvent::Notice { message, .. } if message == "上下文已压缩")),
+        "expected sync compaction notice, got {sync_evs:?}"
+    );
+    sync_session.shutdown().await.unwrap();
+    sync_provider.shutdown_pool().await;
 }

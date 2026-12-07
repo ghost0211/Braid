@@ -169,6 +169,10 @@ impl Provider for MockProvider {
         Ok(default_models())
     }
 
+    async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
+        Ok(default_commands())
+    }
+
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)

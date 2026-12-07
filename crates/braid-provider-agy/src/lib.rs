@@ -20,7 +20,9 @@ pub mod models;
 pub mod probe;
 mod usage;
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
@@ -28,16 +30,16 @@ use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
 use braid_protocol::{
     ApprovalPolicy, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
-    TaskEvent,
+    SlashCommand, TaskEvent,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use crate::launch::{build_launch, collect_host_env_remove};
+use crate::launch::{build_launch, collect_host_env_remove, default_braid_log_dir};
 use crate::mapping::map_extra_update;
 use crate::models::{effort_to_agy_value, split_model_and_effort};
-use crate::probe::{fetch_agy_models, probe_agy};
+use crate::probe::{fetch_agy_models, find_agy_executable, probe_agy};
 use crate::usage::fetch_agy_usage;
 
 /// Stable Braid provider identifier for Antigravity CLI.
@@ -54,6 +56,35 @@ pub const MODE_ACCEPT_EDITS: &str = "accept-edits";
 
 /// ACP mode for planning before execution.
 pub const MODE_PLAN: &str = "plan";
+
+/// Maximum time to wait for `available_commands_update` during a cold token-free probe.
+const COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(2200);
+
+/// TTL for cached `agy` slash commands before a cold probe is allowed to re-run.
+const COMMAND_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Debug, Default)]
+struct AgyCommandCache {
+    by_cwd: HashMap<String, (Vec<SlashCommand>, Instant)>,
+    latest: Option<(Vec<SlashCommand>, Instant)>,
+}
+
+fn cwd_cache_key(cwd: Option<&Path>) -> String {
+    match cwd {
+        None => "__global__".to_owned(),
+        Some(path) => {
+            let trimmed = path
+                .to_string_lossy()
+                .trim_end_matches(['/', '\\'])
+                .to_owned();
+            if cfg!(windows) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                trimmed
+            }
+        }
+    }
+}
 
 /// Convenience alias for an [`AcpProvider`] configured with [`AgyFlavor`].
 pub type AgyProvider = AcpProvider<AgyFlavor>;
@@ -107,6 +138,8 @@ impl AgyConfig {
 pub struct AgyFlavor {
     config: RwLock<AgyConfig>,
     cached_models: Mutex<Option<Vec<ModelInfo>>>,
+    cached_commands: Mutex<AgyCommandCache>,
+    command_probe_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for AgyFlavor {
@@ -126,6 +159,8 @@ impl AgyFlavor {
         Self {
             config: RwLock::new(config),
             cached_models: Mutex::new(None),
+            cached_commands: Mutex::new(AgyCommandCache::default()),
+            command_probe_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -134,10 +169,11 @@ impl AgyFlavor {
         self.config.read().clone()
     }
 
-    /// Replaces this flavor's runtime configuration and clears cached models.
+    /// Replaces this flavor's runtime configuration and clears cached models and commands.
     pub fn set_config(&self, config: AgyConfig) {
         *self.config.write() = config;
         self.clear_model_cache();
+        self.clear_command_cache();
     }
 
     /// Returns cached models populated by a previous [`Self::probe`] or
@@ -149,6 +185,44 @@ impl AgyFlavor {
     /// Clears the in-memory model cache so the next `list_models` re-queries `agy models`.
     pub fn clear_model_cache(&self) {
         *self.cached_models.lock() = None;
+    }
+
+    /// Clears the in-memory slash command cache.
+    pub fn clear_command_cache(&self) {
+        let mut cache = self.cached_commands.lock();
+        cache.by_cwd.clear();
+        cache.latest = None;
+    }
+
+    fn lookup_cached_commands(&self, cwd: Option<&Path>) -> Option<Vec<SlashCommand>> {
+        let key = cwd_cache_key(cwd);
+        let cache = self.cached_commands.lock();
+        if let Some((cmds, at)) = cache.by_cwd.get(&key)
+            && at.elapsed() < COMMAND_CACHE_TTL
+            && !cmds.is_empty()
+        {
+            return Some(cmds.clone());
+        }
+        if let Some((cmds, at)) = cache.latest.as_ref()
+            && at.elapsed() < COMMAND_CACHE_TTL
+            && !cmds.is_empty()
+        {
+            return Some(cmds.clone());
+        }
+        None
+    }
+
+    fn store_cached_commands(&self, cwd: Option<&Path>, commands: &[SlashCommand]) {
+        if commands.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let owned = commands.to_vec();
+        let mut cache = self.cached_commands.lock();
+        cache
+            .by_cwd
+            .insert(cwd_cache_key(cwd), (owned.clone(), now));
+        cache.latest = Some((owned, now));
     }
 
     /// Bypasses cache, runs `agy models`, and updates the in-memory model cache.
@@ -235,6 +309,92 @@ impl AcpFlavor for AgyFlavor {
             return Ok(cached);
         }
         self.refresh_models().await
+    }
+
+    async fn list_commands(
+        &self,
+        pool: &AcpProcessPool,
+        cwd: Option<&Path>,
+    ) -> Result<Vec<SlashCommand>> {
+        if let Some(cached) = self.lookup_cached_commands(cwd) {
+            return Ok(cached);
+        }
+
+        // Serialize cold probes so concurrent requests share a single `session/new`.
+        let _probe_guard = self.command_probe_lock.lock().await;
+        if let Some(cached) = self.lookup_cached_commands(cwd) {
+            return Ok(cached);
+        }
+
+        let config = self.config();
+        if find_agy_executable(config.executable.as_deref()).is_none() {
+            debug!("Skipping agy slash-command probe because agy executable was not found");
+            return Ok(Vec::new());
+        }
+
+        let probe_cwd = cwd
+            .filter(|dir| dir.exists())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+
+        let lease = if let Some(existing) = pool.try_acquire_any_live(PROVIDER_ID).await {
+            existing
+        } else {
+            let log_dir = config.log_dir.clone().unwrap_or_else(default_braid_log_dir);
+            let probe_log_path = log_dir.join("agy-command-probe.jsonl");
+            let spec = SessionSpec {
+                task_id: "__agy_command_probe__".into(),
+                cwd: probe_cwd.clone(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                extra_args: Vec::new(),
+                env: Vec::new(),
+                raw_log_path: probe_log_path.clone(),
+            };
+            let launch = build_launch(&config, &spec);
+            let env_remove = collect_host_env_remove();
+            let spawn_cwd = std::env::temp_dir();
+            match pool
+                .acquire(
+                    PROVIDER_ID,
+                    &launch,
+                    &env_remove,
+                    &spec.task_id,
+                    &spawn_cwd,
+                    &probe_log_path,
+                )
+                .await
+            {
+                Ok(lease) => lease,
+                Err(err) => {
+                    warn!(error = %err, "Failed to acquire pooled agy process for command probe");
+                    return Ok(Vec::new());
+                }
+            }
+        };
+
+        let result = lease
+            .connection()
+            .probe_available_commands(&probe_cwd, COMMAND_PROBE_TIMEOUT)
+            .await;
+        lease.release();
+
+        match result {
+            Ok(commands) => {
+                self.store_cached_commands(cwd, &commands);
+                Ok(commands)
+            }
+            Err(err) => {
+                warn!(error = %err, "agy lightweight command probe failed");
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    fn on_commands_available(&self, cwd: Option<&Path>, commands: &[SlashCommand]) {
+        self.store_cached_commands(cwd, commands);
     }
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {

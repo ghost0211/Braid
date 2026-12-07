@@ -1,10 +1,11 @@
 //! Provider registration, capability probing, and TTL-cached model discovery.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use braid_protocol::{ModelInfo, ProviderId, ProviderInfo, ProviderUsage};
+use braid_protocol::{ModelInfo, ProviderId, ProviderInfo, ProviderUsage, SlashCommand};
 use futures::future::join_all;
 use parking_lot::RwLock;
 use tokio::sync::broadcast;
@@ -28,11 +29,14 @@ impl<T> CachedEntry<T> {
     }
 }
 
-/// Manages registered [`Provider`] adapters and caches probe/model metadata.
+type CommandsCacheMap = HashMap<(ProviderId, String), CachedEntry<Vec<SlashCommand>>>;
+
+/// Manages registered [`Provider`] adapters and caches probe/model/command metadata.
 pub struct ProviderRegistry {
     providers: RwLock<Vec<(ProviderId, Arc<dyn Provider>)>>,
     probe_cache: RwLock<HashMap<ProviderId, CachedEntry<ProviderInfo>>>,
     models_cache: RwLock<HashMap<ProviderId, CachedEntry<Vec<ModelInfo>>>>,
+    commands_cache: RwLock<CommandsCacheMap>,
     events_tx: broadcast::Sender<CoreEvent>,
     cache_ttl: Duration,
 }
@@ -49,6 +53,7 @@ impl ProviderRegistry {
             providers: RwLock::new(Vec::new()),
             probe_cache: RwLock::new(HashMap::new()),
             models_cache: RwLock::new(HashMap::new()),
+            commands_cache: RwLock::new(HashMap::new()),
             events_tx,
             cache_ttl,
         }
@@ -67,6 +72,9 @@ impl ProviderRegistry {
         }
         self.probe_cache.write().remove(&id);
         self.models_cache.write().remove(&id);
+        self.commands_cache
+            .write()
+            .retain(|(provider_id, _), _| provider_id != &id);
     }
 
     /// Returns a registered provider by ID.
@@ -138,6 +146,53 @@ impl ProviderRegistry {
         provider.usage().await
     }
 
+    /// Returns available slash commands for `(provider_id, cwd)`, using the 10-minute
+    /// TTL cache and falling back to [`Provider::list_commands`].
+    pub async fn list_commands(
+        &self,
+        provider_id: &str,
+        cwd: Option<&Path>,
+    ) -> Result<Vec<SlashCommand>> {
+        let provider = self.get(provider_id)?;
+        let cwd_key = normalize_cwd_cache_key(cwd);
+        if let Some(cached) = self.fresh_commands(provider_id, &cwd_key) {
+            return Ok(cached);
+        }
+
+        let commands = provider.list_commands(cwd).await?;
+        if !commands.is_empty() {
+            self.commands_cache.write().insert(
+                (provider_id.to_owned(), cwd_key),
+                CachedEntry {
+                    value: commands.clone(),
+                    fetched_at: Instant::now(),
+                },
+            );
+        }
+        Ok(commands)
+    }
+
+    /// Hot-updates the `(provider_id, cwd)` slash-command cache when an active session
+    /// reports [`braid_protocol::TaskEvent::CommandsAvailable`].
+    pub fn update_commands_cache(
+        &self,
+        provider_id: &str,
+        cwd: Option<&Path>,
+        commands: Vec<SlashCommand>,
+    ) {
+        if commands.is_empty() {
+            return;
+        }
+        let cwd_key = normalize_cwd_cache_key(cwd);
+        self.commands_cache.write().insert(
+            (provider_id.to_owned(), cwd_key),
+            CachedEntry {
+                value: commands,
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+
     fn fresh_probe(&self, provider_id: &str) -> Option<ProviderInfo> {
         let cache = self.probe_cache.read();
         cache
@@ -150,6 +205,14 @@ impl ProviderRegistry {
         let cache = self.models_cache.read();
         cache
             .get(provider_id)
+            .filter(|entry| entry.is_fresh(self.cache_ttl))
+            .map(|entry| entry.value.clone())
+    }
+
+    fn fresh_commands(&self, provider_id: &str, cwd_key: &str) -> Option<Vec<SlashCommand>> {
+        let cache = self.commands_cache.read();
+        cache
+            .get(&(provider_id.to_owned(), cwd_key.to_owned()))
             .filter(|entry| entry.is_fresh(self.cache_ttl))
             .map(|entry| entry.value.clone())
     }
@@ -173,5 +236,19 @@ impl ProviderRegistry {
                 .send(CoreEvent::ProviderUpdated(info.clone()));
         }
         info
+    }
+}
+
+fn normalize_cwd_cache_key(cwd: Option<&Path>) -> String {
+    match cwd {
+        Some(path) => {
+            let trimmed = path.to_string_lossy().trim().to_owned();
+            if cfg!(windows) {
+                trimmed.to_ascii_lowercase()
+            } else {
+                trimmed
+            }
+        }
+        None => String::new(),
     }
 }

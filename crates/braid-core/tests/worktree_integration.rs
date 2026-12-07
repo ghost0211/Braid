@@ -378,6 +378,7 @@ async fn three_parallel_worktree_tasks_isolate_diffs_merge_conflict_safely_and_d
         effort: None,
         approval_policy: ApprovalPolicy::Ask,
         use_worktree: true,
+        base_branch: None,
         title: Some(title.into()),
         initial_prompt: vec![ContentBlock::Text {
             text: payload.into(),
@@ -592,6 +593,7 @@ async fn same_directory_concurrent_non_worktree_tasks_emit_notice_and_block_acti
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("并行任务 A".into()),
             initial_prompt: vec![ContentBlock::Text {
                 text: "run A".into(),
@@ -611,6 +613,7 @@ async fn same_directory_concurrent_non_worktree_tasks_emit_notice_and_block_acti
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: Some("并行任务 B".into()),
             initial_prompt: vec![ContentBlock::Text {
                 text: "run B".into(),
@@ -643,6 +646,7 @@ async fn same_directory_concurrent_non_worktree_tasks_emit_notice_and_block_acti
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: true,
+            base_branch: None,
             title: Some("隔离任务 C".into()),
             initial_prompt: vec![ContentBlock::Text {
                 text: "run C".into(),

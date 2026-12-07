@@ -3,6 +3,7 @@
 //! Snapshots use a temporary index so reading the current working tree never
 //! changes the index owned by the user.
 
+mod branch;
 mod error;
 mod git;
 mod parse;

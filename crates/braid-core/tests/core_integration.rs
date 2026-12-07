@@ -50,6 +50,7 @@ fn create_task_input(
         effort: None,
         approval_policy: policy,
         use_worktree: false,
+        base_branch: None,
         title: None,
         initial_prompt: prompt,
     }

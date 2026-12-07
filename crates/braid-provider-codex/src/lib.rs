@@ -26,16 +26,17 @@ pub mod transport;
 pub mod types;
 pub mod usage;
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, Effort, ModelInfo, ProviderId, ProviderInfo, ProviderUsage,
-    TaskEvent, TurnId,
+    ApprovalPolicy, ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
+    ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
@@ -56,6 +57,60 @@ pub const PROVIDER_ID: &str = "codex";
 
 /// User-facing display name for OpenAI Codex CLI.
 pub const DISPLAY_NAME: &str = "Codex";
+
+/// Watchdog delay before completing a `/compact` turn when a server responds `{}`
+/// synchronously without emitting an async `turn/started` lifecycle.
+const COMPACT_SYNC_FALLBACK_DELAY: Duration = Duration::from_millis(400);
+
+/// Built-in slash commands natively intercepted by [`CodexSession::prompt`] and
+/// dispatched onto Codex `app-server` RPCs.
+pub fn builtin_codex_commands() -> Vec<SlashCommand> {
+    vec![
+        SlashCommand {
+            name: "compact".into(),
+            description: "压缩当前会话上下文，释放上下文窗口".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "review".into(),
+            description: "审阅当前未提交改动，或指定 branch:<分支名> / 自定义审阅说明".into(),
+            input_hint: Some("[branch:<分支名> | 审阅说明]".into()),
+        },
+        SlashCommand {
+            name: "plan".into(),
+            description: "切换为规划模式（可附带任务描述直接开始规划）".into(),
+            input_hint: Some("[任务描述]".into()),
+        },
+        SlashCommand {
+            name: "default".into(),
+            description: "切回默认执行模式（可附带任务描述继续执行）".into(),
+            input_hint: Some("[任务描述]".into()),
+        },
+        SlashCommand {
+            name: "goal".into(),
+            description: "设置当前会话目标（/goal <目标> 或 /goal clear 清除）".into(),
+            input_hint: Some("<目标> | clear".into()),
+        },
+    ]
+}
+
+/// Merges [`builtin_codex_commands`] with enabled Codex skills, preserving built-in
+/// entries first and deduplicating by case-insensitive command name.
+pub fn merge_builtin_and_skill_commands(skills: Vec<SlashCommand>) -> Vec<SlashCommand> {
+    let mut merged = builtin_codex_commands();
+    let mut seen: HashSet<String> = merged
+        .iter()
+        .map(|cmd| cmd.name.to_ascii_lowercase())
+        .collect();
+    for skill in skills {
+        let key = skill.name.trim().to_ascii_lowercase();
+        if key.is_empty() || !seen.insert(key) {
+            continue;
+        }
+        merged.push(skill);
+    }
+    merged
+}
 
 /// Configuration options for [`CodexProvider`].
 #[derive(Debug, Clone, Default)]
@@ -298,6 +353,55 @@ impl Provider for CodexProvider {
         self.refresh_models().await
     }
 
+    async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
+        if let Some(conn) = self.pool.any_live_connection() {
+            let skills = conn.list_skills_as_commands_opt(cwd).await;
+            return Ok(merge_builtin_and_skill_commands(skills));
+        }
+
+        let cfg = self.config();
+        if find_codex_executable(cfg.executable.as_deref()).is_some() {
+            let probe_cwd = cwd
+                .filter(|dir| dir.exists())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(std::env::temp_dir);
+            let probe_log_path = std::env::temp_dir()
+                .join("braid-codex-logs")
+                .join("skills-probe.jsonl");
+            let spec = SessionSpec {
+                task_id: "__codex_command_probe__".into(),
+                cwd: probe_cwd,
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                extra_args: Vec::new(),
+                env: Vec::new(),
+                raw_log_path: probe_log_path.clone(),
+            };
+            let launch = build_launch(&cfg, &spec);
+            match self
+                .pool
+                .acquire(PROVIDER_ID, &launch, &spec.task_id, &probe_log_path)
+                .await
+            {
+                Ok(lease) => {
+                    let skills = lease.connection().list_skills_as_commands_opt(cwd).await;
+                    lease.release();
+                    return Ok(merge_builtin_and_skill_commands(skills));
+                }
+                Err(err) => {
+                    debug!(
+                        error = %err,
+                        "Failed to acquire pooled codex process for skills/list; returning built-in commands"
+                    );
+                }
+            }
+        }
+
+        Ok(builtin_codex_commands())
+    }
+
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
         if let Some(conn) = self.pool.any_live_connection() {
             match conn.read_rate_limits().await {
@@ -396,7 +500,8 @@ impl Provider for CodexProvider {
         let session_arc = conn.register_thread(&thread_id, spec.raw_log_path.clone(), state);
 
         let models = self.resolve_session_models(conn).await;
-        let commands = conn.list_skills_as_commands(&spec.cwd).await;
+        let commands =
+            merge_builtin_and_skill_commands(conn.list_skills_as_commands(&spec.cwd).await);
         let session_started = TaskEvent::SessionStarted {
             provider_session_id: thread_id.clone(),
             models,
@@ -513,7 +618,8 @@ impl Provider for CodexProvider {
         });
 
         let models = self.resolve_session_models(conn).await;
-        let commands = conn.list_skills_as_commands(&spec.cwd).await;
+        let commands =
+            merge_builtin_and_skill_commands(conn.list_skills_as_commands(&spec.cwd).await);
         let session_started = TaskEvent::SessionStarted {
             provider_session_id: thread_id.clone(),
             models,
@@ -616,46 +722,91 @@ impl CodexSession {
         }
         Ok(())
     }
-}
 
-#[async_trait]
-impl ProviderSession for CodexSession {
-    fn provider_session_id(&self) -> &str {
-        &self.thread_id
+    fn begin_turn_state(
+        &self,
+        session_arc: &Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+        is_compact: bool,
+    ) -> Result<()> {
+        let mut state = session_arc.lock();
+        if state.active_braid_turn_id.is_some() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "Codex thread `{}` already has a turn in progress",
+                    self.thread_id
+                ),
+            ));
+        }
+        state.active_braid_turn_id = Some(turn_id.clone());
+        state.active_codex_turn_id = None;
+        state.turn_started_at = Some(Instant::now());
+        state.cancel_requested = false;
+        state.compact_turn_active = is_compact;
+        state.compact_notice_emitted = false;
+        state.compact_saw_async_turn = false;
+        state.mapper.begin_turn();
+        state.emit(
+            Some(turn_id.clone()),
+            TaskEvent::TurnStarted { turn_id, content },
+        );
+        Ok(())
     }
 
-    async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
-        let conn = self.connection()?;
-        let session_arc = conn.get_thread(&self.thread_id).ok_or_else(|| {
-            BraidError::new(
-                BraidError::PROVIDER_UNAVAILABLE,
-                format!("Codex thread `{}` is not registered", self.thread_id),
-            )
-        })?;
+    fn abort_turn_state(session_arc: &Arc<Mutex<ThreadSessionState>>) {
+        let mut state = session_arc.lock();
+        state.active_braid_turn_id = None;
+        state.active_codex_turn_id = None;
+        state.turn_started_at = None;
+        state.cancel_requested = false;
+        state.compact_turn_active = false;
+        state.compact_notice_emitted = false;
+        state.compact_saw_async_turn = false;
+    }
 
-        let codex_input = content_blocks_to_codex_input(&content);
+    fn finish_instant_turn(
+        session_arc: &Arc<Mutex<ThreadSessionState>>,
+        level: NoticeLevel,
+        message: String,
+    ) {
+        let mut state = session_arc.lock();
+        let Some(turn_id) = state.active_braid_turn_id.take() else {
+            return;
+        };
+        let duration_ms = state
+            .turn_started_at
+            .take()
+            .map(|started| started.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        state.active_codex_turn_id = None;
+        state.cancel_requested = false;
+        state.compact_turn_active = false;
+        state.compact_notice_emitted = false;
+        state.compact_saw_async_turn = false;
+        state.emit(Some(turn_id.clone()), TaskEvent::Notice { level, message });
+        state.emit(
+            Some(turn_id.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms,
+            },
+        );
+    }
 
-        {
-            let mut state = session_arc.lock();
-            if state.active_braid_turn_id.is_some() {
-                return Err(BraidError::new(
-                    BraidError::CONFLICT,
-                    format!(
-                        "Codex thread `{}` already has a turn in progress",
-                        self.thread_id
-                    ),
-                ));
-            }
-            state.active_braid_turn_id = Some(turn_id.clone());
-            state.active_codex_turn_id = None;
-            state.turn_started_at = Some(Instant::now());
-            state.cancel_requested = false;
-            state.mapper.begin_turn();
-            state.emit(
-                Some(turn_id.clone()),
-                TaskEvent::TurnStarted { turn_id, content },
-            );
-        }
+    async fn dispatch_turn_start(
+        &self,
+        conn: Arc<crate::pool::CodexConnection>,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        display_content: Vec<ContentBlock>,
+        rpc_content: &[ContentBlock],
+    ) -> Result<()> {
+        let codex_input = content_blocks_to_codex_input(rpc_content);
+        self.begin_turn_state(&session_arc, turn_id, display_content, false)?;
 
         let turn_params = {
             let mut rt = self.runtime.lock();
@@ -671,16 +822,22 @@ impl ProviderSession for CodexSession {
         let start_resp = match conn.turn_start(&self.thread_id, turn_params).await {
             Ok(resp) => resp,
             Err(err) => {
-                let mut state = session_arc.lock();
-                state.active_braid_turn_id = None;
-                state.active_codex_turn_id = None;
-                state.turn_started_at = None;
-                state.cancel_requested = false;
+                Self::abort_turn_state(&session_arc);
                 return Err(BraidError::from(err));
             }
         };
 
-        let codex_turn_id = start_resp.turn.id;
+        self.attach_codex_turn_id(conn, session_arc, start_resp.turn.id)
+            .await;
+        Ok(())
+    }
+
+    async fn attach_codex_turn_id(
+        &self,
+        conn: Arc<crate::pool::CodexConnection>,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        codex_turn_id: String,
+    ) {
         let should_interrupt = {
             let mut state = session_arc.lock();
             if state.active_braid_turn_id.is_some() {
@@ -702,8 +859,216 @@ impl ProviderSession for CodexSession {
                 "Deferred turn/interrupt after cancel race failed"
             );
         }
+    }
+
+    async fn handle_compact_command(
+        &self,
+        conn: Arc<crate::pool::CodexConnection>,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+    ) -> Result<()> {
+        self.begin_turn_state(&session_arc, turn_id.clone(), content, true)?;
+
+        if let Err(err) = conn.thread_compact_start(&self.thread_id).await {
+            Self::abort_turn_state(&session_arc);
+            return Err(BraidError::from(err));
+        }
+
+        // Real Codex emits async `turn/started` -> `item/completed(contextCompaction)` ->
+        // `thread/compacted` -> `turn/completed`, whereas minimal servers may only return `{}`
+        // or `thread/compacted` without a turn lifecycle. Complete safely after a short delay
+        // if no async turn started, using `active_braid_turn_id.take()` to guarantee at most
+        // one `TurnCompleted`.
+        let session_watchdog = Arc::clone(&session_arc);
+        let expected_turn_id = turn_id;
+        tokio::spawn(async move {
+            tokio::time::sleep(COMPACT_SYNC_FALLBACK_DELAY).await;
+            let mut state = session_watchdog.lock();
+            if state.active_braid_turn_id.as_deref() != Some(expected_turn_id.as_str())
+                || !state.compact_turn_active
+                || state.compact_saw_async_turn
+            {
+                return;
+            }
+            let Some(braid_turn_id) = state.active_braid_turn_id.take() else {
+                return;
+            };
+            let duration_ms = state
+                .turn_started_at
+                .take()
+                .map(|started| started.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            let need_notice = !state.compact_notice_emitted;
+            state.active_codex_turn_id = None;
+            state.cancel_requested = false;
+            state.compact_turn_active = false;
+            state.compact_notice_emitted = false;
+            state.compact_saw_async_turn = false;
+            if need_notice {
+                state.emit(
+                    Some(braid_turn_id.clone()),
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: "上下文已压缩".into(),
+                    },
+                );
+            }
+            state.emit(
+                Some(braid_turn_id.clone()),
+                TaskEvent::TurnCompleted {
+                    turn_id: braid_turn_id,
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms,
+                },
+            );
+        });
 
         Ok(())
+    }
+
+    async fn handle_review_command(
+        &self,
+        conn: Arc<crate::pool::CodexConnection>,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+        target: Value,
+    ) -> Result<()> {
+        self.begin_turn_state(&session_arc, turn_id, content, false)?;
+
+        let resp = match conn.review_start(&self.thread_id, target).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                Self::abort_turn_state(&session_arc);
+                return Err(BraidError::from(err));
+            }
+        };
+
+        self.attach_codex_turn_id(conn, session_arc, resp.turn.id)
+            .await;
+        Ok(())
+    }
+
+    async fn handle_mode_only_command(
+        &self,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+        mode: &'static str,
+    ) -> Result<()> {
+        self.begin_turn_state(&session_arc, turn_id, content, false)?;
+
+        if let Err(err) = self.set_mode(mode).await {
+            Self::abort_turn_state(&session_arc);
+            return Err(err);
+        }
+
+        let notice = if mode == MODE_PLAN {
+            "已切换为规划模式"
+        } else {
+            "已切回默认模式"
+        };
+        Self::finish_instant_turn(&session_arc, NoticeLevel::Info, notice.to_string());
+        Ok(())
+    }
+
+    async fn handle_goal_command(
+        &self,
+        conn: Arc<crate::pool::CodexConnection>,
+        session_arc: Arc<Mutex<ThreadSessionState>>,
+        turn_id: TurnId,
+        content: Vec<ContentBlock>,
+        arg: String,
+    ) -> Result<()> {
+        self.begin_turn_state(&session_arc, turn_id, content, false)?;
+
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            Self::finish_instant_turn(
+                &session_arc,
+                NoticeLevel::Warning,
+                "用法：/goal <目标描述> 或 /goal clear".to_string(),
+            );
+            return Ok(());
+        }
+
+        if trimmed.eq_ignore_ascii_case("clear") {
+            if let Err(err) = conn.thread_goal_clear(&self.thread_id).await {
+                Self::abort_turn_state(&session_arc);
+                return Err(BraidError::from(err));
+            }
+            Self::finish_instant_turn(
+                &session_arc,
+                NoticeLevel::Info,
+                "已清除当前会话目标".to_string(),
+            );
+            return Ok(());
+        }
+
+        if let Err(err) = conn.thread_goal_set(&self.thread_id, trimmed).await {
+            Self::abort_turn_state(&session_arc);
+            return Err(BraidError::from(err));
+        }
+        Self::finish_instant_turn(
+            &session_arc,
+            NoticeLevel::Info,
+            format!("已设置当前会话目标：{trimmed}"),
+        );
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ProviderSession for CodexSession {
+    fn provider_session_id(&self) -> &str {
+        &self.thread_id
+    }
+
+    async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
+        let conn = self.connection()?;
+        let session_arc = conn.get_thread(&self.thread_id).ok_or_else(|| {
+            BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!("Codex thread `{}` is not registered", self.thread_id),
+            )
+        })?;
+
+        if let Some(cmd) = parse_builtin_slash_command(&content) {
+            match cmd {
+                CodexSlashCommand::Compact => {
+                    return self
+                        .handle_compact_command(conn, session_arc, turn_id, content)
+                        .await;
+                }
+                CodexSlashCommand::Review { target } => {
+                    return self
+                        .handle_review_command(conn, session_arc, turn_id, content, target)
+                        .await;
+                }
+                CodexSlashCommand::SwitchMode { mode, rest } => {
+                    if rest.is_empty() {
+                        return self
+                            .handle_mode_only_command(session_arc, turn_id, content, mode)
+                            .await;
+                    }
+                    self.set_mode(mode).await?;
+                    let rewritten = replace_first_text_block(&content, rest);
+                    return self
+                        .dispatch_turn_start(conn, session_arc, turn_id, content, &rewritten)
+                        .await;
+                }
+                CodexSlashCommand::Goal { arg } => {
+                    return self
+                        .handle_goal_command(conn, session_arc, turn_id, content, arg)
+                        .await;
+                }
+            }
+        }
+
+        self.dispatch_turn_start(conn, session_arc, turn_id, content.clone(), &content)
+            .await
     }
 
     async fn cancel(&self) -> Result<()> {
@@ -876,6 +1241,81 @@ impl Drop for CodexSession {
             lease.release();
         }
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum CodexSlashCommand {
+    Compact,
+    Review { target: Value },
+    SwitchMode { mode: &'static str, rest: String },
+    Goal { arg: String },
+}
+
+/// Parses a built-in Codex slash command when the prompt has no image attachments
+/// and its first block is plain text starting with a supported `/command`.
+fn parse_builtin_slash_command(content: &[ContentBlock]) -> Option<CodexSlashCommand> {
+    if content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+    {
+        return None;
+    }
+    let first_text = match content.first()? {
+        ContentBlock::Text { text } => text.trim(),
+        _ => return None,
+    };
+    if !first_text.starts_with('/') {
+        return None;
+    }
+
+    let (cmd_token, rest_raw) = match first_text.find(char::is_whitespace) {
+        Some(idx) => (&first_text[..idx], first_text[idx..].trim()),
+        None => (first_text, ""),
+    };
+
+    match cmd_token.to_ascii_lowercase().as_str() {
+        "/compact" => {
+            if rest_raw.is_empty() {
+                Some(CodexSlashCommand::Compact)
+            } else {
+                None
+            }
+        }
+        "/review" => {
+            let target = if rest_raw.is_empty() {
+                json!({ "type": "uncommittedChanges" })
+            } else if let Some(branch) = rest_raw
+                .strip_prefix("branch:")
+                .map(str::trim)
+                .filter(|b| !b.is_empty())
+            {
+                json!({ "type": "baseBranch", "branch": branch })
+            } else {
+                json!({ "type": "custom", "instructions": rest_raw })
+            };
+            Some(CodexSlashCommand::Review { target })
+        }
+        "/plan" => Some(CodexSlashCommand::SwitchMode {
+            mode: MODE_PLAN,
+            rest: rest_raw.to_string(),
+        }),
+        "/default" => Some(CodexSlashCommand::SwitchMode {
+            mode: MODE_DEFAULT,
+            rest: rest_raw.to_string(),
+        }),
+        "/goal" => Some(CodexSlashCommand::Goal {
+            arg: rest_raw.to_string(),
+        }),
+        _ => None,
+    }
+}
+
+fn replace_first_text_block(content: &[ContentBlock], next_text: String) -> Vec<ContentBlock> {
+    let mut out = content.to_vec();
+    if let Some(ContentBlock::Text { text }) = out.first_mut() {
+        *text = next_text;
+    }
+    out
 }
 
 fn trimmed_non_empty(s: Option<&str>) -> Option<&str> {

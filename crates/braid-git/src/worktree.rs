@@ -437,7 +437,7 @@ impl Git {
         }
     }
 
-    async fn validate_branch_name(&self, root: &Path, branch: &str) -> Result<()> {
+    pub(crate) async fn validate_branch_name(&self, root: &Path, branch: &str) -> Result<()> {
         let trimmed = branch.trim();
         if trimmed.is_empty() || trimmed != branch || trimmed.starts_with('-') {
             return Err(GitError::InvalidBranch(branch.to_owned()));
@@ -477,7 +477,7 @@ impl Git {
         }
     }
 
-    async fn current_branch_short(&self, root: &Path) -> Option<String> {
+    pub(crate) async fn current_branch_short(&self, root: &Path) -> Option<String> {
         let output = self
             .output_raw(root, &["symbolic-ref", "--short", "-q", "HEAD"], None)
             .await

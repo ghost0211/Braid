@@ -43,6 +43,18 @@ pub enum GitError {
     #[error("invalid Git branch name: {0}")]
     InvalidBranch(String),
 
+    /// Creating a branch failed because a local branch with the same name already exists.
+    #[error("Git branch already exists: {0}")]
+    BranchAlreadyExists(String),
+
+    /// Checking out or referencing a local branch failed because it does not exist.
+    #[error("Git branch not found: {0}")]
+    BranchNotFound(String),
+
+    /// Checking out a branch failed (for example, due to conflicting uncommitted edits).
+    #[error("failed to checkout Git branch '{branch}': {message}")]
+    CheckoutFailed { branch: String, message: String },
+
     /// The requested worktree target directory already exists.
     #[error("worktree path already exists: {}", .0.display())]
     WorktreeExists(PathBuf),

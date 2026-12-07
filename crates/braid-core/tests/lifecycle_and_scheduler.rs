@@ -52,6 +52,7 @@ fn create_task_input(
         effort: None,
         approval_policy: ApprovalPolicy::Ask,
         use_worktree,
+        base_branch: None,
         title: title.map(str::to_owned),
         initial_prompt: prompt,
     }

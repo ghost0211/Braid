@@ -61,6 +61,7 @@ async fn scratch_session_lifecycle_works_without_any_user_workspace() {
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: true,
+            base_branch: None,
             title: Some("自由聊天".to_owned()),
             initial_prompt: text_prompt("/mock basic-chat 你好"),
         })
@@ -137,6 +138,7 @@ async fn scratch_session_lifecycle_works_without_any_user_workspace() {
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             use_worktree: false,
+            base_branch: None,
             title: None,
             initial_prompt: Vec::new(),
         })

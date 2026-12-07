@@ -66,6 +66,18 @@ pub(crate) fn map_git_error(err: GitError) -> BraidError {
             BraidError::CONFLICT,
             format!("无效的 Git 分支名：'{branch}'"),
         ),
+        GitError::BranchAlreadyExists(branch) => BraidError::new(
+            BraidError::CONFLICT,
+            format!("分支 '{branch}' 已存在，请更换分支名或直接切换。"),
+        ),
+        GitError::BranchNotFound(branch) => BraidError::new(
+            BraidError::NOT_FOUND,
+            format!("本地分支 '{branch}' 不存在。"),
+        ),
+        GitError::CheckoutFailed { branch, message } => BraidError::new(
+            BraidError::CONFLICT,
+            format!("切换分支 '{branch}' 失败：{message}"),
+        ),
         GitError::WorktreeExists(path) => BraidError::new(
             BraidError::CONFLICT,
             format!("worktree 目录已存在：'{}'", path.display()),
