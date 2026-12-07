@@ -17,6 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DropdownMenu, IconButton, toast } from "../components/ui";
+import { openImportSessions } from "../features/import-sessions/ImportSessionsDialog";
 import { useUpdaterStore } from "../features/updater";
 import { api, isMockApi } from "../lib/ipc";
 import { useApprovalsStore } from "../stores/approvals";
@@ -529,6 +530,9 @@ export function Titlebar() {
         onSelect={() => void addWorkspace().catch(reportError)}
       >
         <span>添加项目目录…</span>
+      </DropdownMenu.Item>
+      <DropdownMenu.Item className="ui-menu-item" onSelect={openImportSessions}>
+        <span>导入历史会话…</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item

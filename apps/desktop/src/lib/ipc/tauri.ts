@@ -42,6 +42,11 @@ function subscribe<T>(
 /** Desktop IPC client. */
 export const tauriApi: BraidApi = {
   providerList: () => invoke("provider_list"),
+  providerListExternalSessions: (providerId, workspaceId) =>
+    invoke("provider_list_external_sessions", {
+      providerId: providerId ?? null,
+      workspaceId: workspaceId ?? null,
+    }),
   providerProbe: (providerId) => invoke("provider_probe", { providerId }),
   providerModels: (providerId, refresh) =>
     invoke("provider_models", { providerId, refresh }),
@@ -83,6 +88,8 @@ export const tauriApi: BraidApi = {
     invoke("task_search", { query, workspaceId, limit }),
   taskGet: (taskId) => invoke("task_get", { taskId }),
   taskCreate: (input) => invoke("task_create", { input }),
+  taskImportExternalSession: (input) =>
+    invoke("task_import_external_session", { input }),
   taskEvents: (taskId, afterSeq, limit) =>
     invoke("task_events", { taskId, afterSeq, limit }),
   taskPrompt: (taskId, content) => invoke("task_prompt", { taskId, content }),

@@ -4,11 +4,13 @@ import type {
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   Effort,
+  ExternalSessionInfo,
   FileDiff,
   FileDiffSummary,
   FileReadResult,
   GitBranchList,
   GitStatus,
+  ImportExternalSessionInput,
   MergeStrategy,
   ModelInfo,
   Notification,
@@ -47,6 +49,10 @@ export type Unsubscribe = () => void;
 /** Commands and event subscriptions shared by the mock and the desktop bridge. */
 export interface BraidApi {
   providerList(): Promise<ProviderInfo[]>;
+  providerListExternalSessions(
+    providerId?: ProviderId | null,
+    workspaceId?: WorkspaceId | null,
+  ): Promise<ExternalSessionInfo[]>;
   providerProbe(providerId: ProviderId): Promise<ProviderInfo>;
   providerModels(
     providerId: ProviderId,
@@ -105,6 +111,7 @@ export interface BraidApi {
   ): Promise<SearchHit[]>;
   taskGet(taskId: TaskId): Promise<Task>;
   taskCreate(input: CreateTaskInput): Promise<Task>;
+  taskImportExternalSession(input: ImportExternalSessionInput): Promise<Task>;
   taskEvents(
     taskId: TaskId,
     afterSeq: number,

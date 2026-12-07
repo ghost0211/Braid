@@ -18,6 +18,7 @@ import {
 } from "../features/changes";
 import { Composer, NewTaskView } from "../features/composer";
 import { ConversationHeader, ConversationView } from "../features/conversation";
+import { ImportSessionsDialog } from "../features/import-sessions/ImportSessionsDialog";
 import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
 import { SettingsView } from "../features/settings";
@@ -394,6 +395,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
           )}
         </div>
       </div>
+      <ImportSessionsDialog />
       <UpdaterHost />
     </div>
   );

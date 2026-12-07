@@ -1,0 +1,186 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getCommands } from "../../app/commands";
+import { TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
+import { useTasksStore } from "../../stores/tasks";
+import { useUiStore } from "../../stores/ui";
+import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  ImportSessionsDialog,
+  openImportSessions,
+} from "./ImportSessionsDialog";
+
+vi.mock("../../lib/ipc", async () => {
+  const { createMockApi } = await import("../../lib/ipc/mock");
+  return { api: createMockApi() };
+});
+
+async function showDialog(viaPalette = false) {
+  render(
+    <TooltipProvider>
+      <ImportSessionsDialog />
+    </TooltipProvider>,
+  );
+  act(() => {
+    if (viaPalette) {
+      const command = getCommands().find(
+        ({ title }) => title === "导入历史会话",
+      );
+      expect(command).toBeDefined();
+      command?.run();
+    } else {
+      openImportSessions();
+    }
+  });
+  const dialog = await screen.findByRole("dialog", { name: "导入历史会话" });
+  await within(dialog).findByRole("list", { name: "历史会话" });
+  return within(dialog);
+}
+
+beforeEach(async () => {
+  await Promise.all([
+    useWorkspacesStore.getState().load(),
+    useTasksStore.getState().load(),
+  ]);
+  useWorkspacesStore.getState().setActiveWorkspace("ws-braid");
+});
+
+afterEach(() => {
+  const close = screen.queryByRole("button", { name: "关闭导入弹窗" });
+  if (close) fireEvent.click(close);
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("导入历史会话", () => {
+  it("从命令面板打开，并组合 Provider、项目和关键词筛选", async () => {
+    const scan = vi.spyOn(api, "providerListExternalSessions");
+    const dialog = await showDialog(true);
+    expect(dialog.getAllByRole("listitem")).toHaveLength(6);
+
+    fireEvent.click(dialog.getByRole("button", { name: "Codex" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(3),
+    );
+    fireEvent.click(dialog.getByRole("checkbox", { name: "仅当前项目" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(1),
+    );
+    expect(scan).toHaveBeenLastCalledWith("codex", "ws-braid");
+    fireEvent.change(dialog.getByRole("searchbox"), {
+      target: { value: "windows" },
+    });
+    expect(dialog.getByText("补齐 Windows 中文路径的回归用例")).toBeDefined();
+    fireEvent.change(dialog.getByRole("searchbox"), {
+      target: { value: "不存在" },
+    });
+    expect(dialog.getByText("没有符合筛选条件的会话")).toBeDefined();
+
+    const count = scan.mock.calls.length;
+    fireEvent.click(dialog.getByRole("button", { name: "刷新列表" }));
+    await waitFor(() => expect(scan).toHaveBeenCalledTimes(count + 1));
+  });
+
+  it("从已导入项打开原任务", async () => {
+    const dialog = await showDialog();
+    fireEvent.click(dialog.getByRole("button", { name: "已导入 · 打开" }));
+    expect(useUiStore.getState().selectedTaskId).toBe("task-idle-unread");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("显示单条导入进度，保存后打开断开状态的任务及历史", async () => {
+    const original = api.taskImportExternalSession;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const importTask = vi
+      .spyOn(api, "taskImportExternalSession")
+      .mockImplementation(async (input) => {
+        await gate;
+        return original(input);
+      });
+    const dialog = await showDialog();
+    fireEvent.click(
+      dialog.getByRole("button", {
+        name: "导入 补齐 Windows 中文路径的回归用例",
+      }),
+    );
+    expect(dialog.getByText("导入中")).toBeDefined();
+    expect(
+      (
+        dialog.getByRole("button", {
+          name: "关闭导入弹窗",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+    release();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(importTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "codex",
+        providerSessionId: "codex-history-1",
+        autoAddWorkspace: false,
+      }),
+    );
+    const id = useUiStore.getState().selectedTaskId;
+    expect(id).toBeTruthy();
+    if (!id) throw new Error("Imported task was not opened");
+    expect((await api.taskGet(id)).status).toBe("disconnected");
+    expect(
+      (await api.taskEvents(id, 0, 100)).map(({ event }) => event.type),
+    ).toContain("toolCallUpdated");
+  });
+
+  it("批量导入，刷新任务和项目，并更新每行状态", async () => {
+    const dialog = await showDialog();
+    fireEvent.click(
+      dialog.getByRole("checkbox", { name: "自动添加未注册的项目" }),
+    );
+    fireEvent.click(
+      dialog.getByRole("checkbox", { name: "选择 检查导出预览的样式与换行" }),
+    );
+    fireEvent.click(
+      dialog.getByRole("checkbox", { name: "选择 记录本地开发环境的启动步骤" }),
+    );
+    fireEvent.click(dialog.getByRole("button", { name: "导入所选（2）" }));
+
+    expect(await dialog.findByText("已导入 2 个会话")).toBeDefined();
+    const tasks = useTasksStore.getState().tasks;
+    const newWorkspace = useWorkspacesStore
+      .getState()
+      .workspaces.find(({ name }) => name === "文档工作台");
+    expect(newWorkspace).toBeDefined();
+    expect(
+      tasks.find(
+        ({ providerSessionId }) => providerSessionId === "agy-history-2",
+      )?.workspaceId,
+    ).toBe(newWorkspace?.id);
+    expect(
+      tasks.find(
+        ({ providerSessionId }) => providerSessionId === "codex-history-3",
+      )?.workspaceId,
+    ).toBe("__scratch__");
+    const rows = dialog.getAllByRole("listitem");
+    for (const title of [
+      "检查导出预览的样式与换行",
+      "记录本地开发环境的启动步骤",
+    ]) {
+      const row = rows.find((row) => row.textContent?.includes(title));
+      expect(row).toBeDefined();
+      if (row)
+        expect(
+          within(row).getByRole("button", { name: "已导入 · 打开" }),
+        ).toBeDefined();
+    }
+  });
+});

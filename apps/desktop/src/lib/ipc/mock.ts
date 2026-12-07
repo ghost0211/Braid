@@ -5,6 +5,7 @@ import type {
   DiagnosticsPaths,
   DiffStats,
   Effort,
+  ExternalSessionInfo,
   FileChangeKind,
   FileDiff,
   FileDiffSummary,
@@ -479,6 +480,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       throw makeError("not_found", `Task '${taskId}' not found`);
     }
     return task;
+  }
+
+  function workspaceForExternalCwd(cwd: string | null): Workspace | undefined {
+    if (!cwd) return undefined;
+    const key = (path: string) =>
+      normalizePath(path).replace(/\/+$/, "").toLowerCase();
+    return [...workspaces.values()].find(
+      (workspace) => !workspace.sshHostId && key(workspace.path) === key(cwd),
+    );
+  }
+
+  function importedExternalTask(
+    session: ExternalSessionInfo,
+  ): Task | undefined {
+    return [...tasks.values()].find(
+      (task) =>
+        task.provider === session.provider &&
+        task.providerSessionId === session.providerSessionId,
+    );
   }
 
   function requireWorkspace(workspaceId: WorkspaceId): Workspace {
@@ -1183,6 +1203,19 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     providerList: async () =>
       [...providers.values()].map((item) => structuredClone(item)),
 
+    providerListExternalSessions: async (providerId, workspaceId) =>
+      seed.externalSessions
+        .filter((session) => !providerId || session.provider === providerId)
+        .map((session) => ({
+          ...session,
+          alreadyImportedTaskId: importedExternalTask(session)?.id ?? null,
+          matchedWorkspaceId: workspaceForExternalCwd(session.cwd)?.id ?? null,
+        }))
+        .filter(
+          (session) =>
+            !workspaceId || session.matchedWorkspaceId === workspaceId,
+        ),
+
     providerProbe: async (providerId) => {
       const provider = providers.get(providerId);
       if (!provider) {
@@ -1457,6 +1490,104 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     taskGet: async (taskId) => structuredClone(requireTask(taskId)),
+
+    taskImportExternalSession: async (input) => {
+      const session = seed.externalSessions.find(
+        (entry) =>
+          entry.provider === input.provider &&
+          entry.providerSessionId === input.providerSessionId,
+      );
+      if (!session) throw makeError("not_found", "历史会话不存在");
+      const existing = importedExternalTask(session);
+      if (existing) return structuredClone(existing);
+
+      const cwd = session.cwd ?? input.cwd ?? null;
+      let workspace = input.workspaceId
+        ? requireWorkspace(input.workspaceId)
+        : workspaceForExternalCwd(cwd);
+      if (!workspace && input.autoAddWorkspace && cwd) {
+        workspace = {
+          id: ulid(),
+          name: extractWorkspaceName(cwd),
+          path: cwd,
+          defaultProvider: settings.defaultProvider,
+          isGit: false,
+          createdAt: Date.now(),
+        };
+        workspaces.set(workspace.id, workspace);
+      }
+      const now = Date.now();
+      const task: Task = {
+        id: ulid(),
+        workspaceId: workspace?.id ?? SCRATCH_WORKSPACE_ID,
+        title: input.title ?? session.title,
+        provider: input.provider,
+        model: session.model,
+        mode: null,
+        effort: null,
+        approvalPolicy: "ask",
+        status: "disconnected",
+        unread: false,
+        cwd: cwd ?? workspace?.path ?? scratchWorkspace.path,
+        worktree: null,
+        providerSessionId: input.providerSessionId,
+        diffStats: { files: 0, additions: 0, deletions: 0 },
+        pinned: false,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        lastEventSeq: 0,
+      };
+      const turnId = ulid();
+      const commandId = ulid();
+      const itemId = ulid();
+      tasks.set(task.id, task);
+      emitTaskEvent(task, turnId, {
+        type: "turnStarted",
+        turnId,
+        content: [{ text: { text: `请${session.title}，并记录验证结果。` } }],
+      });
+      emitTaskEvent(task, turnId, {
+        type: "toolCallStarted",
+        itemId: commandId,
+        kind: "execute",
+        title: "pnpm test",
+        input: { command: "pnpm test" },
+        locations: [],
+      });
+      emitTaskEvent(task, turnId, {
+        type: "toolCallUpdated",
+        itemId: commandId,
+        status: "completed",
+        title: null,
+        output: { terminal: { output: "12 tests passed", exitCode: 0 } },
+        locations: null,
+      });
+      emitTaskEvent(task, turnId, {
+        type: "messageDelta",
+        itemId,
+        text: `已完成检查并保存结果。
+
+- 保留原始会话的项目目录和上下文
+- 为中文及含空格的 Windows 路径补充了回归用例
+- 本轮 12 项测试通过`,
+      });
+      emitTaskEvent(task, turnId, { type: "messageDone", itemId });
+      emitTaskEvent(task, turnId, {
+        type: "turnCompleted",
+        turnId,
+        stopReason: "endTurn",
+        usage: null,
+        durationMs: 6400,
+      });
+      emitTaskEvent(task, null, {
+        type: "notice",
+        level: "info",
+        message: `已从 ${providers.get(task.provider)?.displayName ?? task.provider} 导入历史会话，可直接继续对话`,
+      });
+      emitTaskUpdated(task);
+      return structuredClone(task);
+    },
 
     taskCreate: async (input: CreateTaskInput) => {
       const isScratch = isScratchWorkspaceId(input.workspaceId);

@@ -1,4 +1,5 @@
 import type {
+  ExternalSessionInfo,
   FileDiff,
   FileDiffSummary,
   GitBranchList,
@@ -33,6 +34,7 @@ export interface TaskDiffStore {
 
 export interface SeedState {
   providers: ProviderInfo[];
+  externalSessions: ExternalSessionInfo[];
   modelsByProvider: Record<ProviderId, ModelInfo[]>;
   modesByProvider: Record<ProviderId, ModeInfo[]>;
   usageByProvider: Record<ProviderId, ProviderUsage | null>;
@@ -1124,6 +1126,65 @@ export function createSeedState(): SeedState {
     usageByProvider,
     commands,
     commandsByProvider,
+    externalSessions: [
+      [
+        "agy",
+        "agy-history-1",
+        "梳理工作区的导入与切换流程",
+        workspaces[0]?.path,
+        "gemini-4-neon",
+        8,
+      ],
+      [
+        "codex",
+        "codex-history-1",
+        "补齐 Windows 中文路径的回归用例",
+        workspaces[0]?.path,
+        "gpt-5.4",
+        27,
+      ],
+      [
+        "agy",
+        "agy-session-seed-1",
+        "登录流程补充 OTP 校验",
+        workspaces[0]?.path,
+        "gemini-4-neon",
+        64,
+      ],
+      [
+        "codex",
+        "codex-history-2",
+        "整理会话存储与索引说明",
+        workspaces[1]?.path,
+        "gpt-5.4",
+        156,
+      ],
+      [
+        "agy",
+        "agy-history-2",
+        "检查导出预览的样式与换行",
+        "D:/proj/文档工作台",
+        "gemini-4-neon",
+        370,
+      ],
+      [
+        "codex",
+        "codex-history-3",
+        "记录本地开发环境的启动步骤",
+        null,
+        null,
+        1510,
+      ],
+    ].map(([provider, id, title, cwd, model, minutes]) => ({
+      provider: String(provider),
+      providerSessionId: String(id),
+      title: String(title),
+      cwd: typeof cwd === "string" ? cwd : null,
+      model: typeof model === "string" ? model : null,
+      updatedAt: Date.now() - Number(minutes) * 60_000,
+      alreadyImportedTaskId: null,
+      matchedWorkspaceId: null,
+    })),
     workspaces,
     workspaceBranches,
     workspaceFiles,
