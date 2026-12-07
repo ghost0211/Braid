@@ -78,3 +78,14 @@
   - 本机历史会话扫描统一返回 Provider、原会话 ID、标题、目录、更新时间、模型、匹配工作区和已导入任务 ID。新增 `ExternalSessionInfo` 及导入输入 `ImportExternalSessionInput`。
   - 新增 `provider_list_external_sessions(providerId?, workspaceId?) -> ExternalSessionInfo[]` 与 `task_import_external_session(input: ImportExternalSessionInput) -> Task`。同一 Provider 的原会话只导入一次，已归档的任务也参与去重。
   - 涉及 Core、agy、Codex、Tauri、生成的 TypeScript 绑定与前端 mock。任务继续使用现有 `Disconnected` 和续聊契约。
+
+## v1.7 · 2026-12-07 · WP-56（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，为本机历史会话元数据兼容追加逻辑来源标识字段，用于区分 Antigravity 桌面版、Antigravity CLI 与 Codex 会话来源，不修改任何既有字段或命令语义。
+
+- **追加字段（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ExternalSessionInfo` 追加可选可空字段 `source?: string | null`（Rust `source: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
+  - 标准来源值约定：`"antigravity-desktop"`（Antigravity 桌面版 `~/.gemini/antigravity`）、`"antigravity-cli"`（Antigravity CLI `~/.gemini/antigravity-cli`）、`"codex"`（Codex 本机 `~/.codex`）。
+- **命名空间编码约定**：
+  - Antigravity 桌面版会话的 `providerSessionId` 使用 `desktop:<raw_session_id>` 前缀编码落库；CLI 版保持无前缀 `<raw_session_id>` 以完全兼容存量任务。
+- **影响的工作包**：WP-56（`braid-protocol`、`@braid/protocol-ts`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-mock` 与前端导入弹窗及 mock）。均为向后兼容追加。

@@ -406,6 +406,9 @@ pub struct ExternalSessionInfo {
     pub model: Option<String>,
     pub already_imported_task_id: Option<TaskId>,
     pub matched_workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub source: Option<String>,
 }
 
 /// Selects a provider session and its target workspace in Braid.
