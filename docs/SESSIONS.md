@@ -1071,26 +1071,50 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 顺手清理 ConversationView 两处视觉瑕疵：移除被块级段落挤到下一行左侧的蓝色块状流式光标 .conversation-stream-caret（仅保留 sr-only 状态播报），并将悬浮复制工具栏 .conversation-message-actions 挪至消息底部避免遮挡正文第一行右侧文字。
 ```
 
-### WP-59 会话标题项目名分隔、双击重命名、Ctrl 多选批量操作与完成绿点（工作区 `d:\proj\Braid-wp59`）
+### WP-59 顶栏面包屑、双击重命名、Ctrl 多选、绿点/红停与对话快速跳转栏（工作区 `d:\proj\Braid-wp59`）
 
 ```text
-你负责 Braid 项目的工作包 WP-59（会话标题项目名分隔、侧栏双击重命名、Ctrl 多选批量操作与完成绿点）。
-当前工作区是该工作包专用的 git worktree，分支 wp/59-header-rename-multiselect-dot，与 WP-54 ~ WP-58 协同开发，纯前端、零契约变更、零新增依赖。
+你负责 Braid 项目的工作包 WP-59（会话顶栏项目名分隔、侧栏双击重命名、Ctrl 多选批量操作、完成绿点、红色停止按钮与 Antigravity 风格对话快速跳转栏）。
+当前工作区是该工作包专用的 git worktree，分支 wp/59-header-rename-multiselect-dot，已基于最新 main（含 WP-54 ~ WP-58），与 WP-60 双路并行且零文件重叠，纯前端、零契约变更、零新增依赖。
 
 开工前：
 1. 阅读 AGENTS.md 与 docs/tasks/WP-59-header-rename-multiselect-dot.md。
-2. 查看 apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}、apps/desktop/src/features/sidebar/{Sidebar.tsx, TaskRow.tsx, WorkspaceRowMenu.tsx, WorkspaceRowMenu.test.tsx}、apps/desktop/src/features/composer/composer.css、apps/desktop/src/styles/{shell.css, ui.css, tokens.css}。
-3. 用几句话复述目标、负责范围、与 WP-54 ~ WP-58 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+2. 查看 apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx, ConversationView.tsx, rows.ts, conversation.css}、apps/desktop/src/features/sidebar/{Sidebar.tsx, TaskRow.tsx, WorkspaceRowMenu.tsx, WorkspaceRowMenu.test.tsx}、apps/desktop/src/features/composer/composer.css、apps/desktop/src/styles/{shell.css, ui.css, tokens.css}。
+3. 用几句话复述目标、负责范围、与 WP-60 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
 
 规则：
-- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、crates/**、packages/protocol-ts/**、apps/desktop/src-tauri/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css, ConversationView.test.ts}、apps/desktop/src/features/composer/*.{ts,tsx}、apps/desktop/src/features/{settings/**, changes/**, usage/**, import-sessions/**}、apps/desktop/src/app/** 与 docs/STATUS.md。
-- ConversationHeader 的新增样式放在独立新建文件 apps/desktop/src/features/conversation/conversation-header.css 并由 ConversationHeader.tsx 引入（不要碰 conversation.css）；Sidebar.tsx 不要改「添加工作区」下拉项区域；ui.css 仅改 .ui-status[data-status="unread"] > span 的背景色（不要碰 .ui-menu / .ui-menu-item 区域）；composer.css 仅改 .prompt-send-btn--stop 停止按钮样式。
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、crates/**、packages/protocol-ts/**、apps/desktop/src-tauri/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/components/ui/**、apps/desktop/src/stores/**、apps/desktop/src/app/**、apps/desktop/src/features/{board/**, changes/**, settings/**, updater/**, usage/**, import-sessions/**}、apps/desktop/src/features/composer/*.{ts,tsx}、docs/contracts/** 与 docs/STATUS.md。
+- ui.css 仅改 .ui-status[data-status="unread"] > span 的背景色（不要碰 .ui-menu / .ui-menu-item 区域）；composer.css 仅改 .prompt-send-btn--stop 停止按钮样式。
 - 零契约变更、零新增依赖；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp59-*.png，写 docs/handoff/WP-59.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准，运行 pnpm check 全绿，保存至少 4 张验收截图到 docs/handoff/assets/wp59-*.png，写 docs/handoff/WP-59.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
 补充说明：
 - 顶栏标题改为 Antigravity 风格「项目名 / 会话标题」（项目名与 / 分隔符柔和弱化，自由会话不带 /，SSH 远程项目保留小巧 Server 图标），双击会话标题重命名保留项目名前缀。
-- 侧栏 TaskRow 支持双击原地内联重命名（Enter 提交、Escape 取消、blur 保存、空串拦截）。
-- 侧栏同时支持按住 Ctrl（macOS 兼容 Cmd）及 Shift 多选会话或项目（会话与项目多选互斥，普通点击或 Escape 退出），底部浮现批量操作栏（归档/取消归档、带二次确认的删除/移除、取消）且右键已选中项自动联动批量菜单。
+- 侧栏 TaskRow 支持双击原地内联重命名（Enter 提交、Escape 取消、blur 保存、空串拦截）；侧栏同时支持按住 Ctrl（macOS 兼容 Cmd）及 Shift 多选会话或项目（互斥、普通点击或 Escape 退出），底部浮现批量操作栏（归档/取消归档、带二次确认的删除/移除、取消）且右键已选中项自动联动批量菜单。
 - 任务完成后的未读提示小点在 shell.css 与 ui.css 统一改为 var(--status-done) 语义绿色；运行中停止按钮 .prompt-send-btn--stop 在 composer.css 改为红底白方块（background: var(--status-error); color: var(--text-on-error)），在 tokens.css 补充 --text-on-error: #ffffff。
+- 在 ConversationView 左侧新增 Antigravity 风格对话快速跳转栏（TurnTimelineRail.tsx + turn-timeline.ts）：总轮次 >= 2 时显示；昨天及之前的对话按本地自然日合并为竖向圆角长条（悬停弹出带鼠标桥接的当天轮次列表，顶部显示日期星期/起止时间/轮数，每行展示 HH:MM + 提问预览，点击直达该轮）；今天的对话每轮为一个小圆点（悬停显示提问2行+回复3行摘要+X/Y与时间，点击直达该轮）；随滚动实时高亮当前可视轮次，跳转后做虚拟滚动二次测高防跳偏，且切换会话信息密度后 rowIndex 自动同步。
+```
+
+### WP-60 缺失设置项补齐、视图与布局记忆及孤立 Worktree 清理（工作区 `d:\proj\Braid-wp60`）
+
+```text
+你负责 Braid 项目的工作包 WP-60（看板/Diff 默认视图记忆、Worktree 默认值、自动更新控制、界面布局本地记忆与真实 worktree_prune 清理孤立 Worktree）。
+当前工作区是该工作包专用的 git worktree，分支 wp/60-settings-persistence-and-worktree-prune，已基于最新 main（含 WP-54 ~ WP-58），与 WP-59 双路并行且零文件重叠。
+
+开工前：
+1. 阅读 AGENTS.md 与 docs/tasks/WP-60-settings-persistence-and-worktree-prune.md。
+2. 查看 crates/braid-protocol/src/{ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/settings.rs、crates/braid-core/src/{worktree.rs, core.rs, lifecycle.rs}、apps/desktop/src-tauri/src/{commands/worktree.rs, main.rs}、apps/desktop/src/stores/{settings.ts, ui.ts}、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/features/board/BoardView.tsx、apps/desktop/src/features/changes/{ChangesPanel.tsx, ReviewView.tsx, WorktreeBar.tsx}、apps/desktop/src/features/composer/NewTaskView.tsx、apps/desktop/src/features/updater/{UpdaterHost.tsx, store.ts} 与 apps/desktop/src/features/settings/{GeneralSection.tsx, AppearanceSection.tsx, AdvancedSection.tsx, SettingsNav.tsx}。
+3. 用几句话复述目标、负责范围、与 WP-59 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 Cargo.toml、apps/desktop/src/features/conversation/**、apps/desktop/src/features/sidebar/**、apps/desktop/src/features/composer/composer.css、apps/desktop/src/styles/{tokens.css, shell.css, ui.css}、apps/desktop/src/components/ui/** 与 docs/STATUS.md。
+- 契约按 v1.8 兼容追加：新增 BoardViewMode、DiffViewMode、WorktreePruneResult，给 MergeStrategy 派生 Default（NoFf），在 Settings 末尾追加 5 个带 #[serde(default)] 的兼容字段，新增 worktree_prune IPC 命令；严禁重排或改动 Settings 原有字段；运行 pnpm gen:types 同步生成文件并更新 docs/contracts/CHANGELOG.md。
+- 零新增依赖；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Rust settings 旧库兼容单测、worktree_prune 离线集成安全边界单测与全套前端单测），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp60-*.png，写 docs/handoff/WP-60.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 看板与 Diff 均采用「设置页显式可配 + 页面内切换自动写回设置」的双联动机制，确保用户切到紧凑表格或并排 Diff 后关闭重开不再回退。
+- worktree_prune 严守安全边界：仅清理位于 WorktreeService::worktree_root()（%LOCALAPPDATA%\Braid\worktrees 或 BRAID_WORKTREE_DIR）下且不被 SQLite tasks 表中任何任务（含已归档）引用的孤立目录，并对已注册本地 Git 工作区执行 git worktree prune；绝不触碰托管目录外的任何用户手工 worktree；单仓库/单目录异常写入 errors 继续清理其余项。
+- 界面布局记忆（侧栏折叠态、侧栏宽度、右面板宽度、侧栏折叠分组）放在新建 stores/layout-prefs.ts 读写 localStorage（带容错与范围钳位），注意不要污染既有前端单元测试的初始布局状态。
+- 记得在 SettingsNav.tsx 补全 WP-54（关闭主窗口时/托盘）及 WP-60 所有新增设置项的搜索关键词。
 ```
