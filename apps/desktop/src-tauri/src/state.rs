@@ -1,7 +1,7 @@
 //! Desktop application state, startup assembly, provider configuration injection,
 //! diagnostics export, and graceful shutdown coordination.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,34 +50,105 @@ pub(crate) struct AppState {
     shutdown_completed: AtomicBool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RemoteProviderKind {
+    Agy,
+    Codex,
+}
+
+fn parse_remote_provider_id(provider_id: &str) -> Option<(&str, RemoteProviderKind)> {
+    let rest = provider_id.strip_prefix("ssh:")?;
+    let (host_id, kind) = rest.split_once(':')?;
+    if host_id.is_empty() {
+        return None;
+    }
+    let kind = match kind {
+        "agy" => RemoteProviderKind::Agy,
+        "codex" => RemoteProviderKind::Codex,
+        _ => return None,
+    };
+    Some((host_id, kind))
+}
+
+fn remote_ssh_for_agent(
+    host: &SshHostConfig,
+    kind: RemoteProviderKind,
+    agent_config: &ProviderConfig,
+) -> Result<Ssh> {
+    let mut effective_host = host.clone();
+    if let Some(custom_cmd) = &agent_config.executable {
+        match kind {
+            RemoteProviderKind::Agy => effective_host.agy_command = Some(custom_cmd.clone()),
+            RemoteProviderKind::Codex => effective_host.codex_command = Some(custom_cmd.clone()),
+        }
+    }
+    Ssh::new(effective_host).map_err(map_ssh_error)
+}
+
 struct RemoteProviders {
+    host: SshHostConfig,
     agy: Arc<AgyProvider>,
     codex: Arc<CodexProvider>,
 }
 
 impl RemoteProviders {
-    fn register(core: &BraidCore, ssh: Ssh) -> Self {
-        let enabled = ssh.host().enabled;
+    fn register(
+        core: &BraidCore,
+        host: &SshHostConfig,
+        agy_config: &ProviderConfig,
+        codex_config: &ProviderConfig,
+    ) -> Result<Self> {
+        let base_ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
+        let agy_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Agy, agy_config)
+            .unwrap_or_else(|error| {
+                warn!(
+                    host_id = %host.id,
+                    %error,
+                    "Stored remote agy executable override is invalid; falling back to SSH host command"
+                );
+                base_ssh.clone()
+            });
+        let codex_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Codex, codex_config)
+            .unwrap_or_else(|error| {
+                warn!(
+                    host_id = %host.id,
+                    %error,
+                    "Stored remote codex executable override is invalid; falling back to SSH host command"
+                );
+                base_ssh
+            });
+
+        let (agy_cfg, agy_mode) =
+            to_remote_agy_settings(agy_config, agy_ssh, &core.store().paths().logs());
         let agy = Arc::new(agy_provider_with_config(
-            AgyConfig::new()
-                .with_ssh(ssh.clone())
-                .with_log_dir(core.store().paths().logs()),
-            AcpPoolConfig::default(),
+            agy_cfg,
+            AcpPoolConfig {
+                process_mode: agy_mode,
+                ..AcpPoolConfig::default()
+            },
         ));
+        let (codex_cfg, codex_mode) = to_remote_codex_settings(codex_config, codex_ssh);
         let codex = Arc::new(codex_provider_with_config(
-            CodexConfig::new().with_ssh(ssh),
-            CodexPoolConfig::default(),
+            codex_cfg,
+            CodexPoolConfig {
+                process_mode: codex_mode,
+                ..CodexPoolConfig::default()
+            },
         ));
         core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
-        let providers = Self { agy, codex };
-        providers.set_enabled(core, enabled);
-        providers
+        let providers = Self {
+            host: host.clone(),
+            agy,
+            codex,
+        };
+        providers.apply_enabled(core, agy_config.enabled, codex_config.enabled);
+        Ok(providers)
     }
 
-    fn set_enabled(&self, core: &BraidCore, enabled: bool) {
-        core.set_provider_enabled(&self.agy.id(), enabled);
-        core.set_provider_enabled(&self.codex.id(), enabled);
+    fn apply_enabled(&self, core: &BraidCore, agy_enabled: bool, codex_enabled: bool) {
+        core.set_provider_enabled(&self.agy.id(), self.host.enabled && agy_enabled);
+        core.set_provider_enabled(&self.codex.id(), self.host.enabled && codex_enabled);
     }
 
     async fn shutdown(&self) {
@@ -145,9 +216,11 @@ impl AppState {
         let mut ssh_providers = HashMap::new();
         for host in store.ssh_hosts().list().await.map_err(ssh_store_error)? {
             let id = host.id.clone();
-            match Ssh::new(host) {
-                Ok(ssh) => {
-                    ssh_providers.insert(id, RemoteProviders::register(&core, ssh));
+            let agy_cfg = load_provider_config(&store, &format!("ssh:{id}:agy")).await?;
+            let codex_cfg = load_provider_config(&store, &format!("ssh:{id}:codex")).await?;
+            match RemoteProviders::register(&core, &host, &agy_cfg, &codex_cfg) {
+                Ok(remote) => {
+                    ssh_providers.insert(id, remote);
                 }
                 Err(error) => warn!(host_id = %id, %error, "Could not register saved SSH host"),
             }
@@ -196,7 +269,7 @@ impl AppState {
     }
 
     pub(crate) async fn ssh_host_save(&self, host: SshHostConfig) -> Result<SshHostConfig> {
-        let ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
+        Ssh::new(host.clone()).map_err(map_ssh_error)?;
         let _route = self.ssh_routing.write().await;
         let mut providers = self.ssh_providers.lock().await;
         let hosts = self.core.store().ssh_hosts();
@@ -209,10 +282,15 @@ impl AppState {
             self.ensure_host_idle(&host.id).await?;
         }
         hosts.save(&host).await.map_err(ssh_store_error)?;
-        if let Some(current) = providers.get(&host.id).filter(|_| toggle_only) {
-            current.set_enabled(&self.core, host.enabled);
+        let agy_cfg =
+            load_provider_config(self.core.store(), &format!("ssh:{}:agy", host.id)).await?;
+        let codex_cfg =
+            load_provider_config(self.core.store(), &format!("ssh:{}:codex", host.id)).await?;
+        if let Some(current) = providers.get_mut(&host.id).filter(|_| toggle_only) {
+            current.host = host.clone();
+            current.apply_enabled(&self.core, agy_cfg.enabled, codex_cfg.enabled);
         } else {
-            let new = RemoteProviders::register(&self.core, ssh);
+            let new = RemoteProviders::register(&self.core, &host, &agy_cfg, &codex_cfg)?;
             if let Some(old) = providers.insert(host.id.clone(), new) {
                 old.shutdown().await;
             }
@@ -273,6 +351,65 @@ impl AppState {
         let id = normalize_provider_id(provider_id)?;
         let _write = self.provider_config_write.lock().await;
         let sanitized = sanitize_provider_config(config);
+
+        enum LiveTarget {
+            LocalAgy,
+            LocalCodex,
+            RemoteAgy {
+                provider: Arc<AgyProvider>,
+                ssh: Ssh,
+                host_enabled: bool,
+            },
+            RemoteCodex {
+                provider: Arc<CodexProvider>,
+                ssh: Ssh,
+                host_enabled: bool,
+            },
+            Other,
+        }
+
+        let _route_guard = if parse_remote_provider_id(id).is_some() {
+            Some(self.ssh_routing.read().await)
+        } else {
+            None
+        };
+
+        let target = if id == AGY_PROVIDER_ID {
+            LiveTarget::LocalAgy
+        } else if id == CODEX_PROVIDER_ID {
+            LiveTarget::LocalCodex
+        } else if let Some((host_id, kind)) = parse_remote_provider_id(id) {
+            let remote_entry = {
+                let providers = self.ssh_providers.lock().await;
+                providers.get(host_id).map(|entry| {
+                    (
+                        entry.host.clone(),
+                        Arc::clone(&entry.agy),
+                        Arc::clone(&entry.codex),
+                    )
+                })
+            };
+            if let Some((host, agy, codex)) = remote_entry {
+                let ssh = remote_ssh_for_agent(&host, kind, &sanitized)?;
+                match kind {
+                    RemoteProviderKind::Agy => LiveTarget::RemoteAgy {
+                        provider: agy,
+                        ssh,
+                        host_enabled: host.enabled,
+                    },
+                    RemoteProviderKind::Codex => LiveTarget::RemoteCodex {
+                        provider: codex,
+                        ssh,
+                        host_enabled: host.enabled,
+                    },
+                }
+            } else {
+                LiveTarget::Other
+            }
+        } else {
+            LiveTarget::Other
+        };
+
         let mut value = serde_json::to_value(&sanitized).map_err(|err| {
             BraidError::new(
                 BraidError::INTERNAL,
@@ -282,8 +419,21 @@ impl AppState {
 
         // Preserve optional extension keys stored in `provider_configs.config_json`
         // (such as `maxConcurrentTasks`) when updating standard ProviderConfig fields.
-        if let Ok(Some(serde_json::Value::Object(mut existing))) =
-            self.core.store().provider_configs().get(id).await
+        let existing_raw = self
+            .core
+            .store()
+            .provider_configs()
+            .get(id)
+            .await
+            .ok()
+            .flatten();
+        let previous_config = existing_raw
+            .as_ref()
+            .and_then(|raw| serde_json::from_value::<ProviderConfig>(raw.clone()).ok())
+            .map(sanitize_provider_config)
+            .unwrap_or_default();
+
+        if let Some(serde_json::Value::Object(mut existing)) = existing_raw
             && let serde_json::Value::Object(updated_fields) = value
         {
             for (k, v) in updated_fields {
@@ -299,53 +449,131 @@ impl AppState {
             .await
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
         self.core.notify_limits_changed();
+
+        let runtime_settings_changed = previous_config.process_mode != sanitized.process_mode
+            || previous_config.executable != sanitized.executable
+            || previous_config.extra_args != sanitized.extra_args
+            || previous_config.env != sanitized.env;
+        let effective_enabled = match &target {
+            LiveTarget::RemoteAgy { host_enabled, .. }
+            | LiveTarget::RemoteCodex { host_enabled, .. } => *host_enabled && sanitized.enabled,
+            _ => sanitized.enabled,
+        };
+
         let was_enabled = self.core.is_provider_enabled(id);
-        if !sanitized.enabled {
+        if !effective_enabled {
             self.core.set_provider_enabled(id, false);
         }
 
-        if id == AGY_PROVIDER_ID {
-            let (flavor_cfg, pool_mode) =
-                to_agy_settings(&sanitized, &self.core.store().paths().logs());
-            self.agy_provider.flavor().set_config(flavor_cfg);
-            self.agy_provider.set_process_mode(pool_mode);
-            // Re-registering in-place clears stale probe/model caches in ProviderRegistry.
-            self.core
-                .register_provider(Arc::clone(&self.agy_provider) as Arc<dyn Provider>);
-            info!(
-                process_mode = ?sanitized.process_mode,
-                has_custom_executable = sanitized.executable.is_some(),
-                extra_arg_count = sanitized.extra_args.len(),
-                env_count = sanitized.env.len(),
-                "Applied updated provider_configs to AgyProvider"
-            );
-        } else if id == CODEX_PROVIDER_ID {
-            let (codex_cfg, pool_mode) = to_codex_settings(&sanitized);
-            self.codex_provider.set_config(codex_cfg);
-            self.codex_provider.set_process_mode(pool_mode);
-            self.core
-                .register_provider(Arc::clone(&self.codex_provider) as Arc<dyn Provider>);
-            info!(
-                process_mode = ?sanitized.process_mode,
-                has_custom_executable = sanitized.executable.is_some(),
-                extra_arg_count = sanitized.extra_args.len(),
-                env_count = sanitized.env.len(),
-                "Applied updated provider_configs to CodexProvider"
-            );
+        if runtime_settings_changed {
+            match &target {
+                LiveTarget::LocalAgy => {
+                    let (flavor_cfg, pool_mode) =
+                        to_agy_settings(&sanitized, &self.core.store().paths().logs());
+                    self.agy_provider.flavor().set_config(flavor_cfg);
+                    self.agy_provider.set_process_mode(pool_mode);
+                    // Re-registering in-place clears stale probe/model caches in ProviderRegistry.
+                    self.core
+                        .register_provider(Arc::clone(&self.agy_provider) as Arc<dyn Provider>);
+                    info!(
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to AgyProvider"
+                    );
+                }
+                LiveTarget::LocalCodex => {
+                    let (codex_cfg, pool_mode) = to_codex_settings(&sanitized);
+                    self.codex_provider.set_config(codex_cfg);
+                    self.codex_provider.set_process_mode(pool_mode);
+                    self.core
+                        .register_provider(Arc::clone(&self.codex_provider) as Arc<dyn Provider>);
+                    info!(
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to CodexProvider"
+                    );
+                }
+                LiveTarget::RemoteAgy { provider, ssh, .. } => {
+                    let (flavor_cfg, pool_mode) = to_remote_agy_settings(
+                        &sanitized,
+                        ssh.clone(),
+                        &self.core.store().paths().logs(),
+                    );
+                    provider.flavor().set_config(flavor_cfg);
+                    provider.set_process_mode(pool_mode);
+                    self.core
+                        .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
+                    info!(
+                        provider_id = id,
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to remote AgyProvider"
+                    );
+                }
+                LiveTarget::RemoteCodex { provider, ssh, .. } => {
+                    let (codex_cfg, pool_mode) = to_remote_codex_settings(&sanitized, ssh.clone());
+                    provider.set_config(codex_cfg);
+                    provider.set_process_mode(pool_mode);
+                    self.core
+                        .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
+                    info!(
+                        provider_id = id,
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to remote CodexProvider"
+                    );
+                }
+                LiveTarget::Other => {}
+            }
         }
 
-        if sanitized.enabled {
+        if effective_enabled {
             self.core.set_provider_enabled(id, true);
-        } else if was_enabled && matches!(id, AGY_PROVIDER_ID | CODEX_PROVIDER_ID) {
+        } else if was_enabled {
             // The pool API drains all connections. When a task still owns one, leave it
             // running and let each unleased connection use the pool's normal idle timeout.
-            match self.core.has_live_provider_tasks(id).await {
-                Ok(false) if id == AGY_PROVIDER_ID => self.agy_provider.shutdown_pool().await,
-                Ok(false) => self.codex_provider.shutdown_pool().await,
-                Ok(true) => {}
-                Err(err) => {
-                    warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+            match &target {
+                LiveTarget::LocalAgy => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.agy_provider.shutdown_pool().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                    }
+                },
+                LiveTarget::LocalCodex => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.codex_provider.shutdown_pool().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                    }
+                },
+                LiveTarget::RemoteAgy { provider, .. } => {
+                    match self.core.has_live_provider_tasks(id).await {
+                        Ok(false) => provider.shutdown_pool().await,
+                        Ok(true) => {}
+                        Err(err) => {
+                            warn!(provider_id = id, error = %err, "Could not check whether remote provider pool is idle")
+                        }
+                    }
                 }
+                LiveTarget::RemoteCodex { provider, .. } => {
+                    match self.core.has_live_provider_tasks(id).await {
+                        Ok(false) => provider.shutdown_pool().await,
+                        Ok(true) => {}
+                        Err(err) => {
+                            warn!(provider_id = id, error = %err, "Could not check whether remote provider pool is idle")
+                        }
+                    }
+                }
+                LiveTarget::Other => {}
             }
         }
 
@@ -548,13 +776,41 @@ pub(crate) fn sanitize_provider_config(config: ProviderConfig) -> ProviderConfig
         })
         .collect();
 
+    let mut seen_disabled = HashSet::new();
+    let disabled_models = config
+        .disabled_models
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty() && seen_disabled.insert(s.clone()))
+        .collect();
+
     ProviderConfig {
         process_mode: config.process_mode,
         executable,
         extra_args,
         env,
         enabled: config.enabled,
+        disabled_models,
     }
+}
+
+/// Converts persisted [`ProviderConfig`] into remote [`AgyConfig`] and [`ProcessMode`].
+pub(crate) fn to_remote_agy_settings(
+    config: &ProviderConfig,
+    ssh: Ssh,
+    logs_dir: &Path,
+) -> (AgyConfig, ProcessMode) {
+    let (agy, mode) = to_agy_settings(config, logs_dir);
+    (agy.with_ssh(ssh), mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into remote [`CodexConfig`] and [`CodexProcessMode`].
+pub(crate) fn to_remote_codex_settings(
+    config: &ProviderConfig,
+    ssh: Ssh,
+) -> (CodexConfig, CodexProcessMode) {
+    let (codex, mode) = to_codex_settings(config);
+    (codex.with_ssh(ssh), mode)
 }
 
 /// Converts persisted [`ProviderConfig`] into [`AgyConfig`] and [`ProcessMode`].
@@ -887,6 +1143,7 @@ mod tests {
                             value: "ignored".into(),
                         },
                     ],
+                    disabled_models: vec![],
                 },
             )
             .await
@@ -997,6 +1254,7 @@ mod tests {
                     key: "CUSTOM_VAR".into(),
                     value: "ok".into(),
                 }],
+                disabled_models: vec!["gemini-pro-orchestrator".into()],
             };
             store
                 .provider_configs()
@@ -1100,6 +1358,7 @@ mod tests {
                     extra_args: vec!["--flag".into()],
                     env: vec![],
                     enabled: true,
+                    disabled_models: vec![],
                 },
             )
             .await
@@ -1117,6 +1376,209 @@ mod tests {
         assert_eq!(raw["maxConcurrentTasks"], 2);
 
         state.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_providers_support_independent_configs_host_toggle_memory_and_disabled_models() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_in(directory.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        let mut host: SshHostConfig = serde_json::from_value(json!({
+            "id": "devbox",
+            "name": "DevBox",
+            "host": "devbox.invalid",
+            "agyCommand": "/usr/local/bin/agy",
+            "codexCommand": "/usr/local/bin/codex"
+        }))
+        .unwrap();
+        state.ssh_host_save(host.clone()).await.unwrap();
+
+        let agy_id = "ssh:devbox:agy";
+        let codex_id = "ssh:devbox:codex";
+        assert!(state.core().is_provider_enabled(agy_id));
+        assert!(state.core().is_provider_enabled(codex_id));
+
+        // 1. Independently disable remote codex; remote agy stays enabled.
+        let codex_saved = state
+            .provider_config_set(
+                codex_id,
+                ProviderConfig {
+                    enabled: false,
+                    disabled_models: vec![
+                        " gpt-5.2-codex ".into(),
+                        "".into(),
+                        "gpt-5.2-codex".into(),
+                    ],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!codex_saved.enabled);
+        assert_eq!(codex_saved.disabled_models, vec!["gpt-5.2-codex"]);
+        assert!(state.core().is_provider_enabled(agy_id));
+        assert!(!state.core().is_provider_enabled(codex_id));
+
+        // 2. Customize remote agy process mode, executable override, extra args, env, and disabled_models.
+        let agy_saved = state
+            .provider_config_set(
+                agy_id,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(" /opt/agy-nightly/bin/agy ".into()),
+                    extra_args: vec![" --verbose ".into(), "".into()],
+                    env: vec![ProviderEnvEntry {
+                        key: " REMOTE_FLAG ".into(),
+                        value: "1".into(),
+                    }],
+                    enabled: true,
+                    disabled_models: vec![
+                        " gemini-pro-orchestrator ".into(),
+                        "claude-sonnet-5-5".into(),
+                        "gemini-pro-orchestrator".into(),
+                        "   ".into(),
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            agy_saved.executable.as_deref(),
+            Some("/opt/agy-nightly/bin/agy")
+        );
+        assert_eq!(
+            agy_saved.disabled_models,
+            vec!["gemini-pro-orchestrator", "claude-sonnet-5-5"]
+        );
+        {
+            let map = state.ssh_providers.lock().await;
+            let remote = map.get("devbox").unwrap();
+            assert_eq!(
+                remote.agy.pool().config().process_mode,
+                ProcessMode::PerTask
+            );
+            assert_eq!(
+                remote.codex.pool().config().process_mode,
+                CodexProcessMode::Shared
+            );
+            let agy_cfg = remote.agy.flavor().config();
+            assert_eq!(agy_cfg.extra_args, vec!["--verbose"]);
+            assert_eq!(agy_cfg.env, vec![("REMOTE_FLAG".into(), "1".into())]);
+            // Verify SSH transport is preserved and remote command override takes effect.
+            let launch = braid_provider_agy::launch::build_launch(
+                &agy_cfg,
+                &braid_core::provider::SessionSpec {
+                    task_id: "t-remote".into(),
+                    cwd: PathBuf::from("/home/dev/repo"),
+                    model: None,
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    extra_args: vec![],
+                    env: vec![],
+                    raw_log_path: directory.path().join("raw.jsonl"),
+                },
+            );
+            assert!(
+                launch
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("/opt/agy-nightly/bin/agy")),
+                "remote launch should invoke overridden remote agy command via ssh: {:?}",
+                launch.args
+            );
+            assert!(
+                launch.args.iter().any(|arg| arg.contains("--verbose")),
+                "remote launch should forward extra_args via ssh: {:?}",
+                launch.args
+            );
+        }
+
+        // 3. Invalid remote executable override is rejected before persistence.
+        let invalid_err = state
+            .provider_config_set(
+                agy_id,
+                ProviderConfig {
+                    executable: Some("--bad-flag".into()),
+                    ..agy_saved.clone()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(invalid_err.code, BraidError::INVALID_PATH);
+        assert_eq!(
+            state
+                .provider_config_get(agy_id)
+                .await
+                .unwrap()
+                .executable
+                .as_deref(),
+            Some("/opt/agy-nightly/bin/agy")
+        );
+
+        // 4. Toggling host master switch OFF then ON remembers remote codex is still individually disabled.
+        host.enabled = false;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(!state.core().is_provider_enabled(agy_id));
+        assert!(!state.core().is_provider_enabled(codex_id));
+
+        host.enabled = true;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(state.core().is_provider_enabled(agy_id));
+        assert!(
+            !state.core().is_provider_enabled(codex_id),
+            "re-enabling SSH host must not override individually disabled remote agent"
+        );
+
+        // 5. Persists across restart (`AppState::initialize`).
+        state.run_shutdown().await;
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(restarted.core().is_provider_enabled(agy_id));
+        assert!(!restarted.core().is_provider_enabled(codex_id));
+        let reloaded_agy = restarted.provider_config_get(agy_id).await.unwrap();
+        assert_eq!(reloaded_agy.process_mode, ProviderProcessMode::PerTask);
+        assert_eq!(
+            reloaded_agy.executable.as_deref(),
+            Some("/opt/agy-nightly/bin/agy")
+        );
+        assert_eq!(
+            reloaded_agy.disabled_models,
+            vec!["gemini-pro-orchestrator", "claude-sonnet-5-5"]
+        );
+        assert_eq!(
+            restarted
+                .provider_config_get(codex_id)
+                .await
+                .unwrap()
+                .disabled_models,
+            vec!["gpt-5.2-codex"]
+        );
+        {
+            let map = restarted.ssh_providers.lock().await;
+            let remote = map.get("devbox").unwrap();
+            assert_eq!(
+                remote.agy.pool().config().process_mode,
+                ProcessMode::PerTask
+            );
+            assert_eq!(remote.agy.flavor().config().extra_args, vec!["--verbose"]);
+        }
+
+        // 6. Re-enabling remote codex works cleanly without affecting agy.
+        restarted
+            .provider_config_set(
+                codex_id,
+                ProviderConfig {
+                    enabled: true,
+                    ..restarted.provider_config_get(codex_id).await.unwrap()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(restarted.core().is_provider_enabled(codex_id));
+        assert!(restarted.core().is_provider_enabled(agy_id));
+
+        restarted.run_shutdown().await;
     }
 
     #[test]
