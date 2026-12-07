@@ -17,9 +17,12 @@ import type {
   ProviderId,
   ProviderInfo,
   ProviderUsage,
+  RemoteDirEntry,
   SearchHit,
   Settings,
   SlashCommand,
+  SshHostConfig,
+  SshTestResult,
   Task,
   TaskEventEnvelope,
   TaskFilter,
@@ -60,6 +63,21 @@ export interface BraidApi {
     config: ProviderConfig,
   ): Promise<ProviderConfig>;
 
+  sshHostList(): Promise<SshHostConfig[]>;
+  sshHostSave(host: SshHostConfig): Promise<SshHostConfig>;
+  sshHostDelete(hostId: string): Promise<void>;
+  sshHostTest(host: SshHostConfig): Promise<SshTestResult>;
+  sshConfigAliases(): Promise<string[]>;
+  sshListDir(
+    sshHostId: string,
+    remotePath?: string | null,
+  ): Promise<RemoteDirEntry[]>;
+
+  workspaceAddRemote(
+    sshHostId: string,
+    remotePath: string,
+    name?: string | null,
+  ): Promise<Workspace>;
   workspaceList(): Promise<Workspace[]>;
   workspaceAdd(path: string): Promise<Workspace>;
   workspaceRemove(workspaceId: WorkspaceId): Promise<void>;

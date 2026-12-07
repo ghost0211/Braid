@@ -1,4 +1,5 @@
 import type {
+  SshHostConfig,
   Task,
   TaskEvent,
   TaskEventEnvelope,
@@ -39,6 +40,54 @@ function waitForEvent(
 }
 
 describe("createMockApi", () => {
+  test("keeps local and SSH providers scoped to the right project", async () => {
+    const api = createMockApi();
+    const host: SshHostConfig = {
+      id: "dev",
+      name: "Dev",
+      host: "dev-gpu",
+      enabled: true,
+      user: null,
+      port: null,
+      identityFile: null,
+      extraSshArgs: [],
+      agyCommand: null,
+      codexCommand: null,
+      defaultRemoteRoot: "/home/dev/projects",
+    };
+    await api.sshHostSave(host);
+    const repo = await api.workspaceAddRemote(
+      host.id,
+      "/home/dev/projects/braid-demo",
+    );
+    expect(repo.sshHostId).toBe("dev");
+    const [local] = await api.workspaceList();
+    const input = {
+      workspaceId: repo.id,
+      initialPrompt: [],
+      useWorktree: true,
+      approvalPolicy: "ask" as const,
+    };
+    const task = await api.taskCreate({ ...input, provider: "ssh:dev:codex" });
+    expect(task.worktree?.path).toMatch(
+      /^\/home\/dev\/\.local\/share\/braid\/worktrees\//,
+    );
+    await expect(
+      api.taskCreate({ ...input, provider: "codex" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      api.taskCreate({
+        ...input,
+        workspaceId: local.id,
+        provider: "ssh:dev:codex",
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await api.sshHostSave({ ...host, enabled: false });
+    await expect(
+      api.taskCreate({ ...input, provider: "ssh:dev:codex" }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
+
   test("pre-seeds 2 workspaces and tasks covering all TaskStatus values and unread", async () => {
     const api = createMockApi({ speed: 1000 });
 

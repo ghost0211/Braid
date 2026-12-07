@@ -56,6 +56,16 @@ export const tauriApi: BraidApi = {
   providerConfigSet: (providerId, config) =>
     invoke("provider_config_set", { providerId, config }),
 
+  sshHostList: () => invoke("ssh_host_list"),
+  sshHostSave: (host) => invoke("ssh_host_save", { host }),
+  sshHostDelete: (hostId) => invoke("ssh_host_delete", { hostId }),
+  sshHostTest: (host) => invoke("ssh_host_test", { host }),
+  sshConfigAliases: () => invoke("ssh_config_aliases"),
+  sshListDir: (sshHostId, remotePath) =>
+    invoke("ssh_list_dir", { sshHostId, remotePath }),
+  workspaceAddRemote: (sshHostId, remotePath, name) =>
+    invoke("workspace_add_remote", { sshHostId, remotePath, name }),
+
   workspaceList: () => invoke("workspace_list"),
   workspaceAdd: (path) => invoke("workspace_add", { path }),
   workspaceRemove: (workspaceId) => invoke("workspace_remove", { workspaceId }),

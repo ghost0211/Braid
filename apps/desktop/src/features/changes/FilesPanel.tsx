@@ -1,10 +1,17 @@
-import type { FileReadResult, Task } from "@braid/protocol-ts";
-import { ArrowUpRight, FileCode2, FileWarning, FolderOpen } from "lucide-react";
+import type { FileReadResult, RemoteDirEntry, Task } from "@braid/protocol-ts";
+import {
+  ArrowUp,
+  ArrowUpRight,
+  FileCode2,
+  FileWarning,
+  FolderOpen,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { CodeViewer } from "../../components/code";
 import { Button, EmptyState, Skeleton, toast } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
+import { useWorkspacesStore } from "../../stores/workspaces";
 import "./changes.css";
 
 const OVERSIZED_FILE_BYTES = 1_500_000;
@@ -26,6 +33,13 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
 
+  const sshHostId = useWorkspacesStore(
+    (state) =>
+      state.workspaces.find(({ id }) => id === task.workspaceId)?.sshHostId,
+  );
+  const [directory, setDirectory] = useState(task.cwd);
+  const [remoteEntries, setRemoteEntries] = useState<RemoteDirEntry[]>([]);
+  const [browseError, setBrowseError] = useState("");
   const [activePath, setActivePath] = useState<string | null>(null);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [showPicker, setShowPicker] = useState(false);
@@ -42,6 +56,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
   }, [rightTab, payload?.path]);
 
   useEffect(() => {
+    if (sshHostId) return;
     let cancelled = false;
     void api
       .workspaceSearchFiles(task.workspaceId, "", 50)
@@ -54,7 +69,29 @@ function TaskFilesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [task.workspaceId]);
+  }, [sshHostId, task.workspaceId]);
+
+  useEffect(() => {
+    if (!sshHostId) return;
+    let cancelled = false;
+    setBrowseError("");
+    const root = task.cwd === "/" ? "/" : `${task.cwd.replace(/\/$/, "")}/`;
+    void api
+      .sshListDir(sshHostId, directory)
+      .then((entries) => {
+        if (cancelled) return;
+        setRemoteEntries(entries.filter(({ path }) => path.startsWith(root)));
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setRemoteEntries([]);
+          setBrowseError(errorMessage(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sshHostId, directory, task.cwd]);
 
   useEffect(() => {
     if (!activePath) {
@@ -88,13 +125,13 @@ function TaskFilesPanel({ task }: { task: Task }) {
 
   const segments = useMemo(() => {
     if (!activePath) return [];
-    const parts = activePath.split(/[\\/]+/).filter(Boolean);
+    const parts = activePath.split(sshHostId ? "/" : /[\\/]+/).filter(Boolean);
     return parts.map((label, idx) => ({
       label,
       prefix: parts.slice(0, idx + 1).join("/"),
       isLeaf: idx === parts.length - 1,
     }));
-  }, [activePath]);
+  }, [activePath, sshHostId]);
 
   const openInEditor = () => {
     void api
@@ -128,21 +165,71 @@ function TaskFilesPanel({ task }: { task: Task }) {
             ))
           )}
         </nav>
-        {workspaceFiles.length > 0 && (
+        {(sshHostId || workspaceFiles.length > 0) && (
           <Button onClick={() => setShowPicker((prev) => !prev)}>
             <FolderOpen size={12} aria-hidden="true" />
             {showPicker ? "返回预览" : "浏览"}
           </Button>
         )}
-        <Button onClick={openInEditor}>
-          <ArrowUpRight size={12} aria-hidden="true" />
-          在编辑器打开
-        </Button>
+        {!sshHostId && (
+          <Button onClick={openInEditor}>
+            <ArrowUpRight size={12} aria-hidden="true" />
+            在编辑器打开
+          </Button>
+        )}
       </header>
 
       {showPicker || !activePath ? (
         <div className="files-picker">
-          {workspaceFiles.length > 0 ? (
+          {sshHostId ? (
+            <ul className="files-picker-list" aria-label="远端工作区文件列表">
+              {browseError && <li role="alert">{browseError}</li>}
+              {directory !== task.cwd && (
+                <li>
+                  <button
+                    type="button"
+                    className="files-picker-item"
+                    onClick={() =>
+                      setDirectory(
+                        directory.slice(0, directory.lastIndexOf("/")) || "/",
+                      )
+                    }
+                  >
+                    <ArrowUp size={13} aria-hidden="true" />
+                    <span>上级目录</span>
+                  </button>
+                </li>
+              )}
+              {remoteEntries.map((entry) => (
+                <li key={entry.path}>
+                  <button
+                    type="button"
+                    className="files-picker-item"
+                    onClick={() => {
+                      if (entry.isDir) {
+                        setDirectory(entry.path);
+                        setRemoteEntries([]);
+                      } else {
+                        setActivePath(
+                          entry.path.slice(
+                            task.cwd.length + (task.cwd === "/" ? 0 : 1),
+                          ),
+                        );
+                        setShowPicker(false);
+                      }
+                    }}
+                  >
+                    {entry.isDir ? (
+                      <FolderOpen size={13} aria-hidden="true" />
+                    ) : (
+                      <FileCode2 size={13} aria-hidden="true" />
+                    )}
+                    <span>{entry.name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : workspaceFiles.length > 0 ? (
             <ul className="files-picker-list" aria-label="工作区文件列表">
               {workspaceFiles.map((filePath) => (
                 <li key={filePath}>
@@ -192,6 +279,11 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 二进制文件（{formatBytes(result.size)}），不支持文本预览
               </span>
               <code>{activePath}</code>
+            </div>
+          ) : result && result.text == null ? (
+            <div className="changes-degraded">
+              <FileWarning size={20} aria-hidden="true" />
+              <span>文件超过预览上限（{formatBytes(result.size)}）</span>
             </div>
           ) : oversized && result ? (
             <div className="changes-degraded">

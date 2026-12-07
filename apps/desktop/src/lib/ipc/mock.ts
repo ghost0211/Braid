@@ -20,6 +20,7 @@ import type {
   ProviderId,
   ProviderInfo,
   Settings,
+  SshHostConfig,
   Task,
   TaskEvent,
   TaskEventEnvelope,
@@ -365,6 +366,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const providers = new Map<ProviderId, ProviderInfo>(
     seed.providers.map((provider) => [provider.id, provider]),
   );
+  const sshHosts = new Map<string, SshHostConfig>();
   const workspaces = new Map<WorkspaceId, Workspace>(
     seed.workspaces.map((ws) => [ws.id, ws]),
   );
@@ -644,9 +646,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   function emitSessionStartup(task: Task): void {
     const models =
-      seed.modelsByProvider[task.provider] ?? seed.modelsByProvider.mock;
+      seed.modelsByProvider[providerKind(task.provider)] ??
+      seed.modelsByProvider.mock;
     const modes =
-      seed.modesByProvider[task.provider] ?? seed.modesByProvider.mock;
+      seed.modesByProvider[providerKind(task.provider)] ??
+      seed.modesByProvider.mock;
     const sessionId =
       task.providerSessionId ?? `${task.provider}-session-${ulid()}`;
     task.providerSessionId = sessionId;
@@ -667,7 +671,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     emitTaskEvent(task, null, {
       type: "commandsAvailable",
       commands: structuredClone(
-        seed.commandsByProvider[task.provider] ?? seed.commands,
+        seed.commandsByProvider[providerKind(task.provider)] ?? seed.commands,
       ),
     });
   }
@@ -995,7 +999,187 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     emitTaskUpdated(task);
   }
 
+  function requireSshHost(id: string) {
+    const host = sshHosts.get(id);
+    if (!host) throw makeError("not_found", "SSH 主机不存在。");
+    return host;
+  }
+
+  function remotePath(path: string) {
+    if (
+      !path.startsWith("/") ||
+      path.split("/").includes("..") ||
+      path.includes("\0")
+    ) {
+      throw makeError("invalid_path", "请输入 POSIX 绝对路径。");
+    }
+    return (
+      "/" +
+      path
+        .split("/")
+        .filter((part) => part && part !== ".")
+        .join("/")
+    );
+  }
+
+  function validateSshHost(host: SshHostConfig) {
+    const inputs = [
+      host.host,
+      host.name,
+      host.user,
+      host.identityFile,
+      host.defaultRemoteRoot,
+      host.agyCommand,
+      host.codexCommand,
+      ...host.extraSshArgs,
+    ];
+    if (
+      !/^[A-Za-z0-9_][A-Za-z0-9_.:%-]*$/.test(host.host) ||
+      !host.name.trim() ||
+      inputs.some((value) => /[\r\n\0]|PRIVATE KEY-----/i.test(value ?? "")) ||
+      (host.identityFile !== null &&
+        !/^(?:\/|~\/|[A-Za-z]:[\\/]|\\\\)/.test(host.identityFile)) ||
+      (host.port !== null &&
+        (!Number.isInteger(host.port) || host.port < 1 || host.port > 65535))
+    ) {
+      throw makeError(
+        "invalid_path",
+        "请填写有效的 SSH 主机信息。私钥字段只接受本机文件路径。",
+      );
+    }
+    if (host.defaultRemoteRoot) remotePath(host.defaultRemoteRoot);
+  }
+
+  function providerKind(id: string) {
+    return id.startsWith("ssh:") ? id.split(":")[2] : id;
+  }
+
+  function hostTasksActive(id: string) {
+    return [...tasks.values()].some(
+      (task) =>
+        task.provider.startsWith(`ssh:${id}:`) &&
+        ["starting", "running", "awaitingApproval"].includes(task.status),
+    );
+  }
+
   const mockApi: BraidApi = {
+    sshHostList: async () => structuredClone([...sshHosts.values()]),
+    sshHostSave: async (host) => {
+      validateSshHost(host);
+      sshHosts.set(host.id, structuredClone(host));
+      for (const kind of ["agy", "codex"] as const) {
+        const base = providers.get(kind);
+        if (base) {
+          const id = `ssh:${host.id}:${kind}`;
+          const provider: ProviderInfo = {
+            ...base,
+            id,
+            displayName: `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
+            executable:
+              (kind === "agy" ? host.agyCommand : host.codexCommand) ?? kind,
+            status: host.enabled ? "ready" : "error",
+            statusDetail: host.enabled ? null : "已停用",
+          };
+          providers.set(id, provider);
+          emitProviderUpdated(provider);
+        }
+      }
+      return structuredClone(host);
+    },
+    sshHostDelete: async (hostId) => {
+      requireSshHost(hostId);
+      if (hostTasksActive(hostId))
+        throw makeError("conflict", "此 SSH 主机仍有活跃任务。");
+      sshHosts.delete(hostId);
+      providers.delete(`ssh:${hostId}:agy`);
+      providers.delete(`ssh:${hostId}:codex`);
+    },
+    sshHostTest: async (host) => {
+      validateSshHost(host);
+      const reachable = !host.host.endsWith(".invalid");
+      return {
+        reachable,
+        os: reachable ? "Linux" : null,
+        remoteHome: reachable ? "/home/dev" : null,
+        gitVersion: reachable ? "git version 2.43.0" : null,
+        agyVersion: reachable ? "agy 1.5.24" : null,
+        codexVersion: reachable ? "codex-cli 0.173.0" : null,
+        error: reachable
+          ? null
+          : "SSH 连接失败，请检查主机地址及本机 SSH 配置。",
+      };
+    },
+    sshConfigAliases: async () => ["dev-gpu", "mac-builder"],
+    sshListDir: async (sshHostId, path) => {
+      const host = requireSshHost(sshHostId);
+      const parent = remotePath(path ?? host.defaultRemoteRoot ?? "/home/dev");
+      const children: Record<string, string[]> = {
+        "/": ["home", "opt", "tmp", "var"],
+        "/home": ["dev"],
+        "/home/dev": ["projects", "workspace"],
+        "/home/dev/projects": ["api-service", "braid-demo", "工具 箱"],
+        "/home/dev/projects/braid-demo": ["docs", "src"],
+      };
+      const task = [...tasks.values()].find(
+        (task) => task.cwd === parent || parent.startsWith(`${task.cwd}/`),
+      );
+      const workspace = task
+        ? workspaces.get(task.workspaceId)
+        : [...workspaces.values()].find(
+            (ws) =>
+              ws.sshHostId === sshHostId &&
+              (parent === ws.path || parent.startsWith(`${ws.path}/`)),
+          );
+      const root = task?.cwd ?? workspace?.path;
+      const dirs = new Map<string, boolean>(
+        (children[parent] ?? []).map((name) => [name, true]),
+      );
+      if (workspace && root) {
+        const prefix =
+          parent === root ? "" : `${parent.slice(root.length + 1)}/`;
+        for (const file of workspaceFiles.get(workspace.id) ?? []) {
+          if (!file.startsWith(prefix)) continue;
+          const [name, ...rest] = file.slice(prefix.length).split("/");
+          if (name) dirs.set(name, rest.length > 0);
+        }
+      }
+      return [...dirs].map(([name, isDir]) => ({
+        name,
+        path: `${parent.replace(/\/$/, "")}/${name}`,
+        isDir,
+      }));
+    },
+    workspaceAddRemote: async (sshHostId, path, name) => {
+      const host = requireSshHost(sshHostId);
+      if (!host.enabled) throw makeError("conflict", "SSH 主机已停用。");
+      const normalized = remotePath(path);
+      if (
+        [...workspaces.values()].some(
+          (ws) => ws.sshHostId === sshHostId && ws.path === normalized,
+        )
+      ) {
+        throw makeError("conflict", "此远端目录已添加。");
+      }
+      const ws: Workspace = {
+        id: ulid(),
+        name: name?.trim() || normalized.split("/").pop() || "/",
+        path: normalized,
+        isGit: true,
+        createdAt: Date.now(),
+        sshHostId,
+        defaultProvider: null,
+      };
+      workspaces.set(ws.id, ws);
+      workspaceFiles.set(ws.id, ["README.md", "src/main.ts", "docs/setup.md"]);
+      workspaceBranches.set(ws.id, {
+        current: "main",
+        detachedHead: null,
+        branches: ["main", "develop"],
+        isDirty: false,
+      });
+      return structuredClone(ws);
+    },
+
     providerList: async () =>
       [...providers.values()].map((item) => structuredClone(item)),
 
@@ -1012,14 +1196,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       if (!providers.has(providerId)) {
         throw makeError("not_found", `Provider '${providerId}' not found`);
       }
-      return structuredClone(seed.modelsByProvider[providerId] ?? []);
+      return structuredClone(
+        seed.modelsByProvider[providerKind(providerId)] ?? [],
+      );
     },
 
     providerUsage: async (providerId) => {
       if (!providers.has(providerId)) {
         throw makeError("not_found", `Provider '${providerId}' not found`);
       }
-      return structuredClone(seed.usageByProvider[providerId] ?? null);
+      return structuredClone(
+        seed.usageByProvider[providerKind(providerId)] ?? null,
+      );
     },
 
     providerCommands: async (providerId, _workspaceId) => {
@@ -1027,7 +1215,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("not_found", `Provider '${providerId}' not found`);
       }
       return structuredClone(
-        seed.commandsByProvider[providerId] ?? seed.commands,
+        seed.commandsByProvider[providerKind(providerId)] ?? seed.commands,
       );
     },
 
@@ -1063,7 +1251,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("invalid_path", "Workspace path cannot be empty");
       }
       for (const existing of workspaces.values()) {
-        if (existing.path.toLowerCase() === trimmed.toLowerCase()) {
+        if (
+          !existing.sshHostId &&
+          existing.path.toLowerCase() === trimmed.toLowerCase()
+        ) {
           throw makeError(
             "conflict",
             `Workspace '${trimmed}' is already registered`,
@@ -1272,6 +1463,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const ws = isScratch
         ? scratchWorkspace
         : requireWorkspace(input.workspaceId);
+      const remoteHostId = input.provider.startsWith("ssh:")
+        ? input.provider.split(":")[1]
+        : null;
+      if (
+        remoteHostId !== (ws.sshHostId ?? null) ||
+        (remoteHostId && !requireSshHost(remoteHostId).enabled)
+      ) {
+        throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
+      }
       const id = ulid();
       const now = Date.now();
       const firstText = input.initialPrompt.find((block) => "text" in block);
@@ -1285,16 +1485,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const worktree =
         !isScratch && input.useWorktree
           ? {
-              path: `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
+              path: ws.sshHostId
+                ? "/home/dev/.local/share/braid/worktrees/" +
+                  ws.name +
+                  "-" +
+                  slug +
+                  "/task-" +
+                  slug
+                : `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
               branch: `braid/task-${slug}`,
               baseBranch: resolvedBaseBranch,
               baseCommit: "a1b2c3d4",
             }
           : null;
       const models =
-        seed.modelsByProvider[input.provider] ?? seed.modelsByProvider.mock;
+        seed.modelsByProvider[providerKind(input.provider)] ??
+        seed.modelsByProvider.mock;
       const modes =
-        seed.modesByProvider[input.provider] ?? seed.modesByProvider.mock;
+        seed.modesByProvider[providerKind(input.provider)] ??
+        seed.modesByProvider.mock;
 
       const task: Task = {
         id,

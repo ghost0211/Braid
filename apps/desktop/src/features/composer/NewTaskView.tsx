@@ -1,5 +1,5 @@
 import type { ApprovalPolicy, Effort, ModelInfo } from "@braid/protocol-ts";
-import { Check, Folder, FolderPlus, MessageSquare } from "lucide-react";
+import { Check, Folder, FolderPlus, MessageSquare, Server } from "lucide-react";
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
 import { DropdownMenu, Switch } from "../../components/ui";
@@ -7,6 +7,7 @@ import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -47,13 +48,20 @@ export function NewTaskView() {
   );
   const allProviders = useProvidersStore((state) => state.providers);
   const providerConfigs = useProviderConfigsStore((state) => state.configs);
-  const providers = allProviders.filter(
-    ({ id }) => providerConfigs[id]?.enabled !== false,
-  );
+  const hosts = useSshHostsStore((state) => state.hosts);
   const settings = useSettingsStore((state) => state.settings);
 
   const workspace =
     workspaces.find(({ id }) => id === selectedWorkspaceId) ?? null;
+  const sshHostId = workspace?.sshHostId;
+  const sshHost = hosts.find(({ id }) => id === sshHostId);
+  const providers = allProviders.filter(({ id, status }) =>
+    sshHostId
+      ? sshHost?.enabled &&
+        status === "ready" &&
+        id.startsWith(`ssh:${sshHostId}:`)
+      : !id.startsWith("ssh:") && providerConfigs[id]?.enabled !== false,
+  );
   const draftId = `new:${workspace?.id ?? SCRATCH_WORKSPACE_ID}`;
   const draft = useDraftsStore((state) => state.drafts[draftId] ?? emptyDraft);
 
@@ -220,7 +228,9 @@ export function NewTaskView() {
                     aria-label="选择项目"
                     disabled={pending}
                   >
-                    {workspace ? (
+                    {sshHostId ? (
+                      <Server size={14} aria-hidden="true" />
+                    ) : workspace ? (
                       <Folder size={13} aria-hidden="true" />
                     ) : (
                       <MessageSquare size={13} aria-hidden="true" />
@@ -331,7 +341,9 @@ export function NewTaskView() {
               ? "正在创建会话…"
               : error ||
                 (!provider
-                  ? "当前没有可用的 Provider。"
+                  ? sshHostId
+                    ? "此 SSH 主机暂无可用 Agent，请在设置中检查连接与登录状态。"
+                    : "当前没有可用的 Provider。"
                   : "无法加载模型列表，创建时将使用默认模型。")}
           </div>
         )}

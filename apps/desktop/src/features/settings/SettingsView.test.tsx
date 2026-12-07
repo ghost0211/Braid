@@ -13,6 +13,7 @@ import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
 import { SettingsView, useProviderConfigsStore } from "./index";
 
@@ -372,4 +373,51 @@ test("navigates across all five settings categories and supports system theme", 
 
   fireEvent.click(screen.getByRole("button", { name: "高级" }));
   expect(screen.getByRole("heading", { name: "高级" })).toBeTruthy();
+});
+
+test("adds an SSH alias, tests and edits it, and disables and deletes the saved host", async () => {
+  renderSettings("providers");
+  fireEvent.click(screen.getByRole("button", { name: "添加 SSH 主机" }));
+  const editor = screen.getByRole("dialog", { name: "添加 SSH 主机" });
+  const alias = await within(editor).findByLabelText("OpenSSH Host 别名");
+  fireEvent.change(alias, { target: { value: "dev-gpu" } });
+  fireEvent.click(within(editor).getByRole("button", { name: "测试连接" }));
+  expect(await within(editor).findByText("SSH 连接成功")).toBeTruthy();
+  expect(within(editor).getByText("codex-cli 0.173.0")).toBeTruthy();
+  fireEvent.click(within(editor).getByRole("button", { name: "保存主机" }));
+  const card = await screen.findByRole("article", { name: "dev-gpu SSH 主机" });
+  try {
+    fireEvent.click(within(card).getByRole("button", { name: "编辑" }));
+    const edit = screen.getByRole("dialog", { name: "编辑 SSH 主机" });
+    fireEvent.change(within(edit).getByLabelText("展示名称"), {
+      target: { value: "开发机" },
+    });
+    fireEvent.click(within(edit).getByRole("button", { name: "保存主机" }));
+    const updated = await screen.findByRole("article", {
+      name: "开发机 SSH 主机",
+    });
+    const toggle = within(updated).getByRole("switch", {
+      name: "启用 SSH 主机 开发机",
+    });
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(toggle.getAttribute("aria-checked")).toBe("false"),
+    );
+    expect((await api.sshHostList())[0].enabled).toBe(false);
+    fireEvent.click(within(updated).getByRole("button", { name: "删除" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "移除主机",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("article", { name: "开发机 SSH 主机" }),
+      ).toBeNull(),
+    );
+    expect(await api.sshHostList()).toEqual([]);
+  } finally {
+    for (const host of await api.sshHostList())
+      await useSshHostsStore.getState().remove(host.id);
+  }
 });

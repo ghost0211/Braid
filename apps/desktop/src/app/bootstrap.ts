@@ -3,6 +3,7 @@ import { shouldShowOnboarding } from "../features/onboarding";
 import { useProviderConfigsStore } from "../features/settings/provider-meta";
 import { useProvidersStore } from "../stores/providers";
 import { bindAppearance, useSettingsStore } from "../stores/settings";
+import { useSshHostsStore } from "../stores/ssh-hosts";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
@@ -23,20 +24,20 @@ async function load() {
   const workspaces = useWorkspacesStore.getState();
 
   // Probe providers concurrently so initial UI interactivity never waits on CLI/network checks.
-  const providersPromise = providers
-    .load()
-    .then(() =>
-      useProviderConfigsStore
+  const providersPromise = providers.load().then(() =>
+    useProviderConfigsStore.getState().loadConfigs(
+      useProvidersStore
         .getState()
-        .loadConfigs(
-          useProvidersStore.getState().providers.map(({ id }) => id),
-        ),
-    );
+        .providers.map(({ id }) => id)
+        .filter((id) => !id.startsWith("ssh:")),
+    ),
+  );
 
   const localResults = await Promise.allSettled([
     settings.load(),
     tasks.load(),
     workspaces.load(),
+    useSshHostsStore.getState().load(),
   ]);
   const [settingsResult, tasksResult, workspacesResult] = localResults;
   const error = localResults.find((result) => result.status === "rejected");

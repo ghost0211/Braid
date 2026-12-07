@@ -40,6 +40,8 @@ import {
   useProviderConfigsStore,
 } from "./provider-meta";
 
+import { SshHostsSection } from "./SshHostsSection";
+
 const mockStatusChoices: readonly {
   status: Exclude<ProviderStatus, "checking">;
   label: string;
@@ -533,7 +535,8 @@ function ProviderCard({
 
 /** Providers management section with live probe, status display, and per-provider config. */
 export function ProvidersSection() {
-  const providers = useProvidersStore((state) => state.providers);
+  const allProviders = useProvidersStore((state) => state.providers);
+  const providers = allProviders.filter(({ id }) => !id.startsWith("ssh:"));
   const configs = useProviderConfigsStore((state) => state.configs);
   const loadProviders = useProvidersStore((state) => state.load);
   const probeProvider = useProvidersStore((state) => state.probe);
@@ -565,13 +568,18 @@ export function ProvidersSection() {
   useEffect(() => {
     if (providers.length === 0) return;
     const { loaded, loadConfigs } = useProviderConfigsStore.getState();
-    void loadConfigs(providers.map(({ id }) => id).filter((id) => !loaded[id]));
-  }, [providers]);
+    void loadConfigs(
+      allProviders
+        .map(({ id }) => id)
+        .filter((id) => !id.startsWith("ssh:") && !loaded[id]),
+    );
+  }, [allProviders, providers.length]);
 
   useEffect(() => {
     let cancelled = false;
-    for (const provider of providers) {
+    for (const provider of allProviders) {
       if (
+        provider.id.startsWith("ssh:") ||
         !configs[provider.id]?.enabled ||
         modelCounts[provider.id] !== undefined
       )
@@ -595,7 +603,7 @@ export function ProvidersSection() {
     return () => {
       cancelled = true;
     };
-  }, [providers, configs, modelCounts]);
+  }, [allProviders, configs, modelCounts]);
 
   const handleProbe = async (providerId: string) => {
     if (!useProviderConfigsStore.getState().getConfig(providerId).enabled)
@@ -650,6 +658,7 @@ export function ProvidersSection() {
         )}
       </header>
 
+      <h3 className="ssh-local-heading">本地 Providers</h3>
       {providers.length === 0 ? (
         <EmptyState title="尚未检测到任何 Provider">
           <Button
@@ -672,6 +681,7 @@ export function ProvidersSection() {
           ))}
         </div>
       )}
+      <SshHostsSection />
     </section>
   );
 }
