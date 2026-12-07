@@ -263,7 +263,8 @@ impl SessionManager {
         let saved = self.save_external_history(&task, id, events).await;
         match saved {
             Ok(task) => {
-                self.event_bus.init_task_meta(&task_id, true);
+                self.event_bus
+                    .init_task_meta(&task_id, true, false, Some(task.provider.clone()));
                 self.event_bus.broadcast_task_updated(task.clone());
                 Ok(task)
             }
@@ -358,6 +359,7 @@ impl SessionManager {
             .map(str::to_owned);
         let has_explicit_title = explicit_title.is_some();
         let fallback_title = extract_fallback_title(&input.initial_prompt);
+        let has_fallback_title = !has_explicit_title && fallback_title.is_some();
 
         let task_id = Ulid::generate().to_string();
         let use_worktree = !is_scratch && input.use_worktree;
@@ -378,10 +380,13 @@ impl SessionManager {
         };
 
         let now = now_ms();
+        let initial_title = explicit_title
+            .or(fallback_title)
+            .unwrap_or_else(|| DEFAULT_TASK_TITLE.to_owned());
         let task = Task {
             id: task_id.clone(),
             workspace_id: workspace.id.clone(),
-            title: explicit_title.unwrap_or_else(|| DEFAULT_TASK_TITLE.to_owned()),
+            title: initial_title,
             provider: input.provider,
             model: input.model,
             mode: input.mode,
@@ -410,7 +415,12 @@ impl SessionManager {
             }
             return Err(map_store_error(err));
         }
-        self.event_bus.init_task_meta(&task_id, has_explicit_title);
+        self.event_bus.init_task_meta(
+            &task_id,
+            has_explicit_title,
+            has_fallback_title,
+            Some(task.provider.clone()),
+        );
         self.event_bus.broadcast_task_updated(task.clone());
 
         let task_lock = self.task_lock(&task_id);
@@ -506,7 +516,7 @@ impl SessionManager {
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
-        let task = self.get_task(task_id).await?;
+        let mut task = self.get_task(task_id).await?;
         match task.status {
             TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval => {
                 return Err(BraidError::new(
@@ -534,6 +544,8 @@ impl SessionManager {
 
         match self.scheduler.try_acquire_or_enqueue(queued_entry).await? {
             AcquireOutcome::Queued { ahead } => {
+                self.maybe_apply_prompt_fallback_title(&mut task, &content)
+                    .await?;
                 if task.status == TaskStatus::Disconnected {
                     self.sessions.write().remove(task_id);
                 }
@@ -566,6 +578,13 @@ impl SessionManager {
                 Ok(turn_id)
             }
             AcquireOutcome::Acquired => {
+                if let Err(err) = self
+                    .maybe_apply_prompt_fallback_title(&mut task, &content)
+                    .await
+                {
+                    self.scheduler.release(task_id);
+                    return Err(err);
+                }
                 if let Err(err) = self
                     .connect_and_dispatch_prompt(task, turn_id.clone(), content)
                     .await
@@ -1562,10 +1581,326 @@ impl SessionManager {
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
     }
+
+    async fn maybe_apply_prompt_fallback_title(
+        &self,
+        task: &mut Task,
+        content: &[ContentBlock],
+    ) -> Result<()> {
+        if let Some(fallback_title) = extract_fallback_title(content)
+            && self
+                .event_bus
+                .should_apply_prompt_fallback(&task.id, task.title == DEFAULT_TASK_TITLE)
+        {
+            *task = self
+                .store
+                .tasks()
+                .update(
+                    &task.id,
+                    TaskPatch {
+                        title: Some(fallback_title),
+                        pinned: None,
+                        archived: None,
+                        unread: None,
+                    },
+                )
+                .await
+                .map_err(map_store_error)?;
+            self.event_bus.mark_fallback_title(&task.id);
+        }
+        Ok(())
+    }
 }
 
 enum FallbackReason {
     Unsupported,
     ResumeFailed(String),
     MissingSessionId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use braid_protocol::{
+        ModelInfo, ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, ProviderUsage,
+    };
+
+    use crate::provider::{EventSink, Provider};
+    use crate::{BraidCore, CoreEvent};
+
+    #[derive(Default)]
+    struct ControlledProvider {
+        sinks: Arc<Mutex<HashMap<TaskId, EventSink>>>,
+    }
+
+    struct ControlledSession {
+        session_id: String,
+    }
+
+    #[async_trait]
+    impl Provider for ControlledProvider {
+        fn id(&self) -> ProviderId {
+            "codex".into()
+        }
+
+        fn display_name(&self) -> &str {
+            "Codex"
+        }
+
+        async fn probe(&self) -> ProviderInfo {
+            ProviderInfo {
+                id: "codex".into(),
+                display_name: "Codex".into(),
+                status: ProviderStatus::Ready,
+                version: Some("1.0.0".into()),
+                executable: None,
+                capabilities: ProviderCapabilities {
+                    load_session: true,
+                    set_model: false,
+                    set_mode: false,
+                    images: false,
+                    slash_commands: false,
+                    plan: false,
+                    usage: false,
+                },
+                status_detail: None,
+            }
+        }
+
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+
+        async fn usage(&self) -> Result<Option<ProviderUsage>> {
+            Ok(None)
+        }
+
+        async fn start(
+            &self,
+            spec: SessionSpec,
+            sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            self.sinks.lock().insert(spec.task_id.clone(), sink);
+            Ok(Box::new(ControlledSession {
+                session_id: format!("sess-{}", spec.task_id),
+            }))
+        }
+
+        async fn resume(
+            &self,
+            spec: SessionSpec,
+            provider_session_id: &str,
+            sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            self.sinks.lock().insert(spec.task_id, sink);
+            Ok(Box::new(ControlledSession {
+                session_id: provider_session_id.to_owned(),
+            }))
+        }
+    }
+
+    #[async_trait]
+    impl ProviderSession for ControlledSession {
+        fn provider_session_id(&self) -> &str {
+            &self.session_id
+        }
+
+        async fn prompt(&self, _turn_id: TurnId, _content: Vec<ContentBlock>) -> Result<()> {
+            Ok(())
+        }
+
+        async fn cancel(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_model(&self, _model: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn set_mode(&self, _mode: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn respond_permission(&self, _request_id: &str, _option_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn shutdown(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn setup_test_core() -> (
+        tempfile::TempDir,
+        BraidCore,
+        Arc<ControlledProvider>,
+        String,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(&dir.path().join("data"))
+            .await
+            .expect("open store");
+        let core = BraidCore::new(store).await;
+        let provider = Arc::new(ControlledProvider::default());
+        core.register_provider(provider.clone());
+        let ws_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let ws = core.workspace_add(ws_dir.to_str().unwrap()).await.unwrap();
+        (dir, core, provider, ws.id)
+    }
+
+    #[tokio::test]
+    async fn create_task_uses_fallback_title_immediately_allows_ai_upgrade_and_protects_manual_rename()
+     {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+
+        let created = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: None,
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "\n  修复登录接口超时问题\n详细日志见附件".into(),
+                }],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(created.title, "修复登录接口超时问题");
+        assert_eq!(created.status, TaskStatus::Running);
+
+        let sink = provider.sinks.lock().get(&created.id).unwrap().clone();
+        sink.emit(
+            None,
+            TaskEvent::TitleSuggested {
+                title: "登录接口超时修复".into(),
+            },
+        );
+        core.event_bus().flush().await;
+        let after_ai = core.task_get(&created.id).await.unwrap();
+        assert_eq!(after_ai.title, "登录接口超时修复");
+
+        let renamed = core
+            .task_update(
+                &created.id,
+                TaskPatch {
+                    title: Some("我的自定义标题".into()),
+                    pinned: None,
+                    archived: None,
+                    unread: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(renamed.title, "我的自定义标题");
+
+        sink.emit(
+            None,
+            TaskEvent::TitleSuggested {
+                title: "AI 不应覆盖用户改名".into(),
+            },
+        );
+        core.event_bus().flush().await;
+        let final_task = core.task_get(&created.id).await.unwrap();
+        assert_eq!(final_task.title, "我的自定义标题");
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn empty_task_immediately_updates_title_on_first_prompt_and_broadcasts_task_updated() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+
+        let created = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: None,
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(created.title, DEFAULT_TASK_TITLE);
+        assert_eq!(created.status, TaskStatus::Idle);
+
+        let mut rx = core.subscribe();
+        let turn_id = core
+            .task_prompt(
+                &created.id,
+                vec![ContentBlock::Text {
+                    text: "排查首屏白屏并补充测试".into(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        let after_prompt = core.task_get(&created.id).await.unwrap();
+        assert_eq!(after_prompt.title, "排查首屏白屏并补充测试");
+
+        let mut saw_title_broadcast = false;
+        while let Ok(evt) = rx.try_recv() {
+            if let CoreEvent::TaskUpdated(task) = evt
+                && task.id == created.id
+                && task.title == "排查首屏白屏并补充测试"
+            {
+                saw_title_broadcast = true;
+            }
+        }
+        assert!(
+            saw_title_broadcast,
+            "expected TaskUpdated broadcast with immediate fallback title"
+        );
+
+        let sink = provider.sinks.lock().get(&created.id).unwrap().clone();
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 100,
+            },
+        );
+        core.event_bus().flush().await;
+
+        // Second turn should not overwrite the title with the second prompt.
+        let _ = core
+            .task_prompt(
+                &created.id,
+                vec![ContentBlock::Text {
+                    text: "第二轮追问不应覆盖标题".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let after_second_prompt = core.task_get(&created.id).await.unwrap();
+        assert_eq!(after_second_prompt.title, "排查首屏白屏并补充测试");
+
+        // AI TitleSuggested can still upgrade a fallback title when user has not explicitly renamed.
+        sink.emit(
+            None,
+            TaskEvent::TitleSuggested {
+                title: "首屏白屏排查".into(),
+            },
+        );
+        core.event_bus().flush().await;
+        let after_ai = core.task_get(&created.id).await.unwrap();
+        assert_eq!(after_ai.title, "首屏白屏排查");
+
+        core.shutdown().await;
+    }
 }

@@ -1,4 +1,4 @@
-import type { TaskEventEnvelope } from "@braid/protocol-ts";
+import type { TaskEventEnvelope, TokenUsage } from "@braid/protocol-ts";
 import { Copy, FolderSearch } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -13,14 +13,30 @@ import {
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSelectedTask } from "../../stores/ui";
+import {
+  contextOccupancyLevel,
+  formatTokens,
+  normalizeContextWindow,
+} from "../usage/ContextWindowRing";
 import "./changes.css";
 
-interface CumulativeTokens {
-  input: number;
-  output: number;
-  cached: number;
-  reasoning: number;
-  turns: number;
+interface LiveContextSnapshot {
+  usedTokens: number;
+  contextWindow: number;
+  instructionsTokens: number | null;
+}
+
+interface TokenMetricsState {
+  completedInput: number;
+  completedOutput: number;
+  completedCached: number;
+  completedReasoning: number;
+  completedTurns: number;
+  turnActive: boolean;
+  completedTurnIds: ReadonlySet<string>;
+  liveUsage: TokenUsage | null;
+  liveContextUsed: number | null;
+  context: LiveContextSnapshot | null;
 }
 
 const approvalLabels: Record<string, string> = {
@@ -31,21 +47,93 @@ const approvalLabels: Record<string, string> = {
 
 const EVENT_PAGE_SIZE = 1000;
 
-function addTurnUsage(
-  acc: CumulativeTokens,
-  envelope: TaskEventEnvelope,
-): CumulativeTokens {
-  if (envelope.event.type !== "turnCompleted" || !envelope.event.usage) {
-    return acc;
-  }
-  const { input, output, cached, reasoning } = envelope.event.usage;
+function createEmptyMetrics(): TokenMetricsState {
   return {
-    input: acc.input + input,
-    output: acc.output + output,
-    cached: acc.cached + (cached ?? 0),
-    reasoning: acc.reasoning + (reasoning ?? 0),
-    turns: acc.turns + 1,
+    completedInput: 0,
+    completedOutput: 0,
+    completedCached: 0,
+    completedReasoning: 0,
+    completedTurns: 0,
+    turnActive: false,
+    completedTurnIds: new Set<string>(),
+    liveUsage: null,
+    liveContextUsed: null,
+    context: null,
   };
+}
+
+function formatPercentInteger(percent: number): string {
+  if (percent > 0 && percent < 1) return "<1";
+  return String(Math.round(percent));
+}
+
+function applyInfoEvent(
+  acc: TokenMetricsState,
+  envelope: TaskEventEnvelope,
+): TokenMetricsState {
+  const { event } = envelope;
+  if (event.type === "turnStarted") {
+    return {
+      ...acc,
+      turnActive: true,
+      liveUsage: null,
+      liveContextUsed: null,
+    };
+  }
+
+  if (event.type === "contextUpdated") {
+    const context: LiveContextSnapshot = {
+      usedTokens: Math.max(0, event.usedTokens),
+      contextWindow: Math.max(0, event.contextWindow),
+      instructionsTokens: event.instructionsTokens ?? null,
+    };
+    const isCompletedTurn =
+      envelope.turnId !== null && acc.completedTurnIds.has(envelope.turnId);
+    const isLiveTurn =
+      acc.turnActive ||
+      (!isCompletedTurn &&
+        (envelope.turnId !== null || acc.completedTurns === 0));
+
+    if (!isLiveTurn) {
+      return { ...acc, context };
+    }
+    if (event.lastUsage) {
+      return {
+        ...acc,
+        context,
+        liveUsage: event.lastUsage,
+        liveContextUsed: null,
+      };
+    }
+    if (event.usedTokens > 0 && acc.liveUsage === null) {
+      return {
+        ...acc,
+        context,
+        liveContextUsed: Math.max(0, event.usedTokens),
+      };
+    }
+    return { ...acc, context };
+  }
+
+  if (event.type === "turnCompleted") {
+    const nextCompletedTurnIds = new Set(acc.completedTurnIds);
+    nextCompletedTurnIds.add(event.turnId);
+    const usage = event.usage;
+    return {
+      ...acc,
+      completedInput: acc.completedInput + (usage?.input ?? 0),
+      completedOutput: acc.completedOutput + (usage?.output ?? 0),
+      completedCached: acc.completedCached + (usage?.cached ?? 0),
+      completedReasoning: acc.completedReasoning + (usage?.reasoning ?? 0),
+      completedTurns: acc.completedTurns + 1,
+      turnActive: false,
+      completedTurnIds: nextCompletedTurnIds,
+      liveUsage: null,
+      liveContextUsed: null,
+    };
+  }
+
+  return acc;
 }
 
 function errorMessage(err: unknown): string {
@@ -68,18 +156,12 @@ async function copyToClipboard(text: string, label: string) {
   }
 }
 
-/** Right-panel Info tab: task metadata, token totals, and raw log access. */
+/** Right-panel Info tab: task metadata, live context & token totals, and raw log access. */
 export function InfoPanel() {
   const task = useSelectedTask();
   const providers = useProvidersStore((s) => s.providers);
   const [rawLogPath, setRawLogPath] = useState<string | null>(null);
-  const [tokens, setTokens] = useState<CumulativeTokens>({
-    input: 0,
-    output: 0,
-    cached: 0,
-    reasoning: 0,
-    turns: 0,
-  });
+  const [metrics, setMetrics] = useState<TokenMetricsState>(createEmptyMetrics);
 
   const taskId = task?.id ?? null;
 
@@ -103,14 +185,7 @@ export function InfoPanel() {
   }, [taskId]);
 
   useEffect(() => {
-    const empty: CumulativeTokens = {
-      input: 0,
-      output: 0,
-      cached: 0,
-      reasoning: 0,
-      turns: 0,
-    };
-    setTokens(empty);
+    setMetrics(createEmptyMetrics());
     if (!taskId) return;
 
     let cancelled = false;
@@ -126,20 +201,24 @@ export function InfoPanel() {
       }
       if (env.seq <= maxSeq) return;
       maxSeq = env.seq;
-      if (env.event.type === "turnCompleted" && env.event.usage) {
-        setTokens((prev) => addTurnUsage(prev, env));
+      if (
+        env.event.type === "turnStarted" ||
+        env.event.type === "contextUpdated" ||
+        env.event.type === "turnCompleted"
+      ) {
+        setMetrics((prev) => applyInfoEvent(prev, env));
       }
     });
 
     void (async () => {
-      let acc = empty;
+      let acc = createEmptyMetrics();
       let afterSeq = 0;
       while (!cancelled) {
         const page = await api.taskEvents(taskId, afterSeq, EVENT_PAGE_SIZE);
         if (cancelled || page.length === 0) break;
         for (const env of page) {
           if (env.seq > maxSeq) maxSeq = env.seq;
-          acc = addTurnUsage(acc, env);
+          acc = applyInfoEvent(acc, env);
         }
         afterSeq = page[page.length - 1].seq;
         if (page.length < EVENT_PAGE_SIZE) break;
@@ -148,11 +227,11 @@ export function InfoPanel() {
       for (const env of buffered) {
         if (env.seq > maxSeq) {
           maxSeq = env.seq;
-          acc = addTurnUsage(acc, env);
+          acc = applyInfoEvent(acc, env);
         }
       }
       hydrated = true;
-      setTokens(acc);
+      setMetrics(acc);
     })().catch(() => {
       hydrated = true;
     });
@@ -176,7 +255,37 @@ export function InfoPanel() {
     );
   }
 
-  const totalTokens = tokens.input + tokens.output;
+  const contextSnapshot =
+    metrics.context !== null && metrics.context.contextWindow > 0
+      ? metrics.context
+      : null;
+  const hasContext = contextSnapshot !== null;
+  const effectiveContextWindow = contextSnapshot
+    ? normalizeContextWindow(contextSnapshot.contextWindow, task.provider)
+    : 0;
+  const contextUsed = contextSnapshot ? contextSnapshot.usedTokens : 0;
+  const contextPct = hasContext
+    ? Math.min(100, (contextUsed / effectiveContextWindow) * 100)
+    : null;
+  const contextLevel = contextOccupancyLevel(contextPct);
+
+  const liveOnlyContext =
+    metrics.liveUsage === null &&
+    metrics.liveContextUsed !== null &&
+    metrics.liveContextUsed > 0;
+  const hasLiveTokens = metrics.liveUsage !== null || liveOnlyContext;
+  const displayInput = metrics.liveUsage
+    ? metrics.completedInput + metrics.liveUsage.input
+    : liveOnlyContext
+      ? Math.max(metrics.completedInput, metrics.liveContextUsed ?? 0)
+      : metrics.completedInput;
+  const displayOutput =
+    metrics.completedOutput + (metrics.liveUsage?.output ?? 0);
+  const displayCached =
+    metrics.completedCached + (metrics.liveUsage?.cached ?? 0);
+  const displayReasoning =
+    metrics.completedReasoning + (metrics.liveUsage?.reasoning ?? 0);
+  const totalTokens = displayInput + displayOutput;
   const createdText = new Date(task.createdAt).toLocaleString("zh-CN");
 
   const revealLogInExplorer = async () => {
@@ -265,24 +374,61 @@ export function InfoPanel() {
             <dd className="info-value">{createdText}</dd>
           </div>
 
+          {hasContext && (
+            <div className="info-row">
+              <dt className="info-label">当前上下文</dt>
+              <dd className="info-context-box">
+                <div className="info-context-summary">
+                  <span className="info-context-tokens">
+                    {formatTokens(contextUsed)} /{" "}
+                    {formatTokens(effectiveContextWindow)}
+                  </span>
+                  <strong
+                    className="info-context-pct"
+                    data-context-level={contextLevel}
+                  >
+                    {formatPercentInteger(contextPct ?? 0)}%
+                  </strong>
+                </div>
+                <div
+                  className="info-context-bar"
+                  role="progressbar"
+                  aria-label="当前上下文占用"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(contextPct ?? 0)}
+                  data-context-level={contextLevel}
+                >
+                  <span
+                    className="info-context-bar-fill"
+                    style={{ width: `${contextPct ?? 0}%` }}
+                  />
+                </div>
+              </dd>
+            </div>
+          )}
+
           <div className="info-row">
-            <dt className="info-label">累计 Token</dt>
+            <dt className="info-label info-label-row">
+              <span>累计 Token</span>
+              {hasLiveTokens && <span className="info-live-badge">实时</span>}
+            </dt>
             <dd className="info-token-grid">
               <div>
-                <span>输入</span>
-                <strong>{tokens.input.toLocaleString()}</strong>
+                <span>{liveOnlyContext ? "输入 (上下文)" : "输入"}</span>
+                <strong>{displayInput.toLocaleString()}</strong>
               </div>
               <div>
                 <span>输出</span>
-                <strong>{tokens.output.toLocaleString()}</strong>
+                <strong>{displayOutput.toLocaleString()}</strong>
               </div>
               <div>
                 <span>缓存</span>
-                <strong>{tokens.cached.toLocaleString()}</strong>
+                <strong>{displayCached.toLocaleString()}</strong>
               </div>
               <div>
                 <span>推理</span>
-                <strong>{tokens.reasoning.toLocaleString()}</strong>
+                <strong>{displayReasoning.toLocaleString()}</strong>
               </div>
               <div>
                 <span>合计</span>
@@ -290,7 +436,7 @@ export function InfoPanel() {
               </div>
               <div>
                 <span>完成轮次</span>
-                <strong>{tokens.turns}</strong>
+                <strong>{metrics.completedTurns}</strong>
               </div>
             </dd>
           </div>

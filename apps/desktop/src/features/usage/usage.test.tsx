@@ -1,4 +1,9 @@
-import type { ProviderUsage, TaskEvent } from "@braid/protocol-ts";
+import type {
+  ProviderInfo,
+  ProviderUsage,
+  Task,
+  TaskEvent,
+} from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -11,6 +16,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api, type BraidApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import {
   createTranscriptState,
@@ -25,8 +31,13 @@ import {
   computeCacheHitRate,
   contextOccupancyLevel,
   formatTokens,
+  normalizeContextWindow,
 } from "./ContextWindowRing";
-import { AccountQuotaRing } from "./ProviderUsageIndicator";
+import {
+  AccountQuotaRing,
+  availableQuotaLevel,
+  computeAvailablePercent,
+} from "./ProviderUsageIndicator";
 import {
   refreshAllProviderUsage,
   resetManualUsageRefreshState,
@@ -139,6 +150,7 @@ beforeEach(() => {
   );
   resetManualUsageRefreshState();
   useProvidersStore.setState({ providers: [], usage: {} });
+  useSshHostsStore.setState({ hosts: [] });
   useTasksStore.setState({ tasks: [] });
   useTranscriptStore.setState({ tasks: {} });
 });
@@ -147,6 +159,7 @@ afterEach(() => {
   cleanup();
   resetManualUsageRefreshState();
   useProvidersStore.setState({ providers: [], usage: {} });
+  useSshHostsStore.setState({ hosts: [] });
   useTasksStore.setState({ tasks: [] });
   useTranscriptStore.setState({ tasks: {} });
   vi.restoreAllMocks();
@@ -296,6 +309,7 @@ test("AccountQuotaRing never polls in background; auto-refreshes on popover open
   ]);
 
   // Concise agy labels rendered, verbose English detail hidden, Codex null quota shows friendly message
+  expect(screen.queryByRole("tablist")).toBeNull();
   expect(screen.getByText("Gemini · 每周")).toBeTruthy();
   expect(screen.getByText("Claude / GPT · 每周")).toBeTruthy();
   expect(
@@ -305,7 +319,7 @@ test("AccountQuotaRing never polls in background; auto-refreshes on popover open
   expect(quotaBtn.dataset.quotaLevel).toBeUndefined();
   expect(
     screen.getByRole<HTMLProgressElement>("progressbar", {
-      name: "Claude / GPT · 每周已用额度",
+      name: "Claude / GPT · 每周可用额度",
     }).dataset.quotaLevel,
   ).toBe("approval");
 
@@ -339,12 +353,12 @@ test("AccountQuotaRing never polls in background; auto-refreshes on popover open
   expect(loadSpy).toHaveBeenCalledTimes(9);
   expect(quotaBtn.dataset.quotaLevel).toBeUndefined();
   expect(screen.getByText("Codex · 每周")).toBeTruthy();
-  expect(screen.getByText("已用 96.3%")).toBeTruthy();
-  const high = screen.getByRole("progressbar", {
-    name: "Codex · 每周已用额度",
+  expect(screen.getByText("可用 3.7%")).toBeTruthy();
+  const lowAvail = screen.getByRole("progressbar", {
+    name: "Codex · 每周可用额度",
   });
-  expect(high.getAttribute("value")).toBe("96.3");
-  expect(high.dataset.quotaLevel).toBe("error");
+  expect(lowAvail.getAttribute("value")).toBe("3.7");
+  expect(lowAvail.dataset.quotaLevel).toBe("error");
   expect(screen.getByText("0 credits")).toBeTruthy();
   emit(codexTask.id, {
     type: "usageUpdated",
@@ -352,7 +366,7 @@ test("AccountQuotaRing never polls in background; auto-refreshes on popover open
   });
   expect(screen.getByText("无限制")).toBeTruthy();
   expect(
-    screen.queryByRole("progressbar", { name: "备用额度已用额度" }),
+    screen.queryByRole("progressbar", { name: "备用额度可用额度" }),
   ).toBeNull();
   expect(screen.getByText("1 小时 1 分钟后重置")).toBeTruthy();
   await act(() => vi.advanceTimersByTimeAsync(60_000));
@@ -448,4 +462,287 @@ test("resolves a task outside the store and preserves newer passive usageUpdated
   emit(codex.id, { type: "usageUpdated", usage: stale });
   await act(async () => {});
   expect(useProvidersStore.getState().usage.codex).toEqual(latest);
+});
+
+test("ContextWindowRing caps historical agy and remote agy 1M windows to 512K without altering codex", () => {
+  expect(normalizeContextWindow(1_048_576, "agy")).toBe(512_000);
+  expect(normalizeContextWindow(1_048_576, "ssh:dev:agy")).toBe(512_000);
+  expect(normalizeContextWindow(256_000, "agy")).toBe(256_000);
+  expect(normalizeContextWindow(1_000_000, "codex")).toBe(1_000_000);
+  expect(normalizeContextWindow(1_000_000, "ssh:dev:codex")).toBe(1_000_000);
+
+  const makeTask = (id: string, provider: string): Task => ({
+    id,
+    workspaceId: "ws-1",
+    title: id,
+    provider,
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    status: "running",
+    unread: false,
+    cwd: "/repo",
+    worktree: null,
+    providerSessionId: null,
+    diffStats: { files: 0, additions: 0, deletions: 0 },
+    pinned: false,
+    archived: false,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    lastEventSeq: 1,
+  });
+
+  useTasksStore.setState({
+    tasks: [
+      makeTask("legacy-agy", "agy"),
+      makeTask("legacy-ssh-agy", "ssh:ubuntu-dev:agy"),
+      makeTask("codex-1m", "codex"),
+    ],
+  });
+
+  seedTranscriptContext("legacy-agy", {
+    usedTokens: 419_840,
+    contextWindow: 1_048_576,
+  });
+  seedTranscriptContext("legacy-ssh-agy", {
+    usedTokens: 317_440,
+    contextWindow: 1_048_576,
+  });
+  seedTranscriptContext("codex-1m", {
+    usedTokens: 400_000,
+    contextWindow: 1_000_000,
+  });
+
+  const { rerender } = render(
+    <TooltipProvider>
+      <ContextWindowRing taskId="legacy-agy" />
+    </TooltipProvider>,
+  );
+  const agyBtn = screen.getByRole("button", { name: "上下文窗口 · 已用 82%" });
+  expect(agyBtn.dataset.contextLevel).toBe("danger");
+  fireEvent.click(agyBtn);
+  expect(screen.getByText("82% 已用")).toBeTruthy();
+  expect(screen.getByText("419.8K / 512K tokens")).toBeTruthy();
+
+  rerender(
+    <TooltipProvider>
+      <ContextWindowRing taskId="legacy-ssh-agy" />
+    </TooltipProvider>,
+  );
+  const remoteAgyBtn = screen.getByRole("button", {
+    name: "上下文窗口 · 已用 62%",
+  });
+  expect(remoteAgyBtn.dataset.contextLevel).toBe("warning");
+  expect(screen.getByText("317.4K / 512K tokens")).toBeTruthy();
+
+  rerender(
+    <TooltipProvider>
+      <ContextWindowRing taskId="codex-1m" />
+    </TooltipProvider>,
+  );
+  const codexBtn = screen.getByRole("button", {
+    name: "上下文窗口 · 已用 40%",
+  });
+  expect(codexBtn.dataset.contextLevel).toBe("normal");
+  expect(screen.getByText("400K / 1M tokens")).toBeTruthy();
+});
+
+test("AccountQuotaRing splits local and SSH host tabs, refreshes only active tab on demand, and renders available quota percentages", async () => {
+  expect(computeAvailablePercent(12)).toBe(88);
+  expect(computeAvailablePercent(96.3)).toBe(3.7);
+  expect(availableQuotaLevel(5)).toBe("error");
+  expect(availableQuotaLevel(20)).toBe("approval");
+  expect(availableQuotaLevel(20.1)).toBeUndefined();
+
+  const makeProvider = (
+    id: string,
+    displayName: string,
+    version = "1.0.0",
+  ): ProviderInfo => ({
+    id,
+    displayName,
+    status: "ready",
+    version,
+    executable: null,
+    capabilities: {
+      loadSession: true,
+      setModel: true,
+      setMode: true,
+      images: false,
+      slashCommands: true,
+      plan: true,
+      usage: true,
+    },
+    statusDetail: null,
+  });
+
+  useSshHostsStore.setState({
+    hosts: [
+      {
+        id: "host-1",
+        name: "ubuntu-dev",
+        host: "10.0.0.10",
+        port: 22,
+        user: "dev",
+        identityFile: null,
+        extraSshArgs: [],
+        defaultRemoteRoot: null,
+        agyCommand: null,
+        codexCommand: null,
+        enabled: true,
+      },
+      {
+        id: "host-2",
+        name: "gpu-box",
+        host: "10.0.0.20",
+        port: 22,
+        user: "ml",
+        identityFile: null,
+        extraSshArgs: [],
+        defaultRemoteRoot: null,
+        agyCommand: null,
+        codexCommand: null,
+        enabled: true,
+      },
+    ],
+  });
+
+  useProvidersStore.setState({
+    providers: [
+      makeProvider("agy", "Antigravity", "2.1.0"),
+      makeProvider("codex", "Codex", "0.42.0"),
+      makeProvider("ssh:host-1:agy", "Antigravity · ubuntu-dev", "2.1.0"),
+      makeProvider("ssh:host-1:codex", "Codex · ubuntu-dev", "0.42.0"),
+      makeProvider("ssh:host-2:agy", "Antigravity · gpu-box", "2.1.0"),
+    ],
+    usage: {},
+  });
+
+  const usageSpy = vi
+    .spyOn(api, "providerUsage")
+    .mockImplementation(async (providerId) => {
+      if (providerId === "agy") {
+        return {
+          fetchedAt: Date.now(),
+          items: [
+            {
+              label: "Gemini · 每周",
+              usedPercent: 12,
+              resetsAt: null,
+              detail: null,
+            },
+          ],
+        };
+      }
+      if (providerId === "ssh:host-1:agy") {
+        return {
+          fetchedAt: Date.now(),
+          items: [
+            {
+              label: "Gemini · 每周 · 超长模型配额名称验证不撑出横向滚动条",
+              usedPercent: 85,
+              resetsAt: null,
+              detail: null,
+            },
+          ],
+        };
+      }
+      if (providerId === "ssh:host-1:codex") {
+        return {
+          fetchedAt: Date.now(),
+          items: [
+            {
+              label: "Codex · 每周",
+              usedPercent: 96.3,
+              resetsAt: null,
+              detail: null,
+            },
+            {
+              label: "Credits",
+              usedPercent: null,
+              resetsAt: null,
+              detail: "0 credits",
+            },
+          ],
+        };
+      }
+      return null;
+    });
+
+  render(
+    <TooltipProvider>
+      <AccountQuotaHarness />
+    </TooltipProvider>,
+  );
+
+  // Zero background polling before opening
+  await act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+  expect(usageSpy).not.toHaveBeenCalled();
+
+  // Opening defaults to 本机 tab and queries ONLY local providers
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "账号额度" }));
+  });
+  expect(usageSpy.mock.calls.map(([id]) => id)).toEqual(["agy", "codex"]);
+
+  const tablist = screen.getByRole("tablist", { name: "主机环境" });
+  expect(tablist.textContent).toContain("本机");
+  expect(tablist.textContent).toContain("ubuntu-dev");
+  expect(tablist.textContent).toContain("gpu-box");
+  expect(
+    screen.getByRole("tab", { name: "本机" }).getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(screen.getByText("可用 88%")).toBeTruthy();
+  const localBar = screen.getByRole<HTMLProgressElement>("progressbar", {
+    name: "Gemini · 每周可用额度",
+  });
+  expect(localBar.getAttribute("value")).toBe("88");
+  expect(localBar.dataset.quotaLevel).toBeUndefined();
+
+  // Clicking ubuntu-dev tab refreshes ONLY host-1 providers
+  await act(async () => {
+    fireEvent.click(screen.getByRole("tab", { name: "ubuntu-dev" }));
+  });
+  expect(usageSpy.mock.calls.map(([id]) => id)).toEqual([
+    "agy",
+    "codex",
+    "ssh:host-1:agy",
+    "ssh:host-1:codex",
+  ]);
+  expect(screen.getByText("可用 15%")).toBeTruthy();
+  expect(screen.getByText("可用 3.7%")).toBeTruthy();
+  expect(screen.getByText("0 credits")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "Gemini · 每周 · 超长模型配额名称验证不撑出横向滚动条可用额度",
+    }).dataset.quotaLevel,
+  ).toBe("approval");
+  expect(
+    screen.getByRole<HTMLProgressElement>("progressbar", {
+      name: "Codex · 每周可用额度",
+    }).dataset.quotaLevel,
+  ).toBe("error");
+  // Card title inside remote tab strips redundant host suffix
+  expect(screen.getByText("Antigravity")).toBeTruthy();
+  expect(screen.getByText("Codex")).toBeTruthy();
+  expect(screen.queryByText("Antigravity · ubuntu-dev")).toBeNull();
+
+  // Switching back and forth within 4s debounce does not re-query either tab
+  await act(async () => {
+    fireEvent.click(screen.getByRole("tab", { name: "本机" }));
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("tab", { name: "ubuntu-dev" }));
+  });
+  expect(usageSpy).toHaveBeenCalledTimes(4);
+
+  // Manual refresh button refreshes ONLY the currently active remote tab
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "刷新账号额度" }));
+  });
+  expect(usageSpy.mock.calls.slice(4).map(([id]) => id)).toEqual([
+    "ssh:host-1:agy",
+    "ssh:host-1:codex",
+  ]);
 });

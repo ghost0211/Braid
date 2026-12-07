@@ -1,8 +1,9 @@
 import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
 import { Gauge, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import {
   canQueryUsage,
@@ -10,6 +11,8 @@ import {
   useManualProviderUsageRefresh,
 } from "./useProviderUsageRefresh";
 import "./usage.css";
+
+const LOCAL_TAB_KEY = "local";
 
 const providerStatuses = {
   ready: "就绪",
@@ -29,10 +32,42 @@ const timeFormat = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
-function quotaLevel(percent: number) {
-  if (percent >= 95) return "error";
-  if (percent >= 80) return "approval";
+/** Converts protocol `usedPercent` into remaining available percentage rounded to 0.1%. */
+export function computeAvailablePercent(usedPercent: number): number {
+  return Math.round(Math.min(100, Math.max(0, 100 - usedPercent)) * 10) / 10;
+}
+
+/** Maps remaining available quota percentage to alert severity (`<=5%` error, `<=20%` approval). */
+export function availableQuotaLevel(availablePercent: number) {
+  if (availablePercent <= 5) return "error";
+  if (availablePercent <= 20) return "approval";
   return undefined;
+}
+
+function parseRemoteHostId(providerId: string): string | null {
+  if (!providerId.startsWith("ssh:")) return null;
+  const rest = providerId.slice(4);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  return rest.slice(0, sep);
+}
+
+function extractHostSuffix(displayName: string): string | null {
+  const parts = displayName.split("·");
+  if (parts.length < 2) return null;
+  const suffix = parts.slice(1).join("·").trim();
+  return suffix.length > 0 ? suffix : null;
+}
+
+function stripHostSuffix(provider: ProviderInfo): string {
+  const raw = provider.displayName.trim();
+  if (raw.includes("·")) {
+    const head = raw.split("·")[0]?.trim();
+    if (head) return head;
+  }
+  if (provider.id.endsWith(":agy")) return "Antigravity";
+  if (provider.id.endsWith(":codex")) return "Codex";
+  return raw || provider.id;
 }
 
 function resetCountdown(resetsAt: number, now: number) {
@@ -49,31 +84,66 @@ function resetCountdown(resetsAt: number, now: number) {
   return `${parts.join(" ")}后重置`;
 }
 
-function maxProviderUsage(usage: ProviderUsage | null | undefined): number {
-  return (usage?.items ?? []).reduce(
-    (max, item) => Math.max(max, item.usedPercent ?? 0),
-    0,
-  );
+function minAvailableQuota(
+  usage: ProviderUsage | null | undefined,
+): number | null {
+  const values = (usage?.items ?? [])
+    .map((item) => item.usedPercent)
+    .filter((value): value is number => value !== null)
+    .map(computeAvailablePercent);
+  if (values.length === 0) return null;
+  return Math.min(...values);
+}
+
+interface HostQuotaTab {
+  key: string;
+  label: string;
+  isRemote: boolean;
+  providers: ProviderInfo[];
+}
+
+function sortTabProviders(
+  list: readonly ProviderInfo[],
+  usageByProvider: Record<string, ProviderUsage | null>,
+): ProviderInfo[] {
+  return [...list].sort((a, b) => {
+    const aHas =
+      (usageByProvider[a.id]?.items.length ?? 0) > 0
+        ? 2
+        : a.status === "ready"
+          ? 1
+          : 0;
+    const bHas =
+      (usageByProvider[b.id]?.items.length ?? 0) > 0
+        ? 2
+        : b.status === "ready"
+          ? 1
+          : 0;
+    return bHas - aHas;
+  });
 }
 
 function QuotaCard({
   provider,
+  displayName,
   usage,
   now,
 }: {
   provider: ProviderInfo;
+  displayName?: string;
   usage: ProviderUsage | null | undefined;
   now: number;
 }) {
   const items = usage?.items ?? [];
   const isReady = provider.status === "ready";
   const hasSnapshot = usage !== undefined;
+  const title = displayName ?? (provider.displayName || provider.id);
 
   return (
     <div className="provider-usage-card">
       <div className="provider-usage-head">
         <ProviderDot provider={provider.id} muted={!isReady} />
-        <strong>{provider.displayName || provider.id}</strong>
+        <strong title={title}>{title}</strong>
         <span className="provider-usage-status">
           {providerStatuses[provider.status]}
           {provider.version && ` · ${provider.version}`}
@@ -85,28 +155,36 @@ function QuotaCard({
       {items.length > 0 && (
         <div className="provider-quota-items">
           {items.map((item) => {
-            const percent = item.usedPercent;
+            const usedPercent = item.usedPercent;
+            const available =
+              usedPercent !== null
+                ? computeAvailablePercent(usedPercent)
+                : null;
+            const level =
+              available !== null ? availableQuotaLevel(available) : undefined;
             return (
               <div className="provider-quota" key={item.label}>
                 <div className="provider-quota-heading">
-                  <span className="provider-quota-label">{item.label}</span>
-                  {percent !== null ? (
+                  <span className="provider-quota-label" title={item.label}>
+                    {item.label}
+                  </span>
+                  {available !== null ? (
                     <span
                       className="provider-quota-pct"
-                      data-quota-level={quotaLevel(percent)}
+                      data-quota-level={level}
                     >
-                      已用 {percentFormat.format(percent)}%
+                      可用 {percentFormat.format(available)}%
                     </span>
                   ) : item.detail ? (
                     <span className="provider-quota-value">{item.detail}</span>
                   ) : null}
                 </div>
-                {percent !== null && (
+                {available !== null && (
                   <progress
-                    aria-label={`${item.label}已用额度`}
+                    aria-label={`${item.label}可用额度`}
                     max={100}
-                    value={percent}
-                    data-quota-level={quotaLevel(percent)}
+                    value={available}
+                    data-quota-level={level}
                   />
                 )}
                 {item.resetsAt !== null && (
@@ -138,35 +216,115 @@ const OPEN_AUTO_REFRESH_DEBOUNCE_MS = 4_000;
 
 /**
  * Click-to-open account quota mounted at the bottom of the left 48px icon rail.
- * Automatically refreshes once when the user opens the popover (with a short debounce),
- * never triggers background polling, and keeps a manual refresh button inside the popover.
+ * Splits enabled providers into a local tab and per-SSH-host tabs, refreshes only
+ * the active tab on demand with a short per-tab debounce, never polls in background,
+ * and presents remaining available quota percentages.
  */
 export function AccountQuotaRing() {
   const providers = useProvidersStore((state) => state.providers);
+  const sshHosts = useSshHostsStore((state) => state.hosts);
   const configs = useProviderConfigsStore((state) => state.configs);
   const usageByProvider = useProvidersStore((state) => state.usage);
-  const { refreshing, lastRefreshedAt, refreshAll } =
-    useManualProviderUsageRefresh();
+  const {
+    isScopeRefreshing,
+    lastRefreshedAt,
+    lastRefreshedAtByScope,
+    refreshFor,
+  } = useManualProviderUsageRefresh();
   const [open, setOpen] = useState(false);
+  const [activeTabKey, setActiveTabKey] = useState(LOCAL_TAB_KEY);
   const [now, setNow] = useState(Date.now);
-  const lastRefreshStartedAtRef = useRef<number | null>(null);
+  const lastRefreshStartedByTabRef = useRef<Record<string, number>>({});
 
-  const enabledProviders = providers.filter((provider) =>
-    isQuotaProviderEnabled(provider, configs[provider.id]),
+  const enabledProviders = useMemo(
+    () =>
+      providers.filter((provider) =>
+        isQuotaProviderEnabled(provider, configs[provider.id]),
+      ),
+    [providers, configs],
   );
-  const fetchedEntries = enabledProviders
+
+  const tabs = useMemo<HostQuotaTab[]>(() => {
+    const localProviders: ProviderInfo[] = [];
+    const remoteByHost = new Map<string, ProviderInfo[]>();
+    const encounterOrder: string[] = [];
+
+    for (const provider of enabledProviders) {
+      const hostId = parseRemoteHostId(provider.id);
+      if (hostId === null) {
+        localProviders.push(provider);
+      } else {
+        const list = remoteByHost.get(hostId);
+        if (list) {
+          list.push(provider);
+        } else {
+          remoteByHost.set(hostId, [provider]);
+          encounterOrder.push(hostId);
+        }
+      }
+    }
+
+    const hostNameById = new Map(
+      sshHosts
+        .filter((host) => host.name.trim().length > 0)
+        .map((host) => [host.id, host.name.trim()]),
+    );
+    const orderedHostIds: string[] = [];
+    for (const host of sshHosts) {
+      if (remoteByHost.has(host.id)) orderedHostIds.push(host.id);
+    }
+    for (const hostId of encounterOrder) {
+      if (!orderedHostIds.includes(hostId)) orderedHostIds.push(hostId);
+    }
+
+    const remoteTabs: HostQuotaTab[] = orderedHostIds.map((hostId) => {
+      const hostProviders = remoteByHost.get(hostId) ?? [];
+      const fallbackName = hostProviders
+        .map((provider) => extractHostSuffix(provider.displayName))
+        .find((value): value is string => value !== null);
+      return {
+        key: `ssh:${hostId}`,
+        label: hostNameById.get(hostId) ?? fallbackName ?? hostId,
+        isRemote: true,
+        providers: sortTabProviders(hostProviders, usageByProvider),
+      };
+    });
+
+    return [
+      {
+        key: LOCAL_TAB_KEY,
+        label: "本机",
+        isRemote: false,
+        providers: sortTabProviders(localProviders, usageByProvider),
+      },
+      ...remoteTabs,
+    ];
+  }, [enabledProviders, sshHosts, usageByProvider]);
+
+  const activeTab = useMemo(
+    () => tabs.find((tab) => tab.key === activeTabKey) ?? tabs[0],
+    [tabs, activeTabKey],
+  );
+  const hasRemoteTabs = tabs.length > 1;
+
+  const activeRefreshing = isScopeRefreshing(activeTab.key);
+  const activeScopeLastRefreshedAt =
+    lastRefreshedAtByScope[activeTab.key] ?? lastRefreshedAt;
+
+  const activeFetchedEntries = activeTab.providers
     .map(({ id }) => usageByProvider[id])
     .filter((entry) => entry !== undefined);
-  const hasAnyFetched = fetchedEntries.length > 0 || lastRefreshedAt !== null;
-  const hasAnyItems = fetchedEntries.some(
+  const hasTabFetched =
+    activeFetchedEntries.length > 0 || activeScopeLastRefreshedAt !== null;
+  const hasAnyItems = activeFetchedEntries.some(
     (entry) => (entry?.items.length ?? 0) > 0,
   );
-  const latestFetchedAt = fetchedEntries.reduce<number | null>(
+  const latestFetchedAt = activeFetchedEntries.reduce<number | null>(
     (latest, cur) => {
       if (!cur) return latest;
       return latest === null || cur.fetchedAt > latest ? cur.fetchedAt : latest;
     },
-    lastRefreshedAt,
+    activeScopeLastRefreshedAt,
   );
 
   useEffect(() => {
@@ -176,41 +334,44 @@ export function AccountQuotaRing() {
     return () => window.clearInterval(timer);
   }, [open, hasAnyItems]);
 
-  const visibleProviders = enabledProviders.sort((a, b) => {
-    const aHas =
-      (usageByProvider[a.id]?.items.length ?? 0) > 0
-        ? 2
-        : a.status === "ready"
-          ? 1
-          : 0;
-    const bHas =
-      (usageByProvider[b.id]?.items.length ?? 0) > 0
-        ? 2
-        : b.status === "ready"
-          ? 1
-          : 0;
-    return bHas - aHas;
-  });
+  const hasReadyQueryable = activeTab.providers.some(canQueryUsage);
 
-  const hasReadyQueryable = visibleProviders.some(canQueryUsage);
-
-  function handleOpenChange(nextOpen: boolean) {
-    setOpen(nextOpen);
-    if (!nextOpen || refreshing || !hasReadyQueryable) return;
+  function maybeAutoRefreshTab(tab: HostQuotaTab) {
+    const queryableIds = tab.providers
+      .filter(canQueryUsage)
+      .map((provider) => provider.id);
+    if (queryableIds.length === 0 || isScopeRefreshing(tab.key)) return;
     const nowMs = Date.now();
     const lastAt = Math.max(
-      lastRefreshStartedAtRef.current ?? Number.NEGATIVE_INFINITY,
+      lastRefreshStartedByTabRef.current[tab.key] ?? Number.NEGATIVE_INFINITY,
+      lastRefreshedAtByScope[tab.key] ?? Number.NEGATIVE_INFINITY,
       lastRefreshedAt ?? Number.NEGATIVE_INFINITY,
     );
     if (nowMs - lastAt < OPEN_AUTO_REFRESH_DEBOUNCE_MS) return;
-    lastRefreshStartedAtRef.current = nowMs;
-    void refreshAll();
+    lastRefreshStartedByTabRef.current[tab.key] = nowMs;
+    void refreshFor(queryableIds, tab.key);
+  }
+
+  function handleOpenChange(nextOpen: boolean) {
+    setOpen(nextOpen);
+    if (!nextOpen) return;
+    const localTab = tabs[0];
+    setActiveTabKey(localTab.key);
+    maybeAutoRefreshTab(localTab);
+  }
+
+  function handleSelectTab(tab: HostQuotaTab) {
+    setActiveTabKey(tab.key);
+    maybeAutoRefreshTab(tab);
   }
 
   function handleManualRefresh() {
-    if (refreshing || !hasReadyQueryable) return;
-    lastRefreshStartedAtRef.current = Date.now();
-    void refreshAll();
+    const queryableIds = activeTab.providers
+      .filter(canQueryUsage)
+      .map((provider) => provider.id);
+    if (activeRefreshing || queryableIds.length === 0) return;
+    lastRefreshStartedByTabRef.current[activeTab.key] = Date.now();
+    void refreshFor(queryableIds, activeTab.key);
   }
 
   return (
@@ -240,7 +401,7 @@ export function AccountQuotaRing() {
             <span className="account-quota-updated">
               {latestFetchedAt !== null
                 ? `${timeFormat.format(latestFetchedAt)} 更新`
-                : refreshing
+                : activeRefreshing
                   ? "刷新中…"
                   : "点开自动刷新"}
             </span>
@@ -249,36 +410,63 @@ export function AccountQuotaRing() {
             type="button"
             className="account-quota-refresh"
             aria-label="刷新账号额度"
-            disabled={refreshing || !hasReadyQueryable}
+            disabled={activeRefreshing || !hasReadyQueryable}
             onClick={handleManualRefresh}
           >
             <RefreshCw
               size={12}
-              className={refreshing ? "account-quota-spin" : undefined}
+              className={activeRefreshing ? "account-quota-spin" : undefined}
               aria-hidden="true"
             />
-            <span>{refreshing ? "刷新中…" : "刷新"}</span>
+            <span>{activeRefreshing ? "刷新中…" : "刷新"}</span>
           </button>
         </div>
 
-        {visibleProviders.length === 0 ? (
+        {hasRemoteTabs && (
+          <div
+            className="account-quota-tabs"
+            role="tablist"
+            aria-label="主机环境"
+          >
+            {tabs.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={tab.key === activeTab.key}
+                className="account-quota-tab"
+                title={tab.label}
+                onClick={() => handleSelectTab(tab)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {enabledProviders.length === 0 ? (
           <div className="account-quota-empty">
             {providers.length > 0
               ? "所有 Provider 均已停用"
               : "暂无 Provider 状态信息"}
           </div>
-        ) : !hasAnyFetched ? (
+        ) : activeTab.providers.length === 0 ? (
           <div className="account-quota-empty">
-            {refreshing
-              ? "正在查询各厂商最新额度…"
-              : "点击刷新以查看各厂商最新额度"}
+            当前环境暂无已启用的 Provider
+          </div>
+        ) : !hasTabFetched ? (
+          <div className="account-quota-empty">
+            {activeRefreshing ? "正在查询最新额度…" : "点击刷新以查看最新额度"}
           </div>
         ) : (
           <div className="provider-usage-list">
-            {visibleProviders.map((provider) => (
+            {activeTab.providers.map((provider) => (
               <QuotaCard
                 key={provider.id}
                 provider={provider}
+                displayName={
+                  activeTab.isRemote ? stripHostSuffix(provider) : undefined
+                }
                 usage={usageByProvider[provider.id]}
                 now={now}
               />
@@ -298,15 +486,16 @@ export function ProviderUsageIndicator({
 }) {
   const usage = useProvidersStore((state) => state.usage[provider.id]);
   const [now] = useState(Date.now);
-  const maxUsed = maxProviderUsage(usage);
-  const level = quotaLevel(maxUsed);
+  const minAvailable = minAvailableQuota(usage);
+  const level =
+    minAvailable !== null ? availableQuotaLevel(minAvailable) : undefined;
   const name = provider.displayName || provider.id;
   const status = providerStatuses[provider.status];
   const warning =
     level === "error"
-      ? " · 配额已达 95%"
+      ? " · 可用额度不足 5%"
       : level === "approval"
-        ? " · 配额已达 80%"
+        ? " · 可用额度不足 20%"
         : "";
 
   return (

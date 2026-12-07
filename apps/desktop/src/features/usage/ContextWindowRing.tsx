@@ -1,9 +1,32 @@
 import { Popover } from "../../components/ui";
+import { useTasksStore } from "../../stores/tasks";
 import { useTaskContext } from "../../stores/transcript";
 import "./usage.css";
 
 const RING_RADIUS = 5.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/** Effective context window ceiling for Antigravity (`agy` and `ssh:*:agy`) sessions. */
+export const AGY_EFFECTIVE_CONTEXT_WINDOW = 512_000;
+
+/** Returns true for local `agy` and SSH remote `ssh:<host>:agy` providers. */
+export function isAgyProvider(provider: string | null | undefined): boolean {
+  return (
+    typeof provider === "string" &&
+    (provider === "agy" || provider.endsWith(":agy"))
+  );
+}
+
+/** Caps historical `agy` context window sizes above 512K to match effective capacity. */
+export function normalizeContextWindow(
+  contextWindow: number,
+  provider: string | null | undefined,
+): number {
+  if (isAgyProvider(provider) && contextWindow > AGY_EFFECTIVE_CONTEXT_WINDOW) {
+    return AGY_EFFECTIVE_CONTEXT_WINDOW;
+  }
+  return contextWindow;
+}
 
 export type ContextOccupancyLevel = "empty" | "normal" | "warning" | "danger";
 
@@ -56,10 +79,15 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
     totalOutput,
     totalReasoning,
   } = useTaskContext(taskId);
+  const taskProvider = useTasksStore((state) =>
+    taskId ? state.tasks.find((item) => item.id === taskId)?.provider : null,
+  );
 
   const hasWindow = contextWindow !== null && contextWindow.contextWindow > 0;
   const used = hasWindow ? Math.max(0, contextWindow.usedTokens) : 0;
-  const windowSize = hasWindow ? contextWindow.contextWindow : 0;
+  const windowSize = hasWindow
+    ? normalizeContextWindow(contextWindow.contextWindow, taskProvider)
+    : 0;
   const rawPct = hasWindow ? Math.min(100, (used / windowSize) * 100) : null;
   const level = contextOccupancyLevel(rawPct);
 
