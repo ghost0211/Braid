@@ -228,15 +228,20 @@ export function Sidebar() {
   const removeLabel = isProjectSelection ? "移除" : "删除";
   const confirmProject = confirmation?.kind === "workspace";
   const confirmCount = confirmation?.ids.size ?? 0;
-  const activeInConfirmation =
-    confirmation &&
-    tasks.some(
-      (task) =>
-        confirmation.ids.has(confirmProject ? task.workspaceId : task.id) &&
-        (task.status === "running" ||
-          task.status === "awaitingApproval" ||
-          task.status === "starting"),
-    );
+  const affectedTasks = confirmation
+    ? tasks.filter((task) =>
+        confirmation.ids.has(confirmProject ? task.workspaceId : task.id),
+      )
+    : [];
+  const activeInConfirmation = affectedTasks.some(
+    ({ status }) =>
+      status === "running" ||
+      status === "awaitingApproval" ||
+      status === "starting",
+  );
+  const worktreeInConfirmation = affectedTasks.some(
+    ({ worktree }) => worktree !== null,
+  );
 
   function activateRow(
     kind: SidebarSelection["kind"],
@@ -538,9 +543,11 @@ export function Sidebar() {
           </Dialog.Title>
           <Dialog.Description>
             {confirmProject
-              ? `仅从 Braid 移除这 ${confirmCount} 个项目记录及其关联任务，不会删除硬盘上的文件。`
+              ? `从 Braid 移除这 ${confirmCount} 个项目记录及其关联任务。硬盘上的项目目录及其文件会保留。`
               : `将删除这 ${confirmCount} 个会话。此操作无法撤销。`}
             {activeInConfirmation && " 其中运行中或待审批的会话将一并终止。"}
+            {worktreeInConfirmation &&
+              " 关联任务的独立 Git Worktree 将被清理，其中的未提交改动可能丢失。"}
           </Dialog.Description>
           <div className="dialog-actions">
             <Dialog.Close asChild>

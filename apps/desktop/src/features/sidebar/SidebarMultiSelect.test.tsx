@@ -38,7 +38,15 @@ const tasks: Task[] = ["第一", "第二", "第三", "第四"].map((title, index
   approvalPolicy: "ask",
   status: index === 0 ? "running" : "idle",
   unread: false,
-  worktree: null,
+  worktree:
+    index === 0
+      ? {
+          path: "D:/worktrees/alpha",
+          branch: "braid/alpha",
+          baseBranch: "main",
+          baseCommit: "abc",
+        }
+      : null,
   providerSessionId: null,
   diffStats: { files: 0, additions: 0, deletions: 0 },
   pinned: false,
@@ -210,7 +218,8 @@ test("project selection replaces task selection, supports Cmd and Shift, and rem
   const dialog = within(
     await screen.findByRole("dialog", { name: "移除 2 个项目" }),
   );
-  expect(dialog.getByText(/不会删除硬盘上的文件/)).toBeTruthy();
+  expect(dialog.getByText(/硬盘上的项目目录及其文件会保留/)).toBeTruthy();
+  expect(dialog.getByText(/独立 Git Worktree 将被清理/)).toBeTruthy();
   expect(removeWorkspace).not.toHaveBeenCalled();
   fireEvent.click(dialog.getByRole("button", { name: "确认移除" }));
   await waitFor(() =>
