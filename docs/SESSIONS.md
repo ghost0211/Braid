@@ -18,7 +18,7 @@
 | W5-D | 1 | WP-37 | WP-36 已合并（已完成） |
 | W5-E | 1 | WP-38 | WP-37 已合并（已完成） |
 | W5-F | 1 | WP-39 | WP-38 已合并（已完成，`v0.1.0-alpha.1` 已发布） |
-| W6-A | 2 | WP-44、WP-45 | `v0.1.0-alpha.1` 实测反馈打磨（两包文件边界完全隔离，可并行开） |
+| W6-A | 3 | WP-44、WP-45、WP-47 | `v0.1.0-alpha.1` 实测反馈打磨（三包文件边界完全隔离，可并行开） |
 | W6-B | 1 | WP-46 | WP-44、WP-45 已合并（SSH 远程 Agent 与完整远程工作区，首批支持 agy / codex） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
@@ -68,6 +68,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-44 | `d:\proj\Braid-wp44` | `wp/44-quota-settings-polish` |
 | WP-45 | `d:\proj\Braid-wp45` | `wp/45-slash-commands-and-branches` |
 | WP-46 | `d:\proj\Braid-wp46` | `wp/46-ssh-remote-agents` |
+| WP-47 | `d:\proj\Braid-wp47` | `wp/47-titlebar-shell-updater` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -818,4 +819,27 @@ WP-44 与 WP-45 文件边界已严格切开，可同时开两个会话并行开�
 - codex list_commands 合并原生内置命令（/compact、/review、/plan、/default、/goal）与 skills/list，且 CodexSession::prompt 必须真正拦截并调用对应的 app-server RPC（thread/compact/start、review/start、set_mode、thread/goal/set|clear），并补齐 fake_codex 离线集成测试。
 - 新建会话页 NewTaskView 与已有会话页 Composer 均支持 `/` 补全（suggestions.ts 兼容 `[\w:.-]*` 命名空间 skill）。
 - 分支选择器 BranchPicker 对照 docs/ui/ref-branch-picker.png：在新建会话页选中 Git 项目后直接显示当前分支，点击展开可搜索切换本地分支并支持「+ 创建并检出新分支…」，开启 Worktree 时清晰展示基线分支并在 taskCreate 透传 baseBranch；普通 Git 任务顶栏也展示当前分支。
+```
+
+### WP-47 顶部标题栏重构、内框圆角外观与 Tauri 自动更新（工作区 `d:\proj\Braid-wp47`）
+
+```text
+你负责 Braid 项目的工作包 WP-47（顶部标题栏重构、内框圆角外观与 Tauri 应用内自动更新）。
+当前工作区是该工作包专用的 git worktree，分支 wp/47-titlebar-shell-updater，已基于最新 main（v0.1.0-alpha.1）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/tasks/WP-47-titlebar-shell-updater.md，并查看两张视觉参考图：docs/ui/ref-antigravity-shell.jpg（内框圆角壳层）与 docs/ui/ref-titlebar-menu.png（顶部标题栏左侧导航与菜单）。
+2. 查看 apps/desktop/src/app/{Titlebar.tsx, AppShell.tsx}、apps/desktop/src/stores/ui.ts、apps/desktop/src/styles/{shell.css, tokens.css}、apps/desktop/src-tauri/{tauri.conf.json, Cargo.toml, capabilities/main.json, src/main.rs}、.github/workflows/release.yml 与 docs/release.md；顺带只读查看 apps/desktop/src-tauri/src/state.rs 末尾的配置/权限断言单测（切勿修改 state.rs）。
+3. 用几句话复述目标、负责范围、与 WP-44/WP-45 的隔离红线、验收标准和你的实现步骤，然后直接开工，不需要等我确认。
+
+规则：
+- 只改任务卡"负责范围"内的文件；严禁修改 crates/**、packages/protocol-ts/**、docs/contracts/CHANGELOG.md、apps/desktop/src-tauri/src/{state.rs, commands/**}、apps/desktop/src/lib/ipc/**、apps/desktop/src/app/bootstrap.ts、apps/desktop/src/features/{usage, settings, composer, conversation}/** 与 docs/STATUS.md（WP-44 与 WP-45 正在并行开发）。
+- 严禁将任何 minisign 私钥文件写入仓库或提交进 git；本地验证签名打包时请将临时密钥放在系统临时目录，验证完毕立即删除。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含本机 Windows 实测带 version 覆盖与临时密钥的 NSIS + .exe.sig 签名打包验证），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp47-*.png，写 docs/handoff/WP-47.md，最后告诉我分支名、产物验证结果、验收摘要和遗留问题。
+
+补充说明：
+- 标题栏最大化/还原按钮必须监听 Tauri getCurrentWindow().isMaximized() 与 onResized，最大化时切换为 Windows 标准双重叠方框还原图标；左侧放「侧栏切换 + 后退/前进 + 文件/编辑/视图/帮助」四组菜单，每个菜单项绑定真实功能，不放空按钮。
+- 主内容区与右面板改为 Antigravity 风格圆角内框容器，外层标题栏/图标轨/侧栏自然融合在柔和壳层底色上，兼顾浅色与深色主题，所有颜色只用 styles/tokens.css 变量。
+- 自动更新接入 tauri-plugin-updater 与 tauri-plugin-process，更新源同时支持预发布滚动清单（updater-manifest 分支 latest.json）与正式版 /releases/latest/download/latest.json；release.yml 自动注入 tag 的完整 SemVer 版本号、签名生成 .exe.sig 与 latest.json 并推送到 updater-manifest 分支；前端点击重启更新前检查是否有运行中任务并给出明确提醒。
 ```
