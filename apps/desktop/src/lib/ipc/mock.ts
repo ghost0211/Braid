@@ -478,6 +478,79 @@ function computeDiffStats(summaries: FileDiffSummary[]): DiffStats {
   return { files: summaries.length, additions, deletions };
 }
 
+const MOCK_SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAYAAAABtjuPAAABU0lEQVR42u3csQ1AUBCAYWMoVCLRqESvMYBJTGINQxhM/UwgFF4eL1/xD3CXr70r6rYPUqoKSxCAAlACUABKAApACUABKAEoACUABaAEoACUXgFYVk2QUgWgABSAEoACUAJQAErfBNgN0y+6m2NZgyIEIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIICwAAgggAAKQAABBFAAAggggAIQQAABFIAxAcpREoACUAACCCCAAhBAAAEUgAACmD/AcZ+z7mruY4sbgAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACGAeglPRJuQSgAJQAFIASgAJQAlAASgAKQOlJJ+kPS/qmIaLbAAAAAElFTkSuQmCC";
+
+const MOCK_SAMPLE_SVG_TEXT = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="240" viewBox="0 0 480 240">
+  <rect width="480" height="240" rx="12" fill="#161920"/>
+  <rect x="20" y="20" width="130" height="64" rx="8" fill="#212530" stroke="#6e8cff" stroke-width="1.5"/>
+  <text x="85" y="48" text-anchor="middle" fill="#eceef1" font-family="sans-serif" font-size="13" font-weight="600">diffTask()</text>
+  <text x="85" y="68" text-anchor="middle" fill="#9ba3b0" font-family="sans-serif" font-size="11">Added / Modified</text>
+  <rect x="20" y="106" width="130" height="64" rx="8" fill="#212530" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="85" y="134" text-anchor="middle" fill="#eceef1" font-family="sans-serif" font-size="13" font-weight="600">Transcript</text>
+  <text x="85" y="154" text-anchor="middle" fill="#9ba3b0" font-family="sans-serif" font-size="11">Links / Tools / Images</text>
+  <path d="M150 52 L205 110 M150 138 L205 110" stroke="#6d7583" stroke-width="1.5" fill="none"/>
+  <rect x="205" y="74" width="120" height="72" rx="8" fill="#262c3a" stroke="#6e8cff" stroke-width="1.5"/>
+  <text x="265" y="106" text-anchor="middle" fill="#eceef1" font-family="sans-serif" font-size="13" font-weight="600">Artifacts</text>
+  <text x="265" y="126" text-anchor="middle" fill="#9ba3b0" font-family="sans-serif" font-size="11">Dedup &amp; Filter</text>
+  <path d="M325 110 L360 110" stroke="#6d7583" stroke-width="1.5" fill="none"/>
+  <rect x="360" y="52" width="100" height="50" rx="8" fill="#212530" stroke="#373d48"/>
+  <text x="410" y="81" text-anchor="middle" fill="#eceef1" font-family="sans-serif" font-size="12">Markdown</text>
+  <rect x="360" y="118" width="100" height="50" rx="8" fill="#212530" stroke="#373d48"/>
+  <text x="410" y="147" text-anchor="middle" fill="#eceef1" font-family="sans-serif" font-size="12">Image Zoom</text>
+  <text x="240" y="214" text-anchor="middle" fill="#6d7583" font-family="monospace" font-size="11">Braid WP-43 Artifacts Preview Pipeline</text>
+</svg>`;
+
+function encodeAsciiBase64(text: string): string {
+  if (typeof btoa === "function") {
+    return btoa(text);
+  }
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = new TextEncoder().encode(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += alphabet[(n >> 18) & 63];
+    out += alphabet[(n >> 12) & 63];
+    out += i + 1 < bytes.length ? alphabet[(n >> 6) & 63] : "=";
+    out += i + 2 < bytes.length ? alphabet[n & 63] : "=";
+  }
+  return out;
+}
+
+function getMockImageSample(normalizedPath: string): FileReadResult | null {
+  switch (normalizedPath) {
+    case "assets/preview.png":
+    case "docs/handoff/assets/wp43-preview.png":
+      return {
+        binary: true,
+        size: 396,
+        dataBase64: MOCK_SAMPLE_PNG_BASE64,
+        mimeType: "image/png",
+      };
+    case "assets/diagram.svg":
+    case "docs/handoff/assets/wp43-architecture.svg":
+      return {
+        text: MOCK_SAMPLE_SVG_TEXT,
+        binary: false,
+        size: MOCK_SAMPLE_SVG_TEXT.length,
+        dataBase64: encodeAsciiBase64(MOCK_SAMPLE_SVG_TEXT),
+        mimeType: "image/svg+xml",
+      };
+    case "assets/oversized-4k.png":
+      return {
+        binary: true,
+        size: 12 * 1024 * 1024,
+      };
+    default:
+      return null;
+  }
+}
+
 function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
@@ -2555,6 +2628,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const normalized = normalizePath(path);
       const entry = fileContents.get(normalized) ?? fileContents.get(path);
       if (!entry) {
+        const sample = getMockImageSample(normalized);
+        if (sample) {
+          return sample;
+        }
         throw makeError("not_found", `File '${path}' not found`);
       }
       if (entry.binary) {

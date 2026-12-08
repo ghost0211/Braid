@@ -40,7 +40,13 @@ export interface ScheduleDialogInitial {
   effort?: Effort | null;
   approvalPolicy?: ApprovalPolicy;
 }
-export type RightTab = "changes" | "plan" | "files" | "terminal" | "info";
+export type RightTab =
+  | "changes"
+  | "artifacts"
+  | "plan"
+  | "files"
+  | "terminal"
+  | "info";
 export type RightPanelPayload = { path?: string; turnId?: string };
 export type SettingsSection =
   | "general"
