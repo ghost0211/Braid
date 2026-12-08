@@ -181,8 +181,11 @@ fn conpty_round_trip_supports_chinese_resize_and_close() {
 
     #[cfg(windows)]
     {
-        // Switch cmd.exe to UTF-8 (CP65001) so non-CJK Windows CI runners
-        // (default CP437) echo and print Chinese markers losslessly.
+        // Shorten the prompt first (avoids 80-col line wraps on arbitrary CI
+        // %TEMP% lengths), then switch cmd.exe to UTF-8 (CP65001).
+        manager
+            .write(&terminal, "prompt $G\r\n")
+            .expect("shorten cmd prompt");
         manager
             .write(&terminal, "chcp 65001 >nul & echo BRAID_UTF8_READY\r\n")
             .expect("switch cmd codepage to utf-8");
