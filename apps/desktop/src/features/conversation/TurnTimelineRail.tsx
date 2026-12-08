@@ -1,4 +1,5 @@
 import {
+  type MouseEvent,
   useCallback,
   useEffect,
   useId,
@@ -8,8 +9,9 @@ import {
   useState,
 } from "react";
 import {
+  buildTurnTimelineGroups,
+  flattenTurnTimeline,
   formatTurnTime,
-  groupTurnTimeline,
   type TurnAnchor,
 } from "./turn-timeline";
 
@@ -26,21 +28,41 @@ export function TurnTimelineRail({
   onJump: (turn: TurnAnchor) => void;
 }) {
   const [now, setNow] = useState(Date.now);
-  const nodes = useMemo(() => groupTurnTimeline(turns, now), [turns, now]);
+  const groups = useMemo(
+    () => buildTurnTimelineGroups(turns, now),
+    [turns, now],
+  );
+  const [selection, setSelection] = useState<{
+    turnNumber: number;
+    previousActiveTurnNumber: number | undefined;
+  } | null>(null);
+  // Show the destination immediately, then let the conversation drive the rail again.
+  const pendingSelection =
+    selection?.previousActiveTurnNumber === activeTurnNumber;
+  if (selection && !pendingSelection) setSelection(null);
+  const currentTurnNumber =
+    (pendingSelection ? selection?.turnNumber : undefined) ?? activeTurnNumber;
+  const expandedGroupKey = groups.find(({ turns }) =>
+    turns.some(({ turnNumber }) => turnNumber === currentTurnNumber),
+  )?.key;
+  const nodes = useMemo(
+    () => flattenTurnTimeline(groups, expandedGroupKey),
+    [groups, expandedGroupKey],
+  );
   const [openKey, setOpenKey] = useState<string | null>(null);
   const panelId = useId();
   const openNode = nodes.find(({ key }) => key === openKey);
-  const activeNode = nodes.find((node) =>
-    node.kind === "dot"
-      ? node.turn.turnNumber === activeTurnNumber
-      : node.turns.some((turn) => turn.turnNumber === activeTurnNumber),
+  if (openKey && !openNode) setOpenKey(null);
+  const activeNode = nodes.find(
+    (node) => node.kind === "dot" && node.turn.turnNumber === currentTurnNumber,
   );
-  const activeKey = activeNode?.key;
   const rail = useRef<HTMLElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const closeTimer = useRef<number | undefined>(undefined);
+  const focusAfterJump = useRef<string | null>(null);
+  const jumpPointer = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     const midnight = new Date(now);
@@ -63,6 +85,14 @@ export function TurnTimelineRail({
     setOpenKey(key);
   }
 
+  function hover(event: MouseEvent<HTMLButtonElement>, key: string) {
+    const pointer = jumpPointer.current;
+    // Replacing a pill can put a dot under an unmoved pointer.
+    if (pointer?.x === event.clientX && pointer.y === event.clientY) return;
+    jumpPointer.current = null;
+    show(key);
+  }
+
   function close() {
     cancelClose();
     setOpenKey(null);
@@ -73,8 +103,21 @@ export function TurnTimelineRail({
     closeTimer.current = window.setTimeout(close, CLOSE_DELAY_MS);
   }
 
-  function jump(turn: TurnAnchor) {
+  function jump(
+    turn: TurnAnchor,
+    event: MouseEvent<HTMLButtonElement>,
+    moveFocus = false,
+  ) {
     close();
+    if (event.detail > 0) {
+      jumpPointer.current = { x: event.clientX, y: event.clientY };
+    } else if (moveFocus) {
+      focusAfterJump.current = turn.itemId;
+    }
+    setSelection({
+      turnNumber: turn.turnNumber,
+      previousActiveTurnNumber: activeTurnNumber,
+    });
     onJump(turn);
   }
 
@@ -99,8 +142,13 @@ export function TurnTimelineRail({
   }, [openKey]);
 
   useLayoutEffect(() => {
+    const focusKey = focusAfterJump.current;
+    if (focusKey) {
+      buttons.current.get(focusKey)?.focus({ preventScroll: true });
+      focusAfterJump.current = null;
+    }
     const strip = track.current;
-    const button = activeKey ? buttons.current.get(activeKey) : undefined;
+    const button = activeNode && buttons.current.get(activeNode.key);
     if (!strip || !button) return;
     if (button.offsetTop < strip.scrollTop) {
       strip.scrollTop = button.offsetTop;
@@ -111,7 +159,7 @@ export function TurnTimelineRail({
       strip.scrollTop =
         button.offsetTop + button.offsetHeight - strip.clientHeight;
     }
-  }, [activeKey]);
+  }, [activeNode]);
 
   useLayoutEffect(() => {
     if (!openNode) return;
@@ -130,6 +178,9 @@ export function TurnTimelineRail({
       ref={rail}
       className="turn-timeline-rail"
       aria-label="对话轮次快速跳转"
+      onMouseLeave={() => {
+        jumpPointer.current = null;
+      }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) close();
       }}
@@ -152,7 +203,7 @@ export function TurnTimelineRail({
             type="button"
             className="turn-timeline-node"
             data-kind={node.kind}
-            aria-current={node.key === activeKey ? "location" : undefined}
+            aria-current={node === activeNode ? "location" : undefined}
             aria-expanded={
               node.kind === "dayPill" ? node.key === openKey : undefined
             }
@@ -164,19 +215,35 @@ export function TurnTimelineRail({
                 ? panelId
                 : undefined
             }
+            aria-keyshortcuts={
+              node.kind === "dayPill" ? "ArrowRight" : undefined
+            }
             aria-label={
               node.kind === "dot"
                 ? `跳转到第 ${node.turn.turnNumber} 轮`
                 : `${node.title} · ${node.turns.length} 轮`
             }
-            onMouseEnter={() => show(node.key)}
+            onMouseEnter={(event) => hover(event, node.key)}
             onMouseLeave={scheduleClose}
-            onFocus={() => show(node.key)}
+            onMouseMove={(event) => {
+              if (jumpPointer.current) hover(event, node.key);
+            }}
+            onFocus={() => {
+              if (focusAfterJump.current !== node.key) show(node.key);
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.key !== "ArrowRight" ||
+                openNode?.kind !== "dayPill" ||
+                openKey !== node.key
+              )
+                return;
+              event.preventDefault();
+              panel.current?.querySelector("button")?.focus();
+            }}
             onClick={(event) => {
-              if (node.kind === "dot") jump(node.turn);
-              else if (event.detail === 0 && openKey === node.key) {
-                panel.current?.querySelector("button")?.focus();
-              } else show(node.key);
+              if (node.kind === "dot") jump(node.turn, event);
+              else jump(node.turns[0], event, true);
             }}
           >
             <span aria-hidden="true" />
@@ -228,12 +295,7 @@ export function TurnTimelineRail({
                     key={turn.itemId}
                     type="button"
                     aria-label={`${formatTurnTime(turn.ts)} ${turn.userText}`}
-                    aria-current={
-                      turn.turnNumber === activeTurnNumber
-                        ? "location"
-                        : undefined
-                    }
-                    onClick={() => jump(turn)}
+                    onClick={(event) => jump(turn, event, true)}
                   >
                     <span>{formatTurnTime(turn.ts)}</span>
                     <span title={turn.userText}>{turn.userText}</span>
