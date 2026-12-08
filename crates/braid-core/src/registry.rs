@@ -199,7 +199,11 @@ impl ProviderRegistry {
             return Ok(cached);
         }
 
-        let models = provider.list_models().await;
+        let models = if refresh {
+            provider.list_models_fresh().await
+        } else {
+            provider.list_models().await
+        };
         let disabled = self.disabled.read();
         if disabled.contains(provider_id) {
             return Ok(Vec::new());
@@ -400,5 +404,168 @@ fn normalize_cwd_cache_key(provider_id: &str, cwd: Option<&Path>) -> String {
             }
         }
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    use async_trait::async_trait;
+    use braid_protocol::Effort;
+
+    use super::*;
+    use crate::provider::{EventSink, ProviderSession, SessionSpec};
+
+    struct CacheAwareProvider {
+        cached_calls: AtomicUsize,
+        fresh_calls: AtomicUsize,
+        cached_models: RwLock<Vec<ModelInfo>>,
+        fresh_models: RwLock<Vec<ModelInfo>>,
+        fail_fresh: AtomicBool,
+    }
+
+    impl CacheAwareProvider {
+        fn new(initial: Vec<ModelInfo>, fresh: Vec<ModelInfo>) -> Self {
+            Self {
+                cached_calls: AtomicUsize::new(0),
+                fresh_calls: AtomicUsize::new(0),
+                cached_models: RwLock::new(initial),
+                fresh_models: RwLock::new(fresh),
+                fail_fresh: AtomicBool::new(false),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Provider for CacheAwareProvider {
+        fn id(&self) -> ProviderId {
+            "test-provider".into()
+        }
+
+        fn display_name(&self) -> &str {
+            "Test Provider"
+        }
+
+        async fn probe(&self) -> ProviderInfo {
+            ProviderInfo {
+                id: self.id(),
+                display_name: self.display_name().into(),
+                status: ProviderStatus::Ready,
+                version: Some("1.0.0".into()),
+                executable: None,
+                capabilities: ProviderCapabilities {
+                    load_session: false,
+                    set_model: true,
+                    set_mode: false,
+                    images: false,
+                    slash_commands: false,
+                    plan: false,
+                    usage: false,
+                },
+                status_detail: None,
+            }
+        }
+
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            self.cached_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(self.cached_models.read().clone())
+        }
+
+        async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+            self.fresh_calls.fetch_add(1, Ordering::Relaxed);
+            if self.fail_fresh.load(Ordering::Relaxed) {
+                return Err(BraidError::new(
+                    BraidError::PROVIDER_UNAVAILABLE,
+                    "fresh model fetch failed",
+                ));
+            }
+            let latest = self.fresh_models.read().clone();
+            *self.cached_models.write() = latest.clone();
+            Ok(latest)
+        }
+
+        async fn usage(&self) -> Result<Option<ProviderUsage>> {
+            Ok(None)
+        }
+
+        async fn start(
+            &self,
+            _spec: SessionSpec,
+            _sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            Err(BraidError::not_implemented("start"))
+        }
+
+        async fn resume(
+            &self,
+            _spec: SessionSpec,
+            _provider_session_id: &str,
+            _sink: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            Err(BraidError::not_implemented("resume"))
+        }
+    }
+
+    fn sample_model(id: &str, is_default: bool) -> ModelInfo {
+        ModelInfo {
+            id: id.into(),
+            display_name: id.into(),
+            efforts: vec![Effort::Medium],
+            is_default,
+        }
+    }
+
+    #[tokio::test]
+    async fn list_models_refresh_bypasses_registry_and_provider_cache() {
+        let (tx, _rx) = broadcast::channel(16);
+        let registry = ProviderRegistry::new(tx);
+        let provider = Arc::new(CacheAwareProvider::new(
+            vec![sample_model("model-v1", true)],
+            vec![
+                sample_model("model-v2-a", true),
+                sample_model("model-v2-b", false),
+            ],
+        ));
+        registry.register(provider.clone());
+
+        // First non-refresh call populates registry cache via `list_models`.
+        let first = registry.list_models("test-provider", false).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].id, "model-v1");
+        assert_eq!(provider.cached_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.fresh_calls.load(Ordering::Relaxed), 0);
+
+        // Second non-refresh call hits registry cache without invoking provider again.
+        let cached = registry.list_models("test-provider", false).await.unwrap();
+        assert_eq!(cached[0].id, "model-v1");
+        assert_eq!(provider.cached_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.fresh_calls.load(Ordering::Relaxed), 0);
+
+        // `refresh = true` must call `list_models_fresh` and overwrite registry cache.
+        let refreshed = registry.list_models("test-provider", true).await.unwrap();
+        assert_eq!(refreshed.len(), 2);
+        assert_eq!(refreshed[0].id, "model-v2-a");
+        assert_eq!(refreshed[1].id, "model-v2-b");
+        assert_eq!(provider.cached_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.fresh_calls.load(Ordering::Relaxed), 1);
+
+        // Subsequent non-refresh call serves the updated registry cache.
+        let after = registry.list_models("test-provider", false).await.unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].id, "model-v2-a");
+        assert_eq!(provider.cached_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.fresh_calls.load(Ordering::Relaxed), 1);
+
+        // Failed refresh surfaces error without wiping the previous registry cache.
+        provider.fail_fresh.store(true, Ordering::Relaxed);
+        let err = registry
+            .list_models("test-provider", true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, BraidError::PROVIDER_UNAVAILABLE);
+        let preserved = registry.list_models("test-provider", false).await.unwrap();
+        assert_eq!(preserved.len(), 2);
+        assert_eq!(preserved[0].id, "model-v2-a");
     }
 }

@@ -5,6 +5,7 @@
 //! All metadata queries pass `--mode rpc --no-session` so `~/.pi/agent/sessions`
 //! is never polluted by probe/model/command checks.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,17 +21,21 @@ use tokio::process::Command;
 use tracing::debug;
 
 use crate::launch::{PiConfig, build_probe_spawn_options, resolve_spawn_target};
-use crate::models::{convert_pi_commands, convert_pi_models};
+use crate::models::{convert_pi_commands, convert_pi_models, encode_model_id};
 use crate::raw_log::RawLogWriter;
 use crate::transport::{PiTransport, PiTransportHandler};
 use crate::types::{
-    PiAvailableModelsData, PiCommandsData, PiExtensionUiRequest, PiModel, PiStateData,
+    PiAvailableModelsData, PiCommandsData, PiCycleModelData, PiExtensionUiRequest, PiModel,
+    PiStateData,
 };
 use crate::{DISPLAY_NAME, PROVIDER_ID};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_RPC_TIMEOUT: Duration = Duration::from_secs(25);
 const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+const REFRESH_SETTLE_INITIAL_WAIT: Duration = Duration::from_millis(650);
+const REFRESH_SETTLE_RETRY_WAIT: Duration = Duration::from_millis(400);
+const REFRESH_SETTLE_MAX_WAIT: Duration = Duration::from_millis(1500);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -230,7 +235,7 @@ pub async fn probe_pi(config: &PiConfig) -> ProbeOutcome {
         }
     };
 
-    match query_models_via_rpc(&executable, config, &std::env::temp_dir()).await {
+    match query_models_via_rpc(&executable, config, &std::env::temp_dir(), false).await {
         Ok((models, raw_models)) if !models.is_empty() => ProbeOutcome {
             info: build_provider_info(ProviderStatus::Ready, version, Some(exe_str), None),
             models: Some(models),
@@ -259,10 +264,23 @@ pub async fn probe_pi(config: &PiConfig) -> ProbeOutcome {
 
 /// Fetches available models via a short-lived `pi --mode rpc --no-session` process.
 pub async fn fetch_pi_models(config: &PiConfig) -> Result<(Vec<ModelInfo>, Vec<PiModel>)> {
+    fetch_pi_models_with_refresh(config, false).await
+}
+
+/// Fetches fresh available models via `pi --mode rpc --no-session`, allowing a brief
+/// settle window so asynchronous dynamic model extensions finish populating.
+pub async fn fetch_pi_models_fresh(config: &PiConfig) -> Result<(Vec<ModelInfo>, Vec<PiModel>)> {
+    fetch_pi_models_with_refresh(config, true).await
+}
+
+async fn fetch_pi_models_with_refresh(
+    config: &PiConfig,
+    refresh: bool,
+) -> Result<(Vec<ModelInfo>, Vec<PiModel>)> {
     let executable = config
         .resolved_executable()
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
-    query_models_via_rpc(&executable, config, &std::env::temp_dir()).await
+    query_models_via_rpc(&executable, config, &std::env::temp_dir(), refresh).await
 }
 
 /// Fetches available slash commands in `cwd` via a short-lived `pi --mode rpc --no-session` process.
@@ -294,13 +312,193 @@ pub async fn fetch_pi_commands(config: &PiConfig, cwd: Option<&Path>) -> Result<
     result
 }
 
+async fn fetch_available_models(transport: &PiTransport) -> Result<Vec<PiModel>> {
+    let models_data = transport
+        .request("get_available_models", Map::new(), Some(PROBE_RPC_TIMEOUT))
+        .await
+        .map_err(BraidError::from)?;
+    let available: PiAvailableModelsData = match models_data {
+        Some(v) => serde_json::from_value(v).map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("解析 Pi `get_available_models` 响应失败：{err}"),
+            )
+        })?,
+        None => PiAvailableModelsData::default(),
+    };
+    Ok(available.models)
+}
+
+async fn fetch_available_models_with_settle(
+    transport: &PiTransport,
+    refresh: bool,
+) -> Result<Vec<PiModel>> {
+    let mut models = fetch_available_models(transport).await?;
+    if !refresh {
+        return Ok(models);
+    }
+
+    let deadline = tokio::time::Instant::now() + REFRESH_SETTLE_MAX_WAIT;
+    let mut delay = REFRESH_SETTLE_INITIAL_WAIT;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        tokio::time::sleep(delay.min(remaining)).await;
+
+        let next = match fetch_available_models(transport).await {
+            Ok(next) => next,
+            Err(err) => {
+                debug!(
+                    error = %err,
+                    "Pi refresh settle re-poll failed; keeping previous model snapshot"
+                );
+                break;
+            }
+        };
+
+        if next == models && !next.is_empty() {
+            break;
+        }
+        models = next;
+        delay = REFRESH_SETTLE_RETRY_WAIT;
+    }
+
+    Ok(models)
+}
+
+/// Probes Pi's active `enabledModels` scope using `cycle_model` on the ephemeral
+/// `--no-session` RPC process (zero credential-file access, zero disk mutation).
+///
+/// Returns `Some(scoped_models)` when Pi enforces a model scope (`isScoped == true`,
+/// or a single-model scope where `cycle_model` returns `null` while `raw_models.len() > 1`),
+/// or `None` to fall back to the full `raw_models` catalog.
+async fn detect_scoped_models(
+    transport: &PiTransport,
+    raw_models: &[PiModel],
+    current_model: Option<&PiModel>,
+) -> Option<Vec<PiModel>> {
+    if raw_models.len() <= 1 {
+        return None;
+    }
+
+    let first_resp = match transport
+        .request("cycle_model", Map::new(), Some(PROBE_RPC_TIMEOUT))
+        .await
+    {
+        Ok(val) => val,
+        Err(err) => {
+            debug!(
+                error = %err,
+                "Pi `cycle_model` unavailable during probe; falling back to full model list"
+            );
+            return None;
+        }
+    };
+
+    // Per Pi RPC docs, `cycle_model` returns `data: null` when only 1 model is in the cycle.
+    // Because `raw_models.len() > 1`, a `null` response indicates a 1-model `enabledModels` scope.
+    if matches!(first_resp, None | Some(Value::Null)) {
+        let current = current_model.filter(|m| !m.id.trim().is_empty())?;
+        let current_id = encode_model_id(&current.provider, &current.id);
+        if let Some(matched) = raw_models
+            .iter()
+            .find(|m| encode_model_id(&m.provider, &m.id) == current_id)
+        {
+            return Some(vec![matched.clone()]);
+        }
+        return Some(vec![current.clone()]);
+    }
+
+    let first_data: PiCycleModelData = first_resp.and_then(|v| serde_json::from_value(v).ok())?;
+    if !first_data.is_scoped {
+        return None;
+    }
+
+    let mut scoped_ids: HashSet<String> = HashSet::new();
+    let mut cycled_models: Vec<(String, PiModel)> = Vec::new();
+
+    let mut record = |model: Option<PiModel>| -> bool {
+        let Some(model) = model.filter(|m| !m.id.trim().is_empty()) else {
+            return false;
+        };
+        let encoded = encode_model_id(&model.provider, &model.id);
+        if !scoped_ids.insert(encoded.clone()) {
+            return false;
+        }
+        cycled_models.push((encoded, model));
+        true
+    };
+
+    if !record(first_data.model) {
+        return None;
+    }
+
+    for _ in 0..raw_models.len() {
+        let step_resp = match transport
+            .request("cycle_model", Map::new(), Some(PROBE_RPC_TIMEOUT))
+            .await
+        {
+            Ok(val) => val,
+            Err(err) => {
+                debug!(
+                    error = %err,
+                    "Pi `cycle_model` failed mid-cycle; falling back to full model list"
+                );
+                return None;
+            }
+        };
+
+        let Some(step_val) = step_resp.filter(|v| !v.is_null()) else {
+            break;
+        };
+        let Ok(step_data) = serde_json::from_value::<PiCycleModelData>(step_val) else {
+            break;
+        };
+        if !step_data.is_scoped {
+            return None;
+        }
+        if !record(step_data.model) {
+            break;
+        }
+    }
+
+    if scoped_ids.is_empty() {
+        return None;
+    }
+
+    // Filter `raw_models` in original order so full `thinkingLevelMap` & metadata stay intact.
+    let mut filtered: Vec<PiModel> = raw_models
+        .iter()
+        .filter(|m| scoped_ids.contains(&encode_model_id(&m.provider, &m.id)))
+        .cloned()
+        .collect();
+
+    let present: HashSet<String> = filtered
+        .iter()
+        .map(|m| encode_model_id(&m.provider, &m.id))
+        .collect();
+    for (id, model) in cycled_models {
+        if !present.contains(&id) {
+            filtered.push(model);
+        }
+    }
+
+    (!filtered.is_empty()).then_some(filtered)
+}
+
 async fn query_models_via_rpc(
     executable: &Path,
     config: &PiConfig,
     cwd: &Path,
+    refresh: bool,
 ) -> Result<(Vec<ModelInfo>, Vec<PiModel>)> {
     let transport = spawn_ephemeral_rpc(executable, config, cwd)?;
     let result = async {
+        let mut raw_models = fetch_available_models_with_settle(&transport, refresh).await?;
+
         let state_data = transport
             .request("get_state", Map::new(), Some(PROBE_RPC_TIMEOUT))
             .await
@@ -309,22 +507,23 @@ async fn query_models_via_rpc(
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
 
-        let models_data = transport
-            .request("get_available_models", Map::new(), Some(PROBE_RPC_TIMEOUT))
-            .await
-            .map_err(BraidError::from)?;
-        let available: PiAvailableModelsData = match models_data {
-            Some(v) => serde_json::from_value(v).map_err(|err| {
-                BraidError::new(
-                    BraidError::INTERNAL,
-                    format!("解析 Pi `get_available_models` 响应失败：{err}"),
-                )
-            })?,
-            None => PiAvailableModelsData::default(),
-        };
+        let scoped_raw = detect_scoped_models(&transport, &raw_models, state.model.as_ref()).await;
+        if let Some(scoped) = scoped_raw.as_ref() {
+            let known: HashSet<String> = raw_models
+                .iter()
+                .map(|m| encode_model_id(&m.provider, &m.id))
+                .collect();
+            for model in scoped {
+                let encoded = encode_model_id(&model.provider, &model.id);
+                if !known.contains(&encoded) {
+                    raw_models.push(model.clone());
+                }
+            }
+        }
 
-        let converted = convert_pi_models(&available.models, state.model.as_ref());
-        Ok((converted, available.models))
+        let effective_raw = scoped_raw.as_deref().unwrap_or(&raw_models);
+        let converted = convert_pi_models(effective_raw, state.model.as_ref());
+        Ok((converted, raw_models))
     }
     .await;
 

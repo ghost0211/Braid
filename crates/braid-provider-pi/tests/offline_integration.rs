@@ -640,3 +640,239 @@ async fn windows_short_path_wrapper_and_zero_lingering_processes_on_shutdown() {
         "grandchild sleeper pid={sleeper_pid} survived PiSession::shutdown"
     );
 }
+
+fn build_eleven_pi_models_json() -> Value {
+    let mut models = Vec::new();
+    for idx in 1..=11 {
+        let mut entry = serde_json::json!({
+            "id": format!("model-{idx}"),
+            "name": format!("Model {idx}"),
+            "provider": if idx <= 6 { "agy-router" } else { "anthropic" },
+            "api": "openai-responses",
+            "reasoning": idx % 2 == 1,
+            "input": ["text"],
+            "contextWindow": 200_000,
+            "maxTokens": 16_384,
+        });
+        if idx == 3 {
+            entry["thinkingLevelMap"] = serde_json::json!({
+                "minimal": null,
+                "xhigh": "xhigh",
+                "max": "max"
+            });
+        }
+        models.push(entry);
+    }
+    Value::Array(models)
+}
+
+#[tokio::test]
+async fn scoped_models_aligns_with_pi_enabled_models_and_falls_back_when_unscoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog_path = dir.path().join("eleven-models.json");
+    std::fs::write(&catalog_path, build_eleven_pi_models_json().to_string()).unwrap();
+
+    // 1. Unscoped (`isScoped: false`) -> returns all 11 models.
+    let unscoped_provider = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![(
+                "FAKE_PI_MODELS_FILE".into(),
+                catalog_path.to_string_lossy().into_owned(),
+            )]),
+    );
+    let unscoped = unscoped_provider.list_models().await.unwrap();
+    assert_eq!(unscoped.len(), 11);
+    assert_eq!(unscoped[0].id, "agy-router/model-1");
+    assert!(unscoped[0].is_default);
+
+    // 2. Scoped (`isScoped: true`, 3 of 11 models in scope) -> returns only the 3 scoped models,
+    //    preserving full `efforts` from `thinkingLevelMap` and marking the active default accurately.
+    let scoped_provider = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![
+                (
+                    "FAKE_PI_MODELS_FILE".into(),
+                    catalog_path.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_PI_SCOPED_MODELS".into(),
+                    "agy-router/model-3,anthropic/model-8,anthropic/model-11".into(),
+                ),
+                ("FAKE_PI_INITIAL_MODEL".into(), "anthropic/model-8".into()),
+                (
+                    "FAKE_PI_SESSIONS_DIR".into(),
+                    dir.path().join("sessions").to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+    let scoped = scoped_provider.list_models().await.unwrap();
+    let scoped_ids: Vec<&str> = scoped.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        scoped_ids,
+        vec![
+            "agy-router/model-3",
+            "anthropic/model-8",
+            "anthropic/model-11",
+        ]
+    );
+    assert_eq!(
+        scoped[0].efforts,
+        vec![
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max
+        ]
+    );
+    assert!(!scoped[0].is_default);
+    assert!(scoped[1].efforts.is_empty());
+    assert!(scoped[1].is_default);
+    assert_eq!(
+        scoped[2].efforts,
+        vec![Effort::Low, Effort::Medium, Effort::High]
+    );
+    assert!(!scoped[2].is_default);
+
+    // Starting a live session must not overwrite the scoped cached model list with unscoped models.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = scoped_provider
+        .start(
+            make_spec(
+                "task-scoped-live",
+                dir.path(),
+                dir.path().join("logs").join("scoped-live.jsonl"),
+            ),
+            EventSink::new("task-scoped-live".into(), tx),
+        )
+        .await
+        .unwrap();
+    let _ = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::SessionStarted { .. })).await;
+    let cached_after_start = scoped_provider.list_models().await.unwrap();
+    assert_eq!(cached_after_start.len(), 3);
+    session.shutdown().await.unwrap();
+
+    // 3. Single-model scope (`cycle_model` returns `null` while raw_models.len() > 1) -> only current model.
+    let single_scope_provider = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![
+                (
+                    "FAKE_PI_MODELS_FILE".into(),
+                    catalog_path.to_string_lossy().into_owned(),
+                ),
+                ("FAKE_PI_SCOPED_MODELS".into(), "agy-router/model-3".into()),
+            ]),
+    );
+    let single = single_scope_provider.list_models().await.unwrap();
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].id, "agy-router/model-3");
+    assert!(single[0].is_default);
+    assert_eq!(
+        single[0].efforts,
+        vec![
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max
+        ]
+    );
+}
+
+#[tokio::test]
+async fn list_models_fresh_bypasses_60s_cache_and_waits_for_dynamic_catalog_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let initial_file = dir.path().join("pi-v1.json");
+    let delayed_file = dir.path().join("pi-v2-dynamic.json");
+
+    std::fs::write(
+        &initial_file,
+        serde_json::json!([
+            {
+                "id": "old-model",
+                "name": "Old Model",
+                "provider": "anthropic",
+                "reasoning": true
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &delayed_file,
+        serde_json::json!([
+            {
+                "id": "old-model",
+                "name": "Old Model",
+                "provider": "anthropic",
+                "reasoning": true
+            },
+            {
+                "id": "dynamic-router-model",
+                "name": "Dynamic Router Model",
+                "provider": "agy-router",
+                "reasoning": true,
+                "thinkingLevelMap": { "xhigh": "xhigh" }
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let provider = PiProvider::with_config(
+        PiConfig::new()
+            .with_executable(fake_pi_bin())
+            .with_env(vec![
+                (
+                    "FAKE_PI_MODELS_FILE".into(),
+                    initial_file.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_PI_DELAYED_MODELS_FILE".into(),
+                    delayed_file.to_string_lossy().into_owned(),
+                ),
+                ("FAKE_PI_DELAYED_AFTER_MS".into(), "200".into()),
+            ]),
+    );
+
+    // 1. Initial `list_models()` populates the 60s TTL cache immediately with v1 (fast path).
+    let initial = provider.list_models().await.unwrap();
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].id, "anthropic/old-model");
+
+    // 2. Replace initial file; plain `list_models()` still returns cached v1 inside 60s TTL.
+    std::fs::write(
+        &initial_file,
+        serde_json::json!([
+            {
+                "id": "mid-model",
+                "name": "Mid Model",
+                "provider": "anthropic",
+                "reasoning": false
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let still_cached = provider.list_models().await.unwrap();
+    assert_eq!(still_cached.len(), 1);
+    assert_eq!(still_cached[0].id, "anthropic/old-model");
+
+    // 3. `list_models_fresh()` bypasses the 60s cache AND waits for dynamic catalog settle (200ms).
+    let fresh = provider.list_models_fresh().await.unwrap();
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(fresh[0].id, "anthropic/old-model");
+    assert_eq!(fresh[1].id, "agy-router/dynamic-router-model");
+    assert_eq!(
+        fresh[1].efforts,
+        vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+    );
+
+    // 4. Subsequent `list_models()` serves the refreshed cache.
+    let after = provider.list_models().await.unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[1].id, "agy-router/dynamic-router-model");
+}

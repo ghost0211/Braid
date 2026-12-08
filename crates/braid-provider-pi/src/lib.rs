@@ -47,7 +47,9 @@ use crate::models::{
     MODE_DEFAULT, convert_pi_commands, convert_pi_models, decode_model_id, default_pi_modes,
     effort_to_pi_level, encode_model_id, normalize_mode,
 };
-use crate::probe::{INSTALL_GUIDANCE, fetch_pi_commands, fetch_pi_models, probe_pi};
+use crate::probe::{
+    INSTALL_GUIDANCE, fetch_pi_commands, fetch_pi_models, fetch_pi_models_fresh, probe_pi,
+};
 use crate::raw_log::RawLogWriter;
 use crate::transport::{PiTransport, PiTransportHandler};
 use crate::types::{
@@ -135,6 +137,18 @@ impl PiProvider {
         let guard = self.cached_models.lock();
         let entry = guard.as_ref()?;
         (entry.fetched_at.elapsed() < self.cache_ttl).then(|| entry.models.clone())
+    }
+
+    /// Bypasses the TTL cache, re-probes Pi models with dynamic catalog settle, and updates cache.
+    pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
+        let cfg = self.config();
+        let (models, raw_models) = fetch_pi_models_fresh(&cfg).await?;
+        *self.cached_models.lock() = Some(CachedModels {
+            models: models.clone(),
+            raw_models,
+            fetched_at: Instant::now(),
+        });
+        Ok(models)
     }
 
     /// Gracefully shuts down all live `pi --mode rpc` session child processes.
@@ -275,6 +289,10 @@ impl Provider for PiProvider {
             fetched_at: Instant::now(),
         });
         Ok(models)
+    }
+
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.refresh_models().await
     }
 
     async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
@@ -820,14 +838,25 @@ async fn initialize_live_session(
         _ => Vec::new(),
     };
 
-    let models = convert_pi_models(&raw_models, state.model.as_ref());
-    if !models.is_empty() {
-        *cached_models.lock() = Some(CachedModels {
-            models: models.clone(),
-            raw_models: raw_models.clone(),
-            fetched_at: Instant::now(),
-        });
-    }
+    let models = {
+        let mut guard = cached_models.lock();
+        if let Some(existing) = guard.as_mut() {
+            if !raw_models.is_empty() {
+                existing.raw_models = raw_models.clone();
+            }
+            existing.models.clone()
+        } else {
+            let converted = convert_pi_models(&raw_models, state.model.as_ref());
+            if !converted.is_empty() {
+                *guard = Some(CachedModels {
+                    models: converted.clone(),
+                    raw_models: raw_models.clone(),
+                    fetched_at: Instant::now(),
+                });
+            }
+            converted
+        }
+    };
     if !commands.is_empty() {
         cached_commands.lock().insert(
             normalize_cache_path(&spec.cwd),

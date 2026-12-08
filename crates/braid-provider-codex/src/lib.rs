@@ -435,6 +435,10 @@ impl Provider for CodexProvider {
         self.refresh_models().await
     }
 
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.refresh_models().await
+    }
+
     async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         if let Some(conn) = self.pool.any_live_connection() {
             let skills = conn.list_skills_as_commands_opt(cwd).await;

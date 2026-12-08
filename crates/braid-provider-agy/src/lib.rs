@@ -446,6 +446,10 @@ impl AcpFlavor for AgyFlavor {
         self.refresh_models().await
     }
 
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.refresh_models().await
+    }
+
     async fn list_commands(
         &self,
         pool: &AcpProcessPool,
@@ -853,5 +857,81 @@ mod tests {
         );
 
         assert!(flavor.resolve_session(&spec, "desktop:").is_err());
+    }
+
+    #[tokio::test]
+    async fn list_models_fresh_bypasses_cached_models() {
+        use braid_core::provider::Provider;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_file = dir.path().join("models.tsv");
+        std::fs::write(
+            &data_file,
+            "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\n",
+        )
+        .unwrap();
+
+        #[cfg(windows)]
+        let fake_exe = {
+            let script = dir.path().join("fake-agy.cmd");
+            std::fs::write(
+                &script,
+                format!(
+                    "@echo off\r\nif \"%1\"==\"models\" type \"{}\"\r\n",
+                    data_file.display()
+                ),
+            )
+            .unwrap();
+            script
+        };
+
+        #[cfg(not(windows))]
+        let fake_exe = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("fake-agy.sh");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then cat \"{}\"; fi\n",
+                    data_file.display()
+                ),
+            )
+            .unwrap();
+            let mut perms = std::fs::metadata(&script).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&script, perms).unwrap();
+            script
+        };
+
+        let provider = agy_provider_with_config(
+            AgyConfig::new()
+                .with_executable(&fake_exe)
+                .with_log_dir(dir.path()),
+            AcpPoolConfig::default(),
+        );
+
+        let initial = provider.list_models().await.unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].id, "gemini-4-neon");
+
+        // Update TSV on disk: cached `list_models()` still returns old snapshot.
+        std::fs::write(
+            &data_file,
+            "claude-opus-5-5-high\tClaude Opus 5.5 (High)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\n",
+        )
+        .unwrap();
+        let cached = provider.list_models().await.unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].id, "gemini-4-neon");
+
+        // `list_models_fresh()` bypasses internal cache and updates it with new models.
+        let fresh = provider.list_models_fresh().await.unwrap();
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(fresh[0].id, "claude-opus-5-5");
+        assert_eq!(fresh[1].id, "gemini-pro-orchestrator");
+
+        let after = provider.list_models().await.unwrap();
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].id, "claude-opus-5-5");
     }
 }

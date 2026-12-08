@@ -123,6 +123,18 @@ pub struct PiAvailableModelsData {
     pub models: Vec<PiModel>,
 }
 
+/// Payload of `cycle_model` response `data`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiCycleModelData {
+    #[serde(default)]
+    pub model: Option<PiModel>,
+    #[serde(default)]
+    pub thinking_level: Option<String>,
+    #[serde(default)]
+    pub is_scoped: bool,
+}
+
 /// Single command entry returned by `get_commands`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

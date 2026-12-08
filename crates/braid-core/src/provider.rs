@@ -22,6 +22,10 @@ pub trait Provider: Send + Sync {
     async fn probe(&self) -> ProviderInfo;
     /// Lists the adapter's available models.
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
+    /// Lists available models bypassing any provider-internal TTL cache.
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.list_models().await
+    }
     /// Lists slash commands supported by this adapter, optionally scoped to `cwd`.
     async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         Ok(Vec::new())
