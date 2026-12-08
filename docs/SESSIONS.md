@@ -26,7 +26,7 @@
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
-| v0.1.1 | 1 | WP-69 | `v0.1.0` 正式版后体验打磨：冷启动与休眠会话发消息即刻上屏与后台异步恢复（后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.1`） |
+| v0.1.1 | 2（串行） | WP-69、WP-70 | `v0.1.0` 正式版后体验打磨：WP-69（已合并：冷启动与休眠会话发消息即刻上屏）与 WP-70（进行中：手风琴式对话轮次时间轴）；后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.1` |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -90,6 +90,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-51 | `d:\proj\Braid-wp51` | `wp/51-e2e-perf` |
 | WP-68 | `d:\proj\Braid-wp68` | `wp/68-external-sync-align` |
 | WP-69 | `d:\proj\Braid-wp69` | `wp/69-instant-prompt-dispatch` |
+| WP-70 | `d:\proj\Braid-wp70` | `wp/70-accordion-turn-timeline` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1457,4 +1458,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   2) reconnect_session 内部每个耗时 await 前后检查 prepared.cancelled，取消时立刻关闭迟到的会话且清理 persisted_start / active_turn / turns；
   3) execute_queued_task 后台恢复或派发失败时，无论是否新任务都必须清理 prepared_starts 与 persisted_start、释放调度器、收尾 turns 并转为错误/失败态，绝不卡死在 Starting；
   4) 检查 lifecycle.rs 的 build_context_summary，排除当前正在启动的未完成 turn_id，防止 resume 失败降级新建会话时把用户刚发出的消息重复编入历史摘要。
+```
+
+### WP-70 手风琴式对话轮次时间轴（工作区 `d:\proj\Braid-wp70`）
+
+```text
+你负责 Braid 项目的工作包 WP-70（手风琴式对话轮次时间轴：点击任意分组小长条展开为小圆点，原展开分组自动收拢为小长条，并随滚动与跳转自动联动）。
+当前工作区是该工作包专用的 git worktree，分支 wp/70-accordion-turn-timeline，已基于最新 main（含 WP-69），纯前端改动、零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-70-accordion-turn-timeline.md。
+2. 查看关键文件：apps/desktop/src/features/conversation/{turn-timeline.ts, TurnTimelineRail.tsx, TurnTimelineRail.test.tsx, conversation.css, ConversationView.tsx}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 纯前端改动，严禁修改任何 Rust 代码、契约文件、IPC 类型、tokens.css 与 docs/STATUS.md；颜色只用 styles/tokens.css 已有 token；零新增依赖。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（覆盖多日手风琴切换、点击昨天展开昨天并收拢今天、再点前天展开前天并收拢昨天、滚动/跳转自动切组、单日 >20 轮分段手风琴、悬浮列表预览与单轮 tooltip、单轮隐藏），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp70-*.png，写 docs/handoff/WP-70.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 分组策略：先按本地自然日分组（今天 / 昨天 / M月D日周X / YYYY年M月D日周X）；若某自然日超过 20 轮（例如单日长对话或导入的 60+ 轮同日会话），按每段最多 20 轮切分为连续子组（如“昨天 · 第 1–20 轮”），确保每次展开的小圆点紧凑不溢出视口。
+- 单活手风琴交互：任意时刻仅 1 个活跃组展开为小圆点（dot），其上方与下方其余所有分组（包括“今天”）全部收拢为竖向小长条（dayPill）。默认展开当前活跃轮次所在组（回退到最后一组）；点击任意小长条时，原地展开该组为小圆点、自动收拢其余分组为小长条、关闭浮层并跳转到该组首轮；手动滚动或从悬浮列表点击某轮跨组时，展开组自动跟随 activeTurnNumber 切换。
+- 视觉与动效：保持极简克制（3px × 12px 竖向圆角胶囊小长条 + 4~5px 小圆点 + 醒目活跃圆点），在 prefers-reduced-motion: no-preference 下加轻柔过渡，深浅双主题均清晰美观。
 ```
