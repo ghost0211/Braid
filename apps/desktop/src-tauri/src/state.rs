@@ -1488,6 +1488,7 @@ mod tests {
                 created_at: 1_700_000_000_000,
                 updated_at: 1_700_000_000_000,
                 last_event_seq: 0,
+                parent: None,
             };
             store.tasks().insert(&running_task).await.unwrap();
         }
