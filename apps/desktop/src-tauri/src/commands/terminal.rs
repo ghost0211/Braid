@@ -56,7 +56,14 @@ pub(super) async fn terminal_open(
     });
 
     let pty = state.pty().clone();
-    pty.open(task_id, cwd, cols, rows, output)
+    tokio::task::spawn_blocking(move || pty.open(task_id, cwd, cols, rows, output))
+        .await
+        .map_err(|error| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("终端启动任务异常终止：{error}"),
+            )
+        })?
         .map_err(map_pty_error)
 }
 

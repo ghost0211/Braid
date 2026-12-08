@@ -207,6 +207,11 @@ impl PtyManager {
             exit_announced: AtomicBool::new(false),
         });
 
+        // Register before starting the worker threads. A shell may exit before
+        // `open` returns; registering afterwards would let the reader remove
+        // nothing and leave a zombie session behind.
+        lock(&self.inner.sessions).insert(id.clone(), Arc::clone(&session));
+
         let waiter_session = Arc::clone(&session);
         let waiter_result =
             thread::Builder::new()
@@ -233,6 +238,7 @@ impl PtyManager {
                     );
                 });
         if let Err(error) = waiter_result {
+            self.inner.remove_if_same(&session);
             session.terminate(Duration::from_millis(200));
             return Err(PtyError::Worker(error.to_string()));
         }
@@ -246,17 +252,19 @@ impl PtyManager {
                 .name(format!("pty-read-{id}"))
                 .spawn(move || {
                     read_output(reader, reader_output);
-                    if !reader_session.exit_announced.swap(true, Ordering::AcqRel) {
+                    if !reader_session.close_requested.load(Ordering::Acquire)
+                        && !reader_session.exit_announced.swap(true, Ordering::AcqRel)
+                    {
                         (output)(EXIT_NOTICE.to_string());
                     }
                     inner.remove_if_same(&reader_session);
                 });
         if let Err(error) = reader_result {
+            self.inner.remove_if_same(&session);
             session.terminate(Duration::from_millis(200));
             return Err(PtyError::Worker(error.to_string()));
         }
 
-        lock(&self.inner.sessions).insert(id.clone(), session);
         debug!(
             terminal_id = %id,
             task_id = %task_id,
@@ -309,11 +317,7 @@ impl PtyManager {
     ///
     /// Returns the number of sessions that were terminated.
     pub fn close_for_task(&self, task_id: &str) -> usize {
-        let sessions = self.take_where(|session| session.task_id == task_id);
-        let count = sessions.len();
-        for session in sessions {
-            session.terminate(CLOSE_TIMEOUT);
-        }
+        let count = terminate_all(self.take_where(|session| session.task_id == task_id));
         if count > 0 {
             debug!(task_id, count, "Closed PTY terminals for task");
         }
@@ -324,11 +328,7 @@ impl PtyManager {
     ///
     /// Returns the number of sessions that were terminated.
     pub fn close_all(&self) -> usize {
-        let sessions = self.take_where(|_| true);
-        let count = sessions.len();
-        for session in sessions {
-            session.terminate(CLOSE_TIMEOUT);
-        }
+        let count = terminate_all(self.take_where(|_| true));
         if count > 0 {
             debug!(count, "Closed all PTY terminals");
         }
@@ -386,6 +386,21 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
         pixel_width: 0,
         pixel_height: 0,
     }
+}
+
+/// Terminates sessions in parallel so the total wait is bounded by one
+/// [`CLOSE_TIMEOUT`] rather than the sum of every terminal's wait.
+fn terminate_all(sessions: Vec<Arc<Session>>) -> usize {
+    let count = sessions.len();
+    if count == 0 {
+        return 0;
+    }
+    thread::scope(|scope| {
+        for session in &sessions {
+            scope.spawn(move || session.terminate(CLOSE_TIMEOUT));
+        }
+    });
+    count
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

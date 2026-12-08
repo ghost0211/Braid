@@ -1843,11 +1843,10 @@ mod tests {
     fn capabilities_follow_least_privilege_without_shell_or_fs() {
         let raw = include_str!("../capabilities/main.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
-        let perms: Vec<&str> = parsed["permissions"]
-            .as_array()
-            .unwrap()
+        let entries = parsed["permissions"].as_array().unwrap();
+        let perms: Vec<&str> = entries
             .iter()
-            .map(|v| v.as_str().unwrap())
+            .filter_map(|value| value.as_str().or_else(|| value["identifier"].as_str()))
             .collect();
 
         // Required permissions must be present.
@@ -1865,6 +1864,20 @@ mod tests {
                 "missing required permission: {required}"
             );
         }
+
+        // The opener may only launch web links, never arbitrary paths.
+        let opener = entries
+            .iter()
+            .find(|value| value["identifier"].as_str() == Some("opener:allow-open-url"))
+            .expect("missing scoped opener:allow-open-url permission");
+        let allowed_urls: Vec<&str> = opener["allow"]
+            .as_array()
+            .expect("opener URL scope")
+            .iter()
+            .filter_map(|entry| entry["url"].as_str())
+            .collect();
+        assert_eq!(allowed_urls, ["http://*", "https://*"]);
+        assert!(opener["deny"].is_null(), "opener deny scope is unexpected");
 
         // Dangerous plugins / unrestricted permissions must never be granted.
         for perm in &perms {

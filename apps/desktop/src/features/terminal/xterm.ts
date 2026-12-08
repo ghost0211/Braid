@@ -1,3 +1,4 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
@@ -35,6 +36,29 @@ const FALLBACK_THEME = {
 };
 
 const FALLBACK_FONT = '"Cascadia Code", "JetBrains Mono", Consolas, monospace';
+
+/**
+ * Opens a terminal link in the system browser. Only HTTP(S) URLs are allowed;
+ * the Tauri opener plugin avoids WebView2's unstyled `window.open` popups.
+ */
+function openTerminalLink(event: MouseEvent, uri: string) {
+  event.preventDefault();
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+
+  if (isTauri()) {
+    void invoke("plugin:opener|open_url", { url: url.href }).catch((error) => {
+      console.error("Could not open terminal link", error);
+    });
+    return;
+  }
+  window.open(url.href, "_blank", "noopener,noreferrer");
+}
 
 function token(
   style: CSSStyleDeclaration,
@@ -127,12 +151,7 @@ export function createXterm(callbacks: XtermCallbacks): XtermHandle {
   });
   const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
-  terminal.loadAddon(
-    new WebLinksAddon((event, uri) => {
-      event.preventDefault();
-      window.open(uri, "_blank", "noopener,noreferrer");
-    }),
-  );
+  terminal.loadAddon(new WebLinksAddon(openTerminalLink));
 
   terminal.onData((data) => callbacks.onData(data));
   terminal.onResize(({ cols, rows }) => {

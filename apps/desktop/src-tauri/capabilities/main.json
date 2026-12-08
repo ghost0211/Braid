@@ -23,7 +23,10 @@
     "notification:allow-notify",
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
-    "opener:allow-open-url",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "http://*" }, { "url": "https://*" }]
+    },
     "updater:default",
     "process:allow-restart",
     "process:allow-exit"
