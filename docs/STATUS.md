@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）以及 **M3-A（WP-63、WP-64、WP-65）** 全部已合入本地 `main`（2026-12-08）；WP-40 Claude Code 按用户决定暂缓；下一步开启 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）**。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）以及 M3-A（WP-63、WP-64、WP-65）均已合入 `main` 并推送 `v0.1.0-alpha.5` 发布标签（2026-12-08）；WP-40 Claude Code 暂缓；现已启动 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）** 三路并行开发。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -61,9 +61,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-64 | OpenCode Provider（`opencode acp`） | M3-A | 已合并 | wp/64-provider-opencode | 复用 `braid-acp`，本机 `opencode v2.4.5` 真机 2/2 通过（12 模型、原生 fork、历史导入与清理） |
 | WP-65 | Pi Agent Provider（`pi --mode rpc`） | M3-A | 已合并 | wp/65-provider-pi | 原生 JSONL RPC 客户端，本机 `pi 1.8.0` 真机冒烟通过（18 模型、18 命令、实时工具流、审批与 clone fork） |
 | WP-40 | Claude Code 与通用 ACP | M3 | 暂缓 | | 用户明确暂不接入 Claude Code，优先支持 OpenCode（WP-64）与 Pi Agent（WP-65） |
-| WP-41 | 集成终端 | M3-B | 未开始 | | M3-A 合并后开启 |
-| WP-42 | 跨 Agent 转交 | M3-B | 未开始 | | fork 已在 WP-59/WP-62 落地，M3-B 聚焦跨 Provider 转交与互链 |
-| WP-43 | 产物面板 | M3-B | 未开始 | | M3-A 合并后开启 |
+| WP-41 | 集成终端 | M3-B | 进行中 | wp/41-terminal | `portable-pty` / ConPTY + `@xterm/xterm` 右面板多标签终端，零契约变更 |
+| WP-42 | 跨 Agent 转交 | M3-B | 进行中 | wp/42-handoff | 契约 v1.12 `Task.parent` + 迁移 0007 + 可编辑交接摘要、Worktree 共享保护与双向谱系跳转 |
+| WP-43 | 产物面板 | M3-B | 进行中 | wp/43-artifacts | 契约 v1.12 `FileReadResult` 小图 base64 + 右面板 Markdown 渲染与图片缩放预览 |
 | WP-50 | 打包、签名、自动更新 | W7 | 未开始 | | |
 | WP-51 | E2E 与性能 | W7 | 未开始 | | |
 | WP-52 | 多语言、无障碍、macOS | W7 | 未开始 | | |

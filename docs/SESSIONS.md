@@ -79,6 +79,9 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-63 | `d:\proj\Braid-wp63` | `wp/63-timeline-search-schedule-polish` |
 | WP-64 | `d:\proj\Braid-wp64` | `wp/64-provider-opencode` |
 | WP-65 | `d:\proj\Braid-wp65` | `wp/65-provider-pi` |
+| WP-41 | `d:\proj\Braid-wp41` | `wp/41-terminal` |
+| WP-42 | `d:\proj\Braid-wp42` | `wp/42-handoff` |
+| WP-43 | `d:\proj\Braid-wp43` | `wp/43-artifacts` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1249,4 +1252,72 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   2) probe / list_models / list_commands 必须传 --mode rpc --no-session 防污染会话目录；真实业务任务不传 --no-session，通过 get_state 记录 sessionFile 用于 --session 恢复与 clone 原生 fork；
   3) 模型 ID 内部可能自带 `/`（如 provider="agy-router", id="codex/gpt-6-luna"），统一编码为 "{provider}/{id}" 且反解 set_model 时必须用 split_once('/') 拆回 (provider, modelId)；
   4) 以 agent_settled { aborted } 作为轮次终态信号（若 prompt 响应 disposition == "handled" 则直接完成本轮），同时将 tool_execution_update 的 partialResult 映射为实时工具/终端输出，将 confirm/select 类型的 extension_ui_request 桥接为 PermissionRequested 审批（input/editor 安全回复 cancelled: true 避免挂死）；ContentBlock::FileRef 仅拼接路径引用 @{path}，严禁读取文件内容塞入上下文。
+```
+
+### WP-41 集成终端（工作区 `d:\proj\Braid-wp41`）
+
+```text
+你负责 Braid 项目的工作包 WP-41（集成终端：基于 portable-pty / Windows ConPTY 实现 crates/braid-pty，接通已有 terminal_* Tauri 命令与退出/删任务清理，前端基于 @xterm/xterm 实现右面板多标签交互终端并支持切任务保活与缩放自适应）。
+当前工作区是该工作包专用的 git worktree，分支 wp/41-terminal，已基于最新 main（v0.1.0-alpha.5）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-41-terminal.md。
+2. 查看 crates/braid-pty/{Cargo.toml, src/lib.rs}、apps/desktop/src-tauri/src/{commands/terminal.rs, commands/task.rs, state.rs}、apps/desktop/src/features/terminal/index.ts、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/lib/ipc/{tauri.ts, mock.ts} 与 apps/desktop/src/styles/tokens.css。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更（terminal_open/write/resize/close 已在契约与 commands/mod.rs 预留）；本波次仅 WP-41 允许新增依赖（Rust: portable-pty；前端: @xterm/xterm、@xterm/addon-fit、@xterm/addon-web-links，版本锁定并在 handoff 列出）。
+- 与 WP-42/WP-43 的隔离红线：严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/{types.ts, tauri.ts}、docs/contracts/CHANGELOG.md、crates/braid-store/**、crates/braid-core/**、apps/desktop/src/stores/ui.ts、apps/desktop/src/features/{conversation/**, artifacts/**, handoff/**, changes/**} 与 docs/STATUS.md；AppShell.tsx 仅启用 rightTabs/rightContent 中的 terminal 并移除 terminal→changes 回退；mock.ts 仅完善既有 terminal* mock 实现。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Windows ConPTY 真实读写/中文输出/resize/close 与 0 残留进程集成测试 + 前端单测，兼容 Windows 8.3 短路径），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp41-*.png，写 docs/handoff/WP-41.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 默认 shell：支持 BRAID_TERMINAL_SHELL 覆盖；Windows 优先 pwsh.exe，缺失回退 powershell.exe 再兜底 cmd.exe；输出读线程做好跨块 UTF-8 截断处理防中文乱码。
+- SSH 远程工作区任务在 commands/terminal.rs 与前端面板均做清晰友好提示，绝不拿远端路径硬开本地 ConPTY。
+- 前端使用独立 store 按 taskId 保留已打开的多终端标签与缓冲区，切任务或切右面板标签不销毁会话；主题配色完全读取 tokens.css 变量并随深浅主题切换自动刷新；删任务与退出应用自动关闭所有对应 PTY 进程。
+```
+
+### WP-42 跨 Agent 任务转交与谱系链接（工作区 `d:\proj\Braid-wp42`）
+
+```text
+你负责 Braid 项目的工作包 WP-42（跨 Agent 任务转交 Handoff：契约 v1.12 追加 Task.parent 与 task_handoff_preview / task_handoff、SQLite 迁移 0007_task_parent.sql、自动生成可编辑交接摘要与精简 diff、复用或新建 Worktree 与共享 Worktree 删除保护、会话头「转交给…」弹窗与新旧任务「转交自 / 已转交至 / 分支自」双向跳转链接）。
+当前工作区是该工作包专用的 git worktree，分支 wp/42-handoff，已基于最新 main（v0.1.0-alpha.5），零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-42-handoff-fork.md。
+2. 查看 crates/braid-protocol/src/{entities.rs, ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/{db.rs, tasks.rs}、crates/braid-core/src/{lib.rs, core.rs, session.rs, worktree.rs}、apps/desktop/src-tauri/src/commands/{task.rs, mod.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/conversation/ConversationHeader.tsx 与 apps/desktop/src/features/changes/InfoPanel.tsx。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零新增 Cargo / npm 依赖；契约按 v1.12 兼容追加 TaskParent、TaskParentKind、Task.parent、HandoffWorktreeMode、HandoffPreview、HandoffTaskInput 与 task_handoff_preview / task_handoff，运行 pnpm gen:types 同步并更新 docs/contracts/CHANGELOG.md；SQLite 新增迁移 0007_task_parent.sql。
+- 与 WP-41/WP-43 的隔离红线：严禁修改根 Cargo.toml、Cargo.lock、package.json、pnpm-lock.yaml、apps/desktop/src-tauri/{Cargo.toml, src/state.rs, src/commands/terminal.rs}、crates/braid-pty/**、crates/braid-core/src/diff.rs、FileReadResult 结构体、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/stores/ui.ts、apps/desktop/src/features/{terminal/**, artifacts/**} 与 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 SQLite 0007 迁移单测、离线 Handoff 与共享 Worktree 删除保护集成测试、前端单测，兼容 Windows 8.3 短路径），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp42-*.png，写 docs/handoff/WP-42.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 复用原任务 Worktree（worktree_mode = Reuse）时，务必在删除任务清理 worktree 前检查 SQLite 中是否还有其他任务引用同一 worktree 路径，防止删除一方误删另一方正在使用的 worktree 目录。
+- 顺带完善 session.rs 的 fork_at：写入 Task.parent(kind=Fork)，并移除硬编码的 agy-only 限制，让 opencode、pi 等实现了 Provider::fork_session 的 Provider 在末尾 fork 时也能自动使用原生分支。
+- HandoffDialog 支持在全部已启用同域 Provider（本地：Antigravity / Codex / OpenCode / Pi / Mock；SSH 任务仅同主机远端 Provider）间切换目标 Provider、模型、思考档位与权限策略，并预览/编辑自动生成的交接说明后一键转交并跳转新任务。
+```
+
+### WP-43 产物面板（Artifacts）（工作区 `d:\proj\Braid-wp43`）
+
+```text
+你负责 Braid 项目的工作包 WP-43（产物面板 Artifacts：在 FileReadResult 兼容追加小图 data_base64/mime_type、后端 diff.rs 支持 ≤10 MiB 图片读取、前端聚合任务改动与对话引用中的 Markdown 文档和图片、提供复用 Markdown 渲染器的文档预览与可缩放图片/灯箱预览，并注册右面板 Artifacts 选项卡）。
+当前工作区是该工作包专用的 git worktree，分支 wp/43-artifacts，已基于最新 main（v0.1.0-alpha.5），零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-43-artifacts.md。
+2. 查看 crates/braid-protocol/src/ipc.rs（仅 FileReadResult）、crates/braid-core/src/{diff.rs, ssh.rs}、apps/desktop/src/features/artifacts/index.ts、apps/desktop/src/components/markdown/Markdown.tsx、apps/desktop/src/stores/ui.ts、apps/desktop/src/app/AppShell.tsx 与 apps/desktop/src/lib/ipc/mock.ts。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零新增 Cargo / npm 依赖（图片 Base64 编码在 Rust 内用零依赖轻量实现）；契约仅在 FileReadResult 末尾兼容追加可选字段 data_base64 与 mime_type，运行 pnpm gen:types 同步并更新 docs/contracts/CHANGELOG.md。
+- 与 WP-41/WP-42 的隔离红线：严禁修改根 Cargo.toml、Cargo.lock、package.json、pnpm-lock.yaml、apps/desktop/src-tauri/**、crates/braid-pty/**、crates/braid-store/**、crates/braid-core/src/{session.rs, core.rs, handoff.rs}、crates/braid-protocol/src/entities.rs、apps/desktop/src/lib/ipc/{types.ts, tauri.ts}、apps/desktop/src/features/{terminal/**, handoff/**, conversation/**} 与 docs/STATUS.md；AppShell.tsx 仅追加 artifacts 选项卡，不要改动 terminal 逻辑；mock.ts 仅扩展 fileRead 支持图片示例返回。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Rust file_read 小图/大图/越界单测 + 前端产物聚合/筛选/Markdown/图片缩放灯箱单测），运行 pnpm check 全绿，保存至少 3 张验收截图到 docs/handoff/assets/wp43-*.png，写 docs/handoff/WP-43.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 产物来源覆盖三类并按路径去重：1) diffTask 返回的新增/修改 .md/.mdx 与图片文件；2) Agent 消息中的 Markdown 链接/图片路径与工具调用（FileDiff/locations）触及的文档/图片；3) 用户消息内联 Image 与引用的文档/图片 FileRef。
+- 面板适配 380px 默认右面板宽度与深浅主题：提供全部/文档/图片筛选，点选条目进入详情预览（支持返回列表），Markdown 复用既有 Markdown 组件并支持源码切换，图片支持缩小/放大/适应/1:1 缩放及全屏灯箱预览。
 ```
