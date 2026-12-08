@@ -46,6 +46,11 @@ async fn thousand_file_changes_snapshot_and_diff() {
     );
 
     assert_eq!(changes.len(), 1000);
+    assert!(
+        changes
+            .iter()
+            .all(|change| !change.binary && change.additions == 1 && change.deletions == 1)
+    );
     assert_eq!(repo.index_state(), index);
     assert_eq!(repo.raw_status(), status);
 }

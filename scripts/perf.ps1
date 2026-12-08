@@ -3,6 +3,7 @@ param(
     [string]$Profile = "Release",
     [ValidateRange(1, 10)]
     [int]$Runs = 3,
+    [switch]$SkipBuild,
     [string]$BaselineDist,
     [string]$BaselineGitExe,
     [string]$Output = "target/wp51-perf.txt"
@@ -77,10 +78,20 @@ $exe = Join-Path $root "target/$($Profile.ToLowerInvariant())/braid-desktop.exe"
 if ($env:CARGO_TARGET_DIR) {
     $exe = Join-Path ([IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)) "$($Profile.ToLowerInvariant())/braid-desktop.exe"
 }
-if ($Profile -eq "Debug") { Run { pnpm build --debug } } else { Run { pnpm build } }
+if (-not $SkipBuild) {
+    if ($Profile -eq "Debug") { Run { pnpm build --debug } } else { Run { pnpm build } }
+} elseif (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "Missing previously built executable: $exe"
+}
 Measure-Vite (Join-Path $root "apps/desktop/dist") "after" $true
 Run { node e2e/desktop-perf.mjs $exe $Runs }
-Run { pnpm e2e performance.spec.ts }
+$previousE2ePort = $env:BRAID_E2E_PORT
+try {
+    if (-not $previousE2ePort) { $env:BRAID_E2E_PORT = "1422" }
+    Run { pnpm e2e performance.spec.ts }
+} finally {
+    $env:BRAID_E2E_PORT = $previousE2ePort
+}
 Run { cargo test -p braid-store --lib searches_ten_thousand_messages_under_100_ms -- --nocapture }
 Run { cargo test -p braid-core --lib shutdown_closes_five_slow_sessions_concurrently -- --nocapture }
 for ($i = 1; $i -le $Runs; $i++) {

@@ -15,7 +15,11 @@ const edgeInstalled =
         path.join(dir!, "Microsoft", "Edge", "Application", "msedge.exe"),
       ),
     );
-const baseURL = "http://127.0.0.1:1421";
+const port = Number(process.env.BRAID_E2E_PORT ?? "1421");
+if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+  throw new Error("BRAID_E2E_PORT must be a valid TCP port");
+}
+const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: ".",
@@ -23,7 +27,7 @@ export default defineConfig({
   retries: 0,
   timeout: 60_000,
   expect: { timeout: 10_000 },
-  outputDir: "../target/e2e",
+  outputDir: port === 1421 ? "../target/e2e" : `../target/e2e-${port}`,
   use: {
     baseURL,
     actionTimeout: 10_000,
@@ -34,7 +38,7 @@ export default defineConfig({
   },
   webServer: {
     cwd: "..",
-    command: "pnpm --filter @braid/desktop dev:web --port 1421",
+    command: `pnpm --filter @braid/desktop dev:web --port ${port}`,
     url: baseURL,
     env: { VITE_BRAID_MOCK_SPEED: "0.5" },
     timeout: 60_000,
