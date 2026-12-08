@@ -1,6 +1,22 @@
-import { createElement } from "react";
-
-/** Placeholder for the ArtifactsPanel component. */
-export function ArtifactsPanel() {
-  return createElement("li", null, "ArtifactsPanel");
-}
+export { ArtifactsPanel } from "./ArtifactsPanel";
+export {
+  ARTIFACT_SOURCE_LABELS,
+  type ArtifactFilter,
+  type ArtifactItem,
+  type ArtifactKind,
+  type ArtifactSort,
+  type ArtifactSource,
+  type CollectArtifactsInput,
+  classifyArtifactPath,
+  collectArtifacts,
+  estimateBase64Bytes,
+  extractPathsFromMarkdown,
+  filterArtifacts,
+  formatArtifactBytes,
+  formatArtifactChangeKind,
+  type InlineArtifactImage,
+  MAX_IMAGE_PREVIEW_BYTES,
+  normalizeArtifactPath,
+  resolveRelativeArtifactPath,
+  sortArtifacts,
+} from "./artifacts";

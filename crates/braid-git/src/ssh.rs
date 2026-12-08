@@ -314,6 +314,8 @@ exec head -c "$limit" "$file"
             },
             binary,
             size,
+            data_base64: None,
+            mime_type: None,
         }))
     }
 

@@ -361,6 +361,12 @@ pub struct FileReadResult {
     pub text: Option<String>,
     pub binary: bool,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub data_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mime_type: Option<String>,
 }
 
 /// Strategy for merging a task worktree.

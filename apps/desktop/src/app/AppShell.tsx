@@ -18,6 +18,7 @@ import {
   Tooltip,
 } from "../components/ui";
 import { ApprovalInbox } from "../features/approvals";
+import { ArtifactsPanel } from "../features/artifacts";
 import { BoardView, isTaskRunning } from "../features/board";
 import {
   ChangesPanel,
@@ -56,9 +57,17 @@ import { newTask, reportError } from "./actions";
 import { registerCommand } from "./commands";
 import { Titlebar } from "./Titlebar";
 
-const rightTabs = ["changes", "plan", "files", "terminal", "info"] as const;
+const rightTabs = [
+  "changes",
+  "artifacts",
+  "plan",
+  "files",
+  "terminal",
+  "info",
+] as const;
 const rightContent = {
   changes: ChangesPanel,
+  artifacts: ArtifactsPanel,
   plan: PlanPanel,
   files: FilesPanel,
   terminal: TerminalPanel,

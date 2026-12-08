@@ -3,4 +3,4 @@
 /**
  * Read-only preview of a task file.
  */
-export type FileReadResult = { text?: string, binary: boolean, size: number, };
+export type FileReadResult = { text?: string, binary: boolean, size: number, dataBase64?: string | null, mimeType?: string | null, };
