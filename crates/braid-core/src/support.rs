@@ -186,6 +186,69 @@ pub(crate) fn path_starts_with(candidate: &Path, root: &Path) -> bool {
     true
 }
 
+/// Reads a bounded raster image for use as a local prompt attachment.
+pub(crate) async fn read_attachment_image(
+    raw: &str,
+) -> Result<braid_protocol::AttachmentImageData> {
+    use tokio::io::AsyncReadExt;
+
+    const LIMIT: u64 = 10 * 1024 * 1024;
+    let invalid = |message: &str| BraidError::new(BraidError::INVALID_PATH, message);
+    let path = Path::new(raw);
+    let raster_type =
+        |path: &Path| crate::diff::image_mime_type(path).filter(|mime| *mime != "image/svg+xml");
+    let mime = raster_type(path)
+        .filter(|_| path.is_absolute())
+        .ok_or_else(|| invalid("请选择 PNG、JPEG、WebP、GIF 或 BMP 格式的本地图片"))?;
+    let canonical = tokio::fs::canonicalize(path)
+        .await
+        .map_err(|_| invalid("图片路径不可用"))?;
+    if raster_type(&canonical) != Some(mime) {
+        return Err(invalid("图片路径指向的文件格式不一致"));
+    }
+    let metadata = tokio::fs::metadata(&canonical)
+        .await
+        .map_err(|_| invalid("无法读取图片信息"))?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(invalid("图片必须是普通文件且大小不超过 10 MiB"));
+    }
+    let mut file = tokio::fs::File::open(canonical)
+        .await
+        .map_err(|_| invalid("无法打开图片"))?;
+    let mut header = [0; 12];
+    file.read_exact(&mut header)
+        .await
+        .map_err(|_| invalid("图片文件不完整"))?;
+    let matches_format = match mime {
+        "image/png" => header.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => header.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+        "image/webp" => header.starts_with(b"RIFF") && &header[8..] == b"WEBP",
+        "image/bmp" => header.starts_with(b"BM"),
+        _ => false,
+    };
+    if !matches_format {
+        return Err(invalid("图片内容与扩展名不匹配"));
+    }
+    let mut bytes = header.to_vec();
+    file.take(LIMIT + 1 - header.len() as u64)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| invalid("无法读取图片"))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(invalid("图片大小不超过 10 MiB"));
+    }
+    Ok(braid_protocol::AttachmentImageData {
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        mime_type: mime.into(),
+        data_base64: crate::diff::encode_base64(&bytes),
+    })
+}
+
 /// A validated path guaranteed to resolve inside a task's working directory.
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedTaskPath {
@@ -472,6 +535,27 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn resolves_a_real_ntfs_short_alias_against_the_long_root() {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let alias = PathBuf::from(format!(r"{drive}\PROGRA~1"));
+        let candidate = alias.join("Common Files");
+        if !candidate.is_dir() {
+            // Windows volumes can disable creation of 8.3 aliases.
+            return;
+        }
+        let long_root = tokio::fs::canonicalize(&alias).await.unwrap();
+        let resolved = resolve_task_path(&long_root, candidate.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resolved.relative_posix, "Common Files");
+        assert!(paths_equal(
+            &resolved.absolute,
+            &long_root.join("Common Files")
+        ));
+    }
+
     #[test]
     fn fallback_title_truncates_on_unicode_char_boundary() {
         let prompt = "一二三四五六七八九十".repeat(6); // 60 CJK chars
@@ -487,5 +571,29 @@ mod tests {
         }])
         .unwrap();
         assert_eq!(title, "修复 登录超时 问题");
+    }
+
+    #[tokio::test]
+    async fn attachment_images_are_bounded_and_require_a_raster_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("图片 预览（版本一）.png");
+        let zip = dir.path().join("DROPP~1.ZIP");
+        let png_bytes = b"\x89PNG\r\n\x1a\n\0\0\0\r";
+        std::fs::write(&png, png_bytes).unwrap();
+        std::fs::write(&zip, png_bytes).unwrap();
+        let result = read_attachment_image(png.to_str().unwrap()).await.unwrap();
+        assert_eq!(result.name, "图片 预览（版本一）.png");
+        assert_eq!(result.mime_type, "image/png");
+        assert_eq!(result.data_base64, crate::diff::encode_base64(png_bytes));
+        assert!(read_attachment_image(zip.to_str().unwrap()).await.is_err());
+        std::fs::write(&png, b"not a raster image").unwrap();
+        assert!(read_attachment_image(png.to_str().unwrap()).await.is_err());
+        std::fs::File::options()
+            .write(true)
+            .open(&png)
+            .unwrap()
+            .set_len(10 * 1024 * 1024 + 1)
+            .unwrap();
+        assert!(read_attachment_image(png.to_str().unwrap()).await.is_err());
     }
 }

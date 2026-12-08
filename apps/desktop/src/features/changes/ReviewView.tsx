@@ -1,4 +1,9 @@
-import type { FileDiff, FileDiffSummary, Task } from "@braid/protocol-ts";
+import type {
+  FileDiff,
+  FileDiffSummary,
+  FileOpenTarget,
+  Task,
+} from "@braid/protocol-ts";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -7,6 +12,7 @@ import {
   ChevronRight,
   ChevronUp,
   FileWarning,
+  FolderSearch,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
@@ -373,11 +379,14 @@ function TaskReviewView({ task }: { task: Task }) {
     setCollapsedDirs(allDirsCollapsed ? new Set() : new Set(allDirIds));
   }, [allDirsCollapsed, allDirIds]);
 
-  const handleOpenInEditor = useCallback(() => {
-    void api
-      .workspaceOpenExternal(task.workspaceId, "editor")
-      .catch((err) => toast(errorMessage(err), "error"));
-  }, [task.workspaceId]);
+  const handleOpenFile = useCallback(
+    (target: FileOpenTarget) => {
+      void api
+        .taskOpenFile(task.id, selectedPath, target)
+        .catch((err) => toast(errorMessage(err), "error"));
+    },
+    [task.id, selectedPath],
+  );
 
   const handleReverted = useCallback(
     (revertedPath: string) => {
@@ -482,7 +491,16 @@ function TaskReviewView({ task }: { task: Task }) {
             </button>
           </fieldset>
 
-          <IconButton label="在编辑器打开" onClick={handleOpenInEditor}>
+          <IconButton
+            label="在资源管理器中打开"
+            onClick={() => handleOpenFile("explorer")}
+          >
+            <FolderSearch size={14} />
+          </IconButton>
+          <IconButton
+            label="在编辑器打开"
+            onClick={() => handleOpenFile("editor")}
+          >
             <ArrowUpRight size={14} />
           </IconButton>
 

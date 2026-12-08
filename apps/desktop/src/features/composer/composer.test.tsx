@@ -21,6 +21,7 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import * as attachments from "./attachments";
 import { clearProviderModelsCache } from "./options";
 
 const waitOptions = { timeout: 5_000 };
@@ -129,6 +130,36 @@ test("adds a path-only attachment to a free chat and submits it without message 
   }
 });
 
+test("routes a native free-chat drop to path and image chips", async () => {
+  const listen = vi
+    .spyOn(attachments, "listenForNativeDrop")
+    .mockReturnValue(() => {});
+  const read = vi.spyOn(api, "attachmentReadImage").mockResolvedValue({
+    name: "验收截图.png",
+    mimeType: "image/png",
+    dataBase64: "iVBORw0KGgo=",
+  });
+  try {
+    useUiStore.getState().openNewTask(null);
+    render(<App />);
+    await screen.findByRole("textbox", { name: "描述任务" }, waitOptions);
+    await waitFor(() => expect(listen).toHaveBeenCalled(), waitOptions);
+    const path = String.raw`D:\DOWNLO~1\交付 资料\appconfig-102.zip`;
+    const image = String.raw`D:\DOWNLO~1\验收截图.png`;
+    await act(async () => listen.mock.lastCall?.[1]([path, image]));
+    expect(
+      await screen.findByRole("button", { name: "移除文件 appconfig-102.zip" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "移除图片 验收截图.png" }),
+    ).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith(image);
+  } finally {
+    listen.mockRestore();
+    read.mockRestore();
+  }
+});
+
 test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter, then binds a project with @file and image", async () => {
   useUiStore.getState().openNewTask(null);
   render(<App />);
@@ -208,7 +239,10 @@ test("defaults to project-free chat, creates three scratch tasks with Ctrl+Enter
     waitOptions,
   );
   fireEvent.click(file);
-  expect(next.value).toContain('@"文档/设计 规范/说明 文档.txt"');
+  expect(next.value).toBe("/mock basic-chat 检查 ");
+  expect(
+    screen.getByRole("button", { name: "移除文件 说明 文档.txt" }),
+  ).toBeTruthy();
   pasteImage(next);
   await screen.findByRole("button", { name: "移除图片 截图.png" }, waitOptions);
   enter(next);

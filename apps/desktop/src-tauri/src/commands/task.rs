@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{
-    ContentBlock, CreateTaskInput, EditAndResendInput, Effort, HandoffPreview, HandoffTaskInput,
-    ImportExternalSessionInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskSnapshot, TurnId,
+    ContentBlock, CreateTaskInput, EditAndResendInput, Effort, FileOpenTarget, HandoffPreview,
+    HandoffTaskInput, ImportExternalSessionInput, Task, TaskEventEnvelope, TaskFilter, TaskId,
+    TaskPatch, TaskSnapshot, TurnId,
 };
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::state::AppState;
 
@@ -57,6 +58,39 @@ pub(super) async fn task_import_external_session(
     input: ImportExternalSessionInput,
 ) -> Result<Task> {
     state.core().task_import_external_session(input).await
+}
+
+#[tauri::command]
+pub(super) async fn task_sync_external(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+) -> Result<Task> {
+    state.core().task_sync_external(&task_id).await
+}
+
+#[tauri::command]
+pub(super) async fn task_open_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    path: Option<String>,
+    target: FileOpenTarget,
+) -> Result<()> {
+    if let Some(path) = state
+        .core()
+        .task_open_file(&task_id, path.as_deref(), target)
+        .await?
+    {
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<&str>)
+            .map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("无法用系统默认应用打开文件：{err}"),
+                )
+            })?;
+    }
+    Ok(())
 }
 
 #[tauri::command]

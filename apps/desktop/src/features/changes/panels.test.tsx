@@ -198,6 +198,30 @@ describe("WP-20 Right Panel", () => {
     await screen.findByText(/无法读取文件/);
   });
 
+  test("FilesPanel keeps the leaf visible and passes the full path to both file open targets", async () => {
+    const path = "交付资料/审计调整/数据库迁移/1207/46_update_审计调整.sql";
+    const open = vi.spyOn(api, "taskOpenFile").mockResolvedValue();
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().openRightPanel("files", { path });
+    });
+    renderWithUi(<FilesPanel />);
+    const leaf = await screen.findByText("46_update_审计调整.sql", {
+      selector: ".files-breadcrumb-leaf",
+    });
+    expect(leaf.closest("nav")?.title).toBe(path);
+    expect(leaf.closest("nav")?.textContent).toContain("…");
+    fireEvent.click(screen.getByRole("button", { name: "在编辑器打开" }));
+    fireEvent.click(screen.getByRole("button", { name: "在资源管理器中打开" }));
+    expect(open).toHaveBeenNthCalledWith(1, "task-idle-unread", path, "editor");
+    expect(open).toHaveBeenNthCalledWith(
+      2,
+      "task-idle-unread",
+      path,
+      "explorer",
+    );
+  });
+
   test("PlanPanel shows empty state and updates from tool-heavy plan events", async () => {
     act(() => {
       useUiStore.getState().selectTask("task-idle-unread");

@@ -2143,6 +2143,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     taskGet: async (taskId) => structuredClone(requireTask(taskId)),
 
+    taskSyncExternal: async (taskId) => {
+      const task = requireTask(taskId);
+      if (!task.providerSessionId)
+        throw makeError("not_found", "任务没有源会话");
+      if (["starting", "running", "awaitingApproval"].includes(task.status))
+        throw makeError("conflict", "请在当前轮次结束后同步源会话");
+      return structuredClone(task);
+    },
+
+    taskOpenFile: async (taskId) => {
+      const task = requireTask(taskId);
+      if (workspaces.get(task.workspaceId)?.sshHostId)
+        throw makeError("not_implemented", "请在 SSH 主机上打开远端文件");
+    },
+
+    attachmentReadImage: async () => {
+      throw makeError("not_implemented", "浏览器请通过拖放或粘贴添加图片");
+    },
+
     taskImportExternalSession: async (input) => {
       const session = seed.externalSessions.find(
         (entry) =>

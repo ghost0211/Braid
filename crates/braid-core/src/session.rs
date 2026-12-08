@@ -2,7 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use braid_git::Git;
 use braid_protocol::{
@@ -46,6 +49,12 @@ pub struct SessionManager {
     task_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) worktree_ownership: tokio::sync::Mutex<()>,
     import_lock: tokio::sync::Mutex<()>,
+    prepared_starts: Mutex<HashMap<TaskId, Arc<PreparedStart>>>,
+}
+
+struct PreparedStart {
+    turn_id: TurnId,
+    cancelled: AtomicBool,
 }
 
 impl SessionManager {
@@ -75,6 +84,7 @@ impl SessionManager {
             task_locks: Mutex::new(HashMap::new()),
             worktree_ownership: tokio::sync::Mutex::new(()),
             import_lock: tokio::sync::Mutex::new(()),
+            prepared_starts: Mutex::new(HashMap::new()),
         }
     }
 
@@ -599,42 +609,142 @@ impl SessionManager {
             .map_err(map_store_error)
     }
 
-    async fn save_history(&self, task_id: &str, events: Vec<EventInput>) -> Result<()> {
-        for (_, event, ts) in &events {
-            match event {
-                TaskEvent::TurnStarted { turn_id, .. } => {
-                    self.store
-                        .turns()
-                        .insert(task_id, turn_id, *ts)
-                        .await
-                        .map_err(map_store_error)?;
-                }
-                TaskEvent::TurnCompleted {
-                    turn_id,
-                    stop_reason,
-                    usage,
-                    ..
-                } => {
-                    self.store
-                        .turns()
-                        .finish(turn_id, *ts, stop_reason.clone(), usage.clone())
-                        .await
-                        .map_err(map_store_error)?;
-                }
-                _ => {}
-            }
+    /// Appends completed turns from the same native session after verifying the local prefix.
+    pub async fn sync_external(&self, task_id: &str) -> Result<Task> {
+        let task = self.get_task(task_id).await?;
+        if task_is_active(&task.status) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "请在当前轮次结束后同步源会话",
+            ));
         }
+        let id = task
+            .provider_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "任务没有源会话"))?;
+        let provider = self.registry.get(&task.provider)?;
+        if !provider.supports_external_sessions() {
+            return Err(BraidError::not_implemented("external history"));
+        }
+        // Read history outside the task lock so optional auto-sync never delays a prompt.
+        let history = provider
+            .load_external_history(id, Path::new(&task.cwd))
+            .await?;
+        let task_lock = self.task_lock(task_id);
+        let _guard = task_lock.lock().await;
+        self.event_bus.flush().await;
+        let current = self.get_task(task_id).await?;
+        if task_is_active(&current.status)
+            || current.provider_session_id.as_deref() != Some(id)
+            || current.last_event_seq != task.last_event_seq
+        {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "本地会话已更新，请重新同步",
+            ));
+        }
+
+        let mut local = Vec::new();
+        loop {
+            let page = self
+                .store
+                .events()
+                .after(
+                    task_id,
+                    local
+                        .last()
+                        .map_or(0, |event: &TaskEventEnvelope| event.seq),
+                    1000,
+                )
+                .await
+                .map_err(map_store_error)?;
+            if page.is_empty() {
+                break;
+            }
+            local.extend(page);
+        }
+        let local_turns = sync_turns(
+            local
+                .iter()
+                .map(|entry| (entry.turn_id.as_deref(), &entry.event)),
+        );
+        let source_turns = sync_turns(
+            history
+                .events
+                .iter()
+                .map(|(turn, event)| (turn.as_deref(), event)),
+        );
+        if local_turns.len() > source_turns.len()
+            || !local_turns
+                .iter()
+                .zip(&source_turns)
+                .all(|(local, source)| {
+                    local.prompt == source.prompt
+                        && local.images == source.images
+                        && local.reply.trim() == source.reply.trim()
+                })
+        {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "源会话与本地历史无法安全对齐，请核对源会话中的轮次",
+            ));
+        }
+        let consecutive = source_turns
+            .iter()
+            .skip(local_turns.len())
+            .take_while(|turn| turn.completed);
+        let new_turns: HashSet<_> = consecutive.map(|turn| turn.id).collect();
+        if new_turns.is_empty() {
+            return Ok(current);
+        }
+        let ts = now_ms();
+        let events = history
+            .events
+            .iter()
+            .filter(|(turn, _)| turn.as_deref().is_some_and(|id| new_turns.contains(id)))
+            .map(|(turn, event)| (turn.clone(), event.clone(), ts))
+            .collect();
+        self.save_history(task_id, events).await?;
+
+        // An idle in-memory client may still have the pre-sync native history loaded.
+        let session = self.sessions.write().remove(task_id);
+        if let Some(session) = session
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(%task_id, %err, "Could not close the stale native session after sync");
+        }
+        let updated = if current.status == TaskStatus::Idle {
+            self.store
+                .tasks()
+                .update_runtime(
+                    task_id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::Disconnected),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_store_error)?
+        } else {
+            self.get_task(task_id).await?
+        };
+        self.event_bus.broadcast_task_updated(updated.clone());
+        Ok(updated)
+    }
+
+    async fn save_history(&self, task_id: &str, events: Vec<EventInput>) -> Result<()> {
         // Store appends replay in one indexed batch, bypassing live-turn side effects.
         self.store
             .events()
-            .append(task_id, events)
+            .append_history(task_id, events)
             .await
             .map_err(map_store_error)?;
         Ok(())
     }
 
-    /// Creates a task, starts its provider session, and dispatches `initial_prompt` when non-empty.
-    pub async fn create_task(&self, input: CreateTaskInput) -> Result<Task> {
+    /// Saves a task and its first prompt before starting the provider in the background.
+    pub async fn create_task(self: &Arc<Self>, input: CreateTaskInput) -> Result<Task> {
         let is_scratch = is_scratch_workspace_id(&input.workspace_id);
         let workspace = if is_scratch {
             ensure_scratch_workspace(&self.store).await?
@@ -726,12 +836,11 @@ impl SessionManager {
             has_fallback_title,
             Some(task.provider.clone()),
         );
-        self.event_bus.broadcast_task_updated(task.clone());
-
         let task_lock = self.task_lock(&task_id);
         let _guard = task_lock.lock().await;
 
         if input.initial_prompt.is_empty() {
+            self.event_bus.broadcast_task_updated(task.clone());
             let spec = self.build_session_spec(&task).await?;
             let sink = self.event_bus.create_sink(task_id.clone());
 
@@ -777,7 +886,81 @@ impl SessionManager {
             return Ok(updated);
         }
 
-        self.start_initial_prompt(&task, input.initial_prompt).await
+        let turn_id = Ulid::generate().to_string();
+        let content = input.initial_prompt;
+        let saved = self
+            .store
+            .events()
+            .append_history(
+                &task.id,
+                vec![(
+                    Some(turn_id.clone()),
+                    TaskEvent::TurnStarted {
+                        turn_id: turn_id.clone(),
+                        content: content.clone(),
+                    },
+                    now,
+                )],
+            )
+            .await;
+        let mut envelopes = match saved {
+            Ok(envelopes) => envelopes,
+            Err(error) => {
+                self.event_bus.remove_task_meta(&task_id);
+                let _ = self.store.tasks().delete(&task_id).await;
+                if let Some(wt) = &task.worktree {
+                    self.worktrees.rollback_prepared(&workspace, wt).await;
+                }
+                return Err(map_store_error(error));
+            }
+        };
+        let mut task = task;
+        let envelope = envelopes.pop().expect("one saved initial prompt");
+        task.last_event_seq = envelope.seq;
+        self.event_bus
+            .note_turn_started(&task.id, turn_id.clone(), 0, None);
+        self.event_bus
+            .broadcast_prepared_turn(envelope, turn_id.clone());
+        self.event_bus.broadcast_task_updated(task.clone());
+        self.prepared_starts.lock().insert(
+            task.id.clone(),
+            Arc::new(PreparedStart {
+                turn_id: turn_id.clone(),
+                cancelled: AtomicBool::new(false),
+            }),
+        );
+        let queued = QueuedTask {
+            task_id: task.id.clone(),
+            provider_id: task.provider.clone(),
+            turn_id: Some(turn_id),
+            content,
+            is_new_task: true,
+        };
+        match self.scheduler.try_acquire_or_enqueue(queued.clone()).await {
+            Ok(AcquireOutcome::Acquired) => {
+                let sessions = Arc::clone(self);
+                tokio::spawn(async move { sessions.execute_queued_task(queued).await });
+            }
+            Ok(AcquireOutcome::Queued { ahead }) => {
+                self.event_bus
+                    .publish_immediate(
+                        task.id.clone(),
+                        None,
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Info,
+                            message: TaskScheduler::queue_notice_message(ahead),
+                        },
+                    )
+                    .await?;
+                task = self.get_task(&task.id).await?;
+            }
+            Err(err) => {
+                self.prepared_starts.lock().remove(&task.id);
+                self.report_start_failure(&task.id, err).await;
+                task = self.get_task(&task.id).await?;
+            }
+        }
+        Ok(task)
     }
 
     async fn start_initial_prompt(&self, task: &Task, content: Vec<ContentBlock>) -> Result<Task> {
@@ -807,7 +990,10 @@ impl SessionManager {
                 Ok(latest)
             }
             AcquireOutcome::Acquired => {
-                if let Err(err) = self.start_new_task_session_and_prompt(task, content).await {
+                if let Err(err) = self
+                    .start_new_task_session_and_prompt(task, content, None)
+                    .await
+                {
                     self.scheduler.release(task_id);
                     return Err(err);
                 }
@@ -1119,9 +1305,15 @@ impl SessionManager {
         }
 
         let res = if queued.is_new_task {
-            self.start_new_task_session_and_prompt(&task, queued.content)
+            let prepared = self.prepared_starts.lock().get(&task_id).cloned();
+            let result = self
+                .start_new_task_session_and_prompt(&task, queued.content, prepared.as_deref())
                 .await
-                .map(|_| ())
+                .map(|_| ());
+            if prepared.is_some_and(|start| !start.cancelled.load(Ordering::Acquire)) {
+                self.prepared_starts.lock().remove(&task_id);
+            }
+            result
         } else {
             let turn_id = queued
                 .turn_id
@@ -1138,17 +1330,74 @@ impl SessionManager {
                 error = %err,
                 "Failed to start admitted queued task"
             );
+            if queued.is_new_task {
+                self.report_start_failure(&task_id, err).await;
+            }
+        }
+    }
+
+    async fn report_start_failure(&self, task_id: &str, err: BraidError) {
+        self.event_bus.flush().await;
+        if self
+            .get_task(task_id)
+            .await
+            .is_ok_and(|task| task.status != TaskStatus::Failed)
+        {
+            let _ = self
+                .event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    None,
+                    TaskEvent::Error {
+                        message: err.message,
+                        recoverable: true,
+                        raw: None,
+                    },
+                )
+                .await;
+        }
+    }
+
+    fn request_start_cancellation(&self, task_id: &str) {
+        if let Some(start) = self.prepared_starts.lock().get(task_id) {
+            start.cancelled.store(true, Ordering::Release);
         }
     }
 
     /// Cancels the currently running or queued turn for a task.
     pub async fn cancel(&self, task_id: &str) -> Result<()> {
+        self.request_start_cancellation(task_id);
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
         self.approvals.clear_task_pending(task_id);
         self.lifecycle.touch_activity(task_id);
+
+        let prepared = self.prepared_starts.lock().remove(task_id);
+        if let Some(start) = prepared
+            && task.status == TaskStatus::Starting
+        {
+            self.scheduler.cancel_queued(task_id);
+            self.scheduler.release(task_id);
+            let session = self.sessions.write().remove(task_id);
+            if let Some(session) = session {
+                let _ = session.shutdown().await;
+            }
+            self.event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    Some(start.turn_id.clone()),
+                    TaskEvent::TurnCompleted {
+                        turn_id: start.turn_id.clone(),
+                        stop_reason: StopReason::Cancelled,
+                        usage: None,
+                        duration_ms: 0,
+                    },
+                )
+                .await?;
+            return Ok(());
+        }
 
         if self.scheduler.cancel_queued(task_id) {
             self.event_bus.clear_active_turn(task_id);
@@ -1386,10 +1635,12 @@ impl SessionManager {
 
     /// Shuts down any live provider session, cleans up any attached worktree, clears in-memory state, and deletes the task.
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
+        self.request_start_cancellation(task_id);
         let task_lock = self.task_lock(task_id);
         let guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
+        self.prepared_starts.lock().remove(task_id);
 
         self.scheduler.remove_task(task_id);
         self.lifecycle.remove_task(task_id);
@@ -1428,10 +1679,7 @@ impl SessionManager {
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
-        if matches!(
-            task.status,
-            TaskStatus::Running | TaskStatus::AwaitingApproval
-        ) {
+        if task_is_active(&task.status) {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
                 format!("Cannot retry task '{task_id}' while a turn is active"),
@@ -1660,6 +1908,18 @@ impl SessionManager {
 
     /// Shuts down all currently live provider sessions.
     pub async fn shutdown_all(&self) {
+        let starting: Vec<_> = self
+            .prepared_starts
+            .lock()
+            .iter()
+            .map(|(id, start)| {
+                start.cancelled.store(true, Ordering::Release);
+                id.clone()
+            })
+            .collect();
+        for task_id in starting {
+            let _ = self.cancel(&task_id).await;
+        }
         let live: Vec<(TaskId, Arc<dyn ProviderSession>)> = self.sessions.write().drain().collect();
         for (task_id, session) in live {
             if let Err(err) = session.shutdown().await {
@@ -1672,13 +1932,23 @@ impl SessionManager {
         &self,
         task: &Task,
         content: Vec<ContentBlock>,
+        prepared: Option<&PreparedStart>,
     ) -> Result<TurnId> {
+        let turn_id = prepared.map_or_else(
+            || Ulid::generate().to_string(),
+            |start| start.turn_id.clone(),
+        );
+        let cancelled = || prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire));
+        if cancelled() {
+            return Ok(turn_id);
+        }
         let provider = self.registry.get(&task.provider)?;
         let spec = self.build_session_spec(task).await?;
         let sink = self.event_bus.create_sink(task.id.clone());
 
         let session = match provider.start(spec, sink).await {
             Ok(session) => Arc::<dyn ProviderSession>::from(session),
+            Err(_) if cancelled() => return Ok(turn_id),
             Err(err) => {
                 let _ = self
                     .event_bus
@@ -1696,6 +1966,10 @@ impl SessionManager {
             }
         };
 
+        if cancelled() {
+            let _ = session.shutdown().await;
+            return Ok(turn_id);
+        }
         let provider_session_id = session.provider_session_id().to_owned();
         self.sessions
             .write()
@@ -1715,7 +1989,6 @@ impl SessionManager {
             .await
             .map_err(map_store_error)?;
 
-        let turn_id = Ulid::generate().to_string();
         let fallback_title = extract_fallback_title(&content);
         self.dispatch_prompt_with_turn_id(&updated, session, turn_id, content, fallback_title)
             .await
@@ -1948,16 +2221,22 @@ impl SessionManager {
         content: Vec<ContentBlock>,
         fallback_title: Option<String>,
     ) -> Result<TurnId> {
-        let started_at = now_ms();
-        let turn = self
-            .store
-            .turns()
-            .insert(&task.id, &turn_id, started_at)
-            .await
-            .map_err(map_store_error)?;
-
-        self.event_bus
-            .note_turn_started(&task.id, turn_id.clone(), turn.idx, fallback_title);
+        let prepared = self
+            .prepared_starts
+            .lock()
+            .get(&task.id)
+            .cloned()
+            .filter(|start| start.turn_id == turn_id);
+        if prepared.is_none() {
+            let turn = self
+                .store
+                .turns()
+                .insert(&task.id, &turn_id, now_ms())
+                .await
+                .map_err(map_store_error)?;
+            self.event_bus
+                .note_turn_started(&task.id, turn_id.clone(), turn.idx, fallback_title);
+        }
         self.lifecycle.touch_activity(&task.id);
 
         if let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await
@@ -1985,6 +2264,9 @@ impl SessionManager {
             }
         }
 
+        if prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire)) {
+            return Ok(turn_id);
+        }
         let running = self
             .store
             .tasks()
@@ -2169,6 +2451,63 @@ impl SessionManager {
     }
 }
 
+struct SyncTurn<'a> {
+    id: &'a str,
+    prompt: String,
+    images: Vec<(&'a str, &'a str)>,
+    reply: String,
+    completed: bool,
+}
+
+fn sync_turns<'a>(
+    events: impl Iterator<Item = (Option<&'a str>, &'a TaskEvent)>,
+) -> Vec<SyncTurn<'a>> {
+    let mut turns: Vec<SyncTurn<'_>> = Vec::new();
+    for (event_turn, event) in events {
+        match event {
+            TaskEvent::TurnStarted { turn_id, content } => {
+                let mut turn = SyncTurn {
+                    id: turn_id,
+                    prompt: String::new(),
+                    images: Vec::new(),
+                    reply: String::new(),
+                    completed: false,
+                };
+                for block in content {
+                    match block {
+                        ContentBlock::Text { text } => turn.prompt.push_str(text),
+                        ContentBlock::FileRef { path, range } => {
+                            // ACP replays path references as text.
+                            use std::fmt::Write as _;
+                            let _ = write!(turn.prompt, "@{path}");
+                            if let Some((start, end)) = range {
+                                let _ = write!(turn.prompt, "#L{start}-L{end}");
+                            }
+                        }
+                        ContentBlock::Image {
+                            mime_type,
+                            data_base64,
+                        } => turn.images.push((mime_type, data_base64)),
+                    }
+                }
+                turns.push(turn);
+            }
+            TaskEvent::MessageDelta { text, .. } => {
+                if let Some(turn) = turns.last_mut().filter(|turn| event_turn == Some(turn.id)) {
+                    turn.reply.push_str(text);
+                }
+            }
+            TaskEvent::TurnCompleted { turn_id, .. } => {
+                if let Some(turn) = turns.last_mut().filter(|turn| turn.id == turn_id) {
+                    turn.completed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    turns
+}
+
 fn task_is_active(status: &TaskStatus) -> bool {
     matches!(
         status,
@@ -2314,6 +2653,8 @@ mod tests {
         setup: Mutex<Option<SessionSpec>>,
         reverted: Mutex<Vec<(String, usize)>>,
         native_history: bool,
+        start_gate: Option<Arc<tokio::sync::Semaphore>>,
+        external_events: Mutex<Vec<(Option<TurnId>, TaskEvent)>>,
         emit_prompts: bool,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -2363,6 +2704,17 @@ mod tests {
             Ok(None)
         }
 
+        fn supports_external_sessions(&self) -> bool {
+            !self.external_events.lock().is_empty()
+        }
+
+        async fn load_external_history(&self, _id: &str, _cwd: &Path) -> Result<ExternalHistory> {
+            Ok(ExternalHistory {
+                events: self.external_events.lock().clone(),
+                ..Default::default()
+            })
+        }
+
         async fn revert_thread_to_turn_index(
             &self,
             _spec: &SessionSpec,
@@ -2386,6 +2738,9 @@ mod tests {
             spec: SessionSpec,
             sink: EventSink,
         ) -> Result<Box<dyn ProviderSession>> {
+            if let Some(gate) = &self.start_gate {
+                gate.acquire().await.unwrap().forget();
+            }
             self.sinks.lock().insert(spec.task_id.clone(), sink.clone());
             let session_id = format!("sess-{}", spec.task_id);
             *self.setup.lock() = Some(spec);
@@ -3008,9 +3363,18 @@ mod tests {
             .unwrap();
 
         assert_eq!(created.title, "修复登录接口超时问题");
-        assert_eq!(created.status, TaskStatus::Running);
+        assert_eq!(created.status, TaskStatus::Starting);
 
-        let sink = provider.sinks.lock().get(&created.id).unwrap().clone();
+        let sink = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if let Some(sink) = provider.sinks.lock().get(&created.id).cloned() {
+                    break sink;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
         sink.emit(
             None,
             TaskEvent::TitleSuggested {
@@ -3046,6 +3410,186 @@ mod tests {
         let final_task = core.task_get(&created.id).await.unwrap();
         assert_eq!(final_task.title, "我的自定义标题");
 
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn initial_prompt_is_persisted_while_provider_start_is_blocked() {
+        let (_dir, core, _, ws_id) = setup_test_core().await;
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let provider = Arc::new(ControlledProvider {
+            start_gate: Some(gate.clone()),
+            emit_prompts: true,
+            ..Default::default()
+        });
+        core.register_provider(provider.clone());
+        let task = tokio::time::timeout(
+            std::time::Duration::from_millis(150),
+            core.task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: None,
+                initial_prompt: prompt_text("立即看到这条消息"),
+            }),
+        )
+        .await
+        .expect("create must return before provider startup")
+        .unwrap();
+        assert_eq!(task.status, TaskStatus::Starting);
+        assert_eq!(task.last_event_seq, 1);
+        assert_eq!(user_prompts(&core, &task).await.len(), 1);
+        assert!(provider.prompts.lock().is_empty());
+        gate.add_permits(1);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while provider.prompts.lock().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        core.event_bus().flush().await;
+        assert_eq!(
+            user_prompts(&core, &task).await.len(),
+            1,
+            "suppress provider echo"
+        );
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn file_open_uses_the_task_directory_and_reports_missing_editors() {
+        use braid_protocol::FileOpenTarget;
+
+        let (dir, core, _, ws_id) = setup_test_core().await;
+        let mut task = create_edit_task(&core, ws_id, "codex").await;
+        let cwd = dir.path().join("项目 Worktree");
+        std::fs::create_dir(&cwd).unwrap();
+        let file = cwd.join("迁移 脚本（1207）.sql");
+        std::fs::write(&file, "SELECT 1").unwrap();
+        task.id = Ulid::generate().to_string();
+        task.cwd = cwd.to_string_lossy().into_owned();
+        core.store().tasks().insert(&task).await.unwrap();
+        assert_eq!(
+            core.task_open_file(
+                &task.id,
+                Some("迁移 脚本（1207）.sql"),
+                FileOpenTarget::Editor
+            )
+            .await
+            .unwrap(),
+            Some(file.clone())
+        );
+        assert!(
+            core.task_open_file(&task.id, Some("../repo"), FileOpenTarget::Explorer)
+                .await
+                .is_err()
+        );
+        let mut settings = core.settings_get().await.unwrap();
+        settings.external_editor = Some(
+            dir.path()
+                .join("没有安装的编辑器.exe")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        core.settings_set(settings).await.unwrap();
+        let error = core
+            .task_open_file(&task.id, file.to_str(), FileOpenTarget::Editor)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, BraidError::PROVIDER_UNAVAILABLE);
+        assert!(error.message.contains("找不到外部编辑器"));
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn external_history_sync_appends_atomically_and_is_idempotent() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        let make_turn = |id: &str, prompt: &str| {
+            let start = TaskEvent::TurnStarted {
+                turn_id: id.into(),
+                content: prompt_text(prompt),
+            };
+            let finish = TaskEvent::TurnCompleted {
+                turn_id: id.into(),
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 0,
+            };
+            [(Some(id.to_owned()), start), (Some(id.to_owned()), finish)]
+        };
+        provider
+            .external_events
+            .lock()
+            .extend(make_turn("original", "原始问题"));
+        let task = core
+            .task_import_external_session(ImportExternalSessionInput {
+                provider: "codex".into(),
+                provider_session_id: "native-session".into(),
+                workspace_id: Some(ws_id),
+                cwd: Some(std::env::temp_dir().to_string_lossy().into_owned()),
+                title: Some("自己的标题".into()),
+                auto_add_workspace: false,
+            })
+            .await
+            .unwrap();
+        core.task_update(
+            &task.id,
+            TaskPatch {
+                pinned: Some(true),
+                title: None,
+                archived: None,
+                unread: None,
+                approval_policy: None,
+            },
+        )
+        .await
+        .unwrap();
+        // Replayers may assign fresh identifiers on every read.
+        *provider.external_events.lock() = make_turn("replayed", "原始问题")
+            .into_iter()
+            .chain(make_turn("new-external", "在源端发送的第二条消息"))
+            .collect();
+        let synced = core.task_sync_external(&task.id).await.unwrap();
+        assert_eq!(synced.id, task.id);
+        assert_eq!(synced.title, task.title);
+        assert!(synced.pinned);
+        assert_eq!(synced.last_event_seq, task.last_event_seq + 2);
+        assert_eq!(
+            core.store()
+                .turns()
+                .list_by_task(&task.id)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            core.task_sync_external(&task.id)
+                .await
+                .unwrap()
+                .last_event_seq,
+            synced.last_event_seq
+        );
+        *provider.external_events.lock() = make_turn("forked", "不同的源端分支").to_vec();
+        assert_eq!(
+            core.task_sync_external(&task.id).await.unwrap_err().code,
+            BraidError::CONFLICT
+        );
+        let next = core
+            .task_prompt(&task.id, prompt_text("继续续聊"))
+            .await
+            .unwrap();
+        assert!(provider.prompts.lock().contains_key(&next));
+        assert_eq!(
+            core.task_sync_external(&task.id).await.unwrap_err().code,
+            BraidError::CONFLICT
+        );
         core.shutdown().await;
     }
 

@@ -1,5 +1,6 @@
 import type { WorkspaceId } from "@braid/protocol-ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ulid } from "ulid";
 import { api, isMockApi } from "../../lib/ipc";
 import {
@@ -30,6 +31,57 @@ export function fileAttachment(path: string, cwd?: string): FileAttachment {
     path: normalized,
     name: normalized.split("/").at(-1) || normalized,
   };
+}
+
+/** Listens for desktop drops inside the current targets in CSS pixels. */
+export function listenForNativeDrop(
+  targets: () => (Element | null | undefined)[],
+  onDrop: (paths: string[]) => void,
+): () => void {
+  if (isMockApi || !isTauri()) return () => {};
+  let disposed = false;
+  let unlisten: (() => void) | undefined;
+  void getCurrentWebview()
+    .onDragDropEvent(({ payload }) => {
+      if (disposed || payload.type !== "drop") return;
+      const scale = window.devicePixelRatio || 1;
+      const x = payload.position.x / scale;
+      const y = payload.position.y / scale;
+      if (
+        targets().some((element) => {
+          if (!element?.isConnected) return false;
+          const rect = element.getBoundingClientRect();
+          return (
+            x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+          );
+        })
+      )
+        onDrop(payload.paths);
+    })
+    .then((cleanup) => {
+      if (disposed) cleanup();
+      else unlisten = cleanup;
+    })
+    .catch((error: unknown) => console.warn("无法监听本地文件拖放", error));
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+/** Reads raster images and leaves all other attachments as path references. */
+export async function readNativeAttachment(
+  path: string,
+  imageSupport: boolean,
+  cwd?: string,
+): Promise<
+  | { file: FileAttachment; image?: never }
+  | { image: ImageAttachment; file?: never }
+> {
+  if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(path))
+    return { file: fileAttachment(path, cwd) };
+  if (!imageSupport) throw new Error("当前 Provider 不支持图片附件。");
+  return { image: { id: ulid(), ...(await api.attachmentReadImage(path)) } };
 }
 
 /** Uses the desktop dialog to select paths without granting file-content access. */

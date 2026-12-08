@@ -13,6 +13,7 @@ import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import * as attachments from "../composer/attachments";
 import {
   normalizeDroppedPath,
   OnboardingView,
@@ -274,4 +275,27 @@ test("supports drag-and-drop workspace registration and requires at least one wo
     ).toBe(true),
   );
   expect((nextButton as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("registers a native directory drop on the second step", async () => {
+  const unlisten = vi.fn();
+  const listen = vi
+    .spyOn(attachments, "listenForNativeDrop")
+    .mockReturnValue(unlisten);
+  render(
+    <TooltipProvider>
+      <OnboardingView />
+    </TooltipProvider>,
+  );
+  expect(listen).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+  const [targets, handleDrop] = listen.mock.lastCall ?? [];
+  expect(targets?.()[0]?.classList.contains("onboarding-dropzone")).toBe(true);
+  const path = String.raw`D:\工作区\中文 项目`;
+  handleDrop?.([path]);
+  await waitFor(() =>
+    expect(
+      useWorkspacesStore.getState().workspaces.some((ws) => ws.path === path),
+    ).toBe(true),
+  );
 });

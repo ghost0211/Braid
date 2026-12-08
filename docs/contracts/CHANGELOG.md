@@ -153,3 +153,10 @@
 - **动机**：支持右面板产物预览（Artifacts Panel）直接展示任务生成或引用的图片文件（≤ 10 MiB），避免新增独立 IPC 命令。
 - **变更内容**：在 `FileReadResult` 末尾兼容追加可选可空字段 `dataBase64?: string | null`（Rust `data_base64: Option<String>`）与 `mimeType?: string | null`（Rust `mime_type: Option<String>`），缺省反序列化为 `None`、为 `None` 时序列化省略。
 - **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`（`diff.rs`）、`braid-git`（`ssh.rs`）与前端桌面端 mock（`mock.ts`）及 `features/artifacts`。均为向后兼容追加，不影响存量文本/二进制文件读取语义。
+
+## v1.14 · 2026-12-08 · WP-66（兼容追加）
+
+- `task_sync_external(taskId) -> Task` 将可对齐的源会话新增轮次追加到本地历史。
+- `task_open_file(taskId, path?, target: FileOpenTarget) -> ()` 从任务目录打开或定位文件。`FileOpenTarget` 为 `"editor" | "explorer"`。
+- `attachment_read_image(path) -> AttachmentImageData` 返回受限图片附件的 `name`、`mimeType` 和 `dataBase64`。
+- 影响 WP-66 的协议生成、核心会话、Tauri IPC 和桌面 mock。

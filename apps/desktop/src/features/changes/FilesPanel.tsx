@@ -1,14 +1,26 @@
-import type { FileReadResult, RemoteDirEntry, Task } from "@braid/protocol-ts";
+import type {
+  FileOpenTarget,
+  FileReadResult,
+  RemoteDirEntry,
+  Task,
+} from "@braid/protocol-ts";
 import {
   ArrowUp,
   ArrowUpRight,
   FileCode2,
   FileWarning,
   FolderOpen,
+  FolderSearch,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { CodeViewer } from "../../components/code";
-import { Button, EmptyState, Skeleton, toast } from "../../components/ui";
+import {
+  Button,
+  EmptyState,
+  IconButton,
+  Skeleton,
+  toast,
+} from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
@@ -126,16 +138,19 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const segments = useMemo(() => {
     if (!activePath) return [];
     const parts = activePath.split(sshHostId ? "/" : /[\\/]+/).filter(Boolean);
-    return parts.map((label, idx) => ({
+    const segments = parts.map((label, index) => ({
       label,
-      prefix: parts.slice(0, idx + 1).join("/"),
-      isLeaf: idx === parts.length - 1,
+      path: parts.slice(0, index + 1).join("/"),
     }));
+    const leaf = segments.at(-1);
+    return segments.length > 3 && leaf
+      ? [segments[0], { label: "…", path: "" }, leaf]
+      : segments;
   }, [activePath, sshHostId]);
 
-  const openInEditor = () => {
+  const openFile = (target: FileOpenTarget) => {
     void api
-      .workspaceOpenExternal(task.workspaceId, "editor")
+      .taskOpenFile(task.id, activePath, target)
       .catch((err) => toast(errorMessage(err), "error"));
   };
 
@@ -149,33 +164,62 @@ function TaskFilesPanel({ task }: { task: Task }) {
     <section className="files-panel" aria-label="文件预览">
       <span className="sr-only">FilesPanel</span>
       <header className="files-toolbar">
-        <nav className="files-breadcrumb" aria-label="文件路径面包屑">
+        <nav
+          className="files-breadcrumb"
+          aria-label="文件路径面包屑"
+          title={activePath ?? undefined}
+        >
           {segments.length === 0 ? (
             <span>工作区文件</span>
           ) : (
-            segments.map((segment, idx) => (
-              <span
-                key={segment.prefix}
-                className={segment.isLeaf ? "files-breadcrumb-leaf" : undefined}
-                title={activePath ?? undefined}
-              >
-                {idx > 0 && <span className="files-breadcrumb-sep"> / </span>}
-                {segment.label}
-              </span>
-            ))
+            segments.flatMap((segment, idx) => {
+              const part = (
+                <span
+                  key={`part-${segment.path}`}
+                  className={
+                    idx === segments.length - 1
+                      ? "files-breadcrumb-leaf"
+                      : "files-breadcrumb-directory"
+                  }
+                >
+                  {segment.label}
+                </span>
+              );
+              return idx === 0
+                ? [part]
+                : [
+                    <span
+                      className="files-breadcrumb-sep"
+                      aria-hidden="true"
+                      key={`slash-${segment.path}`}
+                    >
+                      /
+                    </span>,
+                    part,
+                  ];
+            })
           )}
         </nav>
         {(sshHostId || workspaceFiles.length > 0) && (
-          <Button onClick={() => setShowPicker((prev) => !prev)}>
+          <IconButton
+            label={showPicker ? "返回预览" : "浏览"}
+            onClick={() => setShowPicker((prev) => !prev)}
+          >
             <FolderOpen size={12} aria-hidden="true" />
-            {showPicker ? "返回预览" : "浏览"}
-          </Button>
+          </IconButton>
         )}
         {!sshHostId && (
-          <Button onClick={openInEditor}>
-            <ArrowUpRight size={12} aria-hidden="true" />
-            在编辑器打开
-          </Button>
+          <>
+            <IconButton
+              label="在资源管理器中打开"
+              onClick={() => openFile("explorer")}
+            >
+              <FolderSearch size={13} aria-hidden="true" />
+            </IconButton>
+            <IconButton label="在编辑器打开" onClick={() => openFile("editor")}>
+              <ArrowUpRight size={13} aria-hidden="true" />
+            </IconButton>
+          </>
         )}
       </header>
 

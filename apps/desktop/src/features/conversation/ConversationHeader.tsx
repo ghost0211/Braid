@@ -10,6 +10,7 @@ import {
   MessageSquare,
   MoreHorizontal,
   PanelRight,
+  RefreshCw,
   Server,
   SlidersHorizontal,
   Square,
@@ -45,6 +46,24 @@ const modeLabels: Record<string, string> = {
   auto: "自动",
   plan: "规划",
 };
+const lastSourceCheck = new Map<string, number>();
+const sourceChecks = new Map<string, Promise<Task>>();
+const SOURCE_CHECK_COOLDOWN_MS = 30_000;
+
+function syncSource(taskId: string) {
+  const pending = sourceChecks.get(taskId);
+  if (pending) return pending;
+  lastSourceCheck.set(taskId, Date.now());
+  const request = api
+    .taskSyncExternal(taskId)
+    .then((task) => {
+      useTasksStore.getState().upsert(task);
+      return task;
+    })
+    .finally(() => sourceChecks.delete(taskId));
+  sourceChecks.set(taskId, request);
+  return request;
+}
 
 function useHeaderTask(taskId: string | undefined): Task | undefined {
   const selected = useSelectedTask();
@@ -74,7 +93,9 @@ function fallbackMode(task: Task): ModeInfo | null {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return error && typeof error === "object" && "message" in error
+    ? String(error.message)
+    : String(error);
 }
 
 /** Pure 44px single-line conversation header with title, optional worktree link, and 3 quiet icons. */
@@ -99,6 +120,10 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [branchOpen, setBranchOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [busy, setBusy] = useState<"stop" | "delete" | "title" | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const checkedOnVisit = useRef<{ taskId?: string; checked: boolean }>({
+    checked: false,
+  });
   const titleInputRef = useRef<HTMLInputElement>(null);
   const titleEditingRef = useRef(false);
 
@@ -132,6 +157,37 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     titleInputRef.current?.select();
   }, [editingTitle]);
 
+  const canSyncSource = Boolean(
+    task?.providerSessionId &&
+      ["agy", "codex", "opencode"].includes(task.provider) &&
+      !workspace?.sshHostId,
+  );
+  const imported = transcript?.items.some(
+    (item) =>
+      item.kind === "notice" &&
+      item.message.startsWith("已从 ") &&
+      item.message.includes(" 导入历史会话"),
+  );
+  const autoSyncId =
+    canSyncSource &&
+    imported &&
+    (task?.status === "idle" || task?.status === "disconnected")
+      ? task.id
+      : null;
+  useEffect(() => {
+    if (checkedOnVisit.current.taskId !== task?.id) {
+      checkedOnVisit.current = { taskId: task?.id, checked: false };
+    }
+    if (!autoSyncId || checkedOnVisit.current.checked) return;
+    checkedOnVisit.current.checked = true;
+    if (
+      Date.now() - (lastSourceCheck.get(autoSyncId) ?? -Infinity) <
+      SOURCE_CHECK_COOLDOWN_MS
+    )
+      return;
+    void syncSource(autoSyncId).catch(() => {});
+  }, [task?.id, autoSyncId]);
+
   if (!task) return null;
 
   const isScratch = isScratchWorkspace(task.workspaceId);
@@ -149,6 +205,22 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     providerInfo.capabilities.setMode !== false &&
     modes.length > 0;
   const hasChanges = task.diffStats.files > 0;
+
+  async function syncManually(id: string, lastSeq: number) {
+    setSyncing(true);
+    try {
+      const latest = await syncSource(id);
+      toast(
+        latest.lastEventSeq > lastSeq
+          ? "已同步源会话的新轮次"
+          : "源会话当前已是最新",
+      );
+    } catch (error) {
+      toast(`同步源会话失败：${errorText(error)}`, "error");
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   const commitTitle = async () => {
     if (!titleEditingRef.current) return;
@@ -440,6 +512,16 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
             </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="conversation-menu">
+            {canSyncSource && (
+              <DropdownMenu.Item
+                className="ui-menu-item"
+                disabled={isRunning || syncing}
+                onSelect={() => void syncManually(task.id, task.lastEventSeq)}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                {syncing ? "正在同步源会话…" : "同步源会话"}
+              </DropdownMenu.Item>
+            )}
             {canSetMode && (
               <>
                 <DropdownMenu.Label className="ui-menu-label">

@@ -26,6 +26,40 @@ pub(crate) fn truncate_from(db: &Connection, task_id: &str, idx: u32) -> Result<
     Ok(())
 }
 
+pub(crate) fn insert_turn(
+    db: &Connection,
+    task_id: &str,
+    turn_id: &str,
+    started_at: i64,
+) -> Result<Turn> {
+    Ok(db.query_row(
+        "INSERT INTO turns (id, task_id, idx, started_at)
+         SELECT ?1, ?2, coalesce(max(idx) + 1, 0), ?3 FROM turns WHERE task_id = ?2
+         RETURNING *",
+        params![turn_id, task_id, started_at],
+        turn_from_row,
+    )?)
+}
+
+pub(crate) fn finish_turn(
+    db: &Connection,
+    id: &str,
+    ended_at: i64,
+    reason: &StopReason,
+    usage: Option<&TokenUsage>,
+) -> Result<()> {
+    let changed = db.execute(
+        "UPDATE turns SET ended_at = ?2, stop_reason = ?3, usage_json = ?4 WHERE id = ?1",
+        params![
+            id,
+            ended_at,
+            enum_text(reason)?,
+            usage.map(serde_json::to_string).transpose()?
+        ],
+    )?;
+    require_row(changed, "turn", id.to_owned())
+}
+
 /// Turn metadata and Git snapshot storage.
 pub struct Turns<'a>(pub(crate) &'a Database);
 
@@ -35,15 +69,7 @@ impl Turns<'_> {
         let task_id = task_id.to_owned();
         let turn_id = turn_id.to_owned();
         self.0
-            .run(move |db| {
-                Ok(db.query_row(
-                    "INSERT INTO turns (id, task_id, idx, started_at)
-                 SELECT ?1, ?2, coalesce(max(idx) + 1, 0), ?3 FROM turns WHERE task_id = ?2
-                 RETURNING *",
-                    params![turn_id, task_id, started_at],
-                    turn_from_row,
-                )?)
-            })
+            .run(move |db| insert_turn(db, &task_id, &turn_id, started_at))
             .await
     }
 
@@ -56,13 +82,9 @@ impl Turns<'_> {
         usage: Option<TokenUsage>,
     ) -> Result<()> {
         let id = id.to_owned();
-        self.0.run(move |db| {
-            let changed = db.execute(
-                "UPDATE turns SET ended_at = ?2, stop_reason = ?3, usage_json = ?4 WHERE id = ?1",
-                params![id, ended_at, enum_text(&reason)?, usage.as_ref().map(serde_json::to_string).transpose()?],
-            )?;
-            require_row(changed, "turn", id)
-        }).await
+        self.0
+            .run(move |db| finish_turn(db, &id, ended_at, &reason, usage.as_ref()))
+            .await
     }
 
     /// Lists the task's turns in index order.

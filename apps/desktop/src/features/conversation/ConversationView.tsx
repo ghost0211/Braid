@@ -141,6 +141,18 @@ interface RestoreSnapshot extends ScrollSnapshot {
 
 const taskScrollPositions = new Map<string, ScrollSnapshot>();
 const FOLLOW_THRESHOLD_PX = 80;
+
+/** Counts new presentation rows, including a group only when its first item is new. */
+export function countNewConversationRows(
+  rows: readonly ConversationRow[],
+  afterSeq: number,
+) {
+  return rows.filter(
+    ({ items }) =>
+      items.length > 0 &&
+      items.every((item) => (item.firstSeq ?? item.seq) > afterSeq),
+  ).length;
+}
 const COPY_CONFIRM_MS = 900;
 const SEARCH_HIGHLIGHT_MS = 1800;
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -1906,15 +1918,14 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   );
   const openExternal = useCallback(
     (path: string) => {
-      if (!task?.workspaceId || isScratch) return;
+      if (!task?.id || isScratch) return;
       void api
-        .workspaceOpenExternal(task.workspaceId, "editor")
+        .taskOpenFile(task.id, relativeWorkspacePath(task.cwd, path), "editor")
         .catch((error: unknown) =>
           toast(`无法打开编辑器：${errorText(error)}`, "error"),
         );
-      void path;
     },
-    [isScratch, task?.workspaceId],
+    [isScratch, task?.id, task?.cwd],
   );
 
   useLayoutEffect(() => {
@@ -1952,32 +1963,64 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   useEffect(() => {
     if (!task?.id) return;
     setFollowing(followingRef.current);
-    setUnseen(0);
     setJumpedTurn(null);
     setEditItem(null);
     setToolFocus(null);
   }, [task?.id]);
 
-  useLayoutEffect(() => {
-    if (!followingRef.current) return;
-    void rows.length;
-    void transcript?.lastSeq;
+  const updateAfterResize = useCallback(() => {
     const element = scrollRef.current;
-    if (!element) return;
-    const frame = requestAnimationFrame(() => {
-      element.scrollTop = element.scrollHeight;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [rows.length, transcript?.lastSeq]);
-
-  useEffect(() => {
-    if (following) {
-      setUnseen(0);
-      return;
+    if (!element || restoreRef.current || jumpFrame.current !== null) return;
+    const distance =
+      element.scrollHeight - element.scrollTop - element.clientHeight;
+    if (
+      !followingRef.current &&
+      element.clientHeight > 0 &&
+      distance <= FOLLOW_THRESHOLD_PX
+    ) {
+      followingRef.current = true;
+      unseenBaseRef.current = transcript?.lastSeq ?? 0;
+      setFollowing(true);
+      setJumpedTurn(null);
     }
-    const lastSeq = transcript?.lastSeq ?? 0;
-    setUnseen(Math.max(0, lastSeq - unseenBaseRef.current));
-  }, [following, transcript?.lastSeq]);
+    if (followingRef.current) {
+      element.scrollTop = element.scrollHeight;
+      lastScrollTopRef.current = element.scrollTop;
+      if (activeTaskId)
+        taskScrollPositions.set(activeTaskId, {
+          top: element.scrollTop,
+          following: true,
+          atSeq: transcript?.lastSeq ?? 0,
+        });
+    }
+  }, [activeTaskId, transcript?.lastSeq]);
+
+  const resizeCallback = useRef(updateAfterResize);
+  useEffect(() => {
+    setUnseen(
+      following ? 0 : countNewConversationRows(rows, unseenBaseRef.current),
+    );
+  }, [rows, following]);
+  useLayoutEffect(() => {
+    resizeCallback.current = updateAfterResize;
+    void rows;
+    const frame = requestAnimationFrame(updateAfterResize);
+    return () => cancelAnimationFrame(frame);
+  }, [rows, updateAfterResize]);
+
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    void activeTaskId;
+    void hasRows;
+    void transcript?.ready;
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => resizeCallback.current());
+    observer.observe(element);
+    const content = element.querySelector(".conversation-virtual");
+    if (content) observer.observe(content);
+    return () => observer.disconnect();
+  }, [activeTaskId, hasRows, transcript?.ready]);
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -2005,13 +2048,8 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
     }
     followingRef.current = atBottom;
     setFollowing(atBottom);
-    if (atBottom) {
-      unseenBaseRef.current = transcript?.lastSeq ?? 0;
-      setUnseen(0);
-    } else {
-      unseenBaseRef.current = transcript?.lastSeq ?? 0;
-      setUnseen(0);
-    }
+    unseenBaseRef.current = transcript?.lastSeq ?? 0;
+    setUnseen(0);
     if (task?.id) {
       taskScrollPositions.set(task.id, {
         top: scrollTop,

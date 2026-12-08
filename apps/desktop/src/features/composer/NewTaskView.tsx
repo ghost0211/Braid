@@ -187,6 +187,7 @@ export function NewTaskView() {
               : "输入任何问题，/ 使用命令"
           }
           submitLabel="创建并打开任务"
+          sending={pending}
           workspaceId={workspace?.id ?? null}
           imageSupport={provider?.capabilities.images === true}
           commands={commands}

@@ -8,13 +8,13 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput, Effort,
-    ExternalSessionInfo, FileDiff, FileDiffSummary, FileReadResult, GitBranchList, GitStatus,
-    HandoffPreview, HandoffTaskInput, ImportExternalSessionInput, MergeStrategy, ModelInfo,
-    PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage, ScheduledTask, ScheduledTaskRun,
-    Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus,
-    TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
-    WorktreePruneResult,
+    AttachmentImageData, ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput,
+    Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget, FileReadResult,
+    GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput, ImportExternalSessionInput,
+    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage,
+    ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter,
+    TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
+    WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -691,6 +691,22 @@ impl BraidCore {
         self.workspaces.open_external(workspace_id, target).await
     }
 
+    /// Launches the configured editor or reveal action. Returns a validated file for OS association.
+    pub async fn task_open_file(
+        &self,
+        task_id: &str,
+        path: Option<&str>,
+        target: FileOpenTarget,
+    ) -> Result<Option<PathBuf>> {
+        let task = self.sessions.get_task(task_id).await?;
+        self.workspaces.open_task_file(&task, path, target).await
+    }
+
+    /// Reads an explicitly selected local image into a prompt attachment.
+    pub async fn attachment_read_image(&self, path: &str) -> Result<AttachmentImageData> {
+        crate::support::read_attachment_image(path).await
+    }
+
     /// Fuzzy-searches files inside a workspace respecting `.gitignore`.
     pub async fn workspace_search_files(
         &self,
@@ -816,6 +832,15 @@ impl BraidCore {
             .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?
     }
 
+    /// Synchronizes newly available turns from a task's native provider history.
+    pub async fn task_sync_external(&self, task_id: &str) -> Result<Task> {
+        let sessions = Arc::clone(&self.sessions);
+        let task_id = task_id.to_owned();
+        tokio::spawn(async move { sessions.sync_external(&task_id).await })
+            .await
+            .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?
+    }
+
     /// Lists tasks matching the optional filter.
     pub async fn task_list(&self, filter: Option<TaskFilter>) -> Result<Vec<Task>> {
         self.sessions.list_tasks(filter).await
@@ -826,7 +851,7 @@ impl BraidCore {
         self.sessions.get_task(task_id).await
     }
 
-    /// Creates a task, starts its session, and sends its initial prompt when present.
+    /// Saves the initial prompt before launching its provider session in the background.
     pub async fn task_create(&self, input: CreateTaskInput) -> Result<Task> {
         self.registry.ensure_enabled(&input.provider)?;
         self.sessions.create_task(input).await

@@ -1,4 +1,5 @@
 import type {
+  AttachmentImageData,
   ContentBlock,
   CreateScheduleInput,
   CreateTaskInput,
@@ -9,6 +10,7 @@ import type {
   ExternalSessionInfo,
   FileDiff,
   FileDiffSummary,
+  FileOpenTarget,
   FileReadResult,
   GitBranchList,
   GitStatus,
@@ -125,6 +127,13 @@ export interface BraidApi {
   taskGet(taskId: TaskId): Promise<Task>;
   taskCreate(input: CreateTaskInput): Promise<Task>;
   taskImportExternalSession(input: ImportExternalSessionInput): Promise<Task>;
+  taskSyncExternal(taskId: TaskId): Promise<Task>;
+  taskOpenFile(
+    taskId: TaskId,
+    path: string | null | undefined,
+    target: FileOpenTarget,
+  ): Promise<void>;
+  attachmentReadImage(path: string): Promise<AttachmentImageData>;
   /** Forks persisted history through an optional inclusive sequence. */
   taskFork(taskId: TaskId, upToSeq?: number): Promise<Task>;
   taskHandoffPreview(taskId: TaskId): Promise<HandoffPreview>;

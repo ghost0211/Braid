@@ -5,6 +5,7 @@ import {
   AtSign,
   File as FileIcon,
   Image,
+  LoaderCircle,
   Plus,
   Square,
   X,
@@ -34,12 +35,13 @@ import {
 import {
   droppedFilePath,
   fileAttachment,
+  listenForNativeDrop,
   pickFilePaths,
   readImage,
+  readNativeAttachment,
 } from "./attachments";
 import {
   type FileAttachment,
-  findFileMentions,
   hasPrompt,
   type ImageAttachment,
   type PromptDraft,
@@ -60,6 +62,7 @@ interface PromptEditorProps {
   placeholder?: string;
   submitLabel: string;
   disabled?: boolean;
+  sending?: boolean;
   readOnly?: boolean;
   controls?: ReactNode;
   leftControls?: ReactNode;
@@ -121,6 +124,7 @@ export function PromptEditor({
   placeholder,
   submitLabel,
   disabled,
+  sending,
   readOnly,
   controls,
   leftControls,
@@ -169,10 +173,6 @@ export function PromptEditor({
           (commands.length > 0 || commandsPending))),
   );
   const selected = options[highlight] ? highlight : 0;
-  const mentions = findFileMentions(draft.text).filter(
-    ({ start }) =>
-      !(expanded && trigger?.kind === "file" && trigger.start === start),
-  );
   const incompatibleImages = !imageSupport && draft.images.length > 0;
   const feedback =
     notice ||
@@ -192,6 +192,7 @@ export function PromptEditor({
   function appendAttachments(
     files: FileAttachment[],
     images: ImageAttachment[] = [],
+    remove?: { start: number; end: number },
   ) {
     if (!files.length && !images.length) return;
     update((current) => {
@@ -203,6 +204,9 @@ export function PromptEditor({
       });
       return {
         ...current,
+        text: remove
+          ? current.text.slice(0, remove.start) + current.text.slice(remove.end)
+          : current.text,
         images: [...current.images, ...images],
         files: [...(current.files ?? []), ...added],
       };
@@ -227,12 +231,14 @@ export function PromptEditor({
     }
   }
 
-  async function addFiles(files: File[]) {
+  async function addFiles(files: (File | string)[]) {
     if (!files.length || readOnly) return;
     pendingFiles.current += 1;
     setFileCount(pendingFiles.current);
     const results = await Promise.allSettled(
       files.map(async (file) => {
+        if (typeof file === "string")
+          return readNativeAttachment(file, imageSupport, attachmentRoot);
         if (!file.type.startsWith("image/")) {
           if (isScratch || !workspaceId) {
             throw new Error("请通过「添加文件附件」选择本地文件。");
@@ -296,7 +302,9 @@ export function PromptEditor({
     const conversation =
       kind === "task"
         ? box.closest("main")?.querySelector(".conversation-content")
-        : null;
+        : kind === "new"
+          ? box.closest(".new-task-view")
+          : null;
     function dragOver(event: Event) {
       if (isFileDrag(event as DragEvent)) event.preventDefault();
     }
@@ -304,14 +312,20 @@ export function PromptEditor({
       const transfer = (event as DragEvent).dataTransfer;
       if (!transfer || !isFileDrag(event as DragEvent)) return;
       event.preventDefault();
+      event.stopPropagation();
       if (transfer.files.length)
         void addDroppedFiles.current(Array.from(transfer.files));
     }
+    const unlisten = listenForNativeDrop(
+      () => [box, conversation],
+      (paths) => void addDroppedFiles.current(paths),
+    );
     box.addEventListener("dragover", dragOver);
     box.addEventListener("drop", drop);
     conversation?.addEventListener("dragover", dragOver);
     conversation?.addEventListener("drop", drop);
     return () => {
+      unlisten();
       box.removeEventListener("dragover", dragOver);
       box.removeEventListener("drop", drop);
       conversation?.removeEventListener("dragover", dragOver);
@@ -329,6 +343,17 @@ export function PromptEditor({
 
   function choose(option: Suggestion) {
     if (!trigger || !input.current) return;
+    if (trigger.kind === "file") {
+      nextSelection.current = trigger.start;
+      appendAttachments(
+        [fileAttachment(option.value, attachmentRoot)],
+        [],
+        trigger,
+      );
+      setDismissed(true);
+      setCaret(trigger.start);
+      return;
+    }
     const suffix = draft.text.slice(trigger.end);
     const trailingSpace = !/^[\s)\]}>，。！？、；：）》,!?;:]/.test(suffix);
     const replacement = option.value + (trailingSpace ? " " : "");
@@ -406,28 +431,8 @@ export function PromptEditor({
       className={clsx("prompt-editor", `prompt-editor--${kind}`)}
       ref={editor}
     >
-      {(mentions.length > 0 ||
-        draft.images.length > 0 ||
-        Boolean(draft.files?.length)) && (
+      {(draft.images.length > 0 || Boolean(draft.files?.length)) && (
         <div className="prompt-attachments">
-          {mentions.map(({ path, start, end }) => (
-            <Chip key={start} className="prompt-attachment" title={path}>
-              <FileIcon size={12} /> <span>{path.split("/").at(-1)}</span>
-              <IconButton
-                label={`移除引用 ${path}`}
-                disabled={readOnly}
-                onClick={() =>
-                  update((current) => ({
-                    ...current,
-                    text:
-                      current.text.slice(0, start) + current.text.slice(end),
-                  }))
-                }
-              >
-                <X size={12} />
-              </IconButton>
-            </Chip>
-          ))}
           {draft.files?.map(({ id, path, name }) => (
             <Chip key={id} className="prompt-attachment" title={path}>
               <FileIcon size={12} /> <span>{name}</span>
@@ -590,10 +595,19 @@ export function PromptEditor({
                 type="button"
                 className="prompt-send-btn"
                 aria-label={submitLabel}
+                aria-busy={sending || undefined}
                 disabled={submitDisabled}
                 onClick={() => submit()}
               >
-                <ArrowUp size={15} strokeWidth={2.2} />
+                {sending ? (
+                  <LoaderCircle
+                    size={15}
+                    className="prompt-send-spinner"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ArrowUp size={15} strokeWidth={2.2} />
+                )}
               </button>
             </Tooltip>
           )}

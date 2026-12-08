@@ -63,6 +63,7 @@ pub(crate) struct TaskTrackingMeta {
     pub has_fallback_title: bool,
     pub first_prompt_fallback: Option<String>,
     pub active_turn_id: Option<TurnId>,
+    persisted_start: Option<TurnId>,
     pub provider: Option<String>,
 }
 
@@ -295,6 +296,16 @@ impl EventBus {
         }
     }
 
+    /// Publishes a user prompt saved before provider startup and suppresses the provider's echo.
+    pub(crate) fn broadcast_prepared_turn(&self, envelope: TaskEventEnvelope, turn_id: TurnId) {
+        self.task_meta
+            .lock()
+            .entry(envelope.task_id.clone())
+            .or_default()
+            .persisted_start = Some(turn_id);
+        let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(envelope));
+    }
+
     /// Removes all tracked metadata for a deleted task.
     pub(crate) fn remove_task_meta(&self, task_id: &str) {
         self.task_meta.lock().remove(task_id);
@@ -450,6 +461,13 @@ impl WorkerContext {
         } = msg;
 
         match event {
+            TaskEvent::TurnStarted { ref turn_id, .. }
+                if self
+                    .task_meta
+                    .lock()
+                    .get(&task_id)
+                    .and_then(|meta| meta.persisted_start.as_ref())
+                    == Some(turn_id) => {}
             TaskEvent::MessageDelta { item_id, text } => {
                 self.lifecycle.touch_activity(&task_id);
                 self.buffer_delta(task_id, turn_id, item_id, PendingDeltaKind::Message, text)

@@ -19,6 +19,24 @@ impl Events<'_> {
         task_id: &str,
         events: Vec<EventInput>,
     ) -> Result<Vec<TaskEventEnvelope>> {
+        self.append_batch(task_id, events, false).await
+    }
+
+    /// Records historical (or pre-dispatch) turns and their events in one transaction.
+    pub async fn append_history(
+        &self,
+        task_id: &str,
+        events: Vec<EventInput>,
+    ) -> Result<Vec<TaskEventEnvelope>> {
+        self.append_batch(task_id, events, true).await
+    }
+
+    async fn append_batch(
+        &self,
+        task_id: &str,
+        events: Vec<EventInput>,
+        record_turns: bool,
+    ) -> Result<Vec<TaskEventEnvelope>> {
         if events.is_empty() {
             return Ok(Vec::new());
         }
@@ -51,6 +69,28 @@ impl Events<'_> {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     )?;
                     for (seq, (turn_id, event, ts)) in (previous + 1..=last).zip(events) {
+                        if record_turns {
+                            match &event {
+                                TaskEvent::TurnStarted { turn_id, .. } => {
+                                    turns::insert_turn(&transaction, &task_id, turn_id, ts)?;
+                                }
+                                TaskEvent::TurnCompleted {
+                                    turn_id,
+                                    stop_reason,
+                                    usage,
+                                    ..
+                                } => {
+                                    turns::finish_turn(
+                                        &transaction,
+                                        turn_id,
+                                        ts,
+                                        stop_reason,
+                                        usage.as_ref(),
+                                    )?;
+                                }
+                                _ => {}
+                            }
+                        }
                         let payload = serde_json::to_value(&event)?;
                         let kind = payload
                             .get("type")

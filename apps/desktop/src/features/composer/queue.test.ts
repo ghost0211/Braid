@@ -84,3 +84,25 @@ test("retains a failed send for retry and never starts two sends for the same ta
   );
   expect(send).toHaveBeenNthCalledWith(2, id, [{ text: { text: "要重试" } }]);
 });
+
+test("directly sends an idle prompt without creating a queue entry", async () => {
+  const id = await seed("idle");
+  let finish!: (turnId: string) => void;
+  const send = vi.spyOn(api, "taskPrompt").mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const draft = { ...emptyDraft, text: "空闲直发" };
+  const pending = useQueueStore.getState().sendDirect(id, draft);
+  expect(useQueueStore.getState().direct[id]).toBe(true);
+  expect(useQueueStore.getState().queues[id]).toBeUndefined();
+  expect(await useQueueStore.getState().sendDirect(id, draft)).toBe(false);
+  expect(send).toHaveBeenCalledExactlyOnceWith(id, [
+    { text: { text: draft.text } },
+  ]);
+  finish("turn-direct");
+  expect(await pending).toBe(true);
+  expect(useQueueStore.getState().direct[id]).toBeUndefined();
+  expect(useQueueStore.getState().queues[id]).toBeUndefined();
+});

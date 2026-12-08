@@ -24,6 +24,8 @@ interface TaskQueue {
 
 interface QueueState {
   queues: Partial<Record<TaskId, TaskQueue>>;
+  direct: Partial<Record<TaskId, boolean>>;
+  sendDirect: (taskId: TaskId, draft: PromptDraft) => Promise<boolean>;
   enqueue: (taskId: TaskId, draft: PromptDraft) => boolean;
   beginEdit: (taskId: TaskId, id: string) => void;
   endEdit: (taskId: TaskId, draft?: PromptDraft) => void;
@@ -69,6 +71,7 @@ export const useQueueStore = create<QueueState>((set, get) => {
       !head ||
       queue.error ||
       queue.sendingId ||
+      get().direct[taskId] ||
       queue.editingId === head.id ||
       !(manual ? canPrompt(task.status) : task.status === "idle") ||
       task.lastEventSeq <= (acceptedAfter.get(taskId) ?? -1)
@@ -119,6 +122,33 @@ export const useQueueStore = create<QueueState>((set, get) => {
 
   return {
     queues: {},
+    direct: {},
+    sendDirect: async (taskId, draft) => {
+      const task = currentTask(taskId);
+      if (
+        !task ||
+        task.archived ||
+        !canPrompt(task.status) ||
+        get().queues[taskId] ||
+        get().direct[taskId] ||
+        !hasPrompt(draft) ||
+        task.lastEventSeq <= (acceptedAfter.get(taskId) ?? -1)
+      )
+        return false;
+      set(({ direct }) => ({ direct: { ...direct, [taskId]: true } }));
+      try {
+        await api.taskPrompt(taskId, buildPrompt(draft));
+        acceptedAfter.set(taskId, task.lastEventSeq);
+        return true;
+      } finally {
+        set(({ direct }) => {
+          const next = { ...direct };
+          delete next[taskId];
+          return { direct: next };
+        });
+        void dispatch(taskId);
+      }
+    },
     enqueue: (taskId, draft) => {
       const task = currentTask(taskId);
       if (!task || task.archived || !hasPrompt(draft)) return false;
