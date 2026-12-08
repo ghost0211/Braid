@@ -10,11 +10,13 @@
     "gen:types": "pnpm --filter @braid/protocol-ts gen:types",
     "lint": "biome ci .",
     "typecheck": "pnpm -r run typecheck",
+    "e2e": "playwright test --config e2e/playwright.config.ts",
     "test": "pnpm --filter @braid/desktop test",
     "check": "pnpm lint && pnpm typecheck && pnpm test && pnpm --filter @braid/protocol-ts check:types && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && pnpm build --debug"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
+    "@playwright/test": "1.58.2",
     "typescript": "7.0.2"
   }
 }

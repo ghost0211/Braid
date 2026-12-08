@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { shouldShowOnboarding } from "../features/onboarding";
+import { shouldShowOnboarding } from "../features/onboarding/should-show";
 import { useProviderConfigsStore } from "../features/settings/provider-meta";
 import { useProvidersStore } from "../stores/providers";
 import { bindAppearance, useSettingsStore } from "../stores/settings";

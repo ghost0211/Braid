@@ -794,17 +794,16 @@ impl AppState {
         info!("Shutting down Braid desktop runtime (3s cap)");
 
         let pty = self.pty.clone();
-        let closed_terminals = tokio::task::spawn_blocking(move || pty.close_all())
-            .await
-            .unwrap_or(0);
+        let (closed_terminals, core_shutdown) = tokio::join!(
+            tokio::task::spawn_blocking(move || pty.close_all()),
+            tokio::time::timeout(CORE_SHUTDOWN_TIMEOUT, self.core.shutdown()),
+        );
+        let closed_terminals = closed_terminals.unwrap_or(0);
         if closed_terminals > 0 {
             info!(count = closed_terminals, "Closed PTY terminals on shutdown");
         }
 
-        if tokio::time::timeout(CORE_SHUTDOWN_TIMEOUT, self.core.shutdown())
-            .await
-            .is_err()
-        {
+        if core_shutdown.is_err() {
             warn!(
                 timeout_ms = CORE_SHUTDOWN_TIMEOUT.as_millis() as u64,
                 "BraidCore::shutdown timed out; continuing to provider pool teardown"

@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use crate::{
     GitError, Result,
-    parse::{Numstat, ParsedChange, parse_name_status, parse_numstat, parse_status},
+    parse::{Numstat, ParsedChange, parse_raw_numstat, parse_status},
     ssh::{Ssh, path_text, valid_relative_path},
 };
 
@@ -376,19 +376,37 @@ impl Git {
         }
         let index = temporary.path().join("index");
 
-        let head = self
-            .output_raw(
-                root,
-                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-                None,
-            )
-            .await?;
-        if head.status.success() {
-            self.output_checked(root, &["read-tree", "HEAD"], Some(&index))
+        // HEAD seeds tracked paths, including paths that now match ignore rules.
+        // The common committed case needs only read-tree. An unborn branch
+        // starts with an empty temporary index.
+        let seed_args = ["read-tree", "HEAD"];
+        let seed = self.output_raw(root, &seed_args, Some(&index)).await?;
+        if !seed.status.success() {
+            let head = self
+                .output_raw(
+                    root,
+                    &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                    None,
+                )
                 .await?;
+            if head.status.success() {
+                return Err(GitError::Command {
+                    command: format_args(&seed_args),
+                    message: command_message(&seed),
+                });
+            }
         }
-        self.output_checked(root, &["add", "-A"], Some(&index))
-            .await?;
+        let add_args = &["add", "-A"][..];
+        #[cfg(windows)]
+        let add_args = if bulk_snapshot_index(&index).await {
+            // Batch new blobs into a pack to avoid creating a loose file per
+            // change on Windows. Only add sees this setting, so Git still
+            // treats small text blobs as text when computing the diff.
+            &["-c", "core.bigFileThreshold=0", "add", "-A"][..]
+        } else {
+            add_args
+        };
+        self.output_checked(root, add_args, Some(&index)).await?;
         let output = self
             .output_checked(root, &["write-tree"], Some(&index))
             .await?;
@@ -414,36 +432,21 @@ impl Git {
         from: &str,
         to: &str,
     ) -> Result<Vec<FileDiffSummary>> {
-        let name_status_args = [
+        let args = [
             "diff",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
             "--ignore-submodules=none",
             "--find-renames",
-            "--name-status",
-            "-z",
-            from,
-            to,
-        ];
-        let numstat_args = [
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--ignore-submodules=none",
-            "--find-renames",
+            "--raw",
             "--numstat",
             "-z",
             from,
             to,
         ];
-        let (name_status, numstat) = tokio::try_join!(
-            self.output_checked(root, &name_status_args, None),
-            self.output_checked(root, &numstat_args, None),
-        )?;
-        let changes = parse_name_status(&name_status.stdout)?;
-        let mut stats = parse_numstat(&numstat.stdout)?;
+        let output = self.output_checked(root, &args, None).await?;
+        let (changes, mut stats) = parse_raw_numstat(&output.stdout)?;
         Ok(changes
             .into_iter()
             .map(|change| {
@@ -932,6 +935,22 @@ struct TreeEntry {
     size: u64,
     is_blob: bool,
     mode: String,
+}
+
+#[cfg(windows)]
+async fn bulk_snapshot_index(index: &Path) -> bool {
+    use tokio::io::AsyncReadExt;
+
+    let Ok(mut file) = tokio::fs::File::open(index).await else {
+        return false;
+    };
+    let mut header = [0; 12];
+    if file.read_exact(&mut header).await.is_err() || &header[..4] != b"DIRC" {
+        return false;
+    }
+    // The index header stores the entry count after its signature and
+    // version. Read only Braid's private HEAD index, including in worktrees.
+    u32::from_be_bytes([header[8], header[9], header[10], header[11]]) >= 1_000
 }
 
 fn summary_from_change(change: ParsedChange, stats: Option<Numstat>) -> FileDiffSummary {

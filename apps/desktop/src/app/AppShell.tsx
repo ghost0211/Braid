@@ -8,7 +8,13 @@ import {
   Settings,
   X,
 } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   IconButton,
   Popover,
@@ -18,27 +24,14 @@ import {
   Tooltip,
 } from "../components/ui";
 import { ApprovalInbox } from "../features/approvals";
-import { ArtifactsPanel } from "../features/artifacts";
-import { BoardView, isTaskRunning } from "../features/board";
-import {
-  ChangesPanel,
-  FilesPanel,
-  InfoPanel,
-  ReviewView,
-} from "../features/changes";
+import { isTaskRunning } from "../features/board/task-status";
+import { InfoPanel } from "../features/changes/InfoPanel";
 import { Composer, NewTaskView } from "../features/composer";
 import { ConversationHeader, ConversationView } from "../features/conversation";
 import { ImportSessionsDialog } from "../features/import-sessions/ImportSessionsDialog";
-import { OnboardingView } from "../features/onboarding";
 import { PlanPanel } from "../features/plan";
-import {
-  ScheduleFormDialog,
-  ScheduleSidebar,
-  SchedulesView,
-} from "../features/schedules";
-import { SettingsNav, SettingsView } from "../features/settings";
+import { SettingsNav } from "../features/settings/SettingsNav";
 import { Sidebar } from "../features/sidebar";
-import { TerminalPanel } from "../features/terminal";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
@@ -56,6 +49,68 @@ import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
 import { registerCommand } from "./commands";
 import { Titlebar } from "./Titlebar";
+
+const ChangesPanel = lazy(() =>
+  import("../features/changes/ChangesPanel").then((m) => ({
+    default: m.ChangesPanel,
+  })),
+);
+const FilesPanel = lazy(() =>
+  import("../features/changes/FilesPanel").then((m) => ({
+    default: m.FilesPanel,
+  })),
+);
+const ScheduleSidebar = lazy(() =>
+  import("../features/schedules/ScheduleSidebar").then((m) => ({
+    default: m.ScheduleSidebar,
+  })),
+);
+const ScheduleFormDialog = lazy(() =>
+  import("../features/schedules/ScheduleFormDialog").then((m) => ({
+    default: m.ScheduleFormDialog,
+  })),
+);
+const ArtifactsPanel = lazy(() =>
+  import("../features/artifacts/ArtifactsPanel").then((m) => ({
+    default: m.ArtifactsPanel,
+  })),
+);
+const BoardView = lazy(() =>
+  import("../features/board/BoardView").then((m) => ({ default: m.BoardView })),
+);
+const ReviewView = lazy(() =>
+  import("../features/changes/ReviewView").then((m) => ({
+    default: m.ReviewView,
+  })),
+);
+const OnboardingView = lazy(() =>
+  import("../features/onboarding/OnboardingView").then((m) => ({
+    default: m.OnboardingView,
+  })),
+);
+const SchedulesView = lazy(() =>
+  import("../features/schedules/SchedulesView").then((m) => ({
+    default: m.SchedulesView,
+  })),
+);
+const SettingsView = lazy(() =>
+  import("../features/settings/SettingsView").then((m) => ({
+    default: m.SettingsView,
+  })),
+);
+const TerminalPanel = lazy(() =>
+  import("../features/terminal/TerminalPanel").then((m) => ({
+    default: m.TerminalPanel,
+  })),
+);
+
+function FeatureLoading() {
+  return (
+    <div className="feature-page" role="status" aria-label="正在加载">
+      <Skeleton />
+    </div>
+  );
+}
 
 const rightTabs = [
   "changes",
@@ -314,7 +369,9 @@ function RightPanel() {
           const Content = rightContent[tab];
           return (
             <Tabs.Content className="right-tab-content" key={tab} value={tab}>
-              <Content />
+              <Suspense fallback={<FeatureLoading />}>
+                <Content />
+              </Suspense>
             </Tabs.Content>
           );
         })}
@@ -325,6 +382,7 @@ function RightPanel() {
 
 export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   useProviderUsageRefresh();
+  const scheduleDialogOpen = useUiStore((state) => state.scheduleDialogOpen);
 
   useEffect(() => {
     const store = useSchedulesStore.getState();
@@ -434,7 +492,9 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             {isSettings ? (
               <SettingsNav />
             ) : isSchedules ? (
-              <ScheduleSidebar />
+              <Suspense fallback={<FeatureLoading />}>
+                <ScheduleSidebar />
+              </Suspense>
             ) : (
               <Sidebar />
             )}
@@ -476,7 +536,9 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               {isSettings ? (
                 <SettingsNav />
               ) : isSchedules ? (
-                <ScheduleSidebar />
+                <Suspense fallback={<FeatureLoading />}>
+                  <ScheduleSidebar />
+                </Suspense>
               ) : (
                 <Sidebar />
               )}
@@ -485,25 +547,27 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         )}
         <div className="shell-workspace" data-right-open={showRight && !drawer}>
           <main className="shell-main" data-ipc={ipc} data-view={view}>
-            {view === "main" ? (
-              <Conversation />
-            ) : view === "newTask" ? (
-              <NewTaskPage />
-            ) : view === "settings" ? (
-              <div className="feature-page feature-page--settings">
-                <SettingsView navHidden={!showDesktopSidebar} />
-              </div>
-            ) : view === "schedules" ? (
-              <div className="feature-page feature-page--schedules">
-                <SchedulesView />
-              </div>
-            ) : (
-              Page && (
-                <div className="feature-page">
-                  <Page />
+            <Suspense fallback={<FeatureLoading />}>
+              {view === "main" ? (
+                <Conversation />
+              ) : view === "newTask" ? (
+                <NewTaskPage />
+              ) : view === "settings" ? (
+                <div className="feature-page feature-page--settings">
+                  <SettingsView navHidden={!showDesktopSidebar} />
                 </div>
-              )
-            )}
+              ) : view === "schedules" ? (
+                <div className="feature-page feature-page--schedules">
+                  <SchedulesView />
+                </div>
+              ) : (
+                Page && (
+                  <div className="feature-page">
+                    <Page />
+                  </div>
+                )
+              )}
+            </Suspense>
           </main>
           {showRight && (
             <>
@@ -532,7 +596,11 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         </div>
       </div>
       <ImportSessionsDialog />
-      <ScheduleFormDialog />
+      {scheduleDialogOpen && (
+        <Suspense fallback={null}>
+          <ScheduleFormDialog />
+        </Suspense>
+      )}
       <UpdaterHost />
     </div>
   );

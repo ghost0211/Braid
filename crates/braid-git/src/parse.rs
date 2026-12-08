@@ -120,22 +120,27 @@ fn parse_count(value: &str, label: &str) -> Result<u32> {
     })
 }
 
-pub(crate) fn parse_name_status(output: &[u8]) -> Result<Vec<ParsedChange>> {
+/// Git emits raw changes first, then numstat. NUL fields keep tabs, spaces
+/// and leading colons in paths unambiguous.
+pub(crate) fn parse_raw_numstat(
+    output: &[u8],
+) -> Result<(Vec<ParsedChange>, HashMap<String, Numstat>)> {
     let fields = non_empty_nul_fields(output);
     let mut changes = Vec::new();
     let mut index = 0;
 
-    while index < fields.len() {
-        let status = fields[index];
-        let code = status
-            .first()
+    while let Some(header) = fields.get(index).filter(|header| header.starts_with(b":")) {
+        let code = header
+            .rsplit(|byte| *byte == b' ')
+            .next()
+            .and_then(|status| status.first())
             .copied()
-            .ok_or_else(|| GitError::InvalidOutput("empty name-status record".into()))?;
+            .ok_or_else(|| GitError::InvalidOutput("empty raw diff record".into()))?;
 
         if matches!(code, b'R' | b'C') {
             if index + 2 >= fields.len() {
                 return Err(GitError::InvalidOutput(
-                    "truncated rename in name-status output".into(),
+                    "truncated rename in raw diff output".into(),
                 ));
             }
             let from = path_string(fields[index + 1]);
@@ -154,7 +159,7 @@ pub(crate) fn parse_name_status(output: &[u8]) -> Result<Vec<ParsedChange>> {
         } else {
             if index + 1 >= fields.len() {
                 return Err(GitError::InvalidOutput(
-                    "truncated entry in name-status output".into(),
+                    "truncated entry in raw diff output".into(),
                 ));
             }
             let path = path_string(fields[index + 1]);
@@ -174,11 +179,10 @@ pub(crate) fn parse_name_status(output: &[u8]) -> Result<Vec<ParsedChange>> {
     }
 
     changes.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(changes)
+    Ok((changes, parse_numstat(&fields[index..])?))
 }
 
-pub(crate) fn parse_numstat(output: &[u8]) -> Result<HashMap<String, Numstat>> {
-    let fields = non_empty_nul_fields(output);
+fn parse_numstat(fields: &[&[u8]]) -> Result<HashMap<String, Numstat>> {
     let mut stats = HashMap::new();
     let mut index = 0;
 
@@ -256,9 +260,19 @@ mod tests {
 
     #[test]
     fn parses_rename_and_original_path_fields() {
-        let changes =
-            parse_name_status("M\0a.txt\0R064\0old name\0new name\0A\0中文.txt\0".as_bytes())
-                .unwrap();
+        let (changes, stats) = parse_raw_numstat(
+            concat!(
+                ":100644 100644 abcd efab M\0a.txt\0",
+                ":100644 100644 abcd efab R064\0old name\0new name\0",
+                ":000000 100644 0000 efab A\0中文.txt\0",
+                "1\t2\ta.txt\0-\t-\t中文.txt\0",
+                "3\t4\t\0old name\0new name\0",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        assert!(stats["中文.txt"].binary);
+        assert_eq!(stats["new name"].additions, 3);
         assert_eq!(changes.len(), 3);
         assert_eq!(
             changes[1].change,
@@ -271,13 +285,13 @@ mod tests {
 
     #[test]
     fn parses_numstat_renames_and_binary_files() {
-        let stats = parse_numstat(
-            concat!(
-                "1\t2\ta.txt\0-\t-\timage.png\0",
-                "3\t4\t\0old.txt\0new.txt\0"
-            )
-            .as_bytes(),
-        )
+        let stats = parse_numstat(&[
+            b"1\t2\ta.txt",
+            b"-\t-\timage.png",
+            b"3\t4\t",
+            b"old.txt",
+            b"new.txt",
+        ])
         .unwrap();
         assert_eq!(
             stats["a.txt"],

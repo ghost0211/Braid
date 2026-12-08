@@ -77,7 +77,9 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
     path: "src/auth/login.ts",
     turnId: "turn-1",
   });
-  expect(screen.getByRole("tabpanel").textContent).toContain("FilesPanel");
+  await waitFor(() =>
+    expect(screen.getByRole("tabpanel").textContent).toContain("FilesPanel"),
+  );
   fireEvent.keyDown(window, { key: "1", ctrlKey: true });
   await waitFor(() => expect(pinned.getAttribute("aria-current")).toBe("true"));
 
@@ -99,7 +101,9 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   });
   fireEvent.click(within(commands).getByRole("option", { name: /打开看板/ }));
   await waitFor(() => expect(main.dataset.view).toBe("board"));
-  expect(within(main).getByRole("heading", { name: "看板" })).toBeTruthy();
+  expect(
+    await within(main).findByRole("heading", { name: "看板" }),
+  ).toBeTruthy();
 
   fireEvent.keyDown(window, { key: "k", ctrlKey: true });
   const content = await screen.findByRole("dialog", { name: "命令面板" });
@@ -142,7 +146,9 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   fireEvent.click(helpTrigger);
   fireEvent.click(await screen.findByRole("menuitem", { name: "快捷键一览" }));
   await waitFor(() => expect(main.dataset.view).toBe("settings"));
-  expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy();
+  await waitFor(() =>
+    expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy(),
+  );
   expect(screen.queryByRole("complementary", { name: "任务侧栏" })).toBeNull();
   expect(screen.getByRole("complementary", { name: "设置导航" })).toBeTruthy();
 
@@ -180,7 +186,9 @@ test("replaces project sidebar with SettingsNav in settings view and restores it
   expect(screen.queryByRole("complementary", { name: "任务侧栏" })).toBeNull();
   const settingsNav = screen.getByRole("complementary", { name: "设置导航" });
   expect(main.querySelector(".settings-nav")).toBeNull();
-  expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy();
+  await waitFor(() =>
+    expect(main.querySelector('[data-category="shortcuts"]')).toBeTruthy(),
+  );
   expect(
     within(settingsNav)
       .getByRole("button", { name: "快捷键" })
