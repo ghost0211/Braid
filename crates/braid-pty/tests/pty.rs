@@ -27,9 +27,30 @@ fn use_cmd_shell() {
     });
 }
 
-#[derive(Clone, Default)]
+struct OutputState {
+    buffer: String,
+    dsr_answered: usize,
+    dsr_target: Option<(PtyManager, String)>,
+}
+
+#[derive(Clone)]
 struct Output {
-    inner: Arc<(Mutex<String>, Condvar)>,
+    inner: Arc<(Mutex<OutputState>, Condvar)>,
+}
+
+impl Default for Output {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new((
+                Mutex::new(OutputState {
+                    buffer: String::new(),
+                    dsr_answered: 0,
+                    dsr_target: None,
+                }),
+                Condvar::new(),
+            )),
+        }
+    }
 }
 
 impl Output {
@@ -38,11 +59,46 @@ impl Output {
         Box::new(move |text| output.push(&text))
     }
 
+    /// Answers ConPTY Device Status Report (`ESC[6n`) queries with `ESC[1;1R`,
+    /// mirroring what xterm.js does in the desktop UI. Headless Windows Server
+    /// runners block ConPTY I/O until this initial cursor query is answered.
+    fn attach_dsr(&self, manager: PtyManager, terminal_id: String) {
+        let pending = {
+            let (state_lock, _) = &*self.inner;
+            let mut state = state_lock.lock().unwrap();
+            state.dsr_target = Some((manager.clone(), terminal_id.clone()));
+            let total = state.buffer.matches("\x1b[6n").count();
+            let unanswered = total.saturating_sub(state.dsr_answered);
+            state.dsr_answered = total;
+            unanswered
+        };
+        for _ in 0..pending {
+            let _ = manager.write(&terminal_id, "\x1b[1;1R");
+        }
+    }
+
     fn push(&self, text: &str) {
-        let (buffer, ready) = &*self.inner;
-        let mut buffer = buffer.lock().unwrap();
-        buffer.push_str(text);
-        ready.notify_all();
+        let reply = {
+            let (state_lock, ready) = &*self.inner;
+            let mut state = state_lock.lock().unwrap();
+            state.buffer.push_str(text);
+            ready.notify_all();
+            let total = state.buffer.matches("\x1b[6n").count();
+            let unanswered = total.saturating_sub(state.dsr_answered);
+            if unanswered > 0
+                && let Some((manager, id)) = state.dsr_target.clone()
+            {
+                state.dsr_answered = total;
+                Some((manager, id, unanswered))
+            } else {
+                None
+            }
+        };
+        if let Some((manager, id, count)) = reply {
+            for _ in 0..count {
+                let _ = manager.write(&id, "\x1b[1;1R");
+            }
+        }
     }
 
     fn wait_for(&self, needle: &str) -> bool {
@@ -50,20 +106,23 @@ impl Output {
     }
 
     fn wait_for_count(&self, needle: &str, count: usize) -> bool {
-        let (buffer, ready) = &*self.inner;
+        let (state_lock, ready) = &*self.inner;
         let deadline = Instant::now() + WAIT;
-        let mut buffer = buffer.lock().unwrap();
+        let mut state = state_lock.lock().unwrap();
         loop {
-            if buffer.matches(needle).count() >= count {
+            if state.buffer.matches(needle).count() >= count {
                 return true;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                eprintln!("Timed out waiting for {count}× {needle:?}; buffer so far:\n{buffer}");
+                eprintln!(
+                    "Timed out waiting for {count}× {needle:?}; buffer so far:\n{}",
+                    state.buffer
+                );
                 return false;
             }
-            let (next, _) = ready.wait_timeout(buffer, remaining).unwrap();
-            buffer = next;
+            let (next, _) = ready.wait_timeout(state, remaining).unwrap();
+            state = next;
         }
     }
 }
@@ -118,6 +177,20 @@ fn conpty_round_trip_supports_chinese_resize_and_close() {
     let terminal = manager
         .open("task-中文", cwd, 80, 24, output.callback())
         .expect("open local shell");
+    output.attach_dsr(manager.clone(), terminal.clone());
+
+    #[cfg(windows)]
+    {
+        // Switch cmd.exe to UTF-8 (CP65001) so non-CJK Windows CI runners
+        // (default CP437) echo and print Chinese markers losslessly.
+        manager
+            .write(&terminal, "chcp 65001 >nul & echo BRAID_UTF8_READY\r\n")
+            .expect("switch cmd codepage to utf-8");
+        assert!(
+            output.wait_for_count("BRAID_UTF8_READY", 2),
+            "cmd.exe should become ready in UTF-8 mode"
+        );
+    }
 
     manager
         .write(&terminal, "echo BRAID_PTY_中文_OK\r\n")
@@ -160,6 +233,7 @@ fn default_shell_supports_chinese_round_trip() {
     let terminal = manager
         .open("task-default", cwd, 100, 30, output.callback())
         .expect("open default shell");
+    output.attach_dsr(manager.clone(), terminal.clone());
     manager
         .write(&terminal, "echo BRAID_DEFAULT_中文_OK\r\n")
         .expect("write chinese command");
@@ -228,6 +302,12 @@ fn naturally_exited_shell_is_removed_and_announces_exit() {
     let terminal = manager
         .open("task-exit", cwd, 80, 24, output.callback())
         .expect("open shell");
+    output.attach_dsr(manager.clone(), terminal.clone());
+    #[cfg(windows)]
+    assert!(
+        output.wait_for(">"),
+        "shell should print its initial prompt before exiting"
+    );
     let pid = manager.process_id(&terminal).expect("pid");
     manager.write(&terminal, "exit\r\n").expect("send exit");
 
