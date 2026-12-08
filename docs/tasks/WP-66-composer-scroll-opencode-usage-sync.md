@@ -1,18 +1,18 @@
-# WP-66 体验痛点精修（显式文件引用、无延迟发送、未读计数修正、OpenCode 上下文统计与导入会话双向同步）
+# WP-66 体验痛点精修（显式文件引用、外部文件拖拽、无延迟发送、未读计数修正、OpenCode 上下文统计与导入会话双向同步）
 
 | 项 | 值 |
 |---|---|
 | 里程碑 / 波次 | M3 / M3-C（M3-B 合并后启动） |
 | 类型 | Rust + 前端 |
 | 依赖 | WP-41、WP-42、WP-43、WP-56、WP-63、WP-64 |
-| 契约变更 | 待启动前确认：预计新增 `task_sync_external(taskId) -> Task`（v1.13 兼容追加，零破坏变更） |
+| 契约变更 | 待启动前确认：预计新增 `task_sync_external(taskId) -> Task` 及原生拖拽图片读取辅助命令（如 `attachment_read_image`），均为兼容追加、零破坏变更 |
 | 新增依赖 | 无 |
 | 分支 | `wp/66-composer-scroll-opencode-usage-sync` |
 | Worktree | `d:\proj\Braid-wp66`（待 M3-B 合并后创建） |
 
 ## 目标
 
-一次性修复 `v0.1.0-alpha.5` 实机使用中发现的五项高频问题（含顺带发现的 `@scope/pkg` 误解析 bug）：
+一次性修复 `v0.1.0-alpha.5` 实机使用中发现的六项高频问题（含顺带发现的 `@scope/pkg` 误解析 bug）：
 
 1. **修复 `@` 文件引用解析误伤中文括号与 npm 作用域包名**：
    - 现状问题：
@@ -31,10 +31,17 @@
 5. **支持导入会话与外部源端双向同步（Antigravity Desktop / CLI / Codex / OpenCode）**：
    - 现状原因：Braid 续聊 Antigravity 桌面版会话时会写回桌面端同一底层存储，但 Braid 界面读自己 SQLite 的 `events` 表，外部桌面端后续新增的轮次不会自动回流 Braid。
    - 方案：新增 `task_sync_external(taskId) -> Task` 命令，复用 `Provider::load_external_history` 比对并安全补齐外部源端新增轮次到本地 SQLite（保留本地 `task_id`、标题、置顶、权限与工作区绑定）；在会话头「更多」菜单与导入会话标题栏提供「同步源会话」按钮，并在打开休眠导入会话时支持轻量自动检测更新。
+6. **支持任意本地文件（工作区内外）拖拽到输入框仅引用路径**：
+   - 现状原因：`apps/desktop/src-tauri/tauri.conf.json` 设置了 `dragDropEnabled: false`，WebView2 的 HTML5 拖拽不暴露本地绝对路径，前端 `droppedFilePath` 只能拿文件名去工作区反查，导致拖入工作区外文件（如 `Downloads\yjk-client\appconfig-102.zip`）或在自由聊天拖入文件时报错 `无法唯一定位 xxx，请用 @ 选择工作区文件`。
+   - 方案：在 `tauri.conf.json` 开启 `dragDropEnabled: true`（已确认前端无其他内部 HTML5 拖拽依赖），接入 Tauri 2 原生 `getCurrentWebview().onDragDropEvent`（按 `window.devicePixelRatio` 换算坐标并分发到当前挂载的 `PromptEditor`/会话区或 `OnboardingView` 文件夹拖放区，同时保留浏览器 mock 模式的 HTML5 drop 回退）：
+     - 拖入任意非图片文件（无论是否在工作区内、也无论是否在自由聊天）：直接用 OS 真实路径生成 `draft.files` 附件芯片（工作区内转相对路径，工作区外保留完整绝对路径），发送时仅以 `ContentBlock::FileRef { path }` 把路径带入上下文，绝不读取文件内容；
+     - 拖入本地图片文件：通过受限的本地图片读取命令（仅限图片扩展名与体积上限）加载缩略图并按 `ContentBlock::Image` 发送；
+     - `OnboardingView` 同步接入原生文件夹拖拽，支持从资源管理器直接拖入本地仓库目录。
 
 ## 验收标准（待 M3-B 合并启动前最终复核）
 
 - [ ] `@` 下拉选含中文括号和空格的文件名时完整挂载附件，正文 `@xterm/xterm` 等包名不再被误抠。
+- [ ] 从资源管理器拖入工作区外文件（含中文/空格路径）到输入框或自由聊天区，直接显示文件附件芯片并仅把路径以 `FileRef` 带入上下文，不再报错、也不读取文件内容；拖入图片仍正常显示缩略图。
 - [ ] 新建任务点击发送后 <150ms 内进入会话页并立即看到首条消息；空闲已有会话发消息不再闪现「排队中」卡片。
 - [ ] OpenCode / agy 高频流式步骤折叠时右下角不再虚报「99+ 条新内容」，内容未溢出视口时不出现回到底部按钮。
 - [ ] OpenCode 任务运行与结束后可在上下文环和 Info 面板看到真实 token 与缓存命中率；无窗口上限的 Provider 也正常展示 token 汇总。
