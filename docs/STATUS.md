@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）以及 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）** 均已合入 `main` 并通过全量验证（2026-12-08）；WP-40 Claude Code 暂缓；现已启动 **M3-C（WP-66 体验痛点精修）**。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）以及 **M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）** 均已合入 `main` 并通过全量验证（2026-12-08）；WP-40 Claude Code 暂缓；现已启动 **M3-C（WP-66 体验痛点精修 + WP-67 Provider 模型列表刷新与 Pi 作用域对齐，双路并行）**。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -65,6 +65,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-42 | 跨 Agent 转交 | M3-B | 已合并 | wp/42-handoff | 契约 v1.12 `Task.parent` + 迁移 0007 + 可编辑交接摘要、Worktree 共享保护与双向谱系跳转 |
 | WP-43 | 产物面板 | M3-B | 已合并 | wp/43-artifacts | 契约 v1.13 `FileReadResult` 小图 base64 + 右面板 Markdown 渲染与图片缩放预览 |
 | WP-66 | 体验痛点精修（显式 `@` 引用、外部文件拖拽、Files 路径与系统打开、无延迟发送、未读计数、OpenCode 实时上下文与导入双向同步） | M3-C | 进行中 | wp/66-composer-scroll-opencode-usage-sync | 契约 v1.14 兼容追加，8 项实机高频体验问题一次性精修 |
+| WP-67 | Provider 模型列表主动刷新、缓存穿透与 Pi 作用域模型对齐 | M3-C | 进行中 | wp/67-provider-models-refresh-and-pi-scope | 零契约变更，与 WP-66 完全文件隔离并行；新增「更新模型列表」按钮、全链路缓存穿透与 Pi `isScoped` 模型对齐 |
 | WP-50 | 打包、签名、自动更新 | W7 | 未开始 | | |
 | WP-51 | E2E 与性能 | W7 | 未开始 | | |
 | WP-52 | 多语言、无障碍、macOS | W7 | 未开始 | | |

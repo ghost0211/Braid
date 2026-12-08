@@ -24,7 +24,7 @@
 | W6-D / W6-E | 9（分批） | WP-54 ~ WP-62 | 已全部合入 `main` 并发布 `v0.1.0-alpha.4` |
 | M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
-| M3-C | 1 | WP-66 | M3-B 合并后单包精修（8 项实机高频体验与交互问题一次性修复） |
+| M3-C | 2 | WP-66、WP-67 | M3-B 合并后双路并行（WP-66 八项高频体验精修；WP-67 Provider 模型列表主动刷新与 Pi 作用域对齐，完全文件隔离） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -84,6 +84,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-42 | `d:\proj\Braid-wp42` | `wp/42-handoff` |
 | WP-43 | `d:\proj\Braid-wp43` | `wp/43-artifacts` |
 | WP-66 | `d:\proj\Braid-wp66` | `wp/66-composer-scroll-opencode-usage-sync` |
+| WP-67 | `d:\proj\Braid-wp67` | `wp/67-provider-models-refresh-and-pi-scope` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1352,4 +1353,27 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   6) ConversationView 未读计数改为统计可见对话行增量，内容底部未溢出视口时自动隐藏浮钮；
   7) braid-provider-opencode 运行长轮次期间每 5~8 秒只读查询本地 opencode.db（或导出回退）推送实时 ContextUpdated，轮次结束仍以 ACP 原生 usage_update / PromptResult.usage 权威结算；ContextWindowRing 在无窗口上限但有 token 统计时也能正常展示；
   8) 新增 task_sync_external(taskId) -> Task 复用 load_external_history 安全增量补齐外部源端（Antigravity Desktop / CLI / Codex / OpenCode）新增轮次，在会话头菜单提供「同步源会话」并支持打开休眠导入会话时轻量检测同步。
+```
+
+### WP-67 Provider 模型列表刷新与 Pi 作用域对齐（工作区 `d:\proj\Braid-wp67`）
+
+```text
+你负责 Braid 项目的工作包 WP-67（Provider 模型列表主动刷新、全链路缓存穿透与 Pi Agent 作用域模型对齐）。
+当前工作区是该工作包专用的 git worktree，分支 wp/67-provider-models-refresh-and-pi-scope，已基于最新 main，零契约变更、零新增依赖，与正在并行开发的 WP-66 完全文件隔离。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-67-provider-models-refresh-and-pi-scope.md。
+2. 查看任务卡「负责范围」列出的关键文件：crates/braid-core/src/{provider.rs, registry.rs}、crates/braid-acp/src/provider.rs、crates/braid-provider-{agy, codex, pi}/src/**、apps/desktop/src/stores/providers.ts、apps/desktop/src/features/composer/options.ts、apps/desktop/src/features/settings/{ProvidersSection.tsx, SshHostsSection.tsx, settings.css}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更、零新增 Cargo / npm 依赖；严禁读取或打印任何 ~/.pi 或其他 Agent 的凭据文件。
+- 与 WP-66 的并行隔离红线：严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、docs/contracts/CHANGELOG.md、apps/desktop/src/lib/ipc/**、apps/desktop/src-tauri/**、crates/braid-core/src/{core.rs, session.rs, workspace.rs, support.rs}、crates/braid-provider-opencode/**、apps/desktop/src/features/composer/{prompt.ts, attachments.ts, PromptEditor.tsx, Composer.tsx, NewTaskView.tsx, queue.ts, composer.css}、apps/desktop/src/features/{onboarding/**, conversation/**, changes/**, usage/**, terminal/**, handoff/**, artifacts/**} 与 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Rust registry/pi 离线单测与前端 Vitest 单测），运行 pnpm check 全绿，保存至少 2 张验收截图到 docs/handoff/assets/wp67-*.png，写 docs/handoff/WP-67.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- Rust 侧：在 Provider trait 与 AcpFlavor 追加默认方法 list_models_fresh(&self)，ProviderRegistry::list_models(..., true) 调用 list_models_fresh；agy、codex、pi 覆写该方法真正穿透各自内部模型缓存重新拉取。
+- Pi 专项：在 --mode rpc --no-session 探测模型时，通过官方 cycle_model RPC（不落盘、零凭据访问）识别 isScoped 作用域状态；若 Pi 配置了 enabledModels 作用域（isScoped: true，或全量 > 1 且 cycle_model 返回 null 说明仅 1 个作用域模型），只返回作用域内模型（保留完整 efforts 与默认标记），否则返回完整列表；刷新时轻量等待动态目录稳定防竞态。
+- 前端：把模型列表缓存统一收口到 useProvidersStore（modelsByProvider / loadModels(id, refresh)），让 options.ts 的 useProviderModels 与设置页（ProvidersSection + SshHostsSection）共享同一份响应式数据源；在 ProviderCard 的「可用模型」头部为所有已启用 Provider 新增「更新模型列表」按钮（带加载态、刷新结果 toast、出错保留旧列表），并确保「已启用 X / 共 Y」只按当前列表存在模型统计。
 ```
