@@ -178,14 +178,32 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     if (checkedOnVisit.current.taskId !== task?.id) {
       checkedOnVisit.current = { taskId: task?.id, checked: false };
     }
-    if (!autoSyncId || checkedOnVisit.current.checked) return;
-    checkedOnVisit.current.checked = true;
-    if (
-      Date.now() - (lastSourceCheck.get(autoSyncId) ?? -Infinity) <
-      SOURCE_CHECK_COOLDOWN_MS
-    )
-      return;
-    void syncSource(autoSyncId).catch(() => {});
+    if (!autoSyncId) return;
+    const checkSource = () => {
+      if (
+        Date.now() - (lastSourceCheck.get(autoSyncId) ?? -Infinity) <
+        SOURCE_CHECK_COOLDOWN_MS
+      )
+        return;
+      void syncSource(autoSyncId).catch((error: unknown) => {
+        console.warn(`自动同步源会话失败：${errorText(error)}`);
+      });
+    };
+    if (!checkedOnVisit.current.checked) {
+      checkedOnVisit.current.checked = true;
+      checkSource();
+    }
+    // Coming back from an agent's desktop window should pick up new turns
+    // without making the user leave and re-enter the conversation.
+    const checkWhenVisible = () => {
+      if (document.visibilityState === "visible") checkSource();
+    };
+    window.addEventListener("focus", checkSource);
+    document.addEventListener("visibilitychange", checkWhenVisible);
+    return () => {
+      window.removeEventListener("focus", checkSource);
+      document.removeEventListener("visibilitychange", checkWhenVisible);
+    };
   }, [task?.id, autoSyncId]);
 
   if (!task) return null;

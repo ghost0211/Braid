@@ -10,12 +10,22 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
+import {
+  createTranscriptState,
+  useTranscriptStore,
+} from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { ConversationHeader } from "./ConversationHeader";
+
+const toastMock = vi.hoisted(() => vi.fn());
+vi.mock("../../components/ui", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../components/ui")>();
+  return { ...actual, toast: toastMock };
+});
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -50,9 +60,50 @@ function makeTask(overrides: Partial<Task> = {}): Task {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  toastMock.mockClear();
+  useTranscriptStore.setState({ tasks: {} });
   useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
   useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
 });
+
+function seedImportedTranscript(taskId: string) {
+  const state = createTranscriptState(taskId);
+  state.items = [
+    {
+      kind: "notice",
+      id: "notice:1",
+      seq: 1,
+      firstSeq: 1,
+      ts: 1_700_000_000_000,
+      turnId: null,
+      level: "info",
+      message: "已从 agy 导入历史会话，可直接继续对话",
+    },
+  ];
+  state.lastSeq = 1;
+  useTranscriptStore.setState((store) => ({
+    tasks: { ...store.tasks, [taskId]: state },
+  }));
+}
+
+function silenceTranscriptLoads() {
+  return vi.spyOn(api, "taskEvents").mockResolvedValue([]);
+}
+
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+}
+
+async function clickSyncSourceMenuItem() {
+  fireEvent.pointerDown(screen.getByRole("button", { name: "更多任务操作" }), {
+    button: 0,
+    ctrlKey: false,
+  });
+  fireEvent.click(await screen.findByRole("menuitem", { name: "同步源会话" }));
+}
 
 describe("ConversationHeader minimalist WP-36 layout", () => {
   test("keeps the project and SSH prefix while renaming the conversation title", async () => {
@@ -225,5 +276,203 @@ describe("ConversationHeader minimalist WP-36 layout", () => {
     });
 
     gitStatusSpy.mockRestore();
+  });
+});
+
+describe("ConversationHeader automatic source sync", () => {
+  test("checks an imported conversation once when it is opened", async () => {
+    const task = makeTask({ id: "task-auto-visit" });
+    useTasksStore.getState().upsert(task);
+    seedImportedTranscript(task.id);
+    silenceTranscriptLoads();
+    const sync = vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+    expect(sync).toHaveBeenCalledWith(task.id);
+  });
+
+  test("focus and visibility changes respect the 30 second cooldown", async () => {
+    const task = makeTask({ id: "task-auto-cooldown" });
+    useTasksStore.getState().upsert(task);
+    seedImportedTranscript(task.id);
+    silenceTranscriptLoads();
+    setVisibility("visible");
+    const sync = vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+
+    fireEvent(window, new Event("focus"));
+    fireEvent(document, new Event("visibilitychange"));
+    expect(sync).toHaveBeenCalledTimes(1);
+  });
+
+  test("re-checks after the cooldown on focus and visible tab changes", async () => {
+    const base = 1_800_000_000_000;
+    const now = vi.spyOn(Date, "now").mockReturnValue(base);
+    const task = makeTask({ id: "task-auto-expired" });
+    useTasksStore.getState().upsert(task);
+    seedImportedTranscript(task.id);
+    silenceTranscriptLoads();
+    setVisibility("visible");
+    const sync = vi
+      .spyOn(api, "taskSyncExternal")
+      .mockResolvedValue({ ...task, lastEventSeq: 42 });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+
+    now.mockReturnValue(base + 30_001);
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        useTasksStore.getState().tasks.find((item) => item.id === task.id)
+          ?.lastEventSeq,
+      ).toBe(42),
+    );
+
+    now.mockReturnValue(base + 60_002);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(3));
+
+    setVisibility("hidden");
+    now.mockReturnValue(base + 90_003);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(sync).toHaveBeenCalledTimes(3);
+  });
+
+  test("does not auto sync a running task", async () => {
+    const task = makeTask({ id: "task-auto-running", status: "running" });
+    useTasksStore.getState().upsert(task);
+    seedImportedTranscript(task.id);
+    silenceTranscriptLoads();
+    setVisibility("visible");
+    const sync = vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    fireEvent(window, new Event("focus"));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(sync).not.toHaveBeenCalled());
+  });
+
+  test("does not auto sync a conversation that was not imported", async () => {
+    const task = makeTask({ id: "task-auto-native" });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    setVisibility("visible");
+    const sync = vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    fireEvent(window, new Event("focus"));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(sync).not.toHaveBeenCalled());
+  });
+
+  test("warns quietly when the automatic check fails", async () => {
+    const task = makeTask({ id: "task-auto-failure" });
+    useTasksStore.getState().upsert(task);
+    seedImportedTranscript(task.id);
+    silenceTranscriptLoads();
+    vi.spyOn(api, "taskSyncExternal").mockRejectedValue(
+      new Error("native down"),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("native down")),
+    );
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConversationHeader manual source sync", () => {
+  test("reports newly appended turns", async () => {
+    const task = makeTask({ id: "task-manual-new" });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    vi.spyOn(api, "taskSyncExternal").mockResolvedValue({
+      ...task,
+      lastEventSeq: 12,
+    });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await clickSyncSourceMenuItem();
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith("已同步源会话的新轮次"),
+    );
+    expect(
+      useTasksStore.getState().tasks.find((item) => item.id === task.id)
+        ?.lastEventSeq,
+    ).toBe(12);
+  });
+
+  test("reports an up-to-date source", async () => {
+    const task = makeTask({ id: "task-manual-current" });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await clickSyncSourceMenuItem();
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith("源会话当前已是最新"),
+    );
+  });
+
+  test("reports a sync failure", async () => {
+    const task = makeTask({ id: "task-manual-error" });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    vi.spyOn(api, "taskSyncExternal").mockRejectedValue(new Error("broken"));
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await clickSyncSourceMenuItem();
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith("同步源会话失败：broken", "error"),
+    );
   });
 });
