@@ -378,6 +378,10 @@ impl AcpFlavor for OpenCodeFlavor {
         self.refresh_models().await
     }
 
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.refresh_models().await
+    }
+
     async fn list_commands(
         &self,
         _pool: &AcpProcessPool,
