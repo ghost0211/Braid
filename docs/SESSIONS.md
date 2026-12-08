@@ -23,7 +23,8 @@
 | W6-C | 3 | WP-48、WP-49、WP-53 | WP-46 合并后三路并行（WP-48 UI/项目管理/额度刷新；WP-49 导入历史会话；WP-53 设置页 Codex 布局） |
 | W6-D / W6-E | 9（分批） | WP-54 ~ WP-62 | 已全部合入 `main` 并发布 `v0.1.0-alpha.4` |
 | M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
-| M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（集成终端、跨 Agent 转交、产物面板） |
+| M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
+| M3-C | 1 | WP-66 | M3-B 合并后单包精修（8 项实机高频体验与交互问题一次性修复） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -82,6 +83,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-41 | `d:\proj\Braid-wp41` | `wp/41-terminal` |
 | WP-42 | `d:\proj\Braid-wp42` | `wp/42-handoff` |
 | WP-43 | `d:\proj\Braid-wp43` | `wp/43-artifacts` |
+| WP-66 | `d:\proj\Braid-wp66` | `wp/66-composer-scroll-opencode-usage-sync` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1320,4 +1322,34 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 补充说明：
 - 产物来源覆盖三类并按路径去重：1) diffTask 返回的新增/修改 .md/.mdx 与图片文件；2) Agent 消息中的 Markdown 链接/图片路径与工具调用（FileDiff/locations）触及的文档/图片；3) 用户消息内联 Image 与引用的文档/图片 FileRef。
 - 面板适配 380px 默认右面板宽度与深浅主题：提供全部/文档/图片筛选，点选条目进入详情预览（支持返回列表），Markdown 复用既有 Markdown 组件并支持源码切换，图片支持缩小/放大/适应/1:1 缩放及全屏灯箱预览。
+```
+
+### WP-66 体验痛点精修（工作区 `d:\proj\Braid-wp66`）
+
+```text
+你负责 Braid 项目的工作包 WP-66（体验痛点精修：显式 @ 文件引用、任意本地文件原生拖拽仅传路径、Files 面板长路径单行展示与系统默认打开/资源管理器定位、消除新建切页延迟与空闲闪排队、修正未读新内容虚报、OpenCode 轮次中实时上下文统计、导入会话与外部源端双向同步）。
+当前工作区是该工作包专用的 git worktree，分支 wp/66-composer-scroll-opencode-usage-sync，已基于最新 main（已含 WP-41/42/43），零新增外部依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-66-composer-scroll-opencode-usage-sync.md。
+2. 查看任务卡「负责范围」列出的关键文件，确认现行实现。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零新增 Cargo / npm 依赖；契约按 v1.14 兼容追加 task_sync_external、task_open_file（含 FileOpenTarget）与 attachment_read_image（含 AttachmentImageData），运行 pnpm gen:types 同步，更新 docs/contracts/CHANGELOG.md、lib/ipc/{types.ts, tauri.ts, mock.ts}。
+- 安全红线：严禁在 apps/desktop/src-tauri/capabilities/main.json 放开 fs:*、shell:* 或 opener:allow-open-path；非图片文件附件严禁读取文件内容塞入上下文（仅传 ContentBlock::FileRef 路径）；读取 OpenCode 本地 token 统计必须严格只读（绝不写入 opencode.db，且不可读取/打印任何凭据）。
+- 修改 tauri.conf.json 开启 dragDropEnabled: true 时，同步更新 apps/desktop/src-tauri/src/state.rs 中对应的窗口配置单测。
+- 仅改任务卡负责范围内的文件；不改 docs/STATUS.md；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Rust 与 Vitest 新增单测，兼容中文、空格与 Windows 8.3 短路径），运行 pnpm check 全绿，保存至少 4 张验收截图到 docs/handoff/assets/wp66-*.png，写 docs/handoff/WP-66.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 8 项修复缺一不可，详细根因与落地方案全部写在 docs/tasks/WP-66-composer-scroll-opencode-usage-sync.md：
+  1) @ 引用改为下拉选中直接挂入显式 draft.files 并清除 @query，彻底移除对正文裸 @xxx 的无差别抠词（中文括号文件名不断裂、@xterm/xterm 不被误伤）；
+  2) 开启 tauri.conf.json dragDropEnabled: true，接入 Tauri 2 onDragDropEvent（注意 devicePixelRatio 坐标换算），工作区内外任意非图片文件拖入输入框/自由聊天均直接挂为路径引用附件芯片，本地图片走受限 attachment_read_image 展示缩略图，同时打通 Onboarding 拖拽本地目录并保留 Web mock 回退；
+  3) FilesPanel 面包屑严格单行不折行（中间目录优先省略、叶子文件名始终可见），合理紧凑右侧按钮；
+  4) 新增 task_open_file(taskId, path?, target: "editor" | "explorer")，系统默认编辑器模式直接调用 OS 默认文件关联打开具体文件（如 .sql 唤起默认 SQL 工具，修复原 spawn_editor 硬编码 code 被 cmd 静默吞错的 bug），FilesPanel/ChangesPanel 新增「在资源管理器中打开」（Windows 用 raw_arg 拼 explorer.exe /select,"<path>" 高亮选中文件）；
+  5) SessionManager::create_task 落库 Task + 首条 UserMessage 后立即返回 Starting，将子进程启动/基线快照/首条 prompt 放到后台异步执行；Composer + useQueueStore 对空闲可直发任务直接发送不再闪现「排队中」卡片；
+  6) ConversationView 未读计数改为统计可见对话行增量，内容底部未溢出视口时自动隐藏浮钮；
+  7) braid-provider-opencode 运行长轮次期间每 5~8 秒只读查询本地 opencode.db（或导出回退）推送实时 ContextUpdated，轮次结束仍以 ACP 原生 usage_update / PromptResult.usage 权威结算；ContextWindowRing 在无窗口上限但有 token 统计时也能正常展示；
+  8) 新增 task_sync_external(taskId) -> Task 复用 load_external_history 安全增量补齐外部源端（Antigravity Desktop / CLI / Codex / OpenCode）新增轮次，在会话头菜单提供「同步源会话」并支持打开休眠导入会话时轻量检测同步。
 ```
