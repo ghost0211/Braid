@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41 集成终端、WP-42 跨 Agent 转交、WP-43 产物面板）以及 **M3-C（WP-66 八项高频体验精修、WP-67 Provider 模型列表主动刷新与 Pi 作用域对齐 + 中间进度操作栏收敛）** 均已合入 `main` 并通过全量验证（2026-12-08），待推送并发布 `v0.1.0-alpha.6`；WP-40 Claude Code 暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）以及 M3-C（WP-66、WP-67）均已合入 `main` 并发布 `v0.1.0-alpha.6`（2026-12-08）；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐；现已启动 **M4（WP-51 E2E 自动化回归、前端按需拆包、核心性能优化与 WP-50 正式版收尾）**。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -66,9 +66,9 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-43 | 产物面板 | M3-B | 已合并 | wp/43-artifacts | 契约 v1.13 `FileReadResult` 小图 base64 + 右面板 Markdown 渲染与图片缩放预览 |
 | WP-66 | 体验痛点精修（显式 `@` 引用、外部文件拖拽、Files 路径与系统打开、无延迟发送、未读计数、OpenCode 实时上下文与导入双向同步） | M3-C | 已合并 | wp/66-composer-scroll-opencode-usage-sync | 契约 v1.14 兼容追加，8 项实机高频体验问题一次性精修，6 张验收截图 |
 | WP-67 | Provider 模型列表主动刷新、缓存穿透与 Pi 作用域模型对齐 | M3-C | 已合并 | wp/67-provider-models-refresh-and-pi-scope | 零契约变更，全链路 `list_models_fresh` 缓存穿透（含 OpenCode 补齐）、Pi `isScoped` 对齐与中间回复操作栏收敛 |
-| WP-50 | 打包、签名、自动更新 | W7 | 未开始 | | |
-| WP-51 | E2E 与性能 | W7 | 未开始 | | |
-| WP-52 | 多语言、无障碍、macOS | W7 | 未开始 | | |
+| WP-50 | 打包、签名、自动更新 | W7 | 已并入 | wp/38, wp/47, wp/51 | 90% 已在 WP-38/WP-47 落地并连续发布至 `v0.1.0-alpha.6`，残余正式版清单与卸载数据保留核验并入 WP-51 收口 |
+| WP-51 | E2E 回归、前端拆包与性能优化 | W7 | 进行中 | wp/51-e2e-perf | Playwright E2E + Vite 拆包（剔除生产态 mock fixture）+ 并发关闭 + `braid-git` 千文件优化 + `docs/perf.md` |
+| WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）

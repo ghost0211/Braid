@@ -24,7 +24,8 @@
 | W6-D / W6-E | 9（分批） | WP-54 ~ WP-62 | 已全部合入 `main` 并发布 `v0.1.0-alpha.4` |
 | M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
-| M3-C | 2 | WP-66、WP-67 | M3-B 合并后双路并行（WP-66 八项高频体验精修；WP-67 Provider 模型列表主动刷新与 Pi 作用域对齐，完全文件隔离） |
+| M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
+| M4 / W7 | 1 | WP-51 | `v0.1.0-alpha.6` 后收尾（E2E 自动化回归、Vite 按需拆包、核心性能与并发退出优化、`docs/perf.md` 与正式版检查清单；macOS 暂缓） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -85,6 +86,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-43 | `d:\proj\Braid-wp43` | `wp/43-artifacts` |
 | WP-66 | `d:\proj\Braid-wp66` | `wp/66-composer-scroll-opencode-usage-sync` |
 | WP-67 | `d:\proj\Braid-wp67` | `wp/67-provider-models-refresh-and-pi-scope` |
+| WP-51 | `d:\proj\Braid-wp51` | `wp/51-e2e-perf` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1376,4 +1378,29 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - Rust 侧：在 Provider trait 与 AcpFlavor 追加默认方法 list_models_fresh(&self)，ProviderRegistry::list_models(..., true) 调用 list_models_fresh；agy、codex、pi 覆写该方法真正穿透各自内部模型缓存重新拉取。
 - Pi 专项：在 --mode rpc --no-session 探测模型时，通过官方 cycle_model RPC（不落盘、零凭据访问）识别 isScoped 作用域状态；若 Pi 配置了 enabledModels 作用域（isScoped: true，或全量 > 1 且 cycle_model 返回 null 说明仅 1 个作用域模型），只返回作用域内模型（保留完整 efforts 与默认标记），否则返回完整列表；刷新时轻量等待动态目录稳定防竞态。
 - 前端：把模型列表缓存统一收口到 useProvidersStore（modelsByProvider / loadModels(id, refresh)），让 options.ts 的 useProviderModels 与设置页（ProvidersSection + SshHostsSection）共享同一份响应式数据源；在 ProviderCard 的「可用模型」头部为所有已启用 Provider 新增「更新模型列表」按钮（带加载态、刷新结果 toast、出错保留旧列表），并确保「已启用 X / 共 Y」只按当前列表存在模型统计。
+```
+
+### WP-51 E2E 自动化回归、前端按需拆包与性能优化（工作区 `d:\proj\Braid-wp51`）
+
+```text
+你负责 Braid 项目的工作包 WP-51（E2E 自动化回归、前端 Vite 按需拆包与剔除生产态 mock fixture、Rust 并发关闭与 braid-git 千文件优化、性能基准 docs/perf.md 及 WP-50 正式版文档收尾）。
+当前工作区是该工作包专用的 git worktree，分支 wp/51-e2e-perf，已基于最新 main（v0.1.0-alpha.6），零契约变更。
+
+开工前：
+1. 阅读 AGENTS.md、docs/01-requirements.md（第 5 节 NFR-01、NFR-02）、docs/02-architecture.md 与 docs/tasks/WP-51-e2e-perf.md。
+2. 查看关键文件：apps/desktop/vite.config.ts、apps/desktop/package.json、apps/desktop/src/lib/ipc/index.ts、apps/desktop/src/app/AppShell.tsx、crates/braid-core/src/session.rs（shutdown_all）、apps/desktop/src-tauri/src/state.rs（run_shutdown）、crates/braid-git/{src/git.rs, tests/performance.rs}、docs/release.md。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更（严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、docs/contracts/CHANGELOG.md）；严禁放开 capabilities/main.json 权限；严禁修改 docs/STATUS.md。
+- 仅允许在开发依赖新增锁定版本的 @playwright/test（优先复用系统已安装的 Edge channel: "msedge"，免下载大浏览器），严禁新增生产运行时依赖。
+- 不要把 Playwright E2E 塞进 pnpm check（保持 pnpm check 快速无浏览器依赖），在根 package.json 提供独立 pnpm e2e 命令。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 pnpm e2e 连续运行至少 3 次稳定全通过、scripts/perf.ps1 实测采集写入 docs/perf.md、保存深浅主题截图到 docs/handoff/assets/wp51-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-51.md，最后告诉我分支名、验收结果摘要和性能对比结果。
+
+补充说明：
+- 前端拆包重点：当前生产桌面构建把 apps/desktop/src/lib/ipc/mock.ts 与 1.57 MB 的 fixtures/sessions/long.jsonl 打入了产物，且主 chunk index-*.js 达 1,870 kB。请确保生产桌面构建彻底 tree-shake / 隔离 mock fixture（同时保持 dev:web 与全部 Vitest 单测 100% 正常），并对 BoardView、ReviewView、SchedulesView、SettingsView、TerminalPanel、ArtifactsPanel、CodeViewer/DiffViewer 等重组件做 React.lazy 懒加载与 Vite 8 Rolldown codeSplitting，目标将初始主入口 chunk 压到 ≤ 550 kB（未压缩）/ ≤ 180 kB（gzip）。
+- Rust 并发关闭：将 SessionManager::shutdown_all 改为并发关闭所有活动会话（补单测验证 5 慢会话并发退出不线性叠加），并在 AppState::run_shutdown 中并发执行 pty.close_all() 与 core.shutdown()。
+- braid-git 千文件优化：分析并优化 crates/braid-git/src/git.rs 中 snapshot + diff_summary 在 Windows 下 1000 文件修改的耗时，严守不改变用户 Git index 与 git status 的红线，记录优化前后实测对比到 docs/perf.md。
+- 正式版文档收尾：更新 docs/release.md，补齐 4 个本地 Provider（agy/codex/opencode/pi）+ SSH 说明、NSIS 卸载默认保留 %APPDATA%\Braid 数据目录核验说明，以及 v0.1.0 正式版发布检查清单。
 ```
