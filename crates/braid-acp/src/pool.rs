@@ -1184,7 +1184,13 @@ impl AcpProcessPool {
         let pid = process.pid();
 
         let process_log_path = resolve_process_log_path(cfg, key, pid, task_raw_log_path);
-        let raw_log = RawLogRouter::new(process_log_path);
+        // History replay connections opt out of raw JSONL logging; only spawn a
+        // writer task when a concrete log destination was configured.
+        let raw_log = if uses_noop_raw_log(task_raw_log_path, cfg) {
+            RawLogRouter::noop()
+        } else {
+            RawLogRouter::new(process_log_path)
+        };
 
         let dispatcher = Arc::new(ConnectionDispatcher {
             remote,
@@ -1272,6 +1278,10 @@ impl AcpProcessPool {
     }
 }
 
+fn uses_noop_raw_log(task_raw_log_path: &Path, cfg: &AcpPoolConfig) -> bool {
+    task_raw_log_path.as_os_str().is_empty() && cfg.process_log_dir.is_none()
+}
+
 fn resolve_process_log_path(
     cfg: &AcpPoolConfig,
     key: &PoolKey,
@@ -1310,6 +1320,19 @@ fn resolve_process_log_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_replay_pool_uses_a_noop_raw_log() {
+        let cfg = AcpPoolConfig::default();
+        assert!(uses_noop_raw_log(Path::new(""), &cfg));
+        assert!(!uses_noop_raw_log(Path::new("task.jsonl"), &cfg));
+
+        let explicit_dir = AcpPoolConfig {
+            process_log_dir: Some(std::env::temp_dir()),
+            ..AcpPoolConfig::default()
+        };
+        assert!(!uses_noop_raw_log(Path::new(""), &explicit_dir));
+    }
 
     #[test]
     fn pool_key_depends_on_launch_args_env_and_process_mode() {

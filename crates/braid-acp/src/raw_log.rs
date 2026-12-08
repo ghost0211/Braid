@@ -65,7 +65,7 @@ enum LogCommand {
 /// Asynchronous, ordered JSONL log router for one ACP process connection.
 #[derive(Clone)]
 pub struct RawLogRouter {
-    tx: mpsc::UnboundedSender<LogCommand>,
+    tx: Option<mpsc::UnboundedSender<LogCommand>>,
     process_log_path: PathBuf,
 }
 
@@ -76,54 +76,75 @@ impl RawLogRouter {
         let path_for_worker = process_log_path.clone();
         tokio::task::spawn_blocking(move || run_log_worker(path_for_worker, rx));
         Self {
-            tx,
+            tx: Some(tx),
             process_log_path,
         }
     }
 
+    /// Creates a router that discards every frame without spawning a writer or touching disk.
+    ///
+    /// History replay connections default to this mode so `session/load` cannot emit
+    /// tens of megabytes into the temporary directory.
+    pub fn noop() -> Self {
+        Self {
+            tx: None,
+            process_log_path: PathBuf::new(),
+        }
+    }
+
     /// Returns the process-level raw log file path.
+    ///
+    /// A no-op router returns an empty path.
     pub fn process_log_path(&self) -> &Path {
         &self.process_log_path
     }
 
     /// Associates an ACP `session_id` with a task's raw log file path.
     pub fn register_session(&self, session_id: impl Into<String>, path: PathBuf) {
-        let _ = self.tx.send(LogCommand::RegisterSession {
-            session_id: session_id.into(),
-            path,
-        });
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(LogCommand::RegisterSession {
+                session_id: session_id.into(),
+                path,
+            });
+        }
     }
 
     /// Removes a session's log route and closes its file handle when no other session uses it.
     pub fn unregister_session(&self, session_id: impl Into<String>) {
-        let _ = self.tx.send(LogCommand::UnregisterSession {
-            session_id: session_id.into(),
-        });
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(LogCommand::UnregisterSession {
+                session_id: session_id.into(),
+            });
+        }
     }
 
     /// Records a JSON-RPC frame to the specified target.
     pub fn record(&self, target: LogTarget, dir: LogDirection, msg: Value) {
-        let ts = now_epoch_ms();
-        let _ = self.tx.send(LogCommand::Write {
-            target,
-            dir,
-            ts,
-            msg,
-        });
+        if let Some(tx) = &self.tx {
+            let ts = now_epoch_ms();
+            let _ = tx.send(LogCommand::Write {
+                target,
+                dir,
+                ts,
+                msg,
+            });
+        }
     }
 
     /// Waits until all queued log writes have been flushed to disk.
     pub async fn flush(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.tx.send(LogCommand::Flush(tx)).is_ok() {
+        let Some(tx) = &self.tx else { return };
+        let (done, rx) = oneshot::channel();
+        if tx.send(LogCommand::Flush(done)).is_ok() {
             let _ = rx.await;
         }
     }
 
     /// Flushes and closes all open log file handles.
     pub async fn shutdown(&self) {
-        let (tx, rx) = oneshot::channel();
-        if self.tx.send(LogCommand::Shutdown(tx)).is_ok() {
+        let Some(tx) = &self.tx else { return };
+        let (done, rx) = oneshot::channel();
+        if tx.send(LogCommand::Shutdown(done)).is_ok() {
             let _ = rx.await;
         }
     }
@@ -259,6 +280,30 @@ pub fn now_epoch_ms() -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn noop_router_never_creates_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = RawLogRouter::noop();
+        assert!(router.process_log_path().as_os_str().is_empty());
+
+        router.register_session("sess-a", dir.path().join("sess-a.jsonl"));
+        router.record(
+            LogTarget::Process,
+            LogDirection::Out,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        );
+        router.record(
+            LogTarget::Session("sess-a".into()),
+            LogDirection::In,
+            json!({"jsonrpc": "2.0", "method": "session/update"}),
+        );
+        router.flush().await;
+        router.unregister_session("sess-a");
+        router.shutdown().await;
+
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[tokio::test]
     async fn routes_session_and_process_logs_into_separate_valid_jsonl_files() {

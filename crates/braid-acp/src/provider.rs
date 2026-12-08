@@ -274,14 +274,18 @@ impl<F: AcpFlavor> AcpProvider<F> {
         let temp = std::env::temp_dir();
         SessionSpec {
             task_id: "__acp_history__".into(),
-            cwd: temp.clone(),
+            cwd: temp,
             model: None,
             mode: None,
             effort: None,
             approval_policy: ApprovalPolicy::Ask,
             extra_args: Vec::new(),
             env: Vec::new(),
-            raw_log_path: temp.join("braid-acp-history").join("process.jsonl"),
+            // Replaying an 85-turn session used to write ~16 MB of raw JSONL into the
+            // temporary directory. Keep history logging opt-in for troubleshooting.
+            raw_log_path: history_raw_log_path(
+                std::env::var("BRAID_ACP_HISTORY_LOG").ok().as_deref(),
+            ),
         }
     }
 
@@ -1206,6 +1210,44 @@ impl<F: AcpFlavor> Drop for AcpSession<F> {
             if let Some(lease) = self.lease.lock().take() {
                 lease.release();
             }
+        }
+    }
+}
+
+/// Resolves the raw log path for history replay connections.
+///
+/// Replaying a long session used to write tens of megabytes of JSONL into the
+/// temporary directory on every sync. Only enable it explicitly for troubleshooting.
+fn history_raw_log_path(override_value: Option<&str>) -> PathBuf {
+    if override_value.is_some_and(|value| matches!(value.trim(), "1" | "true")) {
+        std::env::temp_dir()
+            .join("braid-acp-history")
+            .join("process.jsonl")
+    } else {
+        PathBuf::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_replay_logging_is_disabled_by_default() {
+        assert!(history_raw_log_path(None).as_os_str().is_empty());
+        assert!(history_raw_log_path(Some("0")).as_os_str().is_empty());
+        assert!(history_raw_log_path(Some("false")).as_os_str().is_empty());
+    }
+
+    #[test]
+    fn history_replay_logging_can_be_enabled_explicitly() {
+        for enabled in ["1", "true", " true "] {
+            let path = history_raw_log_path(Some(enabled));
+            assert!(
+                path.ends_with(Path::new("braid-acp-history").join("process.jsonl")),
+                "unexpected path for {enabled:?}: {}",
+                path.display()
+            );
         }
     }
 }
