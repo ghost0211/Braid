@@ -1,18 +1,18 @@
-# WP-66 体验痛点精修（显式文件引用、外部文件拖拽、无延迟发送、未读计数修正、OpenCode 上下文统计与导入会话双向同步）
+# WP-66 体验痛点精修（显式文件引用、外部文件拖拽、Files 面板路径与打开方式、无延迟发送、未读计数修正、OpenCode 上下文统计与导入会话双向同步）
 
 | 项 | 值 |
 |---|---|
 | 里程碑 / 波次 | M3 / M3-C（M3-B 合并后启动） |
 | 类型 | Rust + 前端 |
 | 依赖 | WP-41、WP-42、WP-43、WP-56、WP-63、WP-64 |
-| 契约变更 | 待启动前确认：预计新增 `task_sync_external(taskId) -> Task` 及原生拖拽图片读取辅助命令（如 `attachment_read_image`），均为兼容追加、零破坏变更 |
+| 契约变更 | 待启动前确认：预计新增 `task_sync_external(taskId) -> Task`、`task_open_file(taskId, path?, target: "editor" \| "explorer") -> void` 及原生拖拽图片读取辅助命令（如 `attachment_read_image`），均为兼容追加、零破坏变更 |
 | 新增依赖 | 无 |
 | 分支 | `wp/66-composer-scroll-opencode-usage-sync` |
 | Worktree | `d:\proj\Braid-wp66`（待 M3-B 合并后创建） |
 
 ## 目标
 
-一次性修复 `v0.1.0-alpha.5` 实机使用中发现的六项高频问题（含顺带发现的 `@scope/pkg` 误解析 bug）：
+一次性修复 `v0.1.0-alpha.5` 实机使用中发现的八项高频问题（含顺带发现的 `@scope/pkg` 误解析 bug）：
 
 1. **修复 `@` 文件引用解析误伤中文括号与 npm 作用域包名**：
    - 现状问题：
@@ -37,11 +37,26 @@
      - 拖入任意非图片文件（无论是否在工作区内、也无论是否在自由聊天）：直接用 OS 真实路径生成 `draft.files` 附件芯片（工作区内转相对路径，工作区外保留完整绝对路径），发送时仅以 `ContentBlock::FileRef { path }` 把路径带入上下文，绝不读取文件内容；
      - 拖入本地图片文件：通过受限的本地图片读取命令（仅限图片扩展名与体积上限）加载缩略图并按 `ContentBlock::Image` 发送；
      - `OnboardingView` 同步接入原生文件夹拖拽，支持从资源管理器直接拖入本地仓库目录。
+7. **修复 Files 面板长路径面包屑换行截断**：
+   - 现状原因：`FilesPanel.tsx` 中非叶子目录段未设 `white-space: nowrap`，且分隔符 `/` 嵌在 segment 内，导致长路径在窄右侧面板里折成两行（`/` 在上、目录名截半在下），叶子文件名被直接裁出视口。
+   - 方案：将 `.files-breadcrumb` 与所有段改为严格单行不换行布局，中间目录段优先收缩省略（或折叠为 `… / 上级目录 / 文件名`），保证当前文件名始终清晰可读；悬停 `title` 展示完整路径，并合理精简右侧按钮宽度（如使用带清晰 tooltip 的紧凑按钮或分栏）为路径留出充足空间。
+8. **修复 Files 面板「在编辑器打开」系统默认无反应，并新增「在资源管理器中打开」**：
+   - 现状原因（双重 bug）：
+     1. `FilesPanel.tsx`（及 `ChangesPanel.tsx`）的「在编辑器打开」实际调的是 `workspaceOpenExternal(task.workspaceId, "editor")`，既没传当前选中的文件路径，也没走任务 worktree 目录 `task.cwd`；
+     2. `crates/braid-core/src/workspace.rs` 的 `spawn_editor` 在设置选「系统默认」（`external_editor: None`）时硬编码回退成 `"code"`，当本机未装 VS Code 或不在 `PATH` 时，通过隐藏窗口的 `cmd.exe /C code ...` 启动后静默失败，界面没有任何反应或报错！
+   - 方案：
+     - 新增兼容命令 `task_open_file(taskId, path?, target: "editor" | "explorer")`，基于 `task.cwd` + `resolve_task_path` 校验路径（兼容中文、空格与 worktree）：
+       - `target = "editor"` 且指定具体文件时：当 `external_editor` 为空（「系统默认」）直接调用操作系统默认文件关联打开该文件（如 `.sql` 用本机默认 SQL 工具打开，Windows 使用原生文件关联打开如 `ShellExecuteW` / `tauri-plugin-opener` `open_path` 或 `explorer.exe <file>`，不走会静默吞错的 `cmd /C code`）；当 `external_editor` 已配置时以 `file.parent()` 为工作目录启动该编辑器打开该文件，若命令不存在明确返回可读错误提示；
+       - `target = "explorer"`：指定具体文件时在资源管理器中直接打开所在目录并高亮选中该文件（Windows 用 `CommandExt::raw_arg` 拼 `/select,"<path>"` 兼容空格与中文；macOS 用 `open -R`；Linux 打开父目录）；未指定文件时打开 `task.cwd`。
+     - 同步修正 `workspace_open_external` 在「系统默认」下找不到 `code` 时不再静默无反应（明确回退或报错提示）。
+     - 前端 `FilesPanel`（及 `ChangesPanel` / `ReviewView` 选文件时）将「在编辑器打开」切到 `task_open_file(..., "editor")`，并在工具栏新增「在资源管理器中打开」按钮调用 `task_open_file(..., "explorer")`。
 
 ## 验收标准（待 M3-B 合并启动前最终复核）
 
 - [ ] `@` 下拉选含中文括号和空格的文件名时完整挂载附件，正文 `@xterm/xterm` 等包名不再被误抠。
 - [ ] 从资源管理器拖入工作区外文件（含中文/空格路径）到输入框或自由聊天区，直接显示文件附件芯片并仅把路径以 `FileRef` 带入上下文，不再报错、也不读取文件内容；拖入图片仍正常显示缩略图。
+- [ ] Files 面板预览深层长路径文件时，顶部路径严格单行不折行、不乱位，文件名清晰可见且悬停可看完整路径。
+- [ ] 设置「系统默认」外部编辑器时，在 Files 面板打开 `.sql` 等已有系统关联的文件点击「在编辑器打开」可正常唤起本机默认关联程序；点击「在资源管理器中打开」可打开目录并高亮选中该文件（含中文/空格路径与 worktree 场景）。
 - [ ] 新建任务点击发送后 <150ms 内进入会话页并立即看到首条消息；空闲已有会话发消息不再闪现「排队中」卡片。
 - [ ] OpenCode / agy 高频流式步骤折叠时右下角不再虚报「99+ 条新内容」，内容未溢出视口时不出现回到底部按钮。
 - [ ] OpenCode 任务运行与结束后可在上下文环和 Info 面板看到真实 token 与缓存命中率；无窗口上限的 Provider 也正常展示 token 汇总。
