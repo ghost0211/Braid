@@ -306,6 +306,15 @@ impl EventBus {
         let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(envelope));
     }
 
+    /// Clears the prepared-turn marker once its provider echo is no longer expected.
+    pub(crate) fn clear_prepared_turn(&self, task_id: &str, turn_id: &str) {
+        if let Some(entry) = self.task_meta.lock().get_mut(task_id)
+            && entry.persisted_start.as_deref() == Some(turn_id)
+        {
+            entry.persisted_start = None;
+        }
+    }
+
     /// Removes all tracked metadata for a deleted task.
     pub(crate) fn remove_task_meta(&self, task_id: &str) {
         self.task_meta.lock().remove(task_id);

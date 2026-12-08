@@ -257,7 +257,7 @@ impl SessionManager {
     }
 
     /// Replaces a historical user turn, preserving the original task on providers without revert.
-    pub async fn edit_and_resend(&self, input: EditAndResendInput) -> Result<Task> {
+    pub async fn edit_and_resend(self: &Arc<Self>, input: EditAndResendInput) -> Result<Task> {
         let task_id = &input.task_id;
         let lock = self.task_lock(task_id);
         let _guard = lock.lock().await;
@@ -394,7 +394,11 @@ impl SessionManager {
         self.dispatch_replacement(fork, input.content).await
     }
 
-    async fn dispatch_replacement(&self, task: Task, content: Vec<ContentBlock>) -> Result<Task> {
+    async fn dispatch_replacement(
+        self: &Arc<Self>,
+        task: Task,
+        content: Vec<ContentBlock>,
+    ) -> Result<Task> {
         let task_id = task.id.clone();
         if let Err(error) = self.prompt_locked(task, content).await
             && self.get_task(&task_id).await?.status != TaskStatus::Failed
@@ -939,8 +943,14 @@ impl SessionManager {
                 task = self.get_task(&task.id).await?;
             }
             Err(err) => {
-                self.prepared_starts.lock().remove(&task.id);
-                self.report_start_failure(&task.id, err).await;
+                let prepared = self.prepared_starts.lock().get(&task.id).cloned();
+                self.cleanup_failed_start(
+                    &task.id,
+                    prepared.as_ref().map(|start| start.turn_id.as_str()),
+                    prepared.as_deref(),
+                    err,
+                )
+                .await;
                 task = self.get_task(&task.id).await?;
             }
         }
@@ -1163,14 +1173,18 @@ impl SessionManager {
     /// Sends a new user prompt turn to an existing task, automatically reconnecting
     /// disconnected or cold sessions via `Provider::resume` (or fallback `start` with context summary),
     /// and queueing when concurrency limits are reached.
-    pub async fn prompt(&self, task_id: &str, content: Vec<ContentBlock>) -> Result<TurnId> {
+    pub async fn prompt(
+        self: &Arc<Self>,
+        task_id: &str,
+        content: Vec<ContentBlock>,
+    ) -> Result<TurnId> {
         let (turn_id, _) = self.prompt_with_cursor(task_id, content).await?;
         Ok(turn_id)
     }
 
     /// Dispatches a prompt and returns its turn ID and the preceding event cursor.
     pub(crate) async fn prompt_with_cursor(
-        &self,
+        self: &Arc<Self>,
         task_id: &str,
         content: Vec<ContentBlock>,
     ) -> Result<(TurnId, u64)> {
@@ -1183,7 +1197,11 @@ impl SessionManager {
         Ok((turn_id, after_seq))
     }
 
-    async fn prompt_locked(&self, mut task: Task, content: Vec<ContentBlock>) -> Result<TurnId> {
+    async fn prompt_locked(
+        self: &Arc<Self>,
+        mut task: Task,
+        content: Vec<ContentBlock>,
+    ) -> Result<TurnId> {
         let id = task.id.clone();
         let task_id = id.as_str();
         if task_is_active(&task.status) {
@@ -1192,9 +1210,14 @@ impl SessionManager {
                 format!("Task '{task_id}' already has a turn in progress"),
             ));
         }
+        // Fail fast for disabled/unregistered providers before persisting a dirty turn.
+        self.registry.get(&task.provider)?;
         if task.status == TaskStatus::Failed {
             self.reset_session_for_prompt(task_id).await;
             task.status = TaskStatus::Disconnected;
+        }
+        if task.status == TaskStatus::Disconnected {
+            self.sessions.write().remove(task_id);
         }
 
         let turn_id = Ulid::generate().to_string();
@@ -1206,26 +1229,41 @@ impl SessionManager {
             is_new_task: false,
         };
 
-        match self.scheduler.try_acquire_or_enqueue(queued_entry).await? {
-            AcquireOutcome::Queued { ahead } => {
-                self.maybe_apply_prompt_fallback_title(&mut task, &content)
-                    .await?;
-                if task.status == TaskStatus::Disconnected {
-                    self.sessions.write().remove(task_id);
+        let outcome = self
+            .scheduler
+            .try_acquire_or_enqueue(queued_entry.clone())
+            .await?;
+        if let Err(err) = self
+            .persist_prepared_prompt(&mut task, &turn_id, &content)
+            .await
+        {
+            match outcome {
+                AcquireOutcome::Acquired => {
+                    self.scheduler.release(task_id);
                 }
-                let starting = self
-                    .store
-                    .tasks()
-                    .update_runtime(
-                        task_id,
-                        TaskRuntimePatch {
-                            status: Some(TaskStatus::Starting),
-                            unread: Some(false),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_store_error)?;
+                AcquireOutcome::Queued { .. } => {
+                    self.scheduler.cancel_queued(task_id);
+                }
+            }
+            return Err(err);
+        }
+        self.prepared_starts.lock().insert(
+            task_id.to_owned(),
+            Arc::new(PreparedStart {
+                turn_id: turn_id.clone(),
+                cancelled: AtomicBool::new(false),
+            }),
+        );
+        self.lifecycle.touch_activity(task_id);
+
+        match outcome {
+            AcquireOutcome::Acquired => {
+                // Persist, broadcast and return before any probe/resume/snapshot work happens.
+                let sessions = Arc::clone(self);
+                tokio::spawn(async move { sessions.execute_queued_task(queued_entry).await });
+                Ok(turn_id)
+            }
+            AcquireOutcome::Queued { ahead } => {
                 let _ = self
                     .event_bus
                     .publish_immediate(
@@ -1237,28 +1275,83 @@ impl SessionManager {
                         },
                     )
                     .await;
-                let latest = self.get_task(task_id).await.unwrap_or(starting);
+                let latest = self.get_task(task_id).await.unwrap_or(task);
                 self.event_bus.broadcast_task_updated(latest);
                 Ok(turn_id)
             }
-            AcquireOutcome::Acquired => {
-                if let Err(err) = self
-                    .maybe_apply_prompt_fallback_title(&mut task, &content)
-                    .await
-                {
-                    self.scheduler.release(task_id);
-                    return Err(err);
-                }
-                if let Err(err) = self
-                    .connect_and_dispatch_prompt(task, turn_id.clone(), content)
-                    .await
-                {
-                    self.scheduler.release(task_id);
-                    return Err(err);
-                }
-                Ok(turn_id)
-            }
         }
+    }
+
+    /// Persists the user message and `Starting` state before provider startup begins.
+    async fn persist_prepared_prompt(
+        &self,
+        task: &mut Task,
+        turn_id: &str,
+        content: &[ContentBlock],
+    ) -> Result<()> {
+        self.maybe_apply_prompt_fallback_title(task, content)
+            .await?;
+        // Flush prior incremental events so the pre-written TurnStarted gets a strictly
+        // monotonic seq and is immediately visible to task_events readers.
+        self.event_bus.flush().await;
+        let started_at = now_ms();
+        let turn = self
+            .store
+            .turns()
+            .insert(&task.id, turn_id, started_at)
+            .await
+            .map_err(map_store_error)?;
+        let saved = self
+            .store
+            .events()
+            .append(
+                &task.id,
+                vec![(
+                    Some(turn_id.to_owned()),
+                    TaskEvent::TurnStarted {
+                        turn_id: turn_id.to_owned(),
+                        content: content.to_vec(),
+                    },
+                    started_at,
+                )],
+            )
+            .await;
+        let envelope = match saved {
+            Ok(mut envelopes) => envelopes.pop().expect("one saved prompt event"),
+            Err(error) => {
+                let _ = self
+                    .store
+                    .turns()
+                    .finish(turn_id, now_ms(), StopReason::Error, None)
+                    .await;
+                return Err(map_store_error(error));
+            }
+        };
+        task.last_event_seq = envelope.seq;
+        self.event_bus.note_turn_started(
+            &task.id,
+            turn_id.to_owned(),
+            turn.idx,
+            extract_fallback_title(content),
+        );
+        self.event_bus
+            .broadcast_prepared_turn(envelope, turn_id.to_owned());
+        let updated = self
+            .store
+            .tasks()
+            .update_runtime(
+                &task.id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::Starting),
+                    unread: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(map_store_error)?;
+        *task = updated.clone();
+        self.event_bus.broadcast_task_updated(updated);
+        Ok(())
     }
 
     async fn reset_session_for_prompt(&self, task_id: &str) {
@@ -1276,6 +1369,7 @@ impl SessionManager {
     /// Executes a queued task after [`TaskScheduler`] has admitted it into the active set.
     pub(crate) async fn execute_queued_task(&self, queued: QueuedTask) {
         let task_id = queued.task_id.clone();
+        let turn_id = queued.turn_id.clone();
         let task_lock = self.task_lock(&task_id);
         let _guard = task_lock.lock().await;
 
@@ -1284,43 +1378,100 @@ impl SessionManager {
             return;
         };
         if task.status != TaskStatus::Starting {
+            // The turn was cancelled or completed before it was admitted to the active set.
+            if let Some(turn_id) = turn_id.as_deref() {
+                self.remove_prepared_start(&task_id, turn_id);
+                self.event_bus.clear_prepared_turn(&task_id, turn_id);
+            }
             self.scheduler.release(&task_id);
             return;
         }
 
+        let prepared = self
+            .prepared_starts
+            .lock()
+            .get(&task_id)
+            .cloned()
+            .filter(|start| turn_id.as_deref().is_none_or(|turn| start.turn_id == turn));
+        let dispatch_turn_id = turn_id
+            .clone()
+            .or_else(|| prepared.as_ref().map(|start| start.turn_id.clone()));
         let res = if queued.is_new_task {
-            let prepared = self.prepared_starts.lock().get(&task_id).cloned();
-            let result = self
-                .start_new_task_session_and_prompt(&task, queued.content, prepared.as_deref())
-                .await
-                .map(|_| ());
-            if prepared.is_some_and(|start| !start.cancelled.load(Ordering::Acquire)) {
-                self.prepared_starts.lock().remove(&task_id);
-            }
-            result
-        } else {
-            let turn_id = queued
-                .turn_id
-                .unwrap_or_else(|| Ulid::generate().to_string());
-            self.connect_and_dispatch_prompt(task, turn_id, queued.content)
+            self.start_new_task_session_and_prompt(&task, queued.content, prepared.as_deref())
                 .await
                 .map(|_| ())
+        } else {
+            self.connect_and_dispatch_prompt(
+                task,
+                dispatch_turn_id
+                    .clone()
+                    .unwrap_or_else(|| Ulid::generate().to_string()),
+                queued.content,
+            )
+            .await
+            .map(|_| ())
         };
 
-        if let Err(err) = res {
-            self.scheduler.release(&task_id);
-            warn!(
-                task_id = %task_id,
-                error = %err,
-                "Failed to start admitted queued task"
-            );
-            if queued.is_new_task {
-                self.report_start_failure(&task_id, err).await;
+        match res {
+            Ok(()) => {
+                // The turn is running now; cancellation should use the live provider session.
+                if let Some(turn_id) = dispatch_turn_id.as_deref() {
+                    self.remove_prepared_start(&task_id, turn_id);
+                }
+            }
+            Err(err) => {
+                self.cleanup_failed_start(
+                    &task_id,
+                    dispatch_turn_id.as_deref(),
+                    prepared.as_deref(),
+                    err,
+                )
+                .await;
             }
         }
     }
 
-    async fn report_start_failure(&self, task_id: &str, err: BraidError) {
+    /// Releases scheduler/prepared state and leaves a failed start in a retryable state.
+    async fn cleanup_failed_start(
+        &self,
+        task_id: &str,
+        turn_id: Option<&str>,
+        prepared: Option<&PreparedStart>,
+        err: BraidError,
+    ) {
+        let cancelled = prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+            || self
+                .get_task(task_id)
+                .await
+                .is_ok_and(|task| task.status == TaskStatus::Cancelled);
+
+        self.scheduler.release(task_id);
+        if let Some(turn_id) = turn_id {
+            self.remove_prepared_start(task_id, turn_id);
+            let reason = if cancelled {
+                StopReason::Cancelled
+            } else {
+                StopReason::Error
+            };
+            let _ = self
+                .store
+                .turns()
+                .finish(turn_id, now_ms(), reason, None)
+                .await;
+            self.event_bus.clear_prepared_turn(task_id, turn_id);
+        }
+        self.event_bus.clear_active_turn(task_id);
+
+        warn!(
+            task_id = %task_id,
+            error = %err,
+            cancelled,
+            "Failed to start admitted queued task"
+        );
+        if cancelled {
+            return;
+        }
+
         self.event_bus.flush().await;
         if self
             .get_task(task_id)
@@ -1331,7 +1482,7 @@ impl SessionManager {
                 .event_bus
                 .publish_immediate(
                     task_id.to_owned(),
-                    None,
+                    turn_id.map(str::to_owned),
                     TaskEvent::Error {
                         message: err.message,
                         recoverable: true,
@@ -1342,46 +1493,91 @@ impl SessionManager {
         }
     }
 
-    fn request_start_cancellation(&self, task_id: &str) {
-        if let Some(start) = self.prepared_starts.lock().get(task_id) {
-            start.cancelled.store(true, Ordering::Release);
+    /// Marks an in-flight prepared turn as cancelled, returning it only for the first caller.
+    fn mark_prepared_cancelled(&self, task_id: &str) -> Option<Arc<PreparedStart>> {
+        let start = self.prepared_starts.lock().get(task_id).cloned()?;
+        (!start.cancelled.swap(true, Ordering::AcqRel)).then_some(start)
+    }
+
+    /// Removes the prepared marker only when it still belongs to `turn_id`.
+    fn remove_prepared_start(&self, task_id: &str, turn_id: &str) {
+        let mut starts = self.prepared_starts.lock();
+        if starts
+            .get(task_id)
+            .is_some_and(|start| start.turn_id == turn_id)
+        {
+            starts.remove(task_id);
         }
+    }
+
+    /// Cancels a turn that was persisted but has not finished provider dispatch yet.
+    async fn cancel_prepared_start(&self, task_id: &str, start: Arc<PreparedStart>) -> Result<()> {
+        self.approvals.clear_task_pending(task_id);
+        self.lifecycle.touch_activity(task_id);
+        let was_queued = self.scheduler.cancel_queued(task_id);
+        let was_active = self.scheduler.release(task_id);
+        // A queued turn that never reached execute_queued_task will not clean itself up.
+        if was_queued && !was_active {
+            self.remove_prepared_start(task_id, &start.turn_id);
+        }
+        let session = self.sessions.write().remove(task_id);
+        if let Some(session) = session {
+            let _ = session.shutdown().await;
+        }
+        self.event_bus.clear_prepared_turn(task_id, &start.turn_id);
+        self.event_bus
+            .publish_immediate(
+                task_id.to_owned(),
+                Some(start.turn_id.clone()),
+                TaskEvent::TurnCompleted {
+                    turn_id: start.turn_id.clone(),
+                    stop_reason: StopReason::Cancelled,
+                    usage: None,
+                    duration_ms: 0,
+                },
+            )
+            .await?;
+        if was_queued && !was_active {
+            let _ = self
+                .event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: "已取消排队。".into(),
+                    },
+                )
+                .await;
+        }
+        Ok(())
     }
 
     /// Cancels the currently running or queued turn for a task.
     pub async fn cancel(&self, task_id: &str) -> Result<()> {
-        self.request_start_cancellation(task_id);
+        // Prepared starts must cancel without waiting for the background resume/start lock.
+        let marked = self.mark_prepared_cancelled(task_id);
+        if let Some(start) = marked.clone() {
+            let task = self.get_task(task_id).await?;
+            if task.status == TaskStatus::Starting {
+                return self.cancel_prepared_start(task_id, start).await;
+            }
+            // The turn already reached the provider; prefer its graceful cancel path below.
+        }
+
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
-        self.approvals.clear_task_pending(task_id);
-        self.lifecycle.touch_activity(task_id);
-
-        let prepared = self.prepared_starts.lock().remove(task_id);
-        if let Some(start) = prepared
+        // A prompt may have persisted its prepared turn while we waited for the lock.
+        if marked.is_none()
+            && let Some(start) = self.mark_prepared_cancelled(task_id)
             && task.status == TaskStatus::Starting
         {
-            self.scheduler.cancel_queued(task_id);
-            self.scheduler.release(task_id);
-            let session = self.sessions.write().remove(task_id);
-            if let Some(session) = session {
-                let _ = session.shutdown().await;
-            }
-            self.event_bus
-                .publish_immediate(
-                    task_id.to_owned(),
-                    Some(start.turn_id.clone()),
-                    TaskEvent::TurnCompleted {
-                        turn_id: start.turn_id.clone(),
-                        stop_reason: StopReason::Cancelled,
-                        usage: None,
-                        duration_ms: 0,
-                    },
-                )
-                .await?;
-            return Ok(());
+            return self.cancel_prepared_start(task_id, start).await;
         }
+        self.approvals.clear_task_pending(task_id);
+        self.lifecycle.touch_activity(task_id);
 
         if self.scheduler.cancel_queued(task_id) {
             self.event_bus.clear_active_turn(task_id);
@@ -1619,7 +1815,7 @@ impl SessionManager {
 
     /// Shuts down any live provider session, cleans up any attached worktree, clears in-memory state, and deletes the task.
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
-        self.request_start_cancellation(task_id);
+        let _ = self.mark_prepared_cancelled(task_id);
         let task_lock = self.task_lock(task_id);
         let guard = task_lock.lock().await;
 
@@ -1679,7 +1875,7 @@ impl SessionManager {
             let _ = old_session.shutdown().await;
         }
 
-        let _ = self.reconnect_session(task).await?;
+        let _ = self.reconnect_session(task, None).await?;
 
         let _ = self
             .event_bus
@@ -1892,15 +2088,7 @@ impl SessionManager {
 
     /// Shuts down all currently live provider sessions.
     pub async fn shutdown_all(&self) {
-        let starting: Vec<_> = self
-            .prepared_starts
-            .lock()
-            .iter()
-            .map(|(id, start)| {
-                start.cancelled.store(true, Ordering::Release);
-                id.clone()
-            })
-            .collect();
+        let starting: Vec<_> = self.prepared_starts.lock().keys().cloned().collect();
         // Cancellation can close a session installed by a pending start.
         // Let it finish before draining the remaining live sessions.
         futures::future::join_all(starting.iter().map(|task_id| self.cancel(task_id))).await;
@@ -1974,8 +2162,7 @@ impl SessionManager {
             .await
             .map_err(map_store_error)?;
 
-        let fallback_title = extract_fallback_title(&content);
-        self.dispatch_prompt_with_turn_id(&updated, session, turn_id, content, fallback_title)
+        self.dispatch_prompt_with_turn_id(&updated, session, turn_id, content, prepared, true)
             .await
     }
 
@@ -1985,6 +2172,21 @@ impl SessionManager {
         turn_id: TurnId,
         mut content: Vec<ContentBlock>,
     ) -> Result<TurnId> {
+        let prepared = self
+            .prepared_starts
+            .lock()
+            .get(&task.id)
+            .cloned()
+            .filter(|start| start.turn_id == turn_id);
+        let cancelled = || {
+            prepared
+                .as_ref()
+                .is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+        };
+        if cancelled() {
+            return Ok(turn_id);
+        }
+
         let existing = if task.status == TaskStatus::Disconnected {
             self.sessions.write().remove(&task.id);
             None
@@ -1993,9 +2195,25 @@ impl SessionManager {
         };
 
         let session = match existing {
-            Some(session) => session,
+            Some(session) => {
+                self.snapshot_turn_baseline(&task, &turn_id).await;
+                if cancelled() {
+                    self.abort_prepared_session(&task.id).await;
+                    return Ok(turn_id);
+                }
+                session
+            }
             None => {
-                task = self.reconnect_session(task).await?;
+                // Resume the agent and create the diff baseline concurrently to cut time-to-first-token.
+                let (reconnected, ()) = tokio::join!(
+                    self.reconnect_session(task.clone(), prepared.as_deref()),
+                    self.snapshot_turn_baseline(&task, &turn_id),
+                );
+                task = reconnected?;
+                if cancelled() {
+                    self.abort_prepared_session(&task.id).await;
+                    return Ok(turn_id);
+                }
                 self.sessions.read().get(&task.id).cloned().ok_or_else(|| {
                     BraidError::new(
                         BraidError::PROVIDER_UNAVAILABLE,
@@ -2005,21 +2223,40 @@ impl SessionManager {
             }
         };
 
-        let fallback_title = extract_fallback_title(&content);
         if self.lifecycle.take_pending_context_summary(&task.id)
             && let Ok(Some((summary, _count))) = self
                 .lifecycle
-                .build_context_summary(&self.store, &task.id)
+                .build_context_summary_excluding(&self.store, &task.id, Some(&turn_id))
                 .await
         {
             content = SessionLifecycle::prepend_context_summary(summary, content);
         }
 
-        self.dispatch_prompt_with_turn_id(&task, session, turn_id, content, fallback_title)
-            .await
+        self.dispatch_prompt_with_turn_id(
+            &task,
+            session,
+            turn_id,
+            content,
+            prepared.as_deref(),
+            false,
+        )
+        .await
     }
 
-    async fn reconnect_session(&self, task: Task) -> Result<Task> {
+    /// Shuts down a provider session that connected after its prepared turn was cancelled.
+    async fn abort_prepared_session(&self, task_id: &str) {
+        let session = self.sessions.write().remove(task_id);
+        if let Some(session) = session {
+            let _ = session.shutdown().await;
+        }
+    }
+
+    async fn reconnect_session(
+        &self,
+        task: Task,
+        prepared: Option<&PreparedStart>,
+    ) -> Result<Task> {
+        let cancelled = || prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire));
         let starting = if task.status == TaskStatus::Starting {
             task
         } else {
@@ -2039,6 +2276,9 @@ impl SessionManager {
             self.event_bus.broadcast_task_updated(updated.clone());
             updated
         };
+        if cancelled() {
+            return Ok(starting);
+        }
 
         let provider = self.registry.get(&starting.provider)?;
         let supports_load_session = self
@@ -2047,6 +2287,9 @@ impl SessionManager {
             .await
             .map(|info| info.capabilities.load_session)
             .unwrap_or(false);
+        if cancelled() {
+            return Ok(starting);
+        }
         let existing_session_id = starting
             .provider_session_id
             .as_deref()
@@ -2056,10 +2299,23 @@ impl SessionManager {
         let (session, fallback_reason): (Arc<dyn ProviderSession>, Option<FallbackReason>) =
             if supports_load_session && let Some(session_id) = existing_session_id {
                 let spec = self.build_session_spec(&starting).await?;
+                if cancelled() {
+                    return Ok(starting);
+                }
                 let sink = self.event_bus.create_sink(starting.id.clone());
                 match provider.resume(spec, session_id, sink).await {
-                    Ok(session) => (Arc::<dyn ProviderSession>::from(session), None),
+                    Ok(session) => {
+                        let session = Arc::<dyn ProviderSession>::from(session);
+                        if cancelled() {
+                            let _ = session.shutdown().await;
+                            return Ok(starting);
+                        }
+                        (session, None)
+                    }
                     Err(resume_err) => {
+                        if cancelled() {
+                            return Ok(starting);
+                        }
                         warn!(
                             task_id = %starting.id,
                             provider = %starting.provider,
@@ -2068,13 +2324,26 @@ impl SessionManager {
                             "Provider::resume failed; falling back to fresh session with context summary"
                         );
                         let fresh_spec = self.build_session_spec(&starting).await?;
+                        if cancelled() {
+                            return Ok(starting);
+                        }
                         let fresh_sink = self.event_bus.create_sink(starting.id.clone());
                         match provider.start(fresh_spec, fresh_sink).await {
-                            Ok(session) => (
-                                Arc::<dyn ProviderSession>::from(session),
-                                Some(FallbackReason::ResumeFailed(resume_err.message)),
-                            ),
+                            Ok(session) => {
+                                let session = Arc::<dyn ProviderSession>::from(session);
+                                if cancelled() {
+                                    let _ = session.shutdown().await;
+                                    return Ok(starting);
+                                }
+                                (
+                                    session,
+                                    Some(FallbackReason::ResumeFailed(resume_err.message)),
+                                )
+                            }
                             Err(start_err) => {
+                                if cancelled() {
+                                    return Ok(starting);
+                                }
                                 let _ = self
                                     .event_bus
                                     .publish_immediate(
@@ -2094,17 +2363,28 @@ impl SessionManager {
                 }
             } else {
                 let spec = self.build_session_spec(&starting).await?;
+                if cancelled() {
+                    return Ok(starting);
+                }
                 let sink = self.event_bus.create_sink(starting.id.clone());
                 match provider.start(spec, sink).await {
                     Ok(session) => {
+                        let session = Arc::<dyn ProviderSession>::from(session);
+                        if cancelled() {
+                            let _ = session.shutdown().await;
+                            return Ok(starting);
+                        }
                         let reason = if !supports_load_session {
                             Some(FallbackReason::Unsupported)
                         } else {
                             Some(FallbackReason::MissingSessionId)
                         };
-                        (Arc::<dyn ProviderSession>::from(session), reason)
+                        (session, reason)
                     }
                     Err(err) => {
+                        if cancelled() {
+                            return Ok(starting);
+                        }
                         let _ = self
                             .event_bus
                             .publish_immediate(
@@ -2123,7 +2403,13 @@ impl SessionManager {
             };
 
         let provider_session_id = session.provider_session_id().to_owned();
-        self.sessions.write().insert(starting.id.clone(), session);
+        self.sessions
+            .write()
+            .insert(starting.id.clone(), Arc::clone(&session));
+        if cancelled() {
+            self.abort_prepared_session(&starting.id).await;
+            return Ok(starting);
+        }
         self.lifecycle.touch_activity(&starting.id);
 
         let updated = self
@@ -2140,9 +2426,10 @@ impl SessionManager {
             .map_err(map_store_error)?;
 
         if let Some(reason) = fallback_reason {
+            let exclude_turn = prepared.map(|start| start.turn_id.as_str());
             let summary_count = self
                 .lifecycle
-                .build_context_summary(&self.store, &starting.id)
+                .build_context_summary_excluding(&self.store, &starting.id, exclude_turn)
                 .await
                 .ok()
                 .flatten()
@@ -2204,14 +2491,9 @@ impl SessionManager {
         session: Arc<dyn ProviderSession>,
         turn_id: TurnId,
         content: Vec<ContentBlock>,
-        fallback_title: Option<String>,
+        prepared: Option<&PreparedStart>,
+        snapshot_baseline: bool,
     ) -> Result<TurnId> {
-        let prepared = self
-            .prepared_starts
-            .lock()
-            .get(&task.id)
-            .cloned()
-            .filter(|start| start.turn_id == turn_id);
         if prepared.is_none() {
             let turn = self
                 .store
@@ -2219,37 +2501,21 @@ impl SessionManager {
                 .insert(&task.id, &turn_id, now_ms())
                 .await
                 .map_err(map_store_error)?;
-            self.event_bus
-                .note_turn_started(&task.id, turn_id.clone(), turn.idx, fallback_title);
+            self.event_bus.note_turn_started(
+                &task.id,
+                turn_id.clone(),
+                turn.idx,
+                extract_fallback_title(&content),
+            );
         }
         self.lifecycle.touch_activity(&task.id);
 
-        if let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await
-            && (task.worktree.is_some() || workspace.is_git)
-            && let Ok(backend) =
-                crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
-                    .await
-            && let Ok(git) = backend.git(self.git.as_ref())
-        {
-            let cwd = Path::new(&task.cwd);
-            match git.snapshot(cwd).await {
-                Ok(baseline) => {
-                    if let Err(err) = self
-                        .store
-                        .turns()
-                        .set_trees(&turn_id, Some(&baseline), None)
-                        .await
-                    {
-                        warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist baseline_tree");
-                    }
-                }
-                Err(err) => {
-                    warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot baseline_tree");
-                }
-            }
+        if snapshot_baseline {
+            self.snapshot_turn_baseline(task, &turn_id).await;
         }
 
         if prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire)) {
+            self.abort_prepared_session(&task.id).await;
             return Ok(turn_id);
         }
         let running = self
@@ -2270,7 +2536,16 @@ impl SessionManager {
         self.notify_same_dir_conflict(task, &turn_id).await;
 
         if let Err(err) = session.prompt(turn_id.clone(), content).await {
+            let cancelled = prepared.is_some_and(|start| start.cancelled.load(Ordering::Acquire))
+                || self
+                    .get_task(&task.id)
+                    .await
+                    .is_ok_and(|task| task.status == TaskStatus::Cancelled);
             self.event_bus.clear_active_turn(&task.id);
+            if cancelled {
+                self.event_bus.clear_prepared_turn(&task.id, &turn_id);
+                return Ok(turn_id);
+            }
             let _ = self
                 .store
                 .turns()
@@ -2295,6 +2570,34 @@ impl SessionManager {
         }
 
         Ok(turn_id)
+    }
+
+    /// Captures and persists a turn's baseline tree without blocking the prompt caller.
+    async fn snapshot_turn_baseline(&self, task: &Task, turn_id: &str) {
+        if let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await
+            && (task.worktree.is_some() || workspace.is_git)
+            && let Ok(backend) =
+                crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
+                    .await
+            && let Ok(git) = backend.git(self.git.as_ref())
+        {
+            let cwd = Path::new(&task.cwd);
+            match git.snapshot(cwd).await {
+                Ok(baseline) => {
+                    if let Err(err) = self
+                        .store
+                        .turns()
+                        .set_trees(turn_id, Some(&baseline), None)
+                        .await
+                    {
+                        warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist baseline_tree");
+                    }
+                }
+                Err(err) => {
+                    warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot baseline_tree");
+                }
+            }
+        }
     }
 
     async fn build_session_spec(&self, task: &Task) -> Result<SessionSpec> {
@@ -2801,12 +3104,24 @@ mod tests {
         .unwrap()
     }
 
+    async fn wait_for_prompt(provider: &ControlledProvider, turn_id: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if provider.prompts.lock().contains_key(turn_id) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("turn '{turn_id}' was not dispatched to the provider in time");
+    }
+
     async fn finish_prompt(
         core: &BraidCore,
         provider: &ControlledProvider,
         task: &Task,
         turn_id: &str,
     ) {
+        wait_for_prompt(provider, turn_id).await;
         let sink = provider.sinks.lock()[&task.id].clone();
         sink.emit(
             Some(turn_id.to_owned()),
@@ -2886,6 +3201,7 @@ mod tests {
             .task_prompt(&task.id, prompt_text("继续"))
             .await
             .unwrap();
+        wait_for_prompt(&provider, &turn_id).await;
         assert_eq!(
             provider.setup.lock().as_ref().unwrap().approval_policy,
             ApprovalPolicy::FullAuto
@@ -2994,6 +3310,9 @@ mod tests {
             .task_prompt(&task.id, prompt_text("修改文件"))
             .await
             .unwrap();
+        // The baseline snapshot runs in the background before dispatch; wait until the
+        // provider turn starts so the edit below is guaranteed to land after the snapshot.
+        wait_for_prompt(&provider, &second).await;
         std::fs::write(&file, "changed\n").unwrap();
         std::fs::write(&generated, "created in turn\n").unwrap();
         finish_prompt(&core, &provider, &task, &second).await;
@@ -3082,9 +3401,12 @@ mod tests {
         core.task_set_effort(&task.id, Some(braid_protocol::Effort::High))
             .await
             .unwrap();
-        core.task_prompt(&task.id, prompt_text("新问题"))
+        let turn = core
+            .task_prompt(&task.id, prompt_text("新问题"))
             .await
             .unwrap();
+        // Dispatch happens in the background; wait for the provider turn before asserting.
+        wait_for_prompt(&provider, &turn).await;
         core.event_bus().flush().await;
         assert_eq!(
             core.task_get(&task.id).await.unwrap().status,
@@ -3252,6 +3574,7 @@ mod tests {
             .task_prompt(&fork.id, vec![follow_up.clone()])
             .await
             .unwrap();
+        wait_for_prompt(&provider, &turn).await;
         {
             let prompts = provider.prompts.lock();
             let prompt = &prompts[&turn];
@@ -3550,6 +3873,7 @@ mod tests {
             .task_prompt(&task.id, prompt_text("继续续聊"))
             .await
             .unwrap();
+        wait_for_prompt(&provider, &next).await;
         assert!(provider.prompts.lock().contains_key(&next));
         assert_eq!(
             core.task_sync_external(&task.id).await.unwrap_err().code,

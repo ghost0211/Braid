@@ -258,6 +258,14 @@ async fn sync_keeps_local_images_when_the_source_replay_drops_them() {
         .task_prompt(&task.id, second_prompt.clone())
         .await
         .expect("prompt imported task");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while provider.sinks.lock().get(&task.id).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "live session sink should appear after the background resume"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let sink = provider
         .sinks
         .lock()

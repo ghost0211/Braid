@@ -353,6 +353,18 @@ impl SessionLifecycle {
         store: &Store,
         task_id: &str,
     ) -> Result<Option<(String, usize)>> {
+        self.build_context_summary_excluding(store, task_id, None)
+            .await
+    }
+
+    /// Reconstructs a context summary while omitting an in-flight turn that was persisted
+    /// before its provider session started, so the current prompt is not injected twice.
+    pub async fn build_context_summary_excluding(
+        &self,
+        store: &Store,
+        task_id: &str,
+        exclude_turn_id: Option<&str>,
+    ) -> Result<Option<(String, usize)>> {
         if self.config.summary_message_limit == 0 {
             return Ok(None);
         }
@@ -377,6 +389,7 @@ impl SessionLifecycle {
 
         Ok(summarize_events(
             &all_events,
+            exclude_turn_id,
             self.config.summary_message_limit,
             self.config.summary_max_chars_per_message,
             self.config.summary_max_total_chars,
@@ -410,6 +423,7 @@ struct HistoryEntry {
 
 fn summarize_events(
     events: &[braid_protocol::TaskEventEnvelope],
+    exclude_turn_id: Option<&str>,
     max_messages: usize,
     max_chars_per_message: usize,
     max_total_chars: usize,
@@ -418,6 +432,12 @@ fn summarize_events(
     let mut assistant_index: HashMap<String, usize> = HashMap::new();
 
     for env in events {
+        if exclude_turn_id.is_some_and(|turn_id| {
+            env.turn_id.as_deref() == Some(turn_id)
+                || matches!(&env.event, TaskEvent::TurnStarted { turn_id: event_turn, .. } if event_turn == turn_id)
+        }) {
+            continue;
+        }
         match &env.event {
             TaskEvent::TurnStarted { content, .. } => {
                 let text = extract_user_content_text(content);
@@ -699,7 +719,7 @@ mod tests {
             ),
         ];
 
-        let (summary, count) = summarize_events(&events, 3, 200, 2_000).expect("summary");
+        let (summary, count) = summarize_events(&events, None, 3, 200, 2_000).expect("summary");
         assert_eq!(count, 3);
         assert!(summary.starts_with(CONTEXT_SUMMARY_HEADER));
         assert!(!summary.contains("旧摘要"));

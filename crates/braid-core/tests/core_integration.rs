@@ -203,7 +203,7 @@ async fn mock_lifecycle_seq_continuity_approval_and_crash_recovery() {
     assert!(!updated_ev.unread);
     assert!(updated_ev.pinned);
 
-    // --- Permission scenario: Running -> AwaitingApproval -> Running -> Idle ---
+    // --- Permission scenario: Starting -> Running -> AwaitingApproval -> Running -> Idle ---
     let mut perm_statuses = Vec::new();
     let _perm_turn = core
         .task_prompt(&task.id, text_prompt("/mock permission"))
@@ -235,6 +235,7 @@ async fn mock_lifecycle_seq_continuity_approval_and_crash_recovery() {
     assert_eq!(
         perm_statuses,
         vec![
+            TaskStatus::Starting,
             TaskStatus::Running,
             TaskStatus::AwaitingApproval,
             TaskStatus::Running,
