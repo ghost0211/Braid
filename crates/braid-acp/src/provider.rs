@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
@@ -13,7 +13,7 @@ use braid_core::provider::{
 };
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
-    ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
+    ProviderUsage, SlashCommand, StopReason, TaskEvent, TokenUsage, TurnId,
 };
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -166,6 +166,20 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Optionally reports account/quota usage for this provider.
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
         Ok(None)
+    }
+
+    /// Whether this flavor can supplement a pending prompt's native usage reports.
+    fn polls_prompt_context(&self) -> bool {
+        false
+    }
+
+    /// Reports provisional context occupancy and tokens observed since this prompt started.
+    async fn read_prompt_context(
+        &self,
+        _session_id: &str,
+        _since_ms: i64,
+    ) -> Option<(u64, TokenUsage)> {
+        None
     }
 
     /// Applies session-level settings (model, effort/thought level, mode) right
@@ -956,6 +970,7 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
                 ));
             }
             state.current_turn_id = Some(turn_id.clone());
+            state.mapper.native_context_this_turn = false;
             state.sink.emit(
                 Some(turn_id.clone()),
                 TaskEvent::TurnStarted {
@@ -975,6 +990,10 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
 
         // Queue `session/prompt` onto stdin synchronously so an immediate `cancel()`
         // always arrives strictly after `session/prompt`.
+        let since_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
         let pending = match self
             .conn
             .start_prompt_request(&self.wire_session_id, params)
@@ -989,8 +1008,54 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         let started_at = Instant::now();
         let session_id = self.wire_session_id.clone();
         let conn = Arc::clone(&self.conn);
+        let flavor = Arc::clone(&self.flavor);
         tokio::spawn(async move {
-            let result = pending.wait(None).await;
+            let result = if flavor.polls_prompt_context() {
+                let response = pending.wait(None);
+                tokio::pin!(response);
+                let poll = async {
+                    let mut previous = None;
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(6)).await;
+                        let sample = flavor.read_prompt_context(&session_id, since_ms).await;
+                        let Some(session) = conn.get_session(&session_id) else {
+                            return;
+                        };
+                        let mut state = session.lock();
+                        if state.mapper.native_context_this_turn
+                            || state.current_turn_id.as_ref() != Some(&turn_id)
+                        {
+                            return;
+                        }
+                        if let Some((used_tokens, usage)) = sample
+                            && previous.as_ref() != Some(&(used_tokens, usage.clone()))
+                        {
+                            previous = Some((used_tokens, usage.clone()));
+                            state.mapper.provisional_context = true;
+                            let context_window = state
+                                .mapper
+                                .last_context_usage()
+                                .map_or(0, |(_, size)| size);
+                            state.sink.emit(
+                                Some(turn_id.clone()),
+                                TaskEvent::ContextUpdated {
+                                    used_tokens,
+                                    context_window,
+                                    instructions_tokens: None,
+                                    last_usage: Some(usage),
+                                },
+                            );
+                        }
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    result = &mut response => result,
+                    () = poll => response.await,
+                }
+            } else {
+                pending.wait(None).await
+            };
             let duration_ms = started_at.elapsed().as_millis() as u64;
 
             let Some(session_arc) = conn.get_session(&session_id) else {

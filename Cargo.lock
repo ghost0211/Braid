@@ -467,6 +467,7 @@ dependencies = [
  "braid-protocol",
  "directories",
  "parking_lot 0.13.0",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

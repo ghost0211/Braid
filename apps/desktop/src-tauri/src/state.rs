@@ -1772,13 +1772,13 @@ mod tests {
     }
 
     #[test]
-    fn window_config_sets_frameless_min_size_and_disables_native_drag_intercept() {
+    fn window_config_sets_frameless_min_size_and_enables_native_file_drop() {
         let raw = include_str!("../tauri.conf.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
         let win = &parsed["app"]["windows"][0];
         assert_eq!(win["label"], "main");
         assert_eq!(win["decorations"], false);
-        assert_eq!(win["dragDropEnabled"], false);
+        assert_eq!(win["dragDropEnabled"], true);
         assert_eq!(win["minWidth"], 720);
         assert_eq!(win["minHeight"], 520);
     }

@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use crate::ssh::map_ssh_error;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
-use braid_protocol::{TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch};
+use braid_protocol::{
+    FileOpenTarget, Task, TaskFilter, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch,
+};
 use braid_store::Store;
 use ignore::WalkBuilder;
 use parking_lot::RwLock;
@@ -17,7 +19,9 @@ use ulid::Ulid;
 
 use crate::error::{BraidError, Result};
 use crate::session::SessionManager;
-use crate::support::{map_store_error, now_ms, paths_equal, strip_windows_verbatim};
+use crate::support::{
+    map_store_error, now_ms, paths_equal, resolve_task_path, strip_windows_verbatim,
+};
 
 /// Built-in hidden workspace ID used for project-free ("scratch") sessions.
 pub const SCRATCH_WORKSPACE_ID: &str = "__scratch__";
@@ -438,6 +442,60 @@ impl WorkspaceService {
             })?
     }
 
+    /// Opens or reveals a validated local target relative to this task's actual cwd.
+    pub(crate) async fn open_task_file(
+        &self,
+        task: &Task,
+        path: Option<&str>,
+        target: FileOpenTarget,
+    ) -> Result<Option<PathBuf>> {
+        if self.get(&task.workspace_id).await?.ssh_host_id.is_some() {
+            return Err(BraidError::new(
+                BraidError::NOT_IMPLEMENTED,
+                "请在 SSH 主机上打开远端文件",
+            ));
+        }
+        let cwd = Path::new(&task.cwd);
+        let path = match path {
+            Some(path) => resolve_task_path(cwd, path).await?.absolute,
+            None => cwd.to_owned(),
+        };
+        let metadata = tokio::fs::metadata(&path).await.map_err(|err| {
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("无法打开 {}：{err}", path.display()),
+            )
+        })?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                "目标必须是文件或目录",
+            ));
+        }
+        let editor = if target == FileOpenTarget::Editor {
+            self.store
+                .settings()
+                .get()
+                .await
+                .map_err(map_store_error)?
+                .external_editor
+                .filter(|editor| !editor.trim().is_empty())
+        } else {
+            None
+        };
+        if target == FileOpenTarget::Editor && metadata.is_file() && editor.is_none() {
+            return Ok(Some(path));
+        }
+        tokio::task::spawn_blocking(move || match target {
+            FileOpenTarget::Editor => spawn_editor(&path, editor),
+            FileOpenTarget::Explorer if metadata.is_file() => reveal_file(&path),
+            FileOpenTarget::Explorer => spawn_explorer(&path),
+        })
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))??;
+        Ok(None)
+    }
+
     async fn get(&self, workspace_id: &str) -> Result<Workspace> {
         self.store
             .workspaces()
@@ -666,50 +724,67 @@ fn spawn_explorer(path: &Path) -> Result<()> {
     }
 }
 
+fn reveal_file(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| {
+                BraidError::new(BraidError::INTERNAL, format!("无法打开资源管理器：{err}"))
+            })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn_detached("open", &["-R".as_ref(), path.as_os_str()], None, false)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        spawn_explorer(path.parent().unwrap_or(path))
+    }
+}
+
 fn spawn_editor(path: &Path, editor_pref: Option<String>) -> Result<()> {
-    let editor = editor_pref
+    let Some(editor) = editor_pref
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("code")
-        .to_owned();
+    else {
+        return spawn_explorer(path);
+    };
+    let cwd = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let missing = || {
+        BraidError::new(
+            BraidError::PROVIDER_UNAVAILABLE,
+            format!("找不到外部编辑器「{editor}」，请检查设置中的可执行文件路径"),
+        )
+    };
 
     #[cfg(windows)]
     {
-        // Resolve `.exe` / `.cmd` / `.bat` cleanly so VS Code / Antigravity batch shims launch without flashing cmd.
-        if let Some(resolved) = resolve_windows_executable(&editor) {
-            let ext = resolved
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase);
-            if matches!(ext.as_deref(), Some("cmd" | "bat")) {
-                return spawn_detached(
-                    "cmd.exe",
-                    &[
-                        std::ffi::OsStr::new("/C"),
-                        resolved.as_os_str(),
-                        path.as_os_str(),
-                    ],
-                    Some(path),
-                    true,
-                );
-            }
-            return spawn_detached(&resolved, &[path.as_os_str()], Some(path), true);
-        }
-        spawn_detached(
-            "cmd.exe",
-            &[
-                std::ffi::OsStr::new("/C"),
-                std::ffi::OsStr::new(&editor),
-                path.as_os_str(),
-            ],
-            Some(path),
-            true,
-        )
+        let resolved = resolve_windows_executable(editor).ok_or_else(missing)?;
+        let resolved = std::path::absolute(resolved).map_err(|_| missing())?;
+        spawn_detached(&resolved, &[path.as_os_str()], Some(cwd), true)
     }
     #[cfg(not(windows))]
     {
-        spawn_detached(&editor, &[path.as_os_str()], Some(path), false)
+        spawn_detached(editor, &[path.as_os_str()], Some(cwd), false).map_err(|err| {
+            if err.code == BraidError::PROVIDER_UNAVAILABLE {
+                missing()
+            } else {
+                err
+            }
+        })
     }
 }
 

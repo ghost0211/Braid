@@ -13,6 +13,7 @@
 //! - Native `session/fork` and local external session history import (`session/list` +
 //!   `session/load`)
 
+mod context;
 pub mod history;
 pub mod launch;
 pub mod models;
@@ -323,6 +324,23 @@ impl AcpFlavor for OpenCodeFlavor {
 
     fn supports_external_sessions(&self) -> bool {
         true
+    }
+
+    fn polls_prompt_context(&self) -> bool {
+        true
+    }
+
+    async fn read_prompt_context(
+        &self,
+        session_id: &str,
+        since_ms: i64,
+    ) -> Option<(u64, braid_protocol::TokenUsage)> {
+        let path = context::database_path(&self.config().env)?;
+        let session_id = session_id.to_owned();
+        tokio::task::spawn_blocking(move || context::latest_tokens(&path, &session_id, since_ms))
+            .await
+            .ok()
+            .flatten()
     }
 
     fn external_session_timestamp(&self, timestamp: &str) -> Option<i64> {

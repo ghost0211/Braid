@@ -471,6 +471,28 @@ fn run_fake_acp_server() {
                 // Spawn worker so stdin loop stays responsive to `session/cancel` and
                 // permission responses while the prompt is in flight.
                 std::thread::spawn(move || {
+                    if prompt_text == "WP66_CONTEXT" {
+                        std::thread::sleep(Duration::from_secs(8));
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0", "method": "session/update",
+                                "params": { "sessionId": sid, "update": {
+                                    "sessionUpdate": "usage_update", "used": 120, "size": 1000
+                                }}
+                            }),
+                        );
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0", "id": req_id,
+                                "result": { "stopReason": "end_turn", "usage": {
+                                    "inputTokens": 120, "outputTokens": 9
+                                }}
+                            }),
+                        );
+                        return;
+                    }
                     if prompt_text.contains("SLOW_CANCEL") {
                         state_clone.lock().unwrap().cancel_requested = false;
                         send_json(
@@ -760,10 +782,16 @@ fn main() {
         assert_eq!(err_info.status, ProviderStatus::Error);
 
         // 2. Ready probe + list_models.
+        let database_dir = dir.path().join("opencode");
+        std::fs::create_dir_all(&database_dir).unwrap();
+        let database = rusqlite::Connection::open(database_dir.join("opencode.db")).unwrap();
+        database.execute_batch("PRAGMA journal_mode = WAL;
+            CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);").unwrap();
         let provider = opencode_provider_with_config(
             OpenCodeConfig::new().with_executable(&exe).with_env(vec![
                 (FAKE_ENV.into(), "1".into()),
                 (FAKE_MODE_ENV.into(), "ready".into()),
+                ("XDG_DATA_HOME".into(), dir.path().to_string_lossy().into_owned()),
                 (
                     FAKE_HISTORY_CWD_ENV.into(),
                     workspace_dir.to_string_lossy().into_owned(),
@@ -1005,6 +1033,28 @@ fn main() {
                 ..
             }
         )));
+
+        // A WAL row written during the prompt is visible before ACP's final usage arrives.
+        session.prompt("turn-context".into(), vec![ContentBlock::Text {
+            text: "WP66_CONTEXT".into(),
+        }]).await.unwrap();
+        let created = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        database.execute(
+            "INSERT INTO message VALUES ('msg-live', ?1, ?2, ?3)",
+            rusqlite::params![session.provider_session_id(), created,
+                r#"{"role":"assistant","time":{"completed":123},"tokens":{"input":50,"output":6,"reasoning":2,"cache":{"read":30,"write":10}}}"#],
+        ).unwrap();
+        let events = drain_until(&mut rx1, Duration::from_secs(14), |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+        let mut context = events.iter().filter_map(|msg| match &msg.event {
+            TaskEvent::ContextUpdated { used_tokens, context_window, .. } => Some((*used_tokens, *context_window)),
+            _ => None,
+        });
+        assert_eq!(context.next(), Some((90, 0)));
+        assert_eq!(context.next(), Some((120, 1000)));
+        assert_eq!(context.next(), None);
+        assert!(matches!(&events.last().unwrap().event,
+            TaskEvent::TurnCompleted { usage: Some(usage), .. } if usage.input == 120 && usage.output == 9));
 
         // 7. Native fork_session.
         let forked_id = provider

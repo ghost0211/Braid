@@ -27,7 +27,7 @@ const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 /// Maps supported image file extensions to their MIME type for inline preview.
-fn image_mime_type(path: &Path) -> Option<&'static str> {
+pub(crate) fn image_mime_type(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?;
     match ext.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -41,7 +41,7 @@ fn image_mime_type(path: &Path) -> Option<&'static str> {
 }
 
 /// Encodes raw bytes with standard RFC 4648 Base64 (`=` padded) without external dependencies.
-fn encode_base64(input: &[u8]) -> String {
+pub(crate) fn encode_base64(input: &[u8]) -> String {
     if input.is_empty() {
         return String::new();
     }

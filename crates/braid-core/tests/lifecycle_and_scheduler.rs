@@ -1157,8 +1157,16 @@ async fn scheduler_enforces_global_limit_two_with_four_tasks_fifo_and_cancel_que
 
     gated.wait_until_running(&t1.id).await;
     gated.wait_until_running(&t2.id).await;
-    assert_eq!(t1.status, TaskStatus::Running);
-    assert_eq!(t2.status, TaskStatus::Running);
+    assert_eq!(t1.status, TaskStatus::Starting);
+    assert_eq!(t2.status, TaskStatus::Starting);
+    assert_eq!(
+        core.task_get(&t1.id).await.unwrap().status,
+        TaskStatus::Running
+    );
+    assert_eq!(
+        core.task_get(&t2.id).await.unwrap().status,
+        TaskStatus::Running
+    );
     assert_eq!(t3.status, TaskStatus::Starting);
     assert_eq!(t4.status, TaskStatus::Starting);
     assert!(core.scheduler().is_queued(&t3.id));

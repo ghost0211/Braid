@@ -1,19 +1,20 @@
 use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, path::Path};
 
 use braid_protocol::{
-    ApprovalPolicy, BoardViewMode, ContentBlock, ConversationDensity, CreateScheduleInput,
-    CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths, DiffStats, DiffViewMode,
-    EditAndResendInput, Effort, ExternalSessionInfo, FileChangeKind, FileDiff, FileDiffSummary,
-    FileLocation, FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
-    HandoffWorktreeMode, ImportExternalSessionInput, ItemId, MergeStrategy, ModeInfo, ModelInfo,
-    NoticeLevel, Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
-    ProviderProcessMode, ProviderStatus, ProviderUsage, RemoteDirEntry, ScheduleNotifyMode,
-    ScheduleRepeatKind, ScheduledTask, ScheduledTaskRun, SearchHit, Settings, SlashCommand,
-    SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId,
-    TaskParent, TaskParentKind, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage,
-    ToolKind, ToolOutput, ToolStatus, TurnId, UpdateSchedulePatch, UsageItem, Workspace,
-    WorkspaceId, WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo, WorktreePruneResult,
+    ApprovalPolicy, AttachmentImageData, BoardViewMode, ContentBlock, ConversationDensity,
+    CreateScheduleInput, CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths,
+    DiffStats, DiffViewMode, EditAndResendInput, Effort, ExternalSessionInfo, FileChangeKind,
+    FileDiff, FileDiffSummary, FileLocation, FileOpenTarget, FileReadResult, GitBranchList,
+    GitStatus, HandoffPreview, HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput,
+    ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel, Notification, PendingApproval,
+    PermissionKind, PermissionOption, PlanEntry, PlanStatus, ProviderCapabilities, ProviderConfig,
+    ProviderEnvEntry, ProviderId, ProviderInfo, ProviderProcessMode, ProviderStatus, ProviderUsage,
+    RemoteDirEntry, ScheduleNotifyMode, ScheduleRepeatKind, ScheduledTask, ScheduledTaskRun,
+    SearchHit, Settings, SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskParent, TaskParentKind, TaskPatch, TaskSnapshot,
+    TaskStatus, TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    UpdateSchedulePatch, UsageItem, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch,
+    WorktreeInfo, WorktreePruneResult,
 };
 use ts_rs::{Config, TS};
 
@@ -138,6 +139,8 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         UsageItem,
         Workspace,
         WorkspaceOpenTarget,
+        AttachmentImageData,
+        FileOpenTarget,
         WorkspacePatch,
         WorktreeInfo,
         WorktreePruneResult,

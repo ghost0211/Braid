@@ -6,6 +6,23 @@ use crate::{
     TaskStatus, WorkspaceId,
 };
 
+/// Destination for a local task file or directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FileOpenTarget {
+    Editor,
+    Explorer,
+}
+
+/// Encoded image selected as a local prompt attachment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentImageData {
+    pub name: String,
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
 /// Provider quota usage at the time it was fetched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

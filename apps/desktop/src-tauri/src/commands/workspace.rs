@@ -1,10 +1,20 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch};
+use braid_protocol::{
+    AttachmentImageData, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch,
+};
 use tauri::State;
 
 use crate::state::AppState;
+
+#[tauri::command]
+pub(super) async fn attachment_read_image(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<AttachmentImageData> {
+    state.core().attachment_read_image(&path).await
+}
 
 #[tauri::command]
 pub(super) async fn workspace_list(state: State<'_, Arc<AppState>>) -> Result<Vec<Workspace>> {

@@ -35,6 +35,8 @@ pub struct AcpMapper {
     last_mode: Option<String>,
     last_title: Option<String>,
     last_context_usage: Option<(u64, u64)>,
+    pub(crate) native_context_this_turn: bool,
+    pub(crate) provisional_context: bool,
 }
 
 impl AcpMapper {
@@ -56,6 +58,8 @@ impl AcpMapper {
             last_mode: None,
             last_title: None,
             last_context_usage: None,
+            native_context_this_turn: false,
+            provisional_context: false,
         }
     }
 
@@ -199,8 +203,10 @@ impl AcpMapper {
             }
             SessionUpdate::UsageUpdate(usage) => {
                 let next = (usage.used, usage.size);
-                let changed = self.last_context_usage != Some(next);
+                let changed = self.last_context_usage != Some(next) || self.provisional_context;
                 self.last_context_usage = Some(next);
+                self.native_context_this_turn = true;
+                self.provisional_context = false;
                 if changed && usage.size > 0 {
                     events.push(TaskEvent::ContextUpdated {
                         used_tokens: usage.used,
