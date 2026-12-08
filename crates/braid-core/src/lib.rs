@@ -14,6 +14,7 @@ pub mod scheduler;
 pub mod schedules;
 pub mod session;
 mod support;
+mod sync_align;
 pub mod workspace;
 mod workspace_backend;
 pub mod worktree;

@@ -28,6 +28,7 @@ use crate::provider::{ExternalHistory, ProviderSession, SessionSpec, external_cw
 use crate::registry::ProviderRegistry;
 use crate::scheduler::{AcquireOutcome, QueuedTask, TaskScheduler};
 use crate::support::{extract_fallback_title, map_store_error, now_ms, paths_equal};
+use crate::sync_align;
 use crate::workspace::{
     SCRATCH_WORKSPACE_ID, WorkspaceService, ensure_scratch_workspace, is_scratch_workspace_id,
 };
@@ -664,37 +665,20 @@ impl SessionManager {
             }
             local.extend(page);
         }
-        let local_turns = sync_turns(
+        let local_turns = sync_align::sync_turns(
             local
                 .iter()
                 .map(|entry| (entry.turn_id.as_deref(), &entry.event)),
         );
-        let source_turns = sync_turns(
+        let source_turns = sync_align::sync_turns(
             history
                 .events
                 .iter()
                 .map(|(turn, event)| (turn.as_deref(), event)),
         );
-        if local_turns.len() > source_turns.len()
-            || !local_turns
-                .iter()
-                .zip(&source_turns)
-                .all(|(local, source)| {
-                    local.prompt == source.prompt
-                        && local.images == source.images
-                        && local.reply.trim() == source.reply.trim()
-                })
-        {
-            return Err(BraidError::new(
-                BraidError::CONFLICT,
-                "源会话与本地历史无法安全对齐，请核对源会话中的轮次",
-            ));
-        }
-        let consecutive = source_turns
-            .iter()
-            .skip(local_turns.len())
-            .take_while(|turn| turn.completed);
-        let new_turns: HashSet<_> = consecutive.map(|turn| turn.id).collect();
+        let new_turns: HashSet<_> = sync_align::align_external_turns(&local_turns, &source_turns)?
+            .into_iter()
+            .collect();
         if new_turns.is_empty() {
             return Ok(current);
         }
@@ -2449,63 +2433,6 @@ impl SessionManager {
         }
         Ok(())
     }
-}
-
-struct SyncTurn<'a> {
-    id: &'a str,
-    prompt: String,
-    images: Vec<(&'a str, &'a str)>,
-    reply: String,
-    completed: bool,
-}
-
-fn sync_turns<'a>(
-    events: impl Iterator<Item = (Option<&'a str>, &'a TaskEvent)>,
-) -> Vec<SyncTurn<'a>> {
-    let mut turns: Vec<SyncTurn<'_>> = Vec::new();
-    for (event_turn, event) in events {
-        match event {
-            TaskEvent::TurnStarted { turn_id, content } => {
-                let mut turn = SyncTurn {
-                    id: turn_id,
-                    prompt: String::new(),
-                    images: Vec::new(),
-                    reply: String::new(),
-                    completed: false,
-                };
-                for block in content {
-                    match block {
-                        ContentBlock::Text { text } => turn.prompt.push_str(text),
-                        ContentBlock::FileRef { path, range } => {
-                            // ACP replays path references as text.
-                            use std::fmt::Write as _;
-                            let _ = write!(turn.prompt, "@{path}");
-                            if let Some((start, end)) = range {
-                                let _ = write!(turn.prompt, "#L{start}-L{end}");
-                            }
-                        }
-                        ContentBlock::Image {
-                            mime_type,
-                            data_base64,
-                        } => turn.images.push((mime_type, data_base64)),
-                    }
-                }
-                turns.push(turn);
-            }
-            TaskEvent::MessageDelta { text, .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| event_turn == Some(turn.id)) {
-                    turn.reply.push_str(text);
-                }
-            }
-            TaskEvent::TurnCompleted { turn_id, .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| turn.id == turn_id) {
-                    turn.completed = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    turns
 }
 
 fn task_is_active(status: &TaskStatus) -> bool {
