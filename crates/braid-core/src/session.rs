@@ -3475,6 +3475,8 @@ mod tests {
         task.id = Ulid::generate().to_string();
         task.cwd = cwd.to_string_lossy().into_owned();
         core.store().tasks().insert(&task).await.unwrap();
+        let expected_file =
+            crate::support::strip_windows_verbatim(std::fs::canonicalize(&file).unwrap());
         assert_eq!(
             core.task_open_file(
                 &task.id,
@@ -3483,7 +3485,7 @@ mod tests {
             )
             .await
             .unwrap(),
-            Some(file.clone())
+            Some(expected_file)
         );
         assert!(
             core.task_open_file(&task.id, Some("../repo"), FileOpenTarget::Explorer)
