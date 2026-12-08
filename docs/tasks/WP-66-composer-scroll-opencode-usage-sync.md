@@ -25,9 +25,9 @@
 3. **修复右下角「↓ 99+ 条新内容」虚报与自动跟随脱钩**：
    - 现状问题：`ConversationView.tsx` 用底层流式事件序号差 `lastSeq - unseenBase` 算未读数（OpenCode 一轮产生 5000+ 思考/工具分片全折叠在同一行，仍把按钮数字推到 `99+`），且内容未超出视口底部时浮钮仍残留。
    - 方案：未读计数改为统计真正新增的可见对话行 / 消息项数量；同时只要 `scrollHeight - scrollTop - clientHeight <= FOLLOW_THRESHOLD_PX`（内容底部未溢出视口），自动保持跟随并隐藏「回到底部 / N 条新内容」按钮。
-4. **补齐 OpenCode 上下文窗口与 Token 统计**：
-   - 实测结论：`opencode v2.4.5` 的 ACP 协议不推送 `usage_update` 且 `session/prompt` 返回不带 `usage`，但 `opencode session export <sessionId>` 中保存了完整逐条 `tokens`（`input`、`output`、`reasoning`、`cache.read`、`cache.write`）与 `cost`。
-   - 方案：在 `braid-provider-opencode` 每轮结束（及运行中低频节流）异步读取该会话的 token 统计回填 `TurnCompleted.usage` 与 `ContextUpdated`（结合 OpenCode 公开模型缓存或已知模型上下文上限）；同时增强前端 `ContextWindowRing`：即使某 Provider 暂未提供上下文窗口上限，只要存在会话 token 统计仍清晰展示本轮/累计输入、输出、思考与缓存命中率，不再误报「开始对话后将显示」。
+4. **补齐 OpenCode 轮次进行中的实时上下文与 Token 统计**：
+   - 实测结论（已通过 WP-41 真实会话日志 `01M99JSDY3TCP6RXPB2WX3V9RF.jsonl` 与 `opencode.db` 核实）：`opencode v2.4.5` 的 ACP 协议在**整轮执行期间完全不推送** `usage_update`，直到整轮结束前 1 毫秒才一次性发一条 `usage_update` 和 `PromptResult.usage`。因此跑长任务（如 1 小时多步骤）时，第一轮全程空白、后续轮次全程停留在上一轮旧值；但 OpenCode 本地存储（`~/.local/share/opencode/opencode.db` / `opencode session export`）在**每一步模型调用完成时就会实时落盘最新 `tokens`**（`input`、`output`、`reasoning`、`cache.read`、`cache.write`）。
+   - 方案：在 `braid-provider-opencode` 处于运行中轮次时，低频节流（如每 5~8 秒只读查询当前会话最新 step 的 token 统计）实时推送 `ContextUpdated`（结合已知模型上下文上限或上一轮 `contextWindow`），轮次结束仍以 ACP 原生 `usage_update` 与 `PromptResult.usage` 作为最终权威结算值；同时增强前端 `ContextWindowRing`：即使某 Provider 暂未提供上下文窗口上限，只要存在会话 token 统计仍清晰展示本轮/累计输入、输出、思考与缓存命中率，不再误报「开始对话后将显示」。
 5. **支持导入会话与外部源端双向同步（Antigravity Desktop / CLI / Codex / OpenCode）**：
    - 现状原因：Braid 续聊 Antigravity 桌面版会话时会写回桌面端同一底层存储，但 Braid 界面读自己 SQLite 的 `events` 表，外部桌面端后续新增的轮次不会自动回流 Braid。
    - 方案：新增 `task_sync_external(taskId) -> Task` 命令，复用 `Provider::load_external_history` 比对并安全补齐外部源端新增轮次到本地 SQLite（保留本地 `task_id`、标题、置顶、权限与工作区绑定）；在会话头「更多」菜单与导入会话标题栏提供「同步源会话」按钮，并在打开休眠导入会话时支持轻量自动检测更新。
