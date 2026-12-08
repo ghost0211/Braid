@@ -10,10 +10,11 @@ use braid_git::Git;
 use braid_protocol::{
     ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput, Effort,
     ExternalSessionInfo, FileDiff, FileDiffSummary, FileReadResult, GitBranchList, GitStatus,
-    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
-    ProviderStatus, ProviderUsage, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
-    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    HandoffPreview, HandoffTaskInput, ImportExternalSessionInput, MergeStrategy, ModelInfo,
+    PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage, ScheduledTask, ScheduledTaskRun,
+    Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus,
+    TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
+    WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -836,6 +837,16 @@ impl BraidCore {
         self.sessions.fork_task(task_id, up_to_seq).await
     }
 
+    /// Generates an editable summary of the source task for a handoff.
+    pub async fn task_handoff_preview(&self, task_id: &str) -> Result<HandoffPreview> {
+        self.sessions.task_handoff_preview(task_id).await
+    }
+
+    /// Creates a linked task and starts its target provider with the edited summary.
+    pub async fn task_handoff(&self, input: HandoffTaskInput) -> Result<Task> {
+        self.sessions.task_handoff(input).await
+    }
+
     /// Replaces a historical prompt and starts its replacement turn.
     pub async fn task_edit_and_resend(&self, input: EditAndResendInput) -> Result<Task> {
         self.sessions.edit_and_resend(input).await
@@ -965,6 +976,14 @@ impl BraidCore {
     pub async fn worktree_discard(&self, task_id: &str, delete_branch: Option<bool>) -> Result<()> {
         let lock = self.sessions.task_lock(task_id);
         let _guard = lock.lock().await;
+        let _ownership = self.sessions.worktree_ownership.lock().await;
+        let task = self.sessions.get_task(task_id).await?;
+        if self.sessions.has_shared_worktree(&task).await? {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "此 Worktree 仍被其他任务使用，无法丢弃。",
+            ));
+        }
         self.worktrees.discard(task_id, delete_branch).await
     }
 
@@ -977,6 +996,7 @@ impl BraidCore {
 
     /// Removes orphaned worktrees under Braid's managed worktree root and prunes stale Git metadata.
     pub async fn worktree_prune(&self) -> Result<WorktreePruneResult> {
+        let _ownership = self.sessions.worktree_ownership.lock().await;
         self.worktrees.prune_orphans().await
     }
 

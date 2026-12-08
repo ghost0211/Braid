@@ -49,6 +49,47 @@ pub struct CreateTaskInput {
     pub initial_prompt: Vec<ContentBlock>,
 }
 
+/// Working directory strategy for the receiving task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum HandoffWorktreeMode {
+    #[default]
+    Reuse,
+    NewWorktree,
+}
+
+/// Suggested title, editable context, and directory capabilities for a handoff.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffPreview {
+    pub title: String,
+    pub summary: String,
+    pub changed_files: Vec<String>,
+    pub has_worktree: bool,
+    pub can_create_worktree: bool,
+}
+
+/// Parameters for starting a receiving task with the user's edited context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffTaskInput {
+    pub source_task_id: TaskId,
+    pub target_provider: ProviderId,
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[ts(optional = nullable)]
+    pub mode: Option<String>,
+    #[ts(optional = nullable)]
+    pub effort: Option<Effort>,
+    pub approval_policy: ApprovalPolicy,
+    #[serde(default)]
+    #[ts(as = "Option<HandoffWorktreeMode>", optional)]
+    pub worktree_mode: HandoffWorktreeMode,
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    pub handoff_prompt: String,
+}
+
 /// An approval waiting for a response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

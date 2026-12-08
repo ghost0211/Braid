@@ -450,6 +450,8 @@ impl WorktreeService {
 
         let mut protected_keys = HashSet::new();
         let mut protected_dirs = Vec::new();
+        let root = self.worktree_root();
+        let canonical_root = canonicalize_best_effort(&root).await;
         for task in &tasks {
             if let Some(wt) = &task.worktree {
                 let trimmed = wt.path.trim();
@@ -461,11 +463,14 @@ impl WorktreeService {
                 let canon = canonicalize_best_effort(Path::new(trimmed)).await;
                 protected_keys.insert(path_key(&canon));
                 protected_dirs.push(canon);
+            } else if crate::ssh::provider_host(&task.provider).is_none() {
+                // A transcript fork may still use the source worktree as its cwd.
+                let cwd = canonicalize_best_effort(Path::new(&task.cwd)).await;
+                if is_strictly_under(&cwd, &canonical_root) {
+                    protected_dirs.push(cwd);
+                }
             }
         }
-
-        let root = self.worktree_root();
-        let canonical_root = canonicalize_best_effort(&root).await;
 
         let workspaces = self
             .store
@@ -1132,6 +1137,7 @@ mod tests {
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             last_event_seq: 0,
+            parent: None,
         }
     }
 

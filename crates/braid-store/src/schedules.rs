@@ -577,7 +577,7 @@ mod tests {
                 .run(|conn| {
                     let version: u32 =
                         conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-                    assert_eq!(version, 6);
+                    assert!(version >= 6);
                     Ok(())
                 })
                 .await?;

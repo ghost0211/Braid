@@ -65,6 +65,7 @@ pub(crate) fn task(id: &str, workspace_id: &str) -> Task {
         created_at: 20,
         updated_at: 21,
         last_event_seq: 0,
+        parent: None,
     }
 }
 
@@ -475,7 +476,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    6
+                    7
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -501,6 +502,64 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn migration_0007_preserves_existing_tasks_and_round_trips_parent() -> Result<()> {
+    use braid_protocol::{TaskParent, TaskParentKind};
+
+    let directory = tempfile::tempdir()?;
+    let old = db::open_version_six(&directory.path().join("braid.db"))?;
+    old.execute_batch(
+        "INSERT INTO workspaces (id, name, path, is_git, created_at)
+         VALUES ('old', '旧项目', 'D:/旧 项目', 0, 1);
+         INSERT INTO tasks (id, workspace_id, title, provider, approval_policy, status,
+             unread, cwd, diff_json, pinned, archived, created_at, updated_at)
+         VALUES ('source', 'old', '原任务', 'mock', 'ask', 'idle', 0, 'D:/旧 项目',
+             '{\"files\":0,\"additions\":0,\"deletions\":0}', 0, 0, 1, 2);",
+    )?;
+    drop(old);
+
+    let store = Store::open_in(directory.path()).await?;
+    let source = store.tasks().get("source").await?.unwrap();
+    assert_eq!(source.title, "原任务");
+    assert_eq!(source.updated_at, 2);
+    assert_eq!(source.parent, None);
+    assert!(serde_json::to_value(&source)?.get("parent").is_none());
+    for (id, kind) in [
+        ("handoff", TaskParentKind::Handoff),
+        ("fork", TaskParentKind::Fork),
+    ] {
+        let mut child = task(id, "old");
+        child.parent = Some(TaskParent {
+            task_id: source.id.clone(),
+            kind,
+            turn_id: Some("source-turn".into()),
+        });
+        store.tasks().insert(&child).await?;
+        assert_eq!(store.tasks().get(id).await?, Some(child));
+    }
+    drop(store);
+
+    let reopened = Store::open_in(directory.path()).await?;
+    assert_eq!(reopened.tasks().get("source").await?, Some(source));
+    assert_eq!(reopened.tasks().list(None).await?.len(), 3);
+    reopened
+        .db
+        .run(|db| {
+            assert_eq!(
+                db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
+                7
+            );
+            let count: u32 = db.query_row(
+                "SELECT count(*) FROM pragma_table_info('tasks') WHERE name = 'parent_json'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(count, 1);
+            Ok(())
+        })
+        .await
 }
 
 #[tokio::test]
@@ -548,7 +607,7 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 6
+            supported: 7
         })
     ));
     assert_eq!(
@@ -599,7 +658,7 @@ async fn migrates_version_four_local_and_ssh_workspaces_idempotently() -> Result
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    6
+                    7
                 );
                 Ok(())
             })

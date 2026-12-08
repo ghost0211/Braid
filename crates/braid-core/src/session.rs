@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use braid_git::Git;
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, EditAndResendInput,
-    ImportExternalSessionInput, NoticeLevel, StopReason, Task, TaskEvent, TaskEventEnvelope,
-    TaskFilter, TaskId, TaskPatch, TaskStatus, ToolStatus, TurnId,
+    ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, EditAndResendInput, HandoffPreview,
+    HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput, NoticeLevel, StopReason,
+    Task, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskParent, TaskParentKind, TaskPatch,
+    TaskStatus, ToolStatus, TurnId, Workspace,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::Mutex;
@@ -18,6 +19,7 @@ use ulid::Ulid;
 use crate::approval::ApprovalBroker;
 use crate::error::{BraidError, Result};
 use crate::event_bus::{EventBus, SessionMap};
+use crate::handoff;
 use crate::lifecycle::SessionLifecycle;
 use crate::provider::{ExternalHistory, ProviderSession, SessionSpec, external_cwd_matches};
 use crate::registry::ProviderRegistry;
@@ -42,6 +44,7 @@ pub struct SessionManager {
     scheduler: Arc<TaskScheduler>,
     sessions: SessionMap,
     task_locks: Mutex<HashMap<TaskId, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) worktree_ownership: tokio::sync::Mutex<()>,
     import_lock: tokio::sync::Mutex<()>,
 }
 
@@ -70,6 +73,7 @@ impl SessionManager {
             scheduler,
             sessions,
             task_locks: Mutex::new(HashMap::new()),
+            worktree_ownership: tokio::sync::Mutex::new(()),
             import_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -110,10 +114,11 @@ impl SessionManager {
             .map_err(map_store_error)
     }
 
-    /// Forks a persisted history at an inclusive cursor, preferring a native agy fork at the tip.
+    /// Forks a persisted history at an inclusive cursor, preferring a native fork at the tip.
     pub async fn fork_task(&self, task_id: &str, up_to_seq: Option<u64>) -> Result<Task> {
         let source_lock = self.task_lock(task_id);
         let _source = source_lock.lock().await;
+        self.event_bus.flush().await;
         let source = self.get_task(task_id).await?;
         let task = self.fork_at(&source, up_to_seq, true).await?;
         self.event_bus.broadcast_task_updated(task.clone());
@@ -140,15 +145,17 @@ impl SessionManager {
         }
 
         let mut provider_session_id = None;
+        let last_turn_event = history.iter().rev().find(|entry| {
+            matches!(
+                entry.event,
+                TaskEvent::TurnStarted { .. } | TaskEvent::TurnCompleted { .. }
+            )
+        });
         if native
-            && (source.provider == "agy"
-                || (crate::ssh::provider_host(&source.provider).is_some()
-                    && source.provider.ends_with(":agy")))
             && !task_is_active(&source.status)
             && let Some(id) = source.provider_session_id.as_deref()
         {
-            let at_completed_tip = history
-                .last()
+            let at_completed_tip = last_turn_event
                 .is_some_and(|envelope| matches!(&envelope.event, TaskEvent::TurnCompleted { .. }))
                 && self
                     .store
@@ -158,9 +165,9 @@ impl SessionManager {
                     .map_err(map_store_error)?
                     .last()
                     .is_some_and(|turn| {
-                        history.last().and_then(|event| event.turn_id.as_deref()) == Some(&turn.id)
+                        last_turn_event.and_then(|event| event.turn_id.as_deref()) == Some(&turn.id)
                     });
-            if (up_to_seq.is_none() || at_completed_tip)
+            if at_completed_tip
                 && let Ok(provider) = self.registry.get(&source.provider)
                 && let Ok(spec) = self.build_session_spec(source).await
             {
@@ -190,6 +197,11 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             last_event_seq: 0,
+            parent: Some(TaskParent {
+                task_id: source.id.clone(),
+                kind: TaskParentKind::Fork,
+                turn_id: last_turn_event.and_then(|event| event.turn_id.clone()),
+            }),
             ..source.clone()
         };
         let mut replay = fork_history(&task.id, history);
@@ -526,6 +538,7 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             last_event_seq: 0,
+            parent: None,
         };
         events.push((
             None,
@@ -698,6 +711,7 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
             last_event_seq: 0,
+            parent: None,
         };
 
         if let Err(err) = self.store.tasks().insert(&task).await {
@@ -763,11 +777,16 @@ impl SessionManager {
             return Ok(updated);
         }
 
+        self.start_initial_prompt(&task, input.initial_prompt).await
+    }
+
+    async fn start_initial_prompt(&self, task: &Task, content: Vec<ContentBlock>) -> Result<Task> {
+        let task_id = &task.id;
         let queued_entry = QueuedTask {
             task_id: task_id.clone(),
             provider_id: task.provider.clone(),
             turn_id: None,
-            content: input.initial_prompt.clone(),
+            content: content.clone(),
             is_new_task: true,
         };
         match self.scheduler.try_acquire_or_enqueue(queued_entry).await? {
@@ -783,21 +802,192 @@ impl SessionManager {
                         },
                     )
                     .await;
-                let latest = self.get_task(&task_id).await?;
+                let latest = self.get_task(task_id).await?;
                 self.event_bus.broadcast_task_updated(latest.clone());
                 Ok(latest)
             }
             AcquireOutcome::Acquired => {
-                if let Err(err) = self
-                    .start_new_task_session_and_prompt(&task, input.initial_prompt)
-                    .await
-                {
-                    self.scheduler.release(&task_id);
+                if let Err(err) = self.start_new_task_session_and_prompt(task, content).await {
+                    self.scheduler.release(task_id);
                     return Err(err);
                 }
-                self.get_task(&task_id).await
+                self.get_task(task_id).await
             }
         }
+    }
+
+    /// Builds the editable context for transferring an existing task.
+    pub async fn task_handoff_preview(&self, task_id: &str) -> Result<HandoffPreview> {
+        self.event_bus.flush().await;
+        let source = self.get_task(task_id).await?;
+        let workspace = self.handoff_workspace(&source).await?;
+        handoff::preview(&self.store, self.git.as_ref(), &source, &workspace).await
+    }
+
+    /// Records a new task with source lineage and dispatches the edited handoff prompt.
+    pub async fn task_handoff(&self, input: HandoffTaskInput) -> Result<Task> {
+        if input.handoff_prompt.trim().is_empty() {
+            return Err(BraidError::new("invalid_input", "请填写交接说明。"));
+        }
+        let source_lock = self.task_lock(&input.source_task_id);
+        let _source = source_lock.lock().await;
+        self.event_bus.flush().await;
+        let source = self.get_task(&input.source_task_id).await?;
+        if task_is_active(&source.status) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "请先停止当前轮次或等待其结束，再转交任务。",
+            ));
+        }
+        let workspace = self.handoff_workspace(&source).await?;
+        crate::ssh::ensure_provider_target(
+            &input.target_provider,
+            workspace.ssh_host_id.as_deref(),
+        )?;
+        let provider = self.registry.get(&input.target_provider)?;
+        let turn_id = self
+            .store
+            .turns()
+            .list_by_task(&source.id)
+            .await
+            .map_err(map_store_error)?
+            .pop()
+            .map(|turn| turn.id);
+        let task_id = Ulid::generate().to_string();
+        let title = input
+            .title
+            .map(|title| title.trim().to_owned())
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| handoff::title(&source));
+        let ownership = self.worktree_ownership.lock().await;
+        for other in self.list_tasks(None).await? {
+            if task_is_active(&other.status) && handoff::shares_directory(&source, &other).await {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "同一目录下有任务正在运行，请等待其结束再转交。",
+                ));
+            }
+        }
+        let (cwd, worktree) = match input.worktree_mode {
+            HandoffWorktreeMode::Reuse => (source.cwd.clone(), source.worktree.clone()),
+            HandoffWorktreeMode::NewWorktree => {
+                let prepared = handoff::prepare_worktree(
+                    &self.worktrees,
+                    self.git.as_ref(),
+                    &workspace,
+                    &source,
+                    &task_id,
+                    &title,
+                )
+                .await?;
+                (prepared.cwd, Some(prepared.info))
+            }
+        };
+        let now = now_ms();
+        let task = Task {
+            id: task_id,
+            workspace_id: source.workspace_id,
+            title,
+            provider: input.target_provider,
+            model: input.model,
+            mode: input.mode,
+            effort: input.effort,
+            approval_policy: input.approval_policy,
+            status: TaskStatus::Starting,
+            unread: false,
+            cwd,
+            worktree,
+            provider_session_id: None,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+            last_event_seq: 0,
+            parent: Some(TaskParent {
+                task_id: source.id.clone(),
+                kind: TaskParentKind::Handoff,
+                turn_id,
+            }),
+        };
+
+        let child_lock = self.task_lock(&task.id);
+        let _child = child_lock.lock().await;
+        if let Err(error) = self.store.tasks().insert(&task).await {
+            if input.worktree_mode == HandoffWorktreeMode::NewWorktree
+                && let Some(worktree) = &task.worktree
+            {
+                self.worktrees.rollback_prepared(&workspace, worktree).await;
+            }
+            self.task_locks.lock().remove(&task.id);
+            return Err(map_store_error(error));
+        }
+        drop(ownership);
+        self.event_bus
+            .init_task_meta(&task.id, true, false, Some(task.provider.clone()));
+        self.event_bus.broadcast_task_updated(task.clone());
+
+        if let Err(error) = self
+            .event_bus
+            .publish_immediate(
+                input.source_task_id,
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: format!("已转交给 {}：{}", provider.display_name(), task.title),
+                },
+            )
+            .await
+        {
+            warn!(task_id = %task.id, %error, "Could not record handoff notice on source task");
+        }
+        let prompt = vec![ContentBlock::Text {
+            text: input.handoff_prompt,
+        }];
+        match self.start_initial_prompt(&task, prompt).await {
+            Ok(task) => Ok(task),
+            Err(error) => {
+                let saved = self.get_task(&task.id).await?;
+                if saved.status != TaskStatus::Failed {
+                    self.event_bus
+                        .publish_immediate(
+                            task.id.clone(),
+                            None,
+                            TaskEvent::Error {
+                                message: error.message,
+                                recoverable: true,
+                                raw: None,
+                            },
+                        )
+                        .await?;
+                }
+                self.get_task(&task.id).await
+            }
+        }
+    }
+
+    async fn handoff_workspace(&self, task: &Task) -> Result<Workspace> {
+        self.store
+            .workspaces()
+            .get(&task.workspace_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "任务所属工作区不存在。"))
+    }
+
+    pub(crate) async fn has_shared_worktree(&self, task: &Task) -> Result<bool> {
+        if task.worktree.is_some() {
+            for other in self.list_tasks(None).await? {
+                if handoff::shares_directory(task, &other).await {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Sends a new user prompt turn to an existing task, automatically reconnecting
@@ -1211,17 +1401,21 @@ impl SessionManager {
             warn!(task_id = %task_id, error = %err, "Failed to shut down provider session during delete");
         }
 
-        self.worktrees.cleanup_deleted_task(&task).await;
-
         self.approvals.clear_task_all(task_id);
         self.event_bus.discard_pending(task_id.to_owned()).await;
         self.event_bus.remove_task_meta(task_id);
 
+        let _ownership = self.worktree_ownership.lock().await;
+        // Read the surviving SQLite references while the handoff/cleanup lock is held.
+        let shared = self.has_shared_worktree(&task).await?;
         self.store
             .tasks()
             .delete(task_id)
             .await
             .map_err(map_store_error)?;
+        if !shared {
+            self.worktrees.cleanup_deleted_task(&task).await;
+        }
 
         drop(guard);
         self.task_locks.lock().remove(task_id);
@@ -2627,6 +2821,7 @@ mod tests {
             created_at: 100,
             updated_at: 200,
             last_event_seq: 0,
+            parent: None,
         };
         let store = core.store();
         store.tasks().insert(&source).await.unwrap();
