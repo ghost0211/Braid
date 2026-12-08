@@ -481,6 +481,10 @@
   cursor: default;
 }
 
+.prompt-send-spinner {
+  animation: ui-spin 1s linear infinite;
+}
+
 .prompt-send-btn:hover:not(:disabled) {
   opacity: 0.88;
 }

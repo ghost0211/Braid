@@ -137,6 +137,29 @@ function seedTranscriptContext(
   }));
 }
 
+test("shows OpenCode token usage when the context limit is unknown", () => {
+  seedTranscriptContext("opencode-live", {
+    usedTokens: 12_400,
+    contextWindow: 0,
+    input: 12_400,
+    output: 230,
+    reasoning: 96,
+    cached: 6200,
+  });
+  render(
+    <TooltipProvider>
+      <ContextWindowRing taskId="opencode-live" />
+    </TooltipProvider>,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "上下文窗口 · Token 统计" }),
+  );
+  expect(screen.getByText("窗口上限未知")).toBeTruthy();
+  expect(screen.getByText("当前占用 12.4K tokens")).toBeTruthy();
+  expect(screen.getByText(/50\.0% · 6\.2K \/ 12\.4K/)).toBeTruthy();
+  expect(screen.getByText(/输出 230 · 思考 96/)).toBeTruthy();
+});
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2028-01-01T00:00:00Z"));

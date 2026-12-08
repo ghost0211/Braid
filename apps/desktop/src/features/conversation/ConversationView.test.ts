@@ -1,7 +1,10 @@
 import type { FileChangeKind, ToolKind, ToolStatus } from "@braid/protocol-ts";
 import { describe, expect, test } from "vitest";
 import type { TranscriptItem } from "../../stores/transcript";
-import { relativeWorkspacePath } from "./ConversationView";
+import {
+  countNewConversationRows,
+  relativeWorkspacePath,
+} from "./ConversationView";
 import { buildConversationRows, summarizeActivityGroup } from "./rows";
 
 function tool(
@@ -26,6 +29,37 @@ function tool(
     ...extra,
   };
 }
+
+test("unread count uses visible rows even when activity has thousands of updates", () => {
+  const old = tool("1", "read", "completed", { firstSeq: 1, seq: 10_004 });
+  const update = tool("2", "execute", "completed", {
+    firstSeq: 10_005,
+    seq: 20_005,
+  });
+  const reply: TranscriptItem = {
+    id: "agent:test",
+    seq: 20_008,
+    firstSeq: 20_006,
+    ts: 1,
+    turnId: "turn-1",
+    kind: "agent",
+    itemId: "test",
+    text: "完成。",
+    streaming: false,
+  };
+  expect(
+    countNewConversationRows(
+      buildConversationRows([old, update], "compact"),
+      1,
+    ),
+  ).toBe(0);
+  expect(
+    countNewConversationRows(
+      buildConversationRows([old, update, reply], "compact"),
+      1,
+    ),
+  ).toBe(1);
+});
 
 function reasoning(
   id: string,

@@ -2,11 +2,13 @@ import type {
   FileChangeKind,
   FileDiff,
   FileDiffSummary,
+  FileOpenTarget,
   Task,
 } from "@braid/protocol-ts";
 import {
   ArrowUpRight,
   FileWarning,
+  FolderSearch,
   Maximize2,
   RefreshCw,
   RotateCcw,
@@ -286,11 +288,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
     [summaries, selectedPath],
   );
 
-  const openInEditor = useCallback(() => {
-    void api
-      .workspaceOpenExternal(task.workspaceId, "editor")
-      .catch((err) => toast(errorMessage(err), "error"));
-  }, [task.workspaceId]);
+  const openFile = useCallback(
+    (path: string, target: FileOpenTarget) => {
+      void api
+        .taskOpenFile(task.id, path, target)
+        .catch((err) => toast(errorMessage(err), "error"));
+    },
+    [task.id],
+  );
 
   const revertBlocked = isTaskActiveForRevert(task.status);
   const revertDisabledTooltip = revertDisabledReason(task.status);
@@ -419,7 +424,16 @@ function TaskChangesPanel({ task }: { task: Task }) {
                     </span>
                   </button>
                   <div className="changes-file-hover">
-                    <IconButton label="在编辑器打开" onClick={openInEditor}>
+                    <IconButton
+                      label="在资源管理器中打开"
+                      onClick={() => openFile(item.path, "explorer")}
+                    >
+                      <FolderSearch size={13} />
+                    </IconButton>
+                    <IconButton
+                      label="在编辑器打开"
+                      onClick={() => openFile(item.path, "editor")}
+                    >
                       <ArrowUpRight size={13} />
                     </IconButton>
                     <IconButton

@@ -439,6 +439,44 @@ test("long user bubbles expose an expand control and support clicking the clippe
   expect(bubble.getAttribute("data-expanded")).toBe("false");
 });
 
+test("hides the scroll-to-bottom button when a resized transcript fits", async () => {
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.set(target, this.callback);
+      }
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
+      disconnect() {}
+    },
+  );
+  let height = 2000;
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("conversation-scroll") ? height : 900;
+    },
+  );
+  seedTranscript(makeBaseEvents());
+  render(
+    <TooltipProvider>
+      <ConversationView taskId={TASK_ID} />
+    </TooltipProvider>,
+  );
+  const scroll = screen.getByTestId("conversation-scroll");
+  await waitFor(() => expect(scroll.scrollTop).toBe(2000));
+  scroll.scrollTop = 100;
+  fireEvent.scroll(scroll);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+  height = 900;
+  scroll.scrollTop = 0;
+  act(() => observers.get(scroll)?.([], {} as ResizeObserver));
+  expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+});
+
 test.each(["agy", "codex"] as const)(
   "edits and resends %s history and refreshes the selected task",
   async (provider) => {

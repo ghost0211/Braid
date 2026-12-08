@@ -48,6 +48,7 @@ import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { listenForNativeDrop } from "../composer/attachments";
 import {
   copyTextToClipboard,
   getProviderLoginCommand,
@@ -249,7 +250,7 @@ export function OnboardingView() {
     else toast("复制失败，请手动输入命令", "error");
   };
 
-  const addWorkspacePath = async (rawPath: string) => {
+  const addWorkspacePath = useCallback(async (rawPath: string) => {
     const trimmed = rawPath.trim();
     if (!trimmed) {
       setPathError("请输入有效的本地文件夹路径。");
@@ -271,7 +272,18 @@ export function OnboardingView() {
     } finally {
       setAddingWorkspace(false);
     }
-  };
+  }, []);
+
+  const dropzone = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (step !== 2) return;
+    return listenForNativeDrop(
+      () => [dropzone.current],
+      ([path]) => {
+        if (path) void addWorkspacePath(path);
+      },
+    );
+  }, [step, addWorkspacePath]);
 
   const handleSubmitPath = (event: FormEvent) => {
     event.preventDefault();
@@ -555,6 +567,7 @@ export function OnboardingView() {
               {/* biome-ignore lint/a11y/noStaticElementInteractions: Drag-and-drop dropzone supplements explicit button and text input controls. */}
               <div
                 className="onboarding-dropzone"
+                ref={dropzone}
                 data-dragging={dragging}
                 onDragOver={(event) => {
                   event.preventDefault();

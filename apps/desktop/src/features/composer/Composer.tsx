@@ -80,6 +80,9 @@ function TaskComposer({ task }: { task: Task }) {
   );
   const draft = useDraftsStore((state) => state.drafts[task.id] ?? emptyDraft);
   const queue = useQueueStore((state) => state.queues[task.id]);
+  const sendingDirect = useQueueStore((state) =>
+    Boolean(state.direct[task.id]),
+  );
   const imageSupport = provider?.capabilities.images === true;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const liveCommands = useAvailableCommands(task.id);
@@ -108,7 +111,8 @@ function TaskComposer({ task }: { task: Task }) {
     !changingPolicy &&
     !changingModel &&
     pendingEffort === null &&
-    !queue?.sendingId;
+    !queue?.sendingId &&
+    !sendingDirect;
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&
@@ -117,13 +121,15 @@ function TaskComposer({ task }: { task: Task }) {
     !task.archived &&
     !changingPolicy &&
     !changingModel &&
-    !queue?.sendingId;
+    !queue?.sendingId &&
+    !sendingDirect;
   const pickerDisabled =
     !canSend ||
     task.archived ||
     changingModel ||
     changingPolicy ||
-    Boolean(queue?.sendingId);
+    Boolean(queue?.sendingId) ||
+    sendingDirect;
 
   const activeEffort =
     pendingEffort !== null && pendingEffort.base === task.effort
@@ -193,9 +199,22 @@ function TaskComposer({ task }: { task: Task }) {
     }
   }
 
-  function submit(next: PromptDraft) {
-    if (useQueueStore.getState().enqueue(task.id, next))
-      useDraftsStore.getState().clear(task.id, next);
+  async function submit(next: PromptDraft) {
+    const store = useQueueStore.getState();
+    const latest = useTasksStore
+      .getState()
+      .tasks.find(({ id }) => id === task.id);
+    if (store.direct[task.id]) return;
+    setError("");
+    try {
+      const accepted =
+        latest && canPrompt(latest.status) && !store.queues[task.id]
+          ? await store.sendDirect(task.id, next)
+          : store.enqueue(task.id, next);
+      if (accepted) useDraftsStore.getState().clear(task.id, next);
+    } catch (failure) {
+      setError(`无法发送消息。${promptError(failure)}`);
+    }
   }
 
   const policyLabel = approvalLabels[task.approvalPolicy];
@@ -282,7 +301,8 @@ function TaskComposer({ task }: { task: Task }) {
             ? "继续对话，/ 使用命令"
             : "继续输入，@ 引用文件，/ 使用命令"
         }
-        submitLabel="发送消息"
+        submitLabel={sendingDirect ? "发送中…" : "发送消息"}
+        sending={sendingDirect}
         kind="task"
         draft={draft}
         update={(change) => useDraftsStore.getState().update(task.id, change)}
@@ -291,7 +311,7 @@ function TaskComposer({ task }: { task: Task }) {
         imageSupport={imageSupport}
         commands={commands}
         commandsPending={commandsPending}
-        disabled={!editable || changingModel || changingPolicy}
+        disabled={!editable || changingModel || changingPolicy || sendingDirect}
         onSubmit={submit}
         onStop={
           running

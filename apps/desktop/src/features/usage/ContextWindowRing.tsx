@@ -84,7 +84,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
   );
 
   const hasWindow = contextWindow !== null && contextWindow.contextWindow > 0;
-  const used = hasWindow ? Math.max(0, contextWindow.usedTokens) : 0;
+  const used = Math.max(0, contextWindow?.usedTokens ?? 0);
   const windowSize = hasWindow
     ? normalizeContextWindow(contextWindow.contextWindow, taskProvider)
     : 0;
@@ -134,10 +134,13 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
     totalReasoning > 0 ? totalReasoning : (lastUsage?.reasoning ?? 0);
   const hasSessionTotals =
     displayInput > 0 || displayOutput > 0 || displayReasoning > 0;
+  const hasUsage = used > 0 || hasSessionTotals;
 
   const ariaLabel =
     rawPct === null
-      ? "上下文窗口 · 暂无数据"
+      ? hasUsage
+        ? "上下文窗口 · Token 统计"
+        : "上下文窗口 · 暂无数据"
       : `上下文窗口 · 已用 ${formatPercentInteger(rawPct)}%`;
 
   return (
@@ -180,11 +183,11 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
         className="context-window-popover"
       >
         <div className="context-window-title">上下文窗口</div>
-        {!hasWindow ? (
+        {!hasWindow && !hasUsage ? (
           <p className="context-window-empty">
             开始对话后将显示本会话上下文占用
           </p>
-        ) : (
+        ) : hasWindow ? (
           <>
             <div className="context-window-summary">
               <strong className="context-window-pct" data-context-level={level}>
@@ -274,9 +277,16 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                 </span>
               </div>
             </div>
-
+          </>
+        ) : (
+          <div className="context-window-summary">
+            {used > 0 && <strong>当前占用 {formatTokens(used)} tokens</strong>}
+            <span className="context-window-tokens">窗口上限未知</span>
+          </div>
+        )}
+        {(hasWindow || hasUsage) && (
+          <>
             <div className="context-window-divider" />
-
             <div className="context-window-meta">
               <div className="context-window-row">
                 <span className="context-window-meta-label">缓存命中率</span>

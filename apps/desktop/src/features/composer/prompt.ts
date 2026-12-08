@@ -40,44 +40,11 @@ export function relativePath(value: string): string | undefined {
   return path;
 }
 
-/** Formats a workspace path as editable prompt text, quoting paths with spaces. */
-export function fileMention(path: string): string {
-  const normalized = path.replaceAll("\\", "/");
-  return /[\s"@()[\]{}<>，。！？、；：）》,!?;:]/.test(normalized) ||
-    normalized.endsWith(".")
-    ? `@${JSON.stringify(normalized)}`
-    : `@${normalized}`;
-}
-
-/** Finds references and their editable spans without consuming surrounding text. */
-export function findFileMentions(text: string) {
-  const pattern =
-    /(^|[\s([{（【])@(?:"((?:[^"\\\r\n]|\\["\\])+)"|((?:[A-Za-z]:)?[^\s"@()[\]{}<>，。！？、；：）》,!?;:]+))/g;
-  return Array.from(text.matchAll(pattern)).flatMap((match) => {
-    const token = match[3]?.replace(/\.+$/, "");
-    const path = relativePath(
-      match[2]?.replace(/\\(["\\])/g, "$1") ?? token ?? "",
-    );
-    if (!path) return [];
-    const start = match.index + match[1].length;
-    const length = match[2] ? match[2].length + 3 : (token?.length ?? 0) + 1;
-    return [{ path, start, end: start + length }];
-  });
-}
-
-/** Serializes inline references, followed by any additional path and image attachments. */
+/** Serializes text followed by the explicitly attached paths and images. */
 export function buildPrompt(draft: PromptDraft): ContentBlock[] {
   const content: ContentBlock[] = [];
   const referenced = new Set<string>();
-  let offset = 0;
-  for (const { path, start, end } of findFileMentions(draft.text)) {
-    const text = draft.text.slice(offset, start);
-    if (text.trim()) content.push({ text: { text } });
-    content.push({ fileRef: { path, range: null } });
-    referenced.add(path);
-    offset = end;
-  }
-  const text = draft.text.slice(offset);
+  const { text } = draft;
   if (text.trim()) content.push({ text: { text } });
   for (const { path } of draft.files ?? []) {
     if (referenced.has(path)) continue;

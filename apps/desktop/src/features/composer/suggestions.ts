@@ -2,7 +2,6 @@ import type { SlashCommand, WorkspaceId } from "@braid/protocol-ts";
 import { useEffect, useState } from "react";
 import { api } from "../../lib/ipc";
 import { isScratchWorkspace } from "../../stores/workspaces";
-import { fileMention } from "./prompt";
 
 export function suggestionAt(text: string, caret: number) {
   const before = text.slice(0, caret);
@@ -71,7 +70,7 @@ export function useSuggestions(
               workspaceId,
               options: paths.map((path) => ({
                 label: path,
-                value: fileMention(path),
+                value: path,
               })),
             });
         },

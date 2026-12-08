@@ -92,6 +92,10 @@ export const tauriApi: BraidApi = {
   taskCreate: (input) => invoke("task_create", { input }),
   taskImportExternalSession: (input) =>
     invoke("task_import_external_session", { input }),
+  taskSyncExternal: (taskId) => invoke("task_sync_external", { taskId }),
+  taskOpenFile: (taskId, path, target) =>
+    invoke("task_open_file", { taskId, path, target }),
+  attachmentReadImage: (path) => invoke("attachment_read_image", { path }),
   taskFork: (taskId, upToSeq) => invoke("task_fork", { taskId, upToSeq }),
   taskHandoffPreview: (taskId) => invoke("task_handoff_preview", { taskId }),
   taskHandoff: (input) => invoke("task_handoff", { input }),
