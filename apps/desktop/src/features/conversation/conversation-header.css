@@ -23,3 +23,7 @@
 .conversation-title-wrap > .conversation-title-input {
   min-width: 0;
 }
+
+.conversation-title-wrap > .handoff-lineage-header {
+  max-width: 42%;
+}

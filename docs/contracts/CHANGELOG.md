@@ -141,3 +141,9 @@
 ## v1.11 · 2026-12-07 · WP-63（兼容追加）
 
 `TaskPatch` 末尾新增可选的 `approvalPolicy`，支持已有会话切换审批策略。省略或传入 `null` 时沿用已保存的策略。同步影响 `braid-core`、`braid-store`、生成的 TypeScript 类型与桌面 mock。沿用现有 SQLite 列。
+
+## v1.12 · 2026-12-08 · WP-42（兼容追加）
+
+- 为跨 Provider 转交与会话分支追加可选的 `Task.parent`，以及 `TaskParent` / `TaskParentKind`。既有任务可省略此字段。
+- 追加 `task_handoff_preview(taskId) -> HandoffPreview` 与 `task_handoff(input: HandoffTaskInput) -> Task`，TS 方法名为 `taskHandoffPreview` / `taskHandoff`。省略 `worktreeMode` 时复用当前目录。
+- SQLite 迁移 0007 追加可空的 `tasks.parent_json`。WP-42 同步桌面 IPC、Web mock 与协议类型。

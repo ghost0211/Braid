@@ -122,6 +122,26 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub last_event_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub parent: Option<TaskParent>,
+}
+
+/// How a task derives from an earlier task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskParentKind {
+    Handoff,
+    Fork,
+}
+
+/// Source task and optional source turn for a handoff or fork.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskParent {
+    pub task_id: TaskId,
+    pub kind: TaskParentKind,
+    pub turn_id: Option<TurnId>,
 }
 
 /// Task metadata and its latest persisted activity on the desktop IPC boundary.

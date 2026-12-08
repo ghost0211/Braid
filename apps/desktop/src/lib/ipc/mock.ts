@@ -1050,7 +1050,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
           switch (rewritten.type) {
             case "titleSuggested":
-              if (!task.title.endsWith(" · 分支")) {
+              if (
+                task.parent?.kind !== "handoff" &&
+                !task.title.endsWith(" · 分支")
+              ) {
                 task.title = rewritten.title;
                 emitTaskUpdated(task);
               }
@@ -1438,6 +1441,96 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         task.provider.startsWith(`ssh:${id}:`) &&
         ["starting", "running", "awaitingApproval"].includes(task.status),
     );
+  }
+
+  async function createTask(
+    input: CreateTaskInput,
+    parent?: Task["parent"],
+    reuse?: Task,
+  ): Promise<Task> {
+    const isScratch = isScratchWorkspaceId(input.workspaceId);
+    const ws = isScratch
+      ? scratchWorkspace
+      : requireWorkspace(input.workspaceId);
+    const remoteHostId = input.provider.startsWith("ssh:")
+      ? input.provider.split(":")[1]
+      : null;
+    if (
+      remoteHostId !== (ws.sshHostId ?? null) ||
+      (remoteHostId &&
+        (!requireSshHost(remoteHostId).enabled ||
+          !isProviderEffectivelyEnabled(input.provider)))
+    ) {
+      throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
+    }
+    const id = ulid();
+    const now = Date.now();
+    const firstText = input.initialPrompt.find((block) => "text" in block);
+    const fallbackTitle =
+      firstText && "text" in firstText
+        ? firstText.text.text.trim().slice(0, 40) || "新任务"
+        : "新任务";
+    const slug = id.slice(-8).toLowerCase();
+    const currentWsBranch = workspaceBranches.get(ws.id)?.current ?? "main";
+    const resolvedBaseBranch = input.baseBranch?.trim() || currentWsBranch;
+    const worktree =
+      !isScratch && input.useWorktree
+        ? {
+            path: ws.sshHostId
+              ? "/home/dev/.local/share/braid/worktrees/" +
+                ws.name +
+                "-" +
+                slug +
+                "/task-" +
+                slug
+              : `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
+            branch: `braid/task-${slug}`,
+            baseBranch: resolvedBaseBranch,
+            baseCommit: "a1b2c3d4",
+          }
+        : null;
+    const models =
+      seed.modelsByProvider[providerKind(input.provider)] ??
+      seed.modelsByProvider.mock;
+    const modes =
+      seed.modesByProvider[providerKind(input.provider)] ??
+      seed.modesByProvider.mock;
+
+    const task: Task = {
+      id,
+      workspaceId: ws.id,
+      title: input.title?.trim() || fallbackTitle,
+      provider: input.provider,
+      model:
+        input.model ??
+        models.find((m) => m.isDefault)?.id ??
+        models[0]?.id ??
+        null,
+      mode: input.mode ?? modes[0]?.id ?? null,
+      effort: input.effort ?? null,
+      approvalPolicy: input.approvalPolicy,
+      status: input.initialPrompt.length > 0 ? "starting" : "idle",
+      unread: false,
+      cwd: reuse ? reuse.cwd : worktree ? worktree.path : ws.path,
+      worktree: reuse ? reuse.worktree : worktree,
+      parent: parent ?? undefined,
+      providerSessionId: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+      lastEventSeq: 0,
+    };
+    tasks.set(id, task);
+    eventsByTask.set(id, []);
+    emitSessionStartup(task);
+    emitTaskUpdated(task);
+
+    if (input.initialPrompt.length > 0) {
+      await startPromptOnTask(task, input.initialPrompt);
+    }
+    return structuredClone(task);
   }
 
   const mockApi: BraidApi = {
@@ -2094,89 +2187,172 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(task);
     },
 
-    taskCreate: async (input: CreateTaskInput) => {
-      const isScratch = isScratchWorkspaceId(input.workspaceId);
-      const ws = isScratch
+    taskCreate: (input) => createTask(input),
+
+    taskHandoffPreview: async (taskId) => {
+      const source = requireTask(taskId);
+      const scratch = isScratchWorkspaceId(source.workspaceId);
+      const workspace = scratch
         ? scratchWorkspace
-        : requireWorkspace(input.workspaceId);
-      const remoteHostId = input.provider.startsWith("ssh:")
-        ? input.provider.split(":")[1]
-        : null;
+        : requireWorkspace(source.workspaceId);
+      const history = eventsByTask.get(taskId) ?? [];
+      const latest = [...history].reverse();
+      const goal = history.find(
+        ({ event }) => event.type === "turnStarted",
+      )?.event;
+      const goalText =
+        goal?.type === "turnStarted"
+          ? goal.content
+              .map((block) =>
+                "text" in block
+                  ? block.text.text
+                  : "fileRef" in block
+                    ? block.fileRef.path
+                    : "〔图片附件〕",
+              )
+              .join("\n")
+              .slice(0, 1600)
+          : source.title;
+      const plan = latest.find(
+        ({ event }) => event.type === "planUpdated",
+      )?.event;
+      const reply = latest.find(
+        ({ event }) => event.type === "messageDone",
+      )?.event;
+      const replyText =
+        reply?.type === "messageDone"
+          ? history
+              .map(({ event }) =>
+                event.type === "messageDelta" && event.itemId === reply.itemId
+                  ? event.text
+                  : "",
+              )
+              .join("")
+              .slice(0, 1600)
+          : "";
+      const planText =
+        plan?.type === "planUpdated"
+          ? plan.entries
+              .map(
+                ({ status, content }) =>
+                  `- ${status === "completed" ? "[x]" : "[ ]"} ${status === "inProgress" ? "（进行中）" : ""}${content}`,
+              )
+              .join("\n")
+          : "";
+      const summary = [`## 原任务目标\n\n${goalText}`, "## 已完成进展"];
+      if (planText) summary.push(`最近一次计划\n\n${planText}`);
+      summary.push(
+        replyText
+          ? `最近一次 Agent 回复\n\n${replyText}`
+          : "暂无已完成的 Agent 回复。",
+      );
+      const diffs = scratch ? [] : await mockApi.diffTask(taskId);
+      if (!scratch) {
+        const list = diffs
+          .map(
+            ({ path, additions, deletions }) =>
+              `- ${path}（+${additions} / −${deletions}）`,
+          )
+          .join("\n");
+        const patch = diffs
+          .map(
+            ({ path }) => diffsByTask.get(taskId)?.files[path]?.unified ?? "",
+          )
+          .join("\n");
+        const inline =
+          patch.trim() &&
+          new TextEncoder().encode(patch).length <= 12 * 1024 &&
+          !diffs.some(({ binary }) => binary);
+        summary.push(`## 当前代码改动\n\n${list || "暂无改动。"}`);
+        if (diffs.length)
+          summary.push(
+            inline
+              ? `~~~diff\n${patch.trimEnd()}\n~~~`
+              : "请在任务目录中按需查看完整 diff。",
+          );
+      }
+      summary.push(
+        "## 补充说明\n\n<!-- 在此填写下一步、验收条件或注意事项。 -->",
+      );
+      return {
+        title: `${source.title} · 转交`,
+        summary: summary.join("\n\n"),
+        changedFiles: diffs.map(({ path }) => path),
+        hasWorktree: Boolean(source.worktree),
+        canCreateWorktree: !scratch && workspace.isGit && !workspace.sshHostId,
+      };
+    },
+
+    taskHandoff: async (input) => {
+      const source = requireTask(input.sourceTaskId);
+      const active = ["running", "starting", "awaitingApproval"];
       if (
-        remoteHostId !== (ws.sshHostId ?? null) ||
-        (remoteHostId &&
-          (!requireSshHost(remoteHostId).enabled ||
-            !isProviderEffectivelyEnabled(input.provider)))
+        active.includes(source.status) ||
+        [...tasks.values()].some(
+          (task) =>
+            task.id !== source.id &&
+            task.workspaceId === source.workspaceId &&
+            task.cwd === source.cwd &&
+            active.includes(task.status),
+        )
+      ) {
+        throw makeError("conflict", "请等待当前目录的任务结束，再转交。");
+      }
+      if (!input.handoffPrompt.trim())
+        throw makeError("invalid_input", "请填写交接说明。");
+      const workspace = isScratchWorkspaceId(source.workspaceId)
+        ? scratchWorkspace
+        : requireWorkspace(source.workspaceId);
+      const remote = parseRemoteProviderId(input.targetProvider);
+      const provider = remote
+        ? buildRemoteProviderInfo(requireSshHost(remote.hostId), remote.kind)
+        : seedProviders.get(input.targetProvider);
+      if (
+        (remote?.hostId ?? null) !== (workspace.sshHostId ?? null) ||
+        !provider ||
+        provider.status !== "ready" ||
+        !isProviderEffectivelyEnabled(input.targetProvider)
       ) {
         throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
       }
-      const id = ulid();
-      const now = Date.now();
-      const firstText = input.initialPrompt.find((block) => "text" in block);
-      const fallbackTitle =
-        firstText && "text" in firstText
-          ? firstText.text.text.trim().slice(0, 40) || "新任务"
-          : "新任务";
-      const slug = id.slice(-8).toLowerCase();
-      const currentWsBranch = workspaceBranches.get(ws.id)?.current ?? "main";
-      const resolvedBaseBranch = input.baseBranch?.trim() || currentWsBranch;
-      const worktree =
-        !isScratch && input.useWorktree
-          ? {
-              path: ws.sshHostId
-                ? "/home/dev/.local/share/braid/worktrees/" +
-                  ws.name +
-                  "-" +
-                  slug +
-                  "/task-" +
-                  slug
-                : `C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\${ws.name}-${slug}\\task-${slug}`,
-              branch: `braid/task-${slug}`,
-              baseBranch: resolvedBaseBranch,
-              baseCommit: "a1b2c3d4",
-            }
-          : null;
-      const models =
-        seed.modelsByProvider[providerKind(input.provider)] ??
-        seed.modelsByProvider.mock;
-      const modes =
-        seed.modesByProvider[providerKind(input.provider)] ??
-        seed.modesByProvider.mock;
-
-      const task: Task = {
-        id,
-        workspaceId: ws.id,
-        title: input.title?.trim() || fallbackTitle,
-        provider: input.provider,
-        model:
-          input.model ??
-          models.find((m) => m.isDefault)?.id ??
-          models[0]?.id ??
-          null,
-        mode: input.mode ?? modes[0]?.id ?? null,
-        effort: input.effort ?? null,
-        approvalPolicy: input.approvalPolicy,
-        status: input.initialPrompt.length > 0 ? "starting" : "idle",
-        unread: false,
-        cwd: worktree ? worktree.path : ws.path,
-        worktree,
-        providerSessionId: null,
-        diffStats: { files: 0, additions: 0, deletions: 0 },
-        pinned: false,
-        archived: false,
-        createdAt: now,
-        updatedAt: now,
-        lastEventSeq: 0,
-      };
-      tasks.set(id, task);
-      eventsByTask.set(id, []);
-      emitSessionStartup(task);
-      emitTaskUpdated(task);
-
-      if (input.initialPrompt.length > 0) {
-        await startPromptOnTask(task, input.initialPrompt);
+      const useWorktree = input.worktreeMode === "newWorktree";
+      if (
+        useWorktree &&
+        (!workspace.isGit ||
+          workspace.sshHostId ||
+          isScratchWorkspaceId(source.workspaceId))
+      ) {
+        throw makeError("conflict", "只有本地 Git 工作区可新建转交 Worktree。");
       }
-      return structuredClone(task);
+      const lastTurn = [...(eventsByTask.get(source.id) ?? [])]
+        .reverse()
+        .find(({ event }) => event.type === "turnStarted");
+      const task = await createTask(
+        {
+          workspaceId: source.workspaceId,
+          provider: input.targetProvider,
+          model: input.model,
+          mode: input.mode,
+          effort: input.effort,
+          approvalPolicy: input.approvalPolicy,
+          useWorktree,
+          baseBranch: useWorktree ? source.worktree?.branch : undefined,
+          title: input.title?.trim() || `${source.title} · 转交`,
+          initialPrompt: [{ text: { text: input.handoffPrompt } }],
+        },
+        {
+          taskId: source.id,
+          kind: "handoff",
+          turnId: lastTurn?.turnId ?? null,
+        },
+        useWorktree ? undefined : source,
+      );
+      emitTaskEvent(source, null, {
+        type: "notice",
+        level: "info",
+        message: `已转交给 ${provider.displayName}：${task.title}`,
+      });
+      return task;
     },
 
     taskFork: async (taskId, upToSeq) => {
@@ -2253,6 +2429,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         createdAt: now,
         updatedAt: now,
         lastEventSeq: replay.length,
+        parent: {
+          taskId,
+          kind: "fork",
+          turnId:
+            [...history]
+              .reverse()
+              .find(
+                ({ event }) =>
+                  event.type === "turnStarted" ||
+                  event.type === "turnCompleted",
+              )?.turnId ?? null,
+        },
       };
       tasks.set(id, task);
       eventsByTask.set(id, replay);

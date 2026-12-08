@@ -48,6 +48,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_get,
         task::task_create,
         task::task_fork,
+        task::task_handoff_preview,
+        task::task_handoff,
         task::task_edit_and_resend,
         task::task_import_external_session,
         task::task_events,

@@ -120,14 +120,15 @@ impl Tasks<'_> {
             db.execute(
                 "INSERT INTO tasks (id, workspace_id, title, provider, model, mode, effort,
                     approval_policy, status, unread, cwd, worktree_json, provider_session_id,
-                    diff_json, pinned, archived, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    diff_json, pinned, archived, created_at, updated_at, parent_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![task.id, task.workspace_id, task.title, task.provider, task.model, task.mode,
                     task.effort.as_ref().map(enum_text).transpose()?, enum_text(&task.approval_policy)?,
                     enum_text(&task.status)?, task.unread, task.cwd,
                     task.worktree.as_ref().map(serde_json::to_string).transpose()?,
                     task.provider_session_id, serde_json::to_string(&task.diff_stats)?,
-                    task.pinned, task.archived, task.created_at, task.updated_at],
+                    task.pinned, task.archived, task.created_at, task.updated_at,
+                    task.parent.as_ref().map(serde_json::to_string).transpose()?],
             )?;
             Ok(())
         }).await
@@ -262,5 +263,6 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         last_event_seq: row.get("last_event_seq")?,
+        parent: optional_json_column(row, "parent_json")?,
     })
 }

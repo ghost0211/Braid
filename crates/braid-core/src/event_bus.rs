@@ -1363,6 +1363,7 @@ mod tests {
                 created_at: now,
                 updated_at: now,
                 last_event_seq: 0,
+                parent: None,
             })
             .await
             .unwrap();

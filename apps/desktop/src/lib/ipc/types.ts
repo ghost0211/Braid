@@ -12,6 +12,8 @@ import type {
   FileReadResult,
   GitBranchList,
   GitStatus,
+  HandoffPreview,
+  HandoffTaskInput,
   ImportExternalSessionInput,
   MergeStrategy,
   ModelInfo,
@@ -125,6 +127,8 @@ export interface BraidApi {
   taskImportExternalSession(input: ImportExternalSessionInput): Promise<Task>;
   /** Forks persisted history through an optional inclusive sequence. */
   taskFork(taskId: TaskId, upToSeq?: number): Promise<Task>;
+  taskHandoffPreview(taskId: TaskId): Promise<HandoffPreview>;
+  taskHandoff(input: HandoffTaskInput): Promise<Task>;
   taskEvents(
     taskId: TaskId,
     afterSeq: number,
