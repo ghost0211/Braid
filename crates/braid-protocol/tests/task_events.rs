@@ -51,10 +51,45 @@ fn file_read_omits_text_for_binary_previews() {
         text: None,
         binary: true,
         size: 42,
+        data_base64: None,
+        mime_type: None,
     };
     assert_eq!(
         serde_json::to_value(preview).unwrap(),
         json!({"binary": true, "size": 42})
+    );
+}
+
+#[test]
+fn file_read_image_preview_fields_round_trip() {
+    let legacy: FileReadResult = serde_json::from_value(json!({
+        "binary": true,
+        "size": 128
+    }))
+    .unwrap();
+    assert_eq!(legacy.data_base64, None);
+    assert_eq!(legacy.mime_type, None);
+
+    let image = FileReadResult {
+        text: None,
+        binary: true,
+        size: 4,
+        data_base64: Some("iVBORw==".into()),
+        mime_type: Some("image/png".into()),
+    };
+    let wire = serde_json::to_value(&image).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "binary": true,
+            "size": 4,
+            "dataBase64": "iVBORw==",
+            "mimeType": "image/png"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<FileReadResult>(wire).unwrap(),
+        image
     );
 }
 

@@ -20,8 +20,59 @@ use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_re
 
 /// Maximum file size (2 MiB) for inline text previews in `file_read`.
 const MAX_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum image file size (10 MiB) for inline Base64 previews in `file_read`.
+const MAX_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 /// Number of leading bytes inspected to classify large files as binary or text.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Maps supported image file extensions to their MIME type for inline preview.
+fn image_mime_type(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// Encodes raw bytes with standard RFC 4648 Base64 (`=` padded) without external dependencies.
+fn encode_base64(input: &[u8]) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[(n & 0x3f) as usize] as char);
+    }
+    match remainder {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(BASE64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(BASE64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(BASE64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
 
 /// Restores files affected since the target baseline, preserving unrelated new files.
 pub(crate) async fn restore_turn_files(git: &Git, cwd: &Path, turns: &[Turn]) -> Result<()> {
@@ -252,6 +303,62 @@ impl DiffService {
         }
 
         let size = metadata.len();
+        if let Some(mime_type) = image_mime_type(&resolved.absolute) {
+            if size > MAX_IMAGE_PREVIEW_BYTES {
+                return Ok(FileReadResult {
+                    text: None,
+                    binary: true,
+                    size,
+                    data_base64: None,
+                    mime_type: None,
+                });
+            }
+
+            let bytes = tokio::fs::read(&resolved.absolute).await.map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("Failed to read file '{path}': {err}"),
+                )
+            })?;
+            let actual_size = bytes.len() as u64;
+            if actual_size > MAX_IMAGE_PREVIEW_BYTES {
+                return Ok(FileReadResult {
+                    text: None,
+                    binary: true,
+                    size: actual_size,
+                    data_base64: None,
+                    mime_type: None,
+                });
+            }
+
+            let encoded = encode_base64(&bytes);
+            if mime_type == "image/svg+xml" {
+                let has_nul = bytes.contains(&0);
+                let utf8_text = if has_nul {
+                    None
+                } else {
+                    String::from_utf8(bytes).ok()
+                };
+                let binary = utf8_text.is_none();
+                let text = utf8_text.filter(|_| actual_size <= MAX_PREVIEW_BYTES);
+                return Ok(FileReadResult {
+                    text,
+                    binary,
+                    size: actual_size,
+                    data_base64: Some(encoded),
+                    mime_type: Some(mime_type.to_owned()),
+                });
+            }
+
+            return Ok(FileReadResult {
+                text: None,
+                binary: true,
+                size: actual_size,
+                data_base64: Some(encoded),
+                mime_type: Some(mime_type.to_owned()),
+            });
+        }
+
         if size > MAX_PREVIEW_BYTES {
             let mut file = tokio::fs::File::open(&resolved.absolute)
                 .await
@@ -273,6 +380,8 @@ impl DiffService {
                 text: None,
                 binary,
                 size,
+                data_base64: None,
+                mime_type: None,
             });
         }
 
@@ -288,6 +397,8 @@ impl DiffService {
                 text: None,
                 binary: true,
                 size,
+                data_base64: None,
+                mime_type: None,
             });
         }
 
@@ -296,11 +407,15 @@ impl DiffService {
                 text: Some(text),
                 binary: false,
                 size,
+                data_base64: None,
+                mime_type: None,
             }),
             Err(_) => Ok(FileReadResult {
                 text: None,
                 binary: true,
                 size,
+                data_base64: None,
+                mime_type: None,
             }),
         }
     }
@@ -435,5 +550,235 @@ impl DiffService {
             .ok_or_else(|| {
                 BraidError::new(BraidError::NOT_FOUND, format!("Task '{task_id}' not found"))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use braid_protocol::{ApprovalPolicy, DiffStats, Workspace};
+
+    use super::*;
+    use crate::BraidCore;
+
+    async fn setup_task_workspace() -> (tempfile::TempDir, PathBuf, BraidCore, String) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let ws_dir = dir.path().join("测试 工作区");
+        std::fs::create_dir_all(&ws_dir).expect("create workspace dir");
+
+        let store = Store::open_in(&data_dir).await.expect("open store");
+        let ws_id = "ws-diff-test".to_owned();
+        let task_id = "task-diff-test".to_owned();
+        let ws_path = ws_dir.to_string_lossy().into_owned();
+
+        store
+            .workspaces()
+            .insert(&Workspace {
+                id: ws_id.clone(),
+                name: "测试 工作区".into(),
+                path: ws_path.clone(),
+                is_git: false,
+                default_provider: None,
+                ssh_host_id: None,
+                pinned: false,
+                archived: false,
+                created_at: 1,
+            })
+            .await
+            .expect("insert workspace");
+
+        store
+            .tasks()
+            .insert(&Task {
+                id: task_id.clone(),
+                workspace_id: ws_id,
+                title: "Image preview test".into(),
+                provider: "mock".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                status: TaskStatus::Idle,
+                unread: false,
+                cwd: ws_path,
+                worktree: None,
+                provider_session_id: None,
+                diff_stats: DiffStats {
+                    files: 0,
+                    additions: 0,
+                    deletions: 0,
+                },
+                pinned: false,
+                archived: false,
+                created_at: 1,
+                updated_at: 1,
+                last_event_seq: 0,
+            })
+            .await
+            .expect("insert task");
+
+        let core = BraidCore::new(store).await;
+        (dir, ws_dir, core, task_id)
+    }
+
+    #[test]
+    fn base64_encoder_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foob"), "Zm9vYg==");
+        assert_eq!(encode_base64(b"fooba"), "Zm9vYmE=");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(
+            encode_base64(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+            "iVBORw0KGgo="
+        );
+    }
+
+    #[tokio::test]
+    async fn file_read_returns_base64_and_mime_for_small_images() {
+        let (_dir, ws_dir, core, task_id) = setup_task_workspace().await;
+        let assets = ws_dir.join("docs").join("示例 图片");
+        std::fs::create_dir_all(&assets).expect("create assets dir");
+
+        let png_bytes: &[u8] = &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
+        std::fs::write(assets.join("shot.png"), png_bytes).expect("write png");
+
+        let jpg_bytes: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        std::fs::write(assets.join("photo.JPG"), jpg_bytes).expect("write jpg");
+
+        let svg_text = r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"></svg>"#;
+        std::fs::write(assets.join("diagram.svg"), svg_text).expect("write svg");
+
+        let png = core
+            .file_read(&task_id, "docs/示例 图片/shot.png")
+            .await
+            .expect("read png");
+        assert!(png.binary);
+        assert_eq!(png.text, None);
+        assert_eq!(png.size, png_bytes.len() as u64);
+        assert_eq!(png.mime_type.as_deref(), Some("image/png"));
+        assert_eq!(
+            png.data_base64.as_deref(),
+            Some(encode_base64(png_bytes).as_str())
+        );
+
+        let jpg = core
+            .file_read(&task_id, "docs/示例 图片/photo.JPG")
+            .await
+            .expect("read jpg");
+        assert!(jpg.binary);
+        assert_eq!(jpg.text, None);
+        assert_eq!(jpg.size, jpg_bytes.len() as u64);
+        assert_eq!(jpg.mime_type.as_deref(), Some("image/jpeg"));
+        assert_eq!(
+            jpg.data_base64.as_deref(),
+            Some(encode_base64(jpg_bytes).as_str())
+        );
+
+        let svg = core
+            .file_read(&task_id, "docs/示例 图片/diagram.svg")
+            .await
+            .expect("read svg");
+        assert!(!svg.binary);
+        assert_eq!(svg.text.as_deref(), Some(svg_text));
+        assert_eq!(svg.size, svg_text.len() as u64);
+        assert_eq!(svg.mime_type.as_deref(), Some("image/svg+xml"));
+        assert_eq!(
+            svg.data_base64.as_deref(),
+            Some(encode_base64(svg_text.as_bytes()).as_str())
+        );
+
+        for (name, expected_mime) in [
+            ("anim.gif", "image/gif"),
+            ("modern.webp", "image/webp"),
+            ("bitmap.bmp", "image/bmp"),
+            ("alt.jpeg", "image/jpeg"),
+        ] {
+            let sample = [1u8, 2, 3, 4];
+            std::fs::write(assets.join(name), sample).expect("write sample image");
+            let res = core
+                .file_read(&task_id, &format!("docs/示例 图片/{name}"))
+                .await
+                .expect("read sample image");
+            assert!(res.binary);
+            assert_eq!(res.mime_type.as_deref(), Some(expected_mime));
+            assert_eq!(res.data_base64.as_deref(), Some("AQIDBA=="));
+        }
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn file_read_skips_oversized_images_above_10_mib() {
+        let (_dir, ws_dir, core, task_id) = setup_task_workspace().await;
+        let big_path = ws_dir.join("huge.png");
+        let file = std::fs::File::create(&big_path).expect("create huge png");
+        file.set_len(MAX_IMAGE_PREVIEW_BYTES + 1)
+            .expect("set_len above 10 MiB");
+
+        let res = core
+            .file_read(&task_id, "huge.png")
+            .await
+            .expect("read oversized png");
+        assert!(res.binary);
+        assert_eq!(res.text, None);
+        assert_eq!(res.size, MAX_IMAGE_PREVIEW_BYTES + 1);
+        assert_eq!(res.data_base64, None);
+        assert_eq!(res.mime_type, None);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn file_read_preserves_text_directory_and_escape_behavior() {
+        let (dir, ws_dir, core, task_id) = setup_task_workspace().await;
+        let sub = ws_dir.join("docs");
+        std::fs::create_dir_all(&sub).expect("create docs dir");
+        std::fs::write(sub.join("guide.md"), "# 标题\n正文内容\n").expect("write md");
+        std::fs::write(sub.join("blob.bin"), [0x00, 0x01, 0x02, 0x03]).expect("write bin");
+        std::fs::write(dir.path().join("outside.png"), [0x89, 0x50, 0x4E, 0x47])
+            .expect("write outside");
+
+        let text = core
+            .file_read(&task_id, "docs/guide.md")
+            .await
+            .expect("read markdown");
+        assert!(!text.binary);
+        assert_eq!(text.text.as_deref(), Some("# 标题\n正文内容\n"));
+        assert_eq!(text.data_base64, None);
+        assert_eq!(text.mime_type, None);
+
+        let bin = core
+            .file_read(&task_id, "docs/blob.bin")
+            .await
+            .expect("read binary");
+        assert!(bin.binary);
+        assert_eq!(bin.text, None);
+        assert_eq!(bin.data_base64, None);
+        assert_eq!(bin.mime_type, None);
+
+        let dir_err = core
+            .file_read(&task_id, "docs")
+            .await
+            .expect_err("directory must fail");
+        assert_eq!(dir_err.code, BraidError::INVALID_PATH);
+
+        let escape_err = core
+            .file_read(&task_id, "../outside.png")
+            .await
+            .expect_err("escape must fail");
+        assert_eq!(escape_err.code, BraidError::INVALID_PATH);
+
+        let missing_err = core
+            .file_read(&task_id, "docs/missing.png")
+            .await
+            .expect_err("missing must fail");
+        assert_eq!(missing_err.code, BraidError::NOT_FOUND);
+
+        core.shutdown().await;
     }
 }

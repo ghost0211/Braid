@@ -141,3 +141,9 @@
 ## v1.11 · 2026-12-07 · WP-63（兼容追加）
 
 `TaskPatch` 末尾新增可选的 `approvalPolicy`，支持已有会话切换审批策略。省略或传入 `null` 时沿用已保存的策略。同步影响 `braid-core`、`braid-store`、生成的 TypeScript 类型与桌面 mock。沿用现有 SQLite 列。
+
+## v1.12 · 2026-12-08 · WP-43（兼容追加）
+
+- **动机**：支持右面板产物预览（Artifacts Panel）直接展示任务生成或引用的图片文件（≤ 10 MiB），避免新增独立 IPC 命令。
+- **变更内容**：在 `FileReadResult` 末尾兼容追加可选可空字段 `dataBase64?: string | null`（Rust `data_base64: Option<String>`）与 `mimeType?: string | null`（Rust `mime_type: Option<String>`），缺省反序列化为 `None`、为 `None` 时序列化省略。
+- **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`（`diff.rs`）、`braid-git`（`ssh.rs`）与前端桌面端 mock（`mock.ts`）及 `features/artifacts`。均为向后兼容追加，不影响存量文本/二进制文件读取语义。
