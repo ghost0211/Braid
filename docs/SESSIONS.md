@@ -25,7 +25,7 @@
 | M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
-| M4 / W7 | 1 | WP-51 | `v0.1.0-alpha.6` 后收尾（E2E 自动化回归、Vite 按需拆包、核心性能与并发退出优化、`docs/perf.md` 与正式版检查清单；macOS 暂缓） |
+| M4 / W7 | 2 | WP-51、WP-68 | `v0.1.0-alpha.6` 后双路并行零冲突：WP-51（E2E 回归、Vite 按需拆包、核心性能与并发退出、`docs/perf.md` 与正式版清单）与 WP-68（源会话同步图片对齐修复、窗口获焦自动同步与 ACP 回放日志减负）；macOS 暂缓 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -87,6 +87,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-66 | `d:\proj\Braid-wp66` | `wp/66-composer-scroll-opencode-usage-sync` |
 | WP-67 | `d:\proj\Braid-wp67` | `wp/67-provider-models-refresh-and-pi-scope` |
 | WP-51 | `d:\proj\Braid-wp51` | `wp/51-e2e-perf` |
+| WP-68 | `d:\proj\Braid-wp68` | `wp/68-external-sync-align` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1403,4 +1404,28 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - Rust 并发关闭：将 SessionManager::shutdown_all 改为并发关闭所有活动会话（补单测验证 5 慢会话并发退出不线性叠加），并在 AppState::run_shutdown 中并发执行 pty.close_all() 与 core.shutdown()。
 - braid-git 千文件优化：分析并优化 crates/braid-git/src/git.rs 中 snapshot + diff_summary 在 Windows 下 1000 文件修改的耗时，严守不改变用户 Git index 与 git status 的红线，记录优化前后实测对比到 docs/perf.md。
 - 正式版文档收尾：更新 docs/release.md，补齐 4 个本地 Provider（agy/codex/opencode/pi）+ SSH 说明、NSIS 卸载默认保留 %APPDATA%\Braid 数据目录核验说明，以及 v0.1.0 正式版发布检查清单。
+```
+
+### WP-68 源会话同步对齐修复、窗口获焦自动刷新与回放日志减负（工作区 `d:\proj\Braid-wp68`）
+
+```text
+你负责 Braid 项目的工作包 WP-68（源会话同步对齐修复、窗口获焦自动同步与 ACP 历史回放日志减负）。
+当前工作区是该工作包专用的 git worktree，分支 wp/68-external-sync-align，已基于最新 main（v0.1.0-alpha.6），零契约变更、零新增依赖，与正在并行的 WP-51 严格文件隔离。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-68-external-sync-align.md。
+2. 查看关键文件：crates/braid-core/src/{lib.rs, session.rs}（仅 sync_external_history 与 sync_turns）、crates/braid-acp/src/{raw_log.rs, pool.rs, provider.rs}、apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更、零新增 Cargo / npm 依赖。
+- 与 WP-51 并行隔离红线：严禁修改 crates/braid-core/src/session.rs 中的 shutdown_all 及底部 #[cfg(test)] 模块（同步对齐单测写入新建的 crates/braid-core/src/sync_align.rs，端到端集成测试写入新建的 crates/braid-core/tests/sync_external.rs）；严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/**、apps/desktop/vite.config.ts、apps/desktop/src/app/AppShell.tsx、apps/desktop/src-tauri/**、crates/braid-git/**、package.json、e2e/**、scripts/**、docs/{perf.md, release.md, STATUS.md}。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（覆盖带图轮次对齐、Codex [图片附件] 占位、纯图片轮次、窗口获焦冷却触发、noop 日志不写临时目录），运行 pnpm check 全绿，写 docs/handoff/WP-68.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 实机复现根因：Antigravity（agy acp session/load）回放历史时全部 user_message_chunk 只返回文本、不返回图片块，导致用户在 Braid 发过一次带截图消息后，原 session.rs 的 local.images == source.images 直接报 CONFLICT 卡死整条会话同步。
+- 对齐模块抽离：将 SyncTurn、sync_turns 与新对齐逻辑放到独立模块 crates/braid-core/src/sync_align.rs；当仅本地有图而源端无图且文本/回复归一化一致（含 Codex [图片附件] 与纯图片轮次）时放行，同时保留两侧有图不一致、仅源端有图、分叉历史与歧义匹配的严格 CONFLICT 拦截，并支持源端头部截断/偏移时的唯一滑动窗口安全锚点。
+- 前端自动同步：在 ConversationHeader.tsx 保留切入导入会话自动同步的同时，补充监听 window focus 与 document visibilitychange（visible），复用 30 秒冷却与 sourceChecks 并发去重自动静默检查，失败时仅 console.warn 不刷屏 toast。
+- ACP 回放日志减负：为 RawLogRouter 增加 noop()，让 history_spec() 默认不向 %TEMP%\braid-acp-history\ 落盘数十 MB 临时日志（设 BRAID_ACP_HISTORY_LOG=1 时仍可按需开启排障）。
 ```
