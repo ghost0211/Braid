@@ -56,7 +56,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Markdown } from "../../components/markdown";
+import { Markdown } from "../../components/markdown/LazyMarkdown";
 import {
   Button,
   Dialog,

@@ -1917,15 +1917,16 @@ impl SessionManager {
                 id.clone()
             })
             .collect();
-        for task_id in starting {
-            let _ = self.cancel(&task_id).await;
-        }
+        // Cancellation can close a session installed by a pending start.
+        // Let it finish before draining the remaining live sessions.
+        futures::future::join_all(starting.iter().map(|task_id| self.cancel(task_id))).await;
         let live: Vec<(TaskId, Arc<dyn ProviderSession>)> = self.sessions.write().drain().collect();
-        for (task_id, session) in live {
+        futures::future::join_all(live.into_iter().map(|(task_id, session)| async move {
             if let Err(err) = session.shutdown().await {
                 warn!(task_id = %task_id, error = %err, "Failed to shut down provider session");
             }
-        }
+        }))
+        .await;
     }
 
     async fn start_new_task_session_and_prompt(
@@ -2636,6 +2637,8 @@ enum FallbackReason {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
     use async_trait::async_trait;
     use braid_protocol::{
@@ -2657,6 +2660,7 @@ mod tests {
         external_events: Mutex<Vec<(Option<TurnId>, TaskEvent)>>,
         emit_prompts: bool,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
+        shutdown_delay: Duration,
     }
 
     struct ControlledSession {
@@ -2664,6 +2668,7 @@ mod tests {
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
         sink: Option<EventSink>,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
+        shutdown_delay: Duration,
     }
 
     #[async_trait]
@@ -2749,6 +2754,7 @@ mod tests {
                 prompts: self.prompts.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
+                shutdown_delay: self.shutdown_delay,
             }))
         }
 
@@ -2765,6 +2771,7 @@ mod tests {
                 prompts: self.prompts.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
+                shutdown_delay: self.shutdown_delay,
             }))
         }
     }
@@ -2818,6 +2825,9 @@ mod tests {
         }
 
         async fn shutdown(&self) -> Result<()> {
+            if !self.shutdown_delay.is_zero() {
+                tokio::time::sleep(self.shutdown_delay).await;
+            }
             self.shutdowns
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
@@ -2893,6 +2903,32 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_five_slow_sessions_concurrently() {
+        let (_dir, core, _, workspace_id) = setup_test_core().await;
+        let delay = Duration::from_millis(300);
+        let provider = Arc::new(ControlledProvider {
+            name: Some("slow"),
+            shutdown_delay: delay,
+            ..Default::default()
+        });
+        core.register_provider(provider.clone());
+        for _ in 0..5 {
+            let task = create_edit_task(&core, workspace_id.clone(), "slow").await;
+            assert!(task.provider_session_id.is_some());
+        }
+        assert_eq!(provider.sinks.lock().len(), 5);
+        let started = Instant::now();
+        core.shutdown().await;
+        let elapsed = started.elapsed();
+        println!(
+            "Five sessions with {delay:?} shutdown delays: {:.3} ms",
+            elapsed.as_secs_f64() * 1000.0
+        );
+        assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 5);
+        assert!(elapsed < delay * 3, "shutdown took {elapsed:?}");
     }
 
     #[tokio::test]

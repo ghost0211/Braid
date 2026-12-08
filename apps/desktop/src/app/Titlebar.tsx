@@ -17,7 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DropdownMenu, IconButton, toast } from "../components/ui";
-import { openImportSessions } from "../features/import-sessions/ImportSessionsDialog";
+import { openImportSessions } from "../features/import-sessions/import-sessions-state";
 import { useUpdaterStore } from "../features/updater";
 import { api, isMockApi } from "../lib/ipc";
 import { useApprovalsStore } from "../stores/approvals";

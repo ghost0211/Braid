@@ -1,1 +1,2 @@
-export { BoardView, isTaskRunning } from "./BoardView";
+export { BoardView } from "./BoardView";
+export { isTaskRunning } from "./task-status";

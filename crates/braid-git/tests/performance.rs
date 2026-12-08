@@ -1,16 +1,13 @@
 mod common;
 
-use std::{
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::{path::Path, time::Instant};
 
 use braid_git::DiffTarget;
 use common::TestRepo;
 
 #[tokio::test]
 #[ignore = "hardware-dependent benchmark; run explicitly with --ignored --nocapture"]
-async fn thousand_file_changes_snapshot_and_diff_under_two_seconds() {
+async fn thousand_file_changes_snapshot_and_diff() {
     let repo = TestRepo::new_in(
         "performance repo with spaces",
         Path::new(env!("CARGO_TARGET_TMPDIR")),
@@ -31,6 +28,8 @@ async fn thousand_file_changes_snapshot_and_diff_under_two_seconds() {
         );
     }
 
+    let status = repo.raw_status();
+    let index = repo.index_state();
     let started = Instant::now();
     let end = repo.git.snapshot(&repo.path).await.unwrap();
     let snapshot_elapsed = started.elapsed();
@@ -47,8 +46,6 @@ async fn thousand_file_changes_snapshot_and_diff_under_two_seconds() {
     );
 
     assert_eq!(changes.len(), 1000);
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "snapshot + diff_summary took {elapsed:?}"
-    );
+    assert_eq!(repo.index_state(), index);
+    assert_eq!(repo.raw_status(), status);
 }

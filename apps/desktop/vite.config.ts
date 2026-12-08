@@ -11,6 +11,22 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  build: {
+    manifest: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /node_modules[/](?:react|react-dom|scheduler)[/]/,
+            },
+            { name: "terminal", test: /node_modules[/]@xterm[/]/ },
+          ],
+        },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
   },

@@ -960,18 +960,19 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   function waitDelay(
     delayMs: number,
     control: ActiveTurnControl,
+    yieldToBrowser = false,
   ): Promise<"proceed" | "cancelled" | "aborted"> {
     if (control.aborted) {
       return Promise.resolve("aborted");
     }
-    if (delayMs <= 0) {
+    if (delayMs <= 0 && !yieldToBrowser) {
       return Promise.resolve("proceed");
     }
     if (control.cancelled) {
       return Promise.resolve("cancelled");
     }
     const scaledMs = delayMs / speed;
-    if (scaledMs <= 0.5) {
+    if (scaledMs <= 0.5 && !yieldToBrowser) {
       return Promise.resolve("proceed");
     }
     return new Promise((resolve) => {
@@ -1089,6 +1090,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       emitTaskUpdated(task);
     };
 
+    let immediateEvents = 0;
     try {
       for (const step of steps) {
         if (!conditionMatches(step.when, decisions, requestOptions)) {
@@ -1096,7 +1098,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         }
 
         if (step.kind === "event") {
-          const outcome = await waitDelay(step.delayMs, control);
+          // Keep long zero-delay recordings responsive and allow React to
+          // render between batches while preserving fixture order.
+          immediateEvents = step.delayMs === 0 ? immediateEvents + 1 : 0;
+          const yieldToBrowser = immediateEvents >= 16;
+          if (yieldToBrowser) immediateEvents = 0;
+          const outcome = await waitDelay(
+            step.delayMs,
+            control,
+            yieldToBrowser,
+          );
           if (outcome === "aborted") {
             return;
           }

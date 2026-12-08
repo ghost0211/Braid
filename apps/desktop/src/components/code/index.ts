@@ -1,9 +1,3 @@
-export { CodeViewer, type CodeViewerProps } from "./CodeViewer";
-export { type DiffMode, DiffViewer, type DiffViewerProps } from "./DiffViewer";
-export { loadLanguageForPath, matchLanguageForPath } from "./language";
-export {
-  createCodeTheme,
-  type ResolvedCodeTheme,
-  readDocumentTheme,
-  useResolvedCodeTheme,
-} from "./theme";
+export type { CodeViewerProps } from "./CodeViewer";
+export type { DiffMode, DiffViewerProps } from "./DiffViewer";
+export { CodeViewer, DiffViewer } from "./lazy-viewers";

@@ -1,9 +1,4 @@
-import type {
-  BoardViewMode,
-  PendingApproval,
-  Task,
-  TaskStatus,
-} from "@braid/protocol-ts";
+import type { BoardViewMode, PendingApproval, Task } from "@braid/protocol-ts";
 import { Columns3, List, RotateCw, Square } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -19,6 +14,7 @@ import {
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { ApprovalCard } from "../approvals";
+import { isTaskRunning } from "./task-status";
 import "./board.css";
 
 const columns = [
@@ -30,10 +26,6 @@ const columns = [
 ] as const;
 
 type Column = (typeof columns)[number];
-
-export function isTaskRunning(status: TaskStatus) {
-  return status === "starting" || status === "running";
-}
 
 function columnFor(task: Task): Column["id"] {
   if (isTaskRunning(task.status)) return "running";
