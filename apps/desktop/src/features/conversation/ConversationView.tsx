@@ -2151,7 +2151,9 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
       unseenBaseRef.current = transcript?.lastSeq ?? 0;
       setFollowing(false);
       setUnseen(0);
-      setJumpedTurn(turnId);
+      setJumpedTurn(
+        turnId ?? turns[findActiveTurnIndex(turns, index)]?.itemId ?? null,
+      );
       virtualizer.scrollToIndex(index, { align: "start" });
       jumpFrame.current = requestAnimationFrame(() => {
         // Mounted rows have now been measured by the virtualizer.
@@ -2179,7 +2181,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
         });
       });
     },
-    [activeTaskId, transcript?.lastSeq, virtualizer],
+    [activeTaskId, transcript?.lastSeq, turns, virtualizer],
   );
 
   useLayoutEffect(() => {

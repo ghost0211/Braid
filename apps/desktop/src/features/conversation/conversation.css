@@ -311,11 +311,18 @@
   place-items: center;
   width: 16px;
   height: 9px;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
 }
 
 .turn-timeline-node[data-kind="dayPill"] {
-  height: 16px;
+  height: 18px;
+  color: var(--text-tertiary);
+}
+
+.turn-timeline-node[data-kind="dayPill"] + .turn-timeline-node[data-kind="dot"],
+.turn-timeline-node[data-kind="dot"]
+  + .turn-timeline-node[data-kind="dayPill"] {
+  margin-top: 3px;
 }
 
 .turn-timeline-node > span {
@@ -323,25 +330,37 @@
   height: 5px;
   border-radius: 999px;
   background: currentColor;
-  opacity: 0.62;
-  transition:
-    opacity var(--motion-fast),
-    transform var(--motion-fast);
 }
 
 .turn-timeline-node[data-kind="dayPill"] > span {
-  width: 4px;
+  width: 3px;
   height: 12px;
 }
 
 .turn-timeline-node:is(:hover, :focus-visible, [aria-expanded="true"]) > span {
-  opacity: 1;
-  transform: scale(1.15);
+  background: var(--text-primary);
+  transform: scale(1.12);
 }
 
 .turn-timeline-node[aria-current="location"] > span {
-  background: var(--text-primary);
-  opacity: 1;
+  background: var(--accent);
+  transform: scale(1.3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .turn-timeline-node > span {
+    animation: turn-timeline-node-in 160ms ease-out;
+    transition:
+      background-color 160ms ease-out,
+      transform 160ms ease-out;
+  }
+}
+
+@keyframes turn-timeline-node-in {
+  from {
+    opacity: 0.45;
+    scale: 0.85;
+  }
 }
 
 .turn-timeline-node:focus-visible {

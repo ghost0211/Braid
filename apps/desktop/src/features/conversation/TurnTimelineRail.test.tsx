@@ -21,10 +21,12 @@ import {
 import { useUiStore } from "../../stores/ui";
 import { ConversationView } from "./ConversationView";
 import { buildConversationRows } from "./rows";
+import { TurnTimelineRail } from "./TurnTimelineRail";
 import {
+  buildTurnTimelineGroups,
   extractTurnAnchors,
   findActiveTurnIndex,
-  groupTurnTimeline,
+  flattenTurnTimeline,
 } from "./turn-timeline";
 
 const virtual = vi.hoisted(() => ({ jump: vi.fn(), firstVisible: 0 }));
@@ -66,18 +68,21 @@ const task: Task = {
   lastEventSeq: 0,
 };
 
-function conversation(now: Date, count = 5) {
+function conversation(now: Date, dayCounts = [2, 3, 4]) {
   const events: TaskEventEnvelope[] = [];
-  for (let index = 0; index < count; index += 1) {
+  const timestamps = dayCounts.flatMap((count, day) =>
+    Array.from({ length: count }, (_, turn) =>
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() - (dayCounts.length - 1 - day),
+        9,
+        14 + turn,
+      ).getTime(),
+    ),
+  );
+  for (const [index, ts] of timestamps.entries()) {
     const turnId = `turn-${index + 1}`;
-    const day = index === 0 ? 2 : index < 3 ? 1 : 0;
-    const ts = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() - day,
-      index < 5 ? 9 + index : 14,
-      index < 5 ? 14 : index,
-    ).getTime();
     const add = (event: TaskEvent) =>
       events.push({
         taskId: task.id,
@@ -122,11 +127,91 @@ function conversation(now: Date, count = 5) {
   return applySequentialEvents(createTranscriptState(task.id), events);
 }
 
-test("renders 44 recent turn dots alongside collapsed older days", () => {
-  renderConversation(47);
-  const rail = screen.getByRole("navigation", { name: "对话轮次快速跳转" });
-  expect(rail.querySelectorAll('[data-kind="dot"]')).toHaveLength(44);
-  expect(rail.querySelectorAll('[data-kind="dayPill"]')).toHaveLength(2);
+function timeline() {
+  return screen.getByRole("navigation", { name: "对话轮次快速跳转" });
+}
+
+function expectAccordion(
+  before: number,
+  dots: number,
+  after: number,
+  active: number,
+) {
+  const rail = timeline();
+  expect(
+    Array.from(rail.querySelectorAll(".turn-timeline-node"), (node) =>
+      node.getAttribute("data-kind"),
+    ),
+  ).toEqual([
+    ...Array(before).fill("dayPill"),
+    ...Array(dots).fill("dot"),
+    ...Array(after).fill("dayPill"),
+  ]);
+  expect(
+    rail.querySelector('[aria-current="location"]')?.getAttribute("aria-label"),
+  ).toBe(`跳转到第 ${active} 轮`);
+}
+
+test("opens today by default and jumps to the first turn when clicking yesterday, the day before, and today", () => {
+  const { transcript } = renderConversation();
+  const turns = extractTurnAnchors(buildConversationRows(transcript.items));
+  const rail = within(timeline());
+  expectAccordion(2, 4, 0, 9);
+
+  const yesterday = rail.getByRole("button", { name: "昨天 · 3 轮" });
+  fireEvent.mouseEnter(yesterday);
+  expect(rail.getByRole("region", { name: "昨天的对话轮次" })).toBeTruthy();
+  fireEvent.click(yesterday, { detail: 1, clientX: 24, clientY: 80 });
+  expectAccordion(1, 3, 1, 3);
+  const firstYesterdayDot = rail.getByRole("button", { name: "跳转到第 3 轮" });
+  fireEvent.mouseEnter(firstYesterdayDot, { clientX: 24, clientY: 80 });
+  expect(rail.queryByRole("region")).toBeNull();
+  fireEvent.mouseMove(firstYesterdayDot, { clientX: 25, clientY: 80 });
+  expect(rail.getByRole("tooltip")).toBeTruthy();
+  expect(virtual.jump).toHaveBeenLastCalledWith(turns[2].rowIndex, {
+    align: "start",
+  });
+
+  fireEvent.click(rail.getByRole("button", { name: /周. · 2 轮$/ }), {
+    detail: 1,
+  });
+  expectAccordion(0, 2, 2, 1);
+  expect(virtual.jump).toHaveBeenLastCalledWith(turns[0].rowIndex, {
+    align: "start",
+  });
+
+  fireEvent.click(rail.getByRole("button", { name: "今天 · 4 轮" }), {
+    detail: 1,
+  });
+  expectAccordion(2, 4, 0, 6);
+  expect(virtual.jump).toHaveBeenLastCalledWith(turns[5].rowIndex, {
+    align: "start",
+  });
+});
+
+test("splits a 63-turn day into groups of 20, keeps the latest group open, and switches to earlier groups", () => {
+  const { transcript } = renderConversation([63]);
+  const turns = extractTurnAnchors(buildConversationRows(transcript.items));
+  const rail = within(timeline());
+  expectAccordion(3, 3, 0, 63);
+  fireEvent.click(
+    rail.getByRole("button", { name: "今天 · 第 21–40 轮 · 20 轮" }),
+    { detail: 1 },
+  );
+  expectAccordion(1, 20, 2, 21);
+  expect(virtual.jump).toHaveBeenLastCalledWith(turns[20].rowIndex, {
+    align: "start",
+  });
+  expect(
+    rail.getByRole("button", { name: "今天 · 第 61–63 轮 · 3 轮" }),
+  ).toBeTruthy();
+
+  fireEvent.click(
+    rail.getByRole("button", { name: "今天 · 第 1–20 轮 · 20 轮" }),
+    { detail: 1 },
+  );
+  expectAccordion(0, 20, 3, 1);
+  expect(virtual.jump).toHaveBeenLastCalledWith(0, { align: "start" });
 });
 
 test("waits for transcript readiness, expands the searched step and jumps again in the same chat", async () => {
@@ -136,6 +221,7 @@ test("waits for transcript readiness, expands the searched step and jumps again 
   };
   const reasoning = transcript.items.find(({ kind }) => kind === "reasoning");
   const agent = transcript.items.find(({ kind }) => kind === "agent");
+  const yesterday = transcript.items.filter(({ kind }) => kind === "agent")[2];
   if (!reasoning?.firstSeq || !agent?.firstSeq)
     throw new Error("Missing folded search fixtures");
   act(() =>
@@ -162,6 +248,7 @@ test("waits for transcript readiness, expands the searched step and jumps again 
     expect(useUiStore.getState().pendingScrollTarget).toBeNull();
   });
   expect(virtual.jump).toHaveBeenCalledWith(1, { align: "start" });
+  expectAccordion(0, 2, 2, 1);
 
   jump(agent.firstSeq);
   await waitFor(() => {
@@ -170,10 +257,13 @@ test("waits for transcript readiness, expands the searched step and jumps again 
     ).toContain("回复 1");
   });
   expect(virtual.jump).toHaveBeenLastCalledWith(2, { align: "start" });
+
+  jump(yesterday.seq);
+  expectAccordion(1, 3, 1, 3);
 });
 
-function renderConversation(count = 5) {
-  const transcript = conversation(new Date(), count);
+function renderConversation(dayCounts?: number[]) {
+  const transcript = conversation(new Date(), dayCounts);
   useTasksStore
     .getState()
     .upsert({ ...task, lastEventSeq: transcript.lastSeq });
@@ -181,17 +271,19 @@ function renderConversation(count = 5) {
     tasks: { [task.id]: { ...transcript, ready: true } },
   });
   useUiStore.setState({ selectedTaskId: task.id, view: "main" });
-  const view = render(
+  const content = () => (
     <TooltipProvider>
       <ConversationView taskId={task.id} />
       <ToastViewport />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { ...view, transcript };
+  const view = render(content());
+  return { ...view, transcript, refresh: () => view.rerender(content()) };
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   virtual.firstVisible = 0;
@@ -204,59 +296,87 @@ afterEach(() => {
 
 test("extracts virtual row anchors, groups local days including across a year, and finds active turns", () => {
   const now = new Date(2026, 0, 2, 15);
-  const rows = buildConversationRows(conversation(now).items);
+  const rows = buildConversationRows(conversation(now, [1, 2, 2]).items);
   const turns = extractTurnAnchors(rows);
   expect(turns.map(({ turnNumber }) => turnNumber)).toEqual([1, 2, 3, 4, 5]);
   expect(turns[1]).toMatchObject({
     userText: "提问 2",
     agentPreview: "回复 2 资料",
   });
-  expect(groupTurnTimeline(turns.slice(0, 1), now.getTime())).toEqual([]);
-  expect(groupTurnTimeline(turns, now.getTime())).toMatchObject([
+  expect(buildTurnTimelineGroups(turns.slice(0, 1), now.getTime())).toEqual([]);
+  const groups = buildTurnTimelineGroups(turns, now.getTime());
+  expect(groups.map(({ title }) => title)).toEqual([
+    "2025年12月31日周三",
+    "昨天",
+    "今天",
+  ]);
+  const nodes = flattenTurnTimeline(groups);
+  expect(nodes).toMatchObject([
     {
       kind: "dayPill",
-      key: "2025-12-31",
+      key: "2025-12-31#0",
       title: "2025年12月31日周三",
       timeRange: "09:14 – 09:14",
       turns: [turns[0]],
     },
-    { kind: "dayPill", key: "2026-01-01", turns: [turns[1], turns[2]] },
-    { kind: "dot", turn: turns[3] },
-    { kind: "dot", turn: turns[4] },
+    { kind: "dayPill", key: "2026-01-01#0", turns: [turns[1], turns[2]] },
+    { kind: "dot", turn: turns[3], groupKey: "2026-01-02#0" },
+    { kind: "dot", turn: turns[4], groupKey: "2026-01-02#0" },
   ]);
+  expect(flattenTurnTimeline(groups, "missing")).toEqual(nodes);
   expect(findActiveTurnIndex([], 0)).toBe(-1);
   expect(findActiveTurnIndex(turns, turns[1].rowIndex - 1)).toBe(0);
   expect(findActiveTurnIndex(turns, turns[2].rowIndex + 1)).toBe(2);
   expect(findActiveTurnIndex(turns, 1000)).toBe(4);
 });
 
+test("sorts timestamp ties by turn number, keeps 20 turns together, and keeps keys stable when splitting", () => {
+  const now = new Date(2026, 0, 1, 15);
+  const turns = extractTurnAnchors(
+    buildConversationRows(conversation(now, [21, 1]).items),
+  );
+  const [first, second, ...rest] = turns;
+  const day = [{ ...second, ts: first.ts }, first, ...rest];
+  const unsplit = buildTurnTimelineGroups(day.slice(0, 20), now.getTime());
+  const split = buildTurnTimelineGroups(day, now.getTime());
+  expect(unsplit).toHaveLength(1);
+  expect(unsplit[0]).toMatchObject({ key: "2025-12-31#0", title: "昨天" });
+  expect(
+    split.map(({ key, title, turns }) => [key, title, turns.length]),
+  ).toEqual([
+    [unsplit[0].key, "昨天 · 第 1–20 轮", 20],
+    ["2025-12-31#1", "昨天 · 第 21 轮", 1],
+    ["2026-01-01#0", "今天", 1],
+  ]);
+  expect(split[0].turns.slice(0, 2)).toEqual([first, day[0]]);
+});
+
 test("hides navigation in a single-turn conversation", () => {
-  renderConversation(1);
+  renderConversation([1]);
   expect(
     screen.queryByRole("navigation", { name: "对话轮次快速跳转" }),
   ).toBeNull();
 });
 
-test("previews today, bridges into a day list, and corrects the jump after density changes", async () => {
+test("previews a turn, bridges into yesterday's list, and jumps to the selected turn after a density change", async () => {
   const { transcript } = renderConversation();
-  const nav = within(
-    screen.getByRole("navigation", { name: "对话轮次快速跳转" }),
-  );
-  const dot = nav.getByRole("button", { name: "跳转到第 4 轮" });
+  const nav = within(timeline());
+  const dot = nav.getByRole("button", { name: "跳转到第 6 轮" });
   const compact = extractTurnAnchors(
     buildConversationRows(transcript.items, "compact"),
   );
   fireEvent.mouseEnter(dot);
   const preview = within(nav.getByRole("tooltip"));
-  expect(preview.getByText("提问 4")).toBeTruthy();
-  expect(preview.getByText("回复 4 资料")).toBeTruthy();
-  expect(preview.getByText("第 4 / 5 轮")).toBeTruthy();
+  expect(preview.getByText("提问 6")).toBeTruthy();
+  expect(preview.getByText("回复 6 资料")).toBeTruthy();
+  expect(preview.getByText("第 6 / 9 轮")).toBeTruthy();
+  expect(preview.getByText("09:14")).toBeTruthy();
   fireEvent.click(dot);
   expect(dot.getAttribute("aria-current")).toBe("location");
   await waitFor(() => expect(virtual.jump).toHaveBeenCalledTimes(2));
   expect(virtual.jump.mock.calls).toEqual([
-    [compact[3].rowIndex, { align: "start" }],
-    [compact[3].rowIndex, { align: "start" }],
+    [compact[5].rowIndex, { align: "start" }],
+    [compact[5].rowIndex, { align: "start" }],
   ]);
 
   act(() =>
@@ -267,36 +387,97 @@ test("previews today, bridges into a day list, and corrects the jump after densi
   const detailed = extractTurnAnchors(
     buildConversationRows(transcript.items, "detailed"),
   );
-  expect(detailed[2].rowIndex).not.toBe(compact[2].rowIndex);
-  const pill = nav.getByRole("button", { name: /· 2 轮/ });
+  expect(detailed[3].rowIndex).not.toBe(compact[3].rowIndex);
+  const pill = nav.getByRole("button", { name: "昨天 · 3 轮" });
   fireEvent.mouseEnter(pill);
-  const day = nav.getByRole("region", { name: /的对话轮次/ });
-  expect(within(day).getByText("10:14 – 11:14 · 2 轮")).toBeTruthy();
+  const day = nav.getByRole("region", { name: "昨天的对话轮次" });
+  expect(within(day).getByText("09:14 – 09:16 · 3 轮")).toBeTruthy();
   fireEvent.mouseLeave(pill);
   fireEvent.mouseEnter(day);
   await act(() => new Promise((resolve) => setTimeout(resolve, 170)));
-  fireEvent.click(within(day).getByRole("button", { name: "11:14 提问 3" }));
+  fireEvent.click(within(day).getByRole("button", { name: "09:15 提问 4" }), {
+    detail: 1,
+  });
   expect(nav.queryByRole("region")).toBeNull();
-  expect(pill.getAttribute("aria-current")).toBe("location");
+  expectAccordion(1, 3, 1, 4);
   await waitFor(() => expect(virtual.jump).toHaveBeenCalledTimes(4));
-  expect(virtual.jump).toHaveBeenLastCalledWith(detailed[2].rowIndex, {
+  expect(virtual.jump).toHaveBeenLastCalledWith(detailed[3].rowIndex, {
     align: "start",
   });
-  fireEvent.focus(pill);
-  expect(pill.getAttribute("aria-expanded")).toBe("true");
-  fireEvent.keyDown(pill, { key: "Escape" });
-  expect(pill.getAttribute("aria-expanded")).toBe("false");
+});
 
+test("tracks the visible group as the conversation scrolls and reopens today when returning to the bottom", () => {
+  const { transcript, refresh } = renderConversation();
+  const turns = extractTurnAnchors(buildConversationRows(transcript.items));
   const scroll = screen.getByTestId("conversation-scroll");
   Object.defineProperty(scroll, "scrollHeight", { value: 2000 });
-  await act(
-    () =>
-      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  const scrollToTurn = (turnNumber: number, top: number) => {
+    virtual.firstVisible = turns[turnNumber - 1].rowIndex;
+    scroll.scrollTop = top;
+    fireEvent.scroll(scroll);
+    refresh();
+  };
+  scrollToTurn(4, 800);
+  expectAccordion(1, 3, 1, 4);
+  scrollToTurn(2, 200);
+  expectAccordion(0, 2, 2, 2);
+  fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+  expectAccordion(2, 4, 0, 9);
+});
+
+test("hands focus to the new dot on keyboard activation and follows subsequent active-turn changes", () => {
+  const turns = extractTurnAnchors(
+    buildConversationRows(conversation(new Date()).items),
   );
-  virtual.firstVisible = detailed[3].rowIndex;
-  scroll.scrollTop = 200;
-  fireEvent.scroll(scroll);
-  expect(dot.getAttribute("aria-current")).toBe("location");
+  const onJump = vi.fn();
+  const { rerender } = render(
+    <TurnTimelineRail turns={turns} activeTurnNumber={9} onJump={onJump} />,
+  );
+  const rail = within(timeline());
+  const yesterday = rail.getByRole("button", { name: "昨天 · 3 轮" });
+  act(() => yesterday.focus());
+  expect(yesterday.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.keyDown(yesterday, { key: "ArrowRight" });
+  const firstPreview = rail.getByRole("button", { name: "09:14 提问 3" });
+  expect(document.activeElement).toBe(firstPreview);
+  fireEvent.keyDown(firstPreview, { key: "Escape" });
+  expect(document.activeElement).toBe(yesterday);
+  expect(yesterday.getAttribute("aria-expanded")).toBe("false");
+
+  fireEvent.click(yesterday, { detail: 0 });
+  expect(onJump).toHaveBeenCalledExactlyOnceWith(turns[2]);
+  expectAccordion(1, 3, 1, 3);
+  expect(document.activeElement).toBe(
+    rail.getByRole("button", { name: "跳转到第 3 轮" }),
+  );
+  expect(rail.queryByRole("region")).toBeNull();
+
+  rerender(
+    <TurnTimelineRail turns={turns} activeTurnNumber={2} onJump={onJump} />,
+  );
+  expectAccordion(0, 2, 2, 2);
+  rerender(
+    <TurnTimelineRail turns={turns} activeTurnNumber={9} onJump={onJump} />,
+  );
+  expectAccordion(2, 4, 0, 9);
+});
+
+test("refreshes local day labels at midnight without changing the expanded group", () => {
+  const now = new Date(2026, 11, 8, 23, 59, 59, 900);
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  const turns = extractTurnAnchors(
+    buildConversationRows(conversation(now).items),
+  );
+  render(
+    <TurnTimelineRail turns={turns} activeTurnNumber={4} onJump={vi.fn()} />,
+  );
+  const rail = within(timeline());
+  expect(rail.getByRole("button", { name: "今天 · 4 轮" })).toBeTruthy();
+  expectAccordion(1, 3, 1, 4);
+  act(() => vi.advanceTimersByTime(100));
+  expect(rail.getByRole("button", { name: "昨天 · 4 轮" })).toBeTruthy();
+  expectAccordion(1, 3, 1, 4);
 });
 
 test("copies the prompt and raw Markdown and forks at the completed reply sequence", async () => {
@@ -310,7 +491,7 @@ test("copies the prompt and raw Markdown and forks at the completed reply sequen
     value: { writeText },
   });
   try {
-    const { transcript } = renderConversation(1);
+    const { transcript } = renderConversation([1]);
     const forked = {
       ...task,
       id: "new-branch",

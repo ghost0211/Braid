@@ -10,16 +10,18 @@ export interface TurnAnchor {
   agentPreview: string;
 }
 
-export type TurnTimelineNode =
-  | { kind: "dot"; key: string; turn: TurnAnchor }
-  | {
-      kind: "dayPill";
-      key: string;
-      turns: TurnAnchor[];
-      title: string;
-      timeRange: string;
-    };
+export interface TurnTimelineGroup {
+  key: string;
+  title: string;
+  timeRange: string;
+  turns: TurnAnchor[];
+}
 
+export type TurnTimelineNode =
+  | { kind: "dot"; key: string; groupKey: string; turn: TurnAnchor }
+  | ({ kind: "dayPill" } & TurnTimelineGroup);
+
+const MAX_GROUP_TURNS = 20;
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
   minute: "2-digit",
@@ -88,42 +90,67 @@ function localDayKey(date: Date): string {
     .join("-");
 }
 
-/** Groups days before today and gives each recent prompt its own node. */
-export function groupTurnTimeline(
+/** Sorts turns into local calendar days and splits long days into groups. */
+export function buildTurnTimelineGroups(
   turns: readonly TurnAnchor[],
   nowMs = Date.now(),
-): TurnTimelineNode[] {
+): TurnTimelineGroup[] {
   if (turns.length < 2) return [];
   const now = new Date(nowMs);
   const today = localDayKey(now);
+  const previousDay = new Date(nowMs);
+  previousDay.setDate(previousDay.getDate() - 1);
+  const yesterday = localDayKey(previousDay);
   const days = new Map<string, TurnAnchor[]>();
-  const dots: TurnTimelineNode[] = [];
-  for (const turn of [...turns].sort((a, b) => a.ts - b.ts)) {
+  for (const turn of [...turns].sort(
+    (a, b) => a.ts - b.ts || a.turnNumber - b.turnNumber,
+  )) {
     const key = localDayKey(new Date(turn.ts));
-    if (key >= today) {
-      dots.push({ kind: "dot", key: turn.itemId, turn });
-    } else {
-      const day = days.get(key);
-      if (day) day.push(turn);
-      else days.set(key, [turn]);
-    }
+    const day = days.get(key);
+    if (day) day.push(turn);
+    else days.set(key, [turn]);
   }
-  const pills = Array.from(days, ([key, turns]): TurnTimelineNode => {
-    const first = turns[0].ts;
-    const last = turns[turns.length - 1].ts;
-    const date = new Date(first);
+
+  const groups: TurnTimelineGroup[] = [];
+  for (const [key, day] of days) {
+    const date = new Date(day[0].ts);
     const year =
       date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}年`;
-    const title = `${year}${date.getMonth() + 1}月${date.getDate()}日${weekdayFormatter.format(date)}`;
-    return {
-      kind: "dayPill",
-      key,
-      turns,
-      title,
-      timeRange: `${formatTurnTime(first)} – ${formatTurnTime(last)}`,
-    };
-  });
-  return [...pills, ...dots];
+    const dateTitle = `${year}${date.getMonth() + 1}月${date.getDate()}日${weekdayFormatter.format(date)}`;
+    const title =
+      key === today ? "今天" : key === yesterday ? "昨天" : dateTitle;
+    for (let start = 0; start < day.length; start += MAX_GROUP_TURNS) {
+      const end = Math.min(start + MAX_GROUP_TURNS, day.length);
+      const range = end === start + 1 ? `${end}` : `${start + 1}–${end}`;
+      groups.push({
+        key: `${key}#${start / MAX_GROUP_TURNS}`,
+        title:
+          day.length > MAX_GROUP_TURNS ? `${title} · 第 ${range} 轮` : title,
+        timeRange: `${formatTurnTime(day[start].ts)} – ${formatTurnTime(day[end - 1].ts)}`,
+        turns: day.slice(start, end),
+      });
+    }
+  }
+  return groups;
+}
+
+/** Expands one group into turn dots and leaves the other groups as pills. */
+export function flattenTurnTimeline(
+  groups: readonly TurnTimelineGroup[],
+  expandedGroupKey?: string,
+): TurnTimelineNode[] {
+  const expandedGroup =
+    groups.find(({ key }) => key === expandedGroupKey) ?? groups.at(-1);
+  return groups.flatMap<TurnTimelineNode>((group) =>
+    group === expandedGroup
+      ? group.turns.map((turn) => ({
+          kind: "dot",
+          key: turn.itemId,
+          groupKey: group.key,
+          turn,
+        }))
+      : [{ kind: "dayPill", ...group }],
+  );
 }
 
 /** Returns the zero-based turn at the first visible row, or -1 for empty history. */
