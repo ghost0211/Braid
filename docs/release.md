@@ -148,9 +148,9 @@ $env:BRAID_DATA_DIR = "$env:TEMP\braid-release-smoke"
 
 Release 构建默认行为核验要点：
 
-- `apps/desktop/src-tauri/src/state.rs` 的 `should_register_mock` 在 Release 构建（`cfg!(debug_assertions) == false`）下默认返回 `false`，仅注册真实 Provider（`agy`、`codex`），不会泄漏 `mock` Provider。
+- `apps/desktop/src-tauri/src/state.rs` 的 `should_register_mock` 在 Release 构建（`cfg!(debug_assertions) == false`）下默认返回 `false`，默认注册 `agy`、`codex`、`opencode` 与 `pi`，以及已配置的 SSH Provider。
 - 仅在显式设置 `BRAID_ENABLE_MOCK=1` 或数据库 `provider_configs.mock.enabled = true` 时才启用 `mock`（测试调试用）。
-- 检查 `$env:BRAID_DATA_DIR\logs\braid-*.log` 中 `Braid desktop state initialized` 的 `providers` 字段，应仅包含真实 Provider；关闭窗口后确认无残留 `braid-desktop` 进程。
+- 检查 `$env:BRAID_DATA_DIR\logs\braid-*.log` 中 `Braid desktop state initialized` 的 `providers` 字段，应仅包含真实 Provider；选择「文件 → 退出」后确认无残留 `braid-desktop` 或该实例的 WebView2 子进程。
 
 ## 5. 安装、SmartScreen 提示与数据目录
 
@@ -180,9 +180,41 @@ Get-FileHash .\Braid-v0.1.0-alpha.2-windows-x64-setup.exe -Algorithm SHA256
   - `logs/` 与 `logs/raw/`（运行日志与原始协议日志）
   - `snapshots/`（预留快照目录）
 - **自定义数据目录**：启动前设置环境变量 `BRAID_DATA_DIR` 可指定独立数据目录。
-- **Agent CLI 前置条件**：Braid 不存储、不代管任何 Agent 凭据，使用前请先在本机安装并完成 `agy` 或 `codex` CLI 登录；系统需具备 Microsoft Edge WebView2 Runtime（Windows 11 默认已内置）。
+### Provider 与运行前置条件
 
-## 6. 后续扩展预留（WP-50）
+Windows 需要 Microsoft Edge WebView2 Runtime。Windows 11 通常已内置，可在「设置 → Provider」检查适配器状态或指定可执行文件路径。
+
+| 本地 Provider | CLI 及会话协议 | 准备方式 |
+|---|---|---|
+| Antigravity（`agy`） | `agy acp` | 安装 Antigravity CLI，在 CLI 中完成登录。 |
+| Codex（`codex`） | `codex app-server` | 安装 Codex CLI，在 CLI 中完成登录。 |
+| OpenCode（`opencode`） | `opencode acp` | 安装 OpenCode CLI，并在 OpenCode 内配置所需模型及认证。 |
+| Pi（`pi`） | `pi --mode rpc` | 安装 Pi CLI，并在 Pi 内配置模型供应方及认证。 |
+
+SSH 工作区通过系统 OpenSSH 客户端连接，当前支持远端 `agy` 和 `codex`。先在终端验证主机指纹、SSH 登录及远端 CLI，再在「设置 → Provider → SSH 主机」登记主机和远端命令。Braid 使用 SSH 与外部 CLI 已配置的认证。
+
+### NSIS 默认卸载与历史数据保留
+
+「已安装的应用」中的默认卸载会移除安装目录中的程序、相关快捷方式和卸载注册项，并保留 `%APPDATA%\Braid` 下的数据库与日志。若卸载向导显示「删除应用数据」，验证时保持默认未选中。打包使用 Tauri 的默认 NSIS 模板，模板的显式数据清理路径由 bundle ID `dev.braid.desktop` 决定，Braid 的历史数据库由应用独立解析为 `%APPDATA%\Braid\braid.db`。可在生成的 `target/release/nsis/x64/installer.nsi` 核对 `Section Uninstall`，以及 [Tauri 的卸载模板](https://github.com/tauri-apps/tauri/blob/dev/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi#L880-L964)。
+
+在独立 Windows 测试账户中用默认数据路径创建一条测试会话，从「文件 → 退出」退出并记录 `braid.db` 和日志文件的 SHA-256。通过 Windows「已安装的应用」按默认选项卸载，检查安装目录及实际创建的快捷方式已移除，两类数据文件的路径与哈希相同。重新安装并确认测试会话仍可打开。
+
+### 已发布版本核验
+
+GitHub Release 记录显示 `v0.1.0-alpha.6` 于 2026-12-08 由 Actions 发出，标记为 Pre-release，目标提交为 `74956df`，发布说明覆盖 NSIS、便携版、SHA-256 和签名更新入口。[v0.1.0-alpha.6](https://github.com/ghost0211/Braid/releases/tag/v0.1.0-alpha.6)
+
+本机的已安装可执行文件报告 `0.1.0-alpha.6`。使用独立应用数据目录及 WebView2 profile 启动后可进入初始引导，通过「文件 → 退出」得到退出码 0。WP-51 的本地构建已产出 `Braid_0.1.0_x64-setup.exe`，生成脚本中的安装与卸载路径已核对。签名更新与独立账户的默认卸载验证列入正式版门禁。
+
+## 6. v0.1.0 正式版发布检查清单
+
+- [ ] 在目标 `main` 提交运行 `pnpm check`，独立运行 `pnpm e2e`，检查 GitHub Actions CI 的 Windows 结果。完成 [性能基准](./perf.md) 与待处理问题审查。
+- [ ] 确认 Cargo workspace、桌面 `package.json`、Tauri 配置三处版本一致为 `0.1.0`。正式版 tag 为 `v0.1.0`，Release 工作流的 prerelease 标志为 false。
+- [ ] 检查 Release 使用配置好的 Minisign 公钥和对应 Actions 私钥。确认 NSIS、`.sig`、便携 ZIP、`latest.json` 和 `SHA256SUMS.txt` 全部生成，安装包版本资源、应用内「关于」和清单版本一致。
+- [ ] 下载公开产物并逐项与 `SHA256SUMS.txt` 对照。校验清单中的 URL 指向正式版安装包，签名与安装包匹配。若为 Authenticode 签名版本，用 `Get-AuthenticodeSignature` 检查状态和时间戳。
+- [ ] 在干净 Windows 测试账户验证每用户安装、便携版启动、覆盖升级、默认卸载及重新安装后历史会话保留。对 4 个本地 Provider 与远端 SSH 的检测、创建会话及退出分别执行冒烟。
+- [ ] 从已签名的 `v0.1.0-alpha.6` NSIS 版本测试「帮助 → 检查更新…」，确认更新提示、Minisign 验签、覆盖安装、重启显示 `0.1.0` 和原会话可读。核对滚动清单与稳定版清单一致，再重复检查并确认已是最新版。
+
+## 7. 后续扩展
 
 1. **商业代码签名（消除 SmartScreen 提示）**：
    - 在 `apps/desktop/src-tauri/tauri.conf.json` 的 `bundle.windows` 下配置 `certificateThumbprint` + `timestampUrl` + `tsp: true`（或使用 `signCommand` 对接 Azure Trusted Signing / SignPath / EV 证书）。
