@@ -217,10 +217,13 @@ function makeBaseEvents(): TaskEventEnvelope[] {
   ];
 }
 
-function seedTranscript(events: TaskEventEnvelope[]) {
+function seedTranscript(
+  events: TaskEventEnvelope[],
+  status: Task["status"] = sampleTask.status,
+) {
   const folded = applySequentialEvents(createTranscriptState(TASK_ID), events);
   useTasksStore.setState({
-    tasks: [{ ...sampleTask, lastEventSeq: folded.lastSeq }],
+    tasks: [{ ...sampleTask, status, lastEventSeq: folded.lastSeq }],
   });
   useTranscriptStore.setState((state) => ({
     tasks: {
@@ -817,28 +820,280 @@ describe("ConversationView density modes and activity folding", () => {
     expect(container.querySelector(".conversation-message-actions")).toBeNull();
 
     act(() => {
-      seedTranscript([
-        {
-          ...base,
-          seq: 1,
-          ts: 1000,
-          event: {
-            type: "messageDelta",
-            itemId: "msg-stream",
-            text: "正在流式输出正文第一行",
+      seedTranscript(
+        [
+          {
+            ...base,
+            seq: 1,
+            ts: 1000,
+            event: {
+              type: "messageDelta",
+              itemId: "msg-stream",
+              text: "正在流式输出正文第一行",
+            },
           },
-        },
-        {
-          ...base,
-          seq: 2,
-          ts: 1100,
-          event: { type: "messageDone", itemId: "msg-stream" },
-        },
-      ]);
+          {
+            ...base,
+            seq: 2,
+            ts: 1100,
+            event: { type: "messageDone", itemId: "msg-stream" },
+          },
+        ],
+        "running",
+      );
+    });
+
+    // Turn is still running without a turnSeparator: actions stay hidden.
+    expect(container.querySelector(".conversation-message-actions")).toBeNull();
+
+    act(() => {
+      seedTranscript(
+        [
+          {
+            ...base,
+            seq: 1,
+            ts: 1000,
+            event: {
+              type: "messageDelta",
+              itemId: "msg-stream",
+              text: "正在流式输出正文第一行",
+            },
+          },
+          {
+            ...base,
+            seq: 2,
+            ts: 1100,
+            event: { type: "messageDone", itemId: "msg-stream" },
+          },
+          {
+            ...base,
+            seq: 3,
+            ts: 1200,
+            event: {
+              type: "turnCompleted",
+              turnId: "turn-1",
+              stopReason: "endTurn",
+              usage: null,
+              durationMs: 200,
+            },
+          },
+        ],
+        "idle",
+      );
     });
 
     expect(
       container.querySelector(".conversation-message-actions"),
+    ).not.toBeNull();
+  });
+
+  test("only shows agent message actions on the final reply of a completed turn (hiding while running and on intermediate progress)", () => {
+    const turn1 = { taskId: TASK_ID, turnId: "turn-1" };
+    const turn2 = { taskId: TASK_ID, turnId: "turn-2" };
+
+    const turn1ProgressAndTool: TaskEventEnvelope[] = [
+      {
+        ...turn1,
+        seq: 1,
+        ts: 1000,
+        event: {
+          type: "turnStarted",
+          turnId: "turn-1",
+          content: [{ text: { text: "请分析仓库并修复问题" } }],
+        },
+      },
+      {
+        ...turn1,
+        seq: 2,
+        ts: 1100,
+        event: {
+          type: "messageDelta",
+          itemId: "msg-progress",
+          text: "我先检查一下相关代码。",
+        },
+      },
+      {
+        ...turn1,
+        seq: 3,
+        ts: 1150,
+        event: { type: "messageDone", itemId: "msg-progress" },
+      },
+    ];
+
+    // 1. While running (including starting / awaitingApproval), finished intermediate message hides actions.
+    seedTranscript(turn1ProgressAndTool, "running");
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={TASK_ID} />
+      </TooltipProvider>,
+    );
+    const agentArticles = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(".conversation-agent"),
+      );
+
+    expect(agentArticles()).toHaveLength(1);
+    expect(
+      agentArticles()[0].querySelector(".conversation-message-actions"),
+    ).toBeNull();
+
+    for (const activeStatus of ["starting", "awaitingApproval"] as const) {
+      act(() => seedTranscript(turn1ProgressAndTool, activeStatus));
+      expect(
+        agentArticles()[0].querySelector(".conversation-message-actions"),
+      ).toBeNull();
+    }
+
+    // 2. Follow-up tool step + second intermediate agent reply + final agent reply + turnCompleted:
+    //    only the final reply gets Copy / Fork / Timestamp.
+    const completedTurn1: TaskEventEnvelope[] = [
+      ...turn1ProgressAndTool,
+      {
+        ...turn1,
+        seq: 4,
+        ts: 1200,
+        event: {
+          type: "toolCallStarted",
+          itemId: "tool-1",
+          kind: "read",
+          title: "Read src/app.ts",
+          input: { Path: "src/app.ts" },
+          locations: [],
+        },
+      },
+      {
+        ...turn1,
+        seq: 5,
+        ts: 1250,
+        event: {
+          type: "toolCallUpdated",
+          itemId: "tool-1",
+          status: "completed",
+          title: null,
+          output: { text: { text: "ok" } },
+          locations: null,
+        },
+      },
+      {
+        ...turn1,
+        seq: 6,
+        ts: 1300,
+        event: {
+          type: "messageDelta",
+          itemId: "msg-mid-2",
+          text: "已经定位到根因，准备给出结论。",
+        },
+      },
+      {
+        ...turn1,
+        seq: 7,
+        ts: 1350,
+        event: { type: "messageDone", itemId: "msg-mid-2" },
+      },
+      {
+        ...turn1,
+        seq: 8,
+        ts: 1400,
+        event: {
+          type: "messageDelta",
+          itemId: "msg-final-1",
+          text: "问题已修复，详见改动。",
+        },
+      },
+      {
+        ...turn1,
+        seq: 9,
+        ts: 1450,
+        event: { type: "messageDone", itemId: "msg-final-1" },
+      },
+      {
+        ...turn1,
+        seq: 10,
+        ts: 1500,
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-1",
+          stopReason: "endTurn",
+          usage: null,
+          durationMs: 500,
+        },
+      },
+    ];
+
+    act(() => seedTranscript(completedTurn1, "idle"));
+
+    const afterTurn1 = agentArticles();
+    expect(afterTurn1).toHaveLength(3);
+    expect(
+      afterTurn1[0].querySelector(".conversation-message-actions"),
+    ).toBeNull();
+    expect(
+      afterTurn1[1].querySelector(".conversation-message-actions"),
+    ).toBeNull();
+    const finalActions = afterTurn1[2].querySelector(
+      ".conversation-message-actions",
+    );
+    expect(finalActions).not.toBeNull();
+    expect(
+      within(afterTurn1[2]).getByRole("button", { name: "复制回复" }),
+    ).toBeTruthy();
+    expect(
+      within(afterTurn1[2]).getByRole("button", { name: "分支到新聊天" }),
+    ).toBeTruthy();
+    expect(
+      afterTurn1[2].querySelector("time.conversation-message-time"),
+    ).not.toBeNull();
+
+    // 3. Turn 2 starts and is running: Turn 1 final reply KEEPS actions, Turn 2 reply HIDES actions.
+    const withRunningTurn2: TaskEventEnvelope[] = [
+      ...completedTurn1,
+      {
+        ...turn2,
+        seq: 11,
+        ts: 2000,
+        event: {
+          type: "turnStarted",
+          turnId: "turn-2",
+          content: [{ text: { text: "继续补充测试" } }],
+        },
+      },
+      {
+        ...turn2,
+        seq: 12,
+        ts: 2100,
+        event: {
+          type: "messageDelta",
+          itemId: "msg-turn2-wip",
+          text: "正在补充单测。",
+        },
+      },
+      {
+        ...turn2,
+        seq: 13,
+        ts: 2150,
+        event: { type: "messageDone", itemId: "msg-turn2-wip" },
+      },
+    ];
+
+    act(() => seedTranscript(withRunningTurn2, "running"));
+
+    const duringTurn2 = agentArticles();
+    expect(duringTurn2).toHaveLength(4);
+    expect(
+      duringTurn2[2].querySelector(".conversation-message-actions"),
+    ).not.toBeNull();
+    expect(
+      duringTurn2[3].querySelector(".conversation-message-actions"),
+    ).toBeNull();
+
+    // 4. Imported / historical idle turn without turnSeparator shows actions on final reply only.
+    act(() => seedTranscript(withRunningTurn2, "idle"));
+    const idleHistory = agentArticles();
+    expect(
+      idleHistory[2].querySelector(".conversation-message-actions"),
+    ).not.toBeNull();
+    expect(
+      idleHistory[3].querySelector(".conversation-message-actions"),
     ).not.toBeNull();
   });
 

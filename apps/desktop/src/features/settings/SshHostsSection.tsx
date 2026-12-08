@@ -1,5 +1,4 @@
 import type {
-  ModelInfo,
   ProviderInfo,
   SshHostConfig,
   SshTestResult,
@@ -293,38 +292,21 @@ function fallbackRemoteProvider(
 function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
   const providers = useProvidersStore((state) => state.providers);
   const probeProvider = useProvidersStore((state) => state.probe);
+  const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
+  const loadingModels = useProvidersStore((state) => state.loadingModels);
+  const modelsFailed = useProvidersStore((state) => state.modelsFailed);
+  const loadModels = useProvidersStore((state) => state.loadModels);
   const configs = useProviderConfigsStore((state) => state.configs);
   const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
   const { save, remove } = useSshHostsStore.getState();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SshTestResult>();
   const [confirming, setConfirming] = useState(false);
-  const [modelsByProvider, setModelsByProvider] = useState<
-    Record<string, ModelInfo[] | null>
-  >({});
-  const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>(
-    {},
-  );
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
 
   const agentIds = useMemo(
     () => [`ssh:${host.id}:agy`, `ssh:${host.id}:codex`] as const,
     [host.id],
-  );
-
-  const fetchModels = useCallback(
-    async (providerId: string, refresh = false) => {
-      setLoadingModels((prev) => ({ ...prev, [providerId]: true }));
-      try {
-        const models = await api.providerModels(providerId, refresh);
-        setModelsByProvider((prev) => ({ ...prev, [providerId]: models }));
-      } catch {
-        setModelsByProvider((prev) => ({ ...prev, [providerId]: [] }));
-      } finally {
-        setLoadingModels((prev) => ({ ...prev, [providerId]: false }));
-      }
-    },
-    [],
   );
 
   useEffect(() => {
@@ -336,45 +318,29 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
 
   useEffect(() => {
     if (!host.enabled) return;
-    let cancelled = false;
     for (const id of agentIds) {
       const hasRegistered = providers.some((provider) => provider.id === id);
       if (
         !hasRegistered ||
         !loadedConfigs[id] ||
         !configs[id]?.enabled ||
-        modelsByProvider[id] !== undefined
+        modelsByProvider[id] !== undefined ||
+        loadingModels[id] ||
+        modelsFailed[id]
       ) {
         continue;
       }
-      setLoadingModels((prev) => ({ ...prev, [id]: true }));
-      void api
-        .providerModels(id)
-        .then((models) => {
-          if (!cancelled) {
-            setModelsByProvider((prev) => ({ ...prev, [id]: models }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setModelsByProvider((prev) => ({ ...prev, [id]: [] }));
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setLoadingModels((prev) => ({ ...prev, [id]: false }));
-          }
-        });
+      void loadModels(id).catch(() => undefined);
     }
-    return () => {
-      cancelled = true;
-    };
   }, [
     agentIds,
     configs,
     host.enabled,
+    loadModels,
     loadedConfigs,
+    loadingModels,
     modelsByProvider,
+    modelsFailed,
     providers,
   ]);
 
@@ -389,7 +355,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
       setProbingIds((prev) => ({ ...prev, [providerId]: true }));
       try {
         const probed = await probeProvider(providerId);
-        await fetchModels(providerId, true);
+        await loadModels(providerId, true).catch(() => undefined);
         toast(
           `${probed.displayName || probed.id} 检测完成：${providerStatusLabels[probed.status]}`,
         );
@@ -399,7 +365,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
         setProbingIds((prev) => ({ ...prev, [providerId]: false }));
       }
     },
-    [fetchModels, host.enabled, probeProvider],
+    [host.enabled, loadModels, probeProvider],
   );
 
   const run = async (operation: () => Promise<void>) => {
@@ -453,7 +419,9 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
                     await Promise.all(
                       agentIds
                         .filter((id) => cfgState.getConfig(id).enabled)
-                        .map((id) => fetchModels(id, true)),
+                        .map((id) =>
+                          loadModels(id, true).catch(() => undefined),
+                        ),
                     );
                   }
                 })
@@ -504,9 +472,10 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
               provider={provider}
               models={modelsByProvider[providerId] ?? null}
               modelsLoading={Boolean(loadingModels[providerId])}
+              modelsFailed={Boolean(modelsFailed[providerId])}
               probing={Boolean(probingIds[providerId])}
               onProbe={handleProbe}
-              onLoadModels={fetchModels}
+              onLoadModels={loadModels}
               hostEnabled={host.enabled}
               sshHost={host}
               nested

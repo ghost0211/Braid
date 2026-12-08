@@ -5,6 +5,7 @@ import type {
   FileLocation,
   PlanEntry,
   Task,
+  TaskStatus,
   ToolKind,
   ToolOutput,
   ToolStatus,
@@ -696,14 +697,65 @@ function EditMessageDialog({
   );
 }
 
+function isActiveTaskStatus(status: TaskStatus | undefined): boolean {
+  return (
+    status === "starting" ||
+    status === "running" ||
+    status === "awaitingApproval"
+  );
+}
+
+/**
+ * Returns IDs of finished `agent` messages that are the final output of an
+ * already-completed turn (hiding copy/fork/timestamp actions during active
+ * turns and after intermediate progress broadcasts).
+ */
+function collectFinalAgentActionItemIds(
+  items: readonly TranscriptItem[],
+  taskStatus: TaskStatus | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  let turnEnded = !isActiveTaskStatus(taskStatus);
+  let seenLaterOutput = false;
+
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item.kind === "turnSeparator" || item.kind === "user") {
+      turnEnded = true;
+      seenLaterOutput = false;
+      continue;
+    }
+    if (item.kind === "agent") {
+      if (!item.streaming && turnEnded && !seenLaterOutput) {
+        ids.add(item.id);
+      }
+      seenLaterOutput = true;
+      continue;
+    }
+    if (
+      item.kind === "tool" ||
+      item.kind === "reasoning" ||
+      item.kind === "file" ||
+      item.kind === "plan" ||
+      item.kind === "permission"
+    ) {
+      seenLaterOutput = true;
+    }
+  }
+
+  return ids;
+}
+
 const AgentRow = memo(function AgentRow({
   item,
+  showActions,
   taskId,
   workspaceId,
   cwd,
   openFiles,
 }: {
   item: TranscriptAgentItem;
+  showActions: boolean;
   taskId: string;
   workspaceId: string;
   cwd: string;
@@ -747,7 +799,7 @@ const AgentRow = memo(function AgentRow({
           正在输出
         </span>
       )}
-      {!item.streaming && (
+      {showActions && (
         <div className="conversation-message-actions">
           <CopyMessageButton text={item.text} agent />
           <Tooltip content="从此处分支到新聊天">
@@ -1517,6 +1569,7 @@ const SingleItemRow = memo(
   function SingleItemRow({
     item,
     task,
+    showAgentActions = false,
     defaultExpanded = false,
     resetKey,
     focusRequest,
@@ -1528,6 +1581,7 @@ const SingleItemRow = memo(
   }: {
     item: TranscriptItem;
     task: Task;
+    showAgentActions?: boolean;
     defaultExpanded?: boolean;
     resetKey?: ConversationDensity;
     focusRequest?: number;
@@ -1554,6 +1608,7 @@ const SingleItemRow = memo(
         return (
           <AgentRow
             item={item}
+            showActions={showAgentActions}
             taskId={task.id}
             workspaceId={task.workspaceId}
             cwd={task.cwd}
@@ -1603,6 +1658,7 @@ const SingleItemRow = memo(
   (previous, next) => {
     if (
       previous.item !== next.item ||
+      previous.showAgentActions !== next.showAgentActions ||
       previous.defaultExpanded !== next.defaultExpanded ||
       previous.resetKey !== next.resetKey ||
       previous.focusRequest !== next.focusRequest ||
@@ -1804,6 +1860,10 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
   const rows = useMemo(
     () => buildConversationRows(items ?? [], conversationDensity),
     [items, conversationDensity],
+  );
+  const finalAgentActionIds = useMemo(
+    () => collectFinalAgentActionItemIds(items ?? [], task?.status),
+    [items, task?.status],
   );
   const turns = useMemo(() => extractTurnAnchors(rows), [rows]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -2288,6 +2348,10 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
                         <SingleItemRow
                           item={row.items[0]}
                           task={task}
+                          showAgentActions={
+                            row.items[0].kind === "agent" &&
+                            finalAgentActionIds.has(row.items[0].id)
+                          }
                           defaultExpanded={conversationDensity === "detailed"}
                           resetKey={conversationDensity}
                           focusRequest={

@@ -1,3 +1,4 @@
+import type { ModelInfo } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -15,6 +16,8 @@ import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
+import { ModelEffortPicker } from "../composer/ModelEffortPicker";
+import { useProviderModels } from "../composer/options";
 import {
   resetUpdaterAdapter,
   setUpdaterAdapter,
@@ -28,6 +31,7 @@ beforeEach(async () => {
   localStorage.clear();
   HTMLElement.prototype.scrollIntoView = vi.fn();
   useProviderConfigsStore.getState().resetAll();
+  useProvidersStore.getState().clearModelsCache();
   await useProvidersStore.getState().load();
   await useSettingsStore.getState().save({
     theme: "dark",
@@ -918,3 +922,209 @@ test("WP-60 settings persist board/diff defaults, worktree defaults, auto-update
   fireEvent.change(search, { target: { value: "检查更新" } });
   expect(within(nav).getByText("匹配：应用更新")).toBeTruthy();
 });
+
+function LivePickerHarness({ providerId = "agy" }: { providerId?: string }) {
+  const provider = useProvidersStore((state) =>
+    state.providers.find((item) => item.id === providerId),
+  );
+  const { models } = useProviderModels(providerId);
+  return (
+    <div data-testid="live-picker-harness">
+      <ModelEffortPicker
+        provider={provider}
+        models={models}
+        selectedModelId={models[0]?.id ?? null}
+        selectedEffort={null}
+        triggerAriaLabel="测试实时模型选择器"
+        onSelectModel={() => undefined}
+        onSelectEffort={() => undefined}
+      />
+    </div>
+  );
+}
+
+test("WP-67 refresh models button forces fresh fetch on local and SSH cards, preserves old list on error, counts only active models, and syncs live ModelEffortPicker", async () => {
+  await useSshHostsStore.getState().save({
+    id: "wp67-host",
+    name: "刷新测试机",
+    host: "dev-gpu",
+    port: null,
+    user: null,
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: null,
+    agyCommand: null,
+    codexCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  // Seed stale disabled IDs alongside 1 real model ID before shrinking list.
+  await useProviderConfigsStore.getState().updateConfig("agy", {
+    disabledModels: ["removed-legacy-model", "another-stale-model"],
+  });
+
+  const agyRefreshed: ModelInfo[] = [
+    {
+      id: "gemini-4-neon",
+      displayName: "Gemini 4 Neon",
+      efforts: ["low", "medium", "high", "xHigh"],
+      isDefault: true,
+    },
+    {
+      id: "gemini-4-scoped-fresh",
+      displayName: "Gemini 4 Scoped Fresh",
+      efforts: ["medium", "high"],
+      isDefault: false,
+    },
+    {
+      id: "claude-opus-5-5",
+      displayName: "Claude Opus 5.5",
+      efforts: ["low", "medium", "high"],
+      isDefault: false,
+    },
+  ];
+  const remoteCodexRefreshed: ModelInfo[] = [
+    {
+      id: "gpt-5.4-codex-fresh",
+      displayName: "GPT-5.4 Codex Fresh",
+      efforts: ["low", "high"],
+      isDefault: true,
+    },
+  ];
+
+  let resolveAgyRefresh: ((value: ModelInfo[]) => void) | undefined;
+  let agyRefreshCalls = 0;
+  const origProviderModels = api.providerModels.bind(api);
+  const modelsSpy = vi
+    .spyOn(api, "providerModels")
+    .mockImplementation((providerId, refresh) => {
+      if (providerId === "agy" && refresh) {
+        agyRefreshCalls += 1;
+        if (agyRefreshCalls === 1) {
+          return new Promise<ModelInfo[]>((resolve) => {
+            resolveAgyRefresh = resolve;
+          });
+        }
+        return Promise.reject(new Error("CLI refresh timeout"));
+      }
+      if (providerId === "ssh:wp67-host:codex" && refresh) {
+        return Promise.resolve(
+          remoteCodexRefreshed.map((m) => ({ ...m, efforts: [...m.efforts] })),
+        );
+      }
+      return origProviderModels(providerId, refresh);
+    });
+
+  try {
+    render(
+      <TooltipProvider>
+        <SettingsView initialCategory="providers" />
+        <LivePickerHarness />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    const drainToasts = () => {
+      while (screen.queryAllByRole("button", { name: "关闭通知" }).length > 0) {
+        for (const closeBtn of screen.queryAllByRole("button", {
+          name: "关闭通知",
+        })) {
+          fireEvent.click(closeBtn);
+        }
+      }
+    };
+    drainToasts();
+
+    const agyCard = await screen.findByLabelText("Antigravity (agy) 配置卡片");
+    await waitFor(() =>
+      expect(agyCard.textContent).toContain("可用模型（已启用 5 / 共 5）"),
+    );
+
+    // 1. Stale disabledModels IDs must NOT skew enabled count or trigger false 「全部启用」.
+    expect(
+      within(agyCard).queryByRole("button", { name: "全部启用" }),
+    ).toBeNull();
+
+    // 2. Click 「更新模型列表」 on local agy card -> loading state, refresh=true, toast & live picker sync.
+    const agyRefreshBtn = within(agyCard).getByRole<HTMLButtonElement>(
+      "button",
+      {
+        name: "更新 Antigravity (agy) 模型列表",
+      },
+    );
+    expect(agyRefreshBtn.textContent).toContain("更新模型列表");
+    fireEvent.click(agyRefreshBtn);
+
+    await waitFor(() => {
+      expect(agyRefreshBtn.disabled).toBe(true);
+      expect(agyRefreshBtn.textContent).toContain("更新中…");
+    });
+    expect(modelsSpy).toHaveBeenCalledWith("agy", true);
+
+    await act(async () => {
+      resolveAgyRefresh?.(
+        agyRefreshed.map((m) => ({ ...m, efforts: [...m.efforts] })),
+      );
+    });
+
+    await waitFor(() => {
+      expect(agyRefreshBtn.disabled).toBe(false);
+      expect(agyCard.textContent).toContain("可用模型（已启用 3 / 共 3）");
+      expect(agyCard.textContent).toContain("3 个模型");
+      expect(
+        screen.getByText("已更新 Antigravity (agy) 模型列表（共 3 个）"),
+      ).toBeTruthy();
+    });
+    // Still no false 「全部启用」 despite stale IDs in disabledModels.
+    expect(
+      within(agyCard).queryByRole("button", { name: "全部启用" }),
+    ).toBeNull();
+
+    // Verify mounted ModelEffortPicker immediately displays the newly refreshed model!
+    fireEvent.click(screen.getByRole("button", { name: "测试实时模型选择器" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /切换模型：Gemini 4 Neon/ }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Gemini 4 Scoped Fresh" }),
+    ).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // 3. Refresh failure reports error toast AND preserves the existing 3 models.
+    drainToasts();
+    fireEvent.click(agyRefreshBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/CLI refresh timeout/)).toBeTruthy();
+    });
+    expect(agyCard.textContent).toContain("可用模型（已启用 3 / 共 3）");
+    expect(useProvidersStore.getState().modelsByProvider.agy).toHaveLength(3);
+
+    // 4. SSH remote Provider card also has 「更新模型列表」 and updates its model list.
+    drainToasts();
+    const remoteCodexCard = await screen.findByLabelText(
+      "Codex · 刷新测试机 配置卡片",
+    );
+    await waitFor(() =>
+      expect(remoteCodexCard.textContent).toContain(
+        "可用模型（已启用 2 / 共 2）",
+      ),
+    );
+    const remoteRefreshBtn = within(remoteCodexCard).getByRole("button", {
+      name: "更新 Codex · 刷新测试机 模型列表",
+    });
+    fireEvent.click(remoteRefreshBtn);
+    await waitFor(() => {
+      expect(modelsSpy).toHaveBeenCalledWith("ssh:wp67-host:codex", true);
+      expect(remoteCodexCard.textContent).toContain(
+        "可用模型（已启用 1 / 共 1）",
+      );
+      expect(
+        screen.getByText("已更新 Codex · 刷新测试机 模型列表（共 1 个）"),
+      ).toBeTruthy();
+    });
+    drainToasts();
+  } finally {
+    await useSshHostsStore.getState().remove("wp67-host");
+  }
+}, 15_000);

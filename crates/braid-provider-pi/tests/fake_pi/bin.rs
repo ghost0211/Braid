@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -71,12 +71,48 @@ fn model_to_json(m: &FakeModel) -> Value {
     obj
 }
 
+fn default_catalog() -> Vec<Value> {
+    catalog().iter().map(model_to_json).collect()
+}
+
+fn encoded_model_id(model: &Value) -> String {
+    let provider = model
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let id = model.get("id").and_then(Value::as_str).unwrap_or("").trim();
+    if provider.is_empty() {
+        id.to_string()
+    } else {
+        format!("{provider}/{id}")
+    }
+}
+
+fn load_models_json_file(env_key: &str) -> Option<Vec<Value>> {
+    let path = std::env::var(env_key).ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Vec<Value>>(&raw).ok()
+}
+
+fn scoped_model_ids_env() -> Option<Vec<String>> {
+    let raw = std::env::var("FAKE_PI_SCOPED_MODELS").ok()?;
+    let ids: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    (!ids.is_empty()).then_some(ids)
+}
+
 struct ServerState {
+    started_at: Instant,
     no_session: bool,
     tools_arg: Option<String>,
     session_id: Mutex<String>,
     session_file: Mutex<Option<String>>,
-    active_model_idx: Mutex<usize>,
+    active_model_id: Mutex<Option<String>>,
     thinking_level: Mutex<String>,
     is_streaming: AtomicBool,
     clone_counter: AtomicU64,
@@ -98,9 +134,31 @@ impl ServerState {
         let _ = self.out_tx.send((msg, true));
     }
 
-    fn current_model(&self) -> FakeModel {
-        let idx = *self.active_model_idx.lock();
-        catalog().remove(idx)
+    fn current_catalog(&self) -> Vec<Value> {
+        if std::env::var("FAKE_PI_AUTH").as_deref() == Ok("empty") {
+            return Vec::new();
+        }
+        if let Ok(delay_raw) = std::env::var("FAKE_PI_DELAYED_AFTER_MS")
+            && let Ok(delay_ms) = delay_raw.parse::<u64>()
+            && self.started_at.elapsed() >= Duration::from_millis(delay_ms)
+            && let Some(delayed) = load_models_json_file("FAKE_PI_DELAYED_MODELS_FILE")
+        {
+            return delayed;
+        }
+        load_models_json_file("FAKE_PI_MODELS_FILE").unwrap_or_else(default_catalog)
+    }
+
+    fn current_model(&self) -> Option<Value> {
+        let models = self.current_catalog();
+        if models.is_empty() {
+            return None;
+        }
+        if let Some(active_id) = self.active_model_id.lock().clone()
+            && let Some(found) = models.iter().find(|m| encoded_model_id(m) == active_id)
+        {
+            return Some(found.clone());
+        }
+        models.into_iter().next()
     }
 
     async fn send_ui_dialog(&self, id: &str, payload: Value) -> Option<Value> {
@@ -233,12 +291,19 @@ async fn main() {
         Some(file.to_string_lossy().into_owned())
     };
 
+    let initial_model_id = std::env::var("FAKE_PI_INITIAL_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| scoped_model_ids_env().and_then(|ids| ids.into_iter().next()));
+
     let state = Arc::new(ServerState {
+        started_at: Instant::now(),
         no_session,
         tools_arg,
         session_id: Mutex::new(format!("sess-{}", std::process::id())),
         session_file: Mutex::new(initial_session_file),
-        active_model_idx: Mutex::new(0),
+        active_model_id: Mutex::new(initial_model_id),
         thinking_level: Mutex::new("medium".to_string()),
         is_streaming: AtomicBool::new(false),
         clone_counter: AtomicU64::new(1),
@@ -311,7 +376,7 @@ async fn main() {
             "get_state" => {
                 let model = state.current_model();
                 let mut data = json!({
-                    "model": model_to_json(&model),
+                    "model": model,
                     "thinkingLevel": state.thinking_level.lock().clone(),
                     "isStreaming": state.is_streaming.load(Ordering::Acquire),
                     "isCompacting": false,
@@ -340,12 +405,7 @@ async fn main() {
                     "statusText": "loaded"
                 }));
 
-                let models: Vec<Value> = if std::env::var("FAKE_PI_AUTH").as_deref() == Ok("empty")
-                {
-                    Vec::new()
-                } else {
-                    catalog().iter().map(model_to_json).collect()
-                };
+                let models = state.current_catalog();
                 state.send(json!({
                     "id": id,
                     "type": "response",
@@ -353,6 +413,65 @@ async fn main() {
                     "success": true,
                     "data": { "models": models },
                 }));
+            }
+            "cycle_model" => {
+                if std::env::var("FAKE_PI_UNSUPPORTED_CYCLE").as_deref() == Ok("1") {
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "cycle_model",
+                        "success": false,
+                        "error": "Unsupported command: cycle_model",
+                    }));
+                    continue;
+                }
+
+                let all_models = state.current_catalog();
+                let (pool, is_scoped): (Vec<Value>, bool) = match scoped_model_ids_env() {
+                    Some(scope_ids) => {
+                        let scoped: Vec<Value> = scope_ids
+                            .iter()
+                            .filter_map(|target| {
+                                all_models
+                                    .iter()
+                                    .find(|m| encoded_model_id(m) == *target)
+                                    .cloned()
+                            })
+                            .collect();
+                        (scoped, true)
+                    }
+                    None => (all_models, false),
+                };
+
+                if pool.len() <= 1 {
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "cycle_model",
+                        "success": true,
+                        "data": null,
+                    }));
+                } else {
+                    let current_id = state.current_model().map(|m| encoded_model_id(&m));
+                    let next_idx = current_id
+                        .as_deref()
+                        .and_then(|cur| pool.iter().position(|m| encoded_model_id(m) == cur))
+                        .map(|idx| (idx + 1) % pool.len())
+                        .unwrap_or(0);
+                    let next_model = pool[next_idx].clone();
+                    *state.active_model_id.lock() = Some(encoded_model_id(&next_model));
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "cycle_model",
+                        "success": true,
+                        "data": {
+                            "model": next_model,
+                            "thinkingLevel": state.thinking_level.lock().clone(),
+                            "isScoped": is_scoped,
+                        },
+                    }));
+                }
             }
             "get_commands" => {
                 let cwd_name = std::env::current_dir()
@@ -388,19 +507,18 @@ async fn main() {
             "set_model" => {
                 let provider = msg.get("provider").and_then(Value::as_str).unwrap_or("");
                 let model_id = msg.get("modelId").and_then(Value::as_str).unwrap_or("");
-                let list = catalog();
-                if let Some((idx, found)) = list
-                    .iter()
-                    .enumerate()
-                    .find(|(_, m)| m.provider == provider && m.id == model_id)
-                {
-                    *state.active_model_idx.lock() = idx;
+                let list = state.current_catalog();
+                if let Some(found) = list.iter().find(|m| {
+                    m.get("provider").and_then(Value::as_str) == Some(provider)
+                        && m.get("id").and_then(Value::as_str) == Some(model_id)
+                }) {
+                    *state.active_model_id.lock() = Some(encoded_model_id(found));
                     state.send(json!({
                         "id": id,
                         "type": "response",
                         "command": "set_model",
                         "success": true,
-                        "data": model_to_json(found),
+                        "data": found,
                     }));
                 } else {
                     state.send(json!({
@@ -458,7 +576,10 @@ async fn main() {
                 }
             }
             "get_session_stats" => {
-                let model = state.current_model();
+                let context_window = state
+                    .current_model()
+                    .and_then(|m| m.get("contextWindow").and_then(Value::as_u64))
+                    .unwrap_or(200_000);
                 let inp = state.tokens_input.load(Ordering::Acquire);
                 let out = state.tokens_output.load(Ordering::Acquire);
                 let cache_r = state.tokens_cache_read.load(Ordering::Acquire);
@@ -480,8 +601,8 @@ async fn main() {
                         },
                         "contextUsage": {
                             "tokens": ctx_used,
-                            "contextWindow": model.context_window,
-                            "percent": (ctx_used as f64 / model.context_window as f64) * 100.0,
+                            "contextWindow": context_window,
+                            "percent": (ctx_used as f64 / context_window as f64) * 100.0,
                         }
                     }
                 }));
@@ -723,15 +844,17 @@ async fn run_fake_turn(state: Arc<ServerState>, message: String, image_count: us
         "result": {"content": [{"type": "text", "text": "chunk-1\nchunk-2\n"}], "details": {"exitCode": 0}}
     }));
 
-    let model = state.current_model();
+    let model_id_str = state
+        .current_model()
+        .map(|m| encoded_model_id(&m))
+        .unwrap_or_default();
     let thinking = state.thinking_level.lock().clone();
     let tools = state
         .tools_arg
         .clone()
         .unwrap_or_else(|| "default".to_string());
     let reply_text = format!(
-        "model={}/{}|thinking={thinking}|tools={tools}|images={image_count}|msg={}\u{2028}ok",
-        model.provider, model.id, message
+        "model={model_id_str}|thinking={thinking}|tools={tools}|images={image_count}|msg={message}\u{2028}ok",
     );
 
     state.send(json!({

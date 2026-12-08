@@ -899,11 +899,29 @@
   gap: 8px;
 }
 
+.provider-models-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .provider-models-reset-btn {
   min-height: 24px;
   padding: 2px 8px;
   font-size: 12px;
   color: var(--accent);
+}
+
+.provider-models-refresh-btn {
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.provider-models-refresh-btn:hover:not(:disabled) {
+  color: var(--text-primary);
 }
 
 .provider-models-panel {

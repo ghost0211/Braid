@@ -149,6 +149,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// Lists models offered by this provider.
     async fn list_models(&self) -> Result<Vec<ModelInfo>>;
 
+    /// Lists models offered by this provider, bypassing any internal model cache.
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.list_models().await
+    }
+
     /// Lists slash commands offered by this provider for an optional workspace
     /// working directory.
     async fn list_commands(
@@ -407,6 +412,10 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
         self.flavor.list_models().await
+    }
+
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.flavor.list_models_fresh().await
     }
 
     async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {

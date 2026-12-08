@@ -1027,3 +1027,87 @@ async fn list_commands_and_builtin_slash_command_rpc_execution() {
     sync_session.shutdown().await.unwrap();
     sync_provider.shutdown_pool().await;
 }
+
+#[tokio::test]
+async fn list_models_fresh_bypasses_codex_internal_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let models_file = dir.path().join("codex-models.json");
+    fs::write(
+        &models_file,
+        serde_json::json!([
+            {
+                "id": "codex/model-old",
+                "model": "codex/model-old",
+                "displayName": "Model Old",
+                "hidden": false,
+                "supportedReasoningEfforts": [{"reasoningEffort": "medium", "description": "Medium"}],
+                "defaultReasoningEffort": "medium",
+                "isDefault": true
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let provider = codex_provider_with_config(
+        CodexConfig::new()
+            .with_executable(fake_codex_exe())
+            .with_env(vec![(
+                "FAKE_CODEX_MODELS_FILE".into(),
+                models_file.to_string_lossy().into_owned(),
+            )]),
+        CodexPoolConfig::default(),
+    );
+
+    let first = provider.list_models().await.unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, "codex/model-old");
+
+    // Mutate models returned by fake_codex on disk.
+    fs::write(
+        &models_file,
+        serde_json::json!([
+            {
+                "id": "codex/model-new-a",
+                "model": "codex/model-new-a",
+                "displayName": "Model New A",
+                "hidden": false,
+                "supportedReasoningEfforts": [
+                    {"reasoningEffort": "low", "description": "Low"},
+                    {"reasoningEffort": "high", "description": "High"}
+                ],
+                "defaultReasoningEffort": "high",
+                "isDefault": true
+            },
+            {
+                "id": "codex/model-new-b",
+                "model": "codex/model-new-b",
+                "displayName": "Model New B",
+                "hidden": false,
+                "supportedReasoningEfforts": [],
+                "defaultReasoningEffort": null,
+                "isDefault": false
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    // Non-refresh `list_models()` stays on internal cache.
+    let cached = provider.list_models().await.unwrap();
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].id, "codex/model-old");
+
+    // `list_models_fresh()` bypasses internal cache and refreshes it.
+    let fresh = provider.list_models_fresh().await.unwrap();
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(fresh[0].id, "codex/model-new-a");
+    assert_eq!(fresh[0].efforts, vec![Effort::Low, Effort::High]);
+    assert_eq!(fresh[1].id, "codex/model-new-b");
+
+    let after = provider.list_models().await.unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].id, "codex/model-new-a");
+
+    provider.shutdown_pool().await;
+}

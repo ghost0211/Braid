@@ -168,47 +168,54 @@ pub async fn main() {
             }
             "model/list" => {
                 if let Some(req_id) = id {
+                    let custom_models = std::env::var("FAKE_CODEX_MODELS_FILE")
+                        .ok()
+                        .and_then(|path| std::fs::read_to_string(path).ok())
+                        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok());
+                    let data = custom_models.unwrap_or_else(|| {
+                        vec![
+                            json!({
+                                "id": "codex/gpt-6-luna",
+                                "model": "codex/gpt-6-luna",
+                                "displayName": "GPT-6-Luna",
+                                "hidden": false,
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": "none", "description": "Off"},
+                                    {"reasoningEffort": "low", "description": "Low"},
+                                    {"reasoningEffort": "medium", "description": "Medium"},
+                                    {"reasoningEffort": "high", "description": "High"},
+                                    {"reasoningEffort": "ultra", "description": "Ultra"}
+                                ],
+                                "defaultReasoningEffort": "low",
+                                "isDefault": true
+                            }),
+                            json!({
+                                "id": "codex/gpt-6.2-sol",
+                                "model": "codex/gpt-6.2-sol",
+                                "displayName": "GPT-6.2-Sol",
+                                "hidden": false,
+                                "supportedReasoningEfforts": [
+                                    {"reasoningEffort": "low", "description": "Low"},
+                                    {"reasoningEffort": "xhigh", "description": "XHigh"},
+                                    {"reasoningEffort": "max", "description": "Max"}
+                                ],
+                                "defaultReasoningEffort": "medium",
+                                "isDefault": false
+                            }),
+                            json!({
+                                "id": "codex/hidden-internal",
+                                "model": "codex/hidden-internal",
+                                "displayName": "Hidden",
+                                "hidden": true,
+                                "supportedReasoningEfforts": [],
+                                "isDefault": false
+                            }),
+                        ]
+                    });
                     state.send(json!({
                         "id": req_id,
                         "result": {
-                            "data": [
-                                {
-                                    "id": "codex/gpt-6-luna",
-                                    "model": "codex/gpt-6-luna",
-                                    "displayName": "GPT-6-Luna",
-                                    "hidden": false,
-                                    "supportedReasoningEfforts": [
-                                        {"reasoningEffort": "none", "description": "Off"},
-                                        {"reasoningEffort": "low", "description": "Low"},
-                                        {"reasoningEffort": "medium", "description": "Medium"},
-                                        {"reasoningEffort": "high", "description": "High"},
-                                        {"reasoningEffort": "ultra", "description": "Ultra"}
-                                    ],
-                                    "defaultReasoningEffort": "low",
-                                    "isDefault": true
-                                },
-                                {
-                                    "id": "codex/gpt-6.2-sol",
-                                    "model": "codex/gpt-6.2-sol",
-                                    "displayName": "GPT-6.2-Sol",
-                                    "hidden": false,
-                                    "supportedReasoningEfforts": [
-                                        {"reasoningEffort": "low", "description": "Low"},
-                                        {"reasoningEffort": "xhigh", "description": "XHigh"},
-                                        {"reasoningEffort": "max", "description": "Max"}
-                                    ],
-                                    "defaultReasoningEffort": "medium",
-                                    "isDefault": false
-                                },
-                                {
-                                    "id": "codex/hidden-internal",
-                                    "model": "codex/hidden-internal",
-                                    "displayName": "Hidden",
-                                    "hidden": true,
-                                    "supportedReasoningEfforts": [],
-                                    "isDefault": false
-                                }
-                            ],
+                            "data": data,
                             "nextCursor": null
                         }
                     }));

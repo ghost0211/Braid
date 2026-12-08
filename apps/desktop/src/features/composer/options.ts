@@ -9,6 +9,7 @@ import type {
 } from "@braid/protocol-ts";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../lib/ipc";
+import { useProvidersStore } from "../../stores/providers";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 
@@ -76,26 +77,31 @@ export function providerUnavailable(provider: ProviderInfo) {
 
 const emptyModels: ModelInfo[] = [];
 const emptyDisabledModels: readonly string[] = [];
-const rawModelsCache = new Map<ProviderId, readonly ModelInfo[]>();
 
 /** Clears the cached unfiltered provider model catalog (useful for tests). */
 export function clearProviderModelsCache() {
-  rawModelsCache.clear();
+  useProvidersStore.getState().clearModelsCache();
 }
 
 /** Returns the unfiltered model catalog last fetched for `providerId`, if available. */
 export function getCachedProviderModels(
   providerId?: ProviderId,
 ): readonly ModelInfo[] | undefined {
-  return providerId ? rawModelsCache.get(providerId) : undefined;
+  return providerId
+    ? useProvidersStore.getState().modelsByProvider[providerId]
+    : undefined;
 }
 
 export function useProviderModels(providerId?: ProviderId) {
-  const [result, setResult] = useState<{
-    providerId: ProviderId;
-    models: ModelInfo[];
-    failed?: boolean;
-  }>();
+  const cachedModels = useProvidersStore((state) =>
+    providerId ? state.modelsByProvider[providerId] : undefined,
+  );
+  const loading = useProvidersStore((state) =>
+    providerId ? Boolean(state.loadingModels[providerId]) : false,
+  );
+  const failed = useProvidersStore((state) =>
+    providerId ? Boolean(state.modelsFailed[providerId]) : false,
+  );
   const disabledModels = useProviderConfigsStore((state) =>
     providerId
       ? (state.configs[providerId]?.disabledModels ?? emptyDisabledModels)
@@ -114,27 +120,14 @@ export function useProviderModels(providerId?: ProviderId) {
   }, [providerId, configLoaded]);
 
   useEffect(() => {
-    if (!providerId) return;
-    let active = true;
-    void api.providerModels(providerId).then(
-      (models) => {
-        rawModelsCache.set(providerId, models);
-        if (active) setResult({ providerId, models });
-      },
-      () => {
-        if (active)
-          setResult({ providerId, models: emptyModels, failed: true });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [providerId]);
+    if (!providerId || cachedModels !== undefined || loading || failed) return;
+    void useProvidersStore
+      .getState()
+      .loadModels(providerId)
+      .catch(() => undefined);
+  }, [providerId, cachedModels, loading, failed]);
 
-  const rawModels =
-    result?.providerId === providerId
-      ? (result?.models ?? emptyModels)
-      : emptyModels;
+  const rawModels = cachedModels ?? emptyModels;
 
   const models = useMemo(() => {
     if (rawModels.length === 0 || disabledModels.length === 0) {
@@ -147,7 +140,7 @@ export function useProviderModels(providerId?: ProviderId) {
   return {
     models,
     allModels: rawModels,
-    failed: result?.providerId === providerId && result?.failed,
+    failed: Boolean(providerId && failed && cachedModels === undefined),
   };
 }
 
