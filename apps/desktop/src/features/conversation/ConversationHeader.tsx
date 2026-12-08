@@ -13,6 +13,7 @@ import {
   Server,
   SlidersHorizontal,
   Square,
+  SquareArrowRight,
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -35,6 +36,7 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { setReviewEntryHint } from "../changes/review/utils";
+import { HandoffDialog, TaskLineage } from "../handoff";
 import "./conversation-header.css";
 
 const modeLabels: Record<string, string> = {
@@ -92,6 +94,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [handoffTaskId, setHandoffTaskId] = useState<string | null>(null);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
@@ -426,6 +429,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
             </Popover.Content>
           </Popover.Root>
         )}
+        <TaskLineage task={task} />
       </div>
 
       <div className="conversation-header-actions">
@@ -480,6 +484,14 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                 在编辑器中打开
               </DropdownMenu.Item>
             )}
+
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              onSelect={() => setHandoffTaskId(task.id)}
+            >
+              <SquareArrowRight size={14} aria-hidden="true" />
+              转交给…
+            </DropdownMenu.Item>
 
             <DropdownMenu.Item
               className="ui-menu-item"
@@ -550,6 +562,14 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           </IconButton>
         )}
       </div>
+
+      {handoffTaskId === task.id && (
+        <HandoffDialog
+          key={task.id}
+          task={task}
+          onClose={() => setHandoffTaskId(null)}
+        />
+      )}
 
       <Dialog.Root open={confirmDelete} onOpenChange={setConfirmDelete}>
         <Dialog.Content aria-describedby={undefined}>

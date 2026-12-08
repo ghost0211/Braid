@@ -1,0 +1,138 @@
+.ui-dialog.handoff-dialog {
+  width: min(680px, calc(100vw - 40px));
+  max-height: calc(100dvh - 48px);
+  overflow: auto;
+}
+
+.handoff-form {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.handoff-options {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.handoff-options-wide {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 190px);
+}
+
+.handoff-options label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.handoff-form label,
+.handoff-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.handoff-form input,
+.handoff-form select,
+.handoff-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+}
+
+.handoff-form :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.handoff-form :is(select, input, textarea):disabled {
+  color: var(--text-secondary);
+}
+
+.handoff-summary-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.handoff-form textarea {
+  min-height: 104px;
+  max-height: 38dvh;
+  padding: 8px 10px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.handoff-hint,
+.handoff-error {
+  margin: 0;
+}
+
+.handoff-error {
+  font-size: 12px;
+  color: var(--status-error);
+}
+
+.handoff-lineage-header,
+.handoff-lineage-info {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.handoff-lineage-info {
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.handoff-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--accent);
+  background: var(--bg-panel);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.handoff-link:hover {
+  background: var(--bg-hover);
+}
+
+.handoff-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.handoff-link:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+
+.handoff-link svg {
+  flex: none;
+}
+
+.handoff-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (width < 640px) {
+  .handoff-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -13,6 +13,7 @@ import {
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSelectedTask } from "../../stores/ui";
+import { TaskLineage } from "../handoff";
 import {
   contextOccupancyLevel,
   formatTokens,
@@ -304,6 +305,7 @@ export function InfoPanel() {
     <section className="info-panel" aria-label="任务信息">
       <ScrollArea className="info-panel-scroll">
         <dl className="info-list">
+          <TaskLineage task={task} inInfo />
           <div className="info-row">
             <dt className="info-label">Provider</dt>
             <dd className="info-value">
