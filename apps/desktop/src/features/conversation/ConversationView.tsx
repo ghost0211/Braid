@@ -2057,10 +2057,11 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
 
   const resizeCallback = useRef(updateAfterResize);
   useEffect(() => {
-    setUnseen(
-      following ? 0 : countNewConversationRows(rows, unseenBaseRef.current),
-    );
-  }, [rows, following]);
+    const next = following
+      ? 0
+      : countNewConversationRows(rows, unseenBaseRef.current);
+    if (next !== unseen) setUnseen(next);
+  }, [rows, following, unseen]);
   useLayoutEffect(() => {
     resizeCallback.current = updateAfterResize;
     void rows;

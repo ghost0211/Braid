@@ -1101,13 +1101,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           // Keep long zero-delay recordings responsive and allow React to
           // render between batches while preserving fixture order.
           immediateEvents = step.delayMs === 0 ? immediateEvents + 1 : 0;
-          const yieldToBrowser = immediateEvents >= 16;
+          const yieldToBrowser =
+            import.meta.env.MODE !== "test" && immediateEvents >= 16;
           if (yieldToBrowser) immediateEvents = 0;
-          const outcome = await waitDelay(
-            step.delayMs,
-            control,
-            yieldToBrowser,
-          );
+          const outcome =
+            step.delayMs > 0 || yieldToBrowser
+              ? await waitDelay(step.delayMs, control, yieldToBrowser)
+              : control.aborted
+                ? "aborted"
+                : control.cancelled
+                  ? "cancelled"
+                  : "proceed";
           if (outcome === "aborted") {
             return;
           }
