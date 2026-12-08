@@ -18,7 +18,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
@@ -31,7 +31,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
-import { api, isMockApi } from "../../lib/ipc";
+import { isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import {
   copyTextToClipboard,
@@ -114,9 +114,13 @@ export interface ProviderCardProps {
   provider: ProviderInfo;
   models: readonly ModelInfo[] | null;
   modelsLoading?: boolean;
+  modelsFailed?: boolean;
   probing: boolean;
   onProbe: (providerId: string) => Promise<void>;
-  onLoadModels?: (providerId: string, refresh?: boolean) => Promise<void>;
+  onLoadModels?: (
+    providerId: string,
+    refresh?: boolean,
+  ) => Promise<ModelInfo[]>;
   /** For remote SSH cards, reflects whether the parent SSH host master switch is enabled. */
   hostEnabled?: boolean;
   /** Parent SSH host settings for remote login guidance and fallback command display. */
@@ -129,6 +133,7 @@ export function ProviderCard({
   provider,
   models,
   modelsLoading = false,
+  modelsFailed = false,
   probing,
   onProbe,
   onLoadModels,
@@ -145,6 +150,7 @@ export function ProviderCard({
   const updateConfig = useProviderConfigsStore((state) => state.updateConfig);
 
   const [savingEnabled, setSavingEnabled] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const [modelsExpanded, setModelsExpanded] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [executableDraft, setExecutableDraft] = useState(
@@ -216,15 +222,17 @@ export function ProviderCard({
     [config.disabledModels],
   );
   const totalModels = models !== null ? models.length : null;
-  const enabledModelsCount =
-    models !== null
-      ? models.filter((model) => !disabledModelSet.has(model.id)).length
-      : null;
+  const enabledModelsCount = useMemo(
+    () =>
+      models !== null
+        ? models.filter((model) => !disabledModelSet.has(model.id)).length
+        : null,
+    [models, disabledModelSet],
+  );
   const hasDisabledModels =
-    config.disabledModels.length > 0 ||
-    (models !== null &&
-      enabledModelsCount !== null &&
-      enabledModelsCount < models.length);
+    models !== null &&
+    enabledModelsCount !== null &&
+    enabledModelsCount < models.length;
 
   const persistEnvRows = (
     rows: Array<ProviderEnvEntry & { rowId: string }>,
@@ -267,8 +275,23 @@ export function ProviderCard({
   const handleToggleModelsSection = () => {
     const next = !modelsExpanded;
     setModelsExpanded(next);
-    if (next && effectiveEnabled && models === null) {
-      void onLoadModels?.(provider.id);
+    if (next && effectiveEnabled && models === null && !modelsLoading) {
+      const loader = onLoadModels ?? useProvidersStore.getState().loadModels;
+      void loader(provider.id, false).catch(() => undefined);
+    }
+  };
+
+  const handleRefreshModels = async () => {
+    if (!effectiveEnabled || refreshingModels) return;
+    setRefreshingModels(true);
+    try {
+      const loader = onLoadModels ?? useProvidersStore.getState().loadModels;
+      const updated = await loader(provider.id, true);
+      toast(`已更新 ${name} 模型列表（共 ${updated.length} 个）`);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setRefreshingModels(false);
     }
   };
 
@@ -323,7 +346,9 @@ export function ProviderCard({
     effectiveStatus === "disabled" || effectiveStatus === "notInstalled"
       ? "—"
       : totalModels === null
-        ? "加载中…"
+        ? modelsFailed && !modelsLoading
+          ? "获取失败"
+          : "加载中…"
         : enabledModelsCount !== null && enabledModelsCount < totalModels
           ? `${enabledModelsCount} / ${totalModels} 个模型`
           : `${totalModels} 个模型`;
@@ -474,24 +499,45 @@ export function ProviderCard({
             )}
             <span>{modelsSectionLabel}</span>
           </button>
-          {effectiveEnabled && hasDisabledModels && (totalModels ?? 0) > 0 ? (
-            <Button
-              type="button"
-              variant="ghost"
-              className="provider-models-reset-btn"
-              onClick={() =>
-                void updateConfig(provider.id, { disabledModels: [] }).catch(
-                  reportError,
-                )
-              }
-            >
-              全部启用
-            </Button>
-          ) : effectiveEnabled && (totalModels ?? 0) > 0 ? (
-            <span className="provider-config-note">
-              关闭后从新建任务和会话模型选择器中隐藏
-            </span>
-          ) : null}
+          {effectiveEnabled && (
+            <div className="provider-models-actions">
+              {hasDisabledModels && (totalModels ?? 0) > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="provider-models-reset-btn"
+                  onClick={() =>
+                    void updateConfig(provider.id, {
+                      disabledModels: [],
+                    }).catch(reportError)
+                  }
+                >
+                  全部启用
+                </Button>
+              ) : (totalModels ?? 0) > 0 ? (
+                <span className="provider-config-note">
+                  关闭后从新建任务和会话模型选择器中隐藏
+                </span>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                className="provider-models-refresh-btn"
+                disabled={
+                  refreshingModels || modelsLoading || probing || savingEnabled
+                }
+                aria-label={`更新 ${name} 模型列表`}
+                onClick={() => void handleRefreshModels()}
+              >
+                <RefreshCw
+                  size={12}
+                  aria-hidden="true"
+                  className={refreshingModels ? "settings-spin" : undefined}
+                />
+                {refreshingModels ? "更新中…" : "更新模型列表"}
+              </Button>
+            </div>
+          )}
         </div>
 
         {modelsExpanded && (
@@ -506,7 +552,7 @@ export function ProviderCard({
               <p className="provider-models-empty">正在加载模型列表…</p>
             ) : !models || models.length === 0 ? (
               <p className="provider-models-empty">
-                暂无可用模型，请确认安装与登录状态后点击「重新检测」。
+                暂无可用模型，请确认安装与登录状态后点击「更新模型列表」或「重新检测」。
               </p>
             ) : (
               <>
@@ -759,30 +805,13 @@ export function ProvidersSection() {
   const configs = useProviderConfigsStore((state) => state.configs);
   const loadProviders = useProvidersStore((state) => state.load);
   const probeProvider = useProvidersStore((state) => state.probe);
+  const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
+  const loadingModels = useProvidersStore((state) => state.loadingModels);
+  const modelsFailed = useProvidersStore((state) => state.modelsFailed);
+  const loadModels = useProvidersStore((state) => state.loadModels);
 
-  const [modelsByProvider, setModelsByProvider] = useState<
-    Record<string, ModelInfo[] | null>
-  >({});
-  const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>(
-    {},
-  );
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
   const [probingAll, setProbingAll] = useState(false);
-
-  const fetchModels = useCallback(
-    async (providerId: string, refresh = false) => {
-      setLoadingModels((prev) => ({ ...prev, [providerId]: true }));
-      try {
-        const models = await api.providerModels(providerId, refresh);
-        setModelsByProvider((prev) => ({ ...prev, [providerId]: models }));
-      } catch {
-        setModelsByProvider((prev) => ({ ...prev, [providerId]: [] }));
-      } finally {
-        setLoadingModels((prev) => ({ ...prev, [providerId]: false }));
-      }
-    },
-    [],
-  );
 
   useEffect(() => {
     if (providers.length === 0) {
@@ -802,40 +831,26 @@ export function ProvidersSection() {
   }, [allProviders]);
 
   useEffect(() => {
-    let cancelled = false;
     for (const provider of allProviders) {
       if (
         provider.id.startsWith("ssh:") ||
         !configs[provider.id]?.enabled ||
-        modelsByProvider[provider.id] !== undefined
-      )
+        modelsByProvider[provider.id] !== undefined ||
+        loadingModels[provider.id] ||
+        modelsFailed[provider.id]
+      ) {
         continue;
-      setLoadingModels((prev) => ({ ...prev, [provider.id]: true }));
-      void api
-        .providerModels(provider.id)
-        .then((models) => {
-          if (!cancelled) {
-            setModelsByProvider((prev) => ({
-              ...prev,
-              [provider.id]: models,
-            }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled) {
-            setModelsByProvider((prev) => ({ ...prev, [provider.id]: [] }));
-          }
-        })
-        .finally(() => {
-          if (!cancelled) {
-            setLoadingModels((prev) => ({ ...prev, [provider.id]: false }));
-          }
-        });
+      }
+      void loadModels(provider.id).catch(() => undefined);
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [allProviders, configs, modelsByProvider]);
+  }, [
+    allProviders,
+    configs,
+    loadModels,
+    loadingModels,
+    modelsByProvider,
+    modelsFailed,
+  ]);
 
   const handleProbe = async (providerId: string) => {
     if (!useProviderConfigsStore.getState().getConfig(providerId).enabled)
@@ -843,7 +858,7 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      await fetchModels(providerId, true);
+      await loadModels(providerId, true).catch(() => undefined);
       toast(
         `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
       );
@@ -911,9 +926,10 @@ export function ProvidersSection() {
               provider={provider}
               models={modelsByProvider[provider.id] ?? null}
               modelsLoading={Boolean(loadingModels[provider.id])}
+              modelsFailed={Boolean(modelsFailed[provider.id])}
               probing={Boolean(probingIds[provider.id])}
               onProbe={handleProbe}
-              onLoadModels={fetchModels}
+              onLoadModels={loadModels}
             />
           ))}
         </div>
