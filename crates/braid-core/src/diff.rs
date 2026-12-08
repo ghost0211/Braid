@@ -615,6 +615,7 @@ mod tests {
                 created_at: 1,
                 updated_at: 1,
                 last_event_seq: 0,
+                parent: None,
             })
             .await
             .expect("insert task");
