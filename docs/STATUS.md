@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）以及 **M4 / W7（WP-51 E2E 回归/拆包/性能优化/正式版清单 与 WP-68 源会话同步对齐修复）** 均已合入 `main`；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐。当前代码已具备 `v0.1.0` 正式版（或新测试版）发布条件。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）以及 M4 / W7（WP-51、WP-68）均已合入 `main` 并发布正式版 **`v0.1.0`**（2026-12-08）；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐，后续新功能暂缓，现进入 **`v0.1.1` 实机体验打磨阶段**（已启动 **WP-69 冷启动与休眠会话发消息即刻上屏与后台异步恢复**）。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -69,6 +69,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-50 | 打包、签名、自动更新 | W7 | 已并入 | wp/38, wp/47, wp/51 | 90% 已在 WP-38/WP-47 落地并连续发布至 `v0.1.0-alpha.6`，残余正式版清单与卸载数据保留核验并入 WP-51 收口 |
 | WP-51 | E2E 回归、前端拆包与性能优化 | W7 | 已合并 | wp/51-e2e-perf | Playwright Edge E2E 9/9 连跑 3 轮全绿；生产入口 1,870 kB → 344 kB（gzip 103 kB，0 mock 泄漏）；5 慢会话并发关闭 307 ms；`braid-git` 千文件中位数 4.42s → 1.72s；冷启动 1.90s（0 残留）；`docs/perf.md` 与 `docs/release.md` 正式版清单就绪 |
 | WP-68 | 源会话同步对齐修复、获焦自动刷新与回放日志减负 | W7 | 已合并 | wp/68-external-sync-align | 新增 `sync_align.rs`（17 单测）+ `tests/sync_external.rs`（2 集成测）修复 `agy` 回放丢图与 Codex `[图片附件]` 对齐；`ConversationHeader` 窗口获焦 30s 冷却自动同步；`RawLogRouter::noop()` 默认关闭 ACP 历史回放临时日志 |
+| WP-69 | 冷启动与休眠会话发消息即刻上屏与后台异步恢复 | v0.1.1 | 进行中 | wp/69-instant-prompt-dispatch | 复用 `PreparedStart` 将 `SessionManager::prompt` 改为即刻落库 `TurnStarted` 并后台异步恢复/并行 Git 快照，消除冷启动与休眠会话发送卡顿 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog

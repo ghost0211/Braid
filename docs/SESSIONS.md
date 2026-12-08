@@ -25,7 +25,8 @@
 | M3-A | 3 | WP-63、WP-64、WP-65 | `v0.1.0-alpha.4` 后三路并行（WP-63 圆点间距/搜索跳转/定时终态/引导跳过；WP-64 OpenCode；WP-65 Pi Agent） |
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
-| M4 / W7 | 2 | WP-51、WP-68 | `v0.1.0-alpha.6` 后双路并行零冲突：WP-51（E2E 回归、Vite 按需拆包、核心性能与并发退出、`docs/perf.md` 与正式版清单）与 WP-68（源会话同步图片对齐修复、窗口获焦自动同步与 ACP 回放日志减负）；macOS 暂缓 |
+| M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
+| v0.1.1 | 1 | WP-69 | `v0.1.0` 正式版后体验打磨：冷启动与休眠会话发消息即刻上屏与后台异步恢复（后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.1`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -88,6 +89,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-67 | `d:\proj\Braid-wp67` | `wp/67-provider-models-refresh-and-pi-scope` |
 | WP-51 | `d:\proj\Braid-wp51` | `wp/51-e2e-perf` |
 | WP-68 | `d:\proj\Braid-wp68` | `wp/68-external-sync-align` |
+| WP-69 | `d:\proj\Braid-wp69` | `wp/69-instant-prompt-dispatch` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1428,4 +1430,31 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 对齐模块抽离：将 SyncTurn、sync_turns 与新对齐逻辑放到独立模块 crates/braid-core/src/sync_align.rs；当仅本地有图而源端无图且文本/回复归一化一致（含 Codex [图片附件] 与纯图片轮次）时放行，同时保留两侧有图不一致、仅源端有图、分叉历史与歧义匹配的严格 CONFLICT 拦截，并支持源端头部截断/偏移时的唯一滑动窗口安全锚点。
 - 前端自动同步：在 ConversationHeader.tsx 保留切入导入会话自动同步的同时，补充监听 window focus 与 document visibilitychange（visible），复用 30 秒冷却与 sourceChecks 并发去重自动静默检查，失败时仅 console.warn 不刷屏 toast。
 - ACP 回放日志减负：为 RawLogRouter 增加 noop()，让 history_spec() 默认不向 %TEMP%\braid-acp-history\ 落盘数十 MB 临时日志（设 BRAID_ACP_HISTORY_LOG=1 时仍可按需开启排障）。
+```
+
+### WP-69 冷启动与休眠会话发消息即刻上屏与后台异步恢复（工作区 `d:\proj\Braid-wp69`）
+
+```text
+你负责 Braid 项目的工作包 WP-69（冷启动与休眠会话发消息即刻上屏、后台异步恢复与并发 Git 快照）。
+当前工作区是该工作包专用的 git worktree，分支 wp/69-instant-prompt-dispatch，已基于最新 main（v0.1.0 正式版），零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-69-instant-prompt-dispatch.md。
+2. 查看关键文件：crates/braid-core/src/{session.rs, event_bus.rs, lifecycle.rs, core.rs, schedules.rs} 以及 apps/desktop/src/features/composer/{Composer.tsx, queue.ts}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更（严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、docs/contracts/CHANGELOG.md）、零新增 Cargo / npm 依赖。
+- 严禁放开 apps/desktop/src-tauri/capabilities/main.json 权限；严禁修改 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（新建 crates/braid-core/tests/instant_prompt.rs 覆盖慢 resume/慢 snapshot 即刻返回 <150ms、无重复 TurnStarted、排队/直发一致、恢复中途 cancel 立即中断、恢复失败不卡死 Starting、摘要不重复注入当前轮次），运行 pnpm check 全绿，写 docs/handoff/WP-69.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 实机复现根因：WP-66 仅对新建任务 create_task 做了 PreparedStart 即刻落库 + 后台启动，而老会话发消息 SessionManager::prompt -> prompt_locked 仍同步等待 cached_or_probe、provider.resume、git.snapshot 与 session.prompt，导致冷启动或 30 分钟休眠会话发送后红钮已亮但输入框迟迟不清空、用户气泡数秒后才上屏。
+- 核心改造：将 prompt / prompt_with_cursor / prompt_locked（以及 edit_and_resend / retry 相关路径）改为复用 PreparedStart：先同步校验 task_is_active 与 registry.get(&provider)、记录 after_seq（保持 schedules.rs 游标语义不变），再即刻 flush、插 turns、落库并广播 TurnStarted、切 Starting、登记 prepared_starts，拿到调度名额后 tokio::spawn 后台执行并立即返回 Ok(turn_id)。
+- 四个必须守住的边界细节：
+  1) 后台恢复无热会话时，并发执行 reconnect_session 与 git.snapshot(cwd) 缩短首字时间；
+  2) reconnect_session 内部每个耗时 await 前后检查 prepared.cancelled，取消时立刻关闭迟到的会话且清理 persisted_start / active_turn / turns；
+  3) execute_queued_task 后台恢复或派发失败时，无论是否新任务都必须清理 prepared_starts 与 persisted_start、释放调度器、收尾 turns 并转为错误/失败态，绝不卡死在 Starting；
+  4) 检查 lifecycle.rs 的 build_context_summary，排除当前正在启动的未完成 turn_id，防止 resume 失败降级新建会话时把用户刚发出的消息重复编入历史摘要。
 ```
