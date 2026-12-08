@@ -3,3 +3,11 @@ name = "braid-pty"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+portable-pty.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

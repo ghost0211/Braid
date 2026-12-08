@@ -16,7 +16,6 @@ mod terminal;
 mod workspace;
 mod worktree;
 
-use braid_core::error::{BraidError, Result};
 use tauri::{Builder, Runtime};
 
 pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
@@ -90,8 +89,4 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         schedules::schedule_run_now,
         schedules::schedule_runs,
     ])
-}
-
-pub(super) fn not_implemented<T>(command: &str) -> Result<T> {
-    Err(BraidError::not_implemented(command))
 }

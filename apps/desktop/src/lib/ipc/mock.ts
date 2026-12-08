@@ -74,6 +74,8 @@ interface MockTerminal {
   rows: number;
   onOutput: (output: string) => void;
   buffer: string;
+  lastWasCarriageReturn: boolean;
+  escapeState: number;
 }
 
 interface MockDebugWindow extends Window {
@@ -2670,6 +2672,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         rows,
         onOutput,
         buffer: "",
+        lastWasCarriageReturn: false,
+        escapeState: 0,
       };
       terminals.set(id, term);
       onOutput(`PS ${task.cwd}> `);
@@ -2681,18 +2685,93 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       if (!term) {
         throw makeError("not_found", `Terminal '${terminalId}' not found`);
       }
-      term.onOutput(data);
-      term.buffer += data;
-      if (data.includes("\r") || data.includes("\n")) {
+      const task = tasks.get(term.taskId);
+      const cwd = task?.cwd ?? "D:\\proj\\Braid";
+      const prompt = () => term.onOutput(`PS ${cwd}> `);
+      const execute = () => {
         const cmd = term.buffer.trim();
         term.buffer = "";
-        const task = tasks.get(term.taskId);
-        const cwd = task?.cwd ?? "D:\\proj\\Braid";
-        if (cmd.length > 0) {
-          term.onOutput(`\r\n[mock-shell] executed: ${cmd}\r\nPS ${cwd}> `);
-        } else {
-          term.onOutput(`\r\nPS ${cwd}> `);
+        if (cmd.length === 0) {
+          term.onOutput("\r\n");
+          prompt();
+          return;
         }
+        const [name] = cmd.split(/\s+/);
+        const command = name.toLowerCase();
+        if (command === "clear" || command === "cls") {
+          term.onOutput("\u001b[2J\u001b[H");
+          prompt();
+          return;
+        }
+        let result: string;
+        if (command === "help") {
+          result =
+            "Mock shell 支持：help、pwd、clear、echo <文本>；其余命令回显执行记录。";
+        } else if (command === "pwd") {
+          result = cwd;
+        } else {
+          result = `[mock-shell] executed: ${cmd}`;
+        }
+        term.onOutput(`\r\n${result}\r\n`);
+        prompt();
+      };
+
+      for (const char of data) {
+        if (term.escapeState > 0) {
+          // Swallow arrow keys and other CSI sequences instead of echoing them.
+          if (term.escapeState === 2) {
+            if (/[@-~]/.test(char)) term.escapeState = 0;
+          } else if (char === "[") {
+            term.escapeState = 2;
+          } else {
+            term.escapeState = 0;
+          }
+          continue;
+        }
+        if (char === "\u001b") {
+          term.escapeState = 1;
+          continue;
+        }
+        if (char === "\r") {
+          term.lastWasCarriageReturn = true;
+          execute();
+          continue;
+        }
+        if (char === "\n") {
+          if (term.lastWasCarriageReturn) {
+            term.lastWasCarriageReturn = false;
+          } else {
+            execute();
+          }
+          continue;
+        }
+        term.lastWasCarriageReturn = false;
+        if (char === "\u007f" || char === "\b") {
+          if (term.buffer.length > 0) {
+            term.buffer = [...term.buffer].slice(0, -1).join("");
+            term.onOutput("\b \b");
+          }
+          continue;
+        }
+        if (char === "\u0003") {
+          term.buffer = "";
+          term.onOutput("^C\r\n");
+          prompt();
+          continue;
+        }
+        if (char === "\u000c") {
+          term.onOutput("\u001b[2J\u001b[H");
+          prompt();
+          continue;
+        }
+        if (char === "\t") {
+          term.buffer += "  ";
+          term.onOutput("  ");
+          continue;
+        }
+        if (char < " ") continue;
+        term.buffer += char;
+        term.onOutput(char);
       }
     },
 
