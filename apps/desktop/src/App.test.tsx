@@ -66,7 +66,7 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   expect(
     screen.getByRole("tab", { name: "Changes" }).getAttribute("aria-selected"),
   ).toBe("true");
-  expect(screen.queryByRole("tab", { name: "Terminal" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "Terminal" })).not.toBeNull();
 
   act(() =>
     useUiStore

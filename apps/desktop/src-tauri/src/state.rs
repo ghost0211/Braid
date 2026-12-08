@@ -33,6 +33,7 @@ use braid_provider_opencode::{
 use braid_provider_pi::{
     PROVIDER_ID as PI_PROVIDER_ID, PiConfig, PiProvider, pi_provider_with_config,
 };
+use braid_pty::PtyManager;
 use braid_store::Store;
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -55,6 +56,7 @@ pub(crate) struct AppState {
     provider_config_write: Mutex<()>,
     ssh_routing: RwLock<()>,
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
+    pty: PtyManager,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
@@ -289,6 +291,7 @@ impl AppState {
             provider_config_write: Mutex::new(()),
             ssh_routing: RwLock::new(()),
             ssh_providers: Mutex::new(ssh_providers),
+            pty: PtyManager::new(),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
@@ -297,6 +300,11 @@ impl AppState {
     /// Returns the underlying [`BraidCore`] facade.
     pub(crate) fn core(&self) -> &Arc<BraidCore> {
         &self.core
+    }
+
+    /// Returns the integrated-terminal manager shared by all terminal commands.
+    pub(crate) fn pty(&self) -> &PtyManager {
+        &self.pty
     }
 
     pub(crate) async fn lock_ssh_routing(&self) -> RwLockReadGuard<'_, ()> {
@@ -784,6 +792,14 @@ impl AppState {
     /// `AgyProvider` process pool (`agy_provider.shutdown_pool()`) within a combined 3s cap.
     pub(crate) async fn run_shutdown(&self) {
         info!("Shutting down Braid desktop runtime (3s cap)");
+
+        let pty = self.pty.clone();
+        let closed_terminals = tokio::task::spawn_blocking(move || pty.close_all())
+            .await
+            .unwrap_or(0);
+        if closed_terminals > 0 {
+            info!(count = closed_terminals, "Closed PTY terminals on shutdown");
+        }
 
         if tokio::time::timeout(CORE_SHUTDOWN_TIMEOUT, self.core.shutdown())
             .await
@@ -1827,11 +1843,10 @@ mod tests {
     fn capabilities_follow_least_privilege_without_shell_or_fs() {
         let raw = include_str!("../capabilities/main.json");
         let parsed: serde_json::Value = serde_json::from_str(raw).unwrap();
-        let perms: Vec<&str> = parsed["permissions"]
-            .as_array()
-            .unwrap()
+        let entries = parsed["permissions"].as_array().unwrap();
+        let perms: Vec<&str> = entries
             .iter()
-            .map(|v| v.as_str().unwrap())
+            .filter_map(|value| value.as_str().or_else(|| value["identifier"].as_str()))
             .collect();
 
         // Required permissions must be present.
@@ -1849,6 +1864,20 @@ mod tests {
                 "missing required permission: {required}"
             );
         }
+
+        // The opener may only launch web links, never arbitrary paths.
+        let opener = entries
+            .iter()
+            .find(|value| value["identifier"].as_str() == Some("opener:allow-open-url"))
+            .expect("missing scoped opener:allow-open-url permission");
+        let allowed_urls: Vec<&str> = opener["allow"]
+            .as_array()
+            .expect("opener URL scope")
+            .iter()
+            .filter_map(|entry| entry["url"].as_str())
+            .collect();
+        assert_eq!(allowed_urls, ["http://*", "https://*"]);
+        assert!(opener["deny"].is_null(), "opener deny scope is unexpected");
 
         // Dangerous plugins / unrestricted permissions must never be granted.
         for perm in &perms {

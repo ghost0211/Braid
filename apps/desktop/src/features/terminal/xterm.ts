@@ -1,0 +1,225 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { type ITheme, Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+
+export interface XtermCallbacks {
+  onData(data: string): void;
+  onResize(cols: number, rows: number): void;
+}
+
+/** A single xterm.js instance and its host element. */
+export interface XtermHandle {
+  readonly element: HTMLDivElement;
+  write(data: string): void;
+  clear(): void;
+  fit(): void;
+  focus(): void;
+  applyTheme(): void;
+  dispose(): void;
+}
+
+const FALLBACK_THEME = {
+  background: "#121418",
+  foreground: "#eceef1",
+  cursor: "#6e8cff",
+  selection: "#2c313c",
+  tertiary: "#6d7583",
+  secondary: "#9ba3b0",
+  error: "#f04b4b",
+  success: "#3fb950",
+  warning: "#f5a524",
+  accent: "#6e8cff",
+  claude: "#d97757",
+  cyan: "#22c1dc",
+};
+
+const FALLBACK_FONT = '"Cascadia Code", "JetBrains Mono", Consolas, monospace';
+
+/**
+ * Opens a terminal link in the system browser. Only HTTP(S) URLs are allowed;
+ * the Tauri opener plugin avoids WebView2's unstyled `window.open` popups.
+ */
+function openTerminalLink(event: MouseEvent, uri: string) {
+  event.preventDefault();
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return;
+
+  if (isTauri()) {
+    void invoke("plugin:opener|open_url", { url: url.href }).catch((error) => {
+      console.error("Could not open terminal link", error);
+    });
+    return;
+  }
+  window.open(url.href, "_blank", "noopener,noreferrer");
+}
+
+function token(
+  style: CSSStyleDeclaration,
+  name: string,
+  fallback: string,
+): string {
+  return style.getPropertyValue(name).trim() || fallback;
+}
+
+/** Reads the terminal palette exclusively from `styles/tokens.css`. */
+export function readTerminalTheme(): { theme: ITheme; fontFamily: string } {
+  if (typeof document === "undefined") {
+    return { theme: FALLBACK_THEME, fontFamily: FALLBACK_FONT };
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  const background = token(
+    style,
+    "--bg-code",
+    token(style, "--bg-panel", FALLBACK_THEME.background),
+  );
+  const foreground = token(
+    style,
+    "--text-primary",
+    token(style, "--text-code", FALLBACK_THEME.foreground),
+  );
+  const accent = token(style, "--accent", FALLBACK_THEME.accent);
+  const tertiary = token(style, "--text-tertiary", FALLBACK_THEME.tertiary);
+  const secondary = token(style, "--text-secondary", FALLBACK_THEME.secondary);
+  const error = token(style, "--status-error", FALLBACK_THEME.error);
+  const success = token(style, "--status-done", FALLBACK_THEME.success);
+  const warning = token(style, "--status-approval", FALLBACK_THEME.warning);
+  const claude = token(style, "--p-claude", FALLBACK_THEME.claude);
+  const cyan = token(style, "--p-opencode", FALLBACK_THEME.cyan);
+
+  return {
+    fontFamily: token(style, "--font-mono", FALLBACK_FONT),
+    theme: {
+      background,
+      foreground,
+      cursor: accent,
+      cursorAccent: background,
+      selectionBackground: token(
+        style,
+        "--bg-selected",
+        FALLBACK_THEME.selection,
+      ),
+      selectionInactiveBackground: token(
+        style,
+        "--bg-selected",
+        FALLBACK_THEME.selection,
+      ),
+      black: tertiary,
+      red: error,
+      green: success,
+      yellow: warning,
+      blue: accent,
+      magenta: claude,
+      cyan,
+      white: foreground,
+      brightBlack: secondary,
+      brightRed: error,
+      brightGreen: success,
+      brightYellow: warning,
+      brightBlue: accent,
+      brightMagenta: claude,
+      brightCyan: cyan,
+      brightWhite: foreground,
+    },
+  };
+}
+
+/**
+ * Creates an xterm.js terminal. The host element is intentionally owned by
+ * this handle rather than React so buffers survive panel/tab unmounts.
+ */
+export function createXterm(callbacks: XtermCallbacks): XtermHandle {
+  const element = document.createElement("div");
+  element.className = "terminal-xterm";
+
+  const initial = readTerminalTheme();
+  const terminal = new Terminal({
+    allowProposedApi: false,
+    convertEol: false,
+    cursorBlink: true,
+    fontFamily: initial.fontFamily,
+    fontSize: 13,
+    lineHeight: 1.2,
+    scrollback: 5000,
+    theme: initial.theme,
+  });
+  const fitAddon = new FitAddon();
+  terminal.loadAddon(fitAddon);
+  terminal.loadAddon(new WebLinksAddon(openTerminalLink));
+
+  terminal.onData((data) => callbacks.onData(data));
+  terminal.onResize(({ cols, rows }) => {
+    if (cols > 0 && rows > 0) callbacks.onResize(cols, rows);
+  });
+
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.type !== "keydown") return true;
+    const key = event.key.toLowerCase();
+    const copyShortcut =
+      (event.ctrlKey && !event.altKey && !event.metaKey && key === "c") ||
+      (event.ctrlKey && event.shiftKey && key === "c");
+    if (copyShortcut && terminal.hasSelection()) {
+      void navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {
+        /* Clipboard access can be blocked by the host. */
+      });
+      return false;
+    }
+    return true;
+  });
+
+  terminal.open(element);
+
+  const applyViewportBackground = () => {
+    const viewport = element.querySelector<HTMLElement>(".xterm-viewport");
+    if (viewport) {
+      viewport.style.backgroundColor =
+        terminal.options.theme?.background ?? "transparent";
+    }
+  };
+  applyViewportBackground();
+
+  const applyTheme = () => {
+    const next = readTerminalTheme();
+    terminal.options.theme = next.theme;
+    terminal.options.fontFamily = next.fontFamily;
+    applyViewportBackground();
+  };
+
+  const observer =
+    typeof MutationObserver === "undefined"
+      ? undefined
+      : new MutationObserver(applyTheme);
+  observer?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+
+  return {
+    element,
+    write: (data) => terminal.write(data),
+    clear: () => terminal.clear(),
+    fit: () => {
+      const dimensions = fitAddon.proposeDimensions();
+      if (
+        dimensions &&
+        Number.isFinite(dimensions.cols) &&
+        Number.isFinite(dimensions.rows)
+      ) {
+        fitAddon.fit();
+      }
+    },
+    focus: () => terminal.focus(),
+    applyTheme,
+    dispose: () => {
+      observer?.disconnect();
+      terminal.dispose();
+      element.remove();
+    },
+  };
+}

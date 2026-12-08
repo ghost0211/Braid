@@ -37,6 +37,7 @@ import {
 } from "../features/schedules";
 import { SettingsNav, SettingsView } from "../features/settings";
 import { Sidebar } from "../features/sidebar";
+import { TerminalPanel } from "../features/terminal";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
@@ -55,11 +56,12 @@ import { newTask, reportError } from "./actions";
 import { registerCommand } from "./commands";
 import { Titlebar } from "./Titlebar";
 
-const rightTabs = ["changes", "plan", "files", "info"] as const;
+const rightTabs = ["changes", "plan", "files", "terminal", "info"] as const;
 const rightContent = {
   changes: ChangesPanel,
   plan: PlanPanel,
   files: FilesPanel,
+  terminal: TerminalPanel,
   info: InfoPanel,
 };
 const pageViews = {
@@ -279,11 +281,10 @@ function Conversation() {
 
 function RightPanel() {
   const { rightTab, openRightPanel, toggleRightPanel } = useUiStore();
-  const value = rightTab === "terminal" ? "changes" : rightTab;
   return (
     <aside id="braid-right-panel" className="right-panel" aria-label="任务详情">
       <Tabs.Root
-        value={value}
+        value={rightTab}
         onValueChange={(tab) => openRightPanel(tab as RightTab)}
         className="right-tabs"
       >
