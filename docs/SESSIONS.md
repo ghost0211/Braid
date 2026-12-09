@@ -27,7 +27,8 @@
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
 | v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
-| v0.1.2 | 2（串行） | WP-71、WP-72 | `v0.1.1` 正式版后体验打磨：WP-71（已合并：源会话同步尾轮自愈与非当天日期展示）与 WP-72（进行中：时间轴视觉统一与远程桌面运行环动效修复）；后续新功能暂缓，完成后发布 `v0.1.2` |
+| v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
+| v0.1.3 | 1 | WP-73 | `v0.1.2` 后体验打磨：消除 agy 后台自动更新闪窗（`AGY_CLI_DISABLE_AUTO_UPDATE=true`）+ Providers 页面自动检测与一键更新全部 Agent CLI（含本地与 SSH 远端） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -94,6 +95,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-70 | `d:\proj\Braid-wp70` | `wp/70-accordion-turn-timeline` |
 | WP-71 | `d:\proj\Braid-wp71` | `wp/71-external-sync-tail-refresh` |
 | WP-72 | `d:\proj\Braid-wp72` | `wp/72-timeline-and-spinner-polish` |
+| WP-73 | `d:\proj\Braid-wp73` | `wp/73-provider-update-and-no-flash` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1535,4 +1537,36 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   3) 所有未激活长条与圆点共用低对比中性色（color: var(--text-tertiary); span opacity: 0.55），当前活跃点为等尺寸高对比中性色（background: var(--text-primary); opacity: 1，取消 var(--accent) 亮蓝与 scale(1.3) 放大），深浅主题自动协调。
 - 远程桌面 / prefers-reduced-motion: reduce 运行环修复（ui.css、shell.css、conversation.css）：
   将 .ui-status[data-status="running"] > span、.task-row-status-dot[data-kind="running"|"starting"] > span、.spin、.conversation-starting svg 在 prefers-reduced-motion: reduce 下的 animation: none 改为 animation-duration: 2.2s（.conversation-thinking-dots::after 改为 2.4s），避免远程桌面下所有运行中指示器定格假死。
+```
+
+### WP-73 消除 agy 自动更新闪窗与 Providers Agent 更新管理（工作区 `d:\proj\Braid-wp73`）
+
+```text
+你负责 Braid 项目的工作包 WP-73（消除 agy 后台自动更新闪窗 + 设置页 Providers Agent 自动检测更新与一键更新）。
+当前工作区是该工作包专用的 git worktree，分支 wp/73-provider-update-and-no-flash，已基于最新 main（v0.1.2 正式版），含兼容追加契约 v1.15。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-73-provider-update-and-no-flash.md。
+2. 查看关键文件：
+   - 契约与 IPC：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{entities.rs, ipc.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+   - 后端：crates/braid-provider-agy/src/{launch.rs, probe.rs, usage.rs, lib.rs}、crates/braid-provider-{codex,opencode,pi,mock}/src/、crates/braid-git/src/ssh.rs、crates/braid-core/src/{provider.rs, core.rs, session.rs}、apps/desktop/src-tauri/src/{state.rs, commands/provider.rs, commands/mod.rs}
+   - 前端：apps/desktop/src/stores/providers.ts、apps/desktop/src/features/settings/{ProvidersSection.tsx, SshHostsSection.tsx, settings.css, SettingsView.test.tsx}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 按 docs/02-architecture.md 第 10 节执行兼容追加契约 v1.15：同步更新 docs/contracts/CHANGELOG.md、crates/braid-protocol、重新生成 packages/protocol-ts 并补齐前端 IPC types/tauri/mock，不得破坏既有字段与命令签名。
+- 复用 Cargo.lock 已锁定的 reqwest = "=0.13.5"（default-features = false, features = ["json", "rustls", "system-proxy"]），确保 Cargo.lock 零新增外部 crate，零新增 npm 依赖。
+- 严禁在默认测试中访问外网或真实升级本机 CLI（版本检测单测必须走本机 TcpListener 假 HTTP 服务，CLI 更新单测走假可执行文件/命令构造）；严禁修改 apps/desktop/src-tauri/capabilities/main.json 与 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Edge/Playwright 深浅主题验收截图保存到 docs/handoff/assets/wp73-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-73.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- agy 闪窗根治（务必严格精确）：实机反汇编本机 agy.exe 1.5.27 确认 auto_updater_windows.go 检查的是精确 4 字节小写 os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE") == "true"（传 "1" 无效，实测仍会弹 WindowsTerminal）。因此 agy acp / agy usage / agy probe 在剥离宿主 AGY_* 后必须默认注入 AGY_CLI_DISABLE_AUTO_UPDATE=true（仍允许用户 config.env 覆盖）；但显式执行 agy update 时不注入且剥离该变量，全部命令保持 Windows CREATE_NO_WINDOW。
+- 4 个 Agent 官方版本检测端点与更新命令（已在实机逐一核验）：
+  1) agy / ssh:*:agy：GET https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}.json（SSH 远端取 linux_amd64）-> .version；更新执行 <agy> update（SSH 走 180s 超时远端 agy update）。
+  2) codex / ssh:*:codex：主 GET https://registry.npmjs.org/@openai/codex/latest -> .version，备 GET https://api.github.com/repos/openai/codex/releases/latest -> tag_name 去 rust-v/v；更新执行 <codex> update（SSH 走 180s 超时远端 codex update）。
+  3) opencode：GET https://registry.npmjs.org/@opencode/cli/latest -> .version；更新执行 <opencode> upgrade。
+  4) pi：GET https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest -> .version；经 resolve_spawn_target 解包执行 update --self --no-approve。
+- Windows 文件锁安全保护：AppState::provider_update 执行前先按 provider_id 互斥；若有 Starting/Running/AwaitingApproval 任务直接返回 CONFLICT 拒绝；若仅有 Idle 内存会话，先优雅休眠并写入提示 Notice，再排空对应 Provider 进程池（shutdown_pool/shutdown_all）释放 .exe 锁，然后再运行更新命令，最后失效缓存并强制重新 probe 广播新版本。
+- 前端体验：进入设置 -> Providers 时自动并发检测所有已启用且已安装的本地与 SSH 远端 Provider（2 分钟内存防抖，重新检测按钮强制刷新）；发现新版本时在卡片操作栏显示「更新至 x.y.z」按钮并在版本栏展示 current -> latest；点击后按钮切换「更新中…」并锁定同卡操作，完成后版本号即时刷新、按钮自动消失、刷新模型列表并弹出结果 toast。
 ```
