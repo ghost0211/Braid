@@ -22,6 +22,18 @@ pub(crate) struct SyncTurn<'a> {
     pub images: Vec<(&'a str, &'a str)>,
     pub reply: String,
     pub completed: bool,
+    /// Counts the events attributed to this turn so intermediate tool progress can be
+    /// distinguished from a finished reply.
+    pub event_count: usize,
+}
+
+/// Local history operations required to adopt the replayed source history.
+#[derive(Debug, Clone)]
+pub(crate) struct SyncPlan<'a> {
+    /// When set, truncate the local history at this turn's `TurnStarted` before writing.
+    pub replace_local_tail: Option<&'a str>,
+    /// Source turn IDs to write in order. A refreshed tail leads, followed by new turns.
+    pub source_turn_ids: Vec<&'a str>,
 }
 
 /// Folds turn-scoped events into ordered turns for prefix or anchor comparison.
@@ -30,77 +42,91 @@ pub(crate) fn sync_turns<'a>(
 ) -> Vec<SyncTurn<'a>> {
     let mut turns: Vec<SyncTurn<'_>> = Vec::new();
     for (event_turn, event) in events {
-        match event {
-            TaskEvent::TurnStarted { turn_id, content } => {
-                let mut turn = SyncTurn {
-                    id: turn_id,
-                    prompt: String::new(),
-                    images: Vec::new(),
-                    reply: String::new(),
-                    completed: false,
-                };
-                for block in content {
-                    match block {
-                        ContentBlock::Text { text } => turn.prompt.push_str(text),
-                        ContentBlock::FileRef { path, range } => {
-                            // ACP replays path references as text.
-                            use std::fmt::Write as _;
-                            let _ = write!(turn.prompt, "@{path}");
-                            if let Some((start, end)) = range {
-                                let _ = write!(turn.prompt, "#L{start}-L{end}");
-                            }
+        if let TaskEvent::TurnStarted { turn_id, content } = event {
+            let mut turn = SyncTurn {
+                id: turn_id,
+                prompt: String::new(),
+                images: Vec::new(),
+                reply: String::new(),
+                completed: false,
+                event_count: 1,
+            };
+            for block in content {
+                match block {
+                    ContentBlock::Text { text } => turn.prompt.push_str(text),
+                    ContentBlock::FileRef { path, range } => {
+                        // ACP replays path references as text.
+                        use std::fmt::Write as _;
+                        let _ = write!(turn.prompt, "@{path}");
+                        if let Some((start, end)) = range {
+                            let _ = write!(turn.prompt, "#L{start}-L{end}");
                         }
-                        ContentBlock::Image {
-                            mime_type,
-                            data_base64,
-                        } => turn.images.push((mime_type, data_base64)),
                     }
-                }
-                turns.push(turn);
-            }
-            TaskEvent::MessageDelta { text, .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| event_turn == Some(turn.id)) {
-                    turn.reply.push_str(text);
+                    ContentBlock::Image {
+                        mime_type,
+                        data_base64,
+                    } => turn.images.push((mime_type, data_base64)),
                 }
             }
-            TaskEvent::TurnCompleted { turn_id, .. } => {
-                if let Some(turn) = turns.last_mut().filter(|turn| turn.id == turn_id) {
-                    turn.completed = true;
-                }
-            }
+            turns.push(turn);
+            continue;
+        }
+        let Some(turn) = turns
+            .last_mut()
+            .filter(|turn| event_belongs_to(event_turn, turn.id, event))
+        else {
+            continue;
+        };
+        turn.event_count += 1;
+        match event {
+            TaskEvent::MessageDelta { text, .. } => turn.reply.push_str(text),
+            TaskEvent::TurnCompleted { .. } => turn.completed = true,
             _ => {}
         }
     }
     turns
 }
 
-/// Aligns the local prefix with the replayed source and returns new completed turn IDs.
+fn event_belongs_to(event_turn: Option<&str>, turn_id: &str, event: &TaskEvent) -> bool {
+    event_turn == Some(turn_id)
+        || matches!(
+            event,
+            TaskEvent::TurnCompleted { turn_id: id, .. } if id == turn_id
+        )
+}
+
+/// Aligns the local prefix with the replayed source and plans the history write.
 ///
-/// The happy path requires every local turn to match `source[0..local.len()]`.
-/// When the source dropped leading system turns, a unique sliding-window anchor is
-/// accepted instead. Forked, ambiguous, or otherwise mismatched histories yield
-/// [`BraidError::CONFLICT`] so unrelated sessions are never spliced together.
+/// Non-tail turns must match exactly. The local tail may be an interrupted snapshot of
+/// the same source turn when the source reply extends the local one (an empty local
+/// reply, intermediate progress text, or extra tool events). Rewritten, shortened, or
+/// forked tails remain [`BraidError::CONFLICT`]. When the source dropped leading system
+/// turns, a unique sliding-window anchor is accepted instead.
 pub(crate) fn align_external_turns<'a>(
     local: &[SyncTurn<'a>],
     source: &[SyncTurn<'a>],
-) -> Result<Vec<&'a str>> {
-    // A local turn without a completion marker would be extended out of order.
-    if local.iter().any(|turn| !turn.completed) {
+) -> Result<SyncPlan<'a>> {
+    // Only the final local turn may be an interrupted snapshot; earlier gaps would
+    // splice unrelated history.
+    if local
+        .iter()
+        .take(local.len().saturating_sub(1))
+        .any(|turn| !turn.completed)
+    {
         return Err(conflict());
     }
     if local.is_empty() {
-        return Ok(completed_prefix(source));
+        return Ok(SyncPlan {
+            replace_local_tail: None,
+            source_turn_ids: completed_prefix(source),
+        });
     }
     if local.len() > source.len() {
         return Err(conflict());
     }
 
-    if local
-        .iter()
-        .zip(source)
-        .all(|(local, source)| turns_match(local, source))
-    {
-        return Ok(completed_prefix(&source[local.len()..]));
+    if let Some(plan) = align_window(local, source, 0) {
+        return Ok(plan);
     }
 
     // Never anchor on a fully empty local history: blank turns match anything.
@@ -114,20 +140,80 @@ pub(crate) fn align_external_turns<'a>(
     // The source may have prepended turns (for example a system bootstrap turn).
     // Only a single matching window is safe to anchor on; multiple candidates mean
     // the histories are ambiguous and must not be merged.
-    let mut anchors = Vec::new();
+    let mut plans = Vec::new();
     for start in 1..=source.len() - local.len() {
-        if source[start..start + local.len()]
-            .iter()
-            .zip(local)
-            .all(|(source, local)| turns_match(local, source))
-        {
-            anchors.push(start);
+        if let Some(plan) = align_window(local, source, start) {
+            plans.push(plan);
         }
     }
-    match anchors.as_slice() {
-        [start] => Ok(completed_prefix(&source[start + local.len()..])),
+    match plans.as_slice() {
+        [plan] => Ok(plan.clone()),
         _ => Err(conflict()),
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TailMatch {
+    /// The source tail is byte-identical apart from harmless event replay noise.
+    Same,
+    /// The source tail continued the local tail and must replace it.
+    Replace,
+}
+
+fn align_window<'a>(
+    local: &[SyncTurn<'a>],
+    source: &[SyncTurn<'a>],
+    start: usize,
+) -> Option<SyncPlan<'a>> {
+    let window = source.get(start..start + local.len())?;
+    let (tail_local, prefix_local) = local.split_last()?;
+    let (tail_source, prefix_source) = window.split_last()?;
+    if !prefix_local
+        .iter()
+        .zip(prefix_source)
+        .all(|(local, source)| turns_match(local, source))
+    {
+        return None;
+    }
+    let tail = tail_turn_match(tail_local, tail_source)?;
+    let mut source_turn_ids = completed_prefix(&source[start + local.len()..]);
+    let replace_local_tail = match tail {
+        TailMatch::Same => None,
+        TailMatch::Replace => {
+            // Write the refreshed tail first, then every new completed turn.
+            source_turn_ids.insert(0, tail_source.id);
+            Some(tail_local.id)
+        }
+    };
+    Some(SyncPlan {
+        replace_local_tail,
+        source_turn_ids,
+    })
+}
+
+/// Matches the last local turn against the source position it may have continued into.
+fn tail_turn_match(local: &SyncTurn<'_>, source: &SyncTurn<'_>) -> Option<TailMatch> {
+    if !prompt_matches(local, source, &normalize_text(&local.reply)) {
+        return None;
+    }
+    let local_reply = normalize_text(&local.reply);
+    let source_reply = normalize_text(&source.reply);
+    if local_reply == source_reply
+        && source.event_count <= local.event_count
+        && local.completed == source.completed
+    {
+        return Some(TailMatch::Same);
+    }
+    // An empty local reply is a prefix of every source reply, which covers the common
+    // case of syncing a turn while the provider is still producing its final answer.
+    if source_reply.starts_with(&local_reply)
+        && (source_reply.len() > local_reply.len()
+            || source.event_count > local.event_count
+            || (!local.completed && source.completed))
+    {
+        return Some(TailMatch::Replace);
+    }
+    None
 }
 
 fn completed_prefix<'a>(turns: &[SyncTurn<'a>]) -> Vec<&'a str> {
@@ -143,7 +229,11 @@ fn turns_match(local: &SyncTurn<'_>, source: &SyncTurn<'_>) -> bool {
     if local_reply != normalize_text(&source.reply) {
         return false;
     }
+    prompt_matches(local, source, &local_reply)
+}
 
+/// Checks prompt and image compatibility independently from the reply text.
+fn prompt_matches(local: &SyncTurn<'_>, source: &SyncTurn<'_>, local_reply: &str) -> bool {
     if !local.images.is_empty() && !source.images.is_empty() {
         if local.images != source.images {
             return false;
@@ -211,6 +301,7 @@ mod tests {
             images,
             reply: reply.to_owned(),
             completed: true,
+            event_count: 3,
         }
     }
 
@@ -222,6 +313,12 @@ mod tests {
     }
 
     fn appended<'a>(local: &[SyncTurn<'a>], source: &[SyncTurn<'a>]) -> Vec<&'a str> {
+        align_external_turns(local, source)
+            .expect("histories should align")
+            .source_turn_ids
+    }
+
+    fn plan<'a>(local: &[SyncTurn<'a>], source: &[SyncTurn<'a>]) -> SyncPlan<'a> {
         align_external_turns(local, source).expect("histories should align")
     }
 
@@ -378,8 +475,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_local_turn_that_never_completed() {
-        let mut local = ids(&[("t1", "一")]);
+    fn rejects_a_non_tail_local_turn_that_never_completed() {
+        let mut local = ids(&[("t1", "一"), ("t2", "二")]);
         local[0].completed = false;
         let source = ids(&[("r1", "一"), ("r2", "二")]);
         assert_eq!(conflict_code(&local, &source), BraidError::CONFLICT);
@@ -409,6 +506,189 @@ mod tests {
         let mut source = ids(&[("r1", "一"), ("r2", "二"), ("r3", "三"), ("r4", "四")]);
         source[2].completed = false;
         assert_eq!(appended(&local, &source), vec!["r2"]);
+    }
+
+    #[test]
+    fn refreshes_a_half_finished_tail_with_the_completed_source_reply() {
+        // The 19:52 Antigravity scene: the local tail only had tool calls, so its
+        // replayed reply was empty while the source later produced the answer.
+        let mut local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), ""),
+        ];
+        local[1].event_count = 2;
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), "最终答复"),
+            turn("r3", "新增问题", Vec::new(), "新增回答"),
+        ];
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2", "r3"]);
+    }
+
+    #[test]
+    fn refreshes_a_tail_whose_progress_text_gained_the_final_answer() {
+        let local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), "正在读取文件…"),
+        ];
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), "正在读取文件…\n已完成修复。"),
+            turn("r3", "新增问题", Vec::new(), "新增回答"),
+        ];
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2", "r3"]);
+    }
+
+    #[test]
+    fn refreshes_an_empty_tail_when_only_the_tool_event_count_grew() {
+        let mut local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), ""),
+        ];
+        local[1].event_count = 3;
+        let mut source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), ""),
+        ];
+        source[1].event_count = 6;
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2"]);
+    }
+
+    #[test]
+    fn refreshes_the_tail_when_only_its_completion_state_advanced() {
+        let mut local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), "正在收尾"),
+        ];
+        local[1].completed = false;
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), "正在收尾"),
+        ];
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2"]);
+    }
+
+    #[test]
+    fn refreshes_the_tail_when_the_same_reply_gained_events() {
+        let local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), "相同回复"),
+        ];
+        let mut source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), "相同回复"),
+        ];
+        source[1].event_count = 9;
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2"]);
+    }
+
+    #[test]
+    fn refreshes_a_tail_without_losing_the_local_image() {
+        let mut local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "看看截图", vec![PNG], ""),
+        ];
+        local[1].event_count = 2;
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "看看截图", Vec::new(), "截图里是权限问题"),
+        ];
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2"]);
+    }
+
+    #[test]
+    fn appends_only_completed_turns_after_a_refreshed_tail() {
+        let mut local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "长任务", Vec::new(), ""),
+        ];
+        local[1].event_count = 2;
+        let mut source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "长任务", Vec::new(), "最终答复"),
+            turn("r3", "仍在运行", Vec::new(), ""),
+            turn("r4", "稍后完成", Vec::new(), "稍后答复"),
+        ];
+        source[2].completed = false;
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, Some("t2"));
+        assert_eq!(plan.source_turn_ids, vec!["r2"]);
+    }
+
+    #[test]
+    fn keeps_an_unchanged_tail_and_only_appends_new_completed_turns() {
+        let local = ids(&[("t1", "一"), ("t2", "二")]);
+        let source = ids(&[("r1", "一"), ("r2", "二"), ("r3", "三"), ("r4", "四")]);
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, None);
+        assert_eq!(plan.source_turn_ids, vec!["r3", "r4"]);
+    }
+
+    #[test]
+    fn returns_an_empty_plan_when_the_source_did_not_change() {
+        let local = ids(&[("t1", "一"), ("t2", "二")]);
+        let source = ids(&[("r1", "一"), ("r2", "二")]);
+        let plan = plan(&local, &source);
+        assert_eq!(plan.replace_local_tail, None);
+        assert!(plan.source_turn_ids.is_empty());
+    }
+
+    #[test]
+    fn rejects_a_rewritten_or_shortened_tail_reply() {
+        let local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "第二问", Vec::new(), "完整回答"),
+        ];
+        for source_reply in ["源端改写的回答", "完整"] {
+            let source = vec![
+                turn("r1", "第一问", Vec::new(), "第一答"),
+                turn("r2", "第二问", Vec::new(), source_reply),
+                turn("r3", "新增问题", Vec::new(), "新增回答"),
+            ];
+            assert_eq!(
+                conflict_code(&local, &source),
+                BraidError::CONFLICT,
+                "source reply: {source_reply:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_tail_whose_images_changed_after_the_interruption() {
+        let local = vec![
+            turn("t1", "第一问", Vec::new(), "第一答"),
+            turn("t2", "看看截图", vec![PNG], ""),
+        ];
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "第一答"),
+            turn("r2", "看看截图", vec![PNG_2], "新的截图"),
+        ];
+        assert_eq!(conflict_code(&local, &source), BraidError::CONFLICT);
+    }
+
+    #[test]
+    fn rejects_a_non_tail_mismatch_even_when_the_tail_continued() {
+        let local = vec![
+            turn("t1", "第一问", Vec::new(), "本地第一答"),
+            turn("t2", "第二问", Vec::new(), ""),
+        ];
+        let source = vec![
+            turn("r1", "第一问", Vec::new(), "源端第一答"),
+            turn("r2", "第二问", Vec::new(), "最终答复"),
+        ];
+        assert_eq!(conflict_code(&local, &source), BraidError::CONFLICT);
     }
 
     #[test]
@@ -469,6 +749,8 @@ mod tests {
         );
         assert_eq!(turns[0].reply, "回答");
         assert!(turns[0].completed);
+        assert_eq!(turns[0].event_count, 3);
         assert!(!turns[1].completed);
+        assert_eq!(turns[1].event_count, 1);
     }
 }

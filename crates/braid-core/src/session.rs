@@ -680,20 +680,64 @@ impl SessionManager {
                 .iter()
                 .map(|(turn, event)| (turn.as_deref(), event)),
         );
-        let new_turns: HashSet<_> = sync_align::align_external_turns(&local_turns, &source_turns)?
-            .into_iter()
-            .collect();
-        if new_turns.is_empty() {
+        let plan = sync_align::align_external_turns(&local_turns, &source_turns)?;
+        if plan.source_turn_ids.is_empty() {
             return Ok(current);
         }
         let ts = now_ms();
-        let events = history
+        let selected: HashSet<_> = plan.source_turn_ids.iter().copied().collect();
+        let mut events: Vec<EventInput> = history
             .events
             .iter()
-            .filter(|(turn, _)| turn.as_deref().is_some_and(|id| new_turns.contains(id)))
+            .filter(|(turn, _)| turn.as_deref().is_some_and(|id| selected.contains(id)))
             .map(|(turn, event)| (turn.clone(), event.clone(), ts))
             .collect();
-        self.save_history(task_id, events).await?;
+        if let Some(local_tail_id) = plan.replace_local_tail {
+            let tail = local
+                .iter()
+                .find(|entry| {
+                    matches!(
+                        &entry.event,
+                        TaskEvent::TurnStarted { turn_id, .. } if turn_id == local_tail_id
+                    )
+                })
+                .ok_or_else(|| BraidError::new(BraidError::INTERNAL, "找不到需要刷新的本地轮次"))?;
+            let local_images: Vec<ContentBlock> = match &tail.event {
+                TaskEvent::TurnStarted { content, .. } => content
+                    .iter()
+                    .filter(|block| matches!(block, ContentBlock::Image { .. }))
+                    .cloned()
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let source_tail_id = plan.source_turn_ids.first().copied().ok_or_else(|| {
+                BraidError::new(BraidError::INTERNAL, "源会话尾轮缺少待刷新的事件")
+            })?;
+            if !local_images.is_empty() {
+                // ACP session/load replays prompts as text and drops images. Keep the
+                // original local image blocks on the refreshed tail.
+                for (turn, event, _) in &mut events {
+                    if turn.as_deref() != Some(source_tail_id) {
+                        continue;
+                    }
+                    if let TaskEvent::TurnStarted { content, .. } = event
+                        && !content
+                            .iter()
+                            .any(|block| matches!(block, ContentBlock::Image { .. }))
+                    {
+                        content.extend(local_images.iter().cloned());
+                    }
+                    break;
+                }
+            }
+            self.store
+                .events()
+                .replace_tail_history(task_id, tail.seq, events, ts)
+                .await
+                .map_err(map_store_error)?;
+        } else {
+            self.save_history(task_id, events).await?;
+        }
 
         // An idle in-memory client may still have the pre-sync native history loaded.
         let session = self.sessions.write().remove(task_id);
