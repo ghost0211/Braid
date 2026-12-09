@@ -74,7 +74,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-71 | 源会话同步尾轮中途刷新自愈与非当天日期展示 | v0.1.2 | 已合并 | wp/71-external-sync-tail-refresh | 升级 `SyncPlan` 识别尾轮延续增长、`replace_tail_history` 单事务原子替换与 `updated_at` 推进、保留本地原图并自动刷新 transcript；非当天小圆点摘要与对话记录显示 `YYYY年M月D日 HH:mm` |
 | WP-72 | 时间轴圆点长条视觉统一与远程桌面运行态圆环动效修复 | v0.1.2 | 已合并 | wp/72-timeline-and-spinner-polish | 纯 CSS 精修：长条与圆点严格等宽（5×12 / 5×5）、统一 4px 净间距、柔和中性色与等尺寸活跃点；RDP / 减弱动态模式下运行态圆环改为 2.2s 温和慢转，3 张 Edge 实测截图通过 |
 | WP-73 | 消除 agy 自动更新闪窗与 Providers Agent 更新管理 | v0.1.3 | 已合并 | wp/73-provider-update-and-no-flash | 兼容契约 v1.15、`AGY_CLI_DISABLE_AUTO_UPDATE=true` 根治闪窗（已实机冷却期后实测 0 闪窗）+ 进入 Providers 自动检测全部本地/SSH Agent 版本并支持安全一键更新 |
-| WP-74 | 侧栏无项目会话专区下沉与折叠展开 | v0.1.3 | 进行中 | wp/74-sidebar-scratch-section | 纯前端：无项目会话下沉至所有项目最下方专区，支持整体折叠持久化、默认仅展示最近 5 条并支持点击展开全部/收起 |
+| WP-74 | 侧栏无项目会话专区、快捷主题切换与新建会话默认配置 | v0.1.3 | 进行中 | wp/74-sidebar-scratch-section | 兼容契约 v1.16（零迁移）：无项目会话下沉折叠/默认5条展开 + 图标栏账号额度上方快捷主题切换 + 设置页新建会话默认 Agent/模型/思考档位 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
