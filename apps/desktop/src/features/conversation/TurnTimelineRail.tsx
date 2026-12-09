@@ -11,6 +11,7 @@ import {
 import {
   buildTurnTimelineGroups,
   flattenTurnTimeline,
+  formatTurnDateTime,
   formatTurnTime,
   type TurnAnchor,
 } from "./turn-timeline";
@@ -278,7 +279,7 @@ export function TurnTimelineRail({
                 <span>
                   第 {openNode.turn.turnNumber} / {turns.length} 轮
                 </span>
-                <span>{formatTurnTime(openNode.turn.ts)}</span>
+                <span>{formatTurnDateTime(openNode.turn.ts, now)}</span>
               </div>
             </div>
           ) : (
