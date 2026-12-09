@@ -173,6 +173,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Executes this flavor's CLI self-update where supported.
+    async fn update_cli(&self) -> Result<Option<String>> {
+        Err(BraidError::not_implemented("provider update"))
+    }
+
     /// Whether this flavor can supplement a pending prompt's native usage reports.
     fn polls_prompt_context(&self) -> bool {
         false
@@ -428,6 +433,14 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
         self.flavor.usage().await
+    }
+
+    async fn drain_for_update(&self) {
+        self.shutdown_pool().await;
+    }
+
+    async fn update_cli(&self) -> Result<Option<String>> {
+        self.flavor.update_cli().await
     }
 
     fn supports_external_sessions(&self) -> bool {

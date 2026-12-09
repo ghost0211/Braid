@@ -52,6 +52,14 @@ pub trait Provider: Send + Sync {
     /// Fetches current usage when the provider exposes it.
     async fn usage(&self) -> Result<Option<ProviderUsage>>;
 
+    /// Runs the CLI's self-update command and returns a summary of its output.
+    async fn update_cli(&self) -> Result<Option<String>> {
+        Err(BraidError::not_implemented("provider update"))
+    }
+
+    /// Releases pooled processes after the core has closed the provider's idle sessions.
+    async fn drain_for_update(&self) {}
+
     /// Reverts immediately before a zero-based turn when native history aligns with local turns.
     async fn revert_thread_to_turn_index(
         &self,

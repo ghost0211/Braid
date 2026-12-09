@@ -547,6 +547,13 @@ impl AcpFlavor for AgyFlavor {
         fetch_agy_usage(&self.config()).await.map(Some)
     }
 
+    async fn update_cli(&self) -> Result<Option<String>> {
+        let result = probe::update_agy(&self.config()).await;
+        self.clear_model_cache();
+        self.clear_command_cache();
+        result
+    }
+
     async fn configure_session(
         &self,
         conn: &AcpConnection,
@@ -777,7 +784,13 @@ mod tests {
         let launch = flavor.launch(&spec_with(ApprovalPolicy::Ask, None));
         assert_eq!(launch.program, custom_exe);
         assert!(launch.args.iter().any(|arg| arg == "--verbose"));
-        assert_eq!(launch.env, vec![("BRAID_TEST".into(), "1".into())]);
+        assert_eq!(
+            launch.env,
+            vec![
+                ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
+                ("BRAID_TEST".into(), "1".into()),
+            ]
+        );
     }
 
     #[test]

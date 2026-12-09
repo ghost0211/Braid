@@ -21,6 +21,7 @@ import type {
   ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
+  ProviderUpdateInfo,
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
@@ -729,6 +730,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const activeTurns = new Map<TaskId, ActiveTurnControl>();
   const terminals = new Map<TerminalId, MockTerminal>();
   const providerConfigs = loadPersistedProviderConfigs();
+  const installedVersions = new Map<ProviderId, string>();
+  const updatingProviders = new Set<ProviderId>();
   let settings = loadPersistedSettings(seed.settings);
   const initialSchedules = createInitialMockSchedules(Date.now());
   const schedules = new Map<string, ScheduledTask>(
@@ -1514,12 +1517,42 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       ...structuredClone(base),
       id,
       displayName,
+      version: installedVersions.get(id) ?? base.version,
       executable:
         cfg.executable ??
         (kind === "agy" ? host.agyCommand : host.codexCommand) ??
         kind,
       status: "ready",
       statusDetail: null,
+    };
+  }
+
+  function checkProviderUpdate(id: ProviderId): ProviderUpdateInfo {
+    const provider = providers.get(id);
+    const currentVersion =
+      isProviderEffectivelyEnabled(id) && provider?.status !== "notInstalled"
+        ? (provider?.version ?? null)
+        : null;
+    const kind = parseRemoteProviderId(id)?.kind ?? id;
+    const latestVersion = currentVersion
+      ? kind === "codex"
+        ? "0.175.0"
+        : ["agy", "opencode", "pi"].includes(kind)
+          ? currentVersion
+          : null
+      : null;
+    return {
+      providerId: id,
+      status: latestVersion
+        ? latestVersion === currentVersion
+          ? "upToDate"
+          : "updateAvailable"
+        : "unsupported",
+      currentVersion,
+      latestVersion,
+      canAutoUpdate: latestVersion !== null,
+      error: null,
+      checkedAt: Date.now(),
     };
   }
 
@@ -1787,6 +1820,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           const cfg = providerConfigs.get(providerId);
           const restored: ProviderInfo = {
             ...structuredClone(base),
+            version: installedVersions.get(providerId) ?? base.version,
             executable: cfg?.executable ?? base.executable,
           };
           providers.set(providerId, restored);
@@ -1796,6 +1830,46 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       emitProviderUpdated(existing);
       return structuredClone(existing);
+    },
+
+    providerCheckUpdate: async (providerId) => checkProviderUpdate(providerId),
+
+    providerUpdate: async (providerId) => {
+      if (updatingProviders.has(providerId)) {
+        throw makeError("conflict", "正在更新中，请稍候。");
+      }
+      const provider = providers.get(providerId);
+      const info = checkProviderUpdate(providerId);
+      if (!provider || !info.latestVersion) {
+        throw makeError("provider_unavailable", "此 Agent 无法自动更新。");
+      }
+      if (
+        [...tasks.values()].some(
+          (task) => task.provider === providerId && activeTurns.has(task.id),
+        )
+      ) {
+        throw makeError(
+          "conflict",
+          `当前有运行中的 ${provider.displayName} 任务。`,
+        );
+      }
+      updatingProviders.add(providerId);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        const updated = { ...provider, version: info.latestVersion };
+        installedVersions.set(providerId, info.latestVersion);
+        providers.set(providerId, updated);
+        emitProviderUpdated(updated);
+        return {
+          provider: structuredClone(updated),
+          previousVersion: info.currentVersion,
+          newVersion: info.latestVersion,
+          updated: true,
+          output: null,
+        };
+      } finally {
+        updatingProviders.delete(providerId);
+      }
     },
 
     providerModels: async (providerId, _refresh) => {

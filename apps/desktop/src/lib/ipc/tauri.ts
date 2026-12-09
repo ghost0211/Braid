@@ -48,6 +48,9 @@ export const tauriApi: BraidApi = {
       workspaceId: workspaceId ?? null,
     }),
   providerProbe: (providerId) => invoke("provider_probe", { providerId }),
+  providerCheckUpdate: (providerId) =>
+    invoke("provider_check_update", { providerId }),
+  providerUpdate: (providerId) => invoke("provider_update", { providerId }),
   providerModels: (providerId, refresh) =>
     invoke("provider_models", { providerId, refresh }),
   providerUsage: (providerId) => invoke("provider_usage", { providerId }),

@@ -382,6 +382,13 @@ impl AcpFlavor for OpenCodeFlavor {
         self.refresh_models().await
     }
 
+    async fn update_cli(&self) -> Result<Option<String>> {
+        let result = probe::update_opencode(&self.config()).await;
+        self.clear_model_cache();
+        self.clear_command_cache();
+        result
+    }
+
     async fn list_commands(
         &self,
         _pool: &AcpProcessPool,

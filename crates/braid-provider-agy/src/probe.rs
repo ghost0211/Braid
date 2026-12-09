@@ -12,23 +12,21 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use braid_core::error::{BraidError, Result};
+use braid_core::ssh::map_ssh_error;
+use braid_core::updater::{UPDATE_TIMEOUT, run_update, update_command, update_output};
 use braid_protocol::{ModelInfo, ProviderCapabilities, ProviderInfo, ProviderStatus};
 use tokio::process::Command;
 use tracing::debug;
 
-use crate::launch::collect_host_env_remove;
+use crate::launch::{DISABLE_AUTO_UPDATE_ENV, apply_cli_env, daily_env, remote_daily_setup};
 use crate::models::parse_models_tsv;
 use crate::{AgyConfig, DISPLAY_NAME, PROVIDER_ID};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Guidance shown when `agy` cannot be found on the machine.
 pub const INSTALL_GUIDANCE: &str = "未找到 Antigravity CLI (agy)。请安装 agy 并确保 `agy` 在 PATH 中或位于 %LOCALAPPDATA%\\agy\\bin\\agy.exe，然后重试。";
@@ -182,13 +180,17 @@ async fn run_agy_cli(
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
     if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
-        let output = match tokio::time::timeout(timeout, ssh.agent_output(program, args)).await {
-            Ok(Ok(output)) if output.status.code() == Some(127) => {
+        let setup = remote_daily_setup(&daily_env(config, &[]));
+        let output = match ssh
+            .agent_output_with_setup(program, args, &setup, timeout)
+            .await
+        {
+            Ok(output) if output.status.code() == Some(127) => {
                 return Err(CliRunError::NotFound);
             }
-            Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Err(CliRunError::Spawn(io::Error::other(error))),
-            Err(_) => return Err(CliRunError::Timeout(timeout)),
+            Ok(output) => output,
+            Err(braid_core::ssh::SshError::Timeout) => return Err(CliRunError::Timeout(timeout)),
+            Err(error) => return Err(CliRunError::Spawn(io::Error::other(error))),
         };
         return Ok(CliOutput {
             exit_code: output.status.code(),
@@ -198,24 +200,9 @@ async fn run_agy_cli(
         });
     }
 
-    let mut cmd = Command::new(executable);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    for key in collect_host_env_remove() {
-        cmd.env_remove(key);
-    }
-    for (k, v) in &config.env {
-        cmd.env(k, v);
-    }
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let mut cmd = agy_command(executable, args, config, false);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
     let child = cmd.spawn().map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
@@ -235,6 +222,36 @@ async fn run_agy_cli(
         Ok(Err(err)) => Err(CliRunError::Spawn(err)),
         Err(_) => Err(CliRunError::Timeout(timeout)),
     }
+}
+
+pub(crate) fn agy_command(
+    executable: &Path,
+    args: &[&str],
+    config: &AgyConfig,
+    updating: bool,
+) -> Command {
+    let mut command = update_command(executable, args);
+    apply_cli_env(&mut command, config, updating);
+    command
+}
+
+pub(crate) async fn update_agy(config: &AgyConfig) -> Result<Option<String>> {
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let setup = format!("unset {}", DISABLE_AUTO_UPDATE_ENV.0);
+        let output = ssh
+            .agent_output_with_setup(program, &["update"], &setup, UPDATE_TIMEOUT)
+            .await
+            .map_err(map_ssh_error)?;
+        return update_output(DISPLAY_NAME, output);
+    }
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    run_update(
+        DISPLAY_NAME,
+        agy_command(&executable, &["update"], config, true),
+    )
+    .await
 }
 
 /// Parses a version string from `agy --version` output (e.g. `"1.5.24"` or `"agy 1.5.24"`).
@@ -523,6 +540,60 @@ pub async fn fetch_agy_models(config: &AgyConfig) -> Result<Vec<ModelInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn update_calls_the_configured_cli_and_preserves_failure_output() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (path, script) = (
+            root.path().join("fake agy 更新.cmd"),
+            "@echo off\r\necho stdout: %~1\r\necho stderr: simulated failure 1>&2\r\nexit /b 7\r\n",
+        );
+        #[cfg(unix)]
+        let (path, script) = (
+            root.path().join("fake agy 更新"),
+            "#!/bin/sh\necho \"stdout: $*\"\necho 'stderr: simulated failure' >&2\nexit 7\n",
+        );
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let error = update_agy(&AgyConfig::new().with_executable(path))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("stdout: update"), "{error:?}");
+        assert!(
+            error.message.contains("stderr: simulated failure"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn daily_commands_default_to_exact_true_and_explicit_update_unsets_the_opt_out() {
+        fn value(command: &Command) -> Option<Option<&std::ffi::OsStr>> {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == DISABLE_AUTO_UPDATE_ENV.0)
+                .map(|(_, value)| value)
+        }
+        for args in [
+            &["--version"][..],
+            &["models"][..],
+            &["usage", "--json"][..],
+        ] {
+            let command = agy_command(Path::new("fake-agy"), args, &AgyConfig::new(), false);
+            assert_eq!(value(&command), Some(Some("true".as_ref())));
+        }
+        let config =
+            AgyConfig::new().with_env(vec![(DISABLE_AUTO_UPDATE_ENV.0.into(), "false".into())]);
+        let overridden = agy_command(Path::new("fake-agy"), &["models"], &config, false);
+        assert_eq!(value(&overridden), Some(Some("false".as_ref())));
+        let update = agy_command(Path::new("fake-agy"), &["update"], &config, true);
+        assert_eq!(value(&update), Some(None));
+    }
 
     #[test]
     fn parses_version_strings() {

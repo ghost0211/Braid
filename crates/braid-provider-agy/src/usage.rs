@@ -1,16 +1,15 @@
 //! Reads quota buckets from `agy usage --json`.
 
-use std::process::{Output, Stdio};
+use std::process::Output;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use braid_core::error::{BraidError, Result};
 use braid_protocol::{ProviderUsage, UsageItem};
 use serde::Deserialize;
-use tokio::process::Command;
 
 use crate::AgyConfig;
-use crate::launch::collect_host_env_remove;
-use crate::probe::{INSTALL_GUIDANCE, find_agy_executable};
+use crate::launch::{daily_env, remote_daily_setup};
+use crate::probe::{INSTALL_GUIDANCE, agy_command, find_agy_executable};
 
 const USAGE_TIMEOUT: Duration = Duration::from_secs(25);
 
@@ -62,7 +61,12 @@ pub(crate) async fn fetch_agy_usage(config: &AgyConfig) -> Result<ProviderUsage>
 async fn run_usage_command(config: &AgyConfig) -> Result<Output> {
     if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
         let output = ssh
-            .agent_output(program, &["usage", "--json"])
+            .agent_output_with_setup(
+                program,
+                &["usage", "--json"],
+                &remote_daily_setup(&daily_env(config, &[])),
+                USAGE_TIMEOUT,
+            )
             .await
             .map_err(braid_core::ssh::map_ssh_error)?;
         return if output.status.success() {
@@ -76,17 +80,7 @@ async fn run_usage_command(config: &AgyConfig) -> Result<Output> {
     }
     let executable = find_agy_executable(config.executable.as_deref())
         .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
-    let mut command = Command::new(executable);
-    command
-        .args(["usage", "--json"])
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    for key in collect_host_env_remove() {
-        command.env_remove(key);
-    }
-    command.envs(config.env.iter().map(|(key, value)| (key, value)));
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut command = agy_command(&executable, &["usage", "--json"], config, false);
 
     let output = tokio::time::timeout(USAGE_TIMEOUT, command.output())
         .await

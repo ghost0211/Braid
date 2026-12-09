@@ -297,6 +297,17 @@ async fn run_opencode_cli(
     }
 }
 
+pub(crate) async fn update_opencode(config: &OpenCodeConfig) -> Result<Option<String>> {
+    use braid_core::updater::{run_update, update_command};
+
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    let mut command = update_command(&resolve_runtime_executable(&executable), &["upgrade"]);
+    command.envs(config.env.iter().cloned());
+    run_update(crate::DISPLAY_NAME, command).await
+}
+
 /// Parses a version string from `opencode --version` output
 /// (supports `"opencode v2.4.5"`, `"v2.4.5"`, and `"2.4.5"`).
 pub fn parse_version_output(stdout: &str, stderr: &str) -> Option<String> {
@@ -588,6 +599,35 @@ pub async fn fetch_opencode_models(config: &OpenCodeConfig) -> Result<Vec<ModelI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn update_calls_the_configured_cli_and_preserves_failure_output() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (path, script) = (
+            root.path().join("fake opencode 更新.cmd"),
+            "@echo off\r\necho stdout: %~1\r\necho stderr: simulated failure 1>&2\r\nexit /b 7\r\n",
+        );
+        #[cfg(unix)]
+        let (path, script) = (
+            root.path().join("fake opencode 更新"),
+            "#!/bin/sh\necho \"stdout: $*\"\necho 'stderr: simulated failure' >&2\nexit 7\n",
+        );
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let error = update_opencode(&OpenCodeConfig::new().with_executable(path))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("stdout: upgrade"), "{error:?}");
+        assert!(
+            error.message.contains("stderr: simulated failure"),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn parses_opencode_version_strings() {

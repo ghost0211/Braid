@@ -169,6 +169,10 @@ impl Provider for MockProvider {
         Ok(default_models())
     }
 
+    async fn update_cli(&self) -> Result<Option<String>> {
+        Ok(Some("Mock CLI 已是最新版本。".into()))
+    }
+
     async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         Ok(default_commands())
     }

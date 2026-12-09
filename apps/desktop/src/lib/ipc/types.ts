@@ -24,6 +24,8 @@ import type {
   ProviderConfig,
   ProviderId,
   ProviderInfo,
+  ProviderUpdateInfo,
+  ProviderUpdateResult,
   ProviderUsage,
   RemoteDirEntry,
   ScheduledTask,
@@ -65,6 +67,8 @@ export interface BraidApi {
     workspaceId?: WorkspaceId | null,
   ): Promise<ExternalSessionInfo[]>;
   providerProbe(providerId: ProviderId): Promise<ProviderInfo>;
+  providerCheckUpdate(providerId: ProviderId): Promise<ProviderUpdateInfo>;
+  providerUpdate(providerId: ProviderId): Promise<ProviderUpdateResult>;
   providerModels(
     providerId: ProviderId,
     refresh?: boolean,

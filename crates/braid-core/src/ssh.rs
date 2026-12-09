@@ -1,6 +1,8 @@
 //! SSH transport and remote provider identity shared by the adapters.
 
-pub use braid_git::ssh::{Ssh, SshError, connection_hint, failure_message, valid_absolute_path};
+pub use braid_git::ssh::{
+    Ssh, SshError, connection_hint, failure_message, posix_quote, valid_absolute_path,
+};
 use std::path::Path;
 
 use crate::error::{BraidError, Result};

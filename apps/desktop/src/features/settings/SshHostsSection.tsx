@@ -4,21 +4,15 @@ import type {
   SshTestResult,
 } from "@braid/protocol-ts";
 import { CheckCircle2, Plus, Server, XCircle } from "lucide-react";
-import {
-  type FormEvent,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ulid } from "ulid";
 import { reportError } from "../../app/actions";
-import { Button, Dialog, Input, Switch, toast } from "../../components/ui";
+import { Button, Dialog, Input, Switch } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { ProviderCard } from "./ProvidersSection";
-import { providerStatusLabels, useProviderConfigsStore } from "./provider-meta";
+import { useProviderConfigsStore } from "./provider-meta";
 
 function newHost(): SshHostConfig {
   return {
@@ -289,9 +283,24 @@ function fallbackRemoteProvider(
   };
 }
 
-function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
+interface ProbeControls {
+  onProbe: (id: string) => Promise<void>;
+  probingIds: Readonly<Record<string, boolean>>;
+}
+
+function HostCard({
+  host,
+  edit,
+  onProbe,
+  probingIds,
+}: ProbeControls & {
+  host: SshHostConfig;
+  edit: () => void;
+}) {
   const providers = useProvidersStore((state) => state.providers);
-  const probeProvider = useProvidersStore((state) => state.probe);
+  const updatingProviders = useProvidersStore(
+    (state) => state.updatingProviders,
+  );
   const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
   const loadingModels = useProvidersStore((state) => state.loadingModels);
   const modelsFailed = useProvidersStore((state) => state.modelsFailed);
@@ -302,12 +311,12 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SshTestResult>();
   const [confirming, setConfirming] = useState(false);
-  const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
 
   const agentIds = useMemo(
     () => [`ssh:${host.id}:agy`, `ssh:${host.id}:codex`] as const,
     [host.id],
   );
+  const updatingAgent = agentIds.some((id) => updatingProviders[id]);
 
   useEffect(() => {
     const missing = agentIds.filter((id) => !loadedConfigs[id]);
@@ -343,30 +352,6 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
     modelsFailed,
     providers,
   ]);
-
-  const handleProbe = useCallback(
-    async (providerId: string) => {
-      if (
-        !host.enabled ||
-        !useProviderConfigsStore.getState().getConfig(providerId).enabled
-      ) {
-        return;
-      }
-      setProbingIds((prev) => ({ ...prev, [providerId]: true }));
-      try {
-        const probed = await probeProvider(providerId);
-        await loadModels(providerId, true).catch(() => undefined);
-        toast(
-          `${probed.displayName || probed.id} 检测完成：${providerStatusLabels[probed.status]}`,
-        );
-      } catch (error) {
-        reportError(error);
-      } finally {
-        setProbingIds((prev) => ({ ...prev, [providerId]: false }));
-      }
-    },
-    [host.enabled, loadModels, probeProvider],
-  );
 
   const run = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -409,7 +394,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
               id={`ssh-enabled-${host.id}`}
               aria-label={`启用 SSH 主机 ${host.name}`}
               checked={host.enabled}
-              disabled={busy}
+              disabled={busy || updatingAgent}
               onCheckedChange={(enabled) =>
                 void run(async () => {
                   await save({ ...host, enabled });
@@ -439,7 +424,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
                   await Promise.all(
                     agentIds
                       .filter((id) => cfgState.getConfig(id).enabled)
-                      .map((id) => handleProbe(id)),
+                      .map(onProbe),
                   );
                 }
               })
@@ -447,12 +432,12 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
           >
             测试连接
           </Button>
-          <Button type="button" disabled={busy} onClick={edit}>
+          <Button type="button" disabled={busy || updatingAgent} onClick={edit}>
             编辑
           </Button>
           <Button
             type="button"
-            disabled={busy}
+            disabled={busy || updatingAgent}
             onClick={() => setConfirming(true)}
           >
             删除
@@ -474,7 +459,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
               modelsLoading={Boolean(loadingModels[providerId])}
               modelsFailed={Boolean(modelsFailed[providerId])}
               probing={Boolean(probingIds[providerId])}
-              onProbe={handleProbe}
+              onProbe={onProbe}
               onLoadModels={loadModels}
               hostEnabled={host.enabled}
               sshHost={host}
@@ -500,7 +485,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
             </Dialog.Close>
             <Button
               variant="primary"
-              disabled={busy}
+              disabled={busy || updatingAgent}
               onClick={() => void run(() => remove(host.id))}
             >
               移除主机
@@ -512,7 +497,7 @@ function HostCard({ host, edit }: { host: SshHostConfig; edit: () => void }) {
   );
 }
 
-export function SshHostsSection() {
+export function SshHostsSection({ onProbe, probingIds }: ProbeControls) {
   const hosts = useSshHostsStore((state) => state.hosts);
   const [editing, setEditing] = useState<SshHostConfig | null>();
   return (
@@ -531,7 +516,13 @@ export function SshHostsSection() {
           <p className="settings-row-desc">尚未添加 SSH 主机。</p>
         )}
         {hosts.map((host) => (
-          <HostCard key={host.id} host={host} edit={() => setEditing(host)} />
+          <HostCard
+            key={host.id}
+            host={host}
+            edit={() => setEditing(host)}
+            onProbe={onProbe}
+            probingIds={probingIds}
+          />
         ))}
       </div>
       {editing !== undefined && (

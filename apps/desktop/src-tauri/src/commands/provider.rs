@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use braid_core::error::Result;
 use braid_protocol::{
-    ExternalSessionInfo, ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUsage,
-    SlashCommand, WorkspaceId,
+    ExternalSessionInfo, ModelInfo, ProviderConfig, ProviderId, ProviderInfo, ProviderUpdateInfo,
+    ProviderUpdateResult, ProviderUsage, SlashCommand, WorkspaceId,
 };
 use tauri::State;
 
@@ -20,6 +20,22 @@ pub(super) async fn provider_probe(
     provider_id: ProviderId,
 ) -> Result<ProviderInfo> {
     state.core().provider_probe(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_check_update(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+) -> Result<ProviderUpdateInfo> {
+    state.core().provider_check_update(&provider_id).await
+}
+
+#[tauri::command]
+pub(super) async fn provider_update(
+    state: State<'_, Arc<AppState>>,
+    provider_id: ProviderId,
+) -> Result<ProviderUpdateResult> {
+    state.provider_update(&provider_id).await
 }
 
 #[tauri::command]

@@ -799,6 +799,25 @@
   white-space: nowrap;
 }
 
+.provider-meta-item .provider-version {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+}
+
+.provider-version-latest {
+  border-radius: var(--radius-control);
+  background: var(--bg-selected);
+  color: var(--accent);
+  padding: 1px 5px;
+}
+
+.provider-version-note {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
 .settings-mono-path {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1051,6 +1070,9 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
   padding: 14px;
   border-radius: var(--radius-control);
   background: var(--bg-subtle);
