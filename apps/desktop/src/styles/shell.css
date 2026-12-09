@@ -1052,6 +1052,6 @@
 @media (prefers-reduced-motion: reduce) {
   .task-row-status-dot[data-kind="running"] > span,
   .task-row-status-dot[data-kind="starting"] > span {
-    animation: none;
+    animation-duration: 2.2s;
   }
 }
