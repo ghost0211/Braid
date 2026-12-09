@@ -23,6 +23,7 @@ if { ! command -v "$1" >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; } &
     nvm use --silent default >/dev/null 2>&1 || :
 fi
 "#;
+const OUTPUT_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// SSH configuration or process failure.
 #[derive(Debug, thiserror::Error)]
@@ -133,29 +134,58 @@ impl Ssh {
     /// Builds a stdio launch, keeping the remote CLI and its arguments distinct.
     /// A fixed remote home cwd allows sharing one process across task directories.
     pub fn agent_argv(&self, program: &str, args: &[&str]) -> Vec<String> {
+        self.agent_argv_with_setup(program, args, "")
+    }
+
+    /// Builds an agent launch with a caller-supplied shell prelude after PATH setup.
+    /// Only pass trusted shell code here. Program and args remain positional.
+    pub fn agent_argv_with_setup(&self, program: &str, args: &[&str], setup: &str) -> Vec<String> {
         let argv = [program]
             .into_iter()
             .chain(args.iter().copied())
             .collect::<Vec<_>>();
-        self.argv(&format!("{AGENT_PATH_SETUP}\nexec \"$@\""), &argv)
+        self.argv(&format!("{AGENT_PATH_SETUP}{setup}\nexec \"$@\""), &argv)
     }
 
     /// Executes a bounded operation that has no stdin.
     pub async fn output(&self, script: &str, args: &[&str]) -> Result<Output, SshError> {
-        self.run(self.argv(script, args)).await
+        self.run(self.argv(script, args), OUTPUT_TIMEOUT).await
     }
 
     /// Executes a short-lived remote CLI command.
     pub async fn agent_output(&self, program: &str, args: &[&str]) -> Result<Output, SshError> {
-        self.run(self.agent_argv(program, args)).await
+        self.agent_output_with_timeout(program, args, OUTPUT_TIMEOUT)
+            .await
     }
 
-    async fn run(&self, argv: Vec<String>) -> Result<Output, SshError> {
+    /// Executes a remote CLI command with a caller-specified timeout.
+    pub async fn agent_output_with_timeout(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<Output, SshError> {
+        self.run(self.agent_argv(program, args), timeout).await
+    }
+
+    /// Executes a remote CLI command with a trusted shell prelude and a timeout.
+    pub async fn agent_output_with_setup(
+        &self,
+        program: &str,
+        args: &[&str],
+        setup: &str,
+        timeout: Duration,
+    ) -> Result<Output, SshError> {
+        self.run(self.agent_argv_with_setup(program, args, setup), timeout)
+            .await
+    }
+
+    async fn run(&self, argv: Vec<String>, timeout: Duration) -> Result<Output, SshError> {
         let mut command = Command::new(self.executable());
         command.args(argv).stdin(Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let output = tokio::time::timeout(Duration::from_secs(45), command.output())
+        let output = tokio::time::timeout(timeout, command.output())
             .await
             .map_err(|_| SshError::Timeout)??;
         if output.status.code() == Some(255) {

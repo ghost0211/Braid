@@ -327,6 +327,16 @@ impl Provider for PiProvider {
         Ok(None)
     }
 
+    async fn drain_for_update(&self) {
+        self.shutdown_all().await;
+    }
+
+    async fn update_cli(&self) -> Result<Option<String>> {
+        let result = probe::update_pi(&self.config()).await;
+        self.clear_caches();
+        result
+    }
+
     async fn fork_session(
         &self,
         spec: &SessionSpec,

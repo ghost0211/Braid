@@ -131,6 +131,7 @@ impl SessionManager {
         let _source = source_lock.lock().await;
         self.event_bus.flush().await;
         let source = self.get_task(task_id).await?;
+        let _activity = self.registry.try_activity(&source.provider)?;
         let task = self.fork_at(&source, up_to_seq, true).await?;
         self.event_bus.broadcast_task_updated(task.clone());
         Ok(task)
@@ -298,6 +299,7 @@ impl SessionManager {
             .iter()
             .position(|turn| turn.id == turn_id)
             .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "找不到原消息的轮次。"))?;
+        let _activity = self.registry.try_activity(&source.provider)?;
         let provider = self.registry.get(&source.provider)?;
 
         if input.revert_files
@@ -436,6 +438,7 @@ impl SessionManager {
         }) {
             return Ok(task);
         }
+        let _activity = self.registry.try_activity(&input.provider)?;
         let provider = self.registry.get(&input.provider)?;
         if !provider.supports_external_sessions() {
             return Err(BraidError::not_implemented("external history"));
@@ -628,6 +631,7 @@ impl SessionManager {
             .as_deref()
             .filter(|id| !id.is_empty())
             .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "任务没有源会话"))?;
+        let _activity = self.registry.try_activity(&task.provider)?;
         let provider = self.registry.get(&task.provider)?;
         if !provider.supports_external_sessions() {
             return Err(BraidError::not_implemented("external history"));
@@ -795,6 +799,7 @@ impl SessionManager {
         };
 
         crate::ssh::ensure_provider_target(&input.provider, workspace.ssh_host_id.as_deref())?;
+        let _activity = self.registry.try_activity(&input.provider)?;
         let provider = self.registry.get(&input.provider)?;
 
         let explicit_title = input
@@ -1068,6 +1073,7 @@ impl SessionManager {
             &input.target_provider,
             workspace.ssh_host_id.as_deref(),
         )?;
+        let _activity = self.registry.try_activity(&input.target_provider)?;
         let provider = self.registry.get(&input.target_provider)?;
         let turn_id = self
             .store
@@ -1236,6 +1242,7 @@ impl SessionManager {
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
+        let _activity = self.registry.try_activity(&task.provider)?;
         let after_seq = task.last_event_seq;
         let turn_id = self.prompt_locked(task, content).await?;
         Ok((turn_id, after_seq))
@@ -1412,6 +1419,8 @@ impl SessionManager {
 
     /// Executes a queued task after [`TaskScheduler`] has admitted it into the active set.
     pub(crate) async fn execute_queued_task(&self, queued: QueuedTask) {
+        let activity = self.registry.activity_lock(&queued.provider_id);
+        let _activity = activity.read().await;
         let task_id = queued.task_id.clone();
         let turn_id = queued.turn_id.clone();
         let task_lock = self.task_lock(&task_id);
@@ -1903,6 +1912,7 @@ impl SessionManager {
         let _guard = task_lock.lock().await;
 
         let task = self.get_task(task_id).await?;
+        let _activity = self.registry.try_activity(&task.provider)?;
         if task_is_active(&task.status) {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
@@ -1959,6 +1969,71 @@ impl SessionManager {
         }
         self.retry(task_id).await?;
         Ok(true)
+    }
+
+    /// Releases idle sessions while retaining their provider session IDs for automatic resume.
+    pub(crate) async fn hibernate_idle_provider_sessions(
+        &self,
+        provider_id: &str,
+    ) -> Result<usize> {
+        let tasks = self
+            .list_tasks(Some(TaskFilter {
+                provider: Some(provider_id.to_owned()),
+                workspace_id: None,
+                status: None,
+                archived: None,
+                query: None,
+            }))
+            .await?;
+        let mut hibernated = 0;
+        for task in tasks {
+            let lock = self.task_lock(&task.id);
+            let _guard = lock.lock().await;
+            let Some(current) = self
+                .store
+                .tasks()
+                .get(&task.id)
+                .await
+                .map_err(map_store_error)?
+            else {
+                continue;
+            };
+            if !matches!(current.status, TaskStatus::Idle | TaskStatus::Cancelled) {
+                continue;
+            }
+            let Some(session) = self.sessions.write().remove(&task.id) else {
+                continue;
+            };
+            if let Err(error) = session.shutdown().await {
+                warn!(task_id = %task.id, %error, "Failed to close idle session before provider update");
+            }
+            self.lifecycle.clear_activity(&task.id);
+            self.store
+                .tasks()
+                .update_runtime(
+                    &task.id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::Disconnected),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_store_error)?;
+            self.event_bus
+                .publish_immediate(
+                    task.id.clone(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: "因更新 Agent 已自动休眠，发送消息时将自动恢复。".into(),
+                    },
+                )
+                .await?;
+            self.event_bus
+                .broadcast_task_updated(self.get_task(&task.id).await?);
+            hibernated += 1;
+        }
+        Ok(hibernated)
     }
 
     /// Sweeps live sessions and shuts down any idle/cancelled session whose inactivity
@@ -2327,7 +2402,7 @@ impl SessionManager {
         let provider = self.registry.get(&starting.provider)?;
         let supports_load_session = self
             .registry
-            .cached_or_probe(&starting.provider)
+            .cached_or_probe_under_guard(&starting.provider)
             .await
             .map(|info| info.capabilities.load_session)
             .unwrap_or(false);
@@ -2935,6 +3010,10 @@ mod tests {
         emit_prompts: bool,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
         shutdown_delay: Duration,
+        update_gate: Option<Arc<tokio::sync::Semaphore>>,
+        update_started: tokio::sync::Notify,
+        pool_drained: AtomicBool,
+        cli_updated: AtomicBool,
     }
 
     struct ControlledSession {
@@ -2960,7 +3039,14 @@ mod tests {
                 id: self.id(),
                 display_name: "Codex".into(),
                 status: ProviderStatus::Ready,
-                version: Some("1.0.0".into()),
+                version: Some(
+                    if self.cli_updated.load(Ordering::SeqCst) {
+                        "1.1.0"
+                    } else {
+                        "1.0.0"
+                    }
+                    .into(),
+                ),
                 executable: None,
                 capabilities: ProviderCapabilities {
                     load_session: true,
@@ -2981,6 +3067,25 @@ mod tests {
 
         async fn usage(&self) -> Result<Option<ProviderUsage>> {
             Ok(None)
+        }
+
+        async fn drain_for_update(&self) {
+            assert_eq!(self.shutdowns.load(Ordering::SeqCst), 1);
+            self.pool_drained.store(true, Ordering::SeqCst);
+        }
+
+        async fn update_cli(&self) -> Result<Option<String>> {
+            assert!(self.pool_drained.load(Ordering::SeqCst));
+            self.update_started.notify_one();
+            self.update_gate
+                .as_ref()
+                .unwrap()
+                .acquire()
+                .await
+                .unwrap()
+                .forget();
+            self.cli_updated.store(true, Ordering::SeqCst);
+            Ok(Some("CLI updated".into()))
         }
 
         fn supports_external_sessions(&self) -> bool {
@@ -3189,6 +3294,94 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn provider_update_rejects_active_tasks_then_drains_and_reprobes_once() {
+        let (_dir, core, _, workspace_id) = setup_test_core().await;
+        let update_gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let provider = Arc::new(ControlledProvider {
+            update_gate: Some(update_gate.clone()),
+            ..Default::default()
+        });
+        core.register_provider(provider.clone());
+        let task = create_edit_task(&core, workspace_id, "codex").await;
+        for status in [
+            TaskStatus::Starting,
+            TaskStatus::Running,
+            TaskStatus::AwaitingApproval,
+            TaskStatus::Idle,
+        ] {
+            core.store()
+                .tasks()
+                .update_runtime(
+                    &task.id,
+                    TaskRuntimePatch {
+                        status: Some(status.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            if status != TaskStatus::Idle {
+                let error = core.provider_update("codex").await.unwrap_err();
+                assert_eq!(error.code, BraidError::CONFLICT);
+                assert!(error.message.contains("当前有运行中"));
+            }
+        }
+        assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 0);
+        let core = Arc::new(core);
+        let mut events = core.subscribe();
+        let update = {
+            let core = core.clone();
+            tokio::spawn(async move { core.provider_update("codex").await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), provider.update_started.notified())
+            .await
+            .unwrap();
+        let duplicate = core.provider_update("codex").await.unwrap_err();
+        assert_eq!(duplicate.code, BraidError::CONFLICT);
+        assert_eq!(duplicate.message, "正在更新中，请稍候。");
+        let blocked = core
+            .task_prompt(&task.id, prompt_text("更新期间"))
+            .await
+            .unwrap_err();
+        assert_eq!(blocked.code, BraidError::CONFLICT);
+        let idle = core.task_get(&task.id).await.unwrap();
+        assert_eq!(idle.status, TaskStatus::Disconnected);
+        assert_eq!(idle.provider_session_id, task.provider_session_id);
+        assert!(core.task_events(&task.id, 0, 100).await.unwrap().into_iter().any(|event| {
+            matches!(event.event, TaskEvent::Notice { message, .. } if message == "因更新 Agent 已自动休眠，发送消息时将自动恢复。")
+        }));
+        update_gate.add_permits(1);
+        let result = update.await.unwrap().unwrap();
+        assert!(result.updated);
+        assert_eq!(result.previous_version.as_deref(), Some("1.0.0"));
+        assert_eq!(result.new_version.as_deref(), Some("1.1.0"));
+        assert_eq!(result.output.as_deref(), Some("CLI updated"));
+        let (mut disconnected, mut new_version) = (false, false);
+        while let Ok(event) = events.try_recv() {
+            match event {
+                CoreEvent::TaskUpdated(task) if task.status == TaskStatus::Disconnected => {
+                    disconnected = true
+                }
+                CoreEvent::ProviderUpdated(info) if info.version.as_deref() == Some("1.1.0") => {
+                    new_version = true
+                }
+                _ => {}
+            }
+        }
+        assert!(disconnected && new_version);
+        let turn = core
+            .task_prompt(&task.id, prompt_text("继续"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn).await;
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().provider_session_id,
+            task.provider_session_id
+        );
+        core.shutdown().await;
     }
 
     #[tokio::test]

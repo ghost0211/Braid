@@ -12,7 +12,7 @@ use braid_protocol::{
 };
 use futures::future::join_all;
 use parking_lot::RwLock;
-use tokio::sync::broadcast;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock as AsyncRwLock, broadcast};
 
 use crate::error::{BraidError, Result};
 use crate::event_bus::CoreEvent;
@@ -43,6 +43,7 @@ pub struct ProviderRegistry {
     probe_cache: RwLock<HashMap<ProviderId, CachedEntry<ProviderInfo>>>,
     models_cache: RwLock<HashMap<ProviderId, CachedEntry<Vec<ModelInfo>>>>,
     commands_cache: RwLock<CommandsCacheMap>,
+    activity: RwLock<HashMap<ProviderId, Arc<AsyncRwLock<()>>>>,
     events_tx: broadcast::Sender<CoreEvent>,
     cache_ttl: Duration,
 }
@@ -62,6 +63,7 @@ impl ProviderRegistry {
             probe_cache: RwLock::new(HashMap::new()),
             models_cache: RwLock::new(HashMap::new()),
             commands_cache: RwLock::new(HashMap::new()),
+            activity: RwLock::new(HashMap::new()),
             events_tx,
             cache_ttl,
         }
@@ -149,6 +151,19 @@ impl ProviderRegistry {
         Ok(())
     }
 
+    pub(crate) fn activity_lock(&self, id: &str) -> Arc<AsyncRwLock<()>> {
+        if let Some(lock) = self.activity.read().get(id) {
+            return Arc::clone(lock);
+        }
+        Arc::clone(self.activity.write().entry(id.to_owned()).or_default())
+    }
+
+    pub(crate) fn try_activity(&self, id: &str) -> Result<OwnedRwLockReadGuard<()>> {
+        self.activity_lock(id)
+            .try_read_owned()
+            .map_err(|_| BraidError::new(BraidError::CONFLICT, "正在更新中，请稍候。"))
+    }
+
     /// Lists all registered providers, reusing fresh probe results within the TTL
     /// and probing stale entries concurrently.
     pub async fn list(&self) -> Vec<ProviderInfo> {
@@ -157,7 +172,19 @@ impl ProviderRegistry {
             if let Some(cached) = self.fresh_probe(&id) {
                 return cached;
             }
-            self.probe_provider(&id, provider).await
+            let Ok(_activity) = self.try_activity(&id) else {
+                return self
+                    .probe_cache
+                    .read()
+                    .get(&id)
+                    .map(|entry| entry.value.clone())
+                    .unwrap_or_else(|| ProviderInfo {
+                        status: ProviderStatus::Checking,
+                        status_detail: None,
+                        ..disabled_info(&id, provider.as_ref())
+                    });
+            };
+            self.probe_provider(&id, provider, false).await
         });
         join_all(futures).await
     }
@@ -176,22 +203,44 @@ impl ProviderRegistry {
     /// if the provider state changed.
     pub async fn probe(&self, provider_id: &str) -> Result<ProviderInfo> {
         let provider = self.get_registered(provider_id)?;
-        Ok(self.probe_provider(provider_id, provider).await)
+        let _activity = self.try_activity(provider_id)?;
+        Ok(self.probe_provider(provider_id, provider, false).await)
     }
 
     /// Returns a fresh cached [`ProviderInfo`] for `provider_id` if available, otherwise probes
     /// once and populates the cache.
     pub async fn cached_or_probe(&self, provider_id: &str) -> Result<ProviderInfo> {
+        let _activity = self.try_activity(provider_id)?;
+        self.cached_or_probe_under_guard(provider_id).await
+    }
+
+    pub(crate) async fn cached_or_probe_under_guard(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderInfo> {
         if let Some(cached) = self.fresh_probe(provider_id) {
             return Ok(cached);
         }
         let provider = self.get_registered(provider_id)?;
-        Ok(self.probe_provider(provider_id, provider).await)
+        Ok(self.probe_provider(provider_id, provider, false).await)
+    }
+
+    pub(crate) async fn refresh_after_update(
+        &self,
+        provider_id: &str,
+        provider: Arc<dyn Provider>,
+    ) -> ProviderInfo {
+        {
+            let _config = self.disabled.write();
+            self.invalidate(provider_id);
+        }
+        self.probe_provider(provider_id, provider, true).await
     }
 
     /// Returns available models for the provider, using the 10-minute cache unless `refresh` is set.
     pub async fn list_models(&self, provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>> {
         let provider = self.get_registered(provider_id)?;
+        let _activity = self.try_activity(provider_id)?;
         let Some(generation) = self.enabled_generation(provider_id) else {
             return Ok(Vec::new());
         };
@@ -224,6 +273,7 @@ impl ProviderRegistry {
     /// Fetches live usage metrics for a provider when supported.
     pub async fn usage(&self, provider_id: &str) -> Result<Option<ProviderUsage>> {
         let provider = self.get_registered(provider_id)?;
+        let _activity = self.try_activity(provider_id)?;
         if !self.is_enabled(provider_id) {
             return Ok(None);
         }
@@ -258,6 +308,7 @@ impl ProviderRegistry {
         cwd: Option<&Path>,
     ) -> Result<Vec<SlashCommand>> {
         let provider = self.get_registered(provider_id)?;
+        let _activity = self.try_activity(provider_id)?;
         let Some(generation) = self.enabled_generation(provider_id) else {
             return Ok(Vec::new());
         };
@@ -337,7 +388,12 @@ impl ProviderRegistry {
             .map(|entry| entry.value.clone())
     }
 
-    async fn probe_provider(&self, provider_id: &str, provider: Arc<dyn Provider>) -> ProviderInfo {
+    async fn probe_provider(
+        &self,
+        provider_id: &str,
+        provider: Arc<dyn Provider>,
+        after_update: bool,
+    ) -> ProviderInfo {
         let Some(generation) = self.enabled_generation(provider_id) else {
             return disabled_info(provider_id, provider.as_ref());
         };
@@ -346,7 +402,7 @@ impl ProviderRegistry {
         if disabled.contains(provider_id) {
             return disabled_info(provider_id, provider.as_ref());
         }
-        if self.config_generation.load(Ordering::Relaxed) != generation {
+        if !after_update && self.config_generation.load(Ordering::Relaxed) != generation {
             return self.fresh_cached_result(provider_id).unwrap_or(info);
         }
         let changed = {

@@ -24,6 +24,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         provider::provider_list,
         provider::provider_list_external_sessions,
         provider::provider_probe,
+        provider::provider_check_update,
+        provider::provider_update,
         provider::provider_models,
         provider::provider_usage,
         provider::provider_commands,

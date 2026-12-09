@@ -11,14 +11,14 @@ use braid_protocol::{
     AttachmentImageData, ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput,
     Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget, FileReadResult,
     GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput, ImportExternalSessionInput,
-    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUsage,
-    ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter,
-    TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
-    WorkspacePatch, WorktreePruneResult,
+    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUpdateInfo,
+    ProviderUpdateResult, ProviderUsage, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand,
+    Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId,
+    UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{OwnedRwLockReadGuard, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
@@ -53,6 +53,7 @@ pub struct BraidCore {
     scheduler: Arc<TaskScheduler>,
     schedules: Arc<ScheduleRunner>,
     live_sessions: SessionMap,
+    provider_updates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     bg_shutdown_tx: watch::Sender<bool>,
     bg_handles: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -335,6 +336,7 @@ impl BraidCore {
             scheduler,
             schedules,
             live_sessions,
+            provider_updates: Mutex::new(HashMap::new()),
             bg_shutdown_tx,
             bg_handles: Mutex::new(bg_handles),
         }
@@ -376,6 +378,37 @@ impl BraidCore {
                         | braid_protocol::TaskStatus::AwaitingApproval
                 )
         }))
+    }
+
+    /// Checks for starting, running, or awaiting-approval tasks, including queued starts.
+    pub async fn has_active_running_provider_tasks(&self, provider_id: &str) -> Result<bool> {
+        let tasks = self
+            .task_list(Some(TaskFilter {
+                provider: Some(provider_id.to_owned()),
+                workspace_id: None,
+                status: None,
+                archived: None,
+                query: None,
+            }))
+            .await?;
+        Ok(tasks.iter().any(|task| {
+            matches!(
+                task.status,
+                TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
+            )
+        }))
+    }
+
+    /// Disconnects idle sessions so their executable can be replaced safely.
+    pub async fn hibernate_idle_provider_sessions(&self, provider_id: &str) -> Result<usize> {
+        self.sessions
+            .hibernate_idle_provider_sessions(provider_id)
+            .await
+    }
+
+    /// Prevents a provider configuration change from running alongside a self-update.
+    pub fn provider_activity(&self, provider_id: &str) -> Result<OwnedRwLockReadGuard<()>> {
+        self.registry.try_activity(provider_id)
     }
 
     /// Subscribes to [`CoreEvent`] broadcasts (`TaskEvent`, `TaskUpdated`, `ProviderUpdated`, `Notification`).
@@ -476,6 +509,83 @@ impl BraidCore {
         self.registry.probe(provider_id).await
     }
 
+    /// Compares the installed CLI version with the official release source.
+    pub async fn provider_check_update(&self, provider_id: &str) -> Result<ProviderUpdateInfo> {
+        let provider = if self.is_provider_enabled(provider_id)
+            && crate::updater::supports_updates(provider_id)
+        {
+            Some(self.registry.cached_or_probe(provider_id).await?)
+        } else {
+            None
+        };
+        Ok(crate::updater::check_update(provider_id, provider).await)
+    }
+
+    /// Serializes updates per provider and keeps its executable idle during replacement.
+    pub async fn provider_update(&self, provider_id: &str) -> Result<ProviderUpdateResult> {
+        let provider = self.registry.get(provider_id)?;
+        if provider_id != "mock" && !crate::updater::supports_updates(provider_id) {
+            return Err(BraidError::not_implemented("provider update"));
+        }
+        let single_flight = Arc::clone(
+            self.provider_updates
+                .lock()
+                .entry(provider_id.to_owned())
+                .or_default(),
+        );
+        let _update = single_flight
+            .try_lock()
+            .map_err(|_| BraidError::new(BraidError::CONFLICT, "正在更新中，请稍候。"))?;
+        let active_error = || {
+            BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "当前有运行中的 {} 任务，请等待完成或停止后再更新。",
+                    provider.display_name()
+                ),
+            )
+        };
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        let activity = self.registry.activity_lock(provider_id);
+        let _exclusive = activity.write().await;
+        if self.has_active_running_provider_tasks(provider_id).await? {
+            return Err(active_error());
+        }
+        // Configuration or adapter registration may have changed while existing work drained.
+        let provider = self.registry.get(provider_id)?;
+        let previous = self
+            .registry
+            .cached_or_probe_under_guard(provider_id)
+            .await?;
+        if previous.status == ProviderStatus::NotInstalled {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                "请先安装此 Agent。",
+            ));
+        }
+        self.hibernate_idle_provider_sessions(provider_id).await?;
+        provider.drain_for_update().await;
+        let output = provider.update_cli().await;
+        let provider = self
+            .registry
+            .refresh_after_update(provider_id, provider)
+            .await;
+        let updated = output.is_ok()
+            || provider
+                .version
+                .as_ref()
+                .is_some_and(|version| Some(version) != previous.version.as_ref());
+        Ok(ProviderUpdateResult {
+            previous_version: previous.version,
+            new_version: provider.version.clone(),
+            provider,
+            updated,
+            output: output?,
+        })
+    }
+
     /// Lists available models for `provider_id`, optionally bypassing the TTL cache.
     pub async fn provider_models(
         &self,
@@ -549,13 +659,17 @@ impl BraidCore {
             None => self.registry.external_session_providers(),
         };
         let results = futures::future::join_all(ids.into_iter().map(|id| async move {
+            let _activity = match self.registry.try_activity(&id) {
+                Ok(guard) => guard,
+                Err(err) => return provider_id.map(|_| Err(err)),
+            };
             let provider = match self.registry.get(&id) {
                 Ok(provider) if provider.supports_external_sessions() => provider,
                 Ok(_) => return None,
                 Err(err) if provider_id.is_some() => return Some(Err(err)),
                 Err(_) => return None,
             };
-            let info = match self.registry.cached_or_probe(&id).await {
+            let info = match self.registry.cached_or_probe_under_guard(&id).await {
                 Ok(info) => info,
                 Err(err) => return Some(Err(err)),
             };

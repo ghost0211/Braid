@@ -36,6 +36,24 @@ pub const MIN_CODEX_VERSION: (u64, u64, u64) = (0, 173, 0);
 /// Human-readable minimum version string shown in upgrade guidance.
 pub const MIN_CODEX_VERSION_STR: &str = "0.173.0";
 
+pub(crate) async fn update_codex(config: &CodexConfig) -> Result<Option<String>> {
+    use braid_core::updater::{UPDATE_TIMEOUT, run_update, update_command, update_output};
+
+    if let (Some(ssh), Some(program)) = (&config.remote, config.ssh_program()) {
+        let output = ssh
+            .agent_output_with_timeout(program, &["update"], UPDATE_TIMEOUT)
+            .await
+            .map_err(braid_core::ssh::map_ssh_error)?;
+        return update_output(crate::DISPLAY_NAME, output);
+    }
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    let mut command = update_command(&executable, &["update"]);
+    command.envs(config.env.iter().cloned());
+    run_update(crate::DISPLAY_NAME, command).await
+}
+
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const APP_SERVER_RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -850,6 +868,35 @@ fn first_non_empty_line(stderr: &str, stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn update_calls_the_configured_cli_and_preserves_failure_output() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (path, script) = (
+            root.path().join("fake codex 更新.cmd"),
+            "@echo off\r\necho stdout: %~1\r\necho stderr: simulated failure 1>&2\r\nexit /b 7\r\n",
+        );
+        #[cfg(unix)]
+        let (path, script) = (
+            root.path().join("fake codex 更新"),
+            "#!/bin/sh\necho \"stdout: $*\"\necho 'stderr: simulated failure' >&2\nexit 7\n",
+        );
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let error = update_codex(&CodexConfig::new().with_executable(path))
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("stdout: update"), "{error:?}");
+        assert!(
+            error.message.contains("stderr: simulated failure"),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn parses_codex_version_and_enforces_minimum_gate() {

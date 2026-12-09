@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 
 use braid_acp::AcpLaunch;
 use braid_core::provider::SessionSpec;
+use braid_core::ssh::posix_quote;
 use braid_protocol::ApprovalPolicy;
+use tokio::process::Command;
 use tracing::warn;
 
 use crate::AgyConfig;
@@ -26,6 +28,45 @@ use crate::history::strip_app_data_dir_args;
 
 /// Environment variable prefixes stripped from inherited host environments.
 pub const STRIPPED_ENV_PREFIXES: &[&str] = &["AGY_", "ANTIGRAVITY_", "JETSKI_"];
+
+/// Exact opt-out expected by the agy background updater.
+pub const DISABLE_AUTO_UPDATE_ENV: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+
+pub(crate) fn daily_env(
+    config: &AgyConfig,
+    overrides: &[(String, String)],
+) -> Vec<(String, String)> {
+    let (key, value) = DISABLE_AUTO_UPDATE_ENV;
+    let defaults = [(key.to_owned(), value.to_owned())];
+    merge_env(&merge_env(&defaults, &config.env), overrides)
+}
+
+pub(crate) fn apply_cli_env(command: &mut Command, config: &AgyConfig, updating: bool) {
+    for key in collect_host_env_remove() {
+        command.env_remove(key);
+    }
+    if updating {
+        command.env_remove(DISABLE_AUTO_UPDATE_ENV.0);
+        command.envs(
+            config
+                .env
+                .iter()
+                .filter(|(key, _)| !key.eq_ignore_ascii_case(DISABLE_AUTO_UPDATE_ENV.0))
+                .cloned(),
+        );
+    } else {
+        command.envs(daily_env(config, &[]));
+    }
+}
+
+pub(crate) fn remote_daily_setup(env: &[(String, String)]) -> String {
+    let (key, default) = DISABLE_AUTO_UPDATE_ENV;
+    let value = env
+        .iter()
+        .find(|(name, _)| name == key)
+        .map_or(default, |(_, value)| value.as_str());
+    format!("export {key}={}", posix_quote(value))
+}
 
 /// Returns `true` if `key` matches one of the host prefixes stripped before spawning `agy`.
 pub fn is_stripped_env_key(key: &str) -> bool {
@@ -101,7 +142,11 @@ fn build_launch_inner(
         let args = args.iter().map(String::as_str).collect::<Vec<_>>();
         return AcpLaunch {
             program: ssh.executable().to_path_buf(),
-            args: ssh.agent_argv(program, &args),
+            args: ssh.agent_argv_with_setup(
+                program,
+                &args,
+                &remote_daily_setup(&daily_env(config, &spec.env)),
+            ),
             env: Vec::new(),
         };
     }
@@ -137,7 +182,7 @@ fn build_launch_inner(
 
     args.extend(combined_extra);
 
-    let env = merge_env(&config.env, &spec.env);
+    let env = daily_env(config, &spec.env);
 
     AcpLaunch { program, args, env }
 }
@@ -223,6 +268,30 @@ fn merge_env(base: &[(String, String)], overrides: &[(String, String)]) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_and_desktop_launches_default_to_exact_true_with_config_and_spec_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AgyConfig::new().with_log_dir(dir.path());
+        let mut spec = dummy_spec("t", ".", ApprovalPolicy::Ask);
+        let opt_out = ("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned());
+        assert!(build_launch(&config, &spec).env.contains(&opt_out));
+        assert!(
+            build_launch_with_app_data_dir(&config, &spec, "antigravity")
+                .env
+                .contains(&opt_out)
+        );
+
+        let override_entry = (opt_out.0.clone(), "false".to_owned());
+        let config = config.with_env(vec![override_entry.clone()]);
+        assert!(build_launch(&config, &spec).env.contains(&override_entry));
+        spec.env.push(opt_out.clone());
+        assert!(
+            build_launch_with_app_data_dir(&config, &spec, "antigravity")
+                .env
+                .contains(&opt_out)
+        );
+    }
     use braid_acp::{PoolKey, ProcessMode};
     use braid_protocol::Effort;
 

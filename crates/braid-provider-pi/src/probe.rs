@@ -161,6 +161,19 @@ async fn run_pi_version(
     }
 }
 
+pub(crate) async fn update_pi(config: &PiConfig) -> Result<Option<String>> {
+    use braid_core::updater::{run_update, update_command};
+
+    let executable = config
+        .resolved_executable()
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+    let args = ["update", "--self", "--no-approve"].map(str::to_owned);
+    let (program, args) = resolve_spawn_target(&executable, args.into());
+    let mut command = update_command(&program, &args);
+    command.envs(config.env.iter().cloned());
+    run_update(crate::DISPLAY_NAME, command).await
+}
+
 /// Probes Pi CLI installation, version, and model readiness via `--mode rpc --no-session`.
 pub async fn probe_pi(config: &PiConfig) -> ProbeOutcome {
     let Some(executable) = config.resolved_executable() else {
@@ -623,6 +636,38 @@ fn classify_probe_error(message: &str) -> (ProviderStatus, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn update_calls_the_configured_cli_and_preserves_failure_output() {
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let (path, script) = (
+            root.path().join("fake pi 更新.cmd"),
+            "@echo off\r\necho stdout: %~1 %~2 %~3\r\necho stderr: simulated failure 1>&2\r\nexit /b 7\r\n",
+        );
+        #[cfg(unix)]
+        let (path, script) = (
+            root.path().join("fake pi 更新"),
+            "#!/bin/sh\necho \"stdout: $*\"\necho 'stderr: simulated failure' >&2\nexit 7\n",
+        );
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let error = update_pi(&PiConfig::new().with_executable(path))
+            .await
+            .unwrap_err();
+        assert!(
+            error.message.contains("stdout: update --self --no-approve"),
+            "{error:?}"
+        );
+        assert!(
+            error.message.contains("stderr: simulated failure"),
+            "{error:?}"
+        );
+    }
 
     #[test]
     fn parses_pi_version_strings() {

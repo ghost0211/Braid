@@ -439,6 +439,17 @@ impl Provider for CodexProvider {
         self.refresh_models().await
     }
 
+    async fn drain_for_update(&self) {
+        self.shutdown_pool().await;
+    }
+
+    async fn update_cli(&self) -> Result<Option<String>> {
+        let result = probe::update_codex(&self.config()).await;
+        self.clear_model_cache();
+        *self.cached_usage.lock() = None;
+        result
+    }
+
     async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         if let Some(conn) = self.pool.any_live_connection() {
             let skills = conn.list_skills_as_commands_opt(cwd).await;

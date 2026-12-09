@@ -12,6 +12,9 @@ braid-store = { path = "../braid-store" }
 futures.workspace = true
 ignore.workspace = true
 parking_lot.workspace = true
+reqwest.workspace = true
+rustls = { version = "=0.23.48", default-features = false, features = ["ring"] }
+semver = "=1.0.28"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -28,6 +31,7 @@ braid-provider-agy = { path = "../braid-provider-agy" }
 braid-provider-codex = { path = "../braid-provider-codex" }
 braid-provider-mock = { path = "../braid-provider-mock" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [[test]]
 name = "ssh_remote_integration"

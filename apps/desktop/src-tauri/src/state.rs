@@ -16,7 +16,7 @@ use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
     DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
-    SshHostConfig,
+    ProviderUpdateResult, SshHostConfig,
 };
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
@@ -385,6 +385,19 @@ impl AppState {
         load_provider_config(self.core.store(), id).await
     }
 
+    /// Updates the selected CLI while keeping its SSH routing stable.
+    pub(crate) async fn provider_update(&self, provider_id: &str) -> Result<ProviderUpdateResult> {
+        let id = normalize_provider_id(provider_id)?;
+        let _route = if parse_remote_provider_id(id).is_some() {
+            Some(self.ssh_routing.try_read().map_err(|_| {
+                BraidError::new(BraidError::CONFLICT, "SSH 主机配置正在修改，请稍候。")
+            })?)
+        } else {
+            None
+        };
+        self.core.provider_update(id).await
+    }
+
     /// Saves per-provider configuration to SQLite and applies runtime updates to live providers.
     pub(crate) async fn provider_config_set(
         &self,
@@ -418,6 +431,7 @@ impl AppState {
         } else {
             None
         };
+        let _activity = self.core.provider_activity(id)?;
 
         let target = if id == AGY_PROVIDER_ID {
             LiveTarget::LocalAgy
@@ -1156,6 +1170,59 @@ mod tests {
     use braid_protocol::{ApprovalPolicy, CreateTaskInput, ProviderStatus};
 
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn explicit_agy_update_clears_opt_out_and_broadcasts_the_reprobed_version() {
+        let directory = tempfile::tempdir().unwrap();
+        let launcher = directory.path().join("fake agy 更新.cmd");
+        let script = [
+            "@echo off",
+            r#"if "%~1"=="update" goto update"#,
+            r#"if not "%AGY_CLI_DISABLE_AUTO_UPDATE%"=="true" exit /b 61"#,
+            r#"if "%~1"=="models" goto models"#,
+            r#"if not "%~1"=="--version" exit /b 62"#,
+            r#"if exist "%~dp0agy-updated" (echo 1.5.28) else (echo 1.5.27)"#,
+            "exit /b 0",
+            ":models",
+            "echo fake-model\tFake Model",
+            "exit /b 0",
+            ":update",
+            "if defined AGY_CLI_DISABLE_AUTO_UPDATE exit /b 63",
+            r#"echo updated>"%~dp0agy-updated""#,
+            "echo Update complete",
+            "exit /b 0",
+        ]
+        .join("\r\n");
+        fs::write(&launcher, script).unwrap();
+        let store = Store::open_in(&directory.path().join("data"))
+            .await
+            .unwrap();
+        let state = AppState::initialize(store).await.unwrap();
+        let config = ProviderConfig {
+            executable: Some(launcher.to_string_lossy().into_owned()),
+            env: vec![ProviderEnvEntry {
+                key: "AGY_CLI_DISABLE_AUTO_UPDATE".into(),
+                value: "true".into(),
+            }],
+            ..Default::default()
+        };
+        state.provider_config_set("agy", config).await.unwrap();
+
+        let before = state.core().provider_probe("agy").await.unwrap();
+        assert_eq!(before.status, ProviderStatus::Ready, "{before:?}");
+        assert_eq!(before.version.as_deref(), Some("1.5.27"));
+        let mut events = state.core().subscribe();
+        let result = state.provider_update("agy").await.unwrap();
+        assert_eq!(result.previous_version, before.version);
+        assert_eq!(result.new_version.as_deref(), Some("1.5.28"));
+        assert_eq!(result.output.as_deref(), Some("Update complete"));
+        assert!(
+            matches!(events.try_recv().unwrap(), braid_core::CoreEvent::ProviderUpdated(info)
+            if info.version.as_deref() == Some("1.5.28"))
+        );
+        state.run_shutdown().await;
+    }
 
     #[tokio::test]
     async fn ssh_host_changes_register_both_providers_and_persist_across_startup() {
