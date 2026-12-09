@@ -27,7 +27,7 @@
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
 | v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
-| v0.1.2 | 1 | WP-71 | `v0.1.1` 正式版后体验打磨：源会话同步尾轮中途刷新与自动自愈（后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.2`） |
+| v0.1.2 | 2（串行） | WP-71、WP-72 | `v0.1.1` 正式版后体验打磨：WP-71（已合并：源会话同步尾轮自愈与非当天日期展示）与 WP-72（进行中：时间轴视觉统一与远程桌面运行环动效修复）；后续新功能暂缓，完成后发布 `v0.1.2` |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -93,6 +93,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-69 | `d:\proj\Braid-wp69` | `wp/69-instant-prompt-dispatch` |
 | WP-70 | `d:\proj\Braid-wp70` | `wp/70-accordion-turn-timeline` |
 | WP-71 | `d:\proj\Braid-wp71` | `wp/71-external-sync-tail-refresh` |
+| WP-72 | `d:\proj\Braid-wp72` | `wp/72-timeline-and-spinner-polish` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1509,4 +1510,29 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   3) session.rs 替换尾轮时若本地尾轮含 ContentBlock::Image 而源端回放丢图，保留本地原图块回填到刷新后的 TurnStarted。
   4) ConversationHeader.tsx 在同步前后比较 lastEventSeq 或 updatedAt 任一变化时调用 useTranscriptStore.getState().resetTask(taskId) 刷新内存消息流并弹出准确 toast，无变更时不调用 resetTask 避免闪烁。
   5) 非当天日期展示：在 turn-timeline.ts 新增 formatTurnDateTime(ts, nowMs)，当天仅返回 HH:mm，非当天返回 YYYY年M月D日 HH:mm（如 2026年12月8日 19:50）；接入 TurnTimelineRail.tsx 小圆点悬浮摘要右下角（单日小长条浮层列表仍保持 HH:mm）与 ConversationView.tsx 对话消息时间戳/用户消息发送时间提示，并补齐单测。
+```
+
+### WP-72 时间轴圆点长条视觉统一与远程桌面运行态圆环动效修复（工作区 `d:\proj\Braid-wp72`）
+
+```text
+你负责 Braid 项目的工作包 WP-72（左侧时间轴小长条/小圆点视觉比例与配色统一 + 远程桌面/减弱动态模式下运行态圆环温和旋转修复）。
+当前工作区是该工作包专用的 git worktree，分支 wp/72-timeline-and-spinner-polish，已基于最新 main（已含 WP-70、WP-71），纯前端 CSS 精修、零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-72-timeline-and-spinner-polish.md。
+2. 查看关键文件：apps/desktop/src/features/conversation/conversation.css（.turn-timeline-* 与底部 prefers-reduced-motion）、apps/desktop/src/styles/{ui.css, shell.css}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 纯前端样式精修，严禁修改任何 Rust 代码、契约文件、IPC 类型、tokens.css 与 docs/STATUS.md；颜色只用 styles/tokens.css 已有 token；不得改动 TurnTimelineRail 的手风琴分组交互逻辑。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 Edge/Playwright 实测验证深浅主题时间轴效果 + emulateMedia reducedMotion: "reduce" 下运行环仍保持 2.2s 慢速旋转），保存至少 2 张深浅主题验收截图到 docs/handoff/assets/wp72-*.png，运行 pnpm check 全绿，写 docs/handoff/WP-72.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 时间轴样式统一（conversation.css）：
+  1) 圆点 5px × 5px、小长条 5px × 12px 严格等宽；
+  2) 移除 dayPill 与 dot 相邻处的 margin-top: 3px，恢复 dayPill 容器高 16px、dot 容器高 9px，使全部节点净间距严格统一为 4px；
+  3) 所有未激活长条与圆点共用低对比中性色（color: var(--text-tertiary); span opacity: 0.55），当前活跃点为等尺寸高对比中性色（background: var(--text-primary); opacity: 1，取消 var(--accent) 亮蓝与 scale(1.3) 放大），深浅主题自动协调。
+- 远程桌面 / prefers-reduced-motion: reduce 运行环修复（ui.css、shell.css、conversation.css）：
+  将 .ui-status[data-status="running"] > span、.task-row-status-dot[data-kind="running"|"starting"] > span、.spin、.conversation-starting svg 在 prefers-reduced-motion: reduce 下的 animation: none 改为 animation-duration: 2.2s（.conversation-thinking-dots::after 改为 2.4s），避免远程桌面下所有运行中指示器定格假死。
 ```
