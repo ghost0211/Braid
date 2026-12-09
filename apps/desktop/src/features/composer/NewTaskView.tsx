@@ -1,4 +1,4 @@
-import type { ApprovalPolicy, Effort, ModelInfo } from "@braid/protocol-ts";
+import type { ApprovalPolicy, Effort } from "@braid/protocol-ts";
 import { Check, Folder, FolderPlus, MessageSquare, Server } from "lucide-react";
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
@@ -70,13 +70,28 @@ export function NewTaskView() {
   const [error, setError] = useState("");
   const [providerId, setProviderId] = useState<string>();
   const [modelId, setModelId] = useState<string>();
-  const [effort, setEffort] = useState<Effort | null>(null);
+  const [effort, setEffort] = useState<Effort | null>();
   const [approval, setApproval] = useState<ApprovalPolicy>();
   const [worktreeOverride, setWorktreeOverride] = useState<{
     workspaceId: string;
     value: boolean;
   } | null>(null);
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
+  const [optionsWorkspaceId, setOptionsWorkspaceId] =
+    useState(selectedWorkspaceId);
+
+  function resetProjectOptions() {
+    setWorktreeOverride(null);
+    setProviderId(undefined);
+    setModelId(undefined);
+    setEffort(undefined);
+    setBaseBranch(null);
+  }
+
+  if (optionsWorkspaceId !== selectedWorkspaceId) {
+    setOptionsWorkspaceId(selectedWorkspaceId);
+    resetProjectOptions();
+  }
 
   const canUseWorktree = Boolean(worktreeEnabled && workspace?.isGit);
   const worktree = canUseWorktree
@@ -98,10 +113,15 @@ export function NewTaskView() {
   );
   const model =
     models.find(({ id }) => id === modelId) ??
+    (!settings.defaultProvider || provider?.id === settings.defaultProvider
+      ? models.find(({ id }) => id === settings.defaultModel)
+      : undefined) ??
     models.find(({ isDefault }) => isDefault) ??
     models[0];
-  const activeEffort =
-    effort && model?.efforts.includes(effort) ? effort : null;
+  const activeEffort = alignEffortForModel(
+    effort === undefined ? settings.defaultEffort : effort,
+    model,
+  );
   const policy = approval ?? settings.defaultApprovalPolicy;
   const enterLabel = settings.enterToSend ? "Enter" : "Shift+Enter";
 
@@ -110,22 +130,13 @@ export function NewTaskView() {
     if (id) {
       setActiveWorkspace(id);
     }
-    setWorktreeOverride(null);
-    setProviderId(undefined);
-    setModelId(undefined);
-    setEffort(null);
-    setBaseBranch(null);
+    if (id === selectedWorkspaceId) resetProjectOptions();
   }
 
   function handleSelectProvider(nextProviderId: string) {
     setProviderId(nextProviderId);
     setModelId(undefined);
-    setEffort(null);
-  }
-
-  function handleSelectModel(nextModel: ModelInfo) {
-    setModelId(nextModel.id);
-    setEffort(alignEffortForModel(activeEffort, nextModel));
+    setEffort(undefined);
   }
 
   async function submit(next: PromptDraft, keepOpen: boolean) {
@@ -352,7 +363,7 @@ export function NewTaskView() {
                 canSwitchModel
                 triggerAriaLabel="选择 Provider 与模型"
                 onSelectProvider={handleSelectProvider}
-                onSelectModel={handleSelectModel}
+                onSelectModel={(nextModel) => setModelId(nextModel.id)}
                 onSelectEffort={setEffort}
               />
             </>

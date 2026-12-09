@@ -28,6 +28,8 @@ const defaultSettings: Settings = {
   defaultUseWorktree: false,
   defaultMergeStrategy: "noFf",
   autoCheckUpdates: true,
+  defaultModel: null,
+  defaultEffort: null,
 };
 
 type PersistedMockSettings = Pick<
@@ -41,9 +43,12 @@ type PersistedMockSettings = Pick<
   | "defaultUseWorktree"
   | "defaultMergeStrategy"
   | "autoCheckUpdates"
+  | "defaultProvider"
+  | "defaultModel"
+  | "defaultEffort"
 >;
 
-function storedAppearance(): Partial<PersistedMockSettings> {
+function storedMockSettings(): Partial<PersistedMockSettings> {
   if (!isMockApi) return {};
   try {
     const value = JSON.parse(localStorage.getItem(appearanceKey) ?? "null");
@@ -58,6 +63,9 @@ function storedAppearance(): Partial<PersistedMockSettings> {
       defaultUseWorktree,
       defaultMergeStrategy,
       autoCheckUpdates,
+      defaultProvider,
+      defaultModel,
+      defaultEffort,
     } = value;
     return {
       ...((theme === "dark" || theme === "light" || theme === "system") && {
@@ -79,6 +87,18 @@ function storedAppearance(): Partial<PersistedMockSettings> {
       ...((defaultMergeStrategy === "noFf" ||
         defaultMergeStrategy === "squash") && { defaultMergeStrategy }),
       ...(typeof autoCheckUpdates === "boolean" && { autoCheckUpdates }),
+      ...((defaultProvider === null || typeof defaultProvider === "string") && {
+        defaultProvider,
+      }),
+      ...((defaultModel === null || typeof defaultModel === "string") && {
+        defaultModel,
+      }),
+      ...((defaultEffort === null ||
+        defaultEffort === "low" ||
+        defaultEffort === "medium" ||
+        defaultEffort === "high" ||
+        defaultEffort === "xHigh" ||
+        defaultEffort === "max") && { defaultEffort }),
     };
   } catch {
     return {};
@@ -96,7 +116,7 @@ interface SettingsState {
   ) => Promise<Settings>;
 }
 
-/** Settings from IPC, with browser-only persistence for appearance in mock mode. */
+/** Settings from IPC, with browser persistence for appearance and defaults in mock mode. */
 export const useSettingsStore = create<SettingsState>((set, get) => {
   let pending: Promise<unknown> = Promise.resolve();
   const serialize = <T>(action: () => Promise<T>) => {
@@ -105,12 +125,16 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     return next;
   };
   return {
-    settings: { ...defaultSettings, ...storedAppearance() },
+    settings: { ...defaultSettings, ...storedMockSettings() },
     load: () =>
       serialize(async () => {
         const settings = await api.settingsGet();
         set({
-          settings: { ...defaultSettings, ...settings, ...storedAppearance() },
+          settings: {
+            ...defaultSettings,
+            ...settings,
+            ...storedMockSettings(),
+          },
         });
       }),
     save: (patch) =>
@@ -128,6 +152,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
             defaultUseWorktree,
             defaultMergeStrategy,
             autoCheckUpdates,
+            defaultProvider,
+            defaultModel,
+            defaultEffort,
           } = settings;
           try {
             localStorage.setItem(
@@ -142,6 +169,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
                 defaultUseWorktree,
                 defaultMergeStrategy,
                 autoCheckUpdates,
+                defaultProvider,
+                defaultModel,
+                defaultEffort,
               }),
             );
           } catch {
@@ -157,22 +187,36 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
   };
 });
 
+const systemThemeQuery = "(prefers-color-scheme: dark)";
+
+/** Reads the current OS theme, with the application's dark fallback. */
+export function systemTheme() {
+  return window.matchMedia?.(systemThemeQuery).matches === false
+    ? "light"
+    : "dark";
+}
+
+/** Subscribes to OS theme changes. */
+export function subscribeSystemTheme(onChange: () => void) {
+  const media = window.matchMedia?.(systemThemeQuery);
+  media?.addEventListener("change", onChange);
+  return () => media?.removeEventListener("change", onChange);
+}
+
 /** Binds application appearance to document tokens and OS theme changes. */
 export function bindAppearance() {
-  const media = window.matchMedia?.("(prefers-color-scheme: dark)");
   const apply = () => {
     const { theme, density, fontSize } = useSettingsStore.getState().settings;
     const root = document.documentElement;
-    root.dataset.theme =
-      theme === "system" ? (media && !media.matches ? "light" : "dark") : theme;
+    root.dataset.theme = theme === "system" ? systemTheme() : theme;
     root.dataset.density = density;
     root.style.setProperty("--font-size", `${fontSize}px`);
   };
   apply();
-  const unsubscribe = useSettingsStore.subscribe(apply);
-  media?.addEventListener("change", apply);
+  const unsubscribeSettings = useSettingsStore.subscribe(apply);
+  const unsubscribeSystem = subscribeSystemTheme(apply);
   return () => {
-    unsubscribe();
-    media?.removeEventListener("change", apply);
+    unsubscribeSettings();
+    unsubscribeSystem();
   };
 }

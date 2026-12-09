@@ -11,10 +11,15 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { loadLayoutPrefs } from "../../stores/layout-prefs";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
-import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import { Sidebar } from "./Sidebar";
+import { groupTasks, scratchGroupId } from "./task-groups";
 
 const workspaces: Workspace[] = ["Alpha", "Beta", "Gamma"].map((name) => ({
   id: name,
@@ -56,10 +61,14 @@ const tasks: Task[] = ["第一", "第二", "第三", "第四"].map((title, index
   lastEventSeq: 0,
 }));
 
-function setup() {
+function setup(initialTasks = tasks) {
   useWorkspacesStore.setState({ workspaces });
-  useTasksStore.setState({ tasks });
-  useUiStore.setState({ selectedTaskId: "t1", view: "main" });
+  useTasksStore.setState({ tasks: initialTasks });
+  useUiStore.setState({
+    selectedTaskId: "t1",
+    view: "main",
+    collapsedGroups: [],
+  });
   useUiStore.getState().setSidebarFilters({ showArchived: true });
   const updateTask = vi
     .spyOn(api, "taskUpdate")
@@ -109,6 +118,7 @@ const select = (name: string, modifiers = { ctrlKey: true }) =>
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   useTasksStore.setState(useTasksStore.getInitialState());
   useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
@@ -271,4 +281,81 @@ test("empty projects toggle their folder and show the appropriate empty state un
   fireEvent.click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(project.queryByText("无匹配会话")).toBeNull();
+});
+
+const scratchTasks = Array.from(
+  { length: 7 },
+  (_, index): Task => ({
+    ...tasks[1],
+    id: `scratch-${index + 1}`,
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    title: `无项目 ${index + 1}`,
+    updatedAt: 10 - index,
+  }),
+);
+
+test("puts the scratch section after every project and shows all rows when there are at most five", () => {
+  const all = [...tasks, ...scratchTasks.slice(0, 5).reverse()];
+  setup(all);
+  const section = screen.getByRole("region", { name: "无项目会话" });
+  const lastProject = screen.getByRole("region", { name: "Gamma" });
+  expect(
+    lastProject.compareDocumentPosition(section) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    groupTasks(all, workspaces, useUiStore.getState().sidebarFilters).at(-1)
+      ?.id,
+  ).toBe(scratchGroupId);
+  expect(
+    [...section.querySelectorAll(".task-row-title")].map(
+      (title) => title.textContent,
+    ),
+  ).toEqual(scratchTasks.slice(0, 5).map(({ title }) => title));
+  expect(
+    within(section).queryByRole("button", { name: /展开其余/ }),
+  ).toBeNull();
+  act(() => useTasksStore.setState({ tasks }));
+  expect(screen.queryByRole("region", { name: "无项目会话" })).toBeNull();
+});
+
+test("limits scratch selection to visible rows and reveals an older selected task after collapse", async () => {
+  const { updateTask } = setup([...tasks, ...scratchTasks]);
+  const section = within(screen.getByRole("region", { name: "无项目会话" }));
+  const heading = section.getByRole("button", { name: "无项目会话，7 个会话" });
+  const expand = () =>
+    section.getByRole("button", { name: "展开其余 2 个会话" });
+
+  expect(section.queryByRole("button", { name: "无项目 6" })).toBeNull();
+  fireEvent.click(expand());
+  select("第四");
+  fireEvent.click(row("无项目 7"), { shiftKey: true });
+  expect(batch().getByText("已选 8 个会话")).toBeTruthy();
+
+  fireEvent.click(section.getByRole("button", { name: "收起" }));
+  expect(batch().getByText("已选 6 个会话")).toBeTruthy();
+  expect(expand()).toBeTruthy();
+  fireEvent.click(batch().getByRole("button", { name: "归档" }));
+  await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(6));
+  expect(updateTask.mock.calls.map(([id]) => id)).not.toContain("scratch-6");
+  expect(updateTask.mock.calls.map(([id]) => id)).not.toContain("scratch-7");
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "批量操作" })).toBeNull(),
+  );
+
+  select("无项目 1");
+  fireEvent.click(heading);
+  expect(heading.getAttribute("aria-expanded")).toBe("false");
+  expect(loadLayoutPrefs().collapsedGroups).toContain(scratchGroupId);
+  expect(section.queryByRole("button", { name: "无项目 1" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "批量操作" })).toBeNull();
+
+  act(() => useUiStore.getState().selectTask("scratch-7"));
+  expect(
+    section
+      .getByRole("button", { name: "无项目 7" })
+      .getAttribute("aria-current"),
+  ).toBe("true");
+  expect(heading.getAttribute("aria-expanded")).toBe("true");
+  expect(loadLayoutPrefs().collapsedGroups).not.toContain(scratchGroupId);
 });

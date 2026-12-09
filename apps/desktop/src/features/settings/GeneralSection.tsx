@@ -1,14 +1,21 @@
-import type { ApprovalPolicy, MergeStrategy } from "@braid/protocol-ts";
+import type { ApprovalPolicy, Effort, MergeStrategy } from "@braid/protocol-ts";
 import { ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
+import {
+  alignEffortForModel,
+  effortLabels,
+  useProviderModels,
+} from "../composer/options";
 import { NotificationSettings } from "../notifications/NotificationSettings";
 import { providerStatusLabels } from "./provider-meta";
 
 const AUTO_PROVIDER_VALUE = "__auto__";
+const FOLLOW_DEFAULT_VALUE = "__default__";
+const allEfforts = Object.keys(effortLabels) as Effort[];
 
 const approvalOptions: readonly {
   value: ApprovalPolicy;
@@ -56,6 +63,7 @@ export function GeneralSection() {
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
   const providers = useProvidersStore((state) => state.providers);
+  const { models } = useProviderModels(settings.defaultProvider ?? undefined);
 
   const [editorDraft, setEditorDraft] = useState(settings.externalEditor ?? "");
   const [concurrencyDraft, setConcurrencyDraft] = useState(
@@ -102,35 +110,122 @@ export function GeneralSection() {
     });
   }
 
+  const defaultModelId = settings.defaultProvider
+    ? settings.defaultModel
+    : null;
+  const defaultModel = models.find(({ id }) => id === defaultModelId);
+  const modelOptions = [
+    { value: FOLLOW_DEFAULT_VALUE, label: "跟随 Agent 默认" },
+    ...models.map(({ id, displayName }) => ({ value: id, label: displayName })),
+  ];
+  if (defaultModelId && !defaultModel) {
+    modelOptions.push({
+      value: defaultModelId,
+      label: `${defaultModelId}（当前不可用）`,
+    });
+  }
+
+  const effortOptions = [
+    { value: FOLLOW_DEFAULT_VALUE, label: "跟随模型默认" },
+    ...(defaultModel?.efforts ?? allEfforts).map((effort) => ({
+      value: effort,
+      label: effortLabels[effort],
+    })),
+  ];
+  const effortDisabled = defaultModel?.efforts.length === 0;
+  const defaultEffort = defaultModel
+    ? alignEffortForModel(settings.defaultEffort, defaultModel)
+    : settings.defaultEffort;
+
   return (
     <section className="settings-section" aria-labelledby="settings-general-h">
       <header className="settings-section-header">
         <h2 id="settings-general-h">通用</h2>
-        <p>配置默认 Agent、审批策略、Worktree 默认行为与资源回收参数。</p>
+        <p>配置新建会话、审批策略、Worktree 默认行为与资源回收参数。</p>
       </header>
 
-      <div className="settings-group">
+      <fieldset className="settings-group">
+        <legend className="settings-row-label">新建会话默认配置</legend>
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">默认 Provider</span>
+            <span className="settings-row-label">默认 Agent</span>
             <span className="settings-row-desc">
-              新建任务时优先选中的 Agent 后端。
+              新建会话时使用，项目可指定自己的默认 Agent。
             </span>
           </div>
           <div className="settings-row-control">
             <Select
-              label="默认 Provider"
+              label="默认 Agent"
               value={settings.defaultProvider ?? AUTO_PROVIDER_VALUE}
               options={providerOptions}
               onValueChange={(value) =>
                 commit({
                   defaultProvider: value === AUTO_PROVIDER_VALUE ? null : value,
+                  defaultModel: null,
                 })
               }
             />
           </div>
         </div>
 
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">默认模型</span>
+            {!settings.defaultProvider && (
+              <span className="settings-row-desc">
+                选择具体默认 Agent 后可指定默认模型
+              </span>
+            )}
+          </div>
+          <div className="settings-row-control">
+            <Select
+              label="默认模型"
+              value={defaultModelId ?? FOLLOW_DEFAULT_VALUE}
+              options={modelOptions}
+              disabled={!settings.defaultProvider}
+              onValueChange={(value) => {
+                const model = models.find(({ id }) => id === value);
+                commit({
+                  defaultModel: value === FOLLOW_DEFAULT_VALUE ? null : value,
+                  ...(model && {
+                    defaultEffort: alignEffortForModel(
+                      settings.defaultEffort,
+                      model,
+                    ),
+                  }),
+                });
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">默认思考档位</span>
+            {effortDisabled && (
+              <span className="settings-row-desc">
+                当前所选模型不支持调整思考档位
+              </span>
+            )}
+          </div>
+          <div className="settings-row-control">
+            <Select
+              label="默认思考档位"
+              value={defaultEffort ?? FOLLOW_DEFAULT_VALUE}
+              options={effortOptions}
+              disabled={effortDisabled}
+              onValueChange={(value) =>
+                commit({
+                  defaultEffort:
+                    value === FOLLOW_DEFAULT_VALUE ? null : (value as Effort),
+                })
+              }
+            />
+          </div>
+        </div>
+      </fieldset>
+
+      <div className="settings-group">
         <div className="settings-row settings-row--stacked">
           <div className="settings-row-info">
             <span className="settings-row-label">默认审批策略</span>

@@ -2,6 +2,9 @@ import {
   Bell,
   CalendarClock,
   Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Folder,
   FolderOpen,
   ListFilter,
@@ -42,6 +45,8 @@ import {
   forgetRemovedWorkspaceTasks,
   WorkspaceRowMenu,
 } from "./WorkspaceRowMenu";
+
+const SCRATCH_DEFAULT_VISIBLE = 5;
 
 function FilterMenuButton() {
   const filters = useUiStore((state) => state.sidebarFilters);
@@ -148,7 +153,7 @@ function FilterMenuButton() {
   );
 }
 
-/** Codex-style minimalist sidebar with free-chat sessions above and project folders below. */
+/** Lists pinned sessions, projects and project-free sessions in navigation order. */
 export function Sidebar() {
   const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
   const [selection, setSelection] = useState<SidebarSelection | null>(null);
@@ -156,6 +161,7 @@ export function Sidebar() {
     null,
   );
   const [busy, setBusy] = useState(false);
+  const [scratchShowAll, setScratchShowAll] = useState(false);
   const hosts = useSshHostsStore((state) => state.hosts);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -178,19 +184,49 @@ export function Sidebar() {
     () => groupTasks(tasks, workspaces, sidebarFilters),
     [tasks, workspaces, sidebarFilters],
   );
+  const scratchGroup = groups.find((group) => group.id === scratchGroupId);
+  const scratchExpanded = !collapsedGroups.includes(scratchGroupId);
+  const hiddenScratchCount =
+    (scratchGroup?.tasks.length ?? 0) - SCRATCH_DEFAULT_VISIBLE;
+  const visibleScratchTasks = useMemo(
+    () =>
+      scratchExpanded && scratchGroup
+        ? scratchGroup.tasks.slice(
+            0,
+            scratchShowAll ? undefined : SCRATCH_DEFAULT_VISIBLE,
+          )
+        : [],
+    [scratchExpanded, scratchGroup, scratchShowAll],
+  );
+  const selectedOlderScratchId =
+    (scratchGroup?.tasks.findIndex(({ id }) => id === selectedTaskId) ?? -1) >=
+    SCRATCH_DEFAULT_VISIBLE
+      ? selectedTaskId
+      : null;
+  useEffect(() => {
+    if (!selectedOlderScratchId) return;
+    setScratchShowAll(true);
+    if (useUiStore.getState().collapsedGroups.includes(scratchGroupId)) {
+      toggleGroup(scratchGroupId);
+    }
+  }, [selectedOlderScratchId, toggleGroup]);
+
   const visibleIds = useMemo(
     () => ({
-      task: groups.flatMap((group) =>
-        collapsedGroups.includes(group.id) &&
-        (group.kind === "workspace" || group.kind === "other")
-          ? []
-          : group.tasks.map(({ id }) => id),
-      ),
+      task: groups.flatMap((group) => {
+        if (group.kind === "scratch") {
+          return visibleScratchTasks.map(({ id }) => id);
+        }
+        if (group.kind !== "pinned" && collapsedGroups.includes(group.id)) {
+          return [];
+        }
+        return group.tasks.map(({ id }) => id);
+      }),
       workspace: groups.flatMap((group) =>
         group.workspace ? [group.workspace.id] : [],
       ),
     }),
-    [groups, collapsedGroups],
+    [groups, collapsedGroups, visibleScratchTasks],
   );
   useEffect(() => {
     setSelection(
@@ -210,7 +246,6 @@ export function Sidebar() {
   }, [selectedCount, confirmation, busy]);
 
   const pinnedGroup = groups.find((group) => group.id === pinnedGroupId);
-  const scratchGroup = groups.find((group) => group.id === scratchGroupId);
   const projectGroups = groups.filter(
     (group) => group.kind === "workspace" || group.kind === "other",
   );
@@ -411,12 +446,6 @@ export function Sidebar() {
           </section>
         )}
 
-        {scratchGroup && (
-          <section className="sidebar-section-list" aria-label="自由会话">
-            {scratchGroup.tasks.map((task) => renderTask(task))}
-          </section>
-        )}
-
         <div className="sidebar-section-header">
           <span>项目</span>
           <div className="sidebar-section-actions">
@@ -518,6 +547,52 @@ export function Sidebar() {
             </section>
           );
         })}
+
+        {scratchGroup && (
+          <section
+            className="sidebar-scratch-section"
+            aria-label={scratchGroup.label}
+          >
+            <button
+              type="button"
+              className="sidebar-project-toggle sidebar-scratch-toggle"
+              aria-label={`${scratchGroup.label}，${scratchGroup.tasks.length} 个会话`}
+              aria-expanded={scratchExpanded}
+              onClick={() => {
+                setSelection(null);
+                toggleGroup(scratchGroupId);
+              }}
+            >
+              {scratchExpanded ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+              <span className="sidebar-project-name">{scratchGroup.label}</span>
+              <span className="sidebar-scratch-count">
+                {scratchGroup.tasks.length}
+              </span>
+            </button>
+            {visibleScratchTasks.map((task) => renderTask(task, true))}
+            {scratchExpanded && hiddenScratchCount > 0 && (
+              <button
+                type="button"
+                className="sidebar-scratch-more"
+                aria-expanded={scratchShowAll}
+                onClick={() => setScratchShowAll(!scratchShowAll)}
+              >
+                {scratchShowAll ? (
+                  <ChevronUp size={13} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={13} aria-hidden="true" />
+                )}
+                {scratchShowAll
+                  ? "收起"
+                  : `展开其余 ${hiddenScratchCount} 个会话`}
+              </button>
+            )}
+          </section>
+        )}
 
         {!projectGroups.length && !scratchGroup && !pinnedGroup && (
           <p className="sidebar-empty">

@@ -12,6 +12,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { addWorkspace } from "./app/actions";
 import { useUpdaterStore } from "./features/updater";
+import { api } from "./lib/ipc";
 import { useSettingsStore } from "./stores/settings";
 import { useUiStore } from "./stores/ui";
 import { useWorkspacesStore } from "./stores/workspaces";
@@ -158,6 +159,56 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   const aboutDialog = await screen.findByRole("dialog", { name: "Braid" });
   expect(aboutDialog.textContent).toContain("本地多 Coding Agent 并行工作台");
 }, 20_000);
+
+test("rail toggles the effective theme above quota and persists the explicit choice", async () => {
+  let osDark = true;
+  const appearanceChanges = new EventTarget();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return query === "(prefers-color-scheme: dark)" && osDark;
+    },
+    addEventListener:
+      appearanceChanges.addEventListener.bind(appearanceChanges),
+    removeEventListener:
+      appearanceChanges.removeEventListener.bind(appearanceChanges),
+  }));
+  const originalTheme = useSettingsStore.getState().settings.theme;
+  await useSettingsStore.getState().setTheme("system");
+  render(<App />);
+
+  const rail = within(screen.getByRole("navigation", { name: "主导航" }));
+  const dark = () => rail.getByRole("button", { name: "切换至深色主题" });
+  const light = () => rail.getByRole("button", { name: "切换至浅色主题" });
+  try {
+    expect(light().querySelector(".lucide-sun")).toBeTruthy();
+    expect(
+      light().nextElementSibling?.contains(
+        rail.getByRole("button", { name: "账号额度" }),
+      ),
+    ).toBe(true);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    act(() => {
+      osDark = false;
+      appearanceChanges.dispatchEvent(new Event("change"));
+    });
+    expect(dark().querySelector(".lucide-moon")).toBeTruthy();
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(useSettingsStore.getState().settings.theme).toBe("system");
+
+    fireEvent.click(dark());
+    await waitFor(() =>
+      expect(document.documentElement.dataset.theme).toBe("dark"),
+    );
+    expect((await api.settingsGet()).theme).toBe("dark");
+    fireEvent.click(light());
+    await waitFor(() =>
+      expect(document.documentElement.dataset.theme).toBe("light"),
+    );
+    expect((await api.settingsGet()).theme).toBe("light");
+  } finally {
+    await act(() => useSettingsStore.getState().setTheme(originalTheme));
+  }
+});
 
 test("replaces project sidebar with SettingsNav in settings view and restores it on return", async () => {
   vi.stubGlobal(
