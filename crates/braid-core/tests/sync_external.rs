@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use braid_core::BraidCore;
@@ -16,7 +17,8 @@ use braid_core::error::Result;
 use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
     ContentBlock, ImportExternalSessionInput, ModelInfo, ProviderCapabilities, ProviderId,
-    ProviderInfo, ProviderStatus, ProviderUsage, StopReason, Task, TaskEvent, TaskStatus, TurnId,
+    ProviderInfo, ProviderStatus, ProviderUsage, StopReason, Task, TaskEvent, TaskEventEnvelope,
+    TaskStatus, ToolKind, TurnId,
 };
 use braid_store::Store;
 use parking_lot::Mutex;
@@ -243,6 +245,74 @@ async fn imported_task(core: &BraidCore, workspace_id: &str) -> Task {
     .expect("import external session")
 }
 
+async fn wait_for_sink(provider: &ReplayProvider, task_id: &str) -> EventSink {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(sink) = provider.sinks.lock().get(task_id).cloned() {
+            return sink;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "live session sink should appear after the background resume"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn completed_event(turn_id: &TurnId) -> TaskEvent {
+    TaskEvent::TurnCompleted {
+        turn_id: turn_id.clone(),
+        stop_reason: StopReason::EndTurn,
+        usage: None,
+        duration_ms: 1,
+    }
+}
+
+/// Finishes a locally prompted turn with a tool call and an optional progress reply.
+/// An omitted progress reply reproduces the half-finished state persisted by an
+/// ACP `session/load` replay that completed the tail before the agent answered.
+async fn finish_local_turn(
+    core: &BraidCore,
+    provider: &ReplayProvider,
+    task_id: &str,
+    turn_id: &TurnId,
+    progress: Option<&str>,
+) {
+    let sink = wait_for_sink(provider, task_id).await;
+    sink.emit(
+        Some(turn_id.clone()),
+        TaskEvent::ToolCallStarted {
+            item_id: format!("{turn_id}-tool"),
+            kind: ToolKind::Execute,
+            title: "运行测试".into(),
+            input: None,
+            locations: Vec::new(),
+        },
+    );
+    if let Some(text) = progress {
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::MessageDelta {
+                item_id: format!("{turn_id}-message"),
+                text: text.into(),
+            },
+        );
+    }
+    sink.emit(Some(turn_id.clone()), completed_event(turn_id));
+    core.event_bus().flush().await;
+}
+
+fn reply_text(events: &[TaskEventEnvelope], turn_id: &str) -> String {
+    events
+        .iter()
+        .filter(|envelope| envelope.turn_id.as_deref() == Some(turn_id))
+        .filter_map(|envelope| match &envelope.event {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn sync_keeps_local_images_when_the_source_replay_drops_them() {
     let (_dir, core, provider, workspace_id) = setup_core().await;
@@ -374,6 +444,233 @@ async fn sync_keeps_local_images_when_the_source_replay_drops_them() {
         3
     );
     assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 1);
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_heals_a_half_finished_tail_keeps_images_and_is_idempotent() {
+    let (_dir, core, provider, workspace_id) = setup_core().await;
+    *provider.external_events.lock() = turn_events("native-1", text_prompt("第一问"), "第一答");
+    let task = imported_task(&core, &workspace_id).await;
+
+    // The user continues locally with an image while the source is still mid-turn.
+    let tail_prompt = vec![text_block("看看截图"), image_block()];
+    let local_tail = core
+        .task_prompt(&task.id, tail_prompt)
+        .await
+        .expect("prompt imported task");
+    finish_local_turn(&core, &provider, &task.id, &local_tail, None).await;
+
+    let idle = core.task_get(&task.id).await.unwrap();
+    assert_eq!(idle.status, TaskStatus::Idle);
+    let events_before = core.task_events(&task.id, 0, 1000).await.unwrap();
+    assert_eq!(
+        reply_text(&events_before, &local_tail),
+        "",
+        "the replayed local tail must start without a reply"
+    );
+
+    // The source finishes turn 2 and continues with turn 3. session/load drops the image.
+    *provider.external_events.lock() = turn_events("replay-1", text_prompt("第一问"), "第一答")
+        .into_iter()
+        .chain(turn_events(
+            "replay-2",
+            text_prompt("看看截图"),
+            "截图里是权限配置问题",
+        ))
+        .chain(turn_events(
+            "replay-3",
+            text_prompt("源端新增的问题"),
+            "源端新增的回答",
+        ))
+        .collect();
+
+    let synced = core.task_sync_external(&task.id).await.unwrap();
+    assert_eq!(synced.status, TaskStatus::Disconnected);
+    assert!(
+        synced.last_event_seq > idle.last_event_seq,
+        "the refreshed tail and new source turn must be persisted"
+    );
+    assert!(
+        synced.updated_at > idle.updated_at,
+        "replacing the tail must advance updated_at for the frontend refresh"
+    );
+    assert_eq!(
+        provider.shutdowns.load(Ordering::SeqCst),
+        1,
+        "the stale hot session must be closed after the refresh"
+    );
+
+    let events_after = core.task_events(&task.id, 0, 1000).await.unwrap();
+    assert!(
+        !events_after
+            .iter()
+            .any(|envelope| envelope.turn_id.as_deref() == Some(local_tail.as_str())),
+        "the old half-finished tail must be fully replaced"
+    );
+    assert_eq!(
+        reply_text(&events_after, "replay-2"),
+        "截图里是权限配置问题"
+    );
+    let refreshed = events_after
+        .iter()
+        .find_map(|envelope| match &envelope.event {
+            TaskEvent::TurnStarted { turn_id, content } if turn_id == "replay-2" => Some(content),
+            _ => None,
+        })
+        .expect("refreshed source tail present");
+    assert!(
+        turns_contain_image(refreshed),
+        "the local image must survive"
+    );
+    assert!(
+        refreshed
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Text { text } if text == "看看截图"))
+    );
+
+    let turns = core.store().turns().list_by_task(&task.id).await.unwrap();
+    assert_eq!(
+        turns
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["native-1", "replay-2", "replay-3"]
+    );
+    assert!(
+        turns
+            .iter()
+            .enumerate()
+            .all(|(index, turn)| { turn.idx == index as u32 && turn.ended_at.is_some() })
+    );
+
+    // A second sync sees an identical source history: zero writes, no extra shutdown.
+    let again = core.task_sync_external(&task.id).await.unwrap();
+    assert_eq!(again.last_event_seq, synced.last_event_seq);
+    assert_eq!(again.updated_at, synced.updated_at);
+    assert_eq!(
+        core.task_events(&task.id, 0, 1000).await.unwrap().len(),
+        events_after.len()
+    );
+    assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 1);
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_extends_a_tail_that_only_had_progress_text() {
+    let (_dir, core, provider, workspace_id) = setup_core().await;
+    *provider.external_events.lock() = turn_events("native-1", text_prompt("第一问"), "第一答");
+    let task = imported_task(&core, &workspace_id).await;
+
+    let tail_prompt = text_prompt("修复失败的测试");
+    let local_tail = core
+        .task_prompt(&task.id, tail_prompt.clone())
+        .await
+        .expect("prompt imported task");
+    finish_local_turn(
+        &core,
+        &provider,
+        &task.id,
+        &local_tail,
+        Some("正在读取文件…"),
+    )
+    .await;
+    let idle = core.task_get(&task.id).await.unwrap();
+    assert_eq!(idle.status, TaskStatus::Idle);
+
+    *provider.external_events.lock() = turn_events("replay-1", text_prompt("第一问"), "第一答")
+        .into_iter()
+        .chain(turn_events(
+            "replay-2",
+            tail_prompt,
+            "正在读取文件…\n已完成修复。",
+        ))
+        .chain(turn_events("replay-3", text_prompt("继续优化"), "优化完成"))
+        .collect();
+
+    let synced = core.task_sync_external(&task.id).await.unwrap();
+    assert!(synced.updated_at > idle.updated_at);
+    let events_after = core.task_events(&task.id, 0, 1000).await.unwrap();
+    assert_eq!(
+        reply_text(&events_after, "replay-2"),
+        "正在读取文件…\n已完成修复。"
+    );
+    assert_eq!(
+        events_after
+            .iter()
+            .filter(|envelope| matches!(
+                &envelope.event,
+                TaskEvent::TurnStarted { turn_id, .. } if turn_id == "replay-2"
+            ))
+            .count(),
+        1,
+        "the refreshed tail must not be duplicated"
+    );
+    let turns = core.store().turns().list_by_task(&task.id).await.unwrap();
+    assert_eq!(
+        turns
+            .iter()
+            .map(|turn| turn.id.as_str())
+            .collect::<Vec<_>>(),
+        ["native-1", "replay-2", "replay-3"]
+    );
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn sync_still_rejects_a_rewritten_tail_reply() {
+    let (_dir, core, provider, workspace_id) = setup_core().await;
+    *provider.external_events.lock() = turn_events("native-1", text_prompt("第一问"), "第一答");
+    let task = imported_task(&core, &workspace_id).await;
+
+    let tail_prompt = text_prompt("继续排查");
+    let local_tail = core
+        .task_prompt(&task.id, tail_prompt.clone())
+        .await
+        .expect("prompt imported task");
+    finish_local_turn(
+        &core,
+        &provider,
+        &task.id,
+        &local_tail,
+        Some("本地已经给出结论"),
+    )
+    .await;
+    let idle = core.task_get(&task.id).await.unwrap();
+    let events_before = core.task_events(&task.id, 0, 1000).await.unwrap();
+    let turns_before = core.store().turns().list_by_task(&task.id).await.unwrap();
+
+    // The source rewrote the tail reply instead of continuing it.
+    *provider.external_events.lock() = turn_events("replay-1", text_prompt("第一问"), "第一答")
+        .into_iter()
+        .chain(turn_events(
+            "replay-2",
+            tail_prompt,
+            "源端给出了完全不同的结论",
+        ))
+        .chain(turn_events("replay-3", text_prompt("源端新增"), "源端回答"))
+        .collect();
+
+    let error = core.task_sync_external(&task.id).await.unwrap_err();
+    assert_eq!(error.code, braid_core::error::BraidError::CONFLICT);
+    assert!(error.message.contains("无法安全对齐"));
+    assert_eq!(
+        core.task_events(&task.id, 0, 1000).await.unwrap(),
+        events_before
+    );
+    assert_eq!(
+        core.store().turns().list_by_task(&task.id).await.unwrap(),
+        turns_before
+    );
+    assert_eq!(
+        core.task_get(&task.id).await.unwrap().updated_at,
+        idle.updated_at,
+        "a rejected sync must not touch updated_at"
+    );
+    assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 0);
 
     core.shutdown().await;
 }

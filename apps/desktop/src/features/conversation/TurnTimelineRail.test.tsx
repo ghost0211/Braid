@@ -27,6 +27,7 @@ import {
   extractTurnAnchors,
   findActiveTurnIndex,
   flattenTurnTimeline,
+  formatTurnDateTime,
 } from "./turn-timeline";
 
 const virtual = vi.hoisted(() => ({ jump: vi.fn(), firstVisible: 0 }));
@@ -460,6 +461,54 @@ test("hands focus to the new dot on keyboard activation and follows subsequent a
     <TurnTimelineRail turns={turns} activeTurnNumber={9} onJump={onJump} />,
   );
   expectAccordion(2, 4, 0, 9);
+});
+
+test("formats turn timestamps with a date only when they are not today", () => {
+  const now = new Date(2026, 11, 9, 15, 0).getTime();
+  expect(formatTurnDateTime(new Date(2026, 11, 9, 9, 5).getTime(), now)).toBe(
+    "09:05",
+  );
+  expect(formatTurnDateTime(new Date(2026, 11, 8, 19, 50).getTime(), now)).toBe(
+    "2026年12月8日 19:50",
+  );
+  expect(
+    formatTurnDateTime(new Date(2025, 11, 31, 23, 55).getTime(), now),
+  ).toBe("2025年12月31日 23:55");
+});
+
+test("shows the full date in previews for turns from earlier days", () => {
+  const now = new Date(2026, 0, 2, 15);
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  const turns = extractTurnAnchors(
+    buildConversationRows(conversation(now, [1, 1, 1]).items),
+  );
+  render(
+    <TurnTimelineRail turns={turns} activeTurnNumber={3} onJump={vi.fn()} />,
+  );
+  const rail = within(timeline());
+
+  fireEvent.mouseEnter(rail.getByRole("button", { name: "跳转到第 3 轮" }));
+  expect(within(rail.getByRole("tooltip")).getByText("09:14")).toBeTruthy();
+
+  fireEvent.click(rail.getByRole("button", { name: "昨天 · 1 轮" }), {
+    detail: 1,
+    clientX: 10,
+    clientY: 10,
+  });
+  fireEvent.mouseEnter(rail.getByRole("button", { name: "跳转到第 2 轮" }));
+  expect(
+    within(rail.getByRole("tooltip")).getByText("2026年1月1日 09:14"),
+  ).toBeTruthy();
+
+  fireEvent.click(
+    rail.getByRole("button", { name: "2025年12月31日周三 · 1 轮" }),
+    { detail: 1, clientX: 10, clientY: 10 },
+  );
+  fireEvent.mouseEnter(rail.getByRole("button", { name: "跳转到第 1 轮" }));
+  expect(
+    within(rail.getByRole("tooltip")).getByText("2025年12月31日 09:14"),
+  ).toBeTruthy();
 });
 
 test("refreshes local day labels at midnight without changing the expanded group", () => {

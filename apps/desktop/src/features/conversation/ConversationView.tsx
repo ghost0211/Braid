@@ -107,6 +107,7 @@ import { TurnTimelineRail } from "./TurnTimelineRail";
 import {
   extractTurnAnchors,
   findActiveTurnIndex,
+  formatTurnDateTime,
   type TurnAnchor,
   userMessageText,
 } from "./turn-timeline";
@@ -156,11 +157,6 @@ export function countNewConversationRows(
 }
 const COPY_CONFIRM_MS = 900;
 const SEARCH_HIGHLIGHT_MS = 1800;
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
 
 function useTaskForView(taskId: string | undefined): Task | undefined {
   const selected = useSelectedTask();
@@ -205,10 +201,6 @@ function diffCounts(diff: string | null): {
     else if (line.startsWith("-") && !line.startsWith("---")) deletions += 1;
   }
   return { additions, deletions };
-}
-
-function formatTime(timestamp: number): string {
-  return timeFormatter.format(timestamp);
 }
 
 function formatDuration(durationMs: number): string {
@@ -510,7 +502,7 @@ const UserRow = memo(function UserRow({
       {text.trim() && (
         <div
           className="conversation-user"
-          title={`发送于 ${formatTime(item.ts)}`}
+          title={`发送于 ${formatTurnDateTime(item.ts)}`}
         >
           {/* The adjacent button also exposes the toggle to keyboard users. */}
           {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard toggle is an adjacent button */}
@@ -814,7 +806,7 @@ const AgentRow = memo(function AgentRow({
             </button>
           </Tooltip>
           <time className="conversation-message-time">
-            {formatTime(item.ts)}
+            {formatTurnDateTime(item.ts)}
           </time>
         </div>
       )}

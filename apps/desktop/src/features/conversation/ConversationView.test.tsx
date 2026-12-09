@@ -552,6 +552,84 @@ test.each(["agy", "codex"] as const)(
   },
 );
 
+test("shows dates for conversation timestamps from earlier local days", () => {
+  const now = new Date();
+  const todayTs = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    9,
+    14,
+  ).getTime();
+  const yesterday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 1,
+    19,
+    50,
+  );
+  const lastYear = new Date(now.getFullYear() - 1, 11, 31, 23, 55);
+  const events: TaskEventEnvelope[] = [];
+  const addTurn = (
+    turnId: string,
+    prompt: string,
+    reply: string,
+    ts: number,
+  ) => {
+    const add = (event: TaskEvent) =>
+      events.push({
+        taskId: TASK_ID,
+        turnId,
+        seq: events.length + 1,
+        ts,
+        event,
+      });
+    add({
+      type: "turnStarted",
+      turnId,
+      content: [{ text: { text: prompt } }],
+    });
+    add({ type: "messageDelta", itemId: `${turnId}-reply`, text: reply });
+    add({ type: "messageDone", itemId: `${turnId}-reply` });
+    add({
+      type: "turnCompleted",
+      turnId,
+      stopReason: "endTurn",
+      usage: null,
+      durationMs: 10,
+    });
+  };
+  addTurn("turn-today", "今天的问题", "今天的回答", todayTs);
+  addTurn("turn-yesterday", "昨天的问题", "昨天的回答", yesterday.getTime());
+  addTurn("turn-last-year", "跨年的问题", "跨年的回答", lastYear.getTime());
+  seedTranscript(events, "idle");
+
+  const { container } = render(
+    <TooltipProvider>
+      <ConversationView taskId={TASK_ID} />
+    </TooltipProvider>,
+  );
+
+  const times = Array.from(
+    container.querySelectorAll("time.conversation-message-time"),
+    (element) => element.textContent,
+  );
+  expect(times).toEqual([
+    "09:14",
+    `${yesterday.getFullYear()}年${yesterday.getMonth() + 1}月${yesterday.getDate()}日 19:50`,
+    `${lastYear.getFullYear()}年12月31日 23:55`,
+  ]);
+  const titles = Array.from(
+    container.querySelectorAll(".conversation-user"),
+    (element) => element.getAttribute("title"),
+  );
+  expect(titles).toEqual([
+    "发送于 09:14",
+    `发送于 ${yesterday.getFullYear()}年${yesterday.getMonth() + 1}月${yesterday.getDate()}日 19:50`,
+    `发送于 ${lastYear.getFullYear()}年12月31日 23:55`,
+  ]);
+});
+
 test("running command output displays its tail and wait rows count down above the composer", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const now = Date.now();

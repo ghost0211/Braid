@@ -30,7 +30,7 @@ import {
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
-import { useTranscript } from "../../stores/transcript";
+import { useTranscript, useTranscriptStore } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import {
   isScratchWorkspace,
@@ -47,18 +47,32 @@ const modeLabels: Record<string, string> = {
   plan: "规划",
 };
 const lastSourceCheck = new Map<string, number>();
-const sourceChecks = new Map<string, Promise<Task>>();
+interface SourceSyncResult {
+  task: Task;
+  changed: boolean;
+}
+const sourceChecks = new Map<string, Promise<SourceSyncResult>>();
 const SOURCE_CHECK_COOLDOWN_MS = 30_000;
 
-function syncSource(taskId: string) {
+function syncSource(taskId: string): Promise<SourceSyncResult> {
   const pending = sourceChecks.get(taskId);
   if (pending) return pending;
   lastSourceCheck.set(taskId, Date.now());
+  const prev = useTasksStore
+    .getState()
+    .tasks.find((task) => task.id === taskId);
   const request = api
     .taskSyncExternal(taskId)
     .then((task) => {
       useTasksStore.getState().upsert(task);
-      return task;
+      const changed = prev
+        ? task.lastEventSeq !== prev.lastEventSeq ||
+          task.updatedAt !== prev.updatedAt
+        : false;
+      // A tail refresh may keep the same event count while rewriting older
+      // events, so event count alone cannot decide whether to reload.
+      if (changed) void useTranscriptStore.getState().resetTask(taskId);
+      return { task, changed };
     })
     .finally(() => sourceChecks.delete(taskId));
   sourceChecks.set(taskId, request);
@@ -224,15 +238,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     modes.length > 0;
   const hasChanges = task.diffStats.files > 0;
 
-  async function syncManually(id: string, lastSeq: number) {
+  async function syncManually(id: string) {
     setSyncing(true);
     try {
-      const latest = await syncSource(id);
-      toast(
-        latest.lastEventSeq > lastSeq
-          ? "已同步源会话的新轮次"
-          : "源会话当前已是最新",
-      );
+      const { changed } = await syncSource(id);
+      toast(changed ? "已同步源会话的新轮次" : "源会话当前已是最新");
     } catch (error) {
       toast(`同步源会话失败：${errorText(error)}`, "error");
     } finally {
@@ -534,7 +544,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               <DropdownMenu.Item
                 className="ui-menu-item"
                 disabled={isRunning || syncing}
-                onSelect={() => void syncManually(task.id, task.lastEventSeq)}
+                onSelect={() => void syncManually(task.id)}
               >
                 <RefreshCw size={14} aria-hidden="true" />
                 {syncing ? "正在同步源会话…" : "同步源会话"}

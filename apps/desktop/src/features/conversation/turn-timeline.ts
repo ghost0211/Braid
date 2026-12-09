@@ -90,6 +90,18 @@ function localDayKey(date: Date): string {
     .join("-");
 }
 
+/**
+ * Formats a turn timestamp as `HH:mm` on the local day of `nowMs`, and as
+ * `YYYY年M月D日 HH:mm` for earlier days so old conversations keep their date.
+ */
+export function formatTurnDateTime(ts: number, nowMs = Date.now()): string {
+  const date = new Date(ts);
+  if (localDayKey(date) === localDayKey(new Date(nowMs))) {
+    return formatTurnTime(ts);
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${formatTurnTime(ts)}`;
+}
+
 /** Sorts turns into local calendar days and splits long days into groups. */
 export function buildTurnTimelineGroups(
   turns: readonly TurnAnchor[],

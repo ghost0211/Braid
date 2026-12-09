@@ -324,6 +324,10 @@ describe("ConversationHeader automatic source sync", () => {
     useTasksStore.getState().upsert(task);
     seedImportedTranscript(task.id);
     silenceTranscriptLoads();
+    // Keep the imported notice in memory so the auto-sync effect stays active.
+    vi.spyOn(useTranscriptStore.getState(), "resetTask").mockResolvedValue(
+      undefined,
+    );
     setVisibility("visible");
     const sync = vi
       .spyOn(api, "taskSyncExternal")
@@ -419,6 +423,9 @@ describe("ConversationHeader manual source sync", () => {
     const task = makeTask({ id: "task-manual-new" });
     useTasksStore.getState().upsert(task);
     silenceTranscriptLoads();
+    const reset = vi
+      .spyOn(useTranscriptStore.getState(), "resetTask")
+      .mockResolvedValue(undefined);
     vi.spyOn(api, "taskSyncExternal").mockResolvedValue({
       ...task,
       lastEventSeq: 12,
@@ -434,16 +441,46 @@ describe("ConversationHeader manual source sync", () => {
     await waitFor(() =>
       expect(toastMock).toHaveBeenCalledWith("已同步源会话的新轮次"),
     );
+    expect(reset).toHaveBeenCalledWith(task.id);
     expect(
       useTasksStore.getState().tasks.find((item) => item.id === task.id)
         ?.lastEventSeq,
     ).toBe(12);
   });
 
+  test("reloads the transcript when a tail refresh keeps the event count", async () => {
+    const task = makeTask({ id: "task-manual-tail-refresh" });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    const reset = vi
+      .spyOn(useTranscriptStore.getState(), "resetTask")
+      .mockResolvedValue(undefined);
+    // The refreshed tail replaced old events without growing the event count.
+    vi.spyOn(api, "taskSyncExternal").mockResolvedValue({
+      ...task,
+      updatedAt: task.updatedAt + 1,
+    });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+    await clickSyncSourceMenuItem();
+
+    await waitFor(() =>
+      expect(toastMock).toHaveBeenCalledWith("已同步源会话的新轮次"),
+    );
+    expect(reset).toHaveBeenCalledWith(task.id);
+  });
+
   test("reports an up-to-date source", async () => {
     const task = makeTask({ id: "task-manual-current" });
     useTasksStore.getState().upsert(task);
     silenceTranscriptLoads();
+    const reset = vi
+      .spyOn(useTranscriptStore.getState(), "resetTask")
+      .mockResolvedValue(undefined);
     vi.spyOn(api, "taskSyncExternal").mockResolvedValue(task);
 
     render(
@@ -456,6 +493,7 @@ describe("ConversationHeader manual source sync", () => {
     await waitFor(() =>
       expect(toastMock).toHaveBeenCalledWith("源会话当前已是最新"),
     );
+    expect(reset).not.toHaveBeenCalled();
   });
 
   test("reports a sync failure", async () => {
