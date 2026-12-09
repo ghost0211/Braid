@@ -751,6 +751,10 @@ async fn resume_and_start_failures_are_retryable_instead_of_stuck_starting() {
 
     let failed = wait_for_status(&core, &task.id, TaskStatus::Failed).await;
     assert_ne!(failed.status, TaskStatus::Starting);
+    let release_deadline = Instant::now() + Duration::from_secs(2);
+    while core.scheduler().is_active(&task.id) && Instant::now() < release_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(!core.scheduler().is_active(&task.id));
     assert!(!core.scheduler().is_queued(&task.id));
     let events = core.task_events(&task.id, 0, 200).await.unwrap();

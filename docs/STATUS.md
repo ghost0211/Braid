@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）与 `v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）均已合入 `main`；当前正在推进 **`v0.1.3` 打磨波次（WP-73：消除 agy 自动更新闪窗 + Providers Agent 更新管理）**；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐，后续新功能暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）以及 **`v0.1.3` 打磨波次（WP-73：消除 agy 自动更新闪窗 + Providers Agent 更新管理）**均已合入 `main`，版本号已升级至 `0.1.3` 准备发布 `v0.1.3`；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐，后续新功能暂缓。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -73,7 +73,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-70 | 手风琴式对话轮次时间轴（点击分组小长条展开圆点与自动收拢） | v0.1.1 | 已合并 | wp/70-accordion-turn-timeline | 单活手风琴时间轴（点击小长条展开并跳转、其余上下分组自动收拢、滚动与搜索自动切组、单日 >20 轮自动分段、键盘导航与防误触悬停），4 张深浅主题验收截图 |
 | WP-71 | 源会话同步尾轮中途刷新自愈与非当天日期展示 | v0.1.2 | 已合并 | wp/71-external-sync-tail-refresh | 升级 `SyncPlan` 识别尾轮延续增长、`replace_tail_history` 单事务原子替换与 `updated_at` 推进、保留本地原图并自动刷新 transcript；非当天小圆点摘要与对话记录显示 `YYYY年M月D日 HH:mm` |
 | WP-72 | 时间轴圆点长条视觉统一与远程桌面运行态圆环动效修复 | v0.1.2 | 已合并 | wp/72-timeline-and-spinner-polish | 纯 CSS 精修：长条与圆点严格等宽（5×12 / 5×5）、统一 4px 净间距、柔和中性色与等尺寸活跃点；RDP / 减弱动态模式下运行态圆环改为 2.2s 温和慢转，3 张 Edge 实测截图通过 |
-| WP-73 | 消除 agy 自动更新闪窗与 Providers Agent 更新管理 | v0.1.3 | 进行中 | wp/73-provider-update-and-no-flash | 兼容契约 v1.15、`AGY_CLI_DISABLE_AUTO_UPDATE=true` 根治闪窗 + 进入 Providers 自动检测全部本地/SSH Agent 版本并支持安全一键更新 |
+| WP-73 | 消除 agy 自动更新闪窗与 Providers Agent 更新管理 | v0.1.3 | 已合并 | wp/73-provider-update-and-no-flash | 兼容契约 v1.15、`AGY_CLI_DISABLE_AUTO_UPDATE=true` 根治闪窗（已实机冷却期后实测 0 闪窗）+ 进入 Providers 自动检测全部本地/SSH Agent 版本并支持安全一键更新 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
