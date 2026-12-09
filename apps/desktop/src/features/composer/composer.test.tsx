@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
+import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -22,6 +23,7 @@ import {
 } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import * as attachments from "./attachments";
+import { NewTaskView } from "./NewTaskView";
 import { clearProviderModelsCache } from "./options";
 
 const waitOptions = { timeout: 5_000 };
@@ -1031,6 +1033,99 @@ test("initializes NewTaskView worktree switch from settings.defaultUseWorktree, 
     await useSettingsStore.getState().save({ defaultUseWorktree: false });
   }
 }, 20_000);
+
+test("new chats use saved defaults, align effort and preserve manual overrides until the project changes", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  useUiStore.getState().openNewTask(null);
+  const { settings: original } = useSettingsStore.getState();
+  useSettingsStore.setState({
+    settings: {
+      ...original,
+      defaultProvider: "codex",
+      defaultModel: "gpt-5.2-codex",
+      defaultEffort: "max",
+    },
+  });
+  const create = vi.spyOn(api, "taskCreate");
+  try {
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+    const trigger = await screen.findByRole("button", {
+      name: "选择 Provider 与模型",
+    });
+    const input = screen.getByRole("textbox", { name: "描述任务" });
+    await waitFor(() => {
+      expect(trigger.textContent).toContain("GPT-5.2 Codex");
+      expect(trigger.textContent).toContain("高");
+    });
+
+    async function submit(
+      message: string,
+      call: number,
+      options: Partial<Parameters<typeof api.taskCreate>[0]>,
+    ) {
+      type(input, message);
+      enter(input, { ctrlKey: true });
+      await waitFor(() =>
+        expect(create).toHaveBeenNthCalledWith(
+          call,
+          expect.objectContaining(options),
+        ),
+      );
+      await waitFor(() => expect(input).toHaveProperty("value", ""));
+    }
+    await submit("新建默认配置", 1, {
+      workspaceId: "",
+      provider: "codex",
+      model: "gpt-5.2-codex",
+      effort: "high",
+    });
+
+    fireEvent.click(trigger);
+    fireEvent.click(
+      screen.getByRole("button", { name: "切换模型：GPT-5.2 Codex" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "GPT-5.3 Codex" }));
+    fireEvent.click(screen.getByRole("button", { name: "低" }));
+    await submit("使用手动覆盖", 2, {
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      effort: "low",
+    });
+
+    fireEvent.keyDown(screen.getByRole("button", { name: "选择项目" }), {
+      key: "Enter",
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Braid" }));
+    await waitFor(() => expect(trigger.textContent).toContain("Gemini 4 Neon"));
+    await submit("使用项目 Agent", 3, {
+      workspaceId: "ws-braid",
+      provider: "agy",
+      model: "gemini-4-neon",
+      effort: "xHigh",
+    });
+
+    if (trigger.getAttribute("aria-expanded") === "false") {
+      fireEvent.click(trigger);
+    }
+    fireEvent.click(await screen.findByRole("button", { name: "低" }));
+    expect(trigger.textContent).toContain("低");
+    act(() => useUiStore.getState().openNewTask(null));
+    await submit("从侧栏返回无项目聊天", 4, {
+      workspaceId: "",
+      provider: "codex",
+      model: "gpt-5.2-codex",
+      effort: "high",
+    });
+  } finally {
+    create.mockRestore();
+    act(() => useSettingsStore.setState({ settings: original }));
+  }
+});
 
 test("a failed task can switch model and effort and send a new prompt directly", async () => {
   render(<App />);

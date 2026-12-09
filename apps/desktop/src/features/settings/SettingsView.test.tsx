@@ -48,6 +48,8 @@ beforeEach(async () => {
     fontSize: 13,
     enterToSend: true,
     defaultProvider: "agy",
+    defaultModel: null,
+    defaultEffort: null,
     defaultApprovalPolicy: "ask",
     maxConcurrentTasks: 4,
     idleReclaimMinutes: 30,
@@ -152,6 +154,83 @@ test("general settings persist immediately via useSettingsStore", async () => {
   await waitFor(() =>
     expect(useSettingsStore.getState().settings.idleReclaimMinutes).toBe(45),
   );
+});
+
+test("defaults follow the selected Agent, filter disabled models and align effort", async () => {
+  await useSettingsStore.getState().save({
+    defaultModel: "gemini-4-neon",
+    defaultEffort: "xHigh",
+  });
+  const config = await api.providerConfigGet("codex");
+  const getConfig = api.providerConfigGet.bind(api);
+  vi.spyOn(api, "providerConfigGet").mockImplementation((id) =>
+    id === "codex"
+      ? Promise.resolve({ ...config, disabledModels: ["gpt-5.3-codex"] })
+      : getConfig(id),
+  );
+  renderSettings("general");
+  const agent = screen.getByRole("combobox", { name: "默认 Agent" });
+  const model = screen.getByRole("combobox", { name: "默认模型" });
+  const effort = screen.getByRole("combobox", { name: "默认思考档位" });
+  const open = (trigger: HTMLElement) =>
+    fireEvent.keyDown(trigger, { key: "Enter" });
+  async function select(trigger: HTMLElement, name: string | RegExp) {
+    open(trigger);
+    fireEvent.click(await screen.findByRole("option", { name }));
+  }
+
+  await waitFor(() => expect(model.textContent).toContain("Gemini 4 Neon"));
+  await select(agent, /^Codex/);
+  await waitFor(() => expect(model.textContent).toContain("跟随 Agent 默认"));
+  expect(useSettingsStore.getState().settings.defaultModel).toBeNull();
+
+  open(model);
+  const codexModel = await screen.findByRole("option", {
+    name: "GPT-5.2 Codex",
+  });
+  expect(screen.queryByRole("option", { name: "GPT-5.3 Codex" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Gemini 4 Neon" })).toBeNull();
+  fireEvent.click(codexModel);
+  await waitFor(() => expect(effort.textContent).toBe("高"));
+  expect((await api.settingsGet()).defaultEffort).toBe("high");
+
+  open(effort);
+  expect(screen.queryByRole("option", { name: "极高" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "最高" })).toBeNull();
+  fireEvent.click(screen.getByRole("option", { name: "低" }));
+  await waitFor(async () =>
+    expect(await api.settingsGet()).toMatchObject({
+      defaultProvider: "codex",
+      defaultModel: "gpt-5.2-codex",
+      defaultEffort: "low",
+    }),
+  );
+
+  const current = await api.settingsGet();
+  const freshMock = vi.spyOn(api, "settingsGet").mockResolvedValue({
+    ...current,
+    defaultProvider: "agy",
+    defaultModel: null,
+    defaultEffort: null,
+  });
+  await act(() => useSettingsStore.getState().load());
+  expect(useSettingsStore.getState().settings).toEqual(current);
+  freshMock.mockRestore();
+
+  await select(agent, /Antigravity/);
+  await select(model, "Orchestrator (Carbon)");
+  await waitFor(() => expect(effort).toHaveProperty("disabled", true));
+  expect(screen.getByText("当前所选模型不支持调整思考档位")).toBeTruthy();
+  expect((await api.settingsGet()).defaultEffort).toBeNull();
+
+  await select(agent, "自动选择（首个可用）");
+  await waitFor(() => expect(model).toHaveProperty("disabled", true));
+  expect(model.textContent).toBe("跟随 Agent 默认");
+  expect(screen.getByText("选择具体默认 Agent 后可指定默认模型")).toBeTruthy();
+  open(effort);
+  expect(
+    screen.getAllByRole("option").map((option) => option.textContent),
+  ).toEqual(["跟随模型默认", "低", "中", "高", "极高", "最高"]);
 });
 
 test("persists both main-window close actions immediately", async () => {

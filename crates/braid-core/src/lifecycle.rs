@@ -598,6 +598,8 @@ mod tests {
             default_use_worktree: false,
             default_merge_strategy: MergeStrategy::NoFf,
             auto_check_updates: true,
+            default_model: None,
+            default_effort: None,
         }
     }
 

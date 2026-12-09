@@ -5,7 +5,9 @@ import {
   Home,
   Inbox,
   LayoutGrid,
+  Moon,
   Settings,
+  Sun,
   X,
 } from "lucide-react";
 import {
@@ -43,6 +45,11 @@ import {
   saveLayoutPrefs,
 } from "../stores/layout-prefs";
 import { useSchedulesStore } from "../stores/schedules";
+import {
+  subscribeSystemTheme,
+  systemTheme,
+  useSettingsStore,
+} from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
 import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
@@ -141,6 +148,36 @@ function subscribeWidth(notify: () => void) {
 
 function windowWidth() {
   return window.innerWidth;
+}
+
+function RailThemeToggle() {
+  const theme = useSettingsStore((state) => state.settings.theme);
+  const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
+  const nextTheme =
+    (theme === "system" ? osTheme : theme) === "dark" ? "light" : "dark";
+  const label = nextTheme === "light" ? "切换至浅色主题" : "切换至深色主题";
+  const Icon = nextTheme === "light" ? Sun : Moon;
+
+  return (
+    <Tooltip
+      content={theme === "system" ? `${label}（当前跟随系统）` : label}
+      side="right"
+    >
+      <button
+        type="button"
+        className="app-rail-btn"
+        aria-label={label}
+        onClick={() => {
+          void useSettingsStore
+            .getState()
+            .setTheme(nextTheme)
+            .catch(reportError);
+        }}
+      >
+        <Icon size={17} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </Tooltip>
+  );
 }
 
 function AppIconRail({ narrow }: { narrow: boolean }) {
@@ -302,6 +339,7 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
         </Tooltip>
       </div>
       <div className="app-rail-footer">
+        <RailThemeToggle />
         <AccountQuotaRing />
       </div>
     </nav>

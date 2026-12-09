@@ -48,8 +48,16 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
     keywords: ["general", "基础", "默认", "偏好"],
     entries: [
       {
-        label: "默认 Provider",
+        label: "默认 Agent",
         keywords: ["默认", "provider", "agent", "后端"],
+      },
+      {
+        label: "默认模型",
+        keywords: ["默认模型", "default model"],
+      },
+      {
+        label: "默认思考档位",
+        keywords: ["思考档位", "推理", "effort"],
       },
       {
         label: "默认审批策略",

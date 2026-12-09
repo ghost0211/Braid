@@ -39,7 +39,7 @@ export function groupTasks(
   };
   const scratch: TaskGroup = {
     id: scratchGroupId,
-    label: "自由会话",
+    label: "无项目会话",
     kind: "scratch",
     tasks: [],
   };
@@ -87,8 +87,8 @@ export function groupTasks(
 
   return [
     ...(pinned.tasks.length > 0 ? [pinned] : []),
-    ...(scratch.tasks.length > 0 ? [scratch] : []),
     ...byWorkspace.values(),
     ...(unassigned.tasks.length > 0 ? [unassigned] : []),
+    ...(scratch.tasks.length > 0 ? [scratch] : []),
   ];
 }

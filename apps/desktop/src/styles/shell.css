@@ -539,6 +539,42 @@
   white-space: nowrap;
 }
 
+.sidebar-scratch-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.sidebar-scratch-toggle,
+.sidebar-scratch-more {
+  width: 100%;
+  border-radius: var(--radius-control);
+  transition: background-color var(--motion-fast);
+}
+
+.sidebar-scratch-count {
+  margin-inline-start: auto;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-scratch-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px 0 20px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: left;
+}
+
+.sidebar-scratch-toggle:hover,
+.sidebar-scratch-more:hover {
+  background: var(--bg-hover);
+}
+
 .sidebar-pin-icon,
 .sidebar-ssh-icon {
   flex: none;
