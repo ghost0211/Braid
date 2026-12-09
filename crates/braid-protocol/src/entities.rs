@@ -38,6 +38,16 @@ pub enum ProviderStatus {
     Checking,
 }
 
+/// Outcome of checking the official release source for a provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderUpdateStatus {
+    UpToDate,
+    UpdateAvailable,
+    Unsupported,
+    Error,
+}
+
 /// Features advertised by a provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

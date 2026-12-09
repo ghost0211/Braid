@@ -160,3 +160,10 @@
 - `task_open_file(taskId, path?, target: FileOpenTarget) -> ()` 从任务目录打开或定位文件。`FileOpenTarget` 为 `"editor" | "explorer"`。
 - `attachment_read_image(path) -> AttachmentImageData` 返回受限图片附件的 `name`、`mimeType` 和 `dataBase64`。
 - 影响 WP-66 的协议生成、核心会话、Tauri IPC 和桌面 mock。
+
+## v1.15 · 2026-12-09 · WP-73（兼容追加）
+
+- 设置页统一检查和更新本地及 SSH Agent CLI 版本。
+- 新增 `ProviderUpdateStatus`（`upToDate`、`updateAvailable`、`unsupported`、`error`）、`ProviderUpdateInfo` 和 `ProviderUpdateResult`。检查失败的详情随 `ProviderUpdateInfo` 返回。
+- 新增 `provider_check_update(providerId) -> ProviderUpdateInfo` 和 `provider_update(providerId) -> ProviderUpdateResult`，对应 TS 方法 `providerCheckUpdate` 和 `providerUpdate`。更新后的探测沿用 `braid://provider-updated`。
+- 影响 WP-73、Rust 协议与生成的 TypeScript 类型、Core、Tauri 命令及前端 IPC 和 Web mock。

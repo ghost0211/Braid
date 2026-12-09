@@ -2,9 +2,33 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, PermissionOption, ProviderId, TaskId,
-    TaskStatus, WorkspaceId,
+    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, PermissionOption, ProviderId,
+    ProviderInfo, ProviderUpdateStatus, TaskId, TaskStatus, WorkspaceId,
 };
+
+/// Latest version check for a registered agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUpdateInfo {
+    pub provider_id: ProviderId,
+    pub status: ProviderUpdateStatus,
+    pub current_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub can_auto_update: bool,
+    pub error: Option<String>,
+    pub checked_at: i64,
+}
+
+/// Result of an explicit CLI update and the subsequent provider probe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderUpdateResult {
+    pub provider: ProviderInfo,
+    pub previous_version: Option<String>,
+    pub new_version: Option<String>,
+    pub updated: bool,
+    pub output: Option<String>,
+}
 
 /// Destination for a local task file or directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
