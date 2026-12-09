@@ -2,6 +2,8 @@ import type {
   ModelInfo,
   ProviderId,
   ProviderInfo,
+  ProviderUpdateInfo,
+  ProviderUpdateResult,
   ProviderUsage,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
@@ -13,13 +15,27 @@ interface ProvidersState {
   modelsByProvider: Record<ProviderId, ModelInfo[] | undefined>;
   loadingModels: Record<ProviderId, boolean>;
   modelsFailed: Record<ProviderId, boolean>;
+  updatesByProvider: Record<ProviderId, ProviderUpdateInfo | undefined>;
+  checkingUpdates: Record<ProviderId, boolean>;
+  updatingProviders: Record<ProviderId, boolean>;
   load: () => Promise<void>;
   connect: () => () => void;
   probe: (id: string) => Promise<ProviderInfo>;
   loadUsage: (id: string) => Promise<void>;
   loadModels: (id: ProviderId, refresh?: boolean) => Promise<ModelInfo[]>;
   clearModelsCache: (id?: ProviderId) => void;
+  checkUpdate: (
+    id: ProviderId,
+    force?: boolean,
+  ) => Promise<ProviderUpdateInfo | null>;
+  checkAllUpdates: (
+    ids: readonly ProviderId[],
+    force?: boolean,
+  ) => Promise<void>;
+  updateProvider: (id: ProviderId) => Promise<ProviderUpdateResult>;
 }
+
+const UPDATE_CHECK_TTL_MS = 120_000;
 
 /** Provider detection, live status, shared model catalog, and on-demand quota. */
 export const useProvidersStore = create<ProvidersState>((set, get) => {
@@ -32,6 +48,10 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
   const pendingUsage = new Map<string, Promise<void>>();
   const pendingModels = new Map<ProviderId, Promise<ModelInfo[]>>();
   const pendingRefresh = new Map<ProviderId, Promise<ModelInfo[]>>();
+  const pendingChecks = new Map<
+    ProviderId,
+    Promise<ProviderUpdateInfo | null>
+  >();
   const modelRequestSeq = new Map<ProviderId, number>();
   let cacheEpoch = 0;
 
@@ -47,6 +67,9 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
     modelsByProvider: {},
     loadingModels: {},
     modelsFailed: {},
+    updatesByProvider: {},
+    checkingUpdates: {},
+    updatingProviders: {},
     load: async () => {
       const before = new Map(
         get().providers.map((provider) => [provider.id, provider]),
@@ -78,6 +101,98 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
           .catch(() => undefined);
       }
       return provider;
+    },
+    checkUpdate: (id, force = false) => {
+      const { providers, updatesByProvider, updatingProviders } = get();
+      const cached = updatesByProvider[id];
+      if (updatingProviders[id]) return Promise.resolve(cached ?? null);
+      const inflight = pendingChecks.get(id);
+      if (inflight) return inflight;
+      const version = providers.find((provider) => provider.id === id)?.version;
+      if (
+        !force &&
+        cached &&
+        (cached.currentVersion === null || cached.currentVersion === version) &&
+        Date.now() - cached.checkedAt < UPDATE_CHECK_TTL_MS
+      ) {
+        return Promise.resolve(cached);
+      }
+
+      set((state) => ({
+        checkingUpdates: { ...state.checkingUpdates, [id]: true },
+      }));
+      const request = api
+        .providerCheckUpdate(id)
+        .catch(
+          (error: unknown): ProviderUpdateInfo => ({
+            providerId: id,
+            status: "error",
+            currentVersion: version ?? null,
+            latestVersion: null,
+            canAutoUpdate: false,
+            error:
+              error && typeof error === "object" && "message" in error
+                ? String(error.message)
+                : "检查更新失败，请稍后重试。",
+            checkedAt: Date.now(),
+          }),
+        )
+        .then((info) => {
+          if (pendingChecks.get(id) === request) {
+            set((state) => ({
+              updatesByProvider: { ...state.updatesByProvider, [id]: info },
+            }));
+          }
+          return info;
+        })
+        .finally(() => {
+          if (pendingChecks.get(id) === request) {
+            pendingChecks.delete(id);
+            set((state) => ({
+              checkingUpdates: { ...state.checkingUpdates, [id]: false },
+            }));
+          }
+        });
+      pendingChecks.set(id, request);
+      return request;
+    },
+    checkAllUpdates: async (ids, force) => {
+      await Promise.allSettled(ids.map((id) => get().checkUpdate(id, force)));
+    },
+    updateProvider: async (id) => {
+      if (get().updatingProviders[id]) {
+        throw new Error("正在更新中，请稍候。");
+      }
+      set((state) => ({
+        updatingProviders: { ...state.updatingProviders, [id]: true },
+      }));
+      try {
+        const result = await api.providerUpdate(id);
+        pendingChecks.delete(id);
+        const info: ProviderUpdateInfo = {
+          providerId: id,
+          status: "upToDate",
+          currentVersion: result.newVersion,
+          latestVersion: result.newVersion,
+          canAutoUpdate: true,
+          error: null,
+          checkedAt: Date.now(),
+        };
+        upsert(result.provider);
+        set((state) => ({
+          updatesByProvider: { ...state.updatesByProvider, [id]: info },
+          checkingUpdates: { ...state.checkingUpdates, [id]: false },
+        }));
+        get().clearModelsCache(id);
+        void get()
+          .loadModels(id, true)
+          .catch(() => undefined);
+        return result;
+      } finally {
+        set((state) => ({
+          updatingProviders: { ...state.updatingProviders, [id]: false },
+        }));
+      }
     },
     loadUsage: (id) => {
       if (pendingUsage.has(id)) return pendingUsage.get(id) as Promise<void>;

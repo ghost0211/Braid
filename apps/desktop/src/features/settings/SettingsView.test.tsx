@@ -1,4 +1,8 @@
-import type { ModelInfo } from "@braid/protocol-ts";
+import type {
+  ModelInfo,
+  ProviderUpdateResult,
+  SshHostConfig,
+} from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -32,6 +36,11 @@ beforeEach(async () => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
   useProviderConfigsStore.getState().resetAll();
   useProvidersStore.getState().clearModelsCache();
+  useProvidersStore.setState({
+    updatesByProvider: {},
+    checkingUpdates: {},
+    updatingProviders: {},
+  });
   await useProvidersStore.getState().load();
   await useSettingsStore.getState().save({
     theme: "dark",
@@ -68,6 +77,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  dismissToasts();
   unbindAppearance?.();
   unbindAppearance = undefined;
   cleanup();
@@ -76,6 +86,14 @@ afterEach(() => {
   useUpdaterStore.getState().reset();
   vi.restoreAllMocks();
 });
+
+function dismissToasts() {
+  for (;;) {
+    const dismiss = screen.queryAllByRole("button", { name: "关闭通知" })[0];
+    if (!dismiss) break;
+    fireEvent.click(dismiss);
+  }
+}
 
 function renderSettings(
   initialCategory?: Parameters<typeof SettingsView>[0]["initialCategory"],
@@ -575,6 +593,158 @@ test("adds an SSH alias, tests and edits it, and disables and deletes the saved 
       await useSshHostsStore.getState().remove(host.id);
   }
 }, 15_000);
+
+test("checks enabled local and remote Agents on entry and forces checks on reprobe", async () => {
+  const host: SshHostConfig = {
+    id: "update-host",
+    name: "更新主机",
+    host: "dev-gpu",
+    port: null,
+    user: null,
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: null,
+    agyCommand: null,
+    codexCommand: null,
+    enabled: true,
+  };
+  const hosts = useSshHostsStore.getState();
+  await hosts.save(host);
+  await hosts.save({
+    ...host,
+    id: "disabled-update-host",
+    name: "停用主机",
+    enabled: false,
+  });
+  await useProvidersStore.getState().load();
+  useProvidersStore.setState(({ providers }) => ({
+    providers: providers.map((provider) =>
+      provider.id === "mock"
+        ? { ...provider, status: "notInstalled", version: null }
+        : provider,
+    ),
+  }));
+  const check = vi.spyOn(api, "providerCheckUpdate");
+  try {
+    renderSettings("providers");
+    await waitFor(() =>
+      expect(check.mock.calls.map(([id]) => id).sort()).toEqual([
+        "agy",
+        "claude",
+        "codex",
+        "ssh:update-host:agy",
+        "ssh:update-host:codex",
+      ]),
+    );
+    const local = within(
+      screen.getByRole("article", { name: "Codex 配置卡片" }),
+    );
+    const remote = within(
+      screen.getByRole("article", { name: "Codex · 更新主机 配置卡片" }),
+    );
+    expect(
+      await local.findByRole("button", { name: "更新至 0.175.0" }),
+    ).toBeTruthy();
+    expect(
+      await remote.findByRole("button", { name: "更新至 0.175.0" }),
+    ).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: "更新至 0.175.0" }),
+    ).toHaveLength(2);
+
+    await act(async () => useProvidersStore.getState().checkUpdate("codex"));
+    expect(check.mock.calls.filter(([id]) => id === "codex")).toHaveLength(1);
+    fireEvent.click(
+      remote.getByRole("button", { name: "重新检测 Codex · 更新主机" }),
+    );
+    await waitFor(() =>
+      expect(
+        check.mock.calls.filter(([id]) => id === "ssh:update-host:codex"),
+      ).toHaveLength(2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "全部重新检测" }));
+    await waitFor(() => {
+      expect(check.mock.calls.filter(([id]) => id === "codex")).toHaveLength(2);
+      expect(
+        check.mock.calls.filter(([id]) => id === "ssh:update-host:agy"),
+      ).toHaveLength(2);
+    });
+  } finally {
+    dismissToasts();
+    cleanup();
+    await hosts.remove("update-host");
+    await hosts.remove("disabled-update-host");
+  }
+});
+
+test("locks only the updating card and refreshes its version and models on success", async () => {
+  const old = (await api.providerList()).find(({ id }) => id === "codex");
+  if (!old) throw new Error("Expected mock Codex");
+  let finish!: (result: ProviderUpdateResult) => void;
+  const result = new Promise<ProviderUpdateResult>((resolve) => {
+    finish = resolve;
+  });
+  const update = vi.spyOn(api, "providerUpdate").mockReturnValue(result);
+  const models = vi.spyOn(api, "providerModels");
+  renderSettings("providers");
+  const codex = within(screen.getByRole("article", { name: "Codex 配置卡片" }));
+  const agy = within(
+    screen.getByRole("article", { name: "Antigravity (agy) 配置卡片" }),
+  );
+  fireEvent.click(await codex.findByRole("button", { name: "更新至 0.175.0" }));
+  expect(update).toHaveBeenCalledWith("codex");
+  expect(
+    codex.getByRole<HTMLButtonElement>("button", { name: "更新中…" }).disabled,
+  ).toBe(true);
+  expect(
+    codex.getByRole<HTMLButtonElement>("button", { name: "重新检测 Codex" })
+      .disabled,
+  ).toBe(true);
+  expect(
+    codex.getByRole<HTMLButtonElement>("switch", { name: "启用 Codex" })
+      .disabled,
+  ).toBe(true);
+  expect(
+    agy.getByRole<HTMLButtonElement>("button", {
+      name: "重新检测 Antigravity (agy)",
+    }).disabled,
+  ).toBe(false);
+
+  await act(async () =>
+    finish({
+      provider: { ...old, version: "0.175.0" },
+      previousVersion: old.version,
+      newVersion: "0.175.0",
+      updated: true,
+      output: null,
+    }),
+  );
+  expect(await codex.findByText("0.175.0")).toBeTruthy();
+  expect(
+    codex.queryByRole("button", { name: /^(更新中…|更新至 )/ }),
+  ).toBeNull();
+  expect(await screen.findByText("Codex 已更新至 0.175.0")).toBeTruthy();
+  expect(models).toHaveBeenCalledWith("codex", true);
+});
+
+test("reports update failure and leaves the action available for retry", async () => {
+  vi.spyOn(api, "providerUpdate").mockRejectedValue({
+    message: "当前有运行中的 Codex 任务，请等待完成或停止后再更新。",
+  });
+  renderSettings("providers");
+  const codex = within(screen.getByRole("article", { name: "Codex 配置卡片" }));
+  fireEvent.click(await codex.findByRole("button", { name: "更新至 0.175.0" }));
+  expect(
+    await screen.findByText(
+      "当前有运行中的 Codex 任务，请等待完成或停止后再更新。",
+    ),
+  ).toBeTruthy();
+  const retry = await codex.findByRole<HTMLButtonElement>("button", {
+    name: "更新至 0.175.0",
+  });
+  expect(retry.disabled).toBe(false);
+  expect(codex.getByText("0.174.0")).toBeTruthy();
+});
 
 test("SSH host embeds independent remote Antigravity and Codex cards with per-agent toggle memory and config persistence", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);

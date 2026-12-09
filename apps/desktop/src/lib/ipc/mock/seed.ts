@@ -62,7 +62,7 @@ export function createSeedState(): SeedState {
       id: "agy",
       displayName: "Antigravity (agy)",
       status: "ready",
-      version: "1.5.24",
+      version: "1.5.27",
       executable: "C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe",
       capabilities: {
         loadSession: true,
@@ -79,7 +79,7 @@ export function createSeedState(): SeedState {
       id: "codex",
       displayName: "Codex",
       status: "ready",
-      version: "0.42.0",
+      version: "0.174.0",
       executable: "C:\\Users\\demo\\AppData\\Local\\codex\\codex.exe",
       capabilities: {
         loadSession: true,

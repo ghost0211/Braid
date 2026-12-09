@@ -13,6 +13,36 @@ import {
   loadScenarioSteps,
 } from "./fixtures";
 
+test("mock CLI update emits and preserves the detected version", async () => {
+  const api = createMockApi();
+  const before = await api.providerCheckUpdate("codex");
+  expect(before).toMatchObject({
+    status: "updateAvailable",
+    currentVersion: "0.174.0",
+    latestVersion: "0.175.0",
+  });
+  expect((await api.providerCheckUpdate("agy")).status).toBe("upToDate");
+  const published: Array<string | null> = [];
+  const unsubscribe = api.onProviderUpdated((provider) => {
+    if (provider.id === "codex") published.push(provider.version);
+  });
+  try {
+    const updating = api.providerUpdate("codex");
+    await expect(api.providerUpdate("codex")).rejects.toMatchObject({
+      code: "conflict",
+    });
+    await expect(updating).resolves.toMatchObject({
+      newVersion: "0.175.0",
+      updated: true,
+    });
+    expect(published).toEqual(["0.175.0"]);
+    expect((await api.providerProbe("codex")).version).toBe("0.175.0");
+    expect((await api.providerCheckUpdate("codex")).status).toBe("upToDate");
+  } finally {
+    unsubscribe();
+  }
+});
+
 function waitForEvent(
   api: ReturnType<typeof createMockApi>,
   taskId: string,

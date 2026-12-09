@@ -7,6 +7,7 @@ import type {
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -33,6 +34,7 @@ import {
 } from "../../components/ui";
 import { isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import {
   copyTextToClipboard,
   defaultProviderConfig,
@@ -148,6 +150,15 @@ export function ProviderCard({
     (state) => state.loaded[provider.id] ?? false,
   );
   const updateConfig = useProviderConfigsStore((state) => state.updateConfig);
+  const updateInfo = useProvidersStore(
+    (state) => state.updatesByProvider[provider.id],
+  );
+  const checkingUpdate = useProvidersStore(
+    (state) => state.checkingUpdates[provider.id],
+  );
+  const updating = useProvidersStore(
+    (state) => state.updatingProviders[provider.id],
+  );
 
   const [savingEnabled, setSavingEnabled] = useState(false);
   const [refreshingModels, setRefreshingModels] = useState(false);
@@ -197,6 +208,14 @@ export function ProviderCard({
       ? "checking"
       : provider.status;
   const name = provider.displayName || provider.id;
+  const latest =
+    effectiveEnabled &&
+    provider.status !== "notInstalled" &&
+    updateInfo?.status === "updateAvailable" &&
+    updateInfo.currentVersion === provider.version &&
+    updateInfo.canAutoUpdate
+      ? updateInfo.latestVersion
+      : null;
   const loginCommand = getProviderLoginCommand(provider, sshHost);
   const statusHint =
     effectiveEnabled && effectiveStatus !== "checking"
@@ -255,6 +274,23 @@ export function ProviderCard({
       );
     } else {
       toast("复制失败，请手动复制命令", "error");
+    }
+  };
+
+  const handleUpdate = async () => {
+    try {
+      const result = await useProvidersStore
+        .getState()
+        .updateProvider(provider.id);
+      if (!result.newVersion) {
+        toast(`${name} 更新完成，暂未检测到版本号`);
+      } else if (result.newVersion === result.previousVersion) {
+        toast(`${name} 已是最新版本 ${result.newVersion}`);
+      } else {
+        toast(`${name} 已更新至 ${result.newVersion}`);
+      }
+    } catch (error) {
+      reportError(error);
     }
   };
 
@@ -392,13 +428,40 @@ export function ProviderCard({
               aria-label={`启用 ${name}`}
               checked={config.enabled}
               disabled={
-                !hostEnabled || !configLoaded || savingEnabled || probing
+                !hostEnabled ||
+                !configLoaded ||
+                savingEnabled ||
+                probing ||
+                updating
               }
               onCheckedChange={(enabled) => void handleEnabledChange(enabled)}
             />
           </label>
+          {(latest || updating) && (
+            <Button
+              variant="primary"
+              disabled={updating || probing || savingEnabled}
+              title={
+                latest
+                  ? `当前 ${provider.version ?? updateInfo?.currentVersion}，点击直接更新至 ${latest}`
+                  : undefined
+              }
+              onClick={() => void handleUpdate()}
+            >
+              {updating ? (
+                <Loader2
+                  className="settings-spin"
+                  size={13}
+                  aria-hidden="true"
+                />
+              ) : (
+                <ArrowUpCircle size={13} aria-hidden="true" />
+              )}
+              {updating ? "更新中…" : `更新至 ${latest}`}
+            </Button>
+          )}
           <Button
-            disabled={!effectiveEnabled || probing || savingEnabled}
+            disabled={!effectiveEnabled || probing || savingEnabled || updating}
             onClick={() => void onProbe(provider.id)}
             aria-label={`重新检测 ${name}`}
           >
@@ -410,7 +473,7 @@ export function ProviderCard({
             {probing ? "检测中…" : "重新检测"}
           </Button>
           <Button
-            disabled={!effectiveEnabled}
+            disabled={!effectiveEnabled || updating}
             onClick={() => {
               void handleCopyLogin();
             }}
@@ -427,7 +490,31 @@ export function ProviderCard({
       <dl className="provider-meta-grid">
         <div className="provider-meta-item">
           <dt>版本</dt>
-          <dd>{provider.version ?? "未检测到"}</dd>
+          <dd className="provider-version">
+            <span>{provider.version ?? "未检测到"}</span>
+            {latest && (
+              <span className="provider-version-latest">→ {latest}</span>
+            )}
+            {effectiveEnabled &&
+              provider.status !== "notInstalled" &&
+              !updating &&
+              (checkingUpdate ? (
+                <span className="provider-version-note" role="status">
+                  检查更新中…
+                </span>
+              ) : updateInfo?.status === "error" ? (
+                <span
+                  className="provider-version-note"
+                  title={updateInfo.error ?? undefined}
+                >
+                  检查更新失败
+                </span>
+              ) : updateInfo?.status === "upToDate" &&
+                provider.version &&
+                updateInfo.currentVersion === provider.version ? (
+                <span className="provider-version-note">已是最新</span>
+              ) : null)}
+          </dd>
         </div>
         <div className="provider-meta-item">
           <dt>模型数</dt>
@@ -472,6 +559,7 @@ export function ProviderCard({
                   className="provider-mock-btn"
                   data-active={active}
                   aria-pressed={active}
+                  disabled={updating}
                   onClick={() =>
                     setMockProviderStatus(provider.id, choice.status)
                   }
@@ -490,6 +578,7 @@ export function ProviderCard({
             type="button"
             className="provider-config-toggle"
             aria-expanded={modelsExpanded}
+            disabled={updating}
             onClick={handleToggleModelsSection}
           >
             {modelsExpanded ? (
@@ -506,6 +595,7 @@ export function ProviderCard({
                   type="button"
                   variant="ghost"
                   className="provider-models-reset-btn"
+                  disabled={updating}
                   onClick={() =>
                     void updateConfig(provider.id, {
                       disabledModels: [],
@@ -524,7 +614,11 @@ export function ProviderCard({
                 variant="ghost"
                 className="provider-models-refresh-btn"
                 disabled={
-                  refreshingModels || modelsLoading || probing || savingEnabled
+                  refreshingModels ||
+                  modelsLoading ||
+                  probing ||
+                  savingEnabled ||
+                  updating
                 }
                 aria-label={`更新 ${name} 模型列表`}
                 onClick={() => void handleRefreshModels()}
@@ -589,7 +683,7 @@ export function ProviderCard({
                         <Switch
                           aria-label={`启用模型 ${model.displayName}`}
                           checked={enabled}
-                          disabled={!configLoaded}
+                          disabled={!configLoaded || updating}
                           onCheckedChange={(checked) =>
                             handleToggleModel(model.id, checked)
                           }
@@ -609,6 +703,7 @@ export function ProviderCard({
           type="button"
           className="provider-config-toggle"
           aria-expanded={expanded}
+          disabled={updating}
           onClick={() => setExpanded((prev) => !prev)}
         >
           {expanded ? (
@@ -626,7 +721,11 @@ export function ProviderCard({
       </div>
 
       {expanded && (
-        <div className="provider-config-form">
+        <fieldset
+          className="provider-config-form"
+          disabled={updating}
+          aria-label="启动配置与进程模式"
+        >
           <div className="provider-field">
             <span className="settings-row-label">进程模式</span>
             <div
@@ -792,7 +891,7 @@ export function ProviderCard({
               </div>
             )}
           </div>
-        </div>
+        </fieldset>
       )}
     </article>
   );
@@ -803,12 +902,15 @@ export function ProvidersSection() {
   const allProviders = useProvidersStore((state) => state.providers);
   const providers = allProviders.filter(({ id }) => !id.startsWith("ssh:"));
   const configs = useProviderConfigsStore((state) => state.configs);
+  const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
+  const hosts = useSshHostsStore((state) => state.hosts);
   const loadProviders = useProvidersStore((state) => state.load);
   const probeProvider = useProvidersStore((state) => state.probe);
   const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
   const loadingModels = useProvidersStore((state) => state.loadingModels);
   const modelsFailed = useProvidersStore((state) => state.modelsFailed);
   const loadModels = useProvidersStore((state) => state.loadModels);
+  const checkAllUpdates = useProvidersStore((state) => state.checkAllUpdates);
 
   const [probingIds, setProbingIds] = useState<Record<string, boolean>>({});
   const [probingAll, setProbingAll] = useState(false);
@@ -829,6 +931,28 @@ export function ProvidersSection() {
       void loadConfigs(missing);
     }
   }, [allProviders]);
+
+  const enabledProviders = useMemo(
+    () =>
+      allProviders.filter(({ id }) => {
+        const remote = parseRemoteProviderId(id);
+        return (
+          loadedConfigs[id] &&
+          configs[id]?.enabled &&
+          (!remote ||
+            hosts.some((host) => host.id === remote.hostId && host.enabled))
+        );
+      }),
+    [allProviders, configs, hosts, loadedConfigs],
+  );
+
+  useEffect(() => {
+    void checkAllUpdates(
+      enabledProviders
+        .filter(({ status }) => status !== "notInstalled")
+        .map(({ id }) => id),
+    );
+  }, [checkAllUpdates, enabledProviders]);
 
   useEffect(() => {
     for (const provider of allProviders) {
@@ -853,11 +977,19 @@ export function ProvidersSection() {
   ]);
 
   const handleProbe = async (providerId: string) => {
-    if (!useProviderConfigsStore.getState().getConfig(providerId).enabled)
+    const remote = parseRemoteProviderId(providerId);
+    if (
+      !useProviderConfigsStore.getState().getConfig(providerId).enabled ||
+      useProvidersStore.getState().updatingProviders[providerId] ||
+      (remote &&
+        !hosts.some((host) => host.id === remote.hostId && host.enabled))
+    ) {
       return;
+    }
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
+      void useProvidersStore.getState().checkUpdate(providerId, true);
       await loadModels(providerId, true).catch(() => undefined);
       toast(
         `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
@@ -872,13 +1004,11 @@ export function ProvidersSection() {
   const handleProbeAll = async () => {
     setProbingAll(true);
     try {
-      await Promise.all(providers.map((provider) => handleProbe(provider.id)));
+      await Promise.all(enabledProviders.map(({ id }) => handleProbe(id)));
     } finally {
       setProbingAll(false);
     }
   };
-
-  const hasEnabledProvider = providers.some(({ id }) => configs[id]?.enabled);
 
   return (
     <section
@@ -893,9 +1023,9 @@ export function ProvidersSection() {
             的检测状态、可用模型、进程模式与启动参数。
           </p>
         </div>
-        {providers.length > 0 && (
+        {allProviders.length > 0 && (
           <Button
-            disabled={probingAll || !hasEnabledProvider}
+            disabled={probingAll || enabledProviders.length === 0}
             onClick={() => void handleProbeAll()}
           >
             <RefreshCw
@@ -934,7 +1064,7 @@ export function ProvidersSection() {
           ))}
         </div>
       )}
-      <SshHostsSection />
+      <SshHostsSection onProbe={handleProbe} probingIds={probingIds} />
     </section>
   );
 }
