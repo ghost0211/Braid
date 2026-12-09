@@ -1128,6 +1128,8 @@ export function createSeedState(): SeedState {
     defaultUseWorktree: false,
     defaultMergeStrategy: "noFf",
     autoCheckUpdates: true,
+    defaultModel: null,
+    defaultEffort: null,
   };
 
   return {

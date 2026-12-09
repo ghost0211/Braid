@@ -167,3 +167,9 @@
 - 新增 `ProviderUpdateStatus`（`upToDate`、`updateAvailable`、`unsupported`、`error`）、`ProviderUpdateInfo` 和 `ProviderUpdateResult`。检查失败的详情随 `ProviderUpdateInfo` 返回。
 - 新增 `provider_check_update(providerId) -> ProviderUpdateInfo` 和 `provider_update(providerId) -> ProviderUpdateResult`，对应 TS 方法 `providerCheckUpdate` 和 `providerUpdate`。更新后的探测沿用 `braid://provider-updated`。
 - 影响 WP-73、Rust 协议与生成的 TypeScript 类型、Core、Tauri 命令及前端 IPC 和 Web mock。
+
+## v1.16 · 2026-12-09 · WP-74（兼容追加）
+
+- 新建会话可沿用通用设置中选择的模型与思考档位。
+- `Settings` 末尾追加 `defaultModel: string | null` 和 `defaultEffort: Effort | null`。Rust 对应字段 `default_model` 与 `default_effort` 缺省反序列化为 `None`。SQLite 沿用已有按键存储。
+- 影响 WP-74 的 Rust 协议、生成的 TypeScript 类型、设置存储、Web mock、通用设置与新建会话页。

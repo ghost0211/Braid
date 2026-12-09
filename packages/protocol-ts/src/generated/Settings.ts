@@ -4,10 +4,11 @@ import type { BoardViewMode } from "./BoardViewMode.js";
 import type { ConversationDensity } from "./ConversationDensity.js";
 import type { Density } from "./Density.js";
 import type { DiffViewMode } from "./DiffViewMode.js";
+import type { Effort } from "./Effort.js";
 import type { MergeStrategy } from "./MergeStrategy.js";
 import type { Theme } from "./Theme.js";
 
 /**
  * Application-wide user settings.
  */
-export type Settings = { theme: Theme, density: Density, fontSize: number, enterToSend: boolean, defaultProvider: string | null, defaultApprovalPolicy: ApprovalPolicy, maxConcurrentTasks: number, idleReclaimMinutes: number, externalEditor: string | null, rawLogRetentionDays: number, locale: string, onboarded: boolean, closeToTray: boolean, conversationDensity: ConversationDensity, defaultBoardView: BoardViewMode, defaultDiffMode: DiffViewMode, defaultUseWorktree: boolean, defaultMergeStrategy: MergeStrategy, autoCheckUpdates: boolean, };
+export type Settings = { theme: Theme, density: Density, fontSize: number, enterToSend: boolean, defaultProvider: string | null, defaultApprovalPolicy: ApprovalPolicy, maxConcurrentTasks: number, idleReclaimMinutes: number, externalEditor: string | null, rawLogRetentionDays: number, locale: string, onboarded: boolean, closeToTray: boolean, conversationDensity: ConversationDensity, defaultBoardView: BoardViewMode, defaultDiffMode: DiffViewMode, defaultUseWorktree: boolean, defaultMergeStrategy: MergeStrategy, autoCheckUpdates: boolean, defaultModel: string | null, defaultEffort: Effort | null, };

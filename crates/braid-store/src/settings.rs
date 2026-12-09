@@ -28,6 +28,8 @@ fn defaults() -> Settings {
         default_use_worktree: false,
         default_merge_strategy: MergeStrategy::NoFf,
         auto_check_updates: true,
+        default_model: None,
+        default_effort: None,
     }
 }
 
@@ -119,6 +121,47 @@ impl ProviderConfigs<'_> {
 mod tests {
     use super::*;
     use crate::Store;
+    use braid_protocol::Effort;
+
+    #[tokio::test]
+    async fn session_defaults_are_compatible_and_round_trip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store
+            .db
+            .run(|db| {
+                db.execute(
+                    "INSERT INTO settings VALUES ('defaultProvider', '\"codex\"')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await?;
+
+        let mut settings = store.settings().get().await?;
+        assert_eq!(settings.default_provider.as_deref(), Some("codex"));
+        assert_eq!(settings.default_model, None);
+        assert_eq!(settings.default_effort, None);
+
+        let mut legacy_json = serde_json::to_value(&settings)?;
+        let fields = legacy_json.as_object_mut().expect("settings object");
+        fields.remove("defaultModel");
+        fields.remove("defaultEffort");
+        assert_eq!(serde_json::from_value::<Settings>(legacy_json)?, settings);
+
+        settings.default_model = Some("gpt-5.5".into());
+        settings.default_effort = Some(Effort::XHigh);
+        store.settings().set(&settings).await?;
+        drop(store);
+        let reopened = Store::open_in(dir.path()).await?;
+        assert_eq!(reopened.settings().get().await?, settings);
+
+        settings.default_model = None;
+        settings.default_effort = None;
+        reopened.settings().set(&settings).await?;
+        assert_eq!(reopened.settings().get().await?, settings);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn close_to_tray_defaults_to_true_in_legacy_settings() -> Result<()> {

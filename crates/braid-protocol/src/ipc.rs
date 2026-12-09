@@ -219,6 +219,10 @@ pub struct Settings {
     pub default_merge_strategy: MergeStrategy,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_effort: Option<Effort>,
 }
 
 const fn default_close_to_tray() -> bool {
