@@ -28,7 +28,7 @@
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
 | v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
 | v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
-| v0.1.3 | 1 | WP-73 | 已合入 `main`（消除 agy 自动更新闪窗 + Providers Agent 自动检测与一键更新），版本号已升级至 `0.1.3` 待发布 `v0.1.3` |
+| v0.1.3 | 2（串行） | WP-73、WP-74 | `v0.1.2` 后体验打磨：WP-73（已合并：消除 agy 自动更新闪窗 + Providers Agent 更新管理）与 WP-74（进行中：侧栏无项目会话下沉至项目底部专区、整体折叠与默认最近 5 条展开）；合并后一并发布 `v0.1.3` |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -96,6 +96,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-71 | `d:\proj\Braid-wp71` | `wp/71-external-sync-tail-refresh` |
 | WP-72 | `d:\proj\Braid-wp72` | `wp/72-timeline-and-spinner-polish` |
 | WP-73 | `d:\proj\Braid-wp73` | `wp/73-provider-update-and-no-flash` |
+| WP-74 | `d:\proj\Braid-wp74` | `wp/74-sidebar-scratch-section` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1569,4 +1570,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   4) pi：GET https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest -> .version；经 resolve_spawn_target 解包执行 update --self --no-approve。
 - Windows 文件锁安全保护：AppState::provider_update 执行前先按 provider_id 互斥；若有 Starting/Running/AwaitingApproval 任务直接返回 CONFLICT 拒绝；若仅有 Idle 内存会话，先优雅休眠并写入提示 Notice，再排空对应 Provider 进程池（shutdown_pool/shutdown_all）释放 .exe 锁，然后再运行更新命令，最后失效缓存并强制重新 probe 广播新版本。
 - 前端体验：进入设置 -> Providers 时自动并发检测所有已启用且已安装的本地与 SSH 远端 Provider（2 分钟内存防抖，重新检测按钮强制刷新）；发现新版本时在卡片操作栏显示「更新至 x.y.z」按钮并在版本栏展示 current -> latest；点击后按钮切换「更新中…」并锁定同卡操作，完成后版本号即时刷新、按钮自动消失、刷新模型列表并弹出结果 toast。
+```
+
+### WP-74 侧栏无项目会话专区下沉与折叠展开（工作区 `d:\proj\Braid-wp74`）
+
+```text
+你负责 Braid 项目的工作包 WP-74（左侧栏无项目会话下沉至所有项目最下方独立专区、支持整体折叠、默认只显示最近 5 个会话并可点击完全展开）。
+当前工作区是该工作包专用的 git worktree，分支 wp/74-sidebar-scratch-section，已基于最新 main（含 WP-73），纯前端改动、零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-74-sidebar-scratch-section.md。
+2. 查看关键文件：apps/desktop/src/features/sidebar/{Sidebar.tsx, task-groups.ts, SidebarMultiSelect.test.tsx}、apps/desktop/src/styles/shell.css、apps/desktop/src/app/shortcuts.ts。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 纯前端改动，严禁修改任何 Rust 代码、crates/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/**、apps/desktop/src/styles/tokens.css 与 docs/STATUS.md；颜色只用 styles/tokens.css 已有 token；零新增依赖。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（覆盖布局位于项目最下方、整体折叠与 collapsedGroups 持久化、<=5 条无展开按钮、>5 条默认仅展示最近 5 条并支持点击「展开其余 N 个会话」与「收起」、选中第 6+ 条自动展开、折叠/收起同步裁剪多选 visibleIds），保存至少 2 张深浅主题 Edge 验收截图到 docs/handoff/assets/wp74-*.png，运行 pnpm check 全绿，写 docs/handoff/WP-74.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- task-groups.ts：将 scratch 分组 label 改为「无项目会话」，并移至 groupTasks 返回数组的最后（在所有 workspace 与 unassigned 之后），确保侧栏显示顺序与 Alt+Up/Down 切换顺序一致；任务仍按 updatedAt 倒序排列。
+- Sidebar.tsx：删除原位于「新建任务」下方、「项目」上方的 scratch 区块，改到所有 projectGroups 最下方渲染「无项目会话」专区（无任务时不渲染）。专区标题行可点击整体折叠/展开（复用 useUiStore.collapsedGroups + toggleGroup(scratchGroupId) 持久化），标题右侧以柔和样式展示总数量。展开时默认只显示前 5 个最近会话，超过 5 个在列表底部提供「展开其余 N 个会话」按钮，点击完全展开全部并切换为「收起」；通过快捷键/搜索选中隐藏项时自动展开。
+- visibleIds.task 同步排除整体折叠或超 5 条未展开的隐藏会话，确保多选与批量操作不会误触隐藏项。
 ```
