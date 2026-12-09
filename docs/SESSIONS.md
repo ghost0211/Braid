@@ -26,7 +26,8 @@
 | M3-B | 3 | WP-41、WP-42、WP-43 | M3-A 合并后三路并行（已合并：集成终端、跨 Agent 转交、产物面板） |
 | M3-C | 2 | WP-66、WP-67 | 已合入 `main` 并发布 `v0.1.0-alpha.6` |
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
-| v0.1.1 | 2（串行） | WP-69、WP-70 | `v0.1.0` 正式版后体验打磨：WP-69（已合并：冷启动与休眠会话发消息即刻上屏）与 WP-70（进行中：手风琴式对话轮次时间轴）；后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.1` |
+| v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
+| v0.1.2 | 1 | WP-71 | `v0.1.1` 正式版后体验打磨：源会话同步尾轮中途刷新与自动自愈（后续新功能暂缓，按实机反馈攒齐后发布 `v0.1.2`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -91,6 +92,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-68 | `d:\proj\Braid-wp68` | `wp/68-external-sync-align` |
 | WP-69 | `d:\proj\Braid-wp69` | `wp/69-instant-prompt-dispatch` |
 | WP-70 | `d:\proj\Braid-wp70` | `wp/70-accordion-turn-timeline` |
+| WP-71 | `d:\proj\Braid-wp71` | `wp/71-external-sync-tail-refresh` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1480,4 +1482,30 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 分组策略：先按本地自然日分组（今天 / 昨天 / M月D日周X / YYYY年M月D日周X）；若某自然日超过 20 轮（例如单日长对话或导入的 60+ 轮同日会话），按每段最多 20 轮切分为连续子组（如“昨天 · 第 1–20 轮”），确保每次展开的小圆点紧凑不溢出视口。
 - 单活手风琴交互：任意时刻仅 1 个活跃组展开为小圆点（dot），其上方与下方其余所有分组（包括“今天”）全部收拢为竖向小长条（dayPill）。默认展开当前活跃轮次所在组（回退到最后一组）；点击任意小长条时，原地展开该组为小圆点、自动收拢其余分组为小长条、关闭浮层并跳转到该组首轮；手动滚动或从悬浮列表点击某轮跨组时，展开组自动跟随 activeTurnNumber 切换。
 - 视觉与动效：保持极简克制（3px × 12px 竖向圆角胶囊小长条 + 4~5px 小圆点 + 醒目活跃圆点），在 prefers-reduced-motion: no-preference 下加轻柔过渡，深浅双主题均清晰美观。
+```
+
+### WP-71 源会话同步尾轮中途刷新与自动自愈（工作区 `d:\proj\Braid-wp71`）
+
+```text
+你负责 Braid 项目的工作包 WP-71（源会话同步尾轮中途刷新与自动自愈）。
+当前工作区是该工作包专用的 git worktree，分支 wp/71-external-sync-tail-refresh，已基于最新 main（v0.1.1 正式版），零契约变更、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-71-external-sync-tail-refresh.md。
+2. 查看关键文件：crates/braid-core/src/{sync_align.rs, session.rs}、crates/braid-core/tests/sync_external.rs、crates/braid-store/src/events.rs、apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 零契约变更（严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、docs/contracts/CHANGELOG.md）、零新增 Cargo / npm 依赖。
+- 严禁放开 apps/desktop/src-tauri/capabilities/main.json 权限；严禁修改 docs/STATUS.md。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（覆盖 sync_align 尾轮延续单测、braid-store replace_tail_history 单测、braid-core tests/sync_external.rs 半截尾轮自愈与原图保留集成测试、ConversationHeader.test.tsx 刷新与防闪烁单测），运行 pnpm check 全绿，写 docs/handoff/WP-71.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 实机复现根因：Antigravity 桌面版长轮次执行中途被 Braid 同步时，最后一轮只有工具调用尚无回复（或只有中途进度播报），但 ACP session/load 回放末尾统一补了 TurnCompleted 导致半截轮次固化入库；等源端答完该轮并继续新轮次后，local.reply != source.reply 直接触发 CONFLICT 永久卡死同步。
+- 核心方案：
+  1) sync_align.rs 升级返回 SyncPlan { replace_local_tail, source_turn_ids }：前 N-1 轮保持严格 turns_match；本地最后一轮提示词/图片兼容且源端回复以本地回复为前缀（覆盖空回复补全与进度文本扩展）或事件数/完成态增长时，允许替换本地尾轮并追加后续全部已完成轮次；真分叉/改写/缩短仍严格报 CONFLICT。
+  2) braid-store/src/events.rs 新增单事务原子方法 replace_tail_history（安全截断 target_seq 起事件与 turns、插入刷新事件、重建 FTS 索引并严格推进 tasks.updated_at）；纯追加同步也更新 tasks.updated_at。
+  3) session.rs 替换尾轮时若本地尾轮含 ContentBlock::Image 而源端回放丢图，保留本地原图块回填到刷新后的 TurnStarted。
+  4) ConversationHeader.tsx 在同步前后比较 lastEventSeq 或 updatedAt 任一变化时调用 useTranscriptStore.getState().resetTask(taskId) 刷新内存消息流并弹出准确 toast，无变更时不调用 resetTask 避免闪烁。
 ```
