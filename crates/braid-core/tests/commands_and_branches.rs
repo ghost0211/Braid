@@ -372,7 +372,7 @@ async fn workspace_git_branches_checkout_and_active_non_worktree_conflict_guard(
     );
 
     // Let the non-worktree task finish -> checkout succeeds again.
-    turn_gate.notify_waiters();
+    turn_gate.notify_one();
     wait_for_status(&mut rx, &non_wt_task.id, TaskStatus::Idle).await;
 
     let switched = core
@@ -394,7 +394,7 @@ async fn workspace_git_branches_checkout_and_active_non_worktree_conflict_guard(
         .expect("checkout should be allowed when only worktree tasks are active");
     assert_eq!(allowed.current.as_deref(), Some("feat/wp45-core"));
 
-    turn_gate.notify_waiters();
+    turn_gate.notify_one();
     wait_for_status(&mut rx, &wt_task.id, TaskStatus::Idle).await;
 }
 
