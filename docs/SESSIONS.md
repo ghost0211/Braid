@@ -1484,22 +1484,22 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 视觉与动效：保持极简克制（3px × 12px 竖向圆角胶囊小长条 + 4~5px 小圆点 + 醒目活跃圆点），在 prefers-reduced-motion: no-preference 下加轻柔过渡，深浅双主题均清晰美观。
 ```
 
-### WP-71 源会话同步尾轮中途刷新与自动自愈（工作区 `d:\proj\Braid-wp71`）
+### WP-71 源会话同步尾轮中途刷新自愈与非当天日期展示（工作区 `d:\proj\Braid-wp71`）
 
 ```text
-你负责 Braid 项目的工作包 WP-71（源会话同步尾轮中途刷新与自动自愈）。
+你负责 Braid 项目的工作包 WP-71（源会话同步尾轮中途刷新自愈 + 非当天小圆点摘要与对话记录日期展示）。
 当前工作区是该工作包专用的 git worktree，分支 wp/71-external-sync-tail-refresh，已基于最新 main（v0.1.1 正式版），零契约变更、零新增依赖。
 
 开工前：
 1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-71-external-sync-tail-refresh.md。
-2. 查看关键文件：crates/braid-core/src/{sync_align.rs, session.rs}、crates/braid-core/tests/sync_external.rs、crates/braid-store/src/events.rs、apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}。
+2. 查看关键文件：crates/braid-core/src/{sync_align.rs, session.rs}、crates/braid-core/tests/sync_external.rs、crates/braid-store/src/events.rs、apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx, turn-timeline.ts, TurnTimelineRail.tsx, TurnTimelineRail.test.tsx, ConversationView.tsx, ConversationView.test.tsx}。
 3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
 
 规则：
 - 零契约变更（严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、apps/desktop/src/lib/ipc/types.ts、docs/contracts/CHANGELOG.md）、零新增 Cargo / npm 依赖。
 - 严禁放开 apps/desktop/src-tauri/capabilities/main.json 权限；严禁修改 docs/STATUS.md。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准（覆盖 sync_align 尾轮延续单测、braid-store replace_tail_history 单测、braid-core tests/sync_external.rs 半截尾轮自愈与原图保留集成测试、ConversationHeader.test.tsx 刷新与防闪烁单测），运行 pnpm check 全绿，写 docs/handoff/WP-71.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准（覆盖 sync_align 尾轮延续单测、braid-store replace_tail_history 单测、braid-core tests/sync_external.rs 半截尾轮自愈与原图保留集成测试、ConversationHeader.test.tsx 刷新与防闪烁单测、以及非当天日期时间格式化与展示单测），运行 pnpm check 全绿，写 docs/handoff/WP-71.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
 补充说明：
 - 实机复现根因：Antigravity 桌面版长轮次执行中途被 Braid 同步时，最后一轮只有工具调用尚无回复（或只有中途进度播报），但 ACP session/load 回放末尾统一补了 TurnCompleted 导致半截轮次固化入库；等源端答完该轮并继续新轮次后，local.reply != source.reply 直接触发 CONFLICT 永久卡死同步。
@@ -1508,4 +1508,5 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
   2) braid-store/src/events.rs 新增单事务原子方法 replace_tail_history（安全截断 target_seq 起事件与 turns、插入刷新事件、重建 FTS 索引并严格推进 tasks.updated_at）；纯追加同步也更新 tasks.updated_at。
   3) session.rs 替换尾轮时若本地尾轮含 ContentBlock::Image 而源端回放丢图，保留本地原图块回填到刷新后的 TurnStarted。
   4) ConversationHeader.tsx 在同步前后比较 lastEventSeq 或 updatedAt 任一变化时调用 useTranscriptStore.getState().resetTask(taskId) 刷新内存消息流并弹出准确 toast，无变更时不调用 resetTask 避免闪烁。
+  5) 非当天日期展示：在 turn-timeline.ts 新增 formatTurnDateTime(ts, nowMs)，当天仅返回 HH:mm，非当天返回 YYYY年M月D日 HH:mm（如 2026年12月8日 19:50）；接入 TurnTimelineRail.tsx 小圆点悬浮摘要右下角（单日小长条浮层列表仍保持 HH:mm）与 ConversationView.tsx 对话消息时间戳/用户消息发送时间提示，并补齐单测。
 ```

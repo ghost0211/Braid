@@ -71,7 +71,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-68 | 源会话同步对齐修复、获焦自动刷新与回放日志减负 | W7 | 已合并 | wp/68-external-sync-align | 新增 `sync_align.rs`（17 单测）+ `tests/sync_external.rs`（2 集成测）修复 `agy` 回放丢图与 Codex `[图片附件]` 对齐；`ConversationHeader` 窗口获焦 30s 冷却自动同步；`RawLogRouter::noop()` 默认关闭 ACP 历史回放临时日志 |
 | WP-69 | 冷启动与休眠会话发消息即刻上屏与后台异步恢复 | v0.1.1 | 已合并 | wp/69-instant-prompt-dispatch | 复用 `PreparedStart` 将 `SessionManager::prompt` 改为即刻落库 `TurnStarted`（实测 8.1 ms 返回）+ 并发 `reconnect_session`/`git.snapshot` + 恢复阶段取消与失败兜底 + 摘要排除当前轮；新增 `tests/instant_prompt.rs` 全绿 |
 | WP-70 | 手风琴式对话轮次时间轴（点击分组小长条展开圆点与自动收拢） | v0.1.1 | 已合并 | wp/70-accordion-turn-timeline | 单活手风琴时间轴（点击小长条展开并跳转、其余上下分组自动收拢、滚动与搜索自动切组、单日 >20 轮自动分段、键盘导航与防误触悬停），4 张深浅主题验收截图 |
-| WP-71 | 源会话同步尾轮中途刷新与自动自愈 | v0.1.2 | 进行中 | wp/71-external-sync-tail-refresh | 修复源端长轮次中途同步固化空/半截回复导致后续冲突：支持安全识别尾轮延续、`replace_tail_history` 单事务原子替换与前端自动刷新 |
+| WP-71 | 源会话同步尾轮中途刷新自愈与非当天日期展示 | v0.1.2 | 进行中 | wp/71-external-sync-tail-refresh | 修复源端长轮次中途同步固化空/半截回复导致后续冲突（尾轮延续识别 + `replace_tail_history` 单事务原子替换 + 前端自动刷新），并补充非当天小圆点摘要与对话记录具体日期展示（`YYYY年M月D日 HH:mm`） |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog

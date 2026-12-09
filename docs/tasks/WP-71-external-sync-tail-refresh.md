@@ -1,4 +1,4 @@
-# WP-71 源会话同步尾轮中途刷新与自动自愈
+# WP-71 源会话同步尾轮中途刷新自愈与非当天日期时间展示
 
 | 项 | 值 |
 |---|---|
@@ -32,9 +32,14 @@
 - **核心同步编排**：
   - `crates/braid-core/src/session.rs`（`sync_external` 按 `SyncPlan` 执行纯追加或原子尾轮替换，替换时保留本地尾轮原有 `ContentBlock::Image` 图片块并更新 `updated_at`）
   - `crates/braid-core/tests/sync_external.rs`（补充端到端集成测试：中途空回复尾轮自愈、中途进度文本扩展自愈、本地尾轮原图保留、真正分叉回复仍严格报 `CONFLICT`、以及重复同步幂等零写入）
-- **前端视图刷新**：
+- **前端视图刷新与日期时间展示**：
   - `apps/desktop/src/features/conversation/ConversationHeader.tsx`
   - `apps/desktop/src/features/conversation/ConversationHeader.test.tsx`
+  - `apps/desktop/src/features/conversation/turn-timeline.ts`
+  - `apps/desktop/src/features/conversation/TurnTimelineRail.tsx`
+  - `apps/desktop/src/features/conversation/TurnTimelineRail.test.tsx`
+  - `apps/desktop/src/features/conversation/ConversationView.tsx`
+  - `apps/desktop/src/features/conversation/ConversationView.test.tsx`
 
 ### 红线（不得修改）
 - 不得修改 `crates/braid-protocol/**`、`packages/protocol-ts/**`、`apps/desktop/src/lib/ipc/types.ts`、`docs/contracts/CHANGELOG.md`；
@@ -106,12 +111,27 @@
   1. 尾轮替换导致 `updatedAt` 变化（即使 `lastEventSeq` 未增甚至略减）时，触发 `resetTask` 并提示 `"已同步源会话的新轮次"`；
   2. 源会话无变化（`lastEventSeq` 与 `updatedAt` 均未变）时，不触发 `resetTask` 并提示 `"源会话当前已是最新"`。
 
+### 4. 非当天对话小圆点摘要与消息底部显示具体日期（`turn-timeline.ts` + `TurnTimelineRail.tsx` + `ConversationView.tsx`）
+
+- **现状问题**：
+  - `TurnTimelineRail.tsx`（第 281 行）的单个小圆点悬浮预览卡片右下角只调用 `formatTurnTime(openNode.turn.ts)` 显示 `HH:mm`（如 `19:50`），查看昨天或更早的展开圆点时看不出是哪一天；
+  - `ConversationView.tsx`（第 210、513、817 行）的对话记录时间戳（回复底部复制/分支图标旁的时间，以及用户气泡的 `title`）也只显示 `HH:mm`（如 `19:31`），非当天对话缺乏日期上下文。
+- **实现要求**：
+  1. 在 `apps/desktop/src/features/conversation/turn-timeline.ts` 新增导出函数 `formatTurnDateTime(ts: number, nowMs = Date.now()): string`：
+     - 与 `nowMs` 属于同一本地自然日（当天）：仅显示时间 `HH:mm`（如 `19:50`）；
+     - 非当天（昨天及更早，或跨年）：显示具体日期 + 时间 `YYYY年M月D日 HH:mm`（如 `2026年12月8日 19:50`，与 Antigravity 展示风格保持一致）；
+     - 保留原有 `formatTurnTime(ts)`（`HH:mm`）供自带日期标题的分组小长条浮层（`timeRange` 与单日清单行）继续使用，避免在单日清单里重复堆叠日期。
+  2. 在 `TurnTimelineRail.tsx` 中，小圆点悬浮预览 tooltip 右下角（第 281 行）改用 `formatTurnDateTime(openNode.turn.ts, now)`（复用组件已有的跨午夜 `now` 刷新机制）。
+  3. 在 `ConversationView.tsx` 中，将消息底部回复时间戳（第 817 行）与用户消息悬浮提示 `title`（第 513 行）改用 `formatTurnDateTime(item.ts)`（或在组件内复用午夜刷新时间戳），使非当天对话记录统一展示 `YYYY年M月D日 HH:mm`，当天保持简洁的 `HH:mm`。
+  4. 补充前端单测（`TurnTimelineRail.test.tsx` 与 `ConversationView.test.tsx`）：覆盖当天仅展示 `HH:mm`、昨天与跨年消息在小圆点摘要和对话记录时间处均展示 `YYYY年M月D日 HH:mm`。
+
 ## 验收标准
 
 - [ ] `sync_align.rs` 单元测试覆盖：尾轮空回复补齐完整回复、尾轮中途进度文本追加最终回复、尾轮回复为空但工具事件数增长、尾轮带图保留与刷新、非尾轮不一致仍拒、尾轮回复被改写/分叉/缩短仍拒、以及无变更返回空计划。
 - [ ] `crates/braid-store` 单测覆盖 `replace_tail_history` 原子性、FTS 搜索索引重建与 `updated_at` 递增。
 - [ ] `crates/braid-core/tests/sync_external.rs` 集成测试覆盖：模拟 19:52 半截同步（第 N 轮 `reply=""` + 工具调用）后，源端补齐第 N 轮回复并新增第 N+1 轮，再次调用 `sync_external` 自动无缝替换第 N 轮并追加第 N+1 轮（无重复轮次、`turns` 索引连续、本地原图保留、再次同步幂等无变更），以及真分叉回复仍报 `CONFLICT`。
 - [ ] `ConversationHeader.tsx` 在尾轮替换与纯追加时均正确刷新 `useTranscriptStore` 并给出准确 toast，无变更时不闪烁，`ConversationHeader.test.tsx` 全部通过。
+- [ ] 非当天消息在左侧小圆点悬浮摘要右下角和对话记录消息时间处均展示具体日期与时间（`YYYY年M月D日 HH:mm`），当天消息保持 `HH:mm`，且已有单测覆盖。
 - [ ] `pnpm check` 全绿，写 `docs/handoff/WP-71.md`。
 
 ## 交接
