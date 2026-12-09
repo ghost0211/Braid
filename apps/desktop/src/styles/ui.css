@@ -459,6 +459,6 @@ pre {
 
 @media (prefers-reduced-motion: reduce) {
   .ui-status[data-status="running"] > span {
-    animation: none;
+    animation-duration: 2.2s;
   }
 }
