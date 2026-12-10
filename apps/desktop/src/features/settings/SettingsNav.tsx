@@ -9,18 +9,28 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import {
+  bilingualTerms,
+  type Locale,
+  type MessageKey,
+  t,
+  useI18n,
+} from "../../i18n";
+import { settingsSearchSynonyms } from "../../i18n/search-keywords";
 import { type SettingsSection, useUiStore } from "../../stores/ui";
 import "./settings.css";
 
 export type SettingsCategory = SettingsSection;
 
 export interface SettingsSearchEntry {
+  labelKey: MessageKey;
   label: string;
   keywords: readonly string[];
 }
 
 export interface SettingsCategoryMeta {
   id: SettingsCategory;
+  labelKey: MessageKey;
   label: string;
   icon: typeof SlidersHorizontal;
   group: "app" | "agents" | "system";
@@ -30,362 +40,234 @@ export interface SettingsCategoryMeta {
 
 export interface SettingsNavGroup {
   id: SettingsCategoryMeta["group"];
+  labelKey: MessageKey;
   label: string;
 }
 
+function makeGroup(
+  id: SettingsCategoryMeta["group"],
+  labelKey: MessageKey,
+): SettingsNavGroup {
+  return {
+    id,
+    labelKey,
+    get label() {
+      return t(labelKey);
+    },
+  };
+}
+
+function makeEntry(
+  labelKey: MessageKey,
+  keywords: readonly string[],
+): SettingsSearchEntry {
+  return {
+    labelKey,
+    get label() {
+      return t(labelKey);
+    },
+    keywords: [...bilingualTerms(labelKey), ...keywords],
+  };
+}
+
+function makeCategory(spec: {
+  id: SettingsCategory;
+  labelKey: MessageKey;
+  icon: typeof SlidersHorizontal;
+  group: SettingsCategoryMeta["group"];
+  keywords: readonly string[];
+  entries: readonly SettingsSearchEntry[];
+}): SettingsCategoryMeta {
+  return {
+    id: spec.id,
+    labelKey: spec.labelKey,
+    get label() {
+      return t(spec.labelKey);
+    },
+    icon: spec.icon,
+    group: spec.group,
+    keywords: [...bilingualTerms(spec.labelKey), ...spec.keywords],
+    entries: spec.entries,
+  };
+}
+
 export const settingsNavGroups: readonly SettingsNavGroup[] = [
-  { id: "app", label: "应用" },
-  { id: "agents", label: "Agent 与连接" },
-  { id: "system", label: "数据与系统" },
+  makeGroup("app", "settings.nav.group.app"),
+  makeGroup("agents", "settings.nav.group.agents"),
+  makeGroup("system", "settings.nav.group.system"),
 ];
 
 export const settingsCategories: readonly SettingsCategoryMeta[] = [
-  {
+  makeCategory({
     id: "general",
-    label: "通用",
+    labelKey: "settings.nav.cat.general",
     icon: SlidersHorizontal,
     group: "app",
-    keywords: ["general", "基础", "默认", "偏好"],
+    keywords: settingsSearchSynonyms.catGeneral,
     entries: [
-      {
-        label: "默认 Agent",
-        keywords: ["默认", "provider", "agent", "后端"],
-      },
-      {
-        label: "默认模型",
-        keywords: ["默认模型", "default model"],
-      },
-      {
-        label: "默认思考档位",
-        keywords: ["思考档位", "推理", "effort"],
-      },
-      {
-        label: "默认审批策略",
-        keywords: [
-          "审批",
-          "权限",
-          "每次询问",
-          "自动接受编辑",
-          "全自动",
-          "approval",
-          "fullauto",
-          "autoedit",
-        ],
-      },
-      {
-        label: "按 Enter 发送消息",
-        keywords: ["enter", "发送", "换行", "ctrl+enter", "shift+enter"],
-      },
-      {
-        label: "关闭主窗口时",
-        keywords: [
-          "关闭主窗口时",
-          "关闭窗口",
-          "系统托盘",
-          "托盘",
-          "最小化",
-          "退出",
-          "tray",
-          "close",
-        ],
-      },
-      {
-        label: "新建 Git 任务默认启用 Worktree",
-        keywords: ["worktree", "隔离", "默认启用", "新建任务", "git", "分支"],
-      },
-      {
-        label: "Worktree 默认合并策略",
-        keywords: [
-          "worktree",
-          "合并策略",
-          "合并",
-          "保留分支历史",
-          "压缩合并",
-          "no-ff",
-          "noff",
-          "squash",
-          "merge",
-        ],
-      },
-      {
-        label: "外部编辑器命令",
-        keywords: [
-          "外部编辑器",
-          "编辑器",
-          "editor",
-          "vscode",
-          "vs code",
-          "code",
-          "cursor",
-          "antigravity",
-        ],
-      },
-      {
-        label: "并发任务上限",
-        keywords: ["并发", "上限", "排队", "concurrent", "任务数"],
-      },
-      {
-        label: "空闲回收时间",
-        keywords: ["空闲", "回收", "内存", "进程回收", "idle", "reclaim"],
-      },
-      {
-        label: "界面语言",
-        keywords: ["语言", "中文", "简体中文", "locale", "language"],
-      },
-      {
-        label: "桌面通知",
-        keywords: ["通知", "提醒", "系统通知", "桌面通知", "notification"],
-      },
+      makeEntry(
+        "settings.nav.entry.defaultAgent",
+        settingsSearchSynonyms.entryDefaultAgent,
+      ),
+      makeEntry(
+        "settings.nav.entry.defaultModel",
+        settingsSearchSynonyms.entryDefaultModel,
+      ),
+      makeEntry(
+        "settings.nav.entry.defaultEffort",
+        settingsSearchSynonyms.entryDefaultEffort,
+      ),
+      makeEntry(
+        "settings.nav.entry.defaultApproval",
+        settingsSearchSynonyms.entryDefaultApproval,
+      ),
+      makeEntry(
+        "settings.nav.entry.enterSend",
+        settingsSearchSynonyms.entryEnterSend,
+      ),
+      makeEntry(
+        "settings.nav.entry.closeWindow",
+        settingsSearchSynonyms.entryCloseWindow,
+      ),
+      makeEntry(
+        "settings.nav.entry.defaultWorktree",
+        settingsSearchSynonyms.entryDefaultWorktree,
+      ),
+      makeEntry(
+        "settings.nav.entry.defaultMergeStrategy",
+        settingsSearchSynonyms.entryDefaultMergeStrategy,
+      ),
+      makeEntry(
+        "settings.nav.entry.externalEditor",
+        settingsSearchSynonyms.entryExternalEditor,
+      ),
+      makeEntry(
+        "settings.nav.entry.maxConcurrent",
+        settingsSearchSynonyms.entryMaxConcurrent,
+      ),
+      makeEntry(
+        "settings.nav.entry.idleReclaim",
+        settingsSearchSynonyms.entryIdleReclaim,
+      ),
+      makeEntry(
+        "settings.nav.entry.locale",
+        settingsSearchSynonyms.entryLocale,
+      ),
+      makeEntry(
+        "settings.nav.entry.notifications",
+        settingsSearchSynonyms.entryNotifications,
+      ),
     ],
-  },
-  {
+  }),
+  makeCategory({
     id: "appearance",
-    label: "外观",
+    labelKey: "settings.nav.cat.appearance",
     icon: Palette,
     group: "app",
-    keywords: [
-      "appearance",
-      "视觉",
-      "界面",
-      "样式",
-      "信息密度",
-      "折叠",
-      "工具",
-      "看板",
-      "diff",
-    ],
+    keywords: settingsSearchSynonyms.catAppearance,
     entries: [
-      {
-        label: "主题配色",
-        keywords: [
-          "主题",
-          "深色",
-          "浅色",
-          "跟随系统",
-          "暗色",
-          "亮色",
-          "theme",
-          "dark",
-          "light",
-          "system",
-        ],
-      },
-      {
-        label: "界面密度",
-        keywords: ["密度", "紧凑", "舒适", "行高", "间距", "density"],
-      },
-      {
-        label: "会话信息密度",
-        keywords: [
-          "会话信息密度",
-          "信息密度",
-          "折叠",
-          "工具",
-          "精简",
-          "标准",
-          "详细",
-          "compact",
-          "balanced",
-          "detailed",
-        ],
-      },
-      {
-        label: "看板默认视图",
-        keywords: [
-          "看板默认视图",
-          "看板",
-          "列视图",
-          "紧凑表格",
-          "表格",
-          "board",
-          "columns",
-          "table",
-        ],
-      },
-      {
-        label: "Diff 默认展示模式",
-        keywords: [
-          "diff",
-          "默认展示模式",
-          "差异",
-          "统一视图",
-          "并排视图",
-          "统一",
-          "并排",
-          "unified",
-          "split",
-          "审阅",
-        ],
-      },
-      {
-        label: "基础字号与排版预览",
-        keywords: ["字号", "字体", "排版", "font", "fontsize"],
-      },
+      makeEntry("settings.nav.entry.theme", settingsSearchSynonyms.entryTheme),
+      makeEntry(
+        "settings.nav.entry.density",
+        settingsSearchSynonyms.entryDensity,
+      ),
+      makeEntry(
+        "settings.nav.entry.conversationDensity",
+        settingsSearchSynonyms.entryConversationDensity,
+      ),
+      makeEntry(
+        "settings.nav.entry.boardView",
+        settingsSearchSynonyms.entryBoardView,
+      ),
+      makeEntry(
+        "settings.nav.entry.diffMode",
+        settingsSearchSynonyms.entryDiffMode,
+      ),
+      makeEntry(
+        "settings.nav.entry.fontSize",
+        settingsSearchSynonyms.entryFontSize,
+      ),
     ],
-  },
-  {
+  }),
+  makeCategory({
     id: "shortcuts",
-    label: "快捷键",
+    labelKey: "settings.nav.cat.shortcuts",
     icon: Keyboard,
     group: "app",
-    keywords: [
-      "shortcuts",
-      "keyboard",
-      "键盘",
-      "热键",
-      "键位",
-      "自定义",
-      "录制",
-    ],
+    keywords: settingsSearchSynonyms.catShortcuts,
     entries: [
-      {
-        label: "导航与视图快捷键",
-        keywords: [
-          "命令面板",
-          "ctrl+k",
-          "ctrl+n",
-          "ctrl+b",
-          "看板",
-          "侧栏",
-          "自定义",
-          "录制",
-        ],
-      },
-      {
-        label: "会话、审批与审阅快捷键",
-        keywords: ["快速审批", "全屏审阅", "停止", "esc", "聚焦输入框"],
-      },
+      makeEntry(
+        "settings.nav.entry.navShortcuts",
+        settingsSearchSynonyms.entryNavShortcuts,
+      ),
+      makeEntry(
+        "settings.nav.entry.sessionShortcuts",
+        settingsSearchSynonyms.entrySessionShortcuts,
+      ),
     ],
-  },
-  {
+  }),
+  makeCategory({
     id: "providers",
-    label: "Providers",
+    labelKey: "settings.nav.cat.providers",
     icon: Blocks,
     group: "agents",
-    keywords: [
-      "providers",
-      "provider",
-      "agent",
-      "cli",
-      "agy",
-      "antigravity",
-      "codex",
-      "claude",
-      "acp",
-      "自定义 ACP",
-      "模型",
-      "登录",
-      "检测",
-    ],
+    keywords: settingsSearchSynonyms.catProviders,
     entries: [
-      {
-        label: "本地 Providers 与进程模式",
-        keywords: [
-          "进程模式",
-          "共享进程池",
-          "每任务独立",
-          "可执行路径",
-          "登录命令",
-          "重新检测",
-          "模型数",
-          "antigravity",
-          "agy",
-          "codex",
-          "claude",
-        ],
-      },
-      {
-        label: "启动参数与环境变量 / 代理",
-        keywords: [
-          "代理",
-          "proxy",
-          "http_proxy",
-          "https_proxy",
-          "环境变量",
-          "env",
-          "启动参数",
-          "额外参数",
-          "可执行路径",
-        ],
-      },
-      {
-        label: "自定义 ACP Agent",
-        keywords: ["自定义 ACP", "ACP", "添加自定义 Agent", "slug"],
-      },
-      {
-        label: "SSH 远程主机与 Agent",
-        keywords: [
-          "ssh",
-          "远程",
-          "主机",
-          "开发机",
-          "openssh",
-          "私钥",
-          "端口",
-          "别名",
-          "linux",
-          "macos",
-          "remote",
-        ],
-      },
+      makeEntry(
+        "settings.nav.entry.localProviders",
+        settingsSearchSynonyms.entryLocalProviders,
+      ),
+      makeEntry(
+        "settings.nav.entry.launchArgsEnv",
+        settingsSearchSynonyms.entryLaunchArgsEnv,
+      ),
+      makeEntry(
+        "settings.nav.entry.customAcp",
+        settingsSearchSynonyms.entryCustomAcp,
+      ),
+      makeEntry(
+        "settings.nav.entry.sshHosts",
+        settingsSearchSynonyms.entrySshHosts,
+      ),
     ],
-  },
-  {
+  }),
+  makeCategory({
     id: "advanced",
-    label: "高级",
+    labelKey: "settings.nav.cat.advanced",
     icon: Wrench,
     group: "system",
-    keywords: ["advanced", "系统", "维护", "存储", "更新", "版本"],
+    keywords: settingsSearchSynonyms.catAdvanced,
     entries: [
-      {
-        label: "应用更新",
-        keywords: [
-          "应用更新",
-          "更新",
-          "启动自动检查更新",
-          "启动时自动检查更新",
-          "自动检查更新",
-          "检查更新",
-          "版本号",
-          "版本",
-          "update",
-          "version",
-        ],
-      },
-      {
-        label: "数据目录",
-        keywords: ["数据目录", "数据", "数据库", "sqlite", "braid.db", "存储"],
-      },
-      {
-        label: "Worktree 根目录",
-        keywords: [
-          "worktree",
-          "根目录",
-          "worktree根目录",
-          "工作树",
-          "存储",
-          "路径",
-          "目录",
-        ],
-      },
-      {
-        label: "原始协议日志保留天数",
-        keywords: ["日志", "日志目录", "协议日志", "保留天数", "清理", "logs"],
-      },
-      {
-        label: "导出脱敏诊断包",
-        keywords: ["诊断", "诊断包", "脱敏", "导出", "diagnostics"],
-      },
-      {
-        label: "清理孤立 Worktree",
-        keywords: ["worktree", "清理", "孤立", "git", "prune"],
-      },
-      {
-        label: "首次启动引导",
-        keywords: ["引导", "onboarding", "重置引导", "向导"],
-      },
+      makeEntry(
+        "settings.nav.entry.appUpdates",
+        settingsSearchSynonyms.entryAppUpdates,
+      ),
+      makeEntry(
+        "settings.nav.entry.dataDir",
+        settingsSearchSynonyms.entryDataDir,
+      ),
+      makeEntry(
+        "settings.nav.entry.worktreeRoot",
+        settingsSearchSynonyms.entryWorktreeRoot,
+      ),
+      makeEntry(
+        "settings.nav.entry.logRetention",
+        settingsSearchSynonyms.entryLogRetention,
+      ),
+      makeEntry(
+        "settings.nav.entry.exportDiagnostics",
+        settingsSearchSynonyms.entryExportDiagnostics,
+      ),
+      makeEntry(
+        "settings.nav.entry.pruneWorktrees",
+        settingsSearchSynonyms.entryPruneWorktrees,
+      ),
+      makeEntry(
+        "settings.nav.entry.onboarding",
+        settingsSearchSynonyms.entryOnboarding,
+      ),
     ],
-  },
+  }),
 ];
 
 export interface FilteredSettingsItem {
@@ -394,9 +276,10 @@ export interface FilteredSettingsItem {
   labelMatch: boolean;
 }
 
-/** Filters settings categories by category label, group label, or nested setting keywords. */
+/** Filters settings categories by bilingual category labels, group labels, or nested setting keywords. */
 export function filterSettingsCategories(
   query: string,
+  locale?: Locale,
 ): FilteredSettingsItem[] {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) {
@@ -407,17 +290,21 @@ export function filterSettingsCategories(
     }));
   }
 
-  const groupLabels = new Map(
-    settingsNavGroups.map((group) => [group.id, group.label] as const),
+  const groupSearchText = new Map(
+    settingsNavGroups.map(
+      (group) => [group.id, bilingualTerms(group.labelKey).join(" ")] as const,
+    ),
   );
   const results: FilteredSettingsItem[] = [];
 
   for (const category of settingsCategories) {
-    const labelText = category.label.toLocaleLowerCase();
+    const labelText = bilingualTerms(category.labelKey)
+      .join(" ")
+      .toLocaleLowerCase();
     const labelMatch = terms.every((term) => labelText.includes(term));
 
     const matchedEntry = category.entries.find((entry) => {
-      const entryText = [entry.label, ...entry.keywords]
+      const entryText = [...bilingualTerms(entry.labelKey), ...entry.keywords]
         .join(" ")
         .toLocaleLowerCase();
       return terms.every((term) => entryText.includes(term));
@@ -426,17 +313,24 @@ export function filterSettingsCategories(
     if (labelMatch || matchedEntry) {
       results.push({
         category,
-        matchedHint: labelMatch ? null : (matchedEntry?.label ?? null),
+        matchedHint: labelMatch
+          ? null
+          : matchedEntry
+            ? t(matchedEntry.labelKey, undefined, locale)
+            : null,
         labelMatch,
       });
       continue;
     }
 
     const fullText = [
-      category.label,
-      groupLabels.get(category.group) ?? "",
+      ...bilingualTerms(category.labelKey),
+      groupSearchText.get(category.group) ?? "",
       ...category.keywords,
-      ...category.entries.flatMap((entry) => [entry.label, ...entry.keywords]),
+      ...category.entries.flatMap((entry) => [
+        ...bilingualTerms(entry.labelKey),
+        ...entry.keywords,
+      ]),
     ]
       .join(" ")
       .toLocaleLowerCase();
@@ -472,12 +366,16 @@ export function exitSettingsView() {
 
 /** Codex-style settings sidebar rendered inside the shell sidebar slot when view === "settings". */
 export function SettingsNav() {
+  const { locale, t: tr } = useI18n();
   const settingsCategory = useUiStore((state) => state.settingsCategory);
   const openSettings = useUiStore((state) => state.openSettings);
   const [query, setQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const filteredItems = useMemo(() => filterSettingsCategories(query), [query]);
+  const filteredItems = useMemo(
+    () => filterSettingsCategories(query, locale),
+    [query, locale],
+  );
 
   const groupedSections = useMemo(
     () =>
@@ -503,17 +401,17 @@ export function SettingsNav() {
     <aside
       id="braid-settings-nav"
       className="sidebar settings-nav"
-      aria-label="设置导航"
+      aria-label={tr("settings.nav.aria")}
     >
       <div className="settings-nav-head">
-        <h1 className="settings-nav-title">设置</h1>
+        <h1 className="settings-nav-title">{tr("settings.nav.title")}</h1>
         <button
           type="button"
           className="settings-nav-back"
           onClick={exitSettingsView}
         >
           <ArrowLeft size={14} aria-hidden="true" />
-          <span>返回</span>
+          <span>{tr("common.back")}</span>
         </button>
       </div>
 
@@ -528,8 +426,8 @@ export function SettingsNav() {
             ref={searchInputRef}
             type="search"
             className="settings-nav-search-input"
-            aria-label="搜索设置"
-            placeholder="搜索设置…"
+            aria-label={tr("settings.nav.searchAria")}
+            placeholder={tr("settings.nav.searchPlaceholder")}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -546,7 +444,8 @@ export function SettingsNav() {
             <button
               type="button"
               className="settings-nav-search-clear"
-              aria-label="清空设置搜索"
+              aria-label={tr("settings.nav.clearSearch")}
+              title={tr("settings.nav.clearSearch")}
               onClick={() => {
                 setQuery("");
                 searchInputRef.current?.focus();
@@ -558,10 +457,13 @@ export function SettingsNav() {
         </div>
       </div>
 
-      <nav className="settings-nav-scroll" aria-label="设置分类">
+      <nav
+        className="settings-nav-scroll"
+        aria-label={tr("settings.nav.categoriesAria")}
+      >
         {groupedSections.length === 0 ? (
           <div className="settings-nav-empty" role="status">
-            <p>未找到匹配的设置项</p>
+            <p>{tr("settings.nav.empty")}</p>
             <button
               type="button"
               className="settings-nav-empty-clear"
@@ -570,7 +472,7 @@ export function SettingsNav() {
                 searchInputRef.current?.focus();
               }}
             >
-              清空搜索
+              {tr("common.clearSearch")}
             </button>
           </div>
         ) : (
@@ -584,7 +486,7 @@ export function SettingsNav() {
                 id={`settings-nav-group-${group.id}`}
                 className="settings-nav-group-label"
               >
-                {group.label}
+                {tr(group.labelKey)}
               </div>
               <div className="settings-nav-list">
                 {group.items.map(({ category, matchedHint }) => {
@@ -607,11 +509,11 @@ export function SettingsNav() {
                       />
                       <span className="settings-nav-item-body">
                         <span className="settings-nav-item-label">
-                          {category.label}
+                          {tr(category.labelKey)}
                         </span>
                         {matchedHint && (
                           <span className="settings-nav-item-hint">
-                            匹配：{matchedHint}
+                            {tr("settings.nav.matched", { label: matchedHint })}
                           </span>
                         )}
                       </span>

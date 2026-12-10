@@ -125,7 +125,7 @@ export function Select({
       <RadixSelect.Trigger className="ui-button ui-select" aria-label={label}>
         <RadixSelect.Value placeholder={placeholder} />
         <RadixSelect.Icon asChild>
-          <ChevronDown size={14} />
+          <ChevronDown size={14} aria-hidden="true" />
         </RadixSelect.Icon>
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
@@ -146,7 +146,7 @@ export function Select({
               >
                 <RadixSelect.ItemText>{option.label}</RadixSelect.ItemText>
                 <RadixSelect.ItemIndicator>
-                  <Check size={14} />
+                  <Check size={14} aria-hidden="true" />
                 </RadixSelect.ItemIndicator>
               </RadixSelect.Item>
             ))}

@@ -1,4 +1,5 @@
 import type { FileChangeKind, FileDiff, TaskStatus } from "@braid/protocol-ts";
+import { t } from "../../../i18n";
 import { useUiStore } from "../../../stores/ui";
 
 const OVERSIZED_CHARS = 1_500_000;
@@ -32,16 +33,23 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-/** Formats a protocol FileChangeKind into a single-letter badge and Chinese label. */
+/** Formats a protocol FileChangeKind into a single-letter badge and localized label. */
 export function formatChangeKind(change: FileChangeKind): {
   letter: "A" | "M" | "D" | "R";
   label: string;
   from?: string;
 } {
-  if (change === "added") return { letter: "A", label: "新增" };
-  if (change === "modified") return { letter: "M", label: "修改" };
-  if (change === "deleted") return { letter: "D", label: "删除" };
-  return { letter: "R", label: "重命名", from: change.renamed.from };
+  if (change === "added")
+    return { letter: "A", label: t("changes.kind.added") };
+  if (change === "modified")
+    return { letter: "M", label: t("changes.kind.modified") };
+  if (change === "deleted")
+    return { letter: "D", label: t("changes.kind.deleted") };
+  return {
+    letter: "R",
+    label: t("changes.kind.renamed"),
+    from: change.renamed.from,
+  };
 }
 
 /** Returns true when a task is actively running and file revert must be blocked. */
@@ -55,9 +63,9 @@ export function isTaskActiveForRevert(status: TaskStatus): boolean {
 
 /** Returns a human-readable tooltip explaining why file revert is disabled, or null if allowed. */
 export function revertDisabledReason(status: TaskStatus): string | null {
-  if (status === "running") return "任务运行中，暂不可回滚文件";
-  if (status === "starting") return "任务启动中，暂不可回滚文件";
-  if (status === "awaitingApproval") return "任务等待审批中，暂不可回滚文件";
+  if (status === "running") return t("review.revertBlocked.running");
+  if (status === "starting") return t("review.revertBlocked.starting");
+  if (status === "awaitingApproval") return t("review.revertBlocked.approval");
   return null;
 }
 

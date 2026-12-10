@@ -1,10 +1,29 @@
+import { bilingualTerms, type Locale, type MessageKey, t } from "../i18n";
+
 export type Command = {
   id: string;
   title: string;
+  titleKey?: MessageKey;
   keywords?: readonly string[];
   shortcut?: string;
   run: () => unknown;
 };
+
+/** Resolves a command's localized display title. */
+export function resolveCommandTitle(command: Command, locale?: Locale): string {
+  return command.titleKey
+    ? t(command.titleKey, undefined, locale)
+    : command.title;
+}
+
+/** Returns bilingual searchable terms for a command (both zh-CN and en when titleKey is set). */
+export function commandSearchFields(command: Command): string[] {
+  return [
+    command.title,
+    ...(command.titleKey ? bilingualTerms(command.titleKey) : []),
+    ...(command.keywords ?? []),
+  ];
+}
 
 const commands = new Map<string, Command>();
 const listeners = new Set<() => void>();

@@ -1,5 +1,6 @@
 import type { SlashCommand, WorkspaceId } from "@braid/protocol-ts";
 import { useEffect, useState } from "react";
+import { t } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { isScratchWorkspace } from "../../stores/workspaces";
 
@@ -80,7 +81,7 @@ export function useSuggestions(
               query,
               workspaceId,
               options: [],
-              error: "无法搜索工作区文件",
+              error: t("composer.suggestions.searchError"),
             });
         },
       );

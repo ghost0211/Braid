@@ -3,6 +3,7 @@ import { ArrowUp, Folder } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { reportError, selectWorkspace } from "../../app/actions";
 import { Button, Dialog, Input } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useWorkspacesStore } from "../../stores/workspaces";
@@ -18,6 +19,7 @@ function RemoteWorkspaceForm({
   hosts: SshHostConfig[];
   close: () => void;
 }) {
+  const t = useT();
   const [hostId, setHost] = useState(hosts[0]?.id ?? "");
   const [path, setPath] = useState(hosts[0]?.defaultRemoteRoot ?? "");
   const [name, setName] = useState("");
@@ -72,11 +74,11 @@ function RemoteWorkspaceForm({
     return (
       <div className="ssh-form">
         <p className="ssh-wide settings-row-desc">
-          请先在设置 → Providers 添加并启用 SSH 主机。
+          {t("sidebar.remote.noHosts")}
         </p>
         <div className="ssh-wide ssh-dialog-actions">
           <Dialog.Close asChild>
-            <Button>关闭</Button>
+            <Button>{t("common.close")}</Button>
           </Dialog.Close>
         </div>
       </div>
@@ -86,7 +88,7 @@ function RemoteWorkspaceForm({
   return (
     <form className="ssh-form" onSubmit={(event) => void submit(event)}>
       <label className="ssh-field ssh-wide">
-        SSH 主机
+        {t("settings.ssh.host")}
         <select
           value={hostId}
           disabled={Boolean(pending)}
@@ -107,7 +109,7 @@ function RemoteWorkspaceForm({
       </label>
       <div className="ssh-path-picker ssh-wide">
         <label className="ssh-field" htmlFor="remote-workspace-path">
-          远端目录
+          {t("sidebar.remote.dir")}
           <Input
             id="remote-workspace-path"
             value={path}
@@ -126,7 +128,9 @@ function RemoteWorkspaceForm({
           onClick={() => void browse(path)}
         >
           <Folder size={14} aria-hidden="true" />
-          {pending === "browse" ? "正在读取…" : "浏览目录"}
+          {pending === "browse"
+            ? t("sidebar.remote.browsing")
+            : t("sidebar.remote.browse")}
         </Button>
       </div>
       {error && (
@@ -137,7 +141,7 @@ function RemoteWorkspaceForm({
       {listing && (
         <section
           className="ssh-directory-list ssh-wide"
-          aria-label="远端目录列表"
+          aria-label={t("sidebar.remote.dirListAria")}
         >
           {path !== "/" && (
             <Button
@@ -146,7 +150,8 @@ function RemoteWorkspaceForm({
               disabled={Boolean(pending)}
               onClick={() => void browse(parentPath(path))}
             >
-              <ArrowUp size={14} aria-hidden="true" /> 上级目录
+              <ArrowUp size={14} aria-hidden="true" />{" "}
+              {t("sidebar.remote.parentDir")}
             </Button>
           )}
           {listing.map(({ name, path }) => (
@@ -161,16 +166,16 @@ function RemoteWorkspaceForm({
             </Button>
           ))}
           {listing.length === 0 && (
-            <p className="settings-row-desc">此目录没有子目录。</p>
+            <p className="settings-row-desc">{t("sidebar.remote.noSubdirs")}</p>
           )}
         </section>
       )}
       <label className="ssh-field ssh-wide" htmlFor="remote-workspace-name">
-        项目名称（可选）
+        {t("sidebar.remote.nameOptional")}
         <Input
           id="remote-workspace-name"
           value={name}
-          placeholder="使用目录名称"
+          placeholder={t("sidebar.remote.namePlaceholder")}
           disabled={Boolean(pending)}
           onChange={(event) => setName(event.target.value)}
         />
@@ -180,7 +185,7 @@ function RemoteWorkspaceForm({
         <div>
           <Dialog.Close asChild>
             <Button type="button" disabled={Boolean(pending)}>
-              取消
+              {t("common.cancel")}
             </Button>
           </Dialog.Close>
           <Button
@@ -188,7 +193,9 @@ function RemoteWorkspaceForm({
             variant="primary"
             disabled={!path.startsWith("/") || Boolean(pending)}
           >
-            {pending === "add" ? "正在添加…" : "添加项目"}
+            {pending === "add"
+              ? t("sidebar.remote.adding")
+              : t("sidebar.remote.addProject")}
           </Button>
         </div>
       </div>
@@ -203,14 +210,13 @@ export function RemoteWorkspaceDialog({
   open: boolean;
   setOpen: (open: boolean) => void;
 }) {
+  const t = useT();
   const hosts = useSshHostsStore((state) => state.hosts);
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Content className="ssh-dialog">
-        <Dialog.Title>添加 SSH 远程项目</Dialog.Title>
-        <Dialog.Description>
-          选择主机，再输入或浏览远端项目的绝对路径。
-        </Dialog.Description>
+        <Dialog.Title>{t("sidebar.remote.title")}</Dialog.Title>
+        <Dialog.Description>{t("sidebar.remote.desc")}</Dialog.Description>
         {open && (
           <RemoteWorkspaceForm
             hosts={hosts.filter(({ enabled }) => enabled)}

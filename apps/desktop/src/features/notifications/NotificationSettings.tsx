@@ -1,4 +1,5 @@
 import { Switch } from "../../components/ui";
+import { useT } from "../../i18n";
 import {
   type NotificationKind,
   notificationLabels,
@@ -7,6 +8,7 @@ import {
 
 /** Desktop notification switches embedded in General settings. */
 export function NotificationSettings() {
+  const t = useT();
   const { enabled, setEnabled } = useNotificationPreferences();
   return (
     <fieldset
@@ -16,9 +18,9 @@ export function NotificationSettings() {
       <div className="settings-row">
         <div className="settings-row-info">
           <span className="settings-row-label" id="desktop-notifications">
-            桌面通知
+            {t("notifications.title")}
           </span>
-          <span className="settings-row-desc">窗口失焦时发送系统通知。</span>
+          <span className="settings-row-desc">{t("notifications.desc")}</span>
         </div>
       </div>
       {(Object.keys(notificationLabels) as NotificationKind[]).map((kind) => (
@@ -27,7 +29,7 @@ export function NotificationSettings() {
             className="settings-row-label"
             htmlFor={`desktop-notification-${kind}`}
           >
-            {notificationLabels[kind]}
+            {t(`notifications.${kind}`)}
           </label>
           <div className="settings-row-control">
             <Switch

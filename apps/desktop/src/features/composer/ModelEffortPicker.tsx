@@ -7,6 +7,7 @@ import type {
 import { Check, ChevronLeft, ChevronRight, Settings } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
+import { useT } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import {
@@ -85,11 +86,12 @@ export function ModelEffortPicker({
   disabled = false,
   allowProviderSwitch = false,
   canSwitchModel = true,
-  triggerAriaLabel = "选择模型与思考档位",
+  triggerAriaLabel,
   onSelectProvider,
   onSelectModel,
   onSelectEffort,
 }: ModelEffortPickerProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [panelView, setPanelView] = useState<"slider" | "models">("slider");
   const draggingRef = useRef(false);
@@ -133,11 +135,13 @@ export function ModelEffortPicker({
 
   const providerName = provider
     ? providerLabel(provider)
-    : (providerFallbackId ?? "未就绪");
+    : (providerFallbackId ?? t("composer.modelPicker.notReady"));
   const modelName =
     selectedModel?.displayName ??
     selectedModelId ??
-    (allModelsDisabled ? "已停用全部模型" : "默认模型");
+    (allModelsDisabled
+      ? t("composer.modelPicker.allDisabled")
+      : t("compare.launcher.defaultModel"));
   const effortTriggerText = effectiveEffort
     ? effortLabels[effectiveEffort]
     : null;
@@ -156,7 +160,7 @@ export function ModelEffortPicker({
     selectedIndex >= 0 ? selectedIndex : defaultThumbIndex(efforts);
   const sliderHeading = effectiveEffort
     ? effortLabels[effectiveEffort]
-    : "默认";
+    : t("common.default");
 
   function commitIndex(nextIndex: number) {
     const clamped = Math.max(0, Math.min(efforts.length - 1, nextIndex));
@@ -231,7 +235,7 @@ export function ModelEffortPicker({
         <button
           type="button"
           className="prompt-ghost-trigger prompt-model-trigger"
-          aria-label={triggerAriaLabel}
+          aria-label={triggerAriaLabel ?? t("composer.modelPicker.defaultAria")}
           disabled={!canOpen}
         >
           <span className="prompt-model-name">
@@ -267,7 +271,9 @@ export function ModelEffortPicker({
                 <button
                   type="button"
                   className="effort-slider-model-btn"
-                  aria-label={`切换模型：${modelName}`}
+                  aria-label={t("composer.modelPicker.switchModelAria", {
+                    name: modelName,
+                  })}
                   onClick={() => setPanelView("models")}
                 >
                   <span>{modelName}</span>
@@ -282,7 +288,7 @@ export function ModelEffortPicker({
               className="effort-slider-track"
               role="slider"
               tabIndex={0}
-              aria-label="思考档位"
+              aria-label={t("composer.modelPicker.effortAria")}
               aria-valuemin={0}
               aria-valuemax={Math.max(0, efforts.length - 1)}
               aria-valuenow={visualIndex}
@@ -342,7 +348,7 @@ export function ModelEffortPicker({
                   onClick={() => setPanelView("slider")}
                 >
                   <ChevronLeft size={13} aria-hidden="true" />
-                  <span>返回思考档位</span>
+                  <span>{t("composer.modelPicker.backToEffort")}</span>
                 </button>
               </div>
             )}
@@ -362,7 +368,14 @@ export function ModelEffortPicker({
                         className="composer-model-option"
                         aria-pressed={active}
                         aria-disabled={Boolean(reason) || disabled}
-                        aria-label={reason ? `${label}，${reason}` : label}
+                        aria-label={
+                          reason
+                            ? t("composer.modelPicker.unavailableAria", {
+                                label,
+                                reason,
+                              })
+                            : label
+                        }
                         onClick={() => {
                           if (disabled || reason || active) return;
                           onSelectProvider?.(choice.id);
@@ -376,14 +389,18 @@ export function ModelEffortPicker({
                         {reason ? (
                           <small className="composer-option-muted">
                             {choice.status === "notLoggedIn"
-                              ? "未登录"
+                              ? t("status.provider.notLoggedIn")
                               : choice.status === "notInstalled"
-                                ? "未安装"
-                                : "不可用"}
+                                ? t("status.provider.notInstalled")
+                                : t("status.provider.unavailable")}
                           </small>
                         ) : (
                           active && (
-                            <Check size={13} className="prompt-menu-check" />
+                            <Check
+                              size={13}
+                              className="prompt-menu-check"
+                              aria-hidden="true"
+                            />
                           )
                         )}
                       </button>
@@ -403,12 +420,17 @@ export function ModelEffortPicker({
             {models.length > 0 ? (
               <div className="composer-model-section">
                 <div className="composer-model-section-title">
-                  {allowProviderSwitch ? "模型" : `${providerName} 模型`}
+                  {allowProviderSwitch
+                    ? t("composer.modelPicker.model")
+                    : t("composer.modelPicker.providerModels", {
+                        provider: providerName,
+                      })}
                 </div>
                 {isCurrentModelDisabled && (
                   <div className="branch-picker-worktree-hint" role="status">
-                    当前会话模型「{modelName}
-                    」已在设置中停用，可继续对话或改选以下已启用模型。
+                    {t("composer.modelPicker.currentDisabledHint", {
+                      name: modelName,
+                    })}
                   </div>
                 )}
                 <div className="composer-model-list">
@@ -432,7 +454,11 @@ export function ModelEffortPicker({
                       >
                         <span>{item.displayName}</span>
                         {active && (
-                          <Check size={13} className="prompt-menu-check" />
+                          <Check
+                            size={13}
+                            className="prompt-menu-check"
+                            aria-hidden="true"
+                          />
                         )}
                       </button>
                     );
@@ -443,10 +469,14 @@ export function ModelEffortPicker({
               allModelsDisabled && (
                 <div className="composer-model-section">
                   <div className="composer-model-section-title">
-                    {allowProviderSwitch ? "模型" : `${providerName} 模型`}
+                    {allowProviderSwitch
+                      ? t("composer.modelPicker.model")
+                      : t("composer.modelPicker.providerModels", {
+                          provider: providerName,
+                        })}
                   </div>
                   <div className="branch-picker-worktree-hint" role="status">
-                    该 Agent 已停用全部模型，请在设置中至少启用一个模型。
+                    {t("composer.modelPicker.allDisabledHint")}
                   </div>
                   <button
                     type="button"
@@ -457,7 +487,7 @@ export function ModelEffortPicker({
                     }}
                   >
                     <Settings size={13} aria-hidden="true" />
-                    <span>前往设置启用模型</span>
+                    <span>{t("composer.modelPicker.goToSettings")}</span>
                   </button>
                 </div>
               )

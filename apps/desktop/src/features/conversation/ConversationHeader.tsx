@@ -27,6 +27,7 @@ import {
   Tooltip,
   toast,
 } from "../../components/ui";
+import { t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
@@ -40,12 +41,20 @@ import { setReviewEntryHint } from "../changes/review/utils";
 import { HandoffDialog, TaskLineage } from "../handoff";
 import "./conversation-header.css";
 
-const modeLabels: Record<string, string> = {
-  default: "询问",
-  "accept-edits": "接受编辑",
-  auto: "自动",
-  plan: "规划",
-};
+function modeLabel(modeId: string): string {
+  switch (modeId) {
+    case "default":
+      return t("conversation.header.mode.default");
+    case "accept-edits":
+      return t("conversation.header.mode.acceptEdits");
+    case "auto":
+      return t("conversation.header.mode.auto");
+    case "plan":
+      return t("conversation.header.mode.plan");
+    default:
+      return modeId;
+  }
+}
 const lastSourceCheck = new Map<string, number>();
 interface SourceSyncResult {
   task: Task;
@@ -101,7 +110,7 @@ function fallbackMode(task: Task): ModeInfo | null {
   if (!task.mode) return null;
   return {
     id: task.mode,
-    displayName: modeLabels[task.mode] ?? task.mode,
+    displayName: modeLabel(task.mode),
     description: null,
   };
 }
@@ -114,6 +123,7 @@ function errorText(error: unknown): string {
 
 /** Pure 44px single-line conversation header with title, optional worktree link, and 3 quiet icons. */
 export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
+  const tr = useT();
   const task = useHeaderTask(taskId);
   const transcript = useTranscript(task?.id, task?.lastEventSeq);
   const providerInfo = useProvidersStore((state) =>
@@ -179,8 +189,9 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const imported = transcript?.items.some(
     (item) =>
       item.kind === "notice" &&
-      item.message.startsWith("已从 ") &&
-      item.message.includes(" 导入历史会话"),
+      // Matches persisted backend import notice format (protocol text, not UI label).
+      item.message.startsWith("\u5df2\u4ece ") &&
+      item.message.includes(" \u5bfc\u5165\u5386\u53f2\u4f1a\u8bdd"),
   );
   const autoSyncId =
     canSyncSource &&
@@ -200,7 +211,9 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       )
         return;
       void syncSource(autoSyncId).catch((error: unknown) => {
-        console.warn(`自动同步源会话失败：${errorText(error)}`);
+        console.warn(
+          t("conversation.header.autoSyncWarn", { error: errorText(error) }),
+        );
       });
     };
     if (!checkedOnVisit.current.checked) {
@@ -242,9 +255,16 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     setSyncing(true);
     try {
       const { changed } = await syncSource(id);
-      toast(changed ? "已同步源会话的新轮次" : "源会话当前已是最新");
+      toast(
+        changed
+          ? tr("conversation.header.syncedNew")
+          : tr("conversation.header.alreadySynced"),
+      );
     } catch (error) {
-      toast(`同步源会话失败：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.syncFailed", { error: errorText(error) }),
+        "error",
+      );
     } finally {
       setSyncing(false);
     }
@@ -260,7 +280,10 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     try {
       await useTasksStore.getState().update(task.id, { title: next });
     } catch (error) {
-      toast(`重命名失败：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.renameFailed", { error: errorText(error) }),
+        "error",
+      );
     } finally {
       setBusy(null);
     }
@@ -273,7 +296,10 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       const updated = await api.taskGet(task.id);
       useTasksStore.getState().upsert(updated);
     } catch (error) {
-      toast(`切换模式失败：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.modeFailed", { error: errorText(error) }),
+        "error",
+      );
     }
   };
 
@@ -282,7 +308,10 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       const path = await api.diagnosticsRawLog(task.id);
       toast(path);
     } catch (error) {
-      toast(`无法读取原始日志：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.rawLogFailed", { error: errorText(error) }),
+        "error",
+      );
     }
   };
 
@@ -290,9 +319,12 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     setBusy("stop");
     try {
       await useTasksStore.getState().cancel(task.id);
-      toast("已请求停止当前轮次", "info");
+      toast(tr("conversation.header.stopRequested"), "info");
     } catch (error) {
-      toast(`停止失败：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.stopFailed", { error: errorText(error) }),
+        "error",
+      );
     } finally {
       setBusy(null);
     }
@@ -303,9 +335,12 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     try {
       await useTasksStore.getState().remove(task.id);
       setConfirmDelete(false);
-      toast("任务已删除");
+      toast(tr("conversation.header.deleted"));
     } catch (error) {
-      toast(`删除失败：${errorText(error)}`, "error");
+      toast(
+        tr("conversation.header.deleteFailed", { error: errorText(error) }),
+        "error",
+      );
     } finally {
       setBusy(null);
     }
@@ -322,7 +357,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           workspace && (
             <span className="conversation-title-prefix">
               {workspace.sshHostId && (
-                <Server size={13} role="img" aria-label="SSH 项目" />
+                <Server
+                  size={13}
+                  role="img"
+                  aria-label={tr("conversation.header.sshProjectAria")}
+                />
               )}
               <span
                 className="conversation-project-name"
@@ -341,7 +380,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           <input
             ref={titleInputRef}
             className="conversation-title-input"
-            aria-label="任务标题"
+            aria-label={tr("sidebar.task.inputAria")}
             value={titleDraft}
             onChange={(event) => setTitleDraft(event.target.value)}
             onBlur={() => void commitTitle()}
@@ -361,7 +400,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
         ) : (
           <h1
             className="conversation-title"
-            title="双击重命名"
+            title={tr("conversation.header.doubleClickRename")}
             onDoubleClick={() => {
               titleEditingRef.current = true;
               setTitleDraft(task.title);
@@ -372,26 +411,36 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           </h1>
         )}
 
-        {busy === "title" && <LoaderCircle size={12} className="spin" />}
+        {busy === "title" && (
+          <LoaderCircle size={12} className="spin" aria-hidden="true" />
+        )}
 
         {task.status === "starting" && (
           <span className="conversation-starting" role="status">
-            <LoaderCircle size={12} />
-            正在启动 {providerLabel(task.provider)}…
+            <LoaderCircle size={12} aria-hidden="true" />
+            {tr("conversation.header.starting", {
+              provider: providerLabel(task.provider),
+            })}
           </span>
         )}
 
         {!isScratch && task.worktree && (
           <Popover.Root open={worktreeOpen} onOpenChange={setWorktreeOpen}>
             <Tooltip
-              content={`独立 worktree · 基于 ${task.worktree.baseBranch} (${task.worktree.baseCommit.slice(0, 8)})\n${task.worktree.path}`}
+              content={tr("conversation.header.worktreeTooltip", {
+                base: task.worktree.baseBranch,
+                sha: task.worktree.baseCommit.slice(0, 8),
+                path: task.worktree.path,
+              })}
             >
               <Popover.Trigger asChild>
                 <button
                   type="button"
                   className="conversation-worktree-link"
                   data-worktree="true"
-                  aria-label={`Worktree 分支 ${task.worktree.branch}`}
+                  aria-label={tr("conversation.header.worktreeAria", {
+                    branch: task.worktree.branch,
+                  })}
                 >
                   <GitBranch size={12} aria-hidden="true" />
                   <span>{task.worktree.branch}</span>
@@ -403,17 +452,17 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               className="conversation-worktree-pop"
             >
               <div className="conversation-worktree-pop-title">
-                独立 Git Worktree
+                {tr("conversation.header.worktreeTitle")}
               </div>
               <dl className="conversation-worktree-pop-list">
                 <div>
-                  <dt>当前分支</dt>
+                  <dt>{tr("conversation.header.currentBranch")}</dt>
                   <dd>
                     <code>{task.worktree.branch}</code>
                   </dd>
                 </div>
                 <div>
-                  <dt>基线分支</dt>
+                  <dt>{tr("conversation.header.baseBranch")}</dt>
                   <dd>
                     <code>{task.worktree.baseBranch}</code>
                     <span className="conversation-worktree-sha">
@@ -422,7 +471,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                   </dd>
                 </div>
                 <div>
-                  <dt>隔离目录</dt>
+                  <dt>{tr("conversation.header.isolatedDir")}</dt>
                   <dd>
                     <code>{task.worktree.path}</code>
                   </dd>
@@ -435,12 +484,14 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                     if (!wtPath) return;
                     void navigator.clipboard
                       ?.writeText(wtPath)
-                      .then(() => toast("已复制 worktree 路径"))
-                      .catch(() => toast("复制路径失败", "error"));
+                      .then(() =>
+                        toast(tr("conversation.header.copiedWorktreePath")),
+                      )
+                      .catch(() => toast(tr("common.copyPathFailed"), "error"));
                   }}
                 >
                   <Copy size={12} aria-hidden="true" />
-                  复制路径
+                  {tr("common.copyPath")}
                 </Button>
                 <Button
                   variant="primary"
@@ -449,7 +500,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                     setWorktreeOpen(false);
                   }}
                 >
-                  合并与管理
+                  {tr("conversation.header.mergeAndManage")}
                 </Button>
               </div>
             </Popover.Content>
@@ -466,12 +517,18 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               }
             }}
           >
-            <Tooltip content={`当前 Git 分支 ${gitStatus.branch}`}>
+            <Tooltip
+              content={tr("conversation.header.gitBranchTooltip", {
+                branch: gitStatus.branch,
+              })}
+            >
               <Popover.Trigger asChild>
                 <button
                   type="button"
                   className="conversation-worktree-link"
-                  aria-label={`当前分支 ${gitStatus.branch}`}
+                  aria-label={tr("conversation.header.gitBranchAria", {
+                    branch: gitStatus.branch,
+                  })}
                 >
                   <GitBranch size={12} aria-hidden="true" />
                   <span>{gitStatus.branch}</span>
@@ -483,33 +540,39 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               className="conversation-worktree-pop"
             >
               <div className="conversation-worktree-pop-title">
-                当前 Git 分支
+                {tr("conversation.header.gitBranchTitle")}
               </div>
               <dl className="conversation-worktree-pop-list">
                 <div>
-                  <dt>分支</dt>
+                  <dt>{tr("conversation.header.branch")}</dt>
                   <dd>
                     <code>{gitStatus.branch}</code>
                   </dd>
                 </div>
                 <div>
-                  <dt>提交偏移</dt>
+                  <dt>{tr("conversation.header.commitOffset")}</dt>
                   <dd>
                     {gitStatus.ahead > 0 || gitStatus.behind > 0
-                      ? `领先 ${gitStatus.ahead} · 落后 ${gitStatus.behind}`
-                      : "无未同步提交偏移"}
+                      ? tr("conversation.header.aheadBehind", {
+                          ahead: gitStatus.ahead,
+                          behind: gitStatus.behind,
+                        })
+                      : tr("conversation.header.noCommitOffset")}
                   </dd>
                 </div>
                 <div>
-                  <dt>工作区状态</dt>
+                  <dt>{tr("conversation.header.workspaceStatus")}</dt>
                   <dd>
                     {gitStatus.changed + gitStatus.untracked > 0
-                      ? `已修改 ${gitStatus.changed} · 未跟踪 ${gitStatus.untracked}`
-                      : "工作区干净"}
+                      ? tr("conversation.header.modifiedUntracked", {
+                          changed: gitStatus.changed,
+                          untracked: gitStatus.untracked,
+                        })
+                      : tr("conversation.header.workspaceClean")}
                   </dd>
                 </div>
                 <div>
-                  <dt>工作目录</dt>
+                  <dt>{tr("conversation.header.workingDir")}</dt>
                   <dd>
                     <code>{task.cwd}</code>
                   </dd>
@@ -523,7 +586,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                     setBranchOpen(false);
                   }}
                 >
-                  查看改动
+                  {tr("conversation.header.viewChanges")}
                 </Button>
               </div>
             </Popover.Content>
@@ -535,8 +598,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       <div className="conversation-header-actions">
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
-            <IconButton label="更多任务操作" className="conversation-head-icon">
-              <MoreHorizontal size={16} />
+            <IconButton
+              label={tr("sidebar.task.moreActions")}
+              className="conversation-head-icon"
+            >
+              <MoreHorizontal size={16} aria-hidden="true" />
             </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="end" className="conversation-menu">
@@ -547,13 +613,15 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                 onSelect={() => void syncManually(task.id)}
               >
                 <RefreshCw size={14} aria-hidden="true" />
-                {syncing ? "正在同步源会话…" : "同步源会话"}
+                {syncing
+                  ? tr("conversation.header.syncingSource")
+                  : tr("conversation.header.syncSource")}
               </DropdownMenu.Item>
             )}
             {canSetMode && (
               <>
                 <DropdownMenu.Label className="ui-menu-label">
-                  会话模式
+                  {tr("conversation.header.sessionMode")}
                 </DropdownMenu.Label>
                 {modes.map((mode) => (
                   <DropdownMenu.Item
@@ -561,7 +629,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                     className="ui-menu-item"
                     onSelect={() => void changeMode(mode.id)}
                   >
-                    <SlidersHorizontal size={13} />
+                    <SlidersHorizontal size={13} aria-hidden="true" />
                     <span>
                       {mode.displayName}
                       {mode.description && (
@@ -571,7 +639,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                       )}
                     </span>
                     {mode.id === currentMode && (
-                      <Check size={14} className="menu-trailing" />
+                      <Check
+                        size={14}
+                        className="menu-trailing"
+                        aria-hidden="true"
+                      />
                     )}
                   </DropdownMenu.Item>
                 ))}
@@ -586,12 +658,17 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                   void api
                     .workspaceOpenExternal(task.workspaceId, "editor")
                     .catch((error: unknown) =>
-                      toast(`无法打开编辑器：${errorText(error)}`, "error"),
+                      toast(
+                        tr("conversation.header.openEditorFailed", {
+                          error: errorText(error),
+                        }),
+                        "error",
+                      ),
                     );
                 }}
               >
-                <ExternalLink size={14} />
-                在编辑器中打开
+                <ExternalLink size={14} aria-hidden="true" />
+                {tr("common.openInEditorFull")}
               </DropdownMenu.Item>
             )}
 
@@ -600,15 +677,15 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               onSelect={() => setHandoffTaskId(task.id)}
             >
               <SquareArrowRight size={14} aria-hidden="true" />
-              转交给…
+              {tr("conversation.header.handoffTo")}
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
               className="ui-menu-item"
               onSelect={() => void openRawLog()}
             >
-              <FileJson size={14} />
-              查看原始日志
+              <FileJson size={14} aria-hidden="true" />
+              {tr("conversation.header.viewRawLog")}
             </DropdownMenu.Item>
 
             {isRunning && (
@@ -618,8 +695,8 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
                 disabled={busy === "stop"}
                 onSelect={() => void stopTask()}
               >
-                <Square size={13} fill="currentColor" />
-                停止当前轮次
+                <Square size={13} fill="currentColor" aria-hidden="true" />
+                {tr("conversation.header.stopTurn")}
               </DropdownMenu.Item>
             )}
 
@@ -629,8 +706,8 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               data-danger="true"
               onSelect={() => setConfirmDelete(true)}
             >
-              <Trash2 size={14} />
-              删除会话
+              <Trash2 size={14} aria-hidden="true" />
+              {tr("conversation.header.deleteChat")}
             </DropdownMenu.Item>
           </DropdownMenu.Content>
         </DropdownMenu.Root>
@@ -639,14 +716,16 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           <IconButton
             label={
               hasChanges
-                ? `切换右面板（${task.diffStats.files} 个改动文件）`
-                : "切换右面板"
+                ? tr("conversation.header.toggleRightPanelWithChanges", {
+                    count: task.diffStats.files,
+                  })
+                : tr("conversation.header.toggleRightPanel")
             }
             className="conversation-head-icon"
             data-active={rightPanelOpen || undefined}
             onClick={toggleRightPanel}
           >
-            <PanelRight size={16} />
+            <PanelRight size={16} aria-hidden="true" />
             {hasChanges && (
               <span className="conversation-head-dot" aria-hidden="true" />
             )}
@@ -655,7 +734,11 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
 
         {!isScratch && (
           <IconButton
-            label={hasChanges ? "全屏审阅" : "全屏审阅（暂无改动）"}
+            label={
+              hasChanges
+                ? tr("changes.fullReview")
+                : tr("conversation.header.reviewNoChanges")
+            }
             className="conversation-head-icon"
             data-has-changes={hasChanges || undefined}
             disabled={!hasChanges}
@@ -668,7 +751,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               setView("review");
             }}
           >
-            <Maximize2 size={15} />
+            <Maximize2 size={15} aria-hidden="true" />
           </IconButton>
         )}
       </div>
@@ -683,19 +766,27 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
 
       <Dialog.Root open={confirmDelete} onOpenChange={setConfirmDelete}>
         <Dialog.Content aria-describedby={undefined}>
-          <Dialog.Title>删除会话？</Dialog.Title>
+          <Dialog.Title>
+            {tr("conversation.header.deleteConfirmTitle")}
+          </Dialog.Title>
           <Dialog.Description>
-            “{task.title}”的事件、原始日志与关联元数据会被删除，此操作不可撤销。
+            {tr("conversation.header.deleteConfirmDesc", {
+              title: task.title,
+            })}
           </Dialog.Description>
           <div className="dialog-actions">
-            <Button onClick={() => setConfirmDelete(false)}>取消</Button>
+            <Button onClick={() => setConfirmDelete(false)}>
+              {tr("common.cancel")}
+            </Button>
             <Button
               variant="danger"
               disabled={busy === "delete"}
               onClick={() => void deleteTask()}
             >
-              {busy === "delete" && <LoaderCircle size={13} className="spin" />}
-              删除
+              {busy === "delete" && (
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              )}
+              {tr("common.delete")}
             </Button>
           </div>
         </Dialog.Content>

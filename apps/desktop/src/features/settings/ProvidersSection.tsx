@@ -32,6 +32,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
+import { type MessageKey, useT } from "../../i18n";
 import { isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -53,38 +54,39 @@ import { SshHostsSection } from "./SshHostsSection";
 
 const mockStatusChoices: readonly {
   status: Exclude<ProviderStatus, "checking">;
-  label: string;
+  labelKey: MessageKey;
 }[] = [
-  { status: "ready", label: "可用" },
-  { status: "notLoggedIn", label: "未登录" },
-  { status: "notInstalled", label: "未安装" },
-  { status: "error", label: "异常" },
+  { status: "ready", labelKey: "status.provider.ready" },
+  { status: "notLoggedIn", labelKey: "status.provider.notLoggedIn" },
+  { status: "notInstalled", labelKey: "status.provider.notInstalled" },
+  { status: "error", labelKey: "status.provider.error" },
 ];
 
 const processModeOptions: readonly {
   value: ProviderProcessMode;
-  label: string;
-  description: string;
+  labelKey: MessageKey;
+  descKey: MessageKey;
 }[] = [
   {
     value: "shared",
-    label: "共享进程池（默认）",
-    description: "同启动参数任务复用子进程，约节省 300MB 内存。",
+    labelKey: "settings.providers.processModeShared",
+    descKey: "settings.providers.processModeSharedDesc",
   },
   {
     value: "perTask",
-    label: "每任务独立进程",
-    description: "每个任务启动独立子进程，彻底隔离运行状态。",
+    labelKey: "settings.providers.processModePerTask",
+    descKey: "settings.providers.processModePerTaskDesc",
   },
 ];
 
 function ProviderStatusBadge({
   status,
-  disabledLabel = "已停用",
+  disabledLabel,
 }: {
   status: ProviderStatus | "disabled";
   disabledLabel?: string;
 }) {
+  const t = useT();
   const Icon =
     status === "disabled"
       ? MinusCircle
@@ -106,7 +108,9 @@ function ProviderStatusBadge({
         className={status === "checking" ? "settings-spin" : undefined}
       />
       <span>
-        {status === "disabled" ? disabledLabel : providerStatusLabels[status]}
+        {status === "disabled"
+          ? (disabledLabel ?? t("status.provider.disabled"))
+          : providerStatusLabels[status]}
       </span>
     </span>
   );
@@ -145,6 +149,7 @@ export function ProviderCard({
   nested = false,
   customAcp,
 }: ProviderCardProps) {
+  const t = useT();
   const config = useProviderConfigsStore(
     (state) => state.configs[provider.id] ?? defaultProviderConfig,
   );
@@ -203,7 +208,9 @@ export function ProviderCard({
   const remote = parseRemoteProviderId(provider.id);
   const isRemote = remote !== null;
   const effectiveEnabled = hostEnabled && config.enabled;
-  const disabledLabel = !hostEnabled ? "主机已停用" : "已停用";
+  const disabledLabel = !hostEnabled
+    ? t("status.provider.hostDisabled")
+    : t("status.provider.disabled");
   const effectiveStatus = !effectiveEnabled
     ? "disabled"
     : probing || savingEnabled
@@ -232,7 +239,7 @@ export function ProviderCard({
     config.executable ??
     hostCommandFallback ??
     provider.executable ??
-    (remote ? remote.kind : "未检测到");
+    (remote ? remote.kind : t("common.notDetected"));
   const remoteCommandInvalid =
     isRemote &&
     executableDraft.trim().length > 0 &&
@@ -271,11 +278,11 @@ export function ProviderCard({
     if (ok) {
       toast(
         isRemote
-          ? `已复制远端登录命令：${loginCommand}`
-          : `已复制登录命令：${loginCommand}`,
+          ? t("settings.providers.copiedRemoteLogin", { cmd: loginCommand })
+          : t("settings.providers.copiedLogin", { cmd: loginCommand }),
       );
     } else {
-      toast("复制失败，请手动复制命令", "error");
+      toast(t("settings.providers.copyLoginFailed"), "error");
     }
   };
 
@@ -285,11 +292,21 @@ export function ProviderCard({
         .getState()
         .updateProvider(provider.id);
       if (!result.newVersion) {
-        toast(`${name} 更新完成，暂未检测到版本号`);
+        toast(t("settings.providers.updatedNoVersion", { name }));
       } else if (result.newVersion === result.previousVersion) {
-        toast(`${name} 已是最新版本 ${result.newVersion}`);
+        toast(
+          t("settings.providers.alreadyLatest", {
+            name,
+            version: result.newVersion,
+          }),
+        );
       } else {
-        toast(`${name} 已更新至 ${result.newVersion}`);
+        toast(
+          t("settings.providers.updatedTo", {
+            name,
+            version: result.newVersion,
+          }),
+        );
       }
     } catch (error) {
       reportError(error);
@@ -325,7 +342,12 @@ export function ProviderCard({
     try {
       const loader = onLoadModels ?? useProvidersStore.getState().loadModels;
       const updated = await loader(provider.id, true);
-      toast(`已更新 ${name} 模型列表（共 ${updated.length} 个）`);
+      toast(
+        t("settings.providers.modelsRefreshed", {
+          name,
+          count: updated.length,
+        }),
+      );
     } catch (error) {
       reportError(error);
     } finally {
@@ -346,7 +368,7 @@ export function ProviderCard({
               ? {
                   ...item,
                   status: "notInstalled",
-                  statusDetail: "已停用",
+                  statusDetail: t("status.provider.disabled"),
                   capabilities: {
                     loadSession: false,
                     setModel: false,
@@ -373,23 +395,29 @@ export function ProviderCard({
   };
 
   const modelsSectionLabel = !effectiveEnabled
-    ? `可用模型（${disabledLabel}）`
+    ? t("settings.providers.modelsDisabledHeader", { label: disabledLabel })
     : totalModels !== null && enabledModelsCount !== null
-      ? `可用模型（已启用 ${enabledModelsCount} / 共 ${totalModels}）`
+      ? t("settings.providers.modelsCountHeader", {
+          enabled: enabledModelsCount,
+          total: totalModels,
+        })
       : modelsLoading
-        ? "可用模型（加载中…）"
-        : "可用模型";
+        ? t("settings.providers.modelsLoadingHeader")
+        : t("settings.providers.modelsHeader");
 
   const modelCountSummary =
     effectiveStatus === "disabled" || effectiveStatus === "notInstalled"
       ? "—"
       : totalModels === null
         ? modelsFailed && !modelsLoading
-          ? "获取失败"
-          : "加载中…"
+          ? t("settings.providers.fetchFailed")
+          : t("common.loadingEllipsis")
         : enabledModelsCount !== null && enabledModelsCount < totalModels
-          ? `${enabledModelsCount} / ${totalModels} 个模型`
-          : `${totalModels} 个模型`;
+          ? t("settings.providers.modelsCountPartial", {
+              enabled: enabledModelsCount,
+              total: totalModels,
+            })
+          : t("settings.providers.modelsCountTotal", { total: totalModels });
 
   return (
     <article
@@ -399,7 +427,7 @@ export function ProviderCard({
       data-provider-id={provider.id}
       data-status={effectiveStatus}
       data-remote={isRemote || undefined}
-      aria-label={`${name} 配置卡片`}
+      aria-label={t("settings.providers.cardAria", { name })}
     >
       <div className="provider-card-header">
         <div className="provider-card-identity">
@@ -421,13 +449,15 @@ export function ProviderCard({
             className="provider-enable-control"
             htmlFor={`provider-enabled-${provider.id}`}
             title={
-              !hostEnabled ? "主机已停用，请先启用所属 SSH 主机" : undefined
+              !hostEnabled
+                ? t("settings.providers.hostDisabledHint")
+                : undefined
             }
           >
-            <span>启用</span>
+            <span>{t("common.enable")}</span>
             <Switch
               id={`provider-enabled-${provider.id}`}
-              aria-label={`启用 ${name}`}
+              aria-label={t("settings.providers.enableAria", { name })}
               checked={config.enabled}
               disabled={
                 !hostEnabled ||
@@ -445,7 +475,11 @@ export function ProviderCard({
               disabled={updating || probing || savingEnabled}
               title={
                 latest
-                  ? `当前 ${provider.version ?? updateInfo?.currentVersion}，点击直接更新至 ${latest}`
+                  ? t("settings.providers.updateTooltip", {
+                      current:
+                        provider.version ?? updateInfo?.currentVersion ?? "",
+                      latest,
+                    })
                   : undefined
               }
               onClick={() => void handleUpdate()}
@@ -459,20 +493,24 @@ export function ProviderCard({
               ) : (
                 <ArrowUpCircle size={13} aria-hidden="true" />
               )}
-              {updating ? "更新中…" : `更新至 ${latest}`}
+              {updating
+                ? t("settings.providers.updating")
+                : t("settings.providers.updateTo", { version: latest ?? "" })}
             </Button>
           )}
           <Button
             disabled={!effectiveEnabled || probing || savingEnabled || updating}
             onClick={() => void onProbe(provider.id)}
-            aria-label={`重新检测 ${name}`}
+            aria-label={t("settings.providers.probeAria", { name })}
           >
             <RefreshCw
               size={13}
               aria-hidden="true"
               className={probing ? "settings-spin" : undefined}
             />
-            {probing ? "检测中…" : "重新检测"}
+            {probing
+              ? t("settings.providers.probing")
+              : t("settings.providers.reprobe")}
           </Button>
           {!customAcp && (
             <Button
@@ -481,11 +519,15 @@ export function ProviderCard({
                 void handleCopyLogin();
               }}
               aria-label={
-                isRemote ? `复制 ${name} 远端登录命令` : `复制 ${name} 登录命令`
+                isRemote
+                  ? t("settings.providers.copyRemoteLoginAria", { name })
+                  : t("settings.providers.copyLoginAria", { name })
               }
             >
               <Copy size={13} aria-hidden="true" />
-              {isRemote ? "远端登录命令" : "复制登录命令"}
+              {isRemote
+                ? t("settings.providers.remoteLoginCmd")
+                : t("settings.providers.copyLoginCmd")}
             </Button>
           )}
           {customAcp?.actions}
@@ -494,9 +536,9 @@ export function ProviderCard({
 
       <dl className="provider-meta-grid">
         <div className="provider-meta-item">
-          <dt>版本</dt>
+          <dt>{t("settings.providers.version")}</dt>
           <dd className="provider-version">
-            <span>{provider.version ?? "未检测到"}</span>
+            <span>{provider.version ?? t("common.notDetected")}</span>
             {latest && (
               <span className="provider-version-latest">→ {latest}</span>
             )}
@@ -505,35 +547,43 @@ export function ProviderCard({
               !updating &&
               (checkingUpdate ? (
                 <span className="provider-version-note" role="status">
-                  检查更新中…
+                  {t("settings.providers.checkingUpdate")}
                 </span>
               ) : updateInfo?.status === "error" ? (
                 <span
                   className="provider-version-note"
                   title={updateInfo.error ?? undefined}
                 >
-                  检查更新失败
+                  {t("settings.providers.checkUpdateFailed")}
                 </span>
               ) : updateInfo?.status === "upToDate" &&
                 provider.version &&
                 updateInfo.currentVersion === provider.version ? (
-                <span className="provider-version-note">已是最新</span>
+                <span className="provider-version-note">
+                  {t("settings.providers.upToDate")}
+                </span>
               ) : null)}
           </dd>
         </div>
         <div className="provider-meta-item">
-          <dt>模型数</dt>
+          <dt>{t("settings.providers.modelCount")}</dt>
           <dd>{modelCountSummary}</dd>
         </div>
         <div className="provider-meta-item">
-          <dt>进程模式</dt>
+          <dt>{t("settings.providers.processMode")}</dt>
           <dd>
-            {config.processMode === "perTask" ? "每任务独立" : "共享进程池"}
+            {config.processMode === "perTask"
+              ? t("settings.providers.processModePerTaskShort")
+              : t("settings.providers.processModeSharedShort")}
           </dd>
         </div>
         <div className="provider-meta-item provider-meta-item--wide">
           <dt>
-            {customAcp ? "启动命令" : isRemote ? "远端命令路径" : "可执行路径"}
+            {customAcp
+              ? t("settings.providers.launchCmd")
+              : isRemote
+                ? t("settings.providers.remoteCmdPath")
+                : t("settings.providers.executablePath")}
           </dt>
           <dd
             className="settings-mono-path"
@@ -541,7 +591,9 @@ export function ProviderCard({
           >
             {customAcp?.command ?? displayExecutable}
             {!customAcp && config.executable && (
-              <Chip className="provider-override-chip">已覆盖</Chip>
+              <Chip className="provider-override-chip">
+                {t("settings.providers.overridden")}
+              </Chip>
             )}
           </dd>
         </div>
@@ -558,7 +610,9 @@ export function ProviderCard({
 
       {isMockApi && effectiveEnabled && !customAcp && (
         <div className="provider-mock-bar">
-          <span className="provider-mock-label">Mock 状态模拟</span>
+          <span className="provider-mock-label">
+            {t("settings.providers.mockStatus")}
+          </span>
           <div className="provider-mock-choices">
             {mockStatusChoices.map((choice) => {
               const active = provider.status === choice.status;
@@ -574,7 +628,7 @@ export function ProviderCard({
                     setMockProviderStatus(provider.id, choice.status)
                   }
                 >
-                  {choice.label}
+                  {t(choice.labelKey)}
                 </button>
               );
             })}
@@ -612,11 +666,11 @@ export function ProviderCard({
                     }).catch(reportError)
                   }
                 >
-                  全部启用
+                  {t("settings.providers.enableAllModels")}
                 </Button>
               ) : (totalModels ?? 0) > 0 ? (
                 <span className="provider-config-note">
-                  关闭后从新建任务和会话模型选择器中隐藏
+                  {t("settings.providers.hideDisabledNote")}
                 </span>
               ) : null}
               <Button
@@ -630,7 +684,7 @@ export function ProviderCard({
                   savingEnabled ||
                   updating
                 }
-                aria-label={`更新 ${name} 模型列表`}
+                aria-label={t("settings.providers.refreshModelsAria", { name })}
                 onClick={() => void handleRefreshModels()}
               >
                 <RefreshCw
@@ -638,7 +692,9 @@ export function ProviderCard({
                   aria-hidden="true"
                   className={refreshingModels ? "settings-spin" : undefined}
                 />
-                {refreshingModels ? "更新中…" : "更新模型列表"}
+                {refreshingModels
+                  ? t("settings.providers.updating")
+                  : t("settings.providers.refreshModels")}
               </Button>
             </div>
           )}
@@ -649,25 +705,27 @@ export function ProviderCard({
             {!effectiveEnabled ? (
               <p className="provider-models-empty">
                 {hostEnabled
-                  ? "启用该 Agent 后可加载并管理可用模型。"
-                  : "开启所属 SSH 主机并启用该 Agent 后可管理可用模型。"}
+                  ? t("settings.providers.modelsEnableAgentHint")
+                  : t("settings.providers.modelsEnableHostHint")}
               </p>
             ) : modelsLoading && models === null ? (
-              <p className="provider-models-empty">正在加载模型列表…</p>
+              <p className="provider-models-empty">
+                {t("settings.providers.modelsLoading")}
+              </p>
             ) : !models || models.length === 0 ? (
               <p className="provider-models-empty">
-                暂无可用模型，请确认安装与登录状态后点击「更新模型列表」或「重新检测」。
+                {t("settings.providers.modelsEmpty")}
               </p>
             ) : (
               <>
                 {enabledModelsCount === 0 && (
                   <div className="provider-models-warning" role="status">
-                    已停用全部模型，新建任务时将无法选择该 Agent 的模型。
+                    {t("settings.providers.allModelsDisabledWarn")}
                   </div>
                 )}
                 <ul
                   className="provider-models-list"
-                  aria-label={`${name} 可用模型列表`}
+                  aria-label={t("settings.providers.modelsListAria", { name })}
                 >
                   {models.map((model) => {
                     const enabled = !disabledModelSet.has(model.id);
@@ -684,14 +742,16 @@ export function ProviderCard({
                             </span>
                             {model.isDefault && (
                               <Chip className="provider-model-default-chip">
-                                默认
+                                {t("common.default")}
                               </Chip>
                             )}
                           </div>
                           <code className="provider-model-id">{model.id}</code>
                         </div>
                         <Switch
-                          aria-label={`启用模型 ${model.displayName}`}
+                          aria-label={t("settings.providers.enableModelAria", {
+                            name: model.displayName,
+                          })}
                           checked={enabled}
                           disabled={!configLoaded || updating}
                           onCheckedChange={(checked) =>
@@ -722,12 +782,12 @@ export function ProviderCard({
             ) : (
               <ChevronRight size={14} aria-hidden="true" />
             )}
-            <span>启动配置与进程模式</span>
+            <span>{t("settings.providers.launchConfigToggle")}</span>
           </button>
           <span className="provider-config-note">
             {isMockApi
-              ? "写入 provider_configs.config_json（Mock 本地暂存）"
-              : "持久化到 SQLite provider_configs.config_json，保存后作用于后续检测与会话"}
+              ? t("settings.providers.configNoteMock")
+              : t("settings.providers.configNoteDesktop")}
           </span>
         </div>
       )}
@@ -736,14 +796,16 @@ export function ProviderCard({
         <fieldset
           className="provider-config-form"
           disabled={updating}
-          aria-label="启动配置与进程模式"
+          aria-label={t("settings.providers.launchConfigToggle")}
         >
           <div className="provider-field">
-            <span className="settings-row-label">进程模式</span>
+            <span className="settings-row-label">
+              {t("settings.providers.processMode")}
+            </span>
             <div
               className="settings-segmented settings-segmented--two"
               role="radiogroup"
-              aria-label={`${name} 进程模式`}
+              aria-label={t("settings.providers.processModeAria", { name })}
             >
               {processModeOptions.map((option) => {
                 const active = config.processMode === option.value;
@@ -766,10 +828,10 @@ export function ProviderCard({
                       }
                     />
                     <span className="settings-segment-title">
-                      {option.label}
+                      {t(option.labelKey)}
                     </span>
                     <span className="settings-segment-desc">
-                      {option.description}
+                      {t(option.descKey)}
                     </span>
                   </label>
                 );
@@ -782,14 +844,18 @@ export function ProviderCard({
               className="settings-row-label"
               htmlFor={`provider-exec-${provider.id}`}
             >
-              {isRemote ? "自定义远端命令路径" : "自定义可执行路径"}
+              {isRemote
+                ? t("settings.providers.customRemoteCmd")
+                : t("settings.providers.customExecutable")}
             </label>
             <Input
               id={`provider-exec-${provider.id}`}
               placeholder={
                 isRemote
-                  ? `留空则沿用 SSH 主机配置或默认远端命令（${remote?.kind ?? "agy"}）`
-                  : "留空则使用系统自动探测的路径"
+                  ? t("settings.providers.customRemoteCmdPlaceholder", {
+                      kind: remote?.kind ?? "agy",
+                    })
+                  : t("settings.providers.customExecutablePlaceholder")
               }
               value={executableDraft}
               onChange={(event) => {
@@ -804,7 +870,7 @@ export function ProviderCard({
             />
             {remoteCommandInvalid && (
               <p className="provider-field-error" role="status">
-                远端命令须为命令名或 POSIX 绝对路径（不能以 - 开头或包含 ..）。
+                {t("settings.providers.invalidRemoteCmd")}
               </p>
             )}
           </div>
@@ -814,7 +880,7 @@ export function ProviderCard({
               className="settings-row-label"
               htmlFor={`provider-args-${provider.id}`}
             >
-              额外启动参数（每行一个参数）
+              {t("settings.providers.extraArgs")}
             </label>
             <Textarea
               id={`provider-args-${provider.id}`}
@@ -837,7 +903,9 @@ export function ProviderCard({
 
           <div className="provider-field">
             <div className="provider-env-header">
-              <span className="settings-row-label">环境变量</span>
+              <span className="settings-row-label">
+                {t("settings.providers.envVars")}
+              </span>
               <Button
                 variant="ghost"
                 onClick={() => {
@@ -850,18 +918,18 @@ export function ProviderCard({
                 }}
               >
                 <Plus size={13} aria-hidden="true" />
-                添加变量
+                {t("settings.providers.addEnvVar")}
               </Button>
             </div>
             <p className="settings-row-desc">
-              请勿在此填写账号或模型凭据，登录请始终通过各 CLI 自身命令完成。
+              {t("settings.providers.envVarNoCreds")}
             </p>
             {envRows.length > 0 && (
               <div className="provider-env-list">
                 {envRows.map((row) => (
                   <div key={row.rowId} className="provider-env-row">
                     <Input
-                      aria-label="环境变量名"
+                      aria-label={t("settings.providers.envKeyAria")}
                       placeholder="KEY"
                       value={row.key}
                       onChange={(event) =>
@@ -875,7 +943,7 @@ export function ProviderCard({
                       }
                     />
                     <Input
-                      aria-label="环境变量值"
+                      aria-label={t("settings.providers.envValueAria")}
                       placeholder="VALUE"
                       value={row.value}
                       onChange={(event) =>
@@ -889,14 +957,14 @@ export function ProviderCard({
                       }
                     />
                     <IconButton
-                      label="删除环境变量"
+                      label={t("settings.providers.deleteEnvVar")}
                       onClick={() =>
                         persistEnvRows(
                           envRows.filter((item) => item.rowId !== row.rowId),
                         )
                       }
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} aria-hidden="true" />
                     </IconButton>
                   </div>
                 ))}
@@ -911,6 +979,7 @@ export function ProviderCard({
 
 /** Providers management section with live probe, status display, and per-provider config. */
 export function ProvidersSection() {
+  const t = useT();
   const allProviders = useProvidersStore((state) => state.providers);
   const providers = allProviders.filter(
     ({ id }) => !id.startsWith("ssh:") && !id.startsWith("acp:"),
@@ -1012,7 +1081,10 @@ export function ProvidersSection() {
       }
       await loadModels(providerId, true).catch(() => undefined);
       toast(
-        `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
+        t("settings.providers.probeDone", {
+          name: result.displayName || result.id,
+          status: providerStatusLabels[result.status],
+        }),
       );
     } catch (error) {
       reportError(error);
@@ -1037,11 +1109,8 @@ export function ProvidersSection() {
     >
       <header className="settings-section-header settings-section-header--row">
         <div>
-          <h2 id="settings-providers-h">Providers</h2>
-          <p>
-            管理本地与 SSH 远程 Agent CLI
-            的检测状态、可用模型、进程模式与启动参数。
-          </p>
+          <h2 id="settings-providers-h">{t("settings.providers.title")}</h2>
+          <p>{t("settings.providers.subtitle")}</p>
         </div>
         {allProviders.length > 0 && (
           <Button
@@ -1053,19 +1122,21 @@ export function ProvidersSection() {
               aria-hidden="true"
               className={probingAll ? "settings-spin" : undefined}
             />
-            全部重新检测
+            {t("settings.providers.probeAll")}
           </Button>
         )}
       </header>
 
-      <h3 className="ssh-local-heading">本地 Providers</h3>
+      <h3 className="ssh-local-heading">
+        {t("settings.providers.localHeading")}
+      </h3>
       {providers.length === 0 ? (
-        <EmptyState title="尚未检测到任何 Provider">
+        <EmptyState title={t("settings.providers.empty")}>
           <Button
             variant="primary"
             onClick={() => void loadProviders().catch(reportError)}
           >
-            刷新 Provider 列表
+            {t("settings.providers.refreshList")}
           </Button>
         </EmptyState>
       ) : (

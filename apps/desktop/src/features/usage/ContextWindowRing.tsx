@@ -1,4 +1,5 @@
-import { Popover } from "../../components/ui";
+import { Popover, Tooltip } from "../../components/ui";
+import { useT } from "../../i18n";
 import { useTasksStore } from "../../stores/tasks";
 import { useTaskContext } from "../../stores/transcript";
 import "./usage.css";
@@ -72,6 +73,7 @@ function formatPercentInteger(percent: number): string {
 
 /** Click-to-open context window occupancy ring shown inside the composer toolbar. */
 export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
+  const t = useT();
   const {
     contextWindow,
     totalInput,
@@ -139,59 +141,61 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
   const ariaLabel =
     rawPct === null
       ? hasUsage
-        ? "上下文窗口 · Token 统计"
-        : "上下文窗口 · 暂无数据"
-      : `上下文窗口 · 已用 ${formatPercentInteger(rawPct)}%`;
+        ? t("usage.context.ariaStats")
+        : t("usage.context.ariaEmpty")
+      : t("usage.context.ariaUsed", { percent: formatPercentInteger(rawPct) });
 
   return (
     <Popover.Root>
-      <Popover.Trigger asChild>
-        <button
-          type="button"
-          className="composer-context-ring"
-          aria-label={ariaLabel}
-          data-context-level={level}
-        >
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <circle
-              className="composer-context-track"
-              cx="8"
-              cy="8"
-              r={RING_RADIUS}
-              fill="none"
-              strokeWidth="1.7"
-            />
-            <circle
-              className="composer-context-fill"
-              cx="8"
-              cy="8"
-              r={RING_RADIUS}
-              fill="none"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeDasharray={RING_CIRCUMFERENCE}
-              strokeDashoffset={dashOffset}
-              transform="rotate(-90 8 8)"
-            />
-          </svg>
-        </button>
-      </Popover.Trigger>
+      <Tooltip content={ariaLabel} side="top">
+        <Popover.Trigger asChild>
+          <button
+            type="button"
+            className="composer-context-ring"
+            aria-label={ariaLabel}
+            data-context-level={level}
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <circle
+                className="composer-context-track"
+                cx="8"
+                cy="8"
+                r={RING_RADIUS}
+                fill="none"
+                strokeWidth="1.7"
+              />
+              <circle
+                className="composer-context-fill"
+                cx="8"
+                cy="8"
+                r={RING_RADIUS}
+                fill="none"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeDasharray={RING_CIRCUMFERENCE}
+                strokeDashoffset={dashOffset}
+                transform="rotate(-90 8 8)"
+              />
+            </svg>
+          </button>
+        </Popover.Trigger>
+      </Tooltip>
       <Popover.Content
         side="top"
         align="end"
         sideOffset={8}
         className="context-window-popover"
       >
-        <div className="context-window-title">上下文窗口</div>
+        <div className="context-window-title">{t("usage.context.title")}</div>
         {!hasWindow && !hasUsage ? (
-          <p className="context-window-empty">
-            开始对话后将显示本会话上下文占用
-          </p>
+          <p className="context-window-empty">{t("usage.context.empty")}</p>
         ) : hasWindow ? (
           <>
             <div className="context-window-summary">
               <strong className="context-window-pct" data-context-level={level}>
-                {formatPercentInteger(rawPct ?? 0)}% 已用
+                {t("usage.context.percentUsed", {
+                  percent: formatPercentInteger(rawPct ?? 0),
+                })}
               </strong>
               <span className="context-window-tokens">
                 {formatTokens(used)} / {formatTokens(windowSize)} tokens
@@ -201,7 +205,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
             <div
               className="context-window-bar"
               role="progressbar"
-              aria-label="上下文窗口占用"
+              aria-label={t("usage.context.barAria")}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(rawPct ?? 0)}
@@ -228,7 +232,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                         className="context-window-dot context-window-dot--instructions"
                         aria-hidden="true"
                       />
-                      指令与工具
+                      {t("usage.context.instructionsTools")}
                     </span>
                     <span className="context-window-row-value">
                       {formatTokens(instructions)}
@@ -241,7 +245,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                         data-context-level={level}
                         aria-hidden="true"
                       />
-                      对话内容
+                      {t("usage.context.conversation")}
                     </span>
                     <span className="context-window-row-value">
                       {formatTokens(conversationTokens)}
@@ -256,7 +260,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                       data-context-level={level}
                       aria-hidden="true"
                     />
-                    当前上下文占用
+                    {t("usage.context.currentUsage")}
                   </span>
                   <span className="context-window-row-value">
                     {formatTokens(used)}
@@ -270,7 +274,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                     className="context-window-dot context-window-dot--free"
                     aria-hidden="true"
                   />
-                  剩余可用
+                  {t("usage.context.remaining")}
                 </span>
                 <span className="context-window-row-value">
                   {formatTokens(freeTokens)}
@@ -280,8 +284,14 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
           </>
         ) : (
           <div className="context-window-summary">
-            {used > 0 && <strong>当前占用 {formatTokens(used)} tokens</strong>}
-            <span className="context-window-tokens">窗口上限未知</span>
+            {used > 0 && (
+              <strong>
+                {t("usage.context.usedTokens", { tokens: formatTokens(used) })}
+              </strong>
+            )}
+            <span className="context-window-tokens">
+              {t("usage.context.unknownLimit")}
+            </span>
           </div>
         )}
         {(hasWindow || hasUsage) && (
@@ -289,7 +299,9 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
             <div className="context-window-divider" />
             <div className="context-window-meta">
               <div className="context-window-row">
-                <span className="context-window-meta-label">缓存命中率</span>
+                <span className="context-window-meta-label">
+                  {t("usage.context.cacheHitRate")}
+                </span>
                 <span className="context-window-row-value">
                   {primaryHitRate === null
                     ? "—"
@@ -299,7 +311,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
               {cumulativeHitRate !== null && (
                 <div className="context-window-row">
                   <span className="context-window-meta-label">
-                    本会话累计命中
+                    {t("usage.context.sessionHitRate")}
                   </span>
                   <span className="context-window-row-value">
                     {cumulativeHitRate.toFixed(1)}% ·{" "}
@@ -309,12 +321,18 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
               )}
               {hasSessionTotals && (
                 <div className="context-window-row">
-                  <span className="context-window-meta-label">本会话累计</span>
+                  <span className="context-window-meta-label">
+                    {t("usage.context.sessionTotals")}
+                  </span>
                   <span className="context-window-row-value">
-                    输入 {formatTokens(displayInput)} · 输出{" "}
-                    {formatTokens(displayOutput)}
+                    {t("usage.context.totalsSummary", {
+                      input: formatTokens(displayInput),
+                      output: formatTokens(displayOutput),
+                    })}
                     {displayReasoning > 0 &&
-                      ` · 思考 ${formatTokens(displayReasoning)}`}
+                      t("usage.context.totalsReasoning", {
+                        reasoning: formatTokens(displayReasoning),
+                      })}
                   </span>
                 </div>
               )}

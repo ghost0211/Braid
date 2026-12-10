@@ -12,6 +12,7 @@ import {
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Switch, toast } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
@@ -49,6 +50,7 @@ function clampDays(value: number): number {
 
 /** Advanced settings: data directory, raw protocol log retention, diagnostics, and maintenance. */
 export function AdvancedSection() {
+  const t = useT();
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
   const setView = useUiStore((state) => state.setView);
@@ -117,8 +119,10 @@ export function AdvancedSection() {
       setWorktreeRootDraft(saved.worktreeRoot ?? "");
       toast(
         saved.worktreeRoot
-          ? `已保存 Worktree 根目录：${saved.worktreeRoot}`
-          : "已恢复默认 Worktree 根目录",
+          ? t("settings.advanced.savedWorktreeRoot", {
+              path: saved.worktreeRoot,
+            })
+          : t("settings.advanced.restoredWorktreeRoot"),
       );
     } catch (error) {
       const message =
@@ -136,14 +140,14 @@ export function AdvancedSection() {
     try {
       const picked = isMockApi
         ? window.prompt(
-            "输入 Worktree 根目录绝对路径",
+            t("settings.advanced.worktreeRootPrompt"),
             worktreeRootDraft || "D:\\Braid\\worktrees",
           )
         : await invoke<string | null>("plugin:dialog|open", {
             options: {
               directory: true,
               multiple: false,
-              title: "选择 Worktree 根目录",
+              title: t("settings.advanced.worktreeRootPickTitle"),
             },
           });
       if (!picked?.trim()) return;
@@ -162,8 +166,8 @@ export function AdvancedSection() {
 
   const handleCopyPath = async () => {
     const ok = await copyTextToClipboard(dataDir);
-    if (ok) toast(`已复制数据目录路径：${dataDir}`);
-    else toast("复制路径失败", "error");
+    if (ok) toast(t("settings.advanced.copiedDataDir", { path: dataDir }));
+    else toast(t("common.copyPathFailed"), "error");
   };
 
   const handleOpenDir = async (target: "data" | "logs") => {
@@ -172,7 +176,13 @@ export function AdvancedSection() {
       if (isMockApi) {
         const dir = target === "logs" ? logsDir : dataDir;
         toast(
-          `Mock 模式模拟打开${target === "logs" ? "日志" : "数据"}目录：${dir}`,
+          t("settings.advanced.mockOpenDir", {
+            target:
+              target === "logs"
+                ? t("titlebar.dir.logs")
+                : t("titlebar.dir.data"),
+            dir,
+          }),
         );
       }
     } catch (error) {
@@ -186,9 +196,11 @@ export function AdvancedSection() {
       const exportPath = await api.diagnosticsExport();
       const copied = await copyTextToClipboard(exportPath);
       if (copied) {
-        toast(`已导出脱敏诊断报告并复制路径（不含凭据）：${exportPath}`);
+        toast(
+          t("settings.advanced.diagnosticsExportCopied", { path: exportPath }),
+        );
       } else {
-        toast(`已导出脱敏诊断报告（不含凭据）：${exportPath}`);
+        toast(t("settings.advanced.diagnosticsExported", { path: exportPath }));
       }
     } catch (error) {
       reportError(error);
@@ -206,15 +218,24 @@ export function AdvancedSection() {
       const result = await api.worktreePrune();
       const errorSuffix =
         result.errors.length > 0
-          ? `（部分项跳过：${result.errors.length} 个错误）`
+          ? t("settings.advanced.pruneErrorsSuffix", {
+              count: result.errors.length,
+            })
           : "";
       if (result.removedWorktrees > 0) {
         toast(
-          `已清理 ${result.removedWorktrees} 个孤立 worktree，整理 ${result.prunedRepos} 个仓库${errorSuffix}`,
+          t("settings.advanced.pruneRemoved", {
+            removed: result.removedWorktrees,
+            repos: result.prunedRepos,
+            suffix: errorSuffix,
+          }),
         );
       } else {
         toast(
-          `未发现孤立 worktree，已整理 ${result.prunedRepos} 个仓库${errorSuffix}`,
+          t("settings.advanced.pruneNone", {
+            repos: result.prunedRepos,
+            suffix: errorSuffix,
+          }),
         );
       }
     } catch (error) {
@@ -236,10 +257,8 @@ export function AdvancedSection() {
   return (
     <section className="settings-section" aria-labelledby="settings-advanced-h">
       <header className="settings-section-header">
-        <h2 id="settings-advanced-h">高级</h2>
-        <p>
-          应用更新、本地存储位置、原始协议日志保留策略、诊断信息与维护操作。
-        </p>
+        <h2 id="settings-advanced-h">{t("settings.advanced.title")}</h2>
+        <p>{t("settings.advanced.subtitle")}</p>
       </header>
 
       <div className="settings-group">
@@ -249,17 +268,18 @@ export function AdvancedSection() {
               className="settings-row-label"
               htmlFor="setting-auto-check-updates"
             >
-              启动时自动检查更新
+              {t("settings.advanced.autoUpdates")}
             </label>
             <span className="settings-row-desc">
-              当前版本：v{currentVersion}
-              。开启后启动应用时自动静默检查新版本，手动检查不受影响。
+              {t("settings.advanced.autoUpdatesDesc", {
+                version: currentVersion,
+              })}
             </span>
           </div>
           <div className="settings-row-control settings-inline-actions">
             <Switch
               id="setting-auto-check-updates"
-              aria-label="启动时自动检查更新"
+              aria-label={t("settings.advanced.autoUpdates")}
               checked={settings.autoCheckUpdates}
               onCheckedChange={(checked) =>
                 void save({ autoCheckUpdates: checked }).catch(reportError)
@@ -278,7 +298,9 @@ export function AdvancedSection() {
                 className={checkingUpdate ? "settings-spin" : undefined}
                 aria-hidden="true"
               />
-              {checkingUpdate ? "检查中…" : "检查更新"}
+              {checkingUpdate
+                ? t("settings.advanced.checking")
+                : t("settings.advanced.checkUpdates")}
             </Button>
           </div>
         </div>
@@ -287,10 +309,11 @@ export function AdvancedSection() {
       <div className="settings-group">
         <div className="settings-row settings-row--stacked">
           <div className="settings-row-info">
-            <span className="settings-row-label">数据目录</span>
+            <span className="settings-row-label">
+              {t("settings.advanced.dataDir")}
+            </span>
             <span className="settings-row-desc">
-              保存 SQLite 数据库（braid.db）与应用及原始协议日志，不含任何 Agent
-              凭据。
+              {t("settings.advanced.dataDirDesc")}
             </span>
           </div>
           <div className="settings-path-bar">
@@ -299,22 +322,22 @@ export function AdvancedSection() {
             </code>
             <div className="settings-path-actions">
               <Button
-                aria-label="复制数据目录路径"
+                aria-label={t("settings.advanced.copyDataDirAria")}
                 onClick={() => void handleCopyPath()}
               >
                 <Copy size={13} aria-hidden="true" />
-                复制路径
+                {t("common.copyPath")}
               </Button>
               <Button onClick={() => void handleOpenDir("data")}>
                 <FolderOpen size={13} aria-hidden="true" />
-                打开目录
+                {t("settings.advanced.openDir")}
               </Button>
               <Button
                 variant="ghost"
                 onClick={() => void handleOpenDir("logs")}
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                日志目录
+                {t("settings.advanced.logsDir")}
               </Button>
             </div>
           </div>
@@ -326,20 +349,18 @@ export function AdvancedSection() {
               className="settings-row-label"
               htmlFor="setting-worktree-root"
             >
-              Worktree 根目录
+              {t("settings.advanced.worktreeRoot")}
             </label>
             <span className="settings-row-desc">
-              自定义新建隔离 Worktree 的存放目录（留空使用平台默认路径；若设置了
-              BRAID_WORKTREE_DIR 环境变量则以环境变量优先）。仅作用于之后新建的
-              Worktree，已有任务目录不受影响。
+              {t("settings.advanced.worktreeRootDesc")}
             </span>
           </div>
           <div className="settings-worktree-root-bar">
             <Input
               id="setting-worktree-root"
-              aria-label="Worktree 根目录"
+              aria-label={t("settings.advanced.worktreeRoot")}
               className="settings-worktree-root-input"
-              placeholder="留空使用默认路径（如 %LOCALAPPDATA%\Braid\worktrees）"
+              placeholder={t("settings.advanced.worktreeRootPlaceholder")}
               value={worktreeRootDraft}
               disabled={savingWorktreeRoot}
               onChange={(event) => {
@@ -359,14 +380,14 @@ export function AdvancedSection() {
                 onClick={() => void handlePickWorktreeRoot()}
               >
                 <FolderOpen size={13} aria-hidden="true" />
-                选择目录
+                {t("settings.advanced.chooseDir")}
               </Button>
               <Button
                 variant="primary"
                 disabled={savingWorktreeRoot || !worktreeRootChanged}
                 onClick={() => void saveWorktreeRoot(worktreeRootDraft)}
               >
-                保存
+                {t("common.save")}
               </Button>
               <Button
                 variant="ghost"
@@ -377,7 +398,7 @@ export function AdvancedSection() {
                 onClick={() => void saveWorktreeRoot(null)}
               >
                 <RotateCcw size={13} aria-hidden="true" />
-                恢复默认
+                {t("common.restoreDefault")}
               </Button>
             </div>
           </div>
@@ -394,11 +415,10 @@ export function AdvancedSection() {
               className="settings-row-label"
               htmlFor="setting-log-retention"
             >
-              原始协议日志保留天数
+              {t("settings.advanced.logRetention")}
             </label>
             <span className="settings-row-desc">
-              控制 logs/raw/*.jsonl 的自动清理周期，设为 0
-              表示永久保留（不自动删除）。
+              {t("settings.advanced.logRetentionDesc")}
             </span>
           </div>
           <div className="settings-retention-controls">
@@ -433,7 +453,9 @@ export function AdvancedSection() {
                   }
                 }}
               />
-              <span className="settings-unit">天</span>
+              <span className="settings-unit">
+                {t("settings.advanced.unitDays")}
+              </span>
             </div>
             <div className="settings-preset-list">
               {retentionPresets.map((days) => (
@@ -447,7 +469,9 @@ export function AdvancedSection() {
                   className="settings-preset-btn"
                   onClick={() => updateRetention(days)}
                 >
-                  {days === 0 ? "不自动清理" : `${days} 天`}
+                  {days === 0
+                    ? t("settings.advanced.retentionNever")
+                    : t("settings.advanced.retentionDays", { days })}
                 </Button>
               ))}
             </div>
@@ -458,10 +482,11 @@ export function AdvancedSection() {
       <div className="settings-group">
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">导出诊断包</span>
+            <span className="settings-row-label">
+              {t("settings.advanced.exportDiagnostics")}
+            </span>
             <span className="settings-row-desc">
-              导出包含设置、Provider
-              状态与日志路径的脱敏诊断报告（不含任何凭据或环境变量值）。
+              {t("settings.advanced.exportDiagnosticsDesc")}
             </span>
           </div>
           <div className="settings-row-control">
@@ -470,17 +495,20 @@ export function AdvancedSection() {
               onClick={() => void handleExportDiagnostics()}
             >
               <FileArchive size={13} aria-hidden="true" />
-              {exporting ? "导出中…" : "导出诊断包"}
+              {exporting
+                ? t("settings.advanced.exporting")
+                : t("settings.advanced.exportDiagnostics")}
             </Button>
           </div>
         </div>
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">清理孤立 Worktree</span>
+            <span className="settings-row-label">
+              {t("settings.advanced.pruneWorktrees")}
+            </span>
             <span className="settings-row-desc">
-              清理托管目录下不再被任何任务引用的孤立 worktree 目录，并整理本地
-              Git 仓库元数据。
+              {t("settings.advanced.pruneWorktreesDesc")}
             </span>
           </div>
           <div className="settings-row-control">
@@ -489,22 +517,26 @@ export function AdvancedSection() {
               onClick={() => void handleCleanWorktrees()}
             >
               <Trash2 size={13} aria-hidden="true" />
-              {pruningWorktrees ? "清理中…" : "清理 worktree"}
+              {pruningWorktrees
+                ? t("settings.advanced.pruning")
+                : t("settings.advanced.pruneButton")}
             </Button>
           </div>
         </div>
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">首次启动引导</span>
+            <span className="settings-row-label">
+              {t("settings.advanced.onboarding")}
+            </span>
             <span className="settings-row-desc">
-              重新检查本地 Agent CLI、工作区与默认偏好设置。
+              {t("settings.advanced.onboardingDesc")}
             </span>
           </div>
           <div className="settings-row-control settings-inline-actions">
             <Button onClick={() => setView("onboarding")}>
               <Sparkles size={13} aria-hidden="true" />
-              打开引导
+              {t("settings.advanced.openOnboarding")}
             </Button>
             {isMockApi && (
               <Button
@@ -512,7 +544,7 @@ export function AdvancedSection() {
                 onClick={() => void handleResetOnboarding()}
               >
                 <RotateCcw size={13} aria-hidden="true" />
-                重置并进入
+                {t("settings.advanced.resetOnboarding")}
               </Button>
             )}
           </div>

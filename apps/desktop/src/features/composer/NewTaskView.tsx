@@ -10,6 +10,7 @@ import {
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
 import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -83,6 +84,7 @@ function recordNewTaskHistory(
 
 /** Codex-style minimalist New Chat view supporting both project-free and project-bound sessions. */
 export function NewTaskView() {
+  const t = useT();
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const setActiveWorkspace = useWorkspacesStore(
     (state) => state.setActiveWorkspace,
@@ -239,7 +241,9 @@ export function NewTaskView() {
       )
         ui.selectTask(task.id);
     } catch (failure) {
-      setError(`无法创建任务。${promptError(failure)}`);
+      setError(
+        t("composer.newTask.createError", { error: promptError(failure) }),
+      );
     } finally {
       creating.current = false;
       setPending(false);
@@ -253,17 +257,19 @@ export function NewTaskView() {
 
   return (
     <section className="new-task-view" aria-labelledby="new-task-heading">
-      <h1 id="new-task-heading">要做点什么？</h1>
+      <h1 id="new-task-heading">{t("composer.newTask.heading")}</h1>
       <div className="new-task-input">
         <PromptEditor
           kind="new"
-          label="描述任务"
+          label={t("composer.newTask.label")}
           placeholder={
             workspace
-              ? `在 ${workspace.name} 中工作，@ 引用文件，/ 使用命令`
-              : "输入任何问题，/ 使用命令"
+              ? t("composer.newTask.placeholderWorkspace", {
+                  name: workspace.name,
+                })
+              : t("composer.newTask.placeholderScratch")
           }
-          submitLabel="创建并打开任务"
+          submitLabel={t("composer.newTask.submitLabel")}
           sending={pending}
           workspaceId={workspace?.id ?? null}
           imageSupport={provider?.capabilities.images === true}
@@ -284,7 +290,7 @@ export function NewTaskView() {
                     type="button"
                     className="prompt-ghost-trigger prompt-policy-label"
                     data-policy={policy}
-                    aria-label="审批策略"
+                    aria-label={t("compare.launcher.approvalLabel")}
                     disabled={pending}
                   >
                     {policy === "fullAuto" && (
@@ -295,7 +301,7 @@ export function NewTaskView() {
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="start" side="top" sideOffset={8}>
                   <DropdownMenu.Label className="ui-menu-label">
-                    审批策略
+                    {t("compare.launcher.approvalLabel")}
                   </DropdownMenu.Label>
                   {approvalOptions.map((option) => (
                     <DropdownMenu.Item
@@ -306,7 +312,11 @@ export function NewTaskView() {
                     >
                       <span>{option.label}</span>
                       {option.value === policy && (
-                        <Check size={14} className="prompt-menu-check" />
+                        <Check
+                          size={14}
+                          className="prompt-menu-check"
+                          aria-hidden="true"
+                        />
                       )}
                     </DropdownMenu.Item>
                   ))}
@@ -318,7 +328,7 @@ export function NewTaskView() {
                   <button
                     type="button"
                     className="prompt-ghost-trigger prompt-project-trigger"
-                    aria-label="选择项目"
+                    aria-label={t("composer.newTask.selectProject")}
                     disabled={pending}
                   >
                     {sshHostId ? (
@@ -328,7 +338,11 @@ export function NewTaskView() {
                     ) : (
                       <MessageSquare size={13} aria-hidden="true" />
                     )}
-                    <span>{workspace ? workspace.name : "无项目"}</span>
+                    <span>
+                      {workspace
+                        ? workspace.name
+                        : t("composer.newTask.noProject")}
+                    </span>
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="start" side="top" sideOffset={8}>
@@ -336,17 +350,21 @@ export function NewTaskView() {
                     className="ui-menu-item"
                     onSelect={() => selectProject(null)}
                   >
-                    <MessageSquare size={14} />
-                    <span>无项目（自由聊天）</span>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>{t("composer.newTask.noProjectFree")}</span>
                     {workspace === null && (
-                      <Check size={14} className="prompt-menu-check" />
+                      <Check
+                        size={14}
+                        className="prompt-menu-check"
+                        aria-hidden="true"
+                      />
                     )}
                   </DropdownMenu.Item>
                   {selectableWorkspaces.length > 0 && (
                     <>
                       <DropdownMenu.Separator className="ui-menu-separator" />
                       <DropdownMenu.Label className="ui-menu-label">
-                        项目目录
+                        {t("compare.launcher.projectDirs")}
                       </DropdownMenu.Label>
                       {selectableWorkspaces.map((ws) => (
                         <DropdownMenu.Item
@@ -356,13 +374,17 @@ export function NewTaskView() {
                           onSelect={() => selectProject(ws.id)}
                         >
                           {ws.sshHostId ? (
-                            <Server size={14} />
+                            <Server size={14} aria-hidden="true" />
                           ) : (
-                            <Folder size={14} />
+                            <Folder size={14} aria-hidden="true" />
                           )}
                           <span>{ws.name}</span>
                           {workspace?.id === ws.id && (
-                            <Check size={14} className="prompt-menu-check" />
+                            <Check
+                              size={14}
+                              className="prompt-menu-check"
+                              aria-hidden="true"
+                            />
                           )}
                         </DropdownMenu.Item>
                       ))}
@@ -375,8 +397,8 @@ export function NewTaskView() {
                       void addWorkspace().catch(reportError);
                     }}
                   >
-                    <FolderPlus size={14} />
-                    添加项目目录…
+                    <FolderPlus size={14} aria-hidden="true" />
+                    {t("titlebar.file.addProject")}
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
@@ -393,12 +415,12 @@ export function NewTaskView() {
 
               {worktreeEnabled && workspace?.isGit && (
                 <Tooltip
-                  content="为新任务创建独立 Git Worktree。使用左侧分支选择器指定基线分支。"
+                  content={t("composer.newTask.worktreeTooltip")}
                   side="top"
                 >
                   <div className="prompt-worktree">
                     <Switch
-                      aria-label="独立 worktree"
+                      aria-label={t("composer.newTask.worktreeAria")}
                       checked={worktree}
                       onCheckedChange={(checked) => {
                         if (workspace) {
@@ -429,7 +451,7 @@ export function NewTaskView() {
                 disabled={pending}
                 allowProviderSwitch
                 canSwitchModel
-                triggerAriaLabel="选择 Provider 与模型"
+                triggerAriaLabel={t("composer.newTask.pickerAria")}
                 onSelectProvider={handleSelectProvider}
                 onSelectModel={(nextModel) => setModelId(nextModel.id)}
                 onSelectEffort={setEffort}
@@ -438,9 +460,9 @@ export function NewTaskView() {
           }
         />
         <div className="new-task-shortcuts">
-          <span>{enterLabel} 发送</span>
+          <span>{t("composer.newTask.shortcutSend", { key: enterLabel })}</span>
           <span>·</span>
-          <span>Ctrl+Enter 创建并继续新建</span>
+          <span>{t("composer.newTask.shortcutKeepOpen")}</span>
           <span>·</span>
           <button
             type="button"
@@ -454,19 +476,19 @@ export function NewTaskView() {
             }
           >
             <Columns2 size={13} aria-hidden="true" />
-            <span>多 Agent 对比</span>
+            <span>{t("nav.compareFull")}</span>
           </button>
         </div>
         {(pending || error || !provider || modelListFailed) && (
           <div className="prompt-feedback" role="status">
             {pending
-              ? "正在创建会话…"
+              ? t("composer.newTask.creating")
               : error ||
                 (!provider
                   ? sshHostId
-                    ? "此 SSH 主机暂无可用 Agent，请在设置中检查连接与登录状态。"
-                    : "当前没有可用的 Provider。"
-                  : "无法加载模型列表，创建时将使用默认模型。")}
+                    ? t("compare.launcher.noSshAgents")
+                    : t("composer.newTask.noProvider")
+                  : t("composer.newTask.modelsLoadFailed"))}
           </div>
         )}
       </div>

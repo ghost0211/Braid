@@ -8,6 +8,8 @@ import {
   Pin,
   PinOff,
   Trash2,
+  Triangle,
+  X,
 } from "lucide-react";
 import { type MouseEvent, useLayoutEffect, useRef, useState } from "react";
 import { openInEditor, reportError } from "../../app/actions";
@@ -20,6 +22,7 @@ import {
   Input,
   taskStatusLabels,
 } from "../../components/ui";
+import { t, useT } from "../../i18n";
 import { useTasksStore } from "../../stores/tasks";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { type BulkMenuAction, hasSelectionModifier } from "./multi-select";
@@ -61,7 +64,7 @@ function activeStatusIndicator(task: Task): {
     return { kind: "failed", label: taskStatusLabels.failed };
   }
   if (task.status === "idle" && task.unread) {
-    return { kind: "unread", label: "未读完成" };
+    return { kind: "unread", label: t("status.task.unread") };
   }
   return null;
 }
@@ -81,6 +84,7 @@ export function TaskRow({
   bulkActions?: readonly BulkMenuAction[];
   now?: number;
 }) {
+  const tr = useT();
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const [title, setTitle] = useState(task.title);
   const [busy, setBusy] = useState(false);
@@ -110,8 +114,10 @@ export function TaskRow({
     }
   }
 
-  const pinLabel = task.pinned ? "取消置顶" : "置顶";
-  const archiveLabel = task.archived ? "取消归档" : "归档";
+  const pinLabel = task.pinned ? tr("common.unpin") : tr("common.pin");
+  const archiveLabel = task.archived
+    ? tr("common.unarchive")
+    : tr("common.archive");
   const PinIcon = task.pinned ? PinOff : Pin;
   const ArchiveIcon = task.archived ? ArchiveRestore : Archive;
   const togglePin = () => {
@@ -122,7 +128,7 @@ export function TaskRow({
   };
   const actions = [
     {
-      label: "重命名",
+      label: tr("common.rename"),
       icon: Pencil,
       run: () => {
         setTitle(task.title);
@@ -134,7 +140,7 @@ export function TaskRow({
     ...(!isScratch
       ? [
           {
-            label: "在编辑器打开",
+            label: tr("common.openInEditor"),
             icon: ExternalLink,
             run: () => {
               void openInEditor(task).catch(reportError);
@@ -143,7 +149,7 @@ export function TaskRow({
         ]
       : []),
     {
-      label: "删除",
+      label: tr("common.delete"),
       icon: Trash2,
       run: () => setDialog("delete"),
       danger: true,
@@ -181,7 +187,7 @@ export function TaskRow({
               <input
                 ref={inlineInput}
                 className="task-row-title-input"
-                aria-label="会话标题"
+                aria-label={tr("sidebar.task.titleAria")}
                 value={inlineTitle}
                 onChange={(event) => setInlineTitle(event.currentTarget.value)}
                 onBlur={(event) =>
@@ -221,7 +227,17 @@ export function TaskRow({
                     role="img"
                     aria-label={indicator.label}
                   >
-                    <span aria-hidden="true" />
+                    {indicator.kind === "awaitingApproval" ? (
+                      <Triangle
+                        size={9}
+                        fill="currentColor"
+                        aria-hidden="true"
+                      />
+                    ) : indicator.kind === "failed" ? (
+                      <X size={10} strokeWidth={2.5} aria-hidden="true" />
+                    ) : (
+                      <span aria-hidden="true" />
+                    )}
                   </span>
                 )}
                 <span className="task-row-title">{task.title}</span>
@@ -230,8 +246,8 @@ export function TaskRow({
             <div className="task-row-actions">
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
-                  <IconButton label="更多任务操作">
-                    <Ellipsis size={15} />
+                  <IconButton label={tr("sidebar.task.moreActions")}>
+                    <Ellipsis size={15} aria-hidden="true" />
                   </IconButton>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
@@ -242,7 +258,7 @@ export function TaskRow({
                       data-danger={danger}
                       onSelect={run}
                     >
-                      <Icon size={14} />
+                      <Icon size={14} aria-hidden="true" />
                       {label}
                     </DropdownMenu.Item>
                   ))}
@@ -262,7 +278,7 @@ export function TaskRow({
                 data-danger={danger}
                 onSelect={run}
               >
-                <Icon size={14} />
+                <Icon size={14} aria-hidden="true" />
                 {label}
               </ContextMenu.Item>
             ))
@@ -277,12 +293,14 @@ export function TaskRow({
       >
         <Dialog.Content>
           <Dialog.Title>
-            {dialog === "rename" ? "重命名任务" : "删除任务"}
+            {dialog === "rename"
+              ? tr("sidebar.task.renameTitle")
+              : tr("sidebar.task.deleteTitle")}
           </Dialog.Title>
           <Dialog.Description>
             {dialog === "rename"
-              ? "为此任务输入新标题。"
-              : `确定删除“${task.title}”？此操作无法撤销。`}
+              ? tr("sidebar.task.renameDesc")
+              : tr("sidebar.task.deleteDesc", { title: task.title })}
           </Dialog.Description>
           <form
             onSubmit={(event) => {
@@ -292,7 +310,7 @@ export function TaskRow({
           >
             {dialog === "rename" && (
               <Input
-                aria-label="任务标题"
+                aria-label={tr("sidebar.task.inputAria")}
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 required
@@ -300,14 +318,14 @@ export function TaskRow({
             )}
             <div className="dialog-actions">
               <Dialog.Close asChild>
-                <Button disabled={busy}>取消</Button>
+                <Button disabled={busy}>{tr("common.cancel")}</Button>
               </Dialog.Close>
               <Button
                 type="submit"
                 variant={dialog === "delete" ? "danger" : "primary"}
                 disabled={busy || (dialog === "rename" && !title.trim())}
               >
-                {dialog === "rename" ? "保存" : "删除"}
+                {dialog === "rename" ? tr("common.save") : tr("common.delete")}
               </Button>
             </div>
           </form>

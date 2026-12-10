@@ -15,6 +15,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
 import { useSchedulesStore } from "../../stores/schedules";
 import { useSettingsStore } from "../../stores/settings";
@@ -60,6 +61,7 @@ export function ScheduleFormDialog() {
 
 /** Codex-style create/edit modal for scheduled tasks with collapsible advanced controls. */
 function ScheduleFormDialogInner() {
+  const t = useT();
   const open = useUiStore((state) => state.scheduleDialogOpen);
   const initial = useUiStore((state) => state.scheduleDialogInitial);
   const closeDialog = useUiStore((state) => state.closeScheduleDialog);
@@ -230,7 +232,7 @@ function ScheduleFormDialogInner() {
     if (repeatKind === "once") {
       const ts = new Date(runAtLocal).getTime();
       if (!Number.isFinite(ts)) {
-        setError("请选择有效的运行日期与时间");
+        setError(t("schedules.form.invalidDateTime"));
         return;
       }
       parsedRunAt = ts;
@@ -265,7 +267,7 @@ function ScheduleFormDialogInner() {
           notifyMode,
           newChatEachRun,
         });
-        toast("已保存定时任务");
+        toast(t("schedules.savedToast"));
         closeDialog();
       } else {
         const created = await createSchedule({
@@ -286,7 +288,7 @@ function ScheduleFormDialogInner() {
           notifyMode,
           newChatEachRun,
         });
-        toast("已创建定时任务");
+        toast(t("schedules.createdToast"));
         closeDialog();
         openSchedules(created.id);
       }
@@ -318,10 +320,17 @@ function ScheduleFormDialogInner() {
       >
         <div className="schedule-dialog-head">
           <Dialog.Title asChild>
-            <h2>{isEditing ? "编辑定时任务" : "设置定时任务"}</h2>
+            <h2>
+              {isEditing
+                ? t("schedules.form.editTitle")
+                : t("schedules.form.createTitle")}
+            </h2>
           </Dialog.Title>
-          <IconButton label="关闭弹窗" onClick={closeDialog}>
-            <X size={15} />
+          <IconButton
+            label={t("schedules.form.closeAria")}
+            onClick={closeDialog}
+          >
+            <X size={15} aria-hidden="true" />
           </IconButton>
         </div>
 
@@ -332,8 +341,8 @@ function ScheduleFormDialogInner() {
           <div className="schedule-dialog-body">
             <Input
               className="schedule-dialog-title-input"
-              aria-label="任务名称"
-              placeholder="任务名称（留空自动生成）"
+              aria-label={t("schedules.form.nameAria")}
+              placeholder={t("schedules.form.namePlaceholder")}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
             />
@@ -341,8 +350,8 @@ function ScheduleFormDialogInner() {
             <Textarea
               ref={promptRef}
               className="schedule-dialog-prompt"
-              aria-label="任务说明"
-              placeholder="说明…"
+              aria-label={t("schedules.form.promptAria")}
+              placeholder={t("schedules.form.promptPlaceholder")}
               rows={3}
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
@@ -354,7 +363,7 @@ function ScheduleFormDialogInner() {
                   htmlFor="schedule-field-workspace"
                   className="schedule-form-label"
                 >
-                  <span>项目</span>
+                  <span>{t("sidebar.projects")}</span>
                 </label>
                 <select
                   id="schedule-field-workspace"
@@ -364,7 +373,7 @@ function ScheduleFormDialogInner() {
                     handleWorkspaceChange(event.target.value)
                   }
                 >
-                  <option value="">自由会话（无项目）</option>
+                  <option value="">{t("schedules.form.freeChatOption")}</option>
                   {activeWorkspaces.map((ws) => {
                     const hostName = ws.sshHostId
                       ? (hosts.find((h) => h.id === ws.sshHostId)?.name ??
@@ -384,7 +393,7 @@ function ScheduleFormDialogInner() {
                   htmlFor="schedule-field-repeat"
                   className="schedule-form-label"
                 >
-                  <span>重复</span>
+                  <span>{t("schedules.form.repeat")}</span>
                 </label>
                 <select
                   id="schedule-field-repeat"
@@ -404,10 +413,12 @@ function ScheduleFormDialogInner() {
 
               {repeatKind === "weekly" && (
                 <div className="schedule-form-row schedule-form-row--stack">
-                  <span className="schedule-form-label">星期</span>
+                  <span className="schedule-form-label">
+                    {t("schedules.form.weekday")}
+                  </span>
                   <fieldset
                     className="schedule-weekday-pills"
-                    aria-label="重复星期"
+                    aria-label={t("schedules.form.weekdayAria")}
                   >
                     {weekdayOptions.map((day) => {
                       const selected = daysOfWeek.includes(day.value);
@@ -435,8 +446,10 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-interval"
                     className="schedule-form-label"
                   >
-                    <span>运行间隔</span>
-                    <span className="schedule-form-hint">最小 5 分钟</span>
+                    <span>{t("schedules.form.interval")}</span>
+                    <span className="schedule-form-hint">
+                      {t("schedules.form.intervalMinHint")}
+                    </span>
                   </label>
                   <div className="schedule-form-inline">
                     <input
@@ -450,7 +463,9 @@ function ScheduleFormDialogInner() {
                         setIntervalMinutes(Number(event.target.value))
                       }
                     />
-                    <span className="schedule-form-hint">分钟</span>
+                    <span className="schedule-form-hint">
+                      {t("settings.general.unitMinutes")}
+                    </span>
                   </div>
                 </div>
               ) : repeatKind === "once" ? (
@@ -459,9 +474,9 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-run-at"
                     className="schedule-form-label"
                   >
-                    <span>运行时间</span>
+                    <span>{t("schedules.form.runAt")}</span>
                     <span className="schedule-form-hint">
-                      本地时间 ({timezoneLabel})
+                      {t("schedules.form.localTime", { tz: timezoneLabel })}
                     </span>
                   </label>
                   <input
@@ -478,9 +493,9 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-time"
                     className="schedule-form-label"
                   >
-                    <span>时间</span>
+                    <span>{t("schedules.form.time")}</span>
                     <span className="schedule-form-hint">
-                      本地时间 ({timezoneLabel})
+                      {t("schedules.form.localTime", { tz: timezoneLabel })}
                     </span>
                   </label>
                   <input
@@ -500,7 +515,7 @@ function ScheduleFormDialogInner() {
               aria-expanded={advancedOpen}
               onClick={() => setAdvancedOpen((prev) => !prev)}
             >
-              <span>高级</span>
+              <span>{t("schedules.form.advanced")}</span>
               {advancedOpen ? (
                 <ChevronUp size={15} aria-hidden="true" />
               ) : (
@@ -512,10 +527,10 @@ function ScheduleFormDialogInner() {
               <div className="schedule-advanced-panel">
                 <div className="schedule-capsule-row">
                   <span className="schedule-form-label">
-                    在此电脑上运行（启用）
+                    {t("schedules.form.runOnThisPc")}
                   </span>
                   <Switch
-                    aria-label="在此电脑上运行（启用）"
+                    aria-label={t("schedules.form.runOnThisPc")}
                     checked={enabled}
                     onCheckedChange={setEnabled}
                   />
@@ -526,7 +541,7 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-notify"
                     className="schedule-form-label"
                   >
-                    通知
+                    {t("schedules.form.notify")}
                   </label>
                   <select
                     id="schedule-field-notify"
@@ -546,10 +561,10 @@ function ScheduleFormDialogInner() {
 
                 <div className="schedule-capsule-row">
                   <span className="schedule-form-label">
-                    每次运行都开启新聊天
+                    {t("schedules.form.newChatEachRun")}
                   </span>
                   <Switch
-                    aria-label="每次运行都开启新聊天"
+                    aria-label={t("schedules.form.newChatEachRun")}
                     checked={newChatEachRun}
                     onCheckedChange={setNewChatEachRun}
                   />
@@ -570,11 +585,13 @@ function ScheduleFormDialogInner() {
                       handleProviderChange(event.target.value)
                     }
                   >
-                    <option value="">自动默认</option>
+                    <option value="">{t("schedules.form.autoDefault")}</option>
                     {compatibleProviders.map((item) => (
                       <option key={item.id} value={item.id}>
                         {providerLabel(item)}
-                        {item.status !== "ready" ? "（未就绪）" : ""}
+                        {item.status !== "ready"
+                          ? t("schedules.form.notReadySuffix")
+                          : ""}
                       </option>
                     ))}
                   </select>
@@ -585,7 +602,7 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-model"
                     className="schedule-form-label"
                   >
-                    模型
+                    {t("composer.modelPicker.model")}
                   </label>
                   <select
                     id="schedule-field-model"
@@ -593,7 +610,9 @@ function ScheduleFormDialogInner() {
                     value={model}
                     onChange={(event) => handleModelChange(event.target.value)}
                   >
-                    <option value="">默认模型</option>
+                    <option value="">
+                      {t("compare.launcher.defaultModel")}
+                    </option>
                     {models.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.displayName}
@@ -607,7 +626,7 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-effort"
                     className="schedule-form-label"
                   >
-                    思考强度
+                    {t("schedules.form.effort")}
                   </label>
                   <select
                     id="schedule-field-effort"
@@ -617,7 +636,7 @@ function ScheduleFormDialogInner() {
                       setEffort((event.target.value || "") as Effort | "")
                     }
                   >
-                    <option value="">默认</option>
+                    <option value="">{t("common.default")}</option>
                     {availableEfforts.map((level) => (
                       <option key={level} value={level}>
                         {effortLabels[level]}
@@ -631,7 +650,7 @@ function ScheduleFormDialogInner() {
                     htmlFor="schedule-field-approval"
                     className="schedule-form-label"
                   >
-                    审批策略
+                    {t("compare.launcher.approvalLabel")}
                   </label>
                   <select
                     id="schedule-field-approval"
@@ -660,14 +679,18 @@ function ScheduleFormDialogInner() {
 
           <div className="dialog-actions schedule-dialog-footer">
             <Button variant="ghost" onClick={closeDialog}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               type="submit"
               variant="primary"
               disabled={!prompt.trim() || pending}
             >
-              {pending ? "保存中…" : isEditing ? "保存" : "创建"}
+              {pending
+                ? t("common.saving")
+                : isEditing
+                  ? t("common.save")
+                  : t("schedules.form.create")}
             </Button>
           </div>
         </form>

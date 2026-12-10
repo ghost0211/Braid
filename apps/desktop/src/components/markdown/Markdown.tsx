@@ -15,6 +15,7 @@ import ReactMarkdown, {
   defaultUrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { t, useT } from "../../i18n";
 import { IconButton, Skeleton, toast } from "../ui";
 import { highlightCode, type MarkdownTheme } from "./highlight";
 import "./markdown.css";
@@ -54,12 +55,12 @@ function nodeText(node: ReactNode): string {
     .join("");
 }
 
-async function copyText(text: string, label = "已复制") {
+async function copyText(text: string, label = t("common.copied")) {
   try {
     await navigator.clipboard.writeText(text);
     toast(label);
   } catch {
-    toast("复制失败，请检查剪贴板权限", "error");
+    toast(t("common.copyFailed"), "error");
   }
 }
 
@@ -70,6 +71,7 @@ function CodeBlock({
   code: string;
   language: string | null;
 }) {
+  const tr = useT();
   const theme = useDocumentTheme();
   const [expanded, setExpanded] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
@@ -127,7 +129,7 @@ function CodeBlock({
         <span>{language ?? "text"}</span>
         <span className="md-code-actions">
           <IconButton
-            label="复制代码"
+            label={tr("md.copyCode")}
             onClick={() => {
               setCopying(true);
               void copyText(code).finally(() => {
@@ -135,7 +137,11 @@ function CodeBlock({
               });
             }}
           >
-            {copying ? <Check size={14} /> : <Copy size={14} />}
+            {copying ? (
+              <Check size={14} aria-hidden="true" />
+            ) : (
+              <Copy size={14} aria-hidden="true" />
+            )}
           </IconButton>
         </span>
       </div>
@@ -158,8 +164,10 @@ function CodeBlock({
           aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
         >
-          <ChevronDown size={14} />
-          {expanded ? "收起代码" : `展开全部 ${lineCount} 行`}
+          <ChevronDown size={14} aria-hidden="true" />
+          {expanded
+            ? tr("md.collapseCode")
+            : tr("md.expandAllLines", { count: lineCount })}
         </button>
       )}
     </div>
@@ -167,6 +175,7 @@ function CodeBlock({
 }
 
 function MermaidBlock({ code, theme }: { code: string; theme: MarkdownTheme }) {
+  const tr = useT();
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -200,9 +209,9 @@ function MermaidBlock({ code, theme }: { code: string; theme: MarkdownTheme }) {
   if (error) {
     return (
       <div className="md-mermaid-error">
-        <span>Mermaid 渲染失败</span>
+        <span>{tr("md.mermaidFailed")}</span>
         <details>
-          <summary>查看源码</summary>
+          <summary>{tr("md.viewSource")}</summary>
           <pre>{code}</pre>
           <p>{error}</p>
         </details>
@@ -216,7 +225,7 @@ function MermaidBlock({ code, theme }: { code: string; theme: MarkdownTheme }) {
         <img
           className="md-mermaid"
           src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`}
-          alt="Mermaid 图表"
+          alt={tr("md.mermaidAlt")}
         />
       ) : (
         <div className="md-mermaid-loading">
@@ -224,7 +233,8 @@ function MermaidBlock({ code, theme }: { code: string; theme: MarkdownTheme }) {
           <Skeleton />
           <Skeleton />
           <span>
-            <LoaderCircle size={14} /> 正在渲染图表…
+            <LoaderCircle size={14} aria-hidden="true" />{" "}
+            {tr("md.renderingDiagram")}
           </span>
         </div>
       )}
@@ -285,11 +295,12 @@ function PathButton({
   onOpen: (path: string) => void;
   onOpenExternal?: (path: string) => void;
 }) {
+  const tr = useT();
   return (
     <button
       type="button"
       className={className}
-      title={`${path}（Ctrl+点击在编辑器中打开）`}
+      title={tr("md.ctrlClickEditor", { path })}
       onClick={(event) => {
         if ((event.ctrlKey || event.metaKey) && onOpenExternal)
           onOpenExternal(path);

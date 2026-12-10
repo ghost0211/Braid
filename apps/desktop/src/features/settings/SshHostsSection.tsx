@@ -8,6 +8,7 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ulid } from "ulid";
 import { reportError } from "../../app/actions";
 import { Button, Dialog, Input, Switch } from "../../components/ui";
+import { type MessageKey, t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -30,46 +31,67 @@ function newHost(): SshHostConfig {
   };
 }
 
-const optionalFields = [
-  { key: "user", label: "用户名", hint: "使用 SSH 配置中的用户" },
+const optionalFields: readonly {
+  key:
+    | "user"
+    | "identityFile"
+    | "defaultRemoteRoot"
+    | "agyCommand"
+    | "codexCommand";
+  labelKey: MessageKey;
+  hintKey?: MessageKey;
+  hint?: string;
+}[] = [
+  {
+    key: "user",
+    labelKey: "settings.ssh.user",
+    hintKey: "settings.ssh.userHint",
+  },
   {
     key: "identityFile",
-    label: "本机私钥文件路径",
-    hint: "使用 OpenSSH 默认认证",
+    labelKey: "settings.ssh.identityFile",
+    hintKey: "settings.ssh.identityFileHint",
   },
   {
     key: "defaultRemoteRoot",
-    label: "默认远端目录",
+    labelKey: "settings.ssh.defaultRemoteRoot",
     hint: "/home/dev/projects",
   },
-  { key: "agyCommand", label: "远端 agy 命令", hint: "agy" },
-  { key: "codexCommand", label: "远端 codex 命令", hint: "codex" },
-] as const;
+  { key: "agyCommand", labelKey: "settings.ssh.agyCommand", hint: "agy" },
+  { key: "codexCommand", labelKey: "settings.ssh.codexCommand", hint: "codex" },
+];
 
 function ConnectionResult({ result }: { result: SshTestResult }) {
+  const tr = useT();
   return (
     <div className="ssh-result" data-ready={result.reachable} role="status">
       <strong>
-        {result.reachable ? <CheckCircle2 size={15} /> : <XCircle size={15} />}
-        {result.reachable ? "SSH 连接成功" : "SSH 连接失败"}
+        {result.reachable ? (
+          <CheckCircle2 size={15} aria-hidden="true" />
+        ) : (
+          <XCircle size={15} aria-hidden="true" />
+        )}
+        {result.reachable
+          ? tr("settings.ssh.connected")
+          : tr("settings.ssh.failed")}
       </strong>
       {result.reachable ? (
         <dl className="ssh-facts">
           {[
-            ["系统", result.os],
-            ["主目录", result.remoteHome],
+            [tr("settings.ssh.fact.os"), result.os],
+            [tr("settings.ssh.fact.home"), result.remoteHome],
             ["Git", result.gitVersion],
             ["Antigravity", result.agyVersion],
             ["Codex", result.codexVersion],
           ].map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
-              <dd>{value ?? "未检测到"}</dd>
+              <dd>{value ?? tr("common.notDetected")}</dd>
             </div>
           ))}
         </dl>
       ) : (
-        <p>{result.error ?? "请检查主机配置后重试。"}</p>
+        <p>{result.error ?? tr("settings.ssh.failedDefault")}</p>
       )}
     </div>
   );
@@ -82,6 +104,7 @@ function HostEditor({
   initial: SshHostConfig | null;
   close: () => void;
 }) {
+  const tr = useT();
   const [draft, setDraft] = useState(() => initial ?? newHost());
   const [aliases, setAliases] = useState<string[]>([]);
   const [pending, setPending] = useState<"test" | "save">();
@@ -146,16 +169,13 @@ function HostEditor({
     >
       <Dialog.Content className="ssh-dialog">
         <Dialog.Title>
-          {initial ? "编辑 SSH 主机" : "添加 SSH 主机"}
+          {initial ? tr("settings.ssh.editTitle") : tr("settings.ssh.addTitle")}
         </Dialog.Title>
-        <Dialog.Description>
-          使用本机 OpenSSH 的 Host 别名或填写连接地址。Agent
-          命令可指定远端绝对路径。
-        </Dialog.Description>
+        <Dialog.Description>{tr("settings.ssh.dialogDesc")}</Dialog.Description>
         <form className="ssh-form" onSubmit={(event) => void submit(event)}>
           {aliases.length > 0 && (
             <label className="ssh-field ssh-wide">
-              OpenSSH Host 别名
+              {tr("settings.ssh.alias")}
               <select
                 value={aliases.includes(draft.host) ? draft.host : ""}
                 disabled={Boolean(pending)}
@@ -167,7 +187,7 @@ function HostEditor({
                     });
                 }}
               >
-                <option value="">手动填写主机</option>
+                <option value="">{tr("settings.ssh.manualHost")}</option>
                 {aliases.map((alias) => (
                   <option key={alias}>{alias}</option>
                 ))}
@@ -175,7 +195,7 @@ function HostEditor({
             </label>
           )}
           <label className="ssh-field" htmlFor="ssh-host-name">
-            展示名称
+            {tr("settings.ssh.displayName")}
             <Input
               id="ssh-host-name"
               value={draft.name}
@@ -185,39 +205,39 @@ function HostEditor({
             />
           </label>
           <label className="ssh-field" htmlFor="ssh-host-address">
-            SSH 主机
+            {tr("settings.ssh.host")}
             <Input
               id="ssh-host-address"
               required
               value={draft.host}
-              placeholder="Host 别名或主机名"
+              placeholder={tr("settings.ssh.hostPlaceholder")}
               autoComplete="off"
               disabled={Boolean(pending)}
               onChange={(event) => update({ host: event.target.value })}
             />
           </label>
           <label className="ssh-field" htmlFor="ssh-host-port">
-            端口
+            {tr("settings.ssh.port")}
             <Input
               id="ssh-host-port"
               type="number"
               min={1}
               max={65535}
               value={draft.port ?? ""}
-              placeholder="使用 OpenSSH 配置"
+              placeholder={tr("settings.ssh.portPlaceholder")}
               disabled={Boolean(pending)}
               onChange={(event) =>
                 update({ port: event.target.valueAsNumber || null })
               }
             />
           </label>
-          {optionalFields.map(({ key, label, hint }) => (
+          {optionalFields.map(({ key, labelKey, hintKey, hint }) => (
             <label className="ssh-field" key={key} htmlFor={`ssh-host-${key}`}>
-              {label}
+              {tr(labelKey)}
               <Input
                 id={`ssh-host-${key}`}
                 value={draft[key] ?? ""}
-                placeholder={hint}
+                placeholder={hintKey ? tr(hintKey) : hint}
                 disabled={Boolean(pending)}
                 autoComplete="off"
                 onChange={(event) =>
@@ -237,12 +257,14 @@ function HostEditor({
               disabled={!draft.host.trim() || Boolean(pending)}
               onClick={() => void test()}
             >
-              {pending === "test" ? "正在连接…" : "测试连接"}
+              {pending === "test"
+                ? tr("settings.ssh.testing")
+                : tr("settings.ssh.testConnection")}
             </Button>
             <div>
               <Dialog.Close asChild>
                 <Button type="button" disabled={Boolean(pending)}>
-                  取消
+                  {tr("common.cancel")}
                 </Button>
               </Dialog.Close>
               <Button
@@ -250,7 +272,9 @@ function HostEditor({
                 variant="primary"
                 disabled={!draft.host.trim() || Boolean(pending)}
               >
-                {pending === "save" ? "正在保存…" : "保存主机"}
+                {pending === "save"
+                  ? tr("settings.ssh.savingHost")
+                  : tr("settings.ssh.saveHost")}
               </Button>
             </div>
           </div>
@@ -279,7 +303,7 @@ function fallbackRemoteProvider(
       plan: false,
       usage: false,
     },
-    statusDetail: host.enabled ? null : "已停用",
+    statusDetail: host.enabled ? null : t("status.provider.disabled"),
   };
 }
 
@@ -297,6 +321,7 @@ function HostCard({
   host: SshHostConfig;
   edit: () => void;
 }) {
+  const tr = useT();
   const providers = useProvidersStore((state) => state.providers);
   const updatingProviders = useProvidersStore(
     (state) => state.updatingProviders,
@@ -367,7 +392,7 @@ function HostCard({
     <article
       className="provider-card ssh-host-card"
       data-host-enabled={host.enabled}
-      aria-label={`${host.name} SSH 主机`}
+      aria-label={tr("settings.ssh.hostCardAria", { name: host.name })}
     >
       <div className="provider-card-header ssh-host-header">
         <div className="provider-card-identity">
@@ -380,7 +405,7 @@ function HostCard({
           </span>
           {!host.enabled && (
             <span className="provider-status-badge" data-status="disabled">
-              主机已停用
+              {tr("status.provider.hostDisabled")}
             </span>
           )}
         </div>
@@ -389,10 +414,12 @@ function HostCard({
             className="provider-enable-control"
             htmlFor={`ssh-enabled-${host.id}`}
           >
-            启用
+            {tr("common.enable")}
             <Switch
               id={`ssh-enabled-${host.id}`}
-              aria-label={`启用 SSH 主机 ${host.name}`}
+              aria-label={tr("settings.ssh.enableHostAria", {
+                name: host.name,
+              })}
               checked={host.enabled}
               disabled={busy || updatingAgent}
               onCheckedChange={(enabled) =>
@@ -430,17 +457,17 @@ function HostCard({
               })
             }
           >
-            测试连接
+            {tr("settings.ssh.testConnection")}
           </Button>
           <Button type="button" disabled={busy || updatingAgent} onClick={edit}>
-            编辑
+            {tr("common.edit")}
           </Button>
           <Button
             type="button"
             disabled={busy || updatingAgent}
             onClick={() => setConfirming(true)}
           >
-            删除
+            {tr("common.delete")}
           </Button>
         </div>
       </div>
@@ -475,20 +502,22 @@ function HostCard({
         }}
       >
         <Dialog.Content className="ssh-dialog">
-          <Dialog.Title>移除 {host.name}？</Dialog.Title>
+          <Dialog.Title>
+            {tr("settings.ssh.removeTitle", { name: host.name })}
+          </Dialog.Title>
           <Dialog.Description>
-            此主机上的项目和任务记录会保留，移除后无法连接这些项目。
+            {tr("settings.ssh.removeDesc")}
           </Dialog.Description>
           <div className="ssh-dialog-actions">
             <Dialog.Close asChild>
-              <Button disabled={busy}>取消</Button>
+              <Button disabled={busy}>{tr("common.cancel")}</Button>
             </Dialog.Close>
             <Button
               variant="primary"
               disabled={busy || updatingAgent}
               onClick={() => void run(() => remove(host.id))}
             >
-              移除主机
+              {tr("settings.ssh.removeConfirm")}
             </Button>
           </div>
         </Dialog.Content>
@@ -498,22 +527,23 @@ function HostCard({
 }
 
 export function SshHostsSection({ onProbe, probingIds }: ProbeControls) {
+  const tr = useT();
   const hosts = useSshHostsStore((state) => state.hosts);
   const [editing, setEditing] = useState<SshHostConfig | null>();
   return (
     <section className="ssh-hosts-section" aria-labelledby="ssh-hosts-heading">
       <header className="settings-section-header settings-section-header--row">
         <div>
-          <h2 id="ssh-hosts-heading">SSH 远程主机与 Agent</h2>
-          <p>连接 Linux 或 macOS 开发机上的 Antigravity 与 Codex。</p>
+          <h2 id="ssh-hosts-heading">{tr("settings.ssh.heading")}</h2>
+          <p>{tr("settings.ssh.subtitle")}</p>
         </div>
         <Button onClick={() => setEditing(null)}>
-          <Plus size={14} aria-hidden="true" /> 添加 SSH 主机
+          <Plus size={14} aria-hidden="true" /> {tr("settings.ssh.add")}
         </Button>
       </header>
       <div className="provider-card-list">
         {hosts.length === 0 && (
-          <p className="settings-row-desc">尚未添加 SSH 主机。</p>
+          <p className="settings-row-desc">{tr("settings.ssh.empty")}</p>
         )}
         {hosts.map((host) => (
           <HostCard

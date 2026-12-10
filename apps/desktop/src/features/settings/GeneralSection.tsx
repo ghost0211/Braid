@@ -3,6 +3,12 @@ import { ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
+import {
+  type Locale,
+  type MessageKey,
+  normalizeLocale,
+  useT,
+} from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import {
@@ -19,39 +25,53 @@ const allEfforts = Object.keys(effortLabels) as Effort[];
 
 const approvalOptions: readonly {
   value: ApprovalPolicy;
-  label: string;
-  description: string;
+  labelKey: MessageKey;
+  descKey: MessageKey;
 }[] = [
   {
     value: "ask",
-    label: "每次询问",
-    description: "执行命令或敏感操作时弹出审批卡片，由你逐次确认。",
+    labelKey: "approval.policy.ask",
+    descKey: "approval.policy.askDesc",
   },
   {
     value: "autoEdit",
-    label: "自动接受编辑",
-    description: "工作区内文件编辑自动通过，执行外部命令仍需审批。",
+    labelKey: "approval.policy.autoEdit",
+    descKey: "approval.policy.autoEditDesc",
   },
   {
     value: "fullAuto",
-    label: "全自动",
-    description: "自动通过全部权限请求并在独立进程运行，存在高风险。",
+    labelKey: "approval.policy.fullAuto",
+    descKey: "approval.policy.fullAutoDesc",
   },
 ];
 
 const mergeStrategyOptions: readonly {
   value: MergeStrategy;
-  label: string;
+  labelKey: MessageKey;
 }[] = [
-  { value: "noFf", label: "保留分支历史（--no-ff）" },
-  { value: "squash", label: "压缩为单个提交（--squash）" },
+  { value: "noFf", labelKey: "settings.general.mergeNoFf" },
+  { value: "squash", labelKey: "settings.general.mergeSquash" },
 ];
 
-const editorPresets: readonly { label: string; value: string | null }[] = [
-  { label: "系统默认", value: null },
-  { label: "VS Code", value: "code" },
-  { label: "Antigravity", value: "antigravity" },
-  { label: "Cursor", value: "cursor" },
+const editorPresets: readonly {
+  id: string;
+  labelKey?: MessageKey;
+  label?: string;
+  value: string | null;
+}[] = [
+  {
+    id: "system",
+    labelKey: "settings.general.editorSystemDefault",
+    value: null,
+  },
+  { id: "vscode", label: "VS Code", value: "code" },
+  { id: "antigravity", label: "Antigravity", value: "antigravity" },
+  { id: "cursor", label: "Cursor", value: "cursor" },
+];
+
+const localeOptions: readonly { value: Locale; labelKey: MessageKey }[] = [
+  { value: "zh-CN", labelKey: "common.language.zhCN" },
+  { value: "en", labelKey: "common.language.en" },
 ];
 
 function clampInt(value: number, min: number, max: number): number {
@@ -60,6 +80,7 @@ function clampInt(value: number, min: number, max: number): number {
 
 /** General preferences section backed by useSettingsStore. */
 export function GeneralSection() {
+  const t = useT();
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
   const providers = useProvidersStore((state) => state.providers);
@@ -90,13 +111,16 @@ export function GeneralSection() {
   };
 
   const providerOptions: { value: string; label: string }[] = [
-    { value: AUTO_PROVIDER_VALUE, label: "自动选择（首个可用）" },
+    { value: AUTO_PROVIDER_VALUE, label: t("settings.general.autoProvider") },
     ...providers.map((provider) => ({
       value: provider.id,
       label:
         provider.status === "ready"
           ? provider.displayName || provider.id
-          : `${provider.displayName || provider.id}（${providerStatusLabels[provider.status]}）`,
+          : t("settings.general.providerWithStatus", {
+              name: provider.displayName || provider.id,
+              status: providerStatusLabels[provider.status],
+            }),
     })),
   ];
 
@@ -115,18 +139,24 @@ export function GeneralSection() {
     : null;
   const defaultModel = models.find(({ id }) => id === defaultModelId);
   const modelOptions = [
-    { value: FOLLOW_DEFAULT_VALUE, label: "跟随 Agent 默认" },
+    {
+      value: FOLLOW_DEFAULT_VALUE,
+      label: t("settings.general.followAgentDefault"),
+    },
     ...models.map(({ id, displayName }) => ({ value: id, label: displayName })),
   ];
   if (defaultModelId && !defaultModel) {
     modelOptions.push({
       value: defaultModelId,
-      label: `${defaultModelId}（当前不可用）`,
+      label: t("settings.general.modelUnavailable", { id: defaultModelId }),
     });
   }
 
   const effortOptions = [
-    { value: FOLLOW_DEFAULT_VALUE, label: "跟随模型默认" },
+    {
+      value: FOLLOW_DEFAULT_VALUE,
+      label: t("settings.general.followModelDefault"),
+    },
     ...(defaultModel?.efforts ?? allEfforts).map((effort) => ({
       value: effort,
       label: effortLabels[effort],
@@ -140,22 +170,26 @@ export function GeneralSection() {
   return (
     <section className="settings-section" aria-labelledby="settings-general-h">
       <header className="settings-section-header">
-        <h2 id="settings-general-h">通用</h2>
-        <p>配置新建会话、审批策略、Worktree 默认行为与资源回收参数。</p>
+        <h2 id="settings-general-h">{t("settings.general.title")}</h2>
+        <p>{t("settings.general.subtitle")}</p>
       </header>
 
       <fieldset className="settings-group">
-        <legend className="settings-row-label">新建会话默认配置</legend>
+        <legend className="settings-row-label">
+          {t("settings.general.defaultsLegend")}
+        </legend>
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">默认 Agent</span>
+            <span className="settings-row-label">
+              {t("settings.general.defaultAgent")}
+            </span>
             <span className="settings-row-desc">
-              新建会话时使用，项目可指定自己的默认 Agent。
+              {t("settings.general.defaultAgentDesc")}
             </span>
           </div>
           <div className="settings-row-control">
             <Select
-              label="默认 Agent"
+              label={t("settings.general.defaultAgent")}
               value={settings.defaultProvider ?? AUTO_PROVIDER_VALUE}
               options={providerOptions}
               onValueChange={(value) =>
@@ -170,16 +204,18 @@ export function GeneralSection() {
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">默认模型</span>
+            <span className="settings-row-label">
+              {t("settings.general.defaultModel")}
+            </span>
             {!settings.defaultProvider && (
               <span className="settings-row-desc">
-                选择具体默认 Agent 后可指定默认模型
+                {t("settings.general.defaultModelHint")}
               </span>
             )}
           </div>
           <div className="settings-row-control">
             <Select
-              label="默认模型"
+              label={t("settings.general.defaultModel")}
               value={defaultModelId ?? FOLLOW_DEFAULT_VALUE}
               options={modelOptions}
               disabled={!settings.defaultProvider}
@@ -201,16 +237,18 @@ export function GeneralSection() {
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">默认思考档位</span>
+            <span className="settings-row-label">
+              {t("settings.general.defaultEffort")}
+            </span>
             {effortDisabled && (
               <span className="settings-row-desc">
-                当前所选模型不支持调整思考档位
+                {t("settings.general.defaultEffortUnsupported")}
               </span>
             )}
           </div>
           <div className="settings-row-control">
             <Select
-              label="默认思考档位"
+              label={t("settings.general.defaultEffort")}
               value={defaultEffort ?? FOLLOW_DEFAULT_VALUE}
               options={effortOptions}
               disabled={effortDisabled}
@@ -228,15 +266,17 @@ export function GeneralSection() {
       <div className="settings-group">
         <div className="settings-row settings-row--stacked">
           <div className="settings-row-info">
-            <span className="settings-row-label">默认审批策略</span>
+            <span className="settings-row-label">
+              {t("settings.general.defaultApproval")}
+            </span>
             <span className="settings-row-desc">
-              新任务的默认权限处理方式，可在单个任务内随时调整。
+              {t("settings.general.defaultApprovalDesc")}
             </span>
           </div>
           <div
             className="settings-segmented"
             role="radiogroup"
-            aria-label="默认审批策略"
+            aria-label={t("settings.general.defaultApproval")}
           >
             {approvalOptions.map((option) => {
               const active = settings.defaultApprovalPolicy === option.value;
@@ -257,9 +297,11 @@ export function GeneralSection() {
                       commit({ defaultApprovalPolicy: option.value })
                     }
                   />
-                  <span className="settings-segment-title">{option.label}</span>
+                  <span className="settings-segment-title">
+                    {t(option.labelKey)}
+                  </span>
                   <span className="settings-segment-desc">
-                    {option.description}
+                    {t(option.descKey)}
                   </span>
                 </label>
               );
@@ -268,10 +310,7 @@ export function GeneralSection() {
           {settings.defaultApprovalPolicy === "fullAuto" && (
             <div className="settings-danger-banner" role="alert">
               <ShieldAlert size={15} aria-hidden="true" />
-              <span>
-                全自动模式已启用：新任务将自动批准命令与文件改动，请确保仅在可信仓库或独立
-                worktree 中使用。
-              </span>
+              <span>{t("settings.general.fullAutoAlert")}</span>
             </div>
           )}
         </div>
@@ -279,18 +318,18 @@ export function GeneralSection() {
         <div className="settings-row">
           <div className="settings-row-info">
             <label className="settings-row-label" htmlFor="setting-enter-send">
-              按 Enter 发送消息
+              {t("settings.general.enterToSend")}
             </label>
             <span className="settings-row-desc">
               {settings.enterToSend
-                ? "当前：Enter 发送，Shift+Enter 换行。"
-                : "当前：Ctrl+Enter 发送，Enter 换行。"}
+                ? t("settings.general.enterToSendOn")
+                : t("settings.general.enterToSendOff")}
             </span>
           </div>
           <div className="settings-row-control">
             <Switch
               id="setting-enter-send"
-              aria-label="按 Enter 发送消息"
+              aria-label={t("settings.general.enterToSend")}
               checked={settings.enterToSend}
               onCheckedChange={(checked) => commit({ enterToSend: checked })}
             />
@@ -305,17 +344,16 @@ export function GeneralSection() {
               className="settings-row-label"
               htmlFor="setting-default-use-worktree"
             >
-              新建 Git 任务默认启用 Worktree
+              {t("settings.general.defaultUseWorktree")}
             </label>
             <span className="settings-row-desc">
-              开启后，在新建聊天页选择 Git 项目工作区时默认打开隔离 Worktree
-              开关。
+              {t("settings.general.defaultUseWorktreeDesc")}
             </span>
           </div>
           <div className="settings-row-control">
             <Switch
               id="setting-default-use-worktree"
-              aria-label="新建 Git 任务默认启用 Worktree"
+              aria-label={t("settings.general.defaultUseWorktree")}
               checked={settings.defaultUseWorktree}
               onCheckedChange={(checked) =>
                 commit({ defaultUseWorktree: checked })
@@ -326,16 +364,21 @@ export function GeneralSection() {
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">Worktree 默认合并策略</span>
+            <span className="settings-row-label">
+              {t("settings.general.defaultMergeStrategy")}
+            </span>
             <span className="settings-row-desc">
-              控制打开 Worktree 合并弹窗时的默认合并策略，合并前仍可临时切换。
+              {t("settings.general.defaultMergeStrategyDesc")}
             </span>
           </div>
           <div className="settings-row-control">
             <Select
-              label="Worktree 默认合并策略"
+              label={t("settings.general.defaultMergeStrategy")}
               value={settings.defaultMergeStrategy}
-              options={[...mergeStrategyOptions]}
+              options={mergeStrategyOptions.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
               onValueChange={(value) =>
                 commit({ defaultMergeStrategy: value as MergeStrategy })
               }
@@ -347,18 +390,20 @@ export function GeneralSection() {
       <div className="settings-group">
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">关闭主窗口时</span>
+            <span className="settings-row-label">
+              {t("settings.general.closeWindow")}
+            </span>
             <span className="settings-row-desc">
-              关闭到 Windows 系统托盘可让任务在后台继续运行。
+              {t("settings.general.closeWindowDesc")}
             </span>
           </div>
           <div className="settings-row-control">
             <Select
-              label="关闭主窗口时"
+              label={t("settings.general.closeWindow")}
               value={settings.closeToTray ? "tray" : "exit"}
               options={[
-                { value: "tray", label: "最小化到系统托盘（默认）" },
-                { value: "exit", label: "退出应用" },
+                { value: "tray", label: t("settings.general.closeToTray") },
+                { value: "exit", label: t("settings.general.closeToExit") },
               ]}
               onValueChange={(value) =>
                 commit({ closeToTray: value === "tray" })
@@ -373,16 +418,16 @@ export function GeneralSection() {
               className="settings-row-label"
               htmlFor="setting-external-editor"
             >
-              外部编辑器命令
+              {t("settings.general.externalEditor")}
             </label>
             <span className="settings-row-desc">
-              点击“在编辑器中打开”时执行的命令或可执行文件路径，留空跟随系统默认。
+              {t("settings.general.externalEditorDesc")}
             </span>
           </div>
           <div className="settings-editor-field">
             <Input
               id="setting-external-editor"
-              placeholder="例如 code、antigravity 或完整可执行路径"
+              placeholder={t("settings.general.externalEditorPlaceholder")}
               value={editorDraft}
               onChange={(event) => {
                 const next = event.target.value;
@@ -394,9 +439,12 @@ export function GeneralSection() {
               {editorPresets.map((preset) => {
                 const active =
                   (settings.externalEditor ?? null) === preset.value;
+                const label = preset.labelKey
+                  ? t(preset.labelKey)
+                  : (preset.label ?? "");
                 return (
                   <Button
-                    key={preset.label}
+                    key={preset.id}
                     variant={active ? "primary" : "default"}
                     className="settings-preset-btn"
                     onClick={() => {
@@ -404,7 +452,7 @@ export function GeneralSection() {
                       commit({ externalEditor: preset.value });
                     }}
                   >
-                    {preset.label}
+                    {label}
                   </Button>
                 );
               })}
@@ -418,19 +466,18 @@ export function GeneralSection() {
               className="settings-row-label"
               htmlFor="setting-max-concurrent"
             >
-              并发任务上限
+              {t("settings.general.maxConcurrent")}
             </label>
             <span
               className="settings-row-desc"
               id="setting-max-concurrent-desc"
             >
-              同时处于运行状态的任务最大数量（0–20），设为 0
-              表示不限制并发，超出后新任务自动排队。
+              {t("settings.general.maxConcurrentDesc")}
             </span>
           </div>
           <div className="settings-row-control settings-stepper">
             <Button
-              aria-label="减少并发任务上限"
+              aria-label={t("settings.general.decreaseConcurrent")}
               disabled={settings.maxConcurrentTasks <= 0}
               onClick={() =>
                 commit({
@@ -473,7 +520,7 @@ export function GeneralSection() {
               }}
             />
             <Button
-              aria-label="增加并发任务上限"
+              aria-label={t("settings.general.increaseConcurrent")}
               disabled={settings.maxConcurrentTasks >= 20}
               onClick={() =>
                 commit({
@@ -496,10 +543,10 @@ export function GeneralSection() {
               className="settings-row-label"
               htmlFor="setting-idle-reclaim"
             >
-              空闲回收时间（分钟）
+              {t("settings.general.idleReclaim")}
             </label>
             <span className="settings-row-desc">
-              任务空闲超过该时长后回收底层 Agent 进程，设为 0 表示不自动回收。
+              {t("settings.general.idleReclaimDesc")}
             </span>
           </div>
           <div className="settings-row-control settings-unit-input">
@@ -529,21 +576,33 @@ export function GeneralSection() {
                 }
               }}
             />
-            <span className="settings-unit">分钟</span>
+            <span className="settings-unit">
+              {t("settings.general.unitMinutes")}
+            </span>
           </div>
         </div>
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">界面语言</span>
+            <span className="settings-row-label">
+              {t("settings.general.locale")}
+            </span>
             <span className="settings-row-desc">
-              多语言切换计划于 M4 支持。
+              {t("settings.general.localeDesc")}
             </span>
           </div>
           <div className="settings-row-control">
-            <span className="settings-readonly-value">
-              简体中文 ({settings.locale})
-            </span>
+            <Select
+              label={t("settings.general.locale")}
+              value={normalizeLocale(settings.locale)}
+              options={localeOptions.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
+              onValueChange={(value) =>
+                commit({ locale: normalizeLocale(value) })
+              }
+            />
           </div>
         </div>
       </div>

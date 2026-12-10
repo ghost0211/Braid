@@ -27,6 +27,7 @@ import {
   Textarea,
   Tooltip,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
 import {
   isScratchWorkspace,
@@ -85,6 +86,7 @@ export function ImageAttachmentPreview({
   image: PreviewImage;
   name: string;
 }) {
+  const t = useT();
   const src = `data:${image.mimeType};base64,${image.dataBase64}`;
   return (
     <Dialog.Root>
@@ -92,7 +94,7 @@ export function ImageAttachmentPreview({
         <button
           type="button"
           className="prompt-image-thumbnail"
-          aria-label={`预览图片 ${name}`}
+          aria-label={t("composer.editor.previewImageAria", { name })}
           title={name}
         >
           <img src={src} alt="" />
@@ -138,6 +140,7 @@ export function PromptEditor({
   onSubmit,
   onStop,
 }: PromptEditorProps) {
+  const t = useT();
   const enterToSend = useSettingsStore((state) => state.settings.enterToSend);
   const editor = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -186,7 +189,7 @@ export function PromptEditor({
   const incompatibleImages = !imageSupport && draft.images.length > 0;
   const feedback =
     notice ||
-    (incompatibleImages ? "当前 Provider 不支持图片，请移除图片附件。" : "");
+    (incompatibleImages ? t("composer.editor.imagesUnsupported") : "");
 
   const resetHistoryNav = () => {
     historyNav.current = { index: null, stash: "" };
@@ -243,7 +246,9 @@ export function PromptEditor({
       );
       setNotice("");
     } catch (failure) {
-      setNotice(`无法添加文件。${promptError(failure)}`);
+      setNotice(
+        t("composer.editor.addFileFailed", { error: promptError(failure) }),
+      );
     } finally {
       pendingFiles.current -= 1;
       setFileCount(pendingFiles.current);
@@ -260,13 +265,14 @@ export function PromptEditor({
           return readNativeAttachment(file, imageSupport, attachmentRoot);
         if (!file.type.startsWith("image/")) {
           if (isScratch || !workspaceId) {
-            throw new Error("请通过「添加文件附件」选择本地文件。");
+            throw new Error(t("composer.editor.pickLocalFileHint"));
           }
           return {
             file: fileAttachment(await droppedFilePath(workspaceId, file)),
           };
         }
-        if (!imageSupport) throw new Error("当前 Provider 不支持图片附件。");
+        if (!imageSupport)
+          throw new Error(t("composer.editor.imagesUnsupportedShort"));
         return { image: await readImage(file) };
       }),
     );
@@ -524,9 +530,9 @@ export function PromptEditor({
         <div className="prompt-attachments">
           {draft.files?.map(({ id, path, name }) => (
             <Chip key={id} className="prompt-attachment" title={path}>
-              <FileIcon size={12} /> <span>{name}</span>
+              <FileIcon size={12} aria-hidden="true" /> <span>{name}</span>
               <IconButton
-                label={`移除文件 ${name}`}
+                label={t("composer.editor.removeFileAria", { name })}
                 disabled={readOnly}
                 onClick={() =>
                   update((current) => ({
@@ -535,7 +541,7 @@ export function PromptEditor({
                   }))
                 }
               >
-                <X size={12} />
+                <X size={12} aria-hidden="true" />
               </IconButton>
             </Chip>
           ))}
@@ -544,7 +550,9 @@ export function PromptEditor({
               <ImageAttachmentPreview image={image} name={image.name} />
               <IconButton
                 className="prompt-image-remove"
-                label={`移除图片 ${image.name}`}
+                label={t("composer.editor.removeImageAria", {
+                  name: image.name,
+                })}
                 disabled={readOnly}
                 onClick={() => {
                   setNotice("");
@@ -554,7 +562,7 @@ export function PromptEditor({
                   }));
                 }}
               >
-                <X size={12} />
+                <X size={12} aria-hidden="true" />
               </IconButton>
             </div>
           ))}
@@ -605,7 +613,7 @@ export function PromptEditor({
       />
       {(feedback || fileCount > 0) && (
         <div className="prompt-feedback" role="status" id={noticeId}>
-          {feedback || "正在读取附件…"}
+          {feedback || t("composer.editor.readingAttachments")}
         </div>
       )}
       <div className="prompt-toolbar">
@@ -622,15 +630,15 @@ export function PromptEditor({
             }}
           />
           <DropdownMenu.Root>
-            <Tooltip content="添加附件或 @ 引用文件" side="top">
+            <Tooltip content={t("composer.editor.attachTooltip")} side="top">
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
                   className="prompt-plus-btn"
-                  aria-label="添加附件或引用文件"
+                  aria-label={t("composer.editor.attachAria")}
                   disabled={readOnly}
                 >
-                  <Plus size={16} />
+                  <Plus size={16} aria-hidden="true" />
                 </button>
               </DropdownMenu.Trigger>
             </Tooltip>
@@ -639,26 +647,26 @@ export function PromptEditor({
                 className="ui-menu-item"
                 onSelect={() => {
                   if (imageSupport) picker.current?.click();
-                  else setNotice("当前 Provider 不支持图片附件。");
+                  else setNotice(t("composer.editor.imagesUnsupportedShort"));
                 }}
               >
-                <Image size={14} />
-                添加图片附件
+                <Image size={14} aria-hidden="true" />
+                {t("composer.editor.addImage")}
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 className="ui-menu-item"
                 onSelect={() => void addPickedFiles()}
               >
-                <FileIcon size={14} />
-                添加文件附件
+                <FileIcon size={14} aria-hidden="true" />
+                {t("composer.editor.addFile")}
               </DropdownMenu.Item>
               {!isScratch && (
                 <DropdownMenu.Item
                   className="ui-menu-item"
                   onSelect={insertFileTrigger}
                 >
-                  <AtSign size={14} />
-                  引用工作区文件 (@)
+                  <AtSign size={14} aria-hidden="true" />
+                  {t("composer.editor.refWorkspaceFile")}
                 </DropdownMenu.Item>
               )}
             </DropdownMenu.Content>
@@ -669,15 +677,15 @@ export function PromptEditor({
         <div className="prompt-toolbar-right">
           {rightControls}
           {onStop ? (
-            <Tooltip content="停止运行" side="top">
+            <Tooltip content={t("composer.editor.stopRunning")} side="top">
               <button
                 type="button"
                 className="prompt-send-btn prompt-send-btn--stop"
-                aria-label="停止"
+                aria-label={t("common.stop")}
                 data-braid-stop=""
                 onClick={onStop}
               >
-                <Square size={11} fill="currentColor" />
+                <Square size={11} fill="currentColor" aria-hidden="true" />
               </button>
             </Tooltip>
           ) : (
@@ -697,7 +705,7 @@ export function PromptEditor({
                     aria-hidden="true"
                   />
                 ) : (
-                  <ArrowUp size={15} strokeWidth={2.2} />
+                  <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />
                 )}
               </button>
             </Tooltip>
@@ -709,7 +717,11 @@ export function PromptEditor({
           <div
             id={listId}
             role="listbox"
-            aria-label={trigger?.kind === "file" ? "工作区文件" : "可用命令"}
+            aria-label={
+              trigger?.kind === "file"
+                ? t("composer.editor.workspaceFilesAria")
+                : t("composer.editor.commandsAria")
+            }
           >
             {options.map((option, index) => (
               <button
@@ -732,12 +744,12 @@ export function PromptEditor({
             <div className="prompt-suggestion-status" role="status">
               {effectivePending
                 ? trigger?.kind === "command"
-                  ? "正在加载命令…"
-                  : "搜索中…"
+                  ? t("composer.editor.loadingCommands")
+                  : t("composer.editor.searching")
                 : (error ??
                   (trigger?.kind === "file"
-                    ? "没有匹配的文件"
-                    : "没有匹配的命令"))}
+                    ? t("composer.editor.noMatchingFiles")
+                    : t("composer.editor.noMatchingCommands")))}
             </div>
           )}
         </div>

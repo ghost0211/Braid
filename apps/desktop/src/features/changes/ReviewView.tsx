@@ -30,6 +30,7 @@ import {
   StatusIcon,
   toast,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTurns } from "../../stores/transcript";
@@ -61,6 +62,7 @@ import {
 const REFRESH_THROTTLE_MS = 1000;
 
 function TaskReviewView({ task }: { task: Task }) {
+  const t = useT();
   const setView = useUiStore((s) => s.setView);
   const turns = useTurns(task.id);
   const [entryHint] = useState(() => consumeReviewEntryHint(task.id));
@@ -108,13 +110,13 @@ function TaskReviewView({ task }: { task: Task }) {
 
   const scopeOptions = useMemo(
     () => [
-      { value: "task", label: "整个任务" },
+      { value: "task", label: t("changes.scopeAll") },
       ...turns.map((turn, index) => ({
         value: turn.id,
-        label: `第 ${index + 1} 轮`,
+        label: t("changes.scopeTurn", { index: index + 1 }),
       })),
     ],
-    [turns],
+    [turns, t],
   );
 
   const activeScopeValue = scopeOptions.some((opt) => opt.value === scope)
@@ -419,16 +421,16 @@ function TaskReviewView({ task }: { task: Task }) {
     !forceLargeDiff;
 
   return (
-    <section className="review-view" aria-label="全屏改动审阅">
+    <section className="review-view" aria-label={t("review.aria")}>
       <header className="review-header">
         <div className="review-header-left">
           <Button
             className="review-back-btn"
             onClick={() => setView("main")}
-            aria-label="返回主界面"
+            aria-label={t("review.backToMain")}
           >
             <ArrowLeft size={13} aria-hidden="true" />
-            返回
+            {t("common.back")}
             <Kbd>Esc</Kbd>
           </Button>
           <StatusIcon status={task.status} unread={task.unread} />
@@ -439,81 +441,87 @@ function TaskReviewView({ task }: { task: Task }) {
 
         <div className="review-header-scope">
           <IconButton
-            label="上一个范围（[）"
+            label={t("review.prevScope")}
             className="review-scope-step"
             disabled={scopeIndex <= 0}
             onClick={() => stepScope(-1)}
           >
-            <ChevronLeft size={14} />
+            <ChevronLeft size={14} aria-hidden="true" />
           </IconButton>
           <Select
-            label="改动范围"
+            label={t("changes.scopeAria")}
             value={activeScopeValue}
             options={scopeOptions}
             onValueChange={setScope}
           />
           <IconButton
-            label="下一个范围（]）"
+            label={t("review.nextScope")}
             className="review-scope-step"
             disabled={scopeIndex < 0 || scopeIndex >= scopeOptions.length - 1}
             onClick={() => stepScope(1)}
           >
-            <ChevronRight size={14} />
+            <ChevronRight size={14} aria-hidden="true" />
           </IconButton>
         </div>
 
         <span className="review-header-summary">
-          <span>{totals.files} 个文件</span>
+          <span>{t("changes.filesCount", { count: totals.files })}</span>
           <span className="diff-add">+{totals.additions}</span>
           <span className="diff-del">−{totals.deletions}</span>
           {orderedFiles.length > 0 && selectedIndex >= 0 && (
-            <span className="review-header-pos" title="当前文件序号">
+            <span
+              className="review-header-pos"
+              title={t("review.currentFileIndex")}
+            >
               {selectedIndex + 1} / {orderedFiles.length}
             </span>
           )}
         </span>
 
         <div className="review-header-actions">
-          <fieldset className="changes-mode-toggle" aria-label="Diff 视图模式">
+          <fieldset
+            className="changes-mode-toggle"
+            aria-label={t("changes.diffModeAria")}
+          >
             <button
               type="button"
               aria-pressed={diffMode === "unified"}
               onClick={() => handleDiffModeChange("unified")}
             >
-              统一
+              {t("changes.modeUnified")}
             </button>
             <button
               type="button"
               aria-pressed={diffMode === "split"}
               onClick={() => handleDiffModeChange("split")}
             >
-              并排
+              {t("changes.modeSplit")}
             </button>
           </fieldset>
 
           <IconButton
-            label="在资源管理器中打开"
+            label={t("common.openInExplorer")}
             onClick={() => handleOpenFile("explorer")}
           >
-            <FolderSearch size={14} />
+            <FolderSearch size={14} aria-hidden="true" />
           </IconButton>
           <IconButton
-            label="在编辑器打开"
+            label={t("common.openInEditor")}
             onClick={() => handleOpenFile("editor")}
           >
-            <ArrowUpRight size={14} />
+            <ArrowUpRight size={14} aria-hidden="true" />
           </IconButton>
 
           <Button
             variant="danger"
             disabled={!selectedSummary || revertBlocked || listLoading}
-            title={disabledReason ?? "回滚此文件至任务开始前状态"}
+            title={disabledReason ?? t("review.revertTooltip")}
             onClick={() => {
               if (selectedSummary) setRevertTarget(selectedSummary);
             }}
           >
             <RotateCcw size={13} aria-hidden="true" />
-            回滚此文件
+            {t("changes.revertFile")}
           </Button>
         </div>
       </header>
@@ -522,23 +530,25 @@ function TaskReviewView({ task }: { task: Task }) {
         <div
           className="changes-loading"
           role="status"
-          aria-label="加载改动列表"
+          aria-label={t("changes.loadingList")}
         >
           <Skeleton />
           <Skeleton />
           <Skeleton />
         </div>
       ) : listError ? (
-        <EmptyState title="加载改动失败">
+        <EmptyState title={t("changes.loadFailed")}>
           <p>{listError}</p>
           <Button onClick={() => setRefreshTick((tick) => tick + 1)}>
             <RefreshCw size={13} aria-hidden="true" />
-            重试
+            {t("common.retry")}
           </Button>
         </EmptyState>
       ) : summaries.length === 0 ? (
-        <EmptyState title="暂无文件改动">
-          <Button onClick={() => setView("main")}>返回主界面</Button>
+        <EmptyState title={t("changes.empty")}>
+          <Button onClick={() => setView("main")}>
+            {t("review.backToMain")}
+          </Button>
         </EmptyState>
       ) : (
         <div className="review-body">
@@ -546,17 +556,21 @@ function TaskReviewView({ task }: { task: Task }) {
             id="braid-review-tree"
             className="review-tree-frame"
             style={{ width: treeWidth }}
-            aria-label="改动文件目录"
+            aria-label={t("review.treeAria")}
           >
             <div className="review-tree-toolbar">
-              <span>文件树（{orderedFiles.length}）</span>
+              <span>
+                {t("review.treeHeading", { count: orderedFiles.length })}
+              </span>
               {allDirIds.length > 0 && (
                 <Button
                   variant="ghost"
                   className="review-tree-toggle-all"
                   onClick={handleToggleAllDirs}
                 >
-                  {allDirsCollapsed ? "全部展开" : "全部折叠"}
+                  {allDirsCollapsed
+                    ? t("review.expandAll")
+                    : t("review.collapseAll")}
                 </Button>
               )}
             </div>
@@ -576,18 +590,18 @@ function TaskReviewView({ task }: { task: Task }) {
 
             <footer className="review-shortcuts-bar">
               <span className="review-shortcut-hint">
-                <Kbd>J</Kbd>/<Kbd>K</Kbd> 切文件
+                <Kbd>J</Kbd>/<Kbd>K</Kbd> {t("review.hintFiles")}
               </span>
               <span className="review-shortcut-hint">
-                <Kbd>[</Kbd>/<Kbd>]</Kbd> 切轮次
+                <Kbd>[</Kbd>/<Kbd>]</Kbd> {t("review.hintTurns")}
               </span>
               <span className="review-shortcut-hint">
-                <Kbd>Esc</Kbd> 返回
+                <Kbd>Esc</Kbd> {t("review.hintBack")}
               </span>
             </footer>
 
             <ResizablePanels
-              label="调整文件树宽度"
+              label={t("review.resizeTree")}
               controls="braid-review-tree"
               side="left"
               value={treeWidth}
@@ -623,7 +637,7 @@ function TaskReviewView({ task }: { task: Task }) {
                 {selectedSummary && (
                   <span className="changes-file-stats">
                     {selectedSummary.binary ? (
-                      <span>二进制</span>
+                      <span>{t("common.binary")}</span>
                     ) : (
                       <>
                         {selectedSummary.additions > 0 && (
@@ -642,21 +656,21 @@ function TaskReviewView({ task }: { task: Task }) {
                 )}
                 <div className="review-diff-nav">
                   <IconButton
-                    label="上一个文件（K）"
+                    label={t("review.prevFile")}
                     disabled={selectedIndex <= 0}
                     onClick={() => selectRelativeFile(-1)}
                   >
-                    <ChevronUp size={14} />
+                    <ChevronUp size={14} aria-hidden="true" />
                   </IconButton>
                   <IconButton
-                    label="下一个文件（J）"
+                    label={t("review.nextFile")}
                     disabled={
                       selectedIndex < 0 ||
                       selectedIndex >= orderedFiles.length - 1
                     }
                     onClick={() => selectRelativeFile(1)}
                   >
-                    <ChevronDown size={14} />
+                    <ChevronDown size={14} aria-hidden="true" />
                   </IconButton>
                 </div>
               </div>
@@ -667,7 +681,7 @@ function TaskReviewView({ task }: { task: Task }) {
                 <div
                   className="changes-loading"
                   role="status"
-                  aria-label="加载差异"
+                  aria-label={t("changes.loadingDiff")}
                 >
                   <Skeleton />
                   <Skeleton />
@@ -676,27 +690,27 @@ function TaskReviewView({ task }: { task: Task }) {
               ) : diffError ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
-                  <span>无法加载差异：{diffError}</span>
+                  <span>{t("changes.diffError", { error: diffError })}</span>
                 </div>
               ) : fileDiff?.binary || selectedSummary?.binary ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
-                  <span>二进制文件，暂不支持文本 Diff 预览</span>
+                  <span>{t("changes.binaryPreview")}</span>
                   <code>{selectedPath}</code>
                 </div>
               ) : showOversizedDegrade && fileDiff ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
                   <span>
-                    文件差异较大（共{" "}
-                    {Math.max(
-                      countLines(fileDiff.oldText),
-                      countLines(fileDiff.newText),
-                    )}{" "}
-                    行），已自动折叠以免卡顿
+                    {t("changes.oversizedDiff", {
+                      lines: Math.max(
+                        countLines(fileDiff.oldText),
+                        countLines(fileDiff.newText),
+                      ),
+                    })}
                   </span>
                   <Button onClick={() => setForceLargeDiff(true)}>
-                    仍然展开预览
+                    {t("changes.expandAnyway")}
                   </Button>
                 </div>
               ) : fileDiff ? (
@@ -725,6 +739,7 @@ function TaskReviewView({ task }: { task: Task }) {
 
 /** Full-screen diff review page with collapsible directory tree, keyboard navigation, and file revert. */
 export function ReviewView() {
+  const t = useT();
   const task = useSelectedTask();
   const setView = useUiStore((s) => s.setView);
 
@@ -754,22 +769,24 @@ export function ReviewView() {
 
   if (!task) {
     return (
-      <section className="review-view" aria-label="全屏改动审阅">
+      <section className="review-view" aria-label={t("review.aria")}>
         <header className="review-header">
           <div className="review-header-left">
             <Button
               className="review-back-btn"
               onClick={() => setView("main")}
-              aria-label="返回主界面"
+              aria-label={t("review.backToMain")}
             >
               <ArrowLeft size={13} aria-hidden="true" />
-              返回
+              {t("common.back")}
               <Kbd>Esc</Kbd>
             </Button>
           </div>
         </header>
-        <EmptyState title="未选择任务">
-          <Button onClick={() => setView("main")}>返回主界面</Button>
+        <EmptyState title={t("common.noTaskSelected")}>
+          <Button onClick={() => setView("main")}>
+            {t("review.backToMain")}
+          </Button>
         </EmptyState>
       </section>
     );

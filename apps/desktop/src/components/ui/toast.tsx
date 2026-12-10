@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect } from "react";
 import { create } from "zustand";
+import { useT } from "../../i18n";
 import { IconButton } from "./controls";
 
 type ToastMessage = {
@@ -29,6 +30,7 @@ function dismiss(id: number) {
 }
 
 function Toast({ id, message, tone }: ToastMessage) {
+  const t = useT();
   useEffect(() => {
     if (tone === "approval") return;
     const timer = window.setTimeout(() => dismiss(id), 4000);
@@ -41,8 +43,8 @@ function Toast({ id, message, tone }: ToastMessage) {
       data-tone={tone}
     >
       <span>{message}</span>
-      <IconButton label="关闭通知" onClick={() => dismiss(id)}>
-        <X size={14} />
+      <IconButton label={t("ui.toast.close")} onClick={() => dismiss(id)}>
+        <X size={14} aria-hidden="true" />
       </IconButton>
     </div>
   );

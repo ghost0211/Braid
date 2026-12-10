@@ -1,6 +1,7 @@
 import type { FileDiffSummary, Task } from "@braid/protocol-ts";
 import { useEffect, useState } from "react";
 import { Button, Dialog, toast } from "../../../components/ui";
+import { t, useT } from "../../../i18n";
 import { api } from "../../../lib/ipc";
 import {
   errorMessage,
@@ -20,15 +21,15 @@ export interface RevertConfirmDialogProps {
 
 function describeRevertImpact(target: FileDiffSummary): string {
   if (target.change === "added") {
-    return "确定回滚此新增文件？该文件将被直接删除，此操作无法撤销。";
+    return t("review.revert.descAdded");
   }
   if (target.change === "deleted") {
-    return "确定回滚此已删除文件？该文件将恢复到任务开始前的原始内容，此操作无法撤销。";
+    return t("review.revert.descDeleted");
   }
   if (target.change === "modified") {
-    return "确定回滚此文件的改动？该文件将恢复到任务开始前的原始内容，此操作无法撤销。";
+    return t("review.revert.descModified");
   }
-  return `确定回滚此重命名文件？将还原为 ${target.change.renamed.from} 并恢复任务开始前的原始内容，此操作无法撤销。`;
+  return t("review.revert.descRenamed", { from: target.change.renamed.from });
 }
 
 /** Confirmation dialog for reverting one file back to the task's initial baseline snapshot. */
@@ -39,6 +40,7 @@ export function RevertConfirmDialog({
   onClose,
   onReverted,
 }: RevertConfirmDialogProps) {
+  const tr = useT();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,13 +60,13 @@ export function RevertConfirmDialog({
     setError(null);
     try {
       await api.fileRevert(task.id, target.path);
-      toast(`已回滚 ${target.path}`);
+      toast(tr("review.revert.succeeded", { path: target.path }));
       onReverted(target.path);
       onClose();
     } catch (err) {
       const msg = errorMessage(err);
       setError(msg);
-      toast(`回滚失败：${msg}`, "error");
+      toast(tr("review.revert.failed", { error: msg }), "error");
     } finally {
       setBusy(false);
     }
@@ -83,7 +85,7 @@ export function RevertConfirmDialog({
       }}
     >
       <Dialog.Content>
-        <Dialog.Title>回滚文件改动</Dialog.Title>
+        <Dialog.Title>{tr("review.revert.title")}</Dialog.Title>
         <Dialog.Description>
           {target ? describeRevertImpact(target) : ""}
         </Dialog.Description>
@@ -103,20 +105,24 @@ export function RevertConfirmDialog({
             </div>
 
             {kind.from && (
-              <div className="revert-dialog-from">原路径：{kind.from}</div>
+              <div className="revert-dialog-from">
+                {tr("review.revert.originalPath", { path: kind.from })}
+              </div>
             )}
 
             <div className="revert-dialog-stats">
               {target.binary ? (
-                <span>二进制文件，将丢失对该文件的全部改动</span>
+                <span>{tr("review.revert.binaryLoss")}</span>
               ) : (
                 <>
-                  <span>将丢失的改动：</span>
+                  <span>{tr("review.revert.lostChanges")}</span>
                   <span className="revert-dialog-stats-numbers">
                     <span className="diff-add">+{target.additions}</span>
                     <span className="diff-del">−{target.deletions}</span>
                   </span>
-                  <span>（共 {totalLines} 行）</span>
+                  <span>
+                    {tr("review.revert.totalLines", { count: totalLines })}
+                  </span>
                 </>
               )}
             </div>
@@ -125,7 +131,7 @@ export function RevertConfirmDialog({
 
         {scope !== "task" && target && (
           <div className="revert-dialog-scope-note">
-            注：按文件回滚会将该文件恢复至本任务开始前的初始状态。
+            {tr("review.revert.scopeNote")}
           </div>
         )}
 
@@ -137,20 +143,20 @@ export function RevertConfirmDialog({
 
         {error && (
           <div className="revert-dialog-error" role="alert">
-            回滚失败：{error}
+            {tr("review.revert.failed", { error })}
           </div>
         )}
 
         <div className="dialog-actions">
           <Dialog.Close asChild>
-            <Button disabled={busy}>取消</Button>
+            <Button disabled={busy}>{tr("common.cancel")}</Button>
           </Dialog.Close>
           <Button
             variant="danger"
             disabled={busy || activeBlocked || !target}
             onClick={() => void handleConfirm()}
           >
-            {busy ? "正在回滚…" : "确认回滚"}
+            {busy ? tr("review.revert.reverting") : tr("review.revert.confirm")}
           </Button>
         </div>
       </Dialog.Content>

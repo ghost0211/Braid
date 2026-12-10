@@ -8,6 +8,7 @@ import type {
   SshHostConfig,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
+import { t } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 
@@ -50,11 +51,21 @@ export function isValidRemoteCommand(command: string): boolean {
 }
 
 export const providerStatusLabels: Record<ProviderStatus, string> = {
-  ready: "可用",
-  notLoggedIn: "未登录",
-  notInstalled: "未安装",
-  error: "异常",
-  checking: "检测中",
+  get ready() {
+    return t("status.provider.ready");
+  },
+  get notLoggedIn() {
+    return t("status.provider.notLoggedIn");
+  },
+  get notInstalled() {
+    return t("status.provider.notInstalled");
+  },
+  get error() {
+    return t("status.provider.error");
+  },
+  get checking() {
+    return t("status.provider.checking");
+  },
 };
 
 interface ProviderGuide {
@@ -65,67 +76,75 @@ interface ProviderGuide {
   defaultVersion: string;
 }
 
-const builtinGuides: Record<string, ProviderGuide> = {
-  agy: {
-    loginCommand: "agy",
-    installHint: "请先安装 Antigravity CLI 并确认 agy 在 PATH 中可用。",
-    loginHint: "请在终端运行 agy 完成交互登录，然后点击重新检测。",
-    defaultExecutable: "C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe",
-    defaultVersion: "1.5.24",
-  },
-  codex: {
-    loginCommand: "codex login",
-    installHint: "请先安装 OpenAI Codex CLI 并确认 codex 在 PATH 中可用。",
-    loginHint: "请在终端运行 codex login 完成登录，然后点击重新检测。",
-    defaultExecutable: "C:\\Users\\demo\\AppData\\Local\\codex\\codex.exe",
-    defaultVersion: "0.42.0",
-  },
-  claude: {
-    loginCommand: "claude login",
-    installHint: "请先安装 Claude Code CLI 并确认 claude 在 PATH 中可用。",
-    loginHint: "请在终端运行 claude login 完成登录，然后点击重新检测。",
-    defaultExecutable: "C:\\Users\\demo\\.local\\bin\\claude.exe",
-    defaultVersion: "2.1.18",
-  },
-  opencode: {
-    loginCommand: "opencode auth login",
-    installHint: "请先安装 OpenCode CLI 并确认 opencode 在 PATH 中可用。",
-    loginHint: "请在终端运行 opencode auth login 完成登录，然后点击重新检测。",
-    defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\opencode.cmd",
-    defaultVersion: "2.4.5",
-  },
-  pi: {
-    loginCommand: "pi auth",
-    installHint:
-      "请先安装 Pi Agent CLI（@earendil-works/pi-coding-agent）并确认 pi 在 PATH 中可用。",
-    loginHint:
-      "请在终端运行 pi auth 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
-    defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\pi.cmd",
-    defaultVersion: "1.8.0",
-  },
-  mock: {
-    loginCommand: "mock",
-    installHint: "内置 Mock Agent 无需额外安装。",
-    loginHint: "内置 Mock Agent 无需登录。",
-    defaultExecutable: "mock://in-process",
-    defaultVersion: "0.1.0-mock",
-  },
-};
+function builtinGuide(providerId: string): ProviderGuide | null {
+  switch (providerId) {
+    case "agy":
+      return {
+        loginCommand: "agy",
+        installHint: t("settings.providers.guide.agyInstall"),
+        loginHint: t("settings.providers.guide.agyLogin"),
+        defaultExecutable: "C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.exe",
+        defaultVersion: "1.5.24",
+      };
+    case "codex":
+      return {
+        loginCommand: "codex login",
+        installHint: t("settings.providers.guide.codexInstall"),
+        loginHint: t("settings.providers.guide.codexLogin"),
+        defaultExecutable: "C:\\Users\\demo\\AppData\\Local\\codex\\codex.exe",
+        defaultVersion: "0.42.0",
+      };
+    case "claude":
+      return {
+        loginCommand: "claude login",
+        installHint: t("settings.providers.guide.claudeInstall"),
+        loginHint: t("settings.providers.guide.claudeLogin"),
+        defaultExecutable: "C:\\Users\\demo\\.local\\bin\\claude.exe",
+        defaultVersion: "2.1.18",
+      };
+    case "opencode":
+      return {
+        loginCommand: "opencode auth login",
+        installHint: t("settings.providers.guide.opencodeInstall"),
+        loginHint: t("settings.providers.guide.opencodeLogin"),
+        defaultExecutable:
+          "C:\\Users\\demo\\AppData\\Roaming\\npm\\opencode.cmd",
+        defaultVersion: "2.4.5",
+      };
+    case "pi":
+      return {
+        loginCommand: "pi auth",
+        installHint: t("settings.providers.guide.piInstall"),
+        loginHint: t("settings.providers.guide.piLogin"),
+        defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\pi.cmd",
+        defaultVersion: "1.8.0",
+      };
+    case "mock":
+      return {
+        loginCommand: "mock",
+        installHint: t("settings.providers.guide.mockInstall"),
+        loginHint: t("settings.providers.guide.mockLogin"),
+        defaultExecutable: "mock://in-process",
+        defaultVersion: "0.1.0-mock",
+      };
+    default:
+      return null;
+  }
+}
 
 function guideFor(providerId: ProviderId): ProviderGuide {
   if (providerId.startsWith("acp:")) {
     return {
       loginCommand: "",
-      installHint:
-        "请检查自定义 Agent 的可执行命令和 PATH，或在编辑中填写完整路径。",
-      loginHint: "请在终端按该 CLI 的说明完成登录，然后点击重新检测。",
+      installHint: t("settings.providers.guide.acpInstall"),
+      loginHint: t("settings.providers.guide.acpLogin"),
       defaultExecutable: "",
       defaultVersion: "",
     };
   }
   const remote = parseRemoteProviderId(providerId);
   if (remote) {
-    const base = builtinGuides[remote.kind];
+    const base = builtinGuide(remote.kind);
     if (base) {
       return {
         ...base,
@@ -134,10 +153,12 @@ function guideFor(providerId: ProviderId): ProviderGuide {
     }
   }
   return (
-    builtinGuides[providerId] ?? {
+    builtinGuide(providerId) ?? {
       loginCommand: `${providerId} login`,
-      installHint: `请确认 ${providerId} 可执行文件已安装并在 PATH 中可用。`,
-      loginHint: `请在终端完成 ${providerId} 登录后重新检测。`,
+      installHint: t("settings.providers.guide.genericInstall", {
+        id: providerId,
+      }),
+      loginHint: t("settings.providers.guide.genericLogin", { id: providerId }),
       defaultExecutable: providerId,
       defaultVersion: "0.1.0",
     }
@@ -176,7 +197,7 @@ export function getProviderStatusHint(provider: ProviderInfo): string | null {
     case "notLoggedIn":
       return guide.loginHint;
     case "error":
-      return "检测该 Provider 时发生异常，请检查可执行路径与启动参数后重试。";
+      return t("settings.providers.guide.probeError");
     default:
       return null;
   }
@@ -442,7 +463,9 @@ export function setMockProviderStatus(
       return {
         ...provider,
         status: "error",
-        statusDetail: `启动 ${provider.displayName || provider.id} 失败，请检查 CLI 版本与环境配置。`,
+        statusDetail: t("settings.providers.guide.mockStartError", {
+          name: provider.displayName || provider.id,
+        }),
       };
     }),
   }));

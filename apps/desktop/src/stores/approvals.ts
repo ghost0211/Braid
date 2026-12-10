@@ -1,6 +1,7 @@
 import type { PendingApproval, TaskEventEnvelope } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { toast } from "../components/ui";
+import { t } from "../i18n";
 import { api } from "../lib/ipc";
 import { useTasksStore } from "./tasks";
 import { useUiStore } from "./ui";
@@ -316,7 +317,10 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => ({
       const key = approvalKey(result.added.taskId, result.added.requestId);
       dismissApprovalToast(key);
       const dismiss = toast(
-        `需要审批 · ${result.added.taskTitle}：${result.added.title}`,
+        t("store.approval.toast", {
+          taskTitle: result.added.taskTitle,
+          title: result.added.title,
+        }),
         "approval",
       );
       toastDismissers.set(key, dismiss);
@@ -424,7 +428,7 @@ export const useApprovalsStore = create<ApprovalsState>((set, get) => ({
           .load()
           .catch(() => undefined);
       }
-      toast(`审批操作失败：${errorText(error)}`, "error");
+      toast(t("store.approval.failed", { error: errorText(error) }), "error");
       throw error;
     }
   },

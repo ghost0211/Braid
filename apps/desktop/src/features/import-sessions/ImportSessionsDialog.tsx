@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect } from "react";
 import { registerCommand } from "../../app/commands";
+import { zhCN } from "../../i18n";
+import { commandSearchSynonyms } from "../../i18n/search-keywords";
 import { openImportSessions, useImportSessions } from "./import-sessions-state";
 
 const ImportSessionsContent = lazy(() => import("./ImportSessionsContent"));
@@ -13,15 +15,9 @@ export function ImportSessionsDialog() {
     () =>
       registerCommand({
         id: "tasks.import-history",
-        title: "导入历史会话",
-        keywords: [
-          "import",
-          "history",
-          "agy",
-          "antigravity",
-          "codex",
-          "opencode",
-        ],
+        title: zhCN["command.importHistory"],
+        titleKey: "command.importHistory",
+        keywords: commandSearchSynonyms.importHistory,
         run: openImportSessions,
       }),
     [],

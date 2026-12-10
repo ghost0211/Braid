@@ -23,6 +23,7 @@ import {
   ScrollArea,
   toast,
 } from "../../components/ui";
+import { type MessageKey, useI18n } from "../../i18n";
 import { useSchedulesStore } from "../../stores/schedules";
 import { useUiStore } from "../../stores/ui";
 import { formatNextRunRelative, formatRepeatSummary } from "./templates";
@@ -30,10 +31,10 @@ import "./schedules.css";
 
 type ScheduleFilterMode = "all" | "enabled" | "paused";
 
-const filterLabels: Record<ScheduleFilterMode, string> = {
-  all: "全部",
-  enabled: "已启用",
-  paused: "已暂停",
+const filterLabelKeys: Record<ScheduleFilterMode, MessageKey> = {
+  all: "common.all",
+  enabled: "common.enabled",
+  paused: "common.paused",
 };
 
 function statusDotState(
@@ -47,6 +48,7 @@ function statusDotState(
 
 /** Codex-style left sidebar for scheduled tasks rendered when view === "schedules". */
 export function ScheduleSidebar() {
+  const { locale, t } = useI18n();
   const schedules = useSchedulesStore((state) => state.schedules);
   const runningIds = useSchedulesStore((state) => state.runningIds);
   const updateSchedule = useSchedulesStore((state) => state.update);
@@ -85,7 +87,11 @@ export function ScheduleSidebar() {
   async function handleToggleEnabled(schedule: ScheduledTask) {
     try {
       await updateSchedule(schedule.id, { enabled: !schedule.enabled });
-      toast(schedule.enabled ? "已暂停定时任务" : "已启用定时任务");
+      toast(
+        schedule.enabled
+          ? t("schedules.pausedToast")
+          : t("schedules.enabledToast"),
+      );
     } catch (error) {
       reportError(error);
     }
@@ -96,9 +102,9 @@ export function ScheduleSidebar() {
       selectSchedule(schedule.id);
       const run = await runNow(schedule.id);
       if (run.status === "failed") {
-        toast(run.error || "执行失败", "error");
+        toast(run.error || t("schedules.runFailed"), "error");
       } else {
-        toast(`已触发「${schedule.title}」`);
+        toast(t("schedules.triggeredToast", { title: schedule.title }));
       }
     } catch (error) {
       reportError(error);
@@ -110,7 +116,7 @@ export function ScheduleSidebar() {
     setDeleting(true);
     try {
       await removeSchedule(deleteTarget.id);
-      toast("已删除定时任务");
+      toast(t("schedules.deletedToast"));
       setDeleteTarget(null);
     } catch (error) {
       reportError(error);
@@ -123,7 +129,7 @@ export function ScheduleSidebar() {
     <aside
       id="braid-schedule-sidebar"
       className="sidebar schedule-sidebar"
-      aria-label="定时任务侧栏"
+      aria-label={t("schedules.sidebarAria")}
     >
       <div className="schedule-sidebar-head">
         <button
@@ -131,22 +137,22 @@ export function ScheduleSidebar() {
           className="schedule-sidebar-title"
           onClick={() => selectSchedule(null)}
         >
-          定时任务
+          {t("schedules.title")}
         </button>
         <div className="schedule-sidebar-head-actions">
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
               <IconButton
-                label="筛选定时任务"
+                label={t("schedules.filterAria")}
                 className="schedule-sidebar-icon-btn"
                 data-active={filterMode !== "all" || undefined}
               >
-                <ListFilter size={14} />
+                <ListFilter size={14} aria-hidden="true" />
               </IconButton>
             </DropdownMenu.Trigger>
             <DropdownMenu.Content align="end">
               <DropdownMenu.Label className="ui-menu-label">
-                状态筛选
+                {t("schedules.filterStatus")}
               </DropdownMenu.Label>
               <DropdownMenu.RadioGroup
                 value={filterMode}
@@ -161,9 +167,9 @@ export function ScheduleSidebar() {
                     className="ui-menu-item ui-menu-check"
                   >
                     <DropdownMenu.ItemIndicator>
-                      <Check size={13} />
+                      <Check size={13} aria-hidden="true" />
                     </DropdownMenu.ItemIndicator>
-                    {filterLabels[mode]}
+                    {t(filterLabelKeys[mode])}
                   </DropdownMenu.RadioItem>
                 ))}
               </DropdownMenu.RadioGroup>
@@ -171,7 +177,7 @@ export function ScheduleSidebar() {
           </DropdownMenu.Root>
 
           <IconButton
-            label="搜索定时任务"
+            label={t("schedules.searchAria")}
             className="schedule-sidebar-icon-btn"
             data-active={searchOpen || Boolean(query) || undefined}
             onClick={() => {
@@ -186,7 +192,7 @@ export function ScheduleSidebar() {
               });
             }}
           >
-            <Search size={14} />
+            <Search size={14} aria-hidden="true" />
           </IconButton>
         </div>
       </div>
@@ -199,8 +205,8 @@ export function ScheduleSidebar() {
               ref={searchRef}
               type="search"
               className="schedule-sidebar-search-input"
-              aria-label="搜索定时任务"
-              placeholder="搜索标题或说明…"
+              aria-label={t("schedules.searchAria")}
+              placeholder={t("schedules.searchPlaceholder")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -214,7 +220,8 @@ export function ScheduleSidebar() {
               <button
                 type="button"
                 className="schedule-sidebar-search-clear"
-                aria-label="清空搜索"
+                aria-label={t("common.clearSearch")}
+                title={t("common.clearSearch")}
                 onClick={() => {
                   setQuery("");
                   searchRef.current?.focus();
@@ -233,18 +240,22 @@ export function ScheduleSidebar() {
         onClick={() => openCreateScheduleDialog()}
       >
         <Plus size={15} aria-hidden="true" />
-        <span>新建任务</span>
+        <span>{t("sidebar.newSchedule")}</span>
       </button>
 
       {filterMode !== "all" && (
         <div className="schedule-sidebar-filter-pill" role="status">
-          <span>筛选：{filterLabels[filterMode]}</span>
+          <span>
+            {t("schedules.filterPill", {
+              label: t(filterLabelKeys[filterMode]),
+            })}
+          </span>
           <button
             type="button"
             className="schedule-sidebar-filter-reset"
             onClick={() => setFilterMode("all")}
           >
-            重置
+            {t("common.reset")}
           </button>
         </div>
       )}
@@ -254,17 +265,17 @@ export function ScheduleSidebar() {
           {filtered.length === 0 ? (
             <p className="schedule-sidebar-empty">
               {schedules.length === 0
-                ? "暂无任何定时任务"
-                : "没有匹配的定时任务"}
+                ? t("schedules.emptyNone")
+                : t("schedules.emptyFiltered")}
             </p>
           ) : (
             filtered.map((schedule) => {
               const selected = selectedScheduleId === schedule.id;
               const running = Boolean(runningIds[schedule.id]);
-              const repeatText = formatRepeatSummary(schedule);
+              const repeatText = formatRepeatSummary(schedule, locale);
               const metaText = schedule.enabled
-                ? `${repeatText} · ${formatNextRunRelative(schedule.nextRunAt)}`
-                : `${repeatText} · 已暂停`;
+                ? `${repeatText} · ${formatNextRunRelative(schedule.nextRunAt, locale)}`
+                : `${repeatText} · ${t("common.paused")}`;
 
               return (
                 <ContextMenu.Root key={schedule.id}>
@@ -280,28 +291,59 @@ export function ScheduleSidebar() {
                         aria-current={selected ? "true" : undefined}
                         onClick={() => selectSchedule(schedule.id)}
                       >
-                        <span
-                          className="schedule-status-dot"
-                          data-state={statusDotState(schedule, running)}
-                          aria-hidden="true"
-                        />
-                        <span className="schedule-sidebar-item-body">
-                          <span className="schedule-sidebar-item-title">
-                            {schedule.title}
-                          </span>
-                          <span className="schedule-sidebar-item-meta">
-                            {metaText}
-                          </span>
-                        </span>
+                        {(() => {
+                          const dotState = statusDotState(schedule, running);
+                          const dotLabel =
+                            dotState === "running"
+                              ? t("status.task.running")
+                              : dotState === "failed"
+                                ? t("status.task.failed")
+                                : dotState === "enabled"
+                                  ? t("common.enabled")
+                                  : t("common.paused");
+                          return (
+                            <>
+                              <span
+                                className="schedule-status-dot"
+                                data-state={dotState}
+                                title={dotLabel}
+                                aria-hidden="true"
+                              >
+                                {dotState === "failed" ? (
+                                  <X
+                                    size={10}
+                                    strokeWidth={2.4}
+                                    aria-hidden="true"
+                                  />
+                                ) : dotState === "paused" ? (
+                                  <Pause size={9} aria-hidden="true" />
+                                ) : (
+                                  <span aria-hidden="true" />
+                                )}
+                              </span>
+                              <span className="schedule-sidebar-item-body">
+                                <span className="schedule-sidebar-item-title">
+                                  {schedule.title}
+                                </span>
+                                <span className="schedule-sidebar-item-meta">
+                                  {metaText}
+                                </span>
+                                <span className="sr-only">{dotLabel}</span>
+                              </span>
+                            </>
+                          );
+                        })()}
                       </button>
 
                       <DropdownMenu.Root>
                         <DropdownMenu.Trigger asChild>
                           <IconButton
-                            label={`操作 ${schedule.title}`}
+                            label={t("schedules.actionsAria", {
+                              title: schedule.title,
+                            })}
                             className="schedule-sidebar-row-menu"
                           >
-                            <MoreHorizontal size={14} />
+                            <MoreHorizontal size={14} aria-hidden="true" />
                           </IconButton>
                         </DropdownMenu.Trigger>
                         <DropdownMenu.Content align="end">
@@ -313,20 +355,24 @@ export function ScheduleSidebar() {
                             ) : (
                               <Play size={13} aria-hidden="true" />
                             )}
-                            <span>{schedule.enabled ? "暂停" : "启用"}</span>
+                            <span>
+                              {schedule.enabled
+                                ? t("common.pause")
+                                : t("common.enable")}
+                            </span>
                           </DropdownMenu.Item>
                           <DropdownMenu.Item
                             disabled={running}
                             onSelect={() => void handleRunNow(schedule)}
                           >
                             <Play size={13} aria-hidden="true" />
-                            <span>立即运行</span>
+                            <span>{t("schedules.runNow")}</span>
                           </DropdownMenu.Item>
                           <DropdownMenu.Item
                             onSelect={() => openEditScheduleDialog(schedule)}
                           >
                             <Pencil size={13} aria-hidden="true" />
-                            <span>编辑</span>
+                            <span>{t("common.edit")}</span>
                           </DropdownMenu.Item>
                           <DropdownMenu.Separator className="ui-menu-separator" />
                           <DropdownMenu.Item
@@ -334,7 +380,7 @@ export function ScheduleSidebar() {
                             onSelect={() => setDeleteTarget(schedule)}
                           >
                             <Trash2 size={13} aria-hidden="true" />
-                            <span>删除</span>
+                            <span>{t("common.delete")}</span>
                           </DropdownMenu.Item>
                         </DropdownMenu.Content>
                       </DropdownMenu.Root>
@@ -350,20 +396,24 @@ export function ScheduleSidebar() {
                       ) : (
                         <Play size={13} aria-hidden="true" />
                       )}
-                      <span>{schedule.enabled ? "暂停" : "启用"}</span>
+                      <span>
+                        {schedule.enabled
+                          ? t("common.pause")
+                          : t("common.enable")}
+                      </span>
                     </ContextMenu.Item>
                     <ContextMenu.Item
                       disabled={running}
                       onSelect={() => void handleRunNow(schedule)}
                     >
                       <Play size={13} aria-hidden="true" />
-                      <span>立即运行</span>
+                      <span>{t("schedules.runNow")}</span>
                     </ContextMenu.Item>
                     <ContextMenu.Item
                       onSelect={() => openEditScheduleDialog(schedule)}
                     >
                       <Pencil size={13} aria-hidden="true" />
-                      <span>编辑</span>
+                      <span>{t("common.edit")}</span>
                     </ContextMenu.Item>
                     <ContextMenu.Separator className="ui-menu-separator" />
                     <ContextMenu.Item
@@ -371,7 +421,7 @@ export function ScheduleSidebar() {
                       onSelect={() => setDeleteTarget(schedule)}
                     >
                       <Trash2 size={13} aria-hidden="true" />
-                      <span>删除</span>
+                      <span>{t("common.delete")}</span>
                     </ContextMenu.Item>
                   </ContextMenu.Content>
                 </ContextMenu.Root>
@@ -389,7 +439,7 @@ export function ScheduleSidebar() {
           onClick={() => selectSchedule(null)}
         >
           <LayoutGrid size={14} aria-hidden="true" />
-          <span>安排任务模板</span>
+          <span>{t("schedules.templatesButton")}</span>
         </button>
       </div>
 
@@ -401,22 +451,21 @@ export function ScheduleSidebar() {
       >
         <Dialog.Content aria-describedby={undefined}>
           <Dialog.Title asChild>
-            <h2>删除定时任务</h2>
+            <h2>{t("schedules.deleteTitle")}</h2>
           </Dialog.Title>
           <p>
-            确认删除「{deleteTarget?.title}
-            」？删除后将停止后续自动调度并清除关联运行历史，但不会删除已生成的历史对话。
+            {t("schedules.deleteDesc", { title: deleteTarget?.title ?? "" })}
           </p>
           <div className="dialog-actions">
             <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}
             >
-              {deleting ? "删除中…" : "确认删除"}
+              {deleting ? t("common.deleting") : t("common.confirmDelete")}
             </Button>
           </div>
         </Dialog.Content>

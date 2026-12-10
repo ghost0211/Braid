@@ -14,6 +14,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
+import { t, useT } from "../../i18n";
 import { useCustomAcpStore } from "../../stores/custom-acp";
 import { useProvidersStore } from "../../stores/providers";
 import { ProviderCard } from "./ProvidersSection";
@@ -38,7 +39,7 @@ function slugFromName(name: string): string {
 function errorText(error: unknown): string {
   return error && typeof error === "object" && "message" in error
     ? String(error.message)
-    : "操作失败，请重试。";
+    : t("common.operationFailedRetry");
 }
 
 function CustomAcpDialog({
@@ -48,6 +49,7 @@ function CustomAcpDialog({
   config?: CustomAcpProviderConfig;
   onClose: () => void;
 }) {
+  const tr = useT();
   const save = useCustomAcpStore((state) => state.save);
   const [name, setName] = useState(config?.displayName ?? "");
   const [slug, setSlug] = useState(config?.id ?? "");
@@ -109,8 +111,15 @@ function CustomAcpDialog({
         .providers.find((item) => item.id === `acp:${saved.id}`);
       const status = saved.enabled
         ? provider && providerStatusLabels[provider.status]
-        : "已停用";
-      toast(`${saved.displayName} 已保存${status ? ` · ${status}` : ""}`);
+        : tr("status.provider.disabled");
+      toast(
+        status
+          ? tr("settings.customAcp.savedWithStatusToast", {
+              name: saved.displayName,
+              status,
+            })
+          : tr("settings.customAcp.savedToast", { name: saved.displayName }),
+      );
       onClose();
     } catch (error) {
       setError(errorText(error));
@@ -128,19 +137,21 @@ function CustomAcpDialog({
     >
       <Dialog.Content className="custom-acp-dialog">
         <Dialog.Title>
-          {config ? "编辑自定义 ACP Agent" : "添加自定义 ACP Agent"}
+          {config
+            ? tr("settings.customAcp.editTitle")
+            : tr("settings.customAcp.addTitle")}
         </Dialog.Title>
         <Dialog.Description>
-          配置通过标准输入输出运行的 ACP 命令。
+          {tr("settings.customAcp.dialogDesc")}
         </Dialog.Description>
         <form onSubmit={(event) => void submit(event)}>
           <fieldset className="custom-acp-form" disabled={saving}>
             <label className="provider-field" htmlFor="custom-acp-name">
-              <span>展示名称</span>
+              <span>{tr("settings.customAcp.displayName")}</span>
               <Input
                 id="custom-acp-name"
                 value={name}
-                placeholder="例如 Antigravity ACP"
+                placeholder={tr("settings.customAcp.displayNamePlaceholder")}
                 onChange={(event) => {
                   setName(event.target.value);
                   if (!manualSlug) setSlug(slugFromName(event.target.value));
@@ -156,12 +167,12 @@ function CustomAcpDialog({
                   id="custom-acp-name-error"
                   role="alert"
                 >
-                  展示名称须为 1 到 60 个字符。
+                  {tr("settings.customAcp.displayNameError")}
                 </span>
               )}
             </label>
             <label className="provider-field" htmlFor="custom-acp-slug">
-              <span>标识 Slug</span>
+              <span>{tr("settings.customAcp.slug")}</span>
               <Input
                 id="custom-acp-slug"
                 value={slug}
@@ -180,7 +191,8 @@ function CustomAcpDialog({
                 }
               />
               <span className="custom-acp-id" id="custom-acp-id">
-                注册 ID <code>acp:{id || "<slug>"}</code>
+                {tr("settings.customAcp.registeredId")}{" "}
+                <code>acp:{id || "<slug>"}</code>
               </span>
               {submitted && slugInvalid && (
                 <span
@@ -188,8 +200,7 @@ function CustomAcpDialog({
                   id="custom-acp-slug-error"
                   role="alert"
                 >
-                  以小写字母或数字开头，最多 40
-                  个字符，可用小写字母、数字、下划线和连字符。
+                  {tr("settings.customAcp.slugError")}
                 </span>
               )}
             </label>
@@ -197,11 +208,11 @@ function CustomAcpDialog({
               className="provider-field custom-acp-wide"
               htmlFor="custom-acp-command"
             >
-              <span>可执行命令</span>
+              <span>{tr("settings.customAcp.command")}</span>
               <Input
                 id="custom-acp-command"
                 value={command}
-                placeholder="agy 或 CLI 的完整路径"
+                placeholder={tr("settings.customAcp.commandPlaceholder")}
                 spellCheck={false}
                 onChange={(event) => setCommand(event.target.value)}
                 aria-invalid={submitted && commandInvalid}
@@ -217,7 +228,7 @@ function CustomAcpDialog({
                   id="custom-acp-command-error"
                   role="alert"
                 >
-                  请填写单行可执行命令或路径。
+                  {tr("settings.customAcp.commandError")}
                 </span>
               )}
             </label>
@@ -225,26 +236,26 @@ function CustomAcpDialog({
               className="provider-field custom-acp-wide"
               htmlFor="custom-acp-args"
             >
-              <span>启动参数</span>
+              <span>{tr("settings.customAcp.args")}</span>
               <Textarea
                 id="custom-acp-args"
                 value={args}
                 rows={3}
                 spellCheck={false}
-                placeholder={"acp\n每行一个参数"}
+                placeholder={tr("settings.customAcp.argsPlaceholder")}
                 onChange={(event) => setArgs(event.target.value)}
               />
               {submitted && argsInvalid && (
                 <span className="provider-field-error" role="alert">
-                  启动参数不能包含空字符。
+                  {tr("settings.customAcp.argsError")}
                 </span>
               )}
             </label>
             <fieldset className="custom-acp-env custom-acp-wide">
-              <legend>环境变量</legend>
+              <legend>{tr("settings.providers.envVars")}</legend>
               <div className="provider-env-header">
                 <span className="provider-config-note">
-                  请勿填写 API Key、访问令牌或其他凭据。
+                  {tr("settings.customAcp.envNoCreds")}
                 </span>
                 <Button
                   onClick={() => {
@@ -252,14 +263,17 @@ function CustomAcpDialog({
                     setNextEnvRow(nextEnvRow + 1);
                   }}
                 >
-                  <Plus size={13} aria-hidden="true" /> 添加变量
+                  <Plus size={13} aria-hidden="true" />{" "}
+                  {tr("settings.providers.addEnvVar")}
                 </Button>
               </div>
               <div className="provider-env-list">
                 {env.map((entry, index) => (
                   <div className="provider-env-row" key={entry.row}>
                     <Input
-                      aria-label={`变量名 ${index + 1}`}
+                      aria-label={tr("settings.customAcp.envKeyIndex", {
+                        index: index + 1,
+                      })}
                       placeholder="LANG"
                       value={entry.key}
                       spellCheck={false}
@@ -274,7 +288,9 @@ function CustomAcpDialog({
                       }
                     />
                     <Input
-                      aria-label={`变量值 ${index + 1}`}
+                      aria-label={tr("settings.customAcp.envValueIndex", {
+                        index: index + 1,
+                      })}
                       autoComplete="off"
                       value={entry.value}
                       spellCheck={false}
@@ -289,7 +305,9 @@ function CustomAcpDialog({
                       }
                     />
                     <IconButton
-                      label={`移除变量 ${index + 1}`}
+                      label={tr("settings.customAcp.removeEnvIndex", {
+                        index: index + 1,
+                      })}
                       onClick={() =>
                         setEnv(env.filter((item) => item.row !== entry.row))
                       }
@@ -301,12 +319,12 @@ function CustomAcpDialog({
               </div>
               {submitted && envInvalid && (
                 <span className="provider-field-error" role="alert">
-                  变量名不能含等号、换行或空字符，变量值不能含空字符。
+                  {tr("settings.customAcp.envError")}
                 </span>
               )}
             </fieldset>
             <label className="ssh-field">
-              <span>进程模式</span>
+              <span>{tr("settings.providers.processMode")}</span>
               <select
                 value={processMode}
                 onChange={(event) =>
@@ -315,15 +333,19 @@ function CustomAcpDialog({
                   )
                 }
               >
-                <option value="shared">共享进程池（默认）</option>
-                <option value="perTask">每任务独立进程</option>
+                <option value="shared">
+                  {tr("settings.providers.processModeShared")}
+                </option>
+                <option value="perTask">
+                  {tr("settings.providers.processModePerTask")}
+                </option>
               </select>
             </label>
             <label
               className="provider-enable-control custom-acp-enabled"
               htmlFor="custom-acp-enabled"
             >
-              <span>启用 Agent</span>
+              <span>{tr("settings.customAcp.enableAgent")}</span>
               <Switch
                 id="custom-acp-enabled"
                 checked={enabled}
@@ -338,10 +360,12 @@ function CustomAcpDialog({
           )}
           <div className="dialog-actions">
             <Button disabled={saving} onClick={onClose}>
-              取消
+              {tr("common.cancel")}
             </Button>
             <Button type="submit" variant="primary" disabled={saving}>
-              {saving ? "保存并检测中…" : "保存"}
+              {saving
+                ? tr("settings.customAcp.savingAndProbing")
+                : tr("common.save")}
             </Button>
           </div>
         </form>
@@ -357,6 +381,7 @@ function DeleteCustomAcpDialog({
   config: CustomAcpProviderConfig;
   onClose: () => void;
 }) {
+  const tr = useT();
   const remove = useCustomAcpStore((state) => state.remove);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
@@ -366,7 +391,9 @@ function DeleteCustomAcpDialog({
     setError("");
     try {
       await remove(config.id);
-      toast(`已删除 ${config.displayName}`);
+      toast(
+        tr("settings.customAcp.deletedToast", { name: config.displayName }),
+      );
       onClose();
     } catch (error) {
       setError(errorText(error));
@@ -383,9 +410,12 @@ function DeleteCustomAcpDialog({
       }}
     >
       <Dialog.Content>
-        <Dialog.Title>删除自定义 Agent</Dialog.Title>
+        <Dialog.Title>{tr("settings.customAcp.deleteTitle")}</Dialog.Title>
         <Dialog.Description>
-          删除 {config.displayName}（acp:{config.id}）？历史任务将保留。
+          {tr("settings.customAcp.deleteDesc", {
+            name: config.displayName,
+            id: config.id,
+          })}
         </Dialog.Description>
         {error && (
           <div className="provider-field-error" role="alert">
@@ -394,14 +424,14 @@ function DeleteCustomAcpDialog({
         )}
         <div className="dialog-actions">
           <Button disabled={deleting} onClick={onClose}>
-            取消
+            {tr("common.cancel")}
           </Button>
           <Button
             variant="danger"
             disabled={deleting}
             onClick={() => void confirm()}
           >
-            {deleting ? "删除中…" : "确认删除"}
+            {deleting ? tr("common.deleting") : tr("common.confirmDelete")}
           </Button>
         </div>
       </Dialog.Content>
@@ -417,6 +447,7 @@ export function CustomAcpSection({
   onProbe: (id: string) => Promise<void>;
   probingIds: Record<string, boolean>;
 }) {
+  const tr = useT();
   const items = useCustomAcpStore((state) => state.items);
   const loading = useCustomAcpStore((state) => state.loading);
   const load = useCustomAcpStore((state) => state.load);
@@ -439,22 +470,25 @@ export function CustomAcpSection({
     >
       <header className="settings-section-header settings-section-header--row">
         <div>
-          <h2 id="custom-acp-heading">自定义 ACP Agent</h2>
+          <h2 id="custom-acp-heading">{tr("settings.customAcp.heading")}</h2>
           <p>
-            接入兼容 ACP 的本地 CLI，例如 <code>agy acp</code> 或{" "}
-            <code>claude-code-acp</code>。请在 CLI 中完成登录。
+            {tr("settings.customAcp.subtitleBefore")}
+            <code>agy acp</code>
+            {tr("settings.customAcp.subtitleMiddle")}
+            <code>claude-code-acp</code>
+            {tr("settings.customAcp.subtitleAfter")}
           </p>
         </div>
         <Button onClick={() => setDialog({ kind: "add" })}>
           <Plus size={14} aria-hidden="true" />
-          添加自定义 Agent
+          {tr("settings.customAcp.add")}
         </Button>
       </header>
       {items.length === 0 && (
         <p className="custom-acp-empty">
           {loading
-            ? "正在加载自定义 Agent…"
-            : "还没有自定义 Agent。添加 CLI 命令后即可在新建会话中选择。"}
+            ? tr("settings.customAcp.loading")
+            : tr("settings.customAcp.empty")}
         </p>
       )}
       {items.length > 0 && (
@@ -473,7 +507,9 @@ export function CustomAcpSection({
             if (!provider)
               return (
                 <p className="custom-acp-empty" key={id}>
-                  {item.displayName} · 正在获取 Provider 状态…
+                  {tr("settings.customAcp.fetchingStatus", {
+                    name: item.displayName,
+                  })}
                 </p>
               );
             return (
@@ -496,15 +532,20 @@ export function CustomAcpSection({
                         onClick={() =>
                           setDialog({ kind: "edit", config: definition })
                         }
-                        aria-label={`编辑 ${item.displayName}`}
+                        aria-label={tr("settings.customAcp.editAria", {
+                          name: item.displayName,
+                        })}
                       >
-                        <Pencil size={13} aria-hidden="true" /> 编辑
+                        <Pencil size={13} aria-hidden="true" />{" "}
+                        {tr("common.edit")}
                       </Button>
                       <IconButton
                         onClick={() =>
                           setDialog({ kind: "delete", config: definition })
                         }
-                        label={`删除 ${item.displayName}`}
+                        label={tr("settings.customAcp.deleteAria", {
+                          name: item.displayName,
+                        })}
                       >
                         <Trash2 size={14} aria-hidden="true" />
                       </IconButton>

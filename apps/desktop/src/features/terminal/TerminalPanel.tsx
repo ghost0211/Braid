@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { EmptyState, IconButton } from "../../components/ui";
+import { useT, zhCN } from "../../i18n";
 import { useSelectedTask } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import {
@@ -19,8 +20,7 @@ import {
 import { useTerminalStore } from "./store";
 import "./terminal.css";
 
-export const SSH_TERMINAL_UNSUPPORTED =
-  "SSH 远程工作区暂不支持本地内置终端，请使用本地工作区任务或本机 SSH 客户端";
+export const SSH_TERMINAL_UNSUPPORTED = zhCN["terminal.sshUnsupported"];
 
 /** Prevents terminal keystrokes from reaching global app shortcuts. */
 function stopGlobalShortcuts(event: globalThis.KeyboardEvent) {
@@ -37,6 +37,7 @@ function stopGlobalShortcuts(event: globalThis.KeyboardEvent) {
  * shell or drops its scrollback.
  */
 export function TerminalPanel() {
+  const t = useT();
   const task = useSelectedTask();
   const taskId = task?.id;
   const sshHostId = useWorkspacesStore(
@@ -77,7 +78,7 @@ export function TerminalPanel() {
   if (!taskId) {
     return (
       <div className="terminal-panel terminal-panel--placeholder">
-        选择一个任务后即可打开终端。
+        {t("terminal.selectTask")}
       </div>
     );
   }
@@ -87,12 +88,9 @@ export function TerminalPanel() {
       <div className="terminal-panel terminal-panel--placeholder">
         <EmptyState
           icon={<ServerOff size={22} aria-hidden="true" />}
-          title={SSH_TERMINAL_UNSUPPORTED}
+          title={t("terminal.sshUnsupported")}
         >
-          <p className="terminal-empty-hint">
-            你仍可在本地工作区任务中使用内置终端，或通过本机 SSH
-            客户端连接远程主机。
-          </p>
+          <p className="terminal-empty-hint">{t("terminal.sshHint")}</p>
         </EmptyState>
       </div>
     );
@@ -103,7 +101,7 @@ export function TerminalPanel() {
       <div className="terminal-panel terminal-panel--placeholder" role="alert">
         <EmptyState
           icon={<ServerOff size={22} aria-hidden="true" />}
-          title="终端启动失败"
+          title={t("terminal.startFailed")}
         >
           <p className="terminal-empty-hint">{entry.error}</p>
           <button
@@ -113,7 +111,7 @@ export function TerminalPanel() {
             disabled={pending}
           >
             <RefreshCw size={14} aria-hidden="true" />
-            重试
+            {t("common.retry")}
           </button>
         </EmptyState>
       </div>
@@ -123,7 +121,7 @@ export function TerminalPanel() {
   if (!entry) {
     return (
       <div className="terminal-panel terminal-panel--placeholder" role="status">
-        正在启动终端…
+        {t("terminal.starting")}
       </div>
     );
   }
@@ -133,7 +131,7 @@ export function TerminalPanel() {
       <div className="terminal-panel terminal-panel--placeholder">
         <EmptyState
           icon={<SquareTerminal size={22} aria-hidden="true" />}
-          title="还没有打开的终端"
+          title={t("terminal.noTabs")}
         >
           <button
             type="button"
@@ -142,7 +140,7 @@ export function TerminalPanel() {
             disabled={pending}
           >
             <Plus size={14} aria-hidden="true" />
-            新建终端
+            {t("terminal.newTab")}
           </button>
         </EmptyState>
       </div>
@@ -150,9 +148,13 @@ export function TerminalPanel() {
   }
 
   return (
-    <section className="terminal-panel" aria-label="终端">
+    <section className="terminal-panel" aria-label={t("terminal.panelAria")}>
       <div className="terminal-toolbar">
-        <div className="terminal-tabs" role="tablist" aria-label="终端标签">
+        <div
+          className="terminal-tabs"
+          role="tablist"
+          aria-label={t("terminal.tabsAria")}
+        >
           {entry.tabs.map((tab) => {
             const active = tab.id === activeId;
             return (
@@ -176,29 +178,29 @@ export function TerminalPanel() {
         </div>
         <div className="terminal-actions">
           <IconButton
-            label="新建终端"
+            label={t("terminal.newTab")}
             onClick={() => void addTab(taskId)}
             disabled={pending}
           >
-            <Plus size={14} />
+            <Plus size={14} aria-hidden="true" />
           </IconButton>
           <IconButton
-            label="清屏"
+            label={t("terminal.clear")}
             onClick={() => {
               if (activeId) clearTerminal(activeId);
             }}
             disabled={!activeId}
           >
-            <Eraser size={14} />
+            <Eraser size={14} aria-hidden="true" />
           </IconButton>
           <IconButton
-            label="关闭当前终端"
+            label={t("terminal.closeCurrent")}
             onClick={() => {
               if (activeId) void closeTab(taskId, activeId);
             }}
             disabled={!activeId}
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </IconButton>
         </div>
       </div>

@@ -4,14 +4,17 @@ import { Folder, MessageSquare, Search, Terminal } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { reportError, selectWorkspace } from "../../app/actions";
 import {
+  commandSearchFields,
   getCommands,
   matchPalette,
   parsePaletteQuery,
   type Command as RegisteredCommand,
+  resolveCommandTitle,
   subscribeCommands,
 } from "../../app/commands";
 import { effectiveShortcut } from "../../app/shortcuts";
 import { Dialog, Kbd, StatusIcon } from "../../components/ui";
+import { useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -65,6 +68,7 @@ function ranked<T>(
 
 /** Search recent tasks, registered commands, and workspaces. */
 export function CommandPalette() {
+  const { locale, t } = useI18n();
   const open = useUiStore((state) => state.paletteOpen);
   const setOpen = useUiStore((state) => state.setPaletteOpen);
   const [input, setInput] = useState("");
@@ -132,27 +136,31 @@ export function CommandPalette() {
           document.getElementById("braid-palette-trigger")?.focus();
         }}
       >
-        <Dialog.Title className="sr-only">命令面板</Dialog.Title>
+        <Dialog.Title className="sr-only">{t("palette.title")}</Dialog.Title>
         <Dialog.Description className="sr-only">
-          搜索任务、命令或工作区。
+          {t("palette.desc")}
         </Dialog.Description>
-        <Command shouldFilter={false} label="命令面板">
+        <Command shouldFilter={false} label={t("palette.title")}>
           <div className="palette-search">
             <Search size={16} aria-hidden="true" />
             <Command.Input
               value={input}
               onValueChange={setInput}
-              placeholder="搜索任务或执行命令"
+              placeholder={t("palette.placeholder")}
             />
             <Kbd>Esc</Kbd>
           </div>
           <Command.List className="palette-results">
             {(!contentQuery || (content && !content.failed)) && (
-              <Command.Empty>没有匹配的结果</Command.Empty>
+              <Command.Empty>{t("palette.empty")}</Command.Empty>
             )}
             {show("task") && (
               <Command.Group
-                heading={query || scope === "task" ? "任务" : "最近任务"}
+                heading={
+                  query || scope === "task"
+                    ? t("palette.group.tasks")
+                    : t("palette.group.recentTasks")
+                }
               >
                 {titleMatches
                   .slice(0, !input.trim() ? 5 : undefined)
@@ -171,7 +179,7 @@ export function CommandPalette() {
               </Command.Group>
             )}
             {messages.length > 0 && (
-              <Command.Group heading="消息内容">
+              <Command.Group heading={t("palette.group.messages")}>
                 {messages.map((hit) => (
                   <Command.Item
                     key={`${hit.taskId}:${hit.seq}`}
@@ -195,14 +203,15 @@ export function CommandPalette() {
             )}
             {contentQuery && (!content || content.failed) && (
               <div className="palette-search-status" role="status">
-                {content?.failed ? "暂时无法搜索消息内容" : "正在搜索消息内容…"}
+                {content?.failed
+                  ? t("palette.searchFailed")
+                  : t("palette.searching")}
               </div>
             )}
             {show("command") && (
-              <Command.Group heading="命令">
+              <Command.Group heading={t("palette.group.commands")}>
                 {ranked(commands, query, (command) => [
-                  command.title,
-                  ...(command.keywords ?? []),
+                  ...commandSearchFields(command),
                   effectiveShortcut(
                     command.id,
                     command.shortcut,
@@ -220,8 +229,8 @@ export function CommandPalette() {
                       value={`command:${command.id}`}
                       onSelect={() => run(command.run)}
                     >
-                      <Terminal size={14} />
-                      {command.title}
+                      <Terminal size={14} aria-hidden="true" />
+                      {resolveCommandTitle(command, locale)}
                       {activeShortcut && <Kbd>{activeShortcut}</Kbd>}
                     </Command.Item>
                   );
@@ -229,7 +238,7 @@ export function CommandPalette() {
               </Command.Group>
             )}
             {show("workspace") && (query || scope === "workspace") && (
-              <Command.Group heading="工作区">
+              <Command.Group heading={t("palette.group.workspaces")}>
                 {ranked(workspaces, query, (workspace) => [
                   workspace.name,
                   workspace.path,
@@ -239,7 +248,7 @@ export function CommandPalette() {
                     value={`workspace:${workspace.id}`}
                     onSelect={() => run(() => selectWorkspace(workspace.id))}
                   >
-                    <Folder size={14} />
+                    <Folder size={14} aria-hidden="true" />
                     {workspace.name}
                     <span className="palette-path">{workspace.path}</span>
                   </Command.Item>
@@ -249,13 +258,13 @@ export function CommandPalette() {
           </Command.List>
           <div className="palette-hints">
             <span>
-              <Kbd>&gt;</Kbd> 命令
+              <Kbd>&gt;</Kbd> {t("palette.hint.commands")}
             </span>
             <span>
-              <Kbd>#</Kbd> 任务与消息
+              <Kbd>#</Kbd> {t("palette.hint.tasksMessages")}
             </span>
             <span>
-              <Kbd>@</Kbd> 工作区
+              <Kbd>@</Kbd> {t("palette.hint.workspaces")}
             </span>
           </div>
         </Command>

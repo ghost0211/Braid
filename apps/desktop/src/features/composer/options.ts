@@ -8,17 +8,28 @@ import type {
   WorkspaceId,
 } from "@braid/protocol-ts";
 import { useEffect, useMemo, useState } from "react";
+import { t } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 
 export const effortLabels: Record<Effort, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  xHigh: "极高",
-  max: "最高",
+  get low() {
+    return t("effort.low");
+  },
+  get medium() {
+    return t("effort.medium");
+  },
+  get high() {
+    return t("effort.high");
+  },
+  get xHigh() {
+    return t("effort.xHigh");
+  },
+  get max() {
+    return t("effort.max");
+  },
 };
 
 export const effortShortLabels: Record<Effort, string> = effortLabels;
@@ -48,14 +59,40 @@ export function alignEffortForModel(
 }
 
 export const approvalLabels: Record<ApprovalPolicy, string> = {
-  ask: "帮我批准",
-  autoEdit: "自动编辑",
-  fullAuto: "全自动",
+  get ask() {
+    return t("approval.policy.askShort");
+  },
+  get autoEdit() {
+    return t("approval.policy.autoEditShort");
+  },
+  get fullAuto() {
+    return t("approval.policy.fullAuto");
+  },
 };
 
-export const approvalOptions = Object.entries(approvalLabels).map(
-  ([value, label]) => ({ value: value as ApprovalPolicy, label }),
-);
+export const approvalOptions: readonly {
+  value: ApprovalPolicy;
+  label: string;
+}[] = [
+  {
+    value: "ask",
+    get label() {
+      return t("approval.policy.askShort");
+    },
+  },
+  {
+    value: "autoEdit",
+    get label() {
+      return t("approval.policy.autoEditShort");
+    },
+  },
+  {
+    value: "fullAuto",
+    get label() {
+      return t("approval.policy.fullAuto");
+    },
+  },
+];
 
 export function providerLabel(provider: ProviderInfo) {
   if (provider.id === "agy") return "agy";
@@ -64,15 +101,21 @@ export function providerLabel(provider: ProviderInfo) {
 }
 
 export function providerUnavailable(provider: ProviderInfo) {
-  const labels = {
-    notInstalled: "未安装",
-    notLoggedIn: "未登录",
-    error: "检测失败",
-    checking: "检测中",
-  };
   if (provider.status === "ready") return undefined;
-  const status = labels[provider.status];
-  return provider.statusDetail ? `${status}。${provider.statusDetail}` : status;
+  const status =
+    provider.status === "notInstalled"
+      ? t("status.provider.notInstalled")
+      : provider.status === "notLoggedIn"
+        ? t("status.provider.notLoggedIn")
+        : provider.status === "error"
+          ? t("status.provider.probeFailed")
+          : t("status.provider.checking");
+  return provider.statusDetail
+    ? t("composer.modelPicker.unavailableDetail", {
+        status,
+        detail: provider.statusDetail,
+      })
+    : status;
 }
 
 const emptyModels: ModelInfo[] = [];

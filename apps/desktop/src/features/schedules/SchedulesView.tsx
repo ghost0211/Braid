@@ -33,6 +33,7 @@ import {
   Switch,
   toast,
 } from "../../components/ui";
+import { useI18n, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSchedulesStore } from "../../stores/schedules";
@@ -72,11 +73,12 @@ function TemplateIcon({ icon }: { icon: ScheduleTemplateIcon }) {
 }
 
 function RunStatusBadge({ status }: { status: string }) {
+  const t = useT();
   if (status === "succeeded") {
     return (
       <span className="schedule-run-status" data-status="succeeded">
         <CheckCircle2 size={12} aria-hidden="true" />
-        <span>成功</span>
+        <span>{t("schedules.detail.statusSucceeded")}</span>
       </span>
     );
   }
@@ -84,7 +86,7 @@ function RunStatusBadge({ status }: { status: string }) {
     return (
       <span className="schedule-run-status" data-status="failed">
         <XCircle size={12} aria-hidden="true" />
-        <span>失败</span>
+        <span>{t("status.task.failed")}</span>
       </span>
     );
   }
@@ -92,14 +94,14 @@ function RunStatusBadge({ status }: { status: string }) {
     return (
       <span className="schedule-run-status" data-status="cancelled">
         <CircleSlash size={12} aria-hidden="true" />
-        <span>已取消</span>
+        <span>{t("status.task.cancelled")}</span>
       </span>
     );
   }
   return (
     <span className="schedule-run-status" data-status="running">
       <Loader2 size={12} aria-hidden="true" />
-      <span>运行中</span>
+      <span>{t("status.task.running")}</span>
     </span>
   );
 }
@@ -107,6 +109,7 @@ function RunStatusBadge({ status }: { status: string }) {
 const EMPTY_RUNS: readonly ScheduledTaskRun[] = [];
 
 function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
+  const { locale, t } = useI18n();
   const runs = useSchedulesStore(
     (state) => state.runsBySchedule[schedule.id] ?? EMPTY_RUNS,
   );
@@ -138,18 +141,20 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
   const workspaceName = schedule.workspaceId
     ? (workspaces.find((ws) => ws.id === schedule.workspaceId)?.name ??
       schedule.workspaceId)
-    : "自由会话";
+    : t("importSessions.freeChat");
   const providerDisplay = schedule.provider
     ? (() => {
         const info = providers.find((item) => item.id === schedule.provider);
         return info ? providerLabel(info) : schedule.provider;
       })()
-    : "自动默认";
+    : t("schedules.form.autoDefault");
 
   async function handleToggleEnabled(nextEnabled: boolean) {
     try {
       await updateSchedule(schedule.id, { enabled: nextEnabled });
-      toast(nextEnabled ? "已启用定时任务" : "已暂停定时任务");
+      toast(
+        nextEnabled ? t("schedules.enabledToast") : t("schedules.pausedToast"),
+      );
     } catch (error) {
       reportError(error);
     }
@@ -159,9 +164,9 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
     try {
       const run = await runNow(schedule.id);
       if (run.status === "failed") {
-        toast(run.error || "执行失败", "error");
+        toast(run.error || t("schedules.runFailed"), "error");
       } else {
-        toast(`已触发「${schedule.title}」`);
+        toast(t("schedules.triggeredToast", { title: schedule.title }));
       }
     } catch (error) {
       reportError(error);
@@ -184,7 +189,7 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
     setDeleting(true);
     try {
       await removeSchedule(schedule.id);
-      toast("已删除定时任务");
+      toast(t("schedules.deletedToast"));
       setConfirmDeleteOpen(false);
     } catch (error) {
       reportError(error);
@@ -216,10 +221,13 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
           onClick={() => selectSchedule(null)}
         >
           <ArrowLeft size={14} aria-hidden="true" />
-          <span>返回安排任务模板</span>
+          <span>{t("schedules.detail.backTemplates")}</span>
         </button>
 
-        <section className="schedule-detail-card" aria-label="定时任务概览">
+        <section
+          className="schedule-detail-card"
+          aria-label={t("schedules.detail.overviewAria")}
+        >
           <div className="schedule-detail-header">
             <div className="schedule-detail-title-group">
               <div className="schedule-detail-title-row">
@@ -227,21 +235,29 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
                 <div className="schedule-detail-switch">
                   <Switch
                     aria-label={
-                      schedule.enabled ? "暂停定时任务" : "启用定时任务"
+                      schedule.enabled
+                        ? t("schedules.detail.pauseAria")
+                        : t("schedules.detail.enableAria")
                     }
                     checked={schedule.enabled}
                     onCheckedChange={(checked) =>
                       void handleToggleEnabled(checked)
                     }
                   />
-                  <span>{schedule.enabled ? "已启用" : "已暂停"}</span>
+                  <span>
+                    {schedule.enabled
+                      ? t("common.enabled")
+                      : t("common.paused")}
+                  </span>
                 </div>
               </div>
               <div className="schedule-detail-next">
-                {formatRepeatSummary(schedule)} ·{" "}
+                {formatRepeatSummary(schedule, locale)} ·{" "}
                 {schedule.enabled
-                  ? `下次运行：${formatNextRunRelative(schedule.nextRunAt)}`
-                  : "已暂停自动调度"}{" "}
+                  ? t("schedules.detail.nextRun", {
+                      time: formatNextRunRelative(schedule.nextRunAt, locale),
+                    })
+                  : t("schedules.detail.pausedAuto")}{" "}
                 ({formatTimezoneLabel(schedule.timezoneOffsetMinutes)})
               </div>
             </div>
@@ -253,18 +269,22 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
                 onClick={() => void handleRunNow()}
               >
                 <Play size={13} aria-hidden="true" />
-                <span>{running ? "运行中…" : "立即运行"}</span>
+                <span>
+                  {running
+                    ? t("schedules.detail.running")
+                    : t("schedules.runNow")}
+                </span>
               </Button>
               <Button onClick={() => openEditScheduleDialog(schedule)}>
                 <Pencil size={13} aria-hidden="true" />
-                <span>编辑</span>
+                <span>{t("common.edit")}</span>
               </Button>
               <Button
                 variant="danger"
                 onClick={() => setConfirmDeleteOpen(true)}
               >
                 <Trash2 size={13} aria-hidden="true" />
-                <span>删除</span>
+                <span>{t("common.delete")}</span>
               </Button>
             </div>
           </div>
@@ -278,43 +298,71 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
               )}
               <span>{workspaceName}</span>
             </Chip>
-            <Chip>Agent：{providerDisplay}</Chip>
-            {schedule.model && <Chip>模型：{schedule.model}</Chip>}
-            {schedule.effort && (
-              <Chip>思考强度：{effortLabels[schedule.effort]}</Chip>
-            )}
-            <Chip>审批：{scheduleApprovalLabels[schedule.approvalPolicy]}</Chip>
             <Chip>
-              {schedule.newChatEachRun ? "每次运行新聊天" : "复用同一会话"}
+              {t("schedules.detail.agentTag", { name: providerDisplay })}
             </Chip>
-            <Chip>通知：{notifyModeLabels[schedule.notifyMode]}</Chip>
+            {schedule.model && (
+              <Chip>
+                {t("schedules.detail.modelTag", { model: schedule.model })}
+              </Chip>
+            )}
+            {schedule.effort && (
+              <Chip>
+                {t("schedules.detail.effortTag", {
+                  effort: effortLabels[schedule.effort],
+                })}
+              </Chip>
+            )}
+            <Chip>
+              {t("schedules.detail.approvalTag", {
+                policy: scheduleApprovalLabels[schedule.approvalPolicy],
+              })}
+            </Chip>
+            <Chip>
+              {schedule.newChatEachRun
+                ? t("schedules.detail.newChatTag")
+                : t("schedules.detail.reuseChatTag")}
+            </Chip>
+            <Chip>
+              {t("schedules.detail.notifyTag", {
+                mode: notifyModeLabels[schedule.notifyMode],
+              })}
+            </Chip>
           </div>
         </section>
 
-        <section className="schedule-detail-section" aria-label="定时任务指令">
+        <section
+          className="schedule-detail-section"
+          aria-label={t("schedules.detail.promptAria")}
+        >
           <div className="schedule-detail-section-head">
-            <h2 className="schedule-detail-section-title">任务指令</h2>
+            <h2 className="schedule-detail-section-title">
+              {t("schedules.detail.promptHeading")}
+            </h2>
           </div>
           <div className="schedule-prompt-box">{schedule.prompt}</div>
         </section>
 
-        <section className="schedule-detail-section" aria-label="运行历史">
+        <section
+          className="schedule-detail-section"
+          aria-label={t("schedules.detail.historyAria")}
+        >
           <div className="schedule-detail-section-head">
             <h2 className="schedule-detail-section-title">
-              运行历史（{runs.length}）
+              {t("schedules.detail.historyHeading", { count: runs.length })}
             </h2>
             <IconButton
-              label="刷新运行历史"
+              label={t("schedules.detail.refreshHistory")}
               disabled={refreshingRuns}
               onClick={() => void handleRefreshRuns()}
             >
-              <RefreshCw size={14} />
+              <RefreshCw size={14} aria-hidden="true" />
             </IconButton>
           </div>
 
           {runs.length === 0 ? (
             <div className="schedule-runs-empty">
-              暂无运行记录，点击右上角「立即运行」可立即测试执行。
+              {t("schedules.detail.noRuns")}
             </div>
           ) : (
             <div className="schedule-runs-list">
@@ -324,7 +372,9 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
                     <div className="schedule-run-top">
                       <RunStatusBadge status={run.status} />
                       <span className="schedule-run-trigger">
-                        {run.triggeredBy === "manual" ? "手动运行" : "定时触发"}
+                        {run.triggeredBy === "manual"
+                          ? t("schedules.detail.triggerManual")
+                          : t("schedules.detail.triggerScheduled")}
                       </span>
                       <span className="schedule-run-time">
                         <Clock
@@ -332,8 +382,12 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
                           style={{ verticalAlign: "-1px", marginRight: 4 }}
                           aria-hidden="true"
                         />
-                        {formatTimestamp(run.startedAt)} ·{" "}
-                        {formatDurationMs(run.startedAt, run.finishedAt)}
+                        {formatTimestamp(run.startedAt, locale)} ·{" "}
+                        {formatDurationMs(
+                          run.startedAt,
+                          run.finishedAt,
+                          locale,
+                        )}
                       </span>
                     </div>
                     {run.error && (
@@ -345,7 +399,7 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
                       variant="ghost"
                       onClick={() => void handleOpenRunTask(run)}
                     >
-                      <span>查看对话</span>
+                      <span>{t("schedules.detail.viewChat")}</span>
                       <ArrowUpRight size={13} aria-hidden="true" />
                     </Button>
                   )}
@@ -361,25 +415,22 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
         >
           <Dialog.Content aria-describedby={undefined}>
             <Dialog.Title asChild>
-              <h2>删除定时任务</h2>
+              <h2>{t("schedules.deleteTitle")}</h2>
             </Dialog.Title>
-            <p>
-              确认删除「{schedule.title}
-              」？删除后将停止后续自动调度并清除关联运行历史，但不会删除已生成的历史对话。
-            </p>
+            <p>{t("schedules.deleteDesc", { title: schedule.title })}</p>
             <div className="dialog-actions">
               <Button
                 variant="ghost"
                 onClick={() => setConfirmDeleteOpen(false)}
               >
-                取消
+                {t("common.cancel")}
               </Button>
               <Button
                 variant="danger"
                 disabled={deleting}
                 onClick={() => void handleConfirmDelete()}
               >
-                {deleting ? "删除中…" : "确认删除"}
+                {deleting ? t("common.deleting") : t("common.confirmDelete")}
               </Button>
             </div>
           </Dialog.Content>
@@ -391,6 +442,7 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
 
 /** Main right pane for the Schedules workspace: Codex template home or selected schedule detail. */
 export function SchedulesView() {
+  const t = useT();
   const schedules = useSchedulesStore((state) => state.schedules);
   const selectedScheduleId = useUiStore((state) => state.selectedScheduleId);
   const openCreateScheduleDialog = useUiStore(
@@ -425,10 +477,9 @@ export function SchedulesView() {
           <div className="schedules-hero-emblem" aria-hidden="true">
             <CalendarClock size={22} strokeWidth={1.8} />
           </div>
-          <h1 className="schedules-hero-title">安排任务</h1>
+          <h1 className="schedules-hero-title">{t("schedules.home.title")}</h1>
           <p className="schedules-hero-subtitle">
-            Braid 可按计划自动驱动 Agent
-            处理周期性检查与汇总，最小化到托盘后仍持续生效。
+            {t("schedules.home.subtitle")}
           </p>
           <div className="schedules-hero-actions">
             <Button
@@ -436,13 +487,15 @@ export function SchedulesView() {
               onClick={() => openCreateScheduleDialog()}
             >
               <Plus size={14} aria-hidden="true" />
-              <span>新建定时任务</span>
+              <span>{t("schedules.home.newButton")}</span>
             </Button>
           </div>
         </header>
 
-        <section aria-label="定时任务快捷模板">
-          <p className="schedules-template-section-label">从模板快速开始</p>
+        <section aria-label={t("schedules.home.templatesAria")}>
+          <p className="schedules-template-section-label">
+            {t("schedules.home.templatesHeading")}
+          </p>
           <div className="schedules-template-grid">
             {scheduleTemplates.map((template) => (
               <button

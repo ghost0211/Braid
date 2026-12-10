@@ -28,6 +28,7 @@ import {
   Tooltip,
   taskStatusLabels,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
@@ -62,6 +63,7 @@ function changeLetter(change: FileChangeKind): "A" | "M" | "D" | "R" {
 }
 
 function CompareColumnDiff({ task }: { task: Task }) {
+  const t = useT();
   const [summaries, setSummaries] = useState<FileDiffSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -135,7 +137,7 @@ function CompareColumnDiff({ task }: { task: Task }) {
     return (
       <div className="compare-diff-empty">
         <FileWarning size={18} aria-hidden="true" />
-        <span>加载改动失败：{listError}</span>
+        <span>{t("compare.column.diffError", { error: listError })}</span>
       </div>
     );
   }
@@ -144,14 +146,18 @@ function CompareColumnDiff({ task }: { task: Task }) {
     return (
       <div className="compare-diff-empty">
         <FileDiffIcon size={18} aria-hidden="true" />
-        <span>当前候选尚无代码改动</span>
+        <span>{t("compare.column.noDiff")}</span>
       </div>
     );
   }
 
   return (
     <div className="compare-diff-pane">
-      <div className="compare-diff-files" role="listbox" aria-label="改动文件">
+      <div
+        className="compare-diff-files"
+        role="listbox"
+        aria-label={t("compare.column.diffFilesAria")}
+      >
         {summaries.map((item) => {
           const letter = changeLetter(item.change);
           const selected = item.path === selectedPath;
@@ -184,11 +190,13 @@ function CompareColumnDiff({ task }: { task: Task }) {
         {loadingDiff ? (
           <Skeleton />
         ) : !fileDiff ? (
-          <div className="compare-diff-empty">选择上方文件查看差异</div>
+          <div className="compare-diff-empty">
+            {t("compare.column.selectFileHint")}
+          </div>
         ) : fileDiff.binary ? (
           <div className="compare-diff-empty">
             <FileWarning size={18} aria-hidden="true" />
-            <span>二进制文件暂不支持文本差异预览</span>
+            <span>{t("compare.column.binaryDiff")}</span>
           </div>
         ) : (
           <DiffViewer
@@ -212,6 +220,7 @@ export function CompareColumn({
   onTabChange,
   onAdoptClick,
 }: CompareColumnProps) {
+  const t = useT();
   const selectTask = useUiStore((state) => state.selectTask);
   const setView = useUiStore((state) => state.setView);
   const [stopping, setStopping] = useState(false);
@@ -241,7 +250,7 @@ export function CompareColumn({
       className="compare-column"
       data-winner={isWinner || undefined}
       data-task-id={entry.taskId}
-      aria-label={`候选方案 ${entry.label}`}
+      aria-label={t("compare.column.aria", { label: entry.label })}
     >
       <header className="compare-column-head">
         <div className="compare-column-title-row">
@@ -259,43 +268,46 @@ export function CompareColumn({
             {isWinner && (
               <span className="compare-winner-badge">
                 <CheckCircle2 size={12} aria-hidden="true" />
-                已采纳
+                {t("compare.badge.adopted")}
               </span>
             )}
           </div>
 
           <div className="compare-column-actions">
             {task && isActive && (
-              <Tooltip content="停止此候选" side="bottom">
+              <Tooltip content={t("compare.column.stopTooltip")} side="bottom">
                 <IconButton
-                  label={`停止 ${entry.label}`}
+                  label={t("compare.column.stopAria", { label: entry.label })}
                   disabled={stopping}
                   onClick={() => void handleStop()}
                 >
-                  <Square size={13} />
+                  <Square size={13} aria-hidden="true" />
                 </IconButton>
               </Tooltip>
             )}
             {task && (
-              <Tooltip content="单独打开会话" side="bottom">
+              <Tooltip content={t("compare.column.openTooltip")} side="bottom">
                 <IconButton
-                  label={`单独打开 ${entry.label}`}
+                  label={t("compare.column.openAria", { label: entry.label })}
                   onClick={() => selectTask(task.id)}
                 >
-                  <ExternalLink size={13} />
+                  <ExternalLink size={13} aria-hidden="true" />
                 </IconButton>
               </Tooltip>
             )}
             {task && isGitTask && (
-              <Tooltip content="全屏审阅改动" side="bottom">
+              <Tooltip
+                content={t("compare.column.reviewTooltip")}
+                side="bottom"
+              >
                 <IconButton
-                  label={`全屏审阅 ${entry.label}`}
+                  label={t("compare.column.reviewAria", { label: entry.label })}
                   onClick={() => {
                     selectTask(task.id);
                     setView("review");
                   }}
                 >
-                  <Maximize2 size={13} />
+                  <Maximize2 size={13} aria-hidden="true" />
                 </IconButton>
               </Tooltip>
             )}
@@ -319,13 +331,15 @@ export function CompareColumn({
                 )}
               </>
             ) : (
-              <span>会话已删除</span>
+              <span>{t("compare.column.taskDeleted")}</span>
             )}
           </div>
 
           {task && (
             <div className="compare-column-stats">
-              <span>{task.diffStats.files} 文件</span>
+              <span>
+                {t("board.filesCount", { count: task.diffStats.files })}
+              </span>
               <span className="compare-stat-add">
                 +{task.diffStats.additions}
               </span>
@@ -340,7 +354,7 @@ export function CompareColumn({
       <div
         className="compare-column-tabs"
         role="tablist"
-        aria-label={`${entry.label} 视图切换`}
+        aria-label={t("compare.column.tabsAria", { label: entry.label })}
       >
         <button
           type="button"
@@ -350,7 +364,7 @@ export function CompareColumn({
           onClick={() => onTabChange("chat")}
         >
           <MessageSquare size={12} aria-hidden="true" />
-          <span>对话</span>
+          <span>{t("compare.column.tabChat")}</span>
         </button>
         <button
           type="button"
@@ -360,13 +374,15 @@ export function CompareColumn({
           onClick={() => onTabChange("diff")}
         >
           <FileDiffIcon size={12} aria-hidden="true" />
-          <span>改动 ({diffCount})</span>
+          <span>{t("compare.column.tabDiff", { count: diffCount })}</span>
         </button>
       </div>
 
       <div className="compare-column-body">
         {!task ? (
-          <div className="compare-diff-empty">关联会话已不存在</div>
+          <div className="compare-diff-empty">
+            {t("compare.column.taskMissing")}
+          </div>
         ) : tab === "chat" ? (
           <ConversationView taskId={task.id} compact />
         ) : (
@@ -378,16 +394,19 @@ export function CompareColumn({
         <footer className="compare-column-footer">
           <span className="compare-column-footer-hint">
             {isActive
-              ? "候选仍在运行中，请先停止或等待本轮结束"
+              ? t("compare.column.runningHint")
               : task.worktree
-                ? `将从 ${task.worktree.branch} 安全合入 ${task.worktree.baseBranch}`
-                : "纯文本对比 · 标记为胜出方案"}
+                ? t("compare.column.mergeHint", {
+                    branch: task.worktree.branch,
+                    base: task.worktree.baseBranch,
+                  })
+                : t("compare.column.textOnlyHint")}
           </span>
           <Tooltip
             content={
               isActive
-                ? "胜出候选仍在运行中，请先停止或等待本轮结束"
-                : "采纳此候选方案"
+                ? t("compare.column.adoptRunningTooltip")
+                : t("compare.column.adoptTooltip")
             }
             side="top"
           >
@@ -397,7 +416,7 @@ export function CompareColumn({
               onClick={onAdoptClick}
             >
               <CheckCircle2 size={14} aria-hidden="true" />
-              <span>采纳此方案</span>
+              <span>{t("compare.column.adoptButton")}</span>
             </Button>
           </Tooltip>
         </footer>

@@ -7,15 +7,30 @@ import {
   Triangle,
   X,
 } from "lucide-react";
+import { t, useT } from "../../i18n";
 
 export const taskStatusLabels: Record<TaskStatus, string> = {
-  idle: "空闲",
-  starting: "启动中",
-  running: "运行中",
-  awaitingApproval: "待审批",
-  failed: "失败",
-  cancelled: "已取消",
-  disconnected: "已断开",
+  get idle() {
+    return t("status.task.idle");
+  },
+  get starting() {
+    return t("status.task.starting");
+  },
+  get running() {
+    return t("status.task.running");
+  },
+  get awaitingApproval() {
+    return t("status.task.awaitingApproval");
+  },
+  get failed() {
+    return t("status.task.failed");
+  },
+  get cancelled() {
+    return t("status.task.cancelled");
+  },
+  get disconnected() {
+    return t("status.task.disconnected");
+  },
 };
 
 const statusGlyphs = {
@@ -35,13 +50,18 @@ export function StatusIcon({
   status: TaskStatus;
   unread?: boolean;
 }) {
+  const tr = useT();
   const kind = status === "idle" && unread ? "unread" : status;
   const Glyph =
     kind === "running" || kind === "unread" ? null : statusGlyphs[kind];
   return (
     <span
       role="img"
-      aria-label={kind === "unread" ? "未读完成" : taskStatusLabels[status]}
+      aria-label={
+        kind === "unread"
+          ? tr("status.task.unread")
+          : tr(`status.task.${status}`)
+      }
       className="ui-status"
       data-status={kind}
     >

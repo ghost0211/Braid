@@ -25,6 +25,7 @@ import {
   taskStatusLabels,
   toast,
 } from "../../components/ui";
+import { useI18n, useT } from "../../i18n";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -49,6 +50,7 @@ import {
 const SCRATCH_DEFAULT_VISIBLE = 5;
 
 function FilterMenuButton() {
+  const t = useT();
   const filters = useUiStore((state) => state.sidebarFilters);
   const setFilters = useUiStore((state) => state.setSidebarFilters);
   const providers = useProvidersStore((state) => state.providers);
@@ -67,11 +69,11 @@ function FilterMenuButton() {
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
         <IconButton
-          label="任务筛选选项"
+          label={t("sidebar.filterOptions")}
           className="sidebar-section-icon"
           data-active={active || undefined}
         >
-          <ListFilter size={13} />
+          <ListFilter size={13} aria-hidden="true" />
         </IconButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
@@ -89,9 +91,9 @@ function FilterMenuButton() {
             value=""
           >
             <DropdownMenu.ItemIndicator>
-              <Check size={13} />
+              <Check size={13} aria-hidden="true" />
             </DropdownMenu.ItemIndicator>
-            全部 Provider
+            {t("sidebar.allProviders")}
           </DropdownMenu.RadioItem>
           {[...providerNames].map(([id, name]) => (
             <DropdownMenu.RadioItem
@@ -100,7 +102,7 @@ function FilterMenuButton() {
               key={id}
             >
               <DropdownMenu.ItemIndicator>
-                <Check size={13} />
+                <Check size={13} aria-hidden="true" />
               </DropdownMenu.ItemIndicator>
               <ProviderDot provider={id} />
               {name}
@@ -108,7 +110,9 @@ function FilterMenuButton() {
           ))}
         </DropdownMenu.RadioGroup>
         <DropdownMenu.Separator className="ui-menu-separator" />
-        <DropdownMenu.Label className="ui-menu-label">状态</DropdownMenu.Label>
+        <DropdownMenu.Label className="ui-menu-label">
+          {t("sidebar.status")}
+        </DropdownMenu.Label>
         <DropdownMenu.RadioGroup
           value={filters.status ?? ""}
           onValueChange={(status) =>
@@ -120,9 +124,9 @@ function FilterMenuButton() {
             value=""
           >
             <DropdownMenu.ItemIndicator>
-              <Check size={13} />
+              <Check size={13} aria-hidden="true" />
             </DropdownMenu.ItemIndicator>
-            全部状态
+            {t("sidebar.allStatuses")}
           </DropdownMenu.RadioItem>
           {Object.entries(taskStatusLabels).map(([value, label]) => (
             <DropdownMenu.RadioItem
@@ -131,7 +135,7 @@ function FilterMenuButton() {
               key={value}
             >
               <DropdownMenu.ItemIndicator>
-                <Check size={13} />
+                <Check size={13} aria-hidden="true" />
               </DropdownMenu.ItemIndicator>
               {label}
             </DropdownMenu.RadioItem>
@@ -144,9 +148,9 @@ function FilterMenuButton() {
           onCheckedChange={(showArchived) => setFilters({ showArchived })}
         >
           <DropdownMenu.ItemIndicator>
-            <Check size={13} />
+            <Check size={13} aria-hidden="true" />
           </DropdownMenu.ItemIndicator>
-          显示归档
+          {t("sidebar.showArchived")}
         </DropdownMenu.CheckboxItem>
       </DropdownMenu.Content>
     </DropdownMenu.Root>
@@ -155,6 +159,7 @@ function FilterMenuButton() {
 
 /** Lists pinned sessions, projects and project-free sessions in navigation order. */
 export function Sidebar() {
+  const { locale, t } = useI18n();
   const [remoteDialogOpen, setRemoteDialogOpen] = useState(false);
   const [selection, setSelection] = useState<SidebarSelection | null>(null);
   const [confirmation, setConfirmation] = useState<SidebarSelection | null>(
@@ -181,8 +186,8 @@ export function Sidebar() {
   } = useUiStore();
 
   const groups = useMemo(
-    () => groupTasks(tasks, workspaces, sidebarFilters),
-    [tasks, workspaces, sidebarFilters],
+    () => groupTasks(tasks, workspaces, sidebarFilters, locale),
+    [tasks, workspaces, sidebarFilters, locale],
   );
   const scratchGroup = groups.find((group) => group.id === scratchGroupId);
   const scratchExpanded = !collapsedGroups.includes(scratchGroupId);
@@ -257,12 +262,16 @@ export function Sidebar() {
   );
   const isProjectSelection = selection?.kind === "workspace";
   const records = isProjectSelection ? workspaces : tasks;
-  const selectionLabel = isProjectSelection ? "项目" : "会话";
+  const selectionLabel = isProjectSelection
+    ? t("sidebar.entity.project")
+    : t("sidebar.entity.chat");
   const archive = records.some(
     (item) => selection?.ids.has(item.id) && !item.archived,
   );
-  const archiveLabel = archive ? "归档" : "取消归档";
-  const removeLabel = isProjectSelection ? "移除" : "删除";
+  const archiveLabel = archive ? t("common.archive") : t("common.unarchive");
+  const removeLabel = isProjectSelection
+    ? t("common.remove")
+    : t("common.delete");
   const confirmProject = confirmation?.kind === "workspace";
   const confirmCount = confirmation?.ids.size ?? 0;
   const affectedTasks = confirmation
@@ -336,15 +345,31 @@ export function Sidebar() {
         reason && typeof reason === "object" && "message" in reason
           ? reason.message
           : reason;
-      return [`${name ?? ids[index]}（${String(message)}）`];
+      return [
+        t("sidebar.batch.failureItem", {
+          name: name ?? ids[index],
+          reason: String(message),
+        }),
+      ];
     });
     if (failures.length) {
       toast(
-        `${label}成功 ${removed.size} 个，失败 ${failures.length} 个：${failures.join("、")}`,
+        t("sidebar.batch.partialFailure", {
+          action: label,
+          ok: removed.size,
+          failed: failures.length,
+          details: failures.join(locale === "zh-CN" ? "、" : ", "),
+        }),
         "error",
       );
     } else {
-      toast(`已${label} ${ids.length} 个${selectionLabel}`);
+      toast(
+        t("sidebar.batch.success", {
+          action: label,
+          count: ids.length,
+          entity: selectionLabel,
+        }),
+      );
     }
     setConfirmation(null);
     setSelection(null);
@@ -354,17 +379,29 @@ export function Sidebar() {
   const actions: BulkMenuAction[] = selection
     ? [
         {
-          label: `${archiveLabel}所选 ${selectedCount} 个${selectionLabel}`,
+          label: t("sidebar.batch.actionArchive", {
+            action: archiveLabel,
+            count: selectedCount,
+            entity: selectionLabel,
+          }),
           run: () => void applyBatch(selection, "archive"),
           disabled: busy,
         },
         {
-          label: `${removeLabel}所选 ${selectedCount} 个${selectionLabel}…`,
+          label: t("sidebar.batch.actionRemove", {
+            action: removeLabel,
+            count: selectedCount,
+            entity: selectionLabel,
+          }),
           run: () => setConfirmation(selection),
           danger: true,
           disabled: busy,
         },
-        { label: "取消多选", run: () => setSelection(null), disabled: busy },
+        {
+          label: t("sidebar.batch.cancelMulti"),
+          run: () => setSelection(null),
+          disabled: busy,
+        },
       ]
     : [];
   function bulkActionsFor(kind: SidebarSelection["kind"], id: string) {
@@ -388,31 +425,35 @@ export function Sidebar() {
   }
 
   return (
-    <aside id="braid-sidebar" className="sidebar" aria-label="任务侧栏">
+    <aside
+      id="braid-sidebar"
+      className="sidebar"
+      aria-label={t("sidebar.aria")}
+    >
       <div className="sidebar-head">
         <span className="sidebar-brand">Braid</span>
         <div className="sidebar-head-actions">
           <IconButton
             label={
               pendingCount > 0
-                ? `通知与审批（${pendingCount} 待审批）`
-                : "通知与审批"
+                ? t("sidebar.notificationsCountAria", { count: pendingCount })
+                : t("sidebar.notificationsAria")
             }
             className="sidebar-head-icon"
             onClick={() => setInboxOpen(!inboxOpen)}
           >
-            <Bell size={15} />
+            <Bell size={15} aria-hidden="true" />
             {pendingCount > 0 && (
               <span className="sidebar-bell-dot" aria-hidden="true" />
             )}
           </IconButton>
           <IconButton
             id="braid-palette-trigger"
-            label="搜索任务或执行命令"
+            label={t("sidebar.searchTriggerAria")}
             className="sidebar-head-icon"
             onClick={() => setPaletteOpen(true)}
           >
-            <Search size={15} />
+            <Search size={15} aria-hidden="true" />
           </IconButton>
         </div>
       </div>
@@ -424,7 +465,7 @@ export function Sidebar() {
         onClick={() => newTask()}
       >
         <SquarePen size={15} aria-hidden="true" />
-        <span>新聊天</span>
+        <span>{t("sidebar.newChat")}</span>
       </button>
 
       <button
@@ -433,27 +474,33 @@ export function Sidebar() {
         onClick={() => openCreateScheduleDialog()}
       >
         <CalendarClock size={15} aria-hidden="true" />
-        <span>新建任务</span>
+        <span>{t("sidebar.newSchedule")}</span>
       </button>
 
       <ScrollArea className="sidebar-task-list">
         {pinnedGroup && (
-          <section className="sidebar-section-list" aria-label="置顶">
+          <section
+            className="sidebar-section-list"
+            aria-label={t("sidebar.pinned")}
+          >
             <div className="sidebar-section-header">
-              <span>置顶</span>
+              <span>{t("sidebar.pinned")}</span>
             </div>
             {pinnedGroup.tasks.map((task) => renderTask(task))}
           </section>
         )}
 
         <div className="sidebar-section-header">
-          <span>项目</span>
+          <span>{t("sidebar.projects")}</span>
           <div className="sidebar-section-actions">
             <FilterMenuButton />
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
-                <IconButton label="添加工作区" className="sidebar-section-icon">
-                  <Plus size={14} />
+                <IconButton
+                  label={t("sidebar.addWorkspace")}
+                  className="sidebar-section-icon"
+                >
+                  <Plus size={14} aria-hidden="true" />
                 </IconButton>
               </DropdownMenu.Trigger>
               <DropdownMenu.Content align="end">
@@ -461,11 +508,11 @@ export function Sidebar() {
                   onSelect={() => void addWorkspace().catch(reportError)}
                 >
                   <Folder size={14} aria-hidden="true" />
-                  <span>本地目录</span>
+                  <span>{t("sidebar.localFolder")}</span>
                 </DropdownMenu.Item>
                 <DropdownMenu.Item onSelect={() => setRemoteDialogOpen(true)}>
                   <Server size={14} aria-hidden="true" />
-                  <span>SSH 远程目录</span>
+                  <span>{t("sidebar.sshRemoteFolder")}</span>
                 </DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Root>
@@ -474,7 +521,7 @@ export function Sidebar() {
 
         {hasActiveFilter && (
           <div className="sidebar-filter-banner" role="status">
-            <span>已启用筛选</span>
+            <span>{t("sidebar.filterActive")}</span>
             <button
               type="button"
               className="sidebar-filter-clear"
@@ -487,7 +534,7 @@ export function Sidebar() {
                 })
               }
             >
-              清除
+              {t("common.clear")}
             </button>
           </div>
         )}
@@ -539,7 +586,9 @@ export function Sidebar() {
                     group.tasks.map((task) => renderTask(task, true))
                   ) : (
                     <div className="sidebar-project-empty">
-                      {hasActiveFilter ? "无匹配会话" : "暂无聊天"}
+                      {hasActiveFilter
+                        ? t("sidebar.noMatchingChats")
+                        : t("sidebar.noChats")}
                     </div>
                   )}
                 </div>
@@ -556,7 +605,10 @@ export function Sidebar() {
             <button
               type="button"
               className="sidebar-project-toggle sidebar-scratch-toggle"
-              aria-label={`${scratchGroup.label}，${scratchGroup.tasks.length} 个会话`}
+              aria-label={t("sidebar.scratchToggleAria", {
+                label: scratchGroup.label,
+                count: scratchGroup.tasks.length,
+              })}
               aria-expanded={scratchExpanded}
               onClick={() => {
                 setSelection(null);
@@ -587,8 +639,10 @@ export function Sidebar() {
                   <ChevronDown size={13} aria-hidden="true" />
                 )}
                 {scratchShowAll
-                  ? "收起"
-                  : `展开其余 ${hiddenScratchCount} 个会话`}
+                  ? t("common.collapse")
+                  : t("sidebar.expandMoreChats", {
+                      count: hiddenScratchCount,
+                    })}
               </button>
             )}
           </section>
@@ -597,15 +651,18 @@ export function Sidebar() {
         {!projectGroups.length && !scratchGroup && !pinnedGroup && (
           <p className="sidebar-empty">
             {hasActiveFilter
-              ? "没有匹配的会话"
-              : "直接点上方「新聊天」即可对话，或点 + 添加项目"}
+              ? t("sidebar.emptyFiltered")
+              : t("sidebar.emptyDefault")}
           </p>
         )}
       </ScrollArea>
       {selectedCount > 0 && (
-        <section className="sidebar-batch" aria-label="批量操作">
+        <section className="sidebar-batch" aria-label={t("sidebar.batch.aria")}>
           <span role="status">
-            已选 {selectedCount} 个{selectionLabel}
+            {t("sidebar.batch.selected", {
+              count: selectedCount,
+              entity: selectionLabel,
+            })}
           </span>
           <div className="sidebar-batch-actions">
             <Button disabled={busy} onClick={actions[0].run}>
@@ -615,7 +672,7 @@ export function Sidebar() {
               {removeLabel}
             </Button>
             <Button variant="ghost" disabled={busy} onClick={actions[2].run}>
-              取消
+              {t("common.cancel")}
             </Button>
           </div>
         </section>
@@ -628,20 +685,24 @@ export function Sidebar() {
       >
         <Dialog.Content>
           <Dialog.Title>
-            {confirmProject ? "移除" : "删除"} {confirmCount} 个
-            {confirmProject ? "项目" : "会话"}
+            {t("sidebar.batch.confirmTitle", {
+              action: confirmProject ? t("common.remove") : t("common.delete"),
+              count: confirmCount,
+              entity: confirmProject
+                ? t("sidebar.entity.project")
+                : t("sidebar.entity.chat"),
+            })}
           </Dialog.Title>
           <Dialog.Description>
             {confirmProject
-              ? `从 Braid 移除这 ${confirmCount} 个项目记录及其关联任务。硬盘上的项目目录及其文件会保留。`
-              : `将删除这 ${confirmCount} 个会话。此操作无法撤销。`}
-            {activeInConfirmation && " 其中运行中或待审批的会话将一并终止。"}
-            {worktreeInConfirmation &&
-              " 关联任务的独立 Git Worktree 将被清理，其中的未提交改动可能丢失。"}
+              ? t("sidebar.batch.confirmProjectDesc", { count: confirmCount })
+              : t("sidebar.batch.confirmChatDesc", { count: confirmCount })}
+            {activeInConfirmation && t("sidebar.batch.confirmActiveWarn")}
+            {worktreeInConfirmation && t("sidebar.batch.confirmWorktreeWarn")}
           </Dialog.Description>
           <div className="dialog-actions">
             <Dialog.Close asChild>
-              <Button disabled={busy}>取消</Button>
+              <Button disabled={busy}>{t("common.cancel")}</Button>
             </Dialog.Close>
             <Button
               variant="danger"
@@ -650,7 +711,9 @@ export function Sidebar() {
                 if (confirmation) void applyBatch(confirmation, "remove");
               }}
             >
-              {confirmProject ? "确认移除" : "确认删除"}
+              {confirmProject
+                ? t("sidebar.batch.confirmRemoveBtn")
+                : t("common.confirmDelete")}
             </Button>
           </div>
         </Dialog.Content>

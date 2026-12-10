@@ -10,6 +10,7 @@ import {
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Dialog } from "../../components/ui";
+import { type Locale, useI18n } from "../../i18n";
 import { useTasksStore } from "../../stores/tasks";
 import {
   countActiveTasks,
@@ -24,11 +25,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatPublishDate(date?: string): string | null {
+function formatPublishDate(locale: Locale, date?: string): string | null {
   if (!date) return null;
   const parsed = new Date(date);
   if (Number.isNaN(parsed.getTime())) return date;
-  return parsed.toLocaleString("zh-CN", {
+  return parsed.toLocaleString(locale, {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -39,6 +40,7 @@ function formatPublishDate(date?: string): string | null {
 
 /** Modal dialog for checking, downloading, and installing Braid desktop updates. */
 export function UpdateDialog() {
+  const { locale, t } = useI18n();
   const dialogOpen = useUpdaterStore((state) => state.dialogOpen);
   const closeDialog = useUpdaterStore((state) => state.closeDialog);
   const status = useUpdaterStore((state) => state.status);
@@ -62,7 +64,7 @@ export function UpdateDialog() {
   }, [dialogOpen, status]);
 
   const busy = status === "downloading" || status === "installing";
-  const publishedAt = formatPublishDate(updateInfo?.date);
+  const publishedAt = formatPublishDate(locale, updateInfo?.date);
 
   function handleOpenReleases() {
     void openExternalUrl(GITHUB_RELEASES_URL).catch(reportError);
@@ -86,7 +88,7 @@ export function UpdateDialog() {
     >
       <Dialog.Content
         className="updater-dialog"
-        aria-label="检查更新"
+        aria-label={t("updater.title")}
         onEscapeKeyDown={(event) => {
           if (busy) event.preventDefault();
         }}
@@ -96,23 +98,25 @@ export function UpdateDialog() {
       >
         <div className="updater-header">
           <Dialog.Title asChild>
-            <h2>检查更新</h2>
+            <h2>{t("updater.title")}</h2>
           </Dialog.Title>
-          <span className="updater-version-pill">当前 v{currentVersion}</span>
+          <span className="updater-version-pill">
+            {t("updater.currentVersion", { version: currentVersion })}
+          </span>
         </div>
 
         <Dialog.Description className="sr-only">
-          查看 Braid 桌面端新版本状态并执行签名校验与安装升级。
+          {t("updater.srDesc")}
         </Dialog.Description>
 
         {status === "idle" && (
           <div className="updater-state-card">
             <Info size={18} className="updater-state-icon" aria-hidden="true" />
             <div className="updater-state-body">
-              <div className="updater-state-title">准备检查更新</div>
-              <p className="updater-state-text">
-                点击下方按钮从 Braid 官方发布源获取最新版本信息。
-              </p>
+              <div className="updater-state-title">
+                {t("updater.idleTitle")}
+              </div>
+              <p className="updater-state-text">{t("updater.idleDesc")}</p>
             </div>
           </div>
         )}
@@ -125,10 +129,10 @@ export function UpdateDialog() {
               aria-hidden="true"
             />
             <div className="updater-state-body">
-              <div className="updater-state-title">正在检查更新…</div>
-              <p className="updater-state-text">
-                正在连接发布源查询可用版本，请稍候。
-              </p>
+              <div className="updater-state-title">
+                {t("updater.checkingTitle")}
+              </div>
+              <p className="updater-state-text">{t("updater.checkingDesc")}</p>
             </div>
           </div>
         )}
@@ -141,9 +145,11 @@ export function UpdateDialog() {
               aria-hidden="true"
             />
             <div className="updater-state-body">
-              <div className="updater-state-title">当前已是最新版本</div>
+              <div className="updater-state-title">
+                {t("updater.upToDateTitle")}
+              </div>
               <p className="updater-state-text">
-                你正在运行 Braid v{currentVersion}，无需升级。
+                {t("updater.upToDateDesc", { version: currentVersion })}
               </p>
             </div>
           </div>
@@ -153,10 +159,11 @@ export function UpdateDialog() {
           <div className="updater-state-card" role="status">
             <Info size={18} className="updater-state-icon" aria-hidden="true" />
             <div className="updater-state-body">
-              <div className="updater-state-title">当前为浏览器预览模式</div>
+              <div className="updater-state-title">
+                {t("updater.unsupportedTitle")}
+              </div>
               <p className="updater-state-text">
-                应用内自动更新仅在 Braid 桌面端应用中可用。你可以前往 GitHub
-                Releases 查看最新安装包。
+                {t("updater.unsupportedDesc")}
               </p>
             </div>
           </div>
@@ -173,7 +180,9 @@ export function UpdateDialog() {
               aria-hidden="true"
             />
             <div className="updater-state-body">
-              <div className="updater-state-title">检查或安装更新失败</div>
+              <div className="updater-state-title">
+                {t("updater.errorTitle")}
+              </div>
               <p className="updater-state-text">{error}</p>
             </div>
           </div>
@@ -200,7 +209,10 @@ export function UpdateDialog() {
               </div>
 
               {updateInfo.body && (
-                <section className="updater-notes" aria-label="更新说明">
+                <section
+                  className="updater-notes"
+                  aria-label={t("updater.notesAria")}
+                >
                   {updateInfo.body}
                 </section>
               )}
@@ -217,13 +229,14 @@ export function UpdateDialog() {
                   <AlertTriangle size={16} aria-hidden="true" />
                   <div>
                     <div className="updater-warning-title">
-                      当前有 {activeTaskCount}{" "}
-                      个任务正在运行，重启安装将中断这些任务
+                      {t("updater.activeTasksTitle", {
+                        count: activeTaskCount,
+                      })}
                     </div>
                     <div className="updater-warning-desc">
                       {confirmInterrupt
-                        ? "请再次确认：继续将立即下载更新并重启 Braid，未完成的任务进程会被终止。"
-                        : "建议等待任务完成后再重启，或确认中断后立即升级。"}
+                        ? t("updater.activeTasksConfirm")
+                        : t("updater.activeTasksAdvice")}
                     </div>
                   </div>
                 </div>
@@ -235,8 +248,8 @@ export function UpdateDialog() {
                     <div className="updater-progress-head">
                       <span>
                         {status === "installing"
-                          ? "下载完成，正在安装并准备重启…"
-                          : "正在下载更新包并校验签名…"}
+                          ? t("updater.installing")
+                          : t("updater.downloading")}
                       </span>
                       <span className="updater-progress-metric">
                         {progress.percent !== null
@@ -250,7 +263,7 @@ export function UpdateDialog() {
                     <div
                       className="updater-progress-track"
                       role="progressbar"
-                      aria-label="更新下载进度"
+                      aria-label={t("updater.progressAria")}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={progress.percent ?? undefined}
@@ -277,7 +290,7 @@ export function UpdateDialog() {
           {(status === "error" || status === "unsupported") && (
             <Button onClick={handleOpenReleases}>
               <ExternalLink size={14} aria-hidden="true" />
-              打开 Releases 页面
+              {t("updater.openReleases")}
             </Button>
           )}
 
@@ -287,41 +300,41 @@ export function UpdateDialog() {
               onClick={() => void checkForUpdates({ openDialog: true })}
             >
               <RefreshCw size={14} aria-hidden="true" />
-              重试
+              {t("common.retry")}
             </Button>
           )}
 
           {(status === "idle" || status === "upToDate") && (
             <Button onClick={() => void checkForUpdates({ openDialog: true })}>
               <RefreshCw size={14} aria-hidden="true" />
-              重新检查
+              {t("updater.recheck")}
             </Button>
           )}
 
           {status === "available" && confirmInterrupt && (
             <>
               <Button onClick={() => setConfirmInterrupt(false)}>
-                暂不更新
+                {t("updater.skipForNow")}
               </Button>
               <Button variant="danger" onClick={handleInstallClick}>
                 <ArrowDownToLine size={14} aria-hidden="true" />
-                仍要下载并重启
+                {t("updater.confirmInterrupt")}
               </Button>
             </>
           )}
 
           {status === "available" && !confirmInterrupt && (
             <>
-              <Button onClick={closeDialog}>稍后再说</Button>
+              <Button onClick={closeDialog}>{t("updater.later")}</Button>
               <Button variant="primary" onClick={handleInstallClick}>
                 <ArrowDownToLine size={14} aria-hidden="true" />
-                下载并重启更新
+                {t("updater.downloadAndRestart")}
               </Button>
             </>
           )}
 
           {status !== "available" && !busy && (
-            <Button onClick={closeDialog}>关闭</Button>
+            <Button onClick={closeDialog}>{t("common.close")}</Button>
           )}
         </div>
       </Dialog.Content>

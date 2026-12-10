@@ -4,6 +4,7 @@ import type {
   ProviderUsage,
 } from "@braid/protocol-ts";
 import { useCallback, useEffect, useState } from "react";
+import { en, zhCN } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
@@ -18,7 +19,11 @@ export function isQuotaProviderEnabled(
   provider: ProviderInfo,
   config?: ProviderConfig,
 ): boolean {
-  return config?.enabled ?? provider.statusDetail !== "已停用";
+  return (
+    config?.enabled ??
+    (provider.statusDetail !== zhCN["status.provider.disabled"] &&
+      provider.statusDetail !== en["status.provider.disabled"])
+  );
 }
 
 export function canQueryUsage(provider: ProviderInfo): boolean {

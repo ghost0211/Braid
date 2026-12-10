@@ -38,6 +38,8 @@ import { Sidebar } from "../features/sidebar";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
+import { useT, zhCN } from "../i18n";
+import { commandSearchSynonyms } from "../i18n/search-keywords";
 import { useApprovalsStore } from "../stores/approvals";
 import { useCompareStore } from "../stores/compare";
 import {
@@ -124,8 +126,13 @@ const TerminalPanel = lazy(() =>
 );
 
 function FeatureLoading() {
+  const t = useT();
   return (
-    <div className="feature-page" role="status" aria-label="正在加载">
+    <div
+      className="feature-page"
+      role="status"
+      aria-label={t("common.loading")}
+    >
       <Skeleton />
     </div>
   );
@@ -163,16 +170,22 @@ function windowWidth() {
 }
 
 function RailThemeToggle() {
+  const t = useT();
   const theme = useSettingsStore((state) => state.settings.theme);
   const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
   const nextTheme =
     (theme === "system" ? osTheme : theme) === "dark" ? "light" : "dark";
-  const label = nextTheme === "light" ? "切换至浅色主题" : "切换至深色主题";
+  const label =
+    nextTheme === "light"
+      ? t("nav.switchLightTheme")
+      : t("nav.switchDarkTheme");
   const Icon = nextTheme === "light" ? Sun : Moon;
 
   return (
     <Tooltip
-      content={theme === "system" ? `${label}（当前跟随系统）` : label}
+      content={
+        theme === "system" ? t("nav.switchThemeSystemSuffix", { label }) : label
+      }
       side="right"
     >
       <button
@@ -193,6 +206,7 @@ function RailThemeToggle() {
 }
 
 function AppIconRail({ narrow }: { narrow: boolean }) {
+  const t = useT();
   const view = useUiStore((state) => state.view);
   const selectedTaskId = useUiStore((state) => state.selectedTaskId);
   const selectedComparisonId = useUiStore(
@@ -211,14 +225,16 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
     const disconnect = useApprovalsStore.getState().connect();
     const unregisterInbox = registerCommand({
       id: "approvals.inbox",
-      title: "打开审批收件箱",
-      keywords: ["approval", "inbox", "permission", "审批"],
+      title: zhCN["command.approvalsInbox"],
+      titleKey: "command.approvalsInbox",
+      keywords: commandSearchSynonyms.approvalsInbox,
       run: () => useApprovalsStore.getState().setInboxOpen(true),
     });
     const unregisterCompareOpen = registerCommand({
       id: "compare.open",
-      title: "打开多 Agent 对比",
-      keywords: ["compare", "arena", "diff", "side by side", "对比", "竞技场"],
+      title: zhCN["command.compareOpen"],
+      titleKey: "command.compareOpen",
+      keywords: commandSearchSynonyms.compareOpen,
       run: () => {
         const list = useCompareStore.getState().comparisons;
         const current = useUiStore.getState().selectedComparisonId;
@@ -232,8 +248,9 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
     });
     const unregisterCompareNew = registerCommand({
       id: "compare.new",
-      title: "新建多 Agent 对比",
-      keywords: ["compare", "new", "arena", "新建对比", "多 agent"],
+      title: zhCN["command.compareNew"],
+      titleKey: "command.compareNew",
+      keywords: commandSearchSynonyms.compareNew,
       run: () => useUiStore.getState().openNewCompare(),
     });
     return () => {
@@ -264,13 +281,13 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
   const isChatView = view === "main" || view === "newTask";
 
   return (
-    <nav className="app-rail" aria-label="主导航">
+    <nav className="app-rail" aria-label={t("nav.main")}>
       <div className="app-rail-group">
-        <Tooltip content="聊天" side="right">
+        <Tooltip content={t("nav.chat")} side="right">
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="聊天"
+            aria-label={t("nav.chat")}
             aria-current={isChatView ? "page" : undefined}
             data-active={isChatView || undefined}
             onClick={() => {
@@ -281,23 +298,35 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
               }
             }}
           >
-            <Home size={17} strokeWidth={isChatView ? 2.1 : 1.75} />
+            <Home
+              size={17}
+              strokeWidth={isChatView ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
           </button>
         </Tooltip>
 
         <Tooltip
-          content={runningCount > 0 ? `看板 · ${runningCount} 运行中` : "看板"}
+          content={
+            runningCount > 0
+              ? t("nav.boardRunning", { count: runningCount })
+              : t("nav.board")
+          }
           side="right"
         >
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="看板"
+            aria-label={t("nav.board")}
             aria-current={view === "board" ? "page" : undefined}
             data-active={view === "board" || undefined}
             onClick={() => setView("board")}
           >
-            <LayoutGrid size={17} strokeWidth={view === "board" ? 2.1 : 1.75} />
+            <LayoutGrid
+              size={17}
+              strokeWidth={view === "board" ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
             {runningCount > 0 && (
               <span
                 className="app-rail-dot app-rail-dot--running"
@@ -310,17 +339,17 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
         <Tooltip
           content={
             compareHasApproval
-              ? "对比 · 有待审批候选"
+              ? t("nav.compareApproval")
               : compareHasRunning
-                ? "对比 · 候选中运行"
-                : "多 Agent 对比"
+                ? t("nav.compareRunning")
+                : t("nav.compareFull")
           }
           side="right"
         >
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="对比"
+            aria-label={t("nav.compare")}
             aria-current={view === "compare" ? "page" : undefined}
             data-active={view === "compare" || undefined}
             onClick={() => {
@@ -336,7 +365,11 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
               }
             }}
           >
-            <Columns2 size={17} strokeWidth={view === "compare" ? 2.1 : 1.75} />
+            <Columns2
+              size={17}
+              strokeWidth={view === "compare" ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
             {compareHasApproval ? (
               <span
                 className="app-rail-dot app-rail-dot--approval"
@@ -351,11 +384,11 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
           </button>
         </Tooltip>
 
-        <Tooltip content="定时任务" side="right">
+        <Tooltip content={t("nav.schedules")} side="right">
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="定时任务"
+            aria-label={t("nav.schedules")}
             aria-current={view === "schedules" ? "page" : undefined}
             data-active={view === "schedules" || undefined}
             onClick={() => {
@@ -369,6 +402,7 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             <CalendarClock
               size={17}
               strokeWidth={view === "schedules" ? 2.1 : 1.75}
+              aria-hidden="true"
             />
           </button>
         </Tooltip>
@@ -377,8 +411,8 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
           <Tooltip
             content={
               pendingCount > 0
-                ? `审批收件箱 · ${pendingCount} 待审批`
-                : "审批收件箱"
+                ? t("nav.approvalsCount", { count: pendingCount })
+                : t("nav.approvals")
             }
             side="right"
           >
@@ -388,12 +422,16 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
                 className="app-rail-btn"
                 aria-label={
                   pendingCount > 0
-                    ? `审批收件箱（${pendingCount} 条待审批）`
-                    : "审批收件箱"
+                    ? t("nav.approvalsCountAria", { count: pendingCount })
+                    : t("nav.approvals")
                 }
                 data-active={inboxOpen || undefined}
               >
-                <Inbox size={17} strokeWidth={inboxOpen ? 2.1 : 1.75} />
+                <Inbox
+                  size={17}
+                  strokeWidth={inboxOpen ? 2.1 : 1.75}
+                  aria-hidden="true"
+                />
                 {pendingCount > 0 && (
                   <span
                     className="app-rail-dot app-rail-dot--approval"
@@ -414,11 +452,11 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
           </Popover.Content>
         </Popover.Root>
 
-        <Tooltip content="设置" side="right">
+        <Tooltip content={t("nav.settings")} side="right">
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="设置"
+            aria-label={t("nav.settings")}
             aria-current={view === "settings" ? "page" : undefined}
             data-active={view === "settings" || undefined}
             onClick={() => {
@@ -432,6 +470,7 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             <Settings
               size={17}
               strokeWidth={view === "settings" ? 2.1 : 1.75}
+              aria-hidden="true"
             />
           </button>
         </Tooltip>
@@ -453,11 +492,16 @@ function NewTaskPage() {
 }
 
 function Conversation() {
+  const t = useT();
   const task = useSelectedTask();
   const ready = useTasksStore((state) => state.ready);
   if (!ready)
     return (
-      <div className="shell-loading" role="status" aria-label="加载任务">
+      <div
+        className="shell-loading"
+        role="status"
+        aria-label={t("shell.loadingTask")}
+      >
         <Skeleton />
         <Skeleton />
         <Skeleton />
@@ -480,16 +524,21 @@ function Conversation() {
 }
 
 function RightPanel() {
+  const t = useT();
   const { rightTab, openRightPanel, toggleRightPanel } = useUiStore();
   return (
-    <aside id="braid-right-panel" className="right-panel" aria-label="任务详情">
+    <aside
+      id="braid-right-panel"
+      className="right-panel"
+      aria-label={t("shell.rightPanel")}
+    >
       <Tabs.Root
         value={rightTab}
         onValueChange={(tab) => openRightPanel(tab as RightTab)}
         className="right-tabs"
       >
         <div className="right-toolbar">
-          <Tabs.List aria-label="任务详情选项卡">
+          <Tabs.List aria-label={t("shell.rightPanelTabs")}>
             {rightTabs.map((tab) => (
               <Tabs.Trigger key={tab} value={tab}>
                 {tab[0].toUpperCase()}
@@ -497,8 +546,11 @@ function RightPanel() {
               </Tabs.Trigger>
             ))}
           </Tabs.List>
-          <IconButton label="关闭右面板" onClick={toggleRightPanel}>
-            <X size={14} />
+          <IconButton
+            label={t("shell.closeRightPanel")}
+            onClick={toggleRightPanel}
+          >
+            <X size={14} aria-hidden="true" />
           </IconButton>
         </div>
         {rightTabs.map((tab) => {
@@ -517,6 +569,7 @@ function RightPanel() {
 }
 
 export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
+  const t = useT();
   useProviderUsageRefresh();
   const scheduleDialogOpen = useUiStore((state) => state.scheduleDialogOpen);
 
@@ -645,7 +698,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               <Sidebar />
             )}
             <ResizablePanels
-              label="调整侧栏宽度"
+              label={t("shell.resizeSidebar")}
               controls={
                 isSettings
                   ? "braid-settings-nav"
@@ -670,12 +723,12 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               className="shell-backdrop sidebar-backdrop"
               aria-label={
                 isSettings
-                  ? "收起设置侧栏"
+                  ? t("shell.collapseSettingsSidebar")
                   : isCompare
-                    ? "收起对比侧栏"
+                    ? t("shell.collapseCompareSidebar")
                     : isSchedules
-                      ? "收起定时任务侧栏"
-                      : "收起任务侧栏"
+                      ? t("shell.collapseSchedulesSidebar")
+                      : t("shell.collapseTaskSidebar")
               }
               onClick={toggleSidebar}
             />
@@ -733,13 +786,13 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                 <button
                   type="button"
                   className="shell-backdrop right-backdrop"
-                  aria-label="收起任务详情"
+                  aria-label={t("shell.collapseRightPanel")}
                   onClick={toggleRightPanel}
                 />
               )}
               <div className="right-frame" style={{ width: panel }}>
                 <ResizablePanels
-                  label="调整右面板宽度"
+                  label={t("shell.resizeRightPanel")}
                   controls="braid-right-panel"
                   side="right"
                   value={panel}

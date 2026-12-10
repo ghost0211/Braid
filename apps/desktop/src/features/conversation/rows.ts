@@ -1,4 +1,5 @@
 import type { ConversationDensity, ToolKind } from "@braid/protocol-ts";
+import { t } from "../../i18n";
 import type {
   TranscriptItem,
   TranscriptToolItem,
@@ -44,12 +45,12 @@ export function taskTool(item: TranscriptToolItem) {
     const action = String(input?.Action ?? "").toLowerCase();
     const label =
       action === "status"
-        ? "查看后台任务状态"
+        ? t("conversation.rows.manageStatus")
         : action === "kill"
-          ? "终止后台任务"
+          ? t("conversation.rows.manageKill")
           : action === "list"
-            ? "列出后台任务"
-            : "管理后台任务";
+            ? t("conversation.rows.manageList")
+            : t("conversation.rows.manageOther");
     return { kind: "manage" as const, label };
   }
   return null;
@@ -250,50 +251,50 @@ function extractToolTarget(item: TranscriptToolItem, cwd: string): string {
 function activeToolVerb(kind: ToolKind): string {
   switch (kind) {
     case "execute":
-      return "运行";
+      return t("conversation.rows.verb.execute");
     case "read":
-      return "读取";
+      return t("conversation.rows.verb.read");
     case "search":
-      return "搜索";
+      return t("conversation.rows.verb.search");
     case "edit":
-      return "编辑";
+      return t("conversation.rows.verb.edit");
     case "delete":
-      return "删除";
+      return t("conversation.rows.verb.delete");
     case "move":
-      return "移动";
+      return t("conversation.rows.verb.move");
     case "fetch":
-      return "获取";
+      return t("conversation.rows.verb.fetch");
     case "mcp":
-      return "调用 MCP";
+      return t("conversation.rows.verb.mcp");
     case "think":
-      return "思考";
+      return t("conversation.rows.verb.think");
     case "other":
-      return "执行";
+      return t("conversation.rows.verb.other");
   }
 }
 
 function singleToolPrefix(kind: ToolKind): string {
   switch (kind) {
     case "execute":
-      return "执行命令";
+      return t("conversation.rows.single.execute");
     case "read":
-      return "读取文件";
+      return t("conversation.rows.single.read");
     case "search":
-      return "搜索";
+      return t("conversation.rows.single.search");
     case "edit":
-      return "修改文件";
+      return t("conversation.rows.single.edit");
     case "delete":
-      return "删除文件";
+      return t("conversation.rows.single.delete");
     case "move":
-      return "移动文件";
+      return t("conversation.rows.single.move");
     case "fetch":
-      return "获取资源";
+      return t("conversation.rows.single.fetch");
     case "mcp":
-      return "MCP";
+      return t("conversation.rows.single.mcp");
     case "think":
-      return "思考过程";
+      return t("conversation.rows.single.think");
     case "other":
-      return "调用工具";
+      return t("conversation.rows.single.other");
   }
 }
 
@@ -327,7 +328,9 @@ export function summarizeActivityGroup(
         active: true,
         failedCount,
         text:
-          items.length === 1 ? "思考中…" : `思考中…（共 ${items.length} 步）`,
+          items.length === 1
+            ? t("conversation.view.thinking")
+            : t("conversation.rows.thinkingMulti", { count: items.length }),
       };
     }
     if (activeItem.kind === "tool") {
@@ -338,8 +341,12 @@ export function summarizeActivityGroup(
         failedCount,
         text:
           items.length === 1
-            ? `正在${verb} · ${target}`
-            : `正在执行（共 ${items.length} 步）· ${verb} ${target}`,
+            ? t("conversation.rows.runningSingle", { verb, target })
+            : t("conversation.rows.runningMulti", {
+                count: items.length,
+                verb,
+                target,
+              }),
       };
     }
   }
@@ -352,11 +359,16 @@ export function summarizeActivityGroup(
           item.durationMs === null
             ? ""
             : ` ${formatShortDuration(item.durationMs)}`;
-        return { active: false, failedCount, text: `已思考${suffix}` };
+        return {
+          active: false,
+          failedCount,
+          text: t("conversation.rows.thoughtSingle", { suffix }),
+        };
       }
       case "tool": {
         const prefix = singleToolPrefix(item.toolKind);
-        const failTag = item.status === "failed" ? "（失败）" : "";
+        const failTag =
+          item.status === "failed" ? t("conversation.rows.failedTag") : "";
         const target = compactSnippet(extractToolTarget(item, cwd), 56);
         return {
           active: false,
@@ -367,12 +379,12 @@ export function summarizeActivityGroup(
       case "file": {
         const prefix =
           item.change === "added"
-            ? "新增文件"
+            ? t("conversation.rows.fileAdded")
             : item.change === "deleted"
-              ? "删除文件"
+              ? t("conversation.rows.fileDeleted")
               : item.change === "modified"
-                ? "修改文件"
-                : "重命名文件";
+                ? t("conversation.rows.fileModified")
+                : t("conversation.rows.fileRenamed");
         const path = compactSnippet(
           cwd ? relativeWorkspacePath(cwd, item.path) : item.path,
           56,
@@ -386,13 +398,16 @@ export function summarizeActivityGroup(
         return {
           active: false,
           failedCount,
-          text: `执行计划 · 已完成 ${done}/${item.entries.length} 项`,
+          text: t("conversation.rows.planProgress", {
+            done,
+            total: item.entries.length,
+          }),
         };
       }
       case "permission": {
         const prefix = item.resolution?.byPolicy
-          ? "策略自动审批"
-          : "审批已处理";
+          ? t("conversation.rows.policyAuto")
+          : t("conversation.view.approvalHandled");
         return {
           active: false,
           failedCount,
@@ -400,7 +415,11 @@ export function summarizeActivityGroup(
         };
       }
       default:
-        return { active: false, failedCount, text: "已执行 1 步" };
+        return {
+          active: false,
+          failedCount,
+          text: t("conversation.rows.stepOne"),
+        };
     }
   }
 
@@ -469,32 +488,51 @@ export function summarizeActivityGroup(
   }
 
   const parts: string[] = [];
-  if (counts.reasoning > 0) parts.push(`思考 ${counts.reasoning}`);
-  if (counts.read > 0) parts.push(`读取 ${counts.read}`);
-  if (counts.search > 0) parts.push(`搜索 ${counts.search}`);
-  if (counts.edit > 0) parts.push(`编辑 ${counts.edit}`);
-  if (counts.execute > 0) parts.push(`命令 ${counts.execute}`);
-  if (counts.plan > 0) parts.push(`计划 ${counts.plan}`);
-  if (counts.fetch > 0) parts.push(`获取 ${counts.fetch}`);
-  if (counts.mcp > 0) parts.push(`MCP ${counts.mcp}`);
-  if (counts.other > 0) parts.push(`工具 ${counts.other}`);
+  if (counts.reasoning > 0)
+    parts.push(
+      t("conversation.rows.count.reasoning", { count: counts.reasoning }),
+    );
+  if (counts.read > 0)
+    parts.push(t("conversation.rows.count.read", { count: counts.read }));
+  if (counts.search > 0)
+    parts.push(t("conversation.rows.count.search", { count: counts.search }));
+  if (counts.edit > 0)
+    parts.push(t("conversation.rows.count.edit", { count: counts.edit }));
+  if (counts.execute > 0)
+    parts.push(t("conversation.rows.count.execute", { count: counts.execute }));
+  if (counts.plan > 0)
+    parts.push(t("conversation.rows.count.plan", { count: counts.plan }));
+  if (counts.fetch > 0)
+    parts.push(t("conversation.rows.count.fetch", { count: counts.fetch }));
+  if (counts.mcp > 0)
+    parts.push(t("conversation.rows.count.mcp", { count: counts.mcp }));
+  if (counts.other > 0)
+    parts.push(t("conversation.rows.count.other", { count: counts.other }));
   if (counts.permission > 0) {
     if (counts.policyAutoPermission === counts.permission) {
-      parts.push(`策略自动审批 ${counts.permission}`);
+      parts.push(
+        t("conversation.rows.count.policyAuto", { count: counts.permission }),
+      );
     } else if (counts.policyAutoPermission > 0) {
       parts.push(
-        `审批 ${counts.permission}（含策略自动 ${counts.policyAutoPermission}）`,
+        t("conversation.rows.count.permissionMixed", {
+          total: counts.permission,
+          auto: counts.policyAutoPermission,
+        }),
       );
     } else {
-      parts.push(`审批 ${counts.permission}`);
+      parts.push(
+        t("conversation.rows.count.permission", { count: counts.permission }),
+      );
     }
   }
-  if (failedCount > 0) parts.push(`失败 ${failedCount}`);
+  if (failedCount > 0)
+    parts.push(t("conversation.rows.count.failed", { count: failedCount }));
 
   const detail = parts.length > 0 ? ` · ${parts.join(" · ")}` : "";
   return {
     active: false,
     failedCount,
-    text: `已执行 ${items.length} 步${detail}`,
+    text: t("conversation.rows.stepsTotal", { count: items.length, detail }),
   };
 }

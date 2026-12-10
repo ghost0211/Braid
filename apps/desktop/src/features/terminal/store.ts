@@ -1,5 +1,6 @@
 import type { TerminalId } from "@braid/protocol-ts";
 import { create } from "zustand";
+import { t } from "../../i18n";
 import { useTasksStore } from "../../stores/tasks";
 import { disposeTerminal, openTerminal, resetTerminalRuntime } from "./runtime";
 
@@ -38,7 +39,7 @@ function errorMessage(error: unknown): string {
     if (message) return message;
   }
   if (error instanceof Error && error.message.trim()) return error.message;
-  return "无法打开终端，请稍后重试。";
+  return t("terminal.openFailed");
 }
 
 function taskStillExists(taskId: string): boolean {
@@ -100,7 +101,10 @@ export const useTerminalStore = create<TerminalStore>((set, get) => ({
             [taskId]: {
               tabs: [
                 ...current.tabs,
-                { id: terminalId, title: `终端 ${nextIndex}` },
+                {
+                  id: terminalId,
+                  title: t("terminal.tabTitle", { index: nextIndex }),
+                },
               ],
               activeId: terminalId,
               nextIndex,

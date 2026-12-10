@@ -1,4 +1,5 @@
 import type { ContentBlock } from "@braid/protocol-ts";
+import { t } from "../../i18n";
 
 export interface ImageAttachment {
   id: string;
@@ -62,5 +63,5 @@ export function promptError(error: unknown): string {
     "message" in error &&
     typeof error.message === "string"
     ? error.message
-    : "请稍后重试";
+    : t("common.tryAgainLater");
 }

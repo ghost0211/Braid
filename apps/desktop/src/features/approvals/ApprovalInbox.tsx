@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { Button, IconButton, Kbd, ProviderDot } from "../../components/ui";
+import { formatClockTime, useI18n, useT } from "../../i18n";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -30,12 +31,6 @@ export interface ApprovalInboxProps {
   onClose?: () => void;
   autoFocus?: boolean;
 }
-
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
 
 function InboxItemRow({
   item,
@@ -58,6 +53,7 @@ function InboxItemRow({
   onRespond: (optionId: string) => void;
   registerRef: (node: HTMLLIElement | null) => void;
 }) {
+  const { locale, t } = useI18n();
   const [showDiff, setShowDiff] = useState(false);
   const parsed = useMemo(
     () => parseApprovalDetail({ title: item.title, detail: item.detail }),
@@ -82,13 +78,13 @@ function InboxItemRow({
         <button
           type="button"
           className="approval-inbox-task"
-          title={`切换到任务：${taskTitle}`}
+          title={t("approvals.switchTaskTitle", { title: taskTitle })}
           onClick={onOpenTask}
         >
           {taskTitle}
         </button>
         <time className="approval-inbox-time">
-          {timeFormatter.format(item.requestedAt)}
+          {formatClockTime(item.requestedAt, locale)}
         </time>
       </div>
 
@@ -120,11 +116,11 @@ function InboxItemRow({
               onClick={() => setShowDiff((value) => !value)}
             >
               {showDiff ? (
-                <ChevronDown size={12} />
+                <ChevronDown size={12} aria-hidden="true" />
               ) : (
-                <ChevronRight size={12} />
+                <ChevronRight size={12} aria-hidden="true" />
               )}
-              查看 diff
+              {t("approvals.viewDiff")}
             </button>
           </div>
           {showDiff && (
@@ -192,6 +188,7 @@ export function ApprovalInbox({
   onClose,
   autoFocus = true,
 }: ApprovalInboxProps = {}) {
+  const t = useT();
   const pending = useApprovalsStore((state) => state.pending);
   const responding = useApprovalsStore((state) => state.responding);
   const respond = useApprovalsStore((state) => state.respond);
@@ -280,17 +277,17 @@ export function ApprovalInbox({
       ref={containerRef}
       className="approval-inbox"
       tabIndex={-1}
-      aria-label="审批收件箱"
+      aria-label={t("approvals.inboxTitle")}
       onKeyDown={handleKeyDown}
     >
       <div className="approval-inbox-header">
         <div className="approval-inbox-heading">
-          <h2>审批收件箱</h2>
+          <h2>{t("approvals.inboxTitle")}</h2>
           <span className="approval-inbox-count">{pending.length}</span>
         </div>
         {onClose && (
-          <IconButton label="关闭审批收件箱" onClick={onClose}>
-            <X size={14} />
+          <IconButton label={t("approvals.closeInbox")} onClick={onClose}>
+            <X size={14} aria-hidden="true" />
           </IconButton>
         )}
       </div>
@@ -302,10 +299,13 @@ export function ApprovalInbox({
             className="approval-inbox-empty-icon"
             aria-hidden="true"
           />
-          <p>没有待审批项</p>
+          <p>{t("approvals.badgeEmptyTitle")}</p>
         </div>
       ) : (
-        <ul className="approval-inbox-list" aria-label="待审批列表">
+        <ul
+          className="approval-inbox-list"
+          aria-label={t("approvals.listAria")}
+        >
           {pending.map((item, index) => {
             const key = approvalKey(item.taskId, item.requestId);
             const task = tasksById.get(item.taskId);
@@ -341,13 +341,14 @@ export function ApprovalInbox({
 
       <div className="approval-inbox-footer">
         <span>
-          <Kbd>↑</Kbd> <Kbd>↓</Kbd> 切换
+          <Kbd>↑</Kbd> <Kbd>↓</Kbd> {t("approvals.footer.switch")}
         </span>
         <span>
-          <Kbd>Y</Kbd> / <Kbd>A</Kbd> / <Kbd>N</Kbd> 处理
+          <Kbd>Y</Kbd> / <Kbd>A</Kbd> / <Kbd>N</Kbd>{" "}
+          {t("approvals.footer.decide")}
         </span>
         <span>
-          <Kbd>Esc</Kbd> 关闭
+          <Kbd>Esc</Kbd> {t("approvals.footer.close")}
         </span>
       </div>
     </section>
