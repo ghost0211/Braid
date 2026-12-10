@@ -140,6 +140,7 @@ export const en: Record<MessageKey, string> = {
   "shell.loadingTask": "Loading task",
   "shell.rightPanel": "Task details",
   "shell.rightPanelTabs": "Task detail tabs",
+  "shell.moreRightTabs": "More panel tabs",
   "shell.closeRightPanel": "Close right panel",
   "shell.collapseRightPanel": "Collapse task details",
   "shell.resizeSidebar": "Resize sidebar",
@@ -384,7 +385,7 @@ export const en: Record<MessageKey, string> = {
   "settings.general.idleReclaimDesc":
     "Reclaim idle Agent processes after this duration. Set 0 to disable auto-reclaim.",
   "settings.general.unitMinutes": "min",
-  "settings.general.locale": "Interface Language",
+  "settings.general.locale": "Interface Language / 语言",
   "settings.general.localeDesc": "Takes effect immediately without restarting.",
 
   // Settings: Appearance

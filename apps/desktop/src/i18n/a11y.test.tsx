@@ -212,7 +212,7 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
     // Navigate to Settings -> General and switch language to English via the interactive Select.
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
     const localeSelect = await screen.findByRole("combobox", {
-      name: "界面语言",
+      name: "界面语言 / Language",
     });
     expect(localeSelect.textContent).toContain("简体中文");
 
@@ -225,6 +225,10 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
         screen.getByRole("navigation", { name: "Primary navigation" }),
       ).toBeTruthy();
     });
+
+    expect(
+      screen.getByRole("combobox", { name: "Interface Language / 语言" }),
+    ).toBeTruthy();
 
     expect(screen.getByRole("heading", { name: "General" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "File" })).toBeTruthy();

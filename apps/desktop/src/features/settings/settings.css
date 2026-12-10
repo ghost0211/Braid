@@ -466,6 +466,17 @@
   color: var(--text-primary);
 }
 
+.settings-row-label--with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.settings-row-label-icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
 .settings-row-desc {
   color: var(--text-secondary);
   font-size: 12.5px;

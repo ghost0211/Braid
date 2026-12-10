@@ -1,5 +1,5 @@
 import type { ApprovalPolicy, Effort, MergeStrategy } from "@braid/protocol-ts";
-import { ShieldAlert } from "lucide-react";
+import { Globe, ShieldAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
@@ -584,8 +584,13 @@ export function GeneralSection() {
 
         <div className="settings-row">
           <div className="settings-row-info">
-            <span className="settings-row-label">
-              {t("settings.general.locale")}
+            <span className="settings-row-label settings-row-label--with-icon">
+              <Globe
+                size={14}
+                className="settings-row-label-icon"
+                aria-hidden="true"
+              />
+              <span>{t("settings.general.locale")}</span>
             </span>
             <span className="settings-row-desc">
               {t("settings.general.localeDesc")}

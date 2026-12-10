@@ -1583,3 +1583,52 @@ test("WP-76: AdvancedSection validates, persists, and resets custom worktreeRoot
   );
   expect(input.value).toBe("");
 }, 15_000);
+
+test("WP-80: locale row shows decorative Globe icon, bilingual signpost in zh-CN/en, and autonym picker options", async () => {
+  renderSettings("general", { withNav: true });
+
+  // Chinese mode shows "界面语言 / Language" with decorative Globe icon.
+  const zhLabelText = screen.getByText("界面语言 / Language");
+  const labelContainer = zhLabelText.closest(".settings-row-label");
+  expect(labelContainer).not.toBeNull();
+  const globeIcon = labelContainer?.querySelector("svg.lucide-globe");
+  expect(globeIcon).not.toBeNull();
+  expect(globeIcon?.getAttribute("aria-hidden")).toBe("true");
+
+  const localeSelect = screen.getByRole("combobox", {
+    name: "界面语言 / Language",
+  });
+  expect(localeSelect.textContent).toContain("简体中文");
+
+  // Options stay in native autonyms and switching immediately updates to English bilingual signpost.
+  fireEvent.keyDown(localeSelect, { key: "Enter" });
+  expect(await screen.findByRole("option", { name: "简体中文" })).toBeTruthy();
+  const enOption = screen.getByRole("option", { name: "English" });
+  fireEvent.click(enOption);
+
+  await waitFor(() => {
+    expect(useSettingsStore.getState().settings.locale).toBe("en");
+    expect(screen.getByText("Interface Language / 语言")).toBeTruthy();
+  });
+
+  const enSelect = screen.getByRole("combobox", {
+    name: "Interface Language / 语言",
+  });
+  expect(enSelect.textContent).toContain("English");
+  const enGlobeIcon = screen
+    .getByText("Interface Language / 语言")
+    .closest(".settings-row-label")
+    ?.querySelector("svg.lucide-globe");
+  expect(enGlobeIcon?.getAttribute("aria-hidden")).toBe("true");
+
+  // SettingsNav still matches language setting with both Chinese and English queries.
+  const nav = screen.getByRole("complementary", {
+    name: "Settings navigation",
+  });
+  const navSearch =
+    within(nav).getByLabelText<HTMLInputElement>("Search settings");
+  fireEvent.change(navSearch, { target: { value: "语言" } });
+  expect(within(nav).getByRole("button", { name: /General/ })).toBeTruthy();
+  fireEvent.change(navSearch, { target: { value: "language" } });
+  expect(within(nav).getByRole("button", { name: /General/ })).toBeTruthy();
+});

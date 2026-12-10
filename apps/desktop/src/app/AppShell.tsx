@@ -9,7 +9,6 @@ import {
   Moon,
   Settings,
   Sun,
-  X,
 } from "lucide-react";
 import {
   lazy,
@@ -19,7 +18,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
-  IconButton,
   Popover,
   ResizablePanels,
   Skeleton,
@@ -59,6 +57,7 @@ import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
 import { registerCommand } from "./commands";
+import { RIGHT_PANEL_TABS, RightPanelTabs } from "./RightPanelTabs";
 import { Titlebar } from "./Titlebar";
 
 const ChangesPanel = lazy(() =>
@@ -138,14 +137,6 @@ function FeatureLoading() {
   );
 }
 
-const rightTabs = [
-  "changes",
-  "artifacts",
-  "plan",
-  "files",
-  "terminal",
-  "info",
-] as const;
 const rightContent = {
   changes: ChangesPanel,
   artifacts: ArtifactsPanel,
@@ -537,23 +528,13 @@ function RightPanel() {
         onValueChange={(tab) => openRightPanel(tab as RightTab)}
         className="right-tabs"
       >
-        <div className="right-toolbar">
-          <Tabs.List aria-label={t("shell.rightPanelTabs")}>
-            {rightTabs.map((tab) => (
-              <Tabs.Trigger key={tab} value={tab}>
-                {tab[0].toUpperCase()}
-                {tab.slice(1)}
-              </Tabs.Trigger>
-            ))}
-          </Tabs.List>
-          <IconButton
-            label={t("shell.closeRightPanel")}
-            onClick={toggleRightPanel}
-          >
-            <X size={14} aria-hidden="true" />
-          </IconButton>
-        </div>
-        {rightTabs.map((tab) => {
+        <RightPanelTabs
+          tabs={RIGHT_PANEL_TABS}
+          activeTab={rightTab}
+          onSelectTab={(tab) => openRightPanel(tab)}
+          onClosePanel={toggleRightPanel}
+        />
+        {RIGHT_PANEL_TABS.map((tab) => {
           const Content = rightContent[tab];
           return (
             <Tabs.Content className="right-tab-content" key={tab} value={tab}>
