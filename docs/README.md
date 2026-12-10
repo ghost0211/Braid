@@ -11,6 +11,7 @@
 | [03-ui-design.md](./03-ui-design.md) | 界面布局、页面清单、组件规格、视觉 token、快捷键、状态 | 前端开发会话 |
 | [ui/mockup.html](./ui/mockup.html) | 静态高保真原型（主界面 / 看板 / 新建任务），浏览器打开 | 所有人 |
 | [04-dev-plan.md](./04-dev-plan.md) | 里程碑、工作包清单、依赖图、并行规则、Git 流程、会话启动模板 | 用户、所有开发会话 |
+| [05-roadmap.md](./05-roadmap.md) | `v0.2.1` – `v0.5.0` 后续产品演进路线图与技术选型（效率闭环、Tailscale 移动端、DAG 自动编排） | 用户、协调与规划会话 |
 | [tasks/](./tasks/) | 每个工作包的独立任务卡 | 对应开发会话 |
 | [SESSIONS.md](./SESSIONS.md) | 各波次开几个会话、worktree 准备命令、每个会话的提示词 | 用户 |
 | [STATUS.md](./STATUS.md) | 进度看板 | 用户、所有开发会话 |
