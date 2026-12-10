@@ -10,8 +10,10 @@ import {
   type Command as RegisteredCommand,
   subscribeCommands,
 } from "../../app/commands";
+import { effectiveShortcut } from "../../app/shortcuts";
 import { Dialog, Kbd, StatusIcon } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
@@ -70,6 +72,9 @@ export function CommandPalette() {
     if (!open) setInput("");
   }, [open]);
   const commands = useSyncExternalStore(subscribeCommands, getCommands);
+  const customShortcuts = useSettingsStore(
+    (state) => state.settings.customShortcuts,
+  );
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const recent = useUiStore((state) => state.recentTaskIds);
@@ -198,18 +203,29 @@ export function CommandPalette() {
                 {ranked(commands, query, (command) => [
                   command.title,
                   ...(command.keywords ?? []),
-                  command.shortcut ?? "",
-                ]).map((command) => (
-                  <Command.Item
-                    key={command.id}
-                    value={`command:${command.id}`}
-                    onSelect={() => run(command.run)}
-                  >
-                    <Terminal size={14} />
-                    {command.title}
-                    {command.shortcut && <Kbd>{command.shortcut}</Kbd>}
-                  </Command.Item>
-                ))}
+                  effectiveShortcut(
+                    command.id,
+                    command.shortcut,
+                    customShortcuts,
+                  ) ?? "",
+                ]).map((command) => {
+                  const activeShortcut = effectiveShortcut(
+                    command.id,
+                    command.shortcut,
+                    customShortcuts,
+                  );
+                  return (
+                    <Command.Item
+                      key={command.id}
+                      value={`command:${command.id}`}
+                      onSelect={() => run(command.run)}
+                    >
+                      <Terminal size={14} />
+                      {command.title}
+                      {activeShortcut && <Kbd>{activeShortcut}</Kbd>}
+                    </Command.Item>
+                  );
+                })}
               </Command.Group>
             )}
             {show("workspace") && (query || scope === "workspace") && (

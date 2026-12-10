@@ -524,4 +524,145 @@ describe("WP-20 Right Panel", () => {
       ).toBe("split");
     });
   });
+
+  test("FR-DIF-06: ChangesPanel degrades cleanly for non-Git tasks, shows banner & unified diff, and disables revert", async () => {
+    const nonGitWsId = "ws-nongit-panel";
+    const nonGitTaskId = "task-nongit-panel";
+    const prevWorkspaces = useWorkspacesStore.getState().workspaces;
+    const prevTasks = useTasksStore.getState().tasks;
+
+    const nonGitTask: Task = {
+      id: nonGitTaskId,
+      workspaceId: nonGitWsId,
+      title: "非 Git 文档整理任务",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "medium",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "D:\\普通目录\\文档",
+      worktree: null,
+      providerSessionId: null,
+      diffStats: { files: 2, additions: 3, deletions: 1 },
+      pinned: false,
+      archived: false,
+      createdAt: Date.now() - 1000,
+      updatedAt: Date.now(),
+      lastEventSeq: 2,
+    };
+
+    useWorkspacesStore.setState({
+      workspaces: [
+        ...prevWorkspaces,
+        {
+          id: nonGitWsId,
+          name: "普通文档目录",
+          path: "D:\\普通目录\\文档",
+          isGit: false,
+          defaultProvider: "agy",
+          pinned: false,
+          archived: false,
+          createdAt: Date.now() - 2000,
+        },
+      ],
+    });
+    useTasksStore.setState({ tasks: [...prevTasks, nonGitTask] });
+
+    vi.spyOn(api, "diffTask").mockResolvedValue([
+      {
+        path: "notes/plan.md",
+        change: "modified",
+        additions: 2,
+        deletions: 1,
+        binary: false,
+      },
+      {
+        path: "notes/summary.txt",
+        change: "added",
+        additions: 0,
+        deletions: 0,
+        binary: false,
+      },
+    ]);
+    vi.spyOn(api, "diffFile").mockImplementation(async (_tid, filePath) => {
+      if (filePath === "notes/plan.md") {
+        return {
+          path: "notes/plan.md",
+          oldText: null,
+          newText: null,
+          unified:
+            "--- a/notes/plan.md\n+++ b/notes/plan.md\n@@ -1,2 +1,3 @@\n # 计划\n-旧条目\n+新条目 1\n+新条目 2\n",
+          binary: false,
+        };
+      }
+      return {
+        path: filePath,
+        oldText: null,
+        newText: null,
+        unified: "",
+        binary: false,
+      };
+    });
+    const openFileSpy = vi
+      .spyOn(api, "taskOpenFile")
+      .mockResolvedValue(undefined);
+
+    try {
+      act(() => {
+        useUiStore.getState().selectTask(nonGitTaskId);
+        useUiStore.getState().openRightPanel("changes");
+      });
+
+      renderWithUi(<ChangesPanel />);
+
+      // 1. Degraded non-Git banner is visible.
+      expect(
+        await screen.findByText(
+          "非 Git 目录 · 仅展示 Agent 上报的文件改动（不支持按文件回滚）",
+        ),
+      ).toBeTruthy();
+
+      // 2. Both Agent-reported files render, and revert buttons are disabled with non-Git tooltip.
+      const list = await screen.findByRole("list", { name: "改动文件列表" });
+      expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+      const revertBtns = within(list).getAllByRole<HTMLButtonElement>(
+        "button",
+        { name: /回滚此文件（非 Git 目录不支持按文件回滚）/ },
+      );
+      expect(revertBtns).toHaveLength(2);
+      for (const btn of revertBtns) {
+        expect(btn.disabled).toBe(true);
+      }
+
+      // 3. First file shows UnifiedDiffPreview rendered from Agent-reported unified_diff.
+      const preview = await screen.findByRole("region", {
+        name: "Unified Diff 预览",
+      });
+      expect(preview.textContent).toContain("+新条目 1");
+      expect(preview.textContent).toContain("-旧条目");
+
+      // 4. Second file with empty unified diff shows graceful fallback + external open action.
+      fireEvent.click(
+        within(list).getByRole("button", { name: /notes\/summary\.txt/ }),
+      );
+      expect(
+        await screen.findByText(
+          "Agent 未上报逐行差异，可点击在外部编辑器中查看",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "在外部编辑器中查看" }),
+      );
+      expect(openFileSpy).toHaveBeenCalledWith(
+        nonGitTaskId,
+        "notes/summary.txt",
+        "editor",
+      );
+    } finally {
+      useWorkspacesStore.setState({ workspaces: prevWorkspaces });
+      useTasksStore.setState({ tasks: prevTasks });
+    }
+  });
 });

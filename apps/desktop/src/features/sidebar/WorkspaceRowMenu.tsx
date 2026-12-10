@@ -1,4 +1,9 @@
-import type { Workspace } from "@braid/protocol-ts";
+import type {
+  ApprovalPolicy,
+  Effort,
+  Workspace,
+  WorkspacePatch,
+} from "@braid/protocol-ts";
 import {
   Archive,
   ArchiveRestore,
@@ -28,12 +33,29 @@ import {
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  alignEffortForModel,
+  effortLabels,
+  useProviderModels,
+} from "../composer/options";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import type { BulkMenuAction } from "./multi-select";
 import { BulkContextItems } from "./TaskRow";
+
+const allEfforts = Object.keys(effortLabels) as Effort[];
+
+const workspaceApprovalOptions: readonly {
+  value: ApprovalPolicy;
+  label: string;
+}[] = [
+  { value: "ask", label: "每次询问" },
+  { value: "autoEdit", label: "自动接受编辑" },
+  { value: "fullAuto", label: "全自动" },
+];
 
 interface WorkspaceRowMenuProps {
   workspace: Workspace;
@@ -88,12 +110,31 @@ export function WorkspaceRowMenu({
   const [defaultProvider, setDefaultProvider] = useState(
     workspace.defaultProvider ?? "",
   );
+  const [defaultModel, setDefaultModel] = useState(
+    workspace.defaultModel ?? "",
+  );
+  const [defaultEffort, setDefaultEffort] = useState<Effort | "">(
+    workspace.defaultEffort ?? "",
+  );
+  const [defaultApprovalPolicy, setDefaultApprovalPolicy] = useState<
+    ApprovalPolicy | ""
+  >(workspace.defaultApprovalPolicy ?? "");
+  const [defaultUseWorktree, setDefaultUseWorktree] = useState<
+    "" | "true" | "false"
+  >(
+    workspace.defaultUseWorktree === true
+      ? "true"
+      : workspace.defaultUseWorktree === false
+        ? "false"
+        : "",
+  );
   const [busy, setBusy] = useState(false);
 
   const updateWorkspace = useWorkspacesStore((state) => state.update);
   const removeWorkspace = useWorkspacesStore((state) => state.remove);
   const providers = useProvidersStore((state) => state.providers);
   const providerConfigs = useProviderConfigsStore((state) => state.configs);
+  const settings = useSettingsStore((state) => state.settings);
   const tasks = useTasksStore((state) => state.tasks);
 
   const isRemote = Boolean(workspace.sshHostId);
@@ -116,10 +157,59 @@ export function WorkspaceRowMenu({
     !defaultProvider ||
     eligibleProviders.some((provider) => provider.id === defaultProvider);
 
+  const fallbackGlobalProvider =
+    !isRemote &&
+    settings.defaultProvider &&
+    eligibleProviders.some((p) => p.id === settings.defaultProvider)
+      ? settings.defaultProvider
+      : "";
+  const effectiveProviderId = defaultProvider || fallbackGlobalProvider;
+  const { models } = useProviderModels(
+    dialog === "edit" && effectiveProviderId ? effectiveProviderId : undefined,
+  );
+  const selectedModel = models.find((m) => m.id === defaultModel);
+  const hasSavedModelOption =
+    !defaultModel || models.some((m) => m.id === defaultModel);
+  const effortDisabled = Boolean(
+    selectedModel && selectedModel.efforts.length === 0,
+  );
+  const availableEfforts = selectedModel ? selectedModel.efforts : allEfforts;
+  const effectiveEffortValue: Effort | "" = effortDisabled
+    ? ""
+    : selectedModel && defaultEffort
+      ? (alignEffortForModel(defaultEffort, selectedModel) ?? "")
+      : defaultEffort;
+
   function openEditDialog() {
     setName(workspace.name);
     setDefaultProvider(workspace.defaultProvider ?? "");
+    setDefaultModel(workspace.defaultModel ?? "");
+    setDefaultEffort(workspace.defaultEffort ?? "");
+    setDefaultApprovalPolicy(workspace.defaultApprovalPolicy ?? "");
+    setDefaultUseWorktree(
+      workspace.defaultUseWorktree === true
+        ? "true"
+        : workspace.defaultUseWorktree === false
+          ? "false"
+          : "",
+    );
     setDialog("edit");
+  }
+
+  function handleProviderChange(nextProvider: string) {
+    setDefaultProvider(nextProvider);
+    setDefaultModel("");
+  }
+
+  function handleModelChange(nextModelId: string) {
+    setDefaultModel(nextModelId);
+    const nextModel = models.find((m) => m.id === nextModelId);
+    if (!nextModel) return;
+    if (nextModel.efforts.length === 0) {
+      setDefaultEffort("");
+    } else if (defaultEffort) {
+      setDefaultEffort(alignEffortForModel(defaultEffort, nextModel) ?? "");
+    }
   }
 
   async function copyRemotePath() {
@@ -224,10 +314,21 @@ export function WorkspaceRowMenu({
     if (busy || !trimmed) return;
     setBusy(true);
     try {
-      await updateWorkspace(workspace.id, {
+      const patch: WorkspacePatch = {
         name: trimmed,
         defaultProvider: defaultProvider || null,
-      });
+        defaultModel: effectiveProviderId ? defaultModel || null : null,
+        defaultEffort: effortDisabled ? null : effectiveEffortValue || null,
+        defaultApprovalPolicy: defaultApprovalPolicy || null,
+        defaultUseWorktree: workspace.isGit
+          ? defaultUseWorktree === "true"
+            ? true
+            : defaultUseWorktree === "false"
+              ? false
+              : null
+          : null,
+      };
+      await updateWorkspace(workspace.id, patch);
       setDialog(null);
     } catch (error) {
       reportError(error);
@@ -373,7 +474,8 @@ export function WorkspaceRowMenu({
         <Dialog.Content className="workspace-dialog">
           <Dialog.Title>编辑项目</Dialog.Title>
           <Dialog.Description>
-            修改项目在侧栏中的显示名称与新建任务时的默认 Provider。
+            修改项目名称与新建会话时的默认 Agent、模型、思考档位、审批策略及
+            Worktree 偏好（未指定项自动跟随全局默认）。
           </Dialog.Description>
           <div className="workspace-dialog-path" title={workspace.path}>
             {workspace.sshHostId
@@ -412,7 +514,7 @@ export function WorkspaceRowMenu({
                 className="workspace-edit-select"
                 value={defaultProvider}
                 disabled={busy}
-                onChange={(event) => setDefaultProvider(event.target.value)}
+                onChange={(event) => handleProviderChange(event.target.value)}
               >
                 <option value="">跟随全局默认</option>
                 {eligibleProviders.map((provider) => (
@@ -425,6 +527,119 @@ export function WorkspaceRowMenu({
                 )}
               </select>
             </label>
+
+            <label
+              className="workspace-edit-field"
+              htmlFor={`workspace-model-${workspace.id}`}
+            >
+              <span>默认模型</span>
+              <select
+                id={`workspace-model-${workspace.id}`}
+                aria-label="默认模型"
+                className="workspace-edit-select"
+                value={effectiveProviderId ? defaultModel : ""}
+                disabled={busy || !effectiveProviderId}
+                onChange={(event) => handleModelChange(event.target.value)}
+              >
+                <option value="">跟随全局/Agent 默认</option>
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.displayName}
+                  </option>
+                ))}
+                {effectiveProviderId && !hasSavedModelOption && (
+                  <option value={defaultModel}>
+                    {defaultModel}（当前不可用）
+                  </option>
+                )}
+              </select>
+              {!effectiveProviderId && (
+                <span className="workspace-edit-hint">
+                  选择具体默认 Agent（或在全局通用设置中指定默认
+                  Agent）后可配置项目默认模型。
+                </span>
+              )}
+            </label>
+
+            <label
+              className="workspace-edit-field"
+              htmlFor={`workspace-effort-${workspace.id}`}
+            >
+              <span>默认思考档位</span>
+              <select
+                id={`workspace-effort-${workspace.id}`}
+                aria-label="默认思考档位"
+                className="workspace-edit-select"
+                value={effectiveEffortValue}
+                disabled={busy || effortDisabled}
+                onChange={(event) =>
+                  setDefaultEffort(event.target.value as Effort | "")
+                }
+              >
+                <option value="">跟随全局/模型默认</option>
+                {availableEfforts.map((effort) => (
+                  <option key={effort} value={effort}>
+                    {effortLabels[effort]}
+                  </option>
+                ))}
+              </select>
+              {effortDisabled && (
+                <span className="workspace-edit-hint">
+                  当前所选模型不支持调节思考档位。
+                </span>
+              )}
+            </label>
+
+            <label
+              className="workspace-edit-field"
+              htmlFor={`workspace-approval-${workspace.id}`}
+            >
+              <span>默认审批策略</span>
+              <select
+                id={`workspace-approval-${workspace.id}`}
+                aria-label="默认审批策略"
+                className="workspace-edit-select"
+                value={defaultApprovalPolicy}
+                disabled={busy}
+                onChange={(event) =>
+                  setDefaultApprovalPolicy(
+                    event.target.value as ApprovalPolicy | "",
+                  )
+                }
+              >
+                <option value="">跟随全局默认</option>
+                {workspaceApprovalOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {workspace.isGit && (
+              <label
+                className="workspace-edit-field"
+                htmlFor={`workspace-worktree-${workspace.id}`}
+              >
+                <span>默认使用独立 Worktree</span>
+                <select
+                  id={`workspace-worktree-${workspace.id}`}
+                  aria-label="默认使用独立 Worktree"
+                  className="workspace-edit-select"
+                  value={defaultUseWorktree}
+                  disabled={busy}
+                  onChange={(event) =>
+                    setDefaultUseWorktree(
+                      event.target.value as "" | "true" | "false",
+                    )
+                  }
+                >
+                  <option value="">跟随全局默认</option>
+                  <option value="true">默认开启</option>
+                  <option value="false">默认关闭</option>
+                </select>
+              </label>
+            )}
             <div className="dialog-actions">
               <Dialog.Close asChild>
                 <Button disabled={busy}>取消</Button>

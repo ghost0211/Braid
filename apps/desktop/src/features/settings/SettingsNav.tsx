@@ -228,11 +228,28 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
     label: "快捷键",
     icon: Keyboard,
     group: "app",
-    keywords: ["shortcuts", "keyboard", "键盘", "热键", "键位"],
+    keywords: [
+      "shortcuts",
+      "keyboard",
+      "键盘",
+      "热键",
+      "键位",
+      "自定义",
+      "录制",
+    ],
     entries: [
       {
         label: "导航与视图快捷键",
-        keywords: ["命令面板", "ctrl+k", "ctrl+n", "ctrl+b", "看板", "侧栏"],
+        keywords: [
+          "命令面板",
+          "ctrl+k",
+          "ctrl+n",
+          "ctrl+b",
+          "看板",
+          "侧栏",
+          "自定义",
+          "录制",
+        ],
       },
       {
         label: "会话、审批与审阅快捷键",
@@ -333,6 +350,18 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       {
         label: "数据目录",
         keywords: ["数据目录", "数据", "数据库", "sqlite", "braid.db", "存储"],
+      },
+      {
+        label: "Worktree 根目录",
+        keywords: [
+          "worktree",
+          "根目录",
+          "worktree根目录",
+          "工作树",
+          "存储",
+          "路径",
+          "目录",
+        ],
       },
       {
         label: "原始协议日志保留天数",

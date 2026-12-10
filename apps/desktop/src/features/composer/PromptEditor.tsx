@@ -57,6 +57,10 @@ interface PromptEditorProps {
   imageSupport: boolean;
   commands?: readonly SlashCommand[];
   commandsPending?: boolean;
+  /** Prompt history ordered oldest -> newest (latest item at the end) for ArrowUp/ArrowDown navigation. */
+  history?: readonly string[];
+  /** Scope identifier (e.g. taskId or draftId); changing it resets history navigation state. */
+  historyKey?: string;
   kind: "task" | "new" | "edit";
   label: string;
   placeholder?: string;
@@ -119,6 +123,8 @@ export function PromptEditor({
   imageSupport,
   commands = noCommands,
   commandsPending = false,
+  history,
+  historyKey,
   kind,
   label,
   placeholder,
@@ -136,6 +142,10 @@ export function PromptEditor({
   const editor = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const nextSelection = useRef<number>(null);
+  const historyNav = useRef<{ index: number | null; stash: string }>({
+    index: null,
+    stash: "",
+  });
   const picker = useRef<HTMLInputElement>(null);
   const pendingFiles = useRef(0);
   const [fileCount, setFileCount] = useState(0);
@@ -178,9 +188,18 @@ export function PromptEditor({
     notice ||
     (incompatibleImages ? "当前 Provider 不支持图片，请移除图片附件。" : "");
 
+  const resetHistoryNav = () => {
+    historyNav.current = { index: null, stash: "" };
+  };
+
   useEffect(() => {
     if (kind !== "task") input.current?.focus();
   }, [kind]);
+
+  useEffect(() => {
+    void historyKey;
+    historyNav.current = { index: null, stash: "" };
+  }, [historyKey]);
 
   useEffect(() => {
     if (expanded && options.length)
@@ -267,6 +286,7 @@ export function PromptEditor({
 
   function insertFileTrigger() {
     if (readOnly || isScratch) return;
+    resetHistoryNav();
     const position = input.current?.selectionStart ?? draft.text.length;
     const before = draft.text.slice(0, position);
     const after = draft.text.slice(position);
@@ -343,6 +363,7 @@ export function PromptEditor({
 
   function choose(option: Suggestion) {
     if (!trigger || !input.current) return;
+    resetHistoryNav();
     if (trigger.kind === "file") {
       nextSelection.current = trigger.start;
       appendAttachments(
@@ -380,6 +401,7 @@ export function PromptEditor({
       !hasPrompt(draft)
     )
       return;
+    resetHistoryNav();
     setDismissed(true);
     setNotice("");
     onSubmit(draft, keepOpen);
@@ -409,6 +431,73 @@ export function PromptEditor({
         event.preventDefault();
         if (!event.repeat) choose(options[selected]);
         return;
+      }
+    }
+    if (
+      !modified &&
+      !expanded &&
+      !readOnly &&
+      history &&
+      history.length > 0 &&
+      (event.key === "ArrowUp" || event.key === "ArrowDown")
+    ) {
+      const target = event.currentTarget;
+      const selStart = target.selectionStart ?? 0;
+      const selEnd = target.selectionEnd ?? 0;
+      const text = draft.text;
+      if (selStart === selEnd) {
+        if (
+          event.key === "ArrowUp" &&
+          !text.slice(0, selStart).includes("\n")
+        ) {
+          event.preventDefault();
+          const nav = historyNav.current;
+          let nextIndex: number;
+          if (nav.index === null) {
+            nav.stash = text;
+            nextIndex = history.length - 1;
+          } else {
+            nextIndex = Math.max(
+              0,
+              Math.min(nav.index, history.length - 1) - 1,
+            );
+          }
+          nav.index = nextIndex;
+          const entry = history[nextIndex];
+          nextSelection.current = 0;
+          setCaret(0);
+          setDismissed(true);
+          update((current) => ({ ...current, text: entry }));
+          return;
+        }
+        if (
+          event.key === "ArrowDown" &&
+          historyNav.current.index !== null &&
+          !text.slice(selEnd).includes("\n")
+        ) {
+          event.preventDefault();
+          const nav = historyNav.current;
+          const currentIndex = nav.index ?? history.length - 1;
+          if (currentIndex < history.length - 1) {
+            const nextIndex = currentIndex + 1;
+            nav.index = nextIndex;
+            const entry = history[nextIndex];
+            const endPos = entry.length;
+            nextSelection.current = endPos;
+            setCaret(endPos);
+            setDismissed(true);
+            update((current) => ({ ...current, text: entry }));
+          } else {
+            const restored = nav.stash;
+            resetHistoryNav();
+            const endPos = restored.length;
+            nextSelection.current = endPos;
+            setCaret(endPos);
+            setDismissed(true);
+            update((current) => ({ ...current, text: restored }));
+          }
+          return;
+        }
       }
     }
     if (event.key !== "Enter" || event.altKey) return;
@@ -495,6 +584,7 @@ export function PromptEditor({
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
         onChange={(event) => {
+          resetHistoryNav();
           const { value, selectionStart } = event.currentTarget;
           update((current) => ({ ...current, text: value }));
           setCaret(selectionStart);
@@ -503,6 +593,7 @@ export function PromptEditor({
         }}
         onKeyDown={keyDown}
         onPaste={(event) => {
+          resetHistoryNav();
           const images = Array.from(event.clipboardData.files).filter((file) =>
             file.type.startsWith("image/"),
           );

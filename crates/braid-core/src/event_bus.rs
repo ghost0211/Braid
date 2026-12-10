@@ -1360,6 +1360,10 @@ mod tests {
                     pinned: false,
                     archived: false,
                     created_at: now,
+                    default_model: None,
+                    default_effort: None,
+                    default_approval_policy: None,
+                    default_use_worktree: None,
                 })
                 .await
                 .unwrap();

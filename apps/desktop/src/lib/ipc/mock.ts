@@ -564,6 +564,76 @@ function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+function isValidWorktreeRoot(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    return false;
+  }
+  const isAbsolute =
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("/");
+  if (!isAbsolute) {
+    return false;
+  }
+  return !trimmed.split(/[\\/]/).includes("..");
+}
+
+function fallbackEventDiffs(
+  envelopes: readonly TaskEventEnvelope[],
+  turnId?: string,
+): { summaries: FileDiffSummary[]; files: Record<string, FileDiff> } {
+  const order: string[] = [];
+  const records = new Map<
+    string,
+    { path: string; change: FileChangeKind; unified: string | null }
+  >();
+  for (const env of envelopes) {
+    if (turnId && env.turnId !== turnId) continue;
+    if (env.event.type !== "fileChanged") continue;
+    const normPath = normalizePath(env.event.path);
+    if (!normPath) continue;
+    const nonEmptyDiff =
+      env.event.unifiedDiff && env.event.unifiedDiff.trim().length > 0
+        ? env.event.unifiedDiff
+        : null;
+    const existing = records.get(normPath);
+    if (existing) {
+      existing.change = env.event.change;
+      if (nonEmptyDiff) existing.unified = nonEmptyDiff;
+    } else {
+      order.push(normPath);
+      records.set(normPath, {
+        path: normPath,
+        change: env.event.change,
+        unified: nonEmptyDiff,
+      });
+    }
+  }
+  const summaries: FileDiffSummary[] = [];
+  const files: Record<string, FileDiff> = {};
+  for (const key of order) {
+    const rec = records.get(key);
+    if (!rec) continue;
+    const counts = countDiffLines(rec.unified);
+    summaries.push({
+      path: rec.path,
+      change: rec.change,
+      additions: counts.additions,
+      deletions: counts.deletions,
+      binary: false,
+    });
+    files[rec.path] = {
+      path: rec.path,
+      oldText: null,
+      newText: null,
+      unified: rec.unified ?? "",
+      binary: false,
+    };
+  }
+  return { summaries, files };
+}
+
 function loadPersistedSettings(fallback: Settings): Settings {
   if (import.meta.env?.MODE !== "mock" || typeof localStorage === "undefined") {
     return fallback;
@@ -912,25 +982,30 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     const fixtureFile =
       diffFixture?.files[path] ?? diffFixture?.files[normalized];
 
-    const counts = countDiffLines(unifiedDiff);
-    const summary: FileDiffSummary = fixtureSummary
-      ? structuredClone(fixtureSummary)
-      : {
-          path: normalized,
-          change: structuredClone(change),
-          additions: counts.additions,
-          deletions: counts.deletions,
-          binary: false,
-        };
-    const fileDiff: FileDiff = fixtureFile
-      ? structuredClone(fixtureFile)
-      : {
-          path: normalized,
-          oldText: null,
-          newText: unifiedDiff,
-          unified: unifiedDiff ?? "",
-          binary: false,
-        };
+    const ws = workspaces.get(task.workspaceId);
+    const isNonGitTask = Boolean(ws && !ws.isGit && !task.worktree);
+    const effectiveUnified = unifiedDiff ?? fixtureFile?.unified ?? "";
+    const counts = countDiffLines(effectiveUnified);
+    const summary: FileDiffSummary =
+      !isNonGitTask && fixtureSummary
+        ? structuredClone(fixtureSummary)
+        : {
+            path: normalized,
+            change: structuredClone(change),
+            additions: counts.additions,
+            deletions: counts.deletions,
+            binary: false,
+          };
+    const fileDiff: FileDiff =
+      !isNonGitTask && fixtureFile
+        ? structuredClone(fixtureFile)
+        : {
+            path: normalized,
+            oldText: null,
+            newText: null,
+            unified: effectiveUnified,
+            binary: false,
+          };
 
     const existingIdx = store.summaries.findIndex(
       (item) => normalizePath(item.path) === normalized,
@@ -2009,7 +2084,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         id: ulid(),
         name: extractWorkspaceName(trimmed),
         path: trimmed,
-        isGit: true,
+        isGit: !/(non-git|nongit|普通目录)/i.test(trimmed),
         defaultProvider: settings.defaultProvider,
         pinned: false,
         archived: false,
@@ -2059,6 +2134,35 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       if (typeof patch.archived === "boolean") {
         ws.archived = patch.archived;
+      }
+      if ("defaultModel" in patch && patch.defaultModel !== undefined) {
+        const normalized = patch.defaultModel?.trim() || null;
+        if (normalized) ws.defaultModel = normalized;
+        else delete ws.defaultModel;
+      }
+      if ("defaultEffort" in patch && patch.defaultEffort !== undefined) {
+        if (patch.defaultEffort) ws.defaultEffort = patch.defaultEffort;
+        else delete ws.defaultEffort;
+      }
+      if (
+        "defaultApprovalPolicy" in patch &&
+        patch.defaultApprovalPolicy !== undefined
+      ) {
+        if (patch.defaultApprovalPolicy) {
+          ws.defaultApprovalPolicy = patch.defaultApprovalPolicy;
+        } else {
+          delete ws.defaultApprovalPolicy;
+        }
+      }
+      if (
+        "defaultUseWorktree" in patch &&
+        patch.defaultUseWorktree !== undefined
+      ) {
+        if (typeof patch.defaultUseWorktree === "boolean") {
+          ws.defaultUseWorktree = patch.defaultUseWorktree;
+        } else {
+          delete ws.defaultUseWorktree;
+        }
       }
       return structuredClone(ws);
     },
@@ -2902,13 +3006,22 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     diffTask: async (taskId) => {
       requireTask(taskId);
       const store = diffsByTask.get(taskId);
-      return structuredClone(store?.summaries ?? []);
+      if (store) return structuredClone(store.summaries);
+      const fallback = fallbackEventDiffs(eventsByTask.get(taskId) ?? []);
+      return structuredClone(fallback.summaries);
     },
 
     diffTurn: async (taskId, turnId) => {
       requireTask(taskId);
       const store = diffsByTask.get(taskId);
-      return structuredClone(store?.byTurn[turnId]?.summaries ?? []);
+      if (store?.byTurn[turnId]) {
+        return structuredClone(store.byTurn[turnId].summaries);
+      }
+      const fallback = fallbackEventDiffs(
+        eventsByTask.get(taskId) ?? [],
+        turnId,
+      );
+      return structuredClone(fallback.summaries);
     },
 
     diffFile: async (taskId, path, scope) => {
@@ -2918,12 +3031,28 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       const normalized = normalizePath(path);
       const store = diffsByTask.get(taskId);
-      const found =
+      let found =
         scope === "task"
           ? (store?.files[normalized] ?? store?.files[path])
           : (store?.byTurn[scope]?.files[normalized] ??
             store?.byTurn[scope]?.files[path] ??
             store?.files[normalized]);
+      if (!found) {
+        const fallback = fallbackEventDiffs(
+          eventsByTask.get(taskId) ?? [],
+          scope === "task" ? undefined : scope,
+        );
+        const rec = fallback.files[normalized];
+        if (rec) {
+          if (!rec.unified) {
+            const entry = fileContents.get(normalized);
+            if (entry && !entry.binary && entry.text !== undefined) {
+              rec.newText = entry.text;
+            }
+          }
+          found = rec;
+        }
+      }
       if (!found) {
         throw makeError(
           "not_found",
@@ -3021,7 +3150,28 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     settingsGet: async () => structuredClone(settings),
 
     settingsSet: async (nextSettings) => {
-      settings = structuredClone(nextSettings);
+      const normalized = structuredClone(nextSettings);
+      if (typeof normalized.worktreeRoot === "string") {
+        const trimmed = normalized.worktreeRoot.trim();
+        if (trimmed.length === 0) {
+          normalized.worktreeRoot = null;
+        } else if (!isValidWorktreeRoot(trimmed)) {
+          throw makeError(
+            "invalid_path",
+            "Worktree 根目录必须为合法的绝对路径，且不能包含 ..",
+          );
+        } else {
+          normalized.worktreeRoot = trimmed;
+        }
+      } else {
+        normalized.worktreeRoot = null;
+      }
+      normalized.customShortcuts =
+        normalized.customShortcuts &&
+        typeof normalized.customShortcuts === "object"
+          ? { ...normalized.customShortcuts }
+          : {};
+      settings = normalized;
       savePersistedSettings(settings);
       return structuredClone(settings);
     },

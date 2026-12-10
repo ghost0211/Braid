@@ -1534,6 +1534,8 @@ export function createSeedState(): SeedState {
     autoCheckUpdates: true,
     defaultModel: null,
     defaultEffort: null,
+    worktreeRoot: null,
+    customShortcuts: {},
   };
 
   return {

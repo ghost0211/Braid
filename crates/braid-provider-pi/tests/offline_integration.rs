@@ -89,7 +89,7 @@ async fn probe_models_and_commands_use_no_session_and_survive_async_ui_interleav
     assert!(info.capabilities.set_mode);
     assert!(info.capabilities.images);
     assert!(info.capabilities.slash_commands);
-    assert!(!info.capabilities.plan);
+    assert!(info.capabilities.plan);
     assert!(!info.capabilities.usage);
 
     // list_models hits warm TTL cache from probe, returning slash-containing ID and thinkingLevelMap efforts.

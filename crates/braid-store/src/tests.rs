@@ -32,6 +32,10 @@ pub(crate) fn workspace(id: &str) -> Workspace {
         pinned: false,
         archived: false,
         created_at: 10,
+        default_model: None,
+        default_effort: None,
+        default_approval_policy: None,
+        default_use_worktree: None,
     }
 }
 
@@ -106,6 +110,7 @@ async fn workspace_crud_and_settings() -> Result<()> {
                 default_provider: Some(Some("codex".into())),
                 pinned: Some(true),
                 archived: Some(false),
+                ..Default::default()
             },
         )
         .await?;
@@ -124,6 +129,7 @@ async fn workspace_crud_and_settings() -> Result<()> {
                 default_provider: Some(None),
                 pinned: None,
                 archived: Some(true),
+                ..Default::default()
             },
         )
         .await?;
@@ -161,6 +167,136 @@ async fn workspace_crud_and_settings() -> Result<()> {
     ));
     assert!(repo.delete(&first.id).await?);
     assert_eq!(repo.get(&first.id).await?, None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn workspace_defaults_round_trip_and_preserve_unknown_settings_json_keys() -> Result<()> {
+    let (_directory, store) = open_temp().await?;
+    let repo = store.workspaces();
+
+    // Insert workspace with pre-populated project defaults.
+    let mut ws = workspace("ws-defaults");
+    ws.default_model = Some("gemini-4-neon".into());
+    ws.default_effort = Some(Effort::High);
+    ws.default_approval_policy = Some(ApprovalPolicy::AutoEdit);
+    ws.default_use_worktree = Some(true);
+    repo.insert(&ws).await?;
+
+    let loaded = repo.get(&ws.id).await?.expect("workspace inserted");
+    assert_eq!(loaded, ws);
+
+    // Merge unknown custom JSON keys into settings_json and verify update preserves them.
+    repo.update_settings(
+        &ws.id,
+        &json!({
+            "defaultModel": "gemini-4-neon",
+            "defaultEffort": "high",
+            "defaultApprovalPolicy": "autoEdit",
+            "defaultUseWorktree": true,
+            "customBranchPrefix": "team/",
+            "nested": { "flag": 42 }
+        }),
+    )
+    .await?;
+
+    // Partial update: change model & worktree, omit effort & approval_policy.
+    let patched = repo
+        .update(
+            &ws.id,
+            WorkspacePatch {
+                default_model: Some(Some("gpt-5.3-codex".into())),
+                default_use_worktree: Some(Some(false)),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(patched.default_model.as_deref(), Some("gpt-5.3-codex"));
+    assert_eq!(patched.default_effort, Some(Effort::High));
+    assert_eq!(
+        patched.default_approval_policy,
+        Some(ApprovalPolicy::AutoEdit)
+    );
+    assert_eq!(patched.default_use_worktree, Some(false));
+
+    let raw_settings = repo
+        .get_settings(&ws.id)
+        .await?
+        .expect("settings_json present");
+    assert_eq!(raw_settings["customBranchPrefix"], "team/");
+    assert_eq!(raw_settings["nested"]["flag"], 42);
+    assert_eq!(raw_settings["defaultModel"], "gpt-5.3-codex");
+    assert_eq!(raw_settings["defaultUseWorktree"], false);
+
+    // Clear all 4 defaults via Some(None) while verifying unknown keys stay intact.
+    let cleared = repo
+        .update(
+            &ws.id,
+            WorkspacePatch {
+                default_model: Some(None),
+                default_effort: Some(None),
+                default_approval_policy: Some(None),
+                default_use_worktree: Some(None),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(cleared.default_model, None);
+    assert_eq!(cleared.default_effort, None);
+    assert_eq!(cleared.default_approval_policy, None);
+    assert_eq!(cleared.default_use_worktree, None);
+
+    let after_clear = repo
+        .get_settings(&ws.id)
+        .await?
+        .expect("unknown keys keep settings_json non-null");
+    assert_eq!(
+        after_clear,
+        json!({
+            "customBranchPrefix": "team/",
+            "nested": { "flag": 42 }
+        })
+    );
+
+    // Clearing all 4 defaults when no unknown keys exist resets settings_json to NULL.
+    let plain = workspace("ws-plain");
+    repo.insert(&plain).await?;
+    assert_eq!(repo.get_settings(&plain.id).await?, None);
+    repo.update(
+        &plain.id,
+        WorkspacePatch {
+            default_model: Some(Some("mock-fast".into())),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(
+        repo.get_settings(&plain.id).await?,
+        Some(json!({ "defaultModel": "mock-fast" }))
+    );
+    repo.update(
+        &plain.id,
+        WorkspacePatch {
+            default_model: Some(None),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(repo.get_settings(&plain.id).await?, None);
+
+    // Tolerate corrupt or non-object settings_json without failing reads.
+    store
+        .db
+        .run(|db| {
+            db.execute(
+                "UPDATE workspaces SET settings_json = 'not-json' WHERE id = 'ws-plain'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let tolerant = repo.get("ws-plain").await?.expect("row still loads");
+    assert_eq!(tolerant.default_model, None);
     Ok(())
 }
 

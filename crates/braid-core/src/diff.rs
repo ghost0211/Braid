@@ -1,7 +1,7 @@
 //! Task/turn Git diffs, safe file preview, and single-file revert.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 use braid_git::{DiffTarget, Git};
@@ -25,6 +25,81 @@ const MAX_IMAGE_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
 /// Number of leading bytes inspected to classify large files as binary or text.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// Page size used when scanning persisted task events for non-Git fallback diffs.
+const FALLBACK_EVENT_PAGE_SIZE: u32 = 500;
+
+struct FallbackFileRecord {
+    path: String,
+    change: FileChangeKind,
+    unified_diff: Option<String>,
+}
+
+fn strip_verbatim_slash(input: &str) -> &str {
+    input
+        .strip_prefix("//?/")
+        .or_else(|| input.strip_prefix("//./"))
+        .unwrap_or(input)
+}
+
+fn normalize_event_path(task_cwd: &str, raw_path: &str) -> Option<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cwd_slash = task_cwd.trim().replace('\\', "/");
+    let cwd_clean = strip_verbatim_slash(&cwd_slash).trim_end_matches('/');
+
+    let path_slash = trimmed.replace('\\', "/");
+    let mut candidate = strip_verbatim_slash(&path_slash);
+
+    if !cwd_clean.is_empty() {
+        #[cfg(windows)]
+        let stripped = {
+            let cand_lower = candidate.to_ascii_lowercase();
+            let cwd_lower = cwd_clean.to_ascii_lowercase();
+            if cand_lower.starts_with(&cwd_lower)
+                && candidate.as_bytes().get(cwd_clean.len()) == Some(&b'/')
+            {
+                Some(&candidate[cwd_clean.len() + 1..])
+            } else {
+                None
+            }
+        };
+        #[cfg(not(windows))]
+        let stripped = candidate
+            .strip_prefix(cwd_clean)
+            .and_then(|rest| rest.strip_prefix('/'));
+
+        if let Some(rel) = stripped {
+            candidate = rel;
+        }
+    }
+
+    while let Some(rest) = candidate.strip_prefix("./") {
+        candidate = rest;
+    }
+    let candidate = candidate.trim_start_matches("./").trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    Some(candidate.to_owned())
+}
+
+fn count_unified_diff_lines(unified: &str) -> (u32, u32) {
+    let mut additions: u32 = 0;
+    let mut deletions: u32 = 0;
+    for line in unified.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            additions = additions.saturating_add(1);
+        } else if line.starts_with('-') {
+            deletions = deletions.saturating_add(1);
+        }
+    }
+    (additions, deletions)
+}
 
 /// Maps supported image file extensions to their MIME type for inline preview.
 pub(crate) fn image_mime_type(path: &Path) -> Option<&'static str> {
@@ -152,6 +227,7 @@ impl DiffService {
     }
 
     /// Computes cumulative file changes from the task's first baseline snapshot to the working tree.
+    /// Falls back to persisted `FileChanged` events when no Git baseline exists (non-Git directory).
     pub async fn diff_task(&self, task_id: &str) -> Result<Vec<FileDiffSummary>> {
         let task = self.get_task(task_id).await?;
         let turns = self
@@ -162,7 +238,7 @@ impl DiffService {
             .map_err(map_store_error)?;
 
         let Some(baseline) = turns.iter().find_map(|turn| turn.baseline_tree.clone()) else {
-            return Ok(Vec::new());
+            return self.fallback_diff_summaries(&task, None).await;
         };
 
         let git = WorkspaceBackend::for_task(&self.store, &task)
@@ -174,6 +250,7 @@ impl DiffService {
     }
 
     /// Computes file changes for one specific turn (`baseline_tree` to `end_tree`, or `WorkingDir` if in progress).
+    /// Falls back to persisted `FileChanged` events for that turn when no Git baseline exists.
     pub async fn diff_turn(&self, task_id: &str, turn_id: &str) -> Result<Vec<FileDiffSummary>> {
         let task = self.get_task(task_id).await?;
         let turns = self
@@ -191,7 +268,7 @@ impl DiffService {
         })?;
 
         let Some(baseline) = turn.baseline_tree else {
-            return Ok(Vec::new());
+            return self.fallback_diff_summaries(&task, Some(turn_id)).await;
         };
 
         let target = turn
@@ -208,20 +285,9 @@ impl DiffService {
     }
 
     /// Returns the detailed diff for one file within `"task"` scope or a specific `turn_id` scope.
+    /// Falls back to persisted `FileChanged` events when the task directory is not a Git repo or has no baseline.
     pub async fn diff_file(&self, task_id: &str, path: &str, scope: &str) -> Result<FileDiff> {
         let task = self.get_task(task_id).await?;
-        let cwd = Path::new(&task.cwd);
-        let git = WorkspaceBackend::for_task(&self.store, &task)
-            .await?
-            .git(self.git.as_ref())?;
-        let repo_root = git.repo_root(cwd).await.map_err(map_git_error)?;
-        let repo_rel = if git.is_remote() {
-            remote_repo_relative(&task.cwd, &repo_root, path)?
-        } else {
-            let resolved = resolve_task_path(cwd, path).await?;
-            repo_relative_path(&repo_root, &resolved).await?
-        };
-
         let turns = self
             .store
             .turns()
@@ -229,17 +295,9 @@ impl DiffService {
             .await
             .map_err(map_store_error)?;
 
-        let (baseline, target) = if scope == "task" {
-            let baseline = turns
-                .iter()
-                .find_map(|turn| turn.baseline_tree.clone())
-                .ok_or_else(|| {
-                    BraidError::new(
-                        BraidError::NOT_FOUND,
-                        format!("No Git baseline snapshot recorded for task '{task_id}'"),
-                    )
-                })?;
-            (baseline, DiffTarget::WorkingDir)
+        let (baseline_opt, target, turn_filter) = if scope == "task" {
+            let baseline = turns.iter().find_map(|turn| turn.baseline_tree.clone());
+            (baseline, DiffTarget::WorkingDir, None)
         } else {
             let turn = turns.into_iter().find(|t| t.id == scope).ok_or_else(|| {
                 BraidError::new(
@@ -247,22 +305,211 @@ impl DiffService {
                     format!("Turn '{scope}' not found for task '{task_id}'"),
                 )
             })?;
-            let baseline = turn.baseline_tree.ok_or_else(|| {
-                BraidError::new(
-                    BraidError::NOT_FOUND,
-                    format!("Turn '{scope}' has no Git baseline snapshot"),
-                )
-            })?;
             let target = turn
                 .end_tree
                 .map(DiffTarget::Tree)
                 .unwrap_or(DiffTarget::WorkingDir);
-            (baseline, target)
+            (turn.baseline_tree, target, Some(scope))
+        };
+
+        let Some(baseline) = baseline_opt else {
+            return self.fallback_diff_file(&task, path, turn_filter).await;
+        };
+
+        let cwd = Path::new(&task.cwd);
+        let git = match WorkspaceBackend::for_task(&self.store, &task)
+            .await?
+            .git(self.git.as_ref())
+        {
+            Ok(git) => git,
+            Err(_) => return self.fallback_diff_file(&task, path, turn_filter).await,
+        };
+        let repo_root = match git.repo_root(cwd).await {
+            Ok(root) => root,
+            Err(_) => return self.fallback_diff_file(&task, path, turn_filter).await,
+        };
+        let repo_rel = if git.is_remote() {
+            remote_repo_relative(&task.cwd, &repo_root, path)?
+        } else {
+            let resolved = resolve_task_path(cwd, path).await?;
+            repo_relative_path(&repo_root, &resolved).await?
         };
 
         git.diff_file(cwd, &baseline, target, &repo_rel)
             .await
             .map_err(map_git_error)
+    }
+
+    async fn collect_fallback_file_changes(
+        &self,
+        task: &Task,
+        turn_id: Option<&str>,
+    ) -> Result<Vec<FallbackFileRecord>> {
+        let mut after_seq: u64 = 0;
+        let mut order: Vec<String> = Vec::new();
+        let mut records: HashMap<String, FallbackFileRecord> = HashMap::new();
+
+        loop {
+            let page = self
+                .store
+                .events()
+                .after(&task.id, after_seq, FALLBACK_EVENT_PAGE_SIZE)
+                .await
+                .map_err(map_store_error)?;
+            if page.is_empty() {
+                break;
+            }
+            for envelope in &page {
+                after_seq = envelope.seq;
+                if let Some(target_turn) = turn_id
+                    && envelope.turn_id.as_deref() != Some(target_turn)
+                {
+                    continue;
+                }
+                if let TaskEvent::FileChanged {
+                    path,
+                    change,
+                    unified_diff,
+                    ..
+                } = &envelope.event
+                {
+                    let Some(norm_path) = normalize_event_path(&task.cwd, path) else {
+                        continue;
+                    };
+                    let normalized_change = match change {
+                        FileChangeKind::Renamed { from } => FileChangeKind::Renamed {
+                            from: normalize_event_path(&task.cwd, from)
+                                .unwrap_or_else(|| from.replace('\\', "/")),
+                        },
+                        other => other.clone(),
+                    };
+                    let non_empty_diff = unified_diff
+                        .as_ref()
+                        .filter(|diff| !diff.trim().is_empty())
+                        .cloned();
+
+                    if let Some(existing) = records.get_mut(&norm_path) {
+                        existing.change = normalized_change;
+                        if non_empty_diff.is_some() {
+                            existing.unified_diff = non_empty_diff;
+                        }
+                    } else {
+                        order.push(norm_path.clone());
+                        records.insert(
+                            norm_path.clone(),
+                            FallbackFileRecord {
+                                path: norm_path,
+                                change: normalized_change,
+                                unified_diff: non_empty_diff,
+                            },
+                        );
+                    }
+                }
+            }
+            if (page.len() as u32) < FALLBACK_EVENT_PAGE_SIZE {
+                break;
+            }
+        }
+
+        Ok(order
+            .into_iter()
+            .filter_map(|key| records.remove(&key))
+            .collect())
+    }
+
+    async fn fallback_diff_summaries(
+        &self,
+        task: &Task,
+        turn_id: Option<&str>,
+    ) -> Result<Vec<FileDiffSummary>> {
+        let records = self.collect_fallback_file_changes(task, turn_id).await?;
+        Ok(records
+            .into_iter()
+            .map(|record| {
+                let (additions, deletions) = record
+                    .unified_diff
+                    .as_deref()
+                    .map(count_unified_diff_lines)
+                    .unwrap_or((0, 0));
+                FileDiffSummary {
+                    path: record.path,
+                    change: record.change,
+                    additions,
+                    deletions,
+                    binary: false,
+                }
+            })
+            .collect())
+    }
+
+    async fn fallback_diff_file(
+        &self,
+        task: &Task,
+        path: &str,
+        turn_id: Option<&str>,
+    ) -> Result<FileDiff> {
+        if Path::new(path)
+            .components()
+            .any(|comp| matches!(comp, Component::ParentDir))
+        {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Path '{path}' escapes task directory"),
+            ));
+        }
+        let Some(target_norm) = normalize_event_path(&task.cwd, path) else {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                format!("Invalid file path '{path}'"),
+            ));
+        };
+        let records = self.collect_fallback_file_changes(task, turn_id).await?;
+        let matched = records
+            .into_iter()
+            .find(|record| record.path == target_norm)
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("No recorded file change for '{path}' in task '{}'", task.id),
+                )
+            })?;
+
+        if let Some(unified) = matched.unified_diff {
+            return Ok(FileDiff {
+                path: matched.path,
+                old_text: None,
+                new_text: None,
+                unified,
+                binary: false,
+            });
+        }
+
+        let mut new_text = None;
+        let mut binary = false;
+        if !matches!(matched.change, FileChangeKind::Deleted)
+            && crate::ssh::provider_host(&task.provider).is_none()
+            && let Ok(resolved) = resolve_task_path(Path::new(&task.cwd), &matched.path).await
+            && let Ok(metadata) = tokio::fs::metadata(&resolved.absolute).await
+            && metadata.is_file()
+            && metadata.len() <= MAX_PREVIEW_BYTES
+            && let Ok(bytes) = tokio::fs::read(&resolved.absolute).await
+        {
+            if bytes.contains(&0) {
+                binary = true;
+            } else if let Ok(text) = String::from_utf8(bytes) {
+                new_text = Some(text);
+            } else {
+                binary = true;
+            }
+        }
+
+        Ok(FileDiff {
+            path: matched.path,
+            old_text: None,
+            new_text,
+            unified: String::new(),
+            binary,
+        })
     }
 
     /// Reads a file confined within the task's working directory for preview.
@@ -585,6 +832,10 @@ mod tests {
                 pinned: false,
                 archived: false,
                 created_at: 1,
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
             })
             .await
             .expect("insert workspace");
@@ -779,6 +1030,157 @@ mod tests {
             .await
             .expect_err("missing must fail");
         assert_eq!(missing_err.code, BraidError::NOT_FOUND);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn non_git_diff_falls_back_to_file_changed_events_with_dedup_and_line_counts() {
+        let (_dir, ws_dir, core, task_id) = setup_task_workspace().await;
+        let store = core.store().clone();
+
+        // Create two turns without Git baseline snapshots (non-Git directory).
+        store
+            .turns()
+            .insert(&task_id, "turn-1", 100)
+            .await
+            .expect("insert turn-1");
+        store
+            .turns()
+            .insert(&task_id, "turn-2", 200)
+            .await
+            .expect("insert turn-2");
+
+        // Write a local file whose FileChanged event omits unified_diff to test read-only new_text fallback.
+        let notes_dir = ws_dir.join("notes");
+        std::fs::create_dir_all(&notes_dir).expect("create notes dir");
+        std::fs::write(notes_dir.join("summary.md"), "# 会议纪要\n已完成接口整理\n")
+            .expect("write summary.md");
+
+        let abs_main = ws_dir.join("src").join("app.ts");
+        let diff_v1 = "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,3 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;\n";
+        let diff_v2 = "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1,2 +1,4 @@\n const a = 1;\n-const b = 2;\n+const b = 30;\n+const c = 40;\n+const d = 50;\n";
+
+        store
+            .events()
+            .append(
+                &task_id,
+                vec![
+                    (
+                        Some("turn-1".into()),
+                        TaskEvent::FileChanged {
+                            item_id: "fc-1".into(),
+                            path: "./src\\app.ts".into(),
+                            change: FileChangeKind::Added,
+                            unified_diff: Some(diff_v1.into()),
+                        },
+                        110,
+                    ),
+                    (
+                        Some("turn-1".into()),
+                        TaskEvent::FileChanged {
+                            item_id: "fc-2".into(),
+                            path: "notes/summary.md".into(),
+                            change: FileChangeKind::Added,
+                            unified_diff: None,
+                        },
+                        120,
+                    ),
+                    // Same file updated again in turn-2 with absolute path -> should deduplicate at task scope.
+                    (
+                        Some("turn-2".into()),
+                        TaskEvent::FileChanged {
+                            item_id: "fc-3".into(),
+                            path: abs_main.to_string_lossy().into_owned(),
+                            change: FileChangeKind::Modified,
+                            unified_diff: Some(diff_v2.into()),
+                        },
+                        210,
+                    ),
+                    // Subsequent event with empty unified_diff preserves last non-empty diff while keeping latest change.
+                    (
+                        Some("turn-2".into()),
+                        TaskEvent::FileChanged {
+                            item_id: "fc-4".into(),
+                            path: "src/app.ts".into(),
+                            change: FileChangeKind::Modified,
+                            unified_diff: None,
+                        },
+                        220,
+                    ),
+                ],
+            )
+            .await
+            .expect("append file changed events");
+
+        // 1. Task-scoped diff deduplicates src/app.ts and computes line counts from diff_v2 (+3, -1).
+        let task_summaries = core.diff_task(&task_id).await.expect("diff_task");
+        assert_eq!(task_summaries.len(), 2);
+        assert_eq!(task_summaries[0].path, "src/app.ts");
+        assert_eq!(task_summaries[0].change, FileChangeKind::Modified);
+        assert_eq!(task_summaries[0].additions, 3);
+        assert_eq!(task_summaries[0].deletions, 1);
+        assert_eq!(task_summaries[1].path, "notes/summary.md");
+        assert_eq!(task_summaries[1].change, FileChangeKind::Added);
+        assert_eq!(task_summaries[1].additions, 0);
+        assert_eq!(task_summaries[1].deletions, 0);
+
+        // 2. Turn-scoped diff filters strictly by turn_id.
+        let turn1_summaries = core
+            .diff_turn(&task_id, "turn-1")
+            .await
+            .expect("diff_turn 1");
+        assert_eq!(turn1_summaries.len(), 2);
+        assert_eq!(turn1_summaries[0].additions, 2);
+        assert_eq!(turn1_summaries[0].deletions, 1);
+
+        let turn2_summaries = core
+            .diff_turn(&task_id, "turn-2")
+            .await
+            .expect("diff_turn 2");
+        assert_eq!(turn2_summaries.len(), 1);
+        assert_eq!(turn2_summaries[0].path, "src/app.ts");
+        assert_eq!(turn2_summaries[0].additions, 3);
+        assert_eq!(turn2_summaries[0].deletions, 1);
+
+        // 3. diff_file returns unified_diff when present, and falls back to local new_text when absent.
+        let app_diff = core
+            .diff_file(&task_id, "./src\\app.ts", "task")
+            .await
+            .expect("diff_file app.ts");
+        assert_eq!(app_diff.path, "src/app.ts");
+        assert_eq!(app_diff.unified, diff_v2);
+        assert_eq!(app_diff.old_text, None);
+        assert_eq!(app_diff.new_text, None);
+
+        let app_turn1_diff = core
+            .diff_file(&task_id, "src/app.ts", "turn-1")
+            .await
+            .expect("diff_file turn-1");
+        assert_eq!(app_turn1_diff.unified, diff_v1);
+
+        let notes_diff = core
+            .diff_file(&task_id, "notes/summary.md", "task")
+            .await
+            .expect("diff_file notes/summary.md");
+        assert_eq!(notes_diff.unified, "");
+        assert_eq!(
+            notes_diff.new_text.as_deref(),
+            Some("# 会议纪要\n已完成接口整理\n")
+        );
+
+        // 4. Unmatched path returns NOT_FOUND; escaping path returns INVALID_PATH.
+        let missing = core
+            .diff_file(&task_id, "not-recorded.ts", "task")
+            .await
+            .expect_err("unmatched path returns not_found");
+        assert_eq!(missing.code, BraidError::NOT_FOUND);
+
+        let escape = core
+            .diff_file(&task_id, "../secret.txt", "task")
+            .await
+            .expect_err("escape path rejected");
+        assert_eq!(escape.code, BraidError::INVALID_PATH);
 
         core.shutdown().await;
     }

@@ -197,3 +197,14 @@
   - `compare_discard(input: DiscardComparisonInput) -> AdoptComparisonResult`（TS：`compareDiscard`）
   - `compare_delete(comparisonId: ComparisonId, deleteTasks?: boolean | null) -> ()`（TS：`compareDelete`）
 - **影响的工作包**：WP-75、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（新增迁移 `0008_comparisons.sql`）、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`、`mock/seed.ts`）。均为向后兼容追加。
+
+## v1.18 · 2026-12-10 · WP-76（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加项目级默认会话配置字段（`FR-WS-04`）、自定义 Worktree 根目录及自定义快捷键持久化字段（`FR-SET-03`），零 SQLite 迁移、不修改或删除任何既有字段与命令语义。
+
+- **动机**：支持按项目独立配置默认模型、默认思考档位、默认审批策略与默认是否启用独立 Worktree；支持持久化用户自定义 Worktree 根目录与自定义全局快捷键映射。
+- **追加字段（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `Workspace` 末尾追加 4 个可省略可空字段：`defaultModel?: string | null`、`defaultEffort?: Effort | null`、`defaultApprovalPolicy?: ApprovalPolicy | null`、`defaultUseWorktree?: boolean | null`（持久化于既有 `workspaces.settings_json` 列，零新增迁移）。
+  - `WorkspacePatch` 末尾追加对应 4 个双层可选字段：`defaultModel`、`defaultEffort`、`defaultApprovalPolicy`、`defaultUseWorktree`（省略保持不变、传 `null` 清空回退全局）。
+  - `Settings` 末尾追加 `worktreeRoot: string | null`（缺省 `null`）与 `customShortcuts: Record<string, string>`（Rust `BTreeMap<String, String>`，缺省空映射）。
+- **影响的工作包**：WP-76、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core` 与前端 `lib/ipc`（`mock.ts`、`mock/seed.ts`）、`stores/settings.ts`、`features/{sidebar,composer,settings,palette,changes}`。均为向后兼容追加。

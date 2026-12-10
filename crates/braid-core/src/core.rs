@@ -1161,7 +1161,14 @@ impl BraidCore {
     }
 
     /// Persists application settings, wakes the scheduler if concurrency limits rose, and returns the saved value.
-    pub async fn settings_set(&self, settings: Settings) -> Result<Settings> {
+    pub async fn settings_set(&self, mut settings: Settings) -> Result<Settings> {
+        if let Some(raw) = settings.worktree_root.take() {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                crate::worktree::validate_worktree_root(trimmed)?;
+                settings.worktree_root = Some(trimmed.to_owned());
+            }
+        }
         self.store
             .settings()
             .set(&settings)
@@ -1398,6 +1405,71 @@ mod tests {
         assert_eq!(provider.probes.load(Ordering::Relaxed), 2);
         assert!(core.provider_usage(&id).await.unwrap().is_some());
         assert_eq!(provider.usage_queries.load(Ordering::Relaxed), 2);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn settings_set_validates_worktree_root_and_updates_resolver() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let core = BraidCore::with_git(store, None);
+
+        let base = core.settings_get().await.unwrap();
+
+        // Reject relative paths.
+        let rel_err = core
+            .settings_set(Settings {
+                worktree_root: Some("relative/worktrees".into()),
+                ..base.clone()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(rel_err.code, BraidError::INVALID_PATH);
+
+        // Reject paths containing parent directory segments (`..`).
+        let parent_dir_path = dir.path().join("wt").join("..").join("escape");
+        let parent_err = core
+            .settings_set(Settings {
+                worktree_root: Some(parent_dir_path.to_string_lossy().into_owned()),
+                ..base.clone()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(parent_err.code, BraidError::INVALID_PATH);
+
+        // Accept valid absolute path (including spaces and CJK) and trim surrounding whitespace.
+        let valid_dir = dir.path().join("自定义 工作树");
+        let saved = core
+            .settings_set(Settings {
+                worktree_root: Some(format!("  {}  ", valid_dir.display())),
+                ..base.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.worktree_root.as_deref(),
+            Some(valid_dir.to_string_lossy().as_ref())
+        );
+
+        // When BRAID_WORKTREE_DIR is not set, WorktreeService resolves to the persisted setting.
+        if std::env::var_os("BRAID_WORKTREE_DIR")
+            .filter(|v| !v.is_empty())
+            .is_none()
+        {
+            assert_eq!(core.worktrees().resolve_worktree_root().await, valid_dir);
+        }
+
+        // Blank string normalizes to None (reverts to default).
+        let cleared = core
+            .settings_set(Settings {
+                worktree_root: Some("   ".into()),
+                ..saved
+            })
+            .await
+            .unwrap();
+        assert_eq!(cleared.worktree_root, None);
+        assert_eq!(core.settings_get().await.unwrap().worktree_root, None);
+
         core.shutdown().await;
     }
 }

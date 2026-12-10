@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use braid_protocol::{
-    ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, StopReason,
-    TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
+    PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -187,6 +187,7 @@ pub struct PiMapper {
     started_tools: HashSet<String>,
     tool_kinds: HashMap<String, ToolKind>,
     tool_names: HashMap<String, String>,
+    tool_args: HashMap<String, Value>,
     /// Cumulative usage from finalized assistant messages during the active Braid turn.
     completed_turn_input: u64,
     completed_turn_output: u64,
@@ -226,6 +227,7 @@ impl PiMapper {
             started_tools: HashSet::new(),
             tool_kinds: HashMap::new(),
             tool_names: HashMap::new(),
+            tool_args: HashMap::new(),
             completed_turn_input: 0,
             completed_turn_output: 0,
             completed_turn_cached: 0,
@@ -258,6 +260,7 @@ impl PiMapper {
         self.last_assistant_stop_reason = None;
         self.last_assistant_error = None;
         self.emitted_turn_error = false;
+        self.tool_args.clear();
         if let Some(baseline) = session_tokens_baseline {
             self.turn_start_session_tokens = Some(baseline);
         }
@@ -646,6 +649,7 @@ impl PiMapper {
         self.started_tools.clear();
         self.tool_kinds.clear();
         self.tool_names.clear();
+        self.tool_args.clear();
     }
 
     fn next_text_item_id(&mut self, content_index: usize) -> String {
@@ -844,6 +848,9 @@ impl PiMapper {
                 self.tool_kinds.insert(id.to_string(), kind.clone());
                 self.tool_names
                     .insert(id.to_string(), tool_name.to_string());
+                if let Some(arg_val) = args.as_ref() {
+                    self.tool_args.insert(id.to_string(), arg_val.clone());
+                }
 
                 if self.started_tools.insert(id.to_string()) {
                     let mut events = self.finish_open_streams();
@@ -1009,6 +1016,9 @@ impl PiMapper {
         self.tool_kinds.insert(tool_id.to_string(), kind.clone());
         self.tool_names
             .insert(tool_id.to_string(), tool_name.to_string());
+        if let Some(arg_val) = args.as_ref() {
+            self.tool_args.insert(tool_id.to_string(), arg_val.clone());
+        }
 
         if self.started_tools.insert(tool_id.to_string()) {
             let mut events = self.finish_open_streams();
@@ -1088,6 +1098,7 @@ impl PiMapper {
             .or_insert_with(|| classify_pi_tool_kind(tool_name))
             .clone();
         let is_error = raw.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        let cached_args = self.tool_args.remove(tool_id);
 
         let result_val = raw.get("result");
         let exit_code = result_val
@@ -1101,7 +1112,7 @@ impl PiMapper {
             .and_then(extract_tool_result_text)
             .map(|s| build_tool_output(&kind, s, exit_code));
 
-        vec![TaskEvent::ToolCallUpdated {
+        let mut events = vec![TaskEvent::ToolCallUpdated {
             item_id: tool_id.to_string(),
             status: if is_error {
                 ToolStatus::Failed
@@ -1111,7 +1122,19 @@ impl PiMapper {
             title: None,
             output,
             locations: None,
-        }]
+        }];
+
+        if !is_error
+            && let Some(entries) = extract_plan_entries_from_tool(
+                tool_name,
+                result_val,
+                cached_args.as_ref().or_else(|| raw.get("args")),
+            )
+        {
+            events.push(TaskEvent::PlanUpdated { entries });
+        }
+
+        events
     }
 
     fn map_auto_retry_start(&self, raw: &Value) -> Vec<TaskEvent> {
@@ -1231,6 +1254,127 @@ impl PiMapper {
         }
         events
     }
+}
+
+/// Extracts structured [`PlanEntry`] items from a Pi plan/todolist extension tool call.
+///
+/// Matches known plan tool names case-insensitively and searches `result` before `args`
+/// across common array fields (`details.todos`, `details.items`, `details.entries`,
+/// `details.plan`, `details.steps`, `todos`, etc.).
+pub fn extract_plan_entries_from_tool(
+    tool_name: &str,
+    result: Option<&Value>,
+    args: Option<&Value>,
+) -> Option<Vec<PlanEntry>> {
+    let lower = tool_name.trim().to_ascii_lowercase();
+    if !matches!(
+        lower.as_str(),
+        "todolist"
+            | "todo_list"
+            | "todowrite"
+            | "todo_write"
+            | "update_plan"
+            | "write_todos"
+            | "set_todos"
+            | "manage_todos"
+            | "update_steps"
+    ) {
+        return None;
+    }
+
+    const RESULT_POINTERS: &[&str] = &[
+        "/details/todos",
+        "/details/items",
+        "/details/entries",
+        "/details/plan",
+        "/details/steps",
+        "/todos",
+        "/items",
+        "/entries",
+        "/plan",
+        "/steps",
+    ];
+    const ARGS_POINTERS: &[&str] = &[
+        "/todos",
+        "/items",
+        "/entries",
+        "/plan",
+        "/steps",
+        "/details/todos",
+        "/details/items",
+        "/details/entries",
+        "/details/plan",
+        "/details/steps",
+    ];
+
+    let raw_items = result
+        .and_then(|val| find_non_empty_array(val, RESULT_POINTERS))
+        .or_else(|| args.and_then(|val| find_non_empty_array(val, ARGS_POINTERS)))?;
+
+    let mut entries = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        if let Some(text) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            entries.push(PlanEntry {
+                content: text.to_owned(),
+                status: PlanStatus::Pending,
+                priority: None,
+            });
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let content = ["title", "content", "text", "task", "step", "description"]
+            .into_iter()
+            .find_map(|key| {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(content) = content else {
+            continue;
+        };
+        let status = match obj
+            .get("status")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("done" | "completed" | "complete" | "finished" | "checked") => {
+                PlanStatus::Completed
+            }
+            Some("in_progress" | "in-progress" | "inprogress" | "running" | "active" | "doing") => {
+                PlanStatus::InProgress
+            }
+            _ => PlanStatus::Pending,
+        };
+        let priority = obj
+            .get("priority")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        entries.push(PlanEntry {
+            content: content.to_owned(),
+            status,
+            priority,
+        });
+    }
+
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn find_non_empty_array<'a>(root: &'a Value, pointers: &[&str]) -> Option<&'a Vec<Value>> {
+    for ptr in pointers {
+        if let Some(arr) = root.pointer(ptr).and_then(Value::as_array)
+            && !arr.is_empty()
+        {
+            return Some(arr);
+        }
+    }
+    None
 }
 
 fn classify_select_option_kind(label: &str) -> PermissionKind {
@@ -1728,6 +1872,195 @@ mod tests {
                 stop_reason: StopReason::Cancelled,
                 ..
             }] if turn_id == "t-cancel"
+        ));
+    }
+
+    #[test]
+    fn maps_pi_todolist_result_details_into_plan_updated() {
+        let mut mapper = PiMapper::new();
+        mapper.begin_turn(None);
+
+        let started = mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "call_todo_1",
+                "toolName": "todolist",
+                "args": {
+                    "todos": [
+                        {"title": "初始化契约", "status": "done"},
+                        {"title": "实现后端解析", "status": "in_progress"},
+                        {"title": "补充前端单测", "status": "queued"}
+                    ]
+                }
+            }),
+        );
+        assert!(matches!(
+            &started[..],
+            [TaskEvent::ToolCallStarted { item_id, .. }] if item_id == "call_todo_1"
+        ));
+
+        let ended = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "call_todo_1",
+                "toolName": "todolist",
+                "isError": false,
+                "result": {
+                    "content": [{"type": "text", "text": "TodoList updated (1/3 completed)"}],
+                    "details": {
+                        "todos": [
+                            {"title": "初始化契约", "status": "done", "priority": "high"},
+                            {"title": "实现后端解析", "status": "in_progress"},
+                            {"title": "补充前端单测", "status": "queued"}
+                        ]
+                    }
+                }
+            }),
+        );
+        assert_eq!(ended.len(), 2);
+        assert!(matches!(
+            &ended[0],
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed,
+                ..
+            } if item_id == "call_todo_1"
+        ));
+        assert_eq!(
+            ended[1],
+            TaskEvent::PlanUpdated {
+                entries: vec![
+                    PlanEntry {
+                        content: "初始化契约".into(),
+                        status: PlanStatus::Completed,
+                        priority: Some("high".into()),
+                    },
+                    PlanEntry {
+                        content: "实现后端解析".into(),
+                        status: PlanStatus::InProgress,
+                        priority: None,
+                    },
+                    PlanEntry {
+                        content: "补充前端单测".into(),
+                        status: PlanStatus::Pending,
+                        priority: None,
+                    },
+                ]
+            }
+        );
+    }
+
+    #[test]
+    fn todolist_falls_back_to_cached_args_and_ignores_errors_and_other_tools() {
+        let mut mapper = PiMapper::new();
+        mapper.begin_turn(None);
+
+        // 1. Only args.todos populated; result contains plain text without details.
+        mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "call_tw_1",
+                "toolName": "TodoWrite",
+                "args": {
+                    "todos": [
+                        {"content": "Step A", "status": "completed"},
+                        {"content": "Step B", "status": "running"},
+                        {"content": "Step C", "status": "pending"}
+                    ]
+                }
+            }),
+        );
+        let ended = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "call_tw_1",
+                "toolName": "TodoWrite",
+                "isError": false,
+                "result": {"content": [{"type": "text", "text": "ok"}]}
+            }),
+        );
+        assert_eq!(ended.len(), 2);
+        assert_eq!(
+            ended[1],
+            TaskEvent::PlanUpdated {
+                entries: vec![
+                    PlanEntry {
+                        content: "Step A".into(),
+                        status: PlanStatus::Completed,
+                        priority: None,
+                    },
+                    PlanEntry {
+                        content: "Step B".into(),
+                        status: PlanStatus::InProgress,
+                        priority: None,
+                    },
+                    PlanEntry {
+                        content: "Step C".into(),
+                        status: PlanStatus::Pending,
+                        priority: None,
+                    },
+                ]
+            }
+        );
+
+        // 2. isError: true must NOT emit PlanUpdated.
+        mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "call_err_1",
+                "toolName": "update_plan",
+                "args": {"steps": [{"step": "Broken step", "status": "in_progress"}]}
+            }),
+        );
+        let errored = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "call_err_1",
+                "toolName": "update_plan",
+                "isError": true,
+                "result": {
+                    "content": [{"type": "text", "text": "validation error"}],
+                    "details": {"todos": [{"title": "Should not emit", "status": "done"}]}
+                }
+            }),
+        );
+        assert_eq!(errored.len(), 1);
+        assert!(matches!(
+            &errored[0],
+            TaskEvent::ToolCallUpdated {
+                status: ToolStatus::Failed,
+                ..
+            }
+        ));
+
+        // 3. Non-plan tool must NOT trigger PlanUpdated even if payload has todos.
+        mapper.map_event(
+            "tool_execution_start",
+            &json!({
+                "toolCallId": "call_read_1",
+                "toolName": "read",
+                "args": {"path": "todos.json", "todos": [{"title": "Ignore", "status": "done"}]}
+            }),
+        );
+        let non_plan = mapper.map_event(
+            "tool_execution_end",
+            &json!({
+                "toolCallId": "call_read_1",
+                "toolName": "read",
+                "isError": false,
+                "result": {
+                    "content": [{"type": "text", "text": "{}"}],
+                    "details": {"todos": [{"title": "Ignore", "status": "done"}]}
+                }
+            }),
+        );
+        assert_eq!(non_plan.len(), 1);
+        assert!(matches!(
+            &non_plan[0],
+            TaskEvent::ToolCallUpdated {
+                status: ToolStatus::Completed,
+                ..
+            }
         ));
     }
 }

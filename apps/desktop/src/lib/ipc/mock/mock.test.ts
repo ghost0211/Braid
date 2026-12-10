@@ -875,4 +875,71 @@ describe("createMockApi", () => {
       code: "not_found",
     });
   });
+
+  test("v1.18 workspaceUpdate project defaults & settingsSet worktreeRoot/customShortcuts validation", async () => {
+    const api = createMockApi({ speed: 1000 });
+
+    // Project defaults set, partial omit, and explicit null clear.
+    const setDefaults = await api.workspaceUpdate("ws-braid", {
+      defaultProvider: "codex",
+      defaultModel: "gpt-5.3-codex",
+      defaultEffort: "xHigh",
+      defaultApprovalPolicy: "autoEdit",
+      defaultUseWorktree: true,
+    });
+    expect(setDefaults).toMatchObject({
+      defaultProvider: "codex",
+      defaultModel: "gpt-5.3-codex",
+      defaultEffort: "xHigh",
+      defaultApprovalPolicy: "autoEdit",
+      defaultUseWorktree: true,
+    });
+
+    // Omitting fields preserves them.
+    const partial = await api.workspaceUpdate("ws-braid", {
+      name: "Braid Pro",
+    });
+    expect(partial.name).toBe("Braid Pro");
+    expect(partial.defaultModel).toBe("gpt-5.3-codex");
+    expect(partial.defaultEffort).toBe("xHigh");
+    expect(partial.defaultApprovalPolicy).toBe("autoEdit");
+    expect(partial.defaultUseWorktree).toBe(true);
+
+    // Passing null clears each default back to unset.
+    const cleared = await api.workspaceUpdate("ws-braid", {
+      defaultModel: null,
+      defaultEffort: null,
+      defaultApprovalPolicy: null,
+      defaultUseWorktree: null,
+    });
+    expect(cleared.defaultModel ?? null).toBeNull();
+    expect(cleared.defaultEffort ?? null).toBeNull();
+    expect(cleared.defaultApprovalPolicy ?? null).toBeNull();
+    expect(cleared.defaultUseWorktree ?? null).toBeNull();
+
+    // settingsSet validates worktreeRoot & persists customShortcuts.
+    const current = await api.settingsGet();
+    expect(current.worktreeRoot).toBeNull();
+    expect(current.customShortcuts).toEqual({});
+
+    await expect(
+      api.settingsSet({ ...current, worktreeRoot: "relative/worktrees" }),
+    ).rejects.toMatchObject({ code: "invalid_path" });
+    await expect(
+      api.settingsSet({ ...current, worktreeRoot: "D:\\wt\\..\\escape" }),
+    ).rejects.toMatchObject({ code: "invalid_path" });
+
+    const saved = await api.settingsSet({
+      ...current,
+      worktreeRoot: "  D:\\自定义 Worktrees\\braid  ",
+      customShortcuts: { "shell.palette": "Ctrl+Shift+P" },
+    });
+    expect(saved.worktreeRoot).toBe("D:\\自定义 Worktrees\\braid");
+    expect(saved.customShortcuts).toEqual({
+      "shell.palette": "Ctrl+Shift+P",
+    });
+
+    const resetRoot = await api.settingsSet({ ...saved, worktreeRoot: "   " });
+    expect(resetRoot.worktreeRoot).toBeNull();
+  });
 });

@@ -125,6 +125,24 @@ test("supports project row context menu & ... menu: pin sorting, edit rename/pro
           "defaultProvider" in patch && patch.defaultProvider !== undefined
             ? patch.defaultProvider
             : current.defaultProvider,
+        defaultModel:
+          "defaultModel" in patch && patch.defaultModel !== undefined
+            ? patch.defaultModel
+            : current.defaultModel,
+        defaultEffort:
+          "defaultEffort" in patch && patch.defaultEffort !== undefined
+            ? patch.defaultEffort
+            : current.defaultEffort,
+        defaultApprovalPolicy:
+          "defaultApprovalPolicy" in patch &&
+          patch.defaultApprovalPolicy !== undefined
+            ? patch.defaultApprovalPolicy
+            : current.defaultApprovalPolicy,
+        defaultUseWorktree:
+          "defaultUseWorktree" in patch &&
+          patch.defaultUseWorktree !== undefined
+            ? patch.defaultUseWorktree
+            : current.defaultUseWorktree,
         pinned:
           typeof patch.pinned === "boolean" ? patch.pinned : current.pinned,
         archived:
@@ -195,6 +213,10 @@ test("supports project row context menu & ... menu: pin sorting, edit rename/pro
     expect(updateSpy).toHaveBeenCalledWith("ws-beta", {
       name: "Beta 核心",
       defaultProvider: null,
+      defaultModel: null,
+      defaultEffort: null,
+      defaultApprovalPolicy: null,
+      defaultUseWorktree: null,
     }),
   );
   expect(screen.getByText("Beta 核心")).toBeTruthy();
@@ -299,3 +321,110 @@ test("replaces local open actions with copy remote path on SSH workspaces", asyn
     expect(writeText).toHaveBeenCalledWith("/home/dev/projects/remote-repo"),
   );
 }, 10_000);
+
+test("edits project-level defaults (model, effort, approvalPolicy, useWorktree) and hides worktree for non-Git", async () => {
+  const gitWs = makeWorkspace({
+    id: "ws-git-defaults",
+    name: "Git 项目",
+    isGit: true,
+    defaultProvider: "agy",
+  });
+  const nonGitWs = makeWorkspace({
+    id: "ws-nongit",
+    name: "普通目录",
+    isGit: false,
+    defaultProvider: null,
+  });
+  useWorkspacesStore.setState({
+    workspaces: [gitWs, nonGitWs],
+    activeWorkspaceId: gitWs.id,
+  });
+
+  const updateSpy = vi
+    .spyOn(api, "workspaceUpdate")
+    .mockImplementation(async (workspaceId, patch) => {
+      const current = useWorkspacesStore
+        .getState()
+        .workspaces.find((ws) => ws.id === workspaceId);
+      if (!current) throw new Error(`Missing workspace ${workspaceId}`);
+      return {
+        ...current,
+        name: patch.name ?? current.name,
+        defaultProvider:
+          "defaultProvider" in patch && patch.defaultProvider !== undefined
+            ? patch.defaultProvider
+            : current.defaultProvider,
+        defaultModel:
+          "defaultModel" in patch && patch.defaultModel !== undefined
+            ? patch.defaultModel
+            : current.defaultModel,
+        defaultEffort:
+          "defaultEffort" in patch && patch.defaultEffort !== undefined
+            ? patch.defaultEffort
+            : current.defaultEffort,
+        defaultApprovalPolicy:
+          "defaultApprovalPolicy" in patch &&
+          patch.defaultApprovalPolicy !== undefined
+            ? patch.defaultApprovalPolicy
+            : current.defaultApprovalPolicy,
+        defaultUseWorktree:
+          "defaultUseWorktree" in patch &&
+          patch.defaultUseWorktree !== undefined
+            ? patch.defaultUseWorktree
+            : current.defaultUseWorktree,
+      };
+    });
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  // 1. Git project: select provider -> model -> effort -> approvalPolicy -> worktree -> save.
+  fireEvent.contextMenu(projectToggle("ws-git-defaults"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑项目…" }));
+  const editDialog = await screen.findByRole("dialog", { name: "编辑项目" });
+
+  fireEvent.change(within(editDialog).getByLabelText("默认 Provider"), {
+    target: { value: "codex" },
+  });
+  await waitFor(() =>
+    expect(
+      within(editDialog).getByRole("option", { name: "GPT-5.3 Codex" }),
+    ).toBeTruthy(),
+  );
+  fireEvent.change(within(editDialog).getByLabelText("默认模型"), {
+    target: { value: "gpt-5.3-codex" },
+  });
+  fireEvent.change(within(editDialog).getByLabelText("默认思考档位"), {
+    target: { value: "xHigh" },
+  });
+  fireEvent.change(within(editDialog).getByLabelText("默认审批策略"), {
+    target: { value: "autoEdit" },
+  });
+  fireEvent.change(within(editDialog).getByLabelText("默认使用独立 Worktree"), {
+    target: { value: "true" },
+  });
+  fireEvent.click(within(editDialog).getByRole("button", { name: "保存" }));
+
+  await waitFor(() =>
+    expect(updateSpy).toHaveBeenCalledWith("ws-git-defaults", {
+      name: "Git 项目",
+      defaultProvider: "codex",
+      defaultModel: "gpt-5.3-codex",
+      defaultEffort: "xHigh",
+      defaultApprovalPolicy: "autoEdit",
+      defaultUseWorktree: true,
+    }),
+  );
+
+  // 2. Non-Git project hides the worktree preference field.
+  fireEvent.contextMenu(projectToggle("ws-nongit"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "编辑项目…" }));
+  const nonGitDialog = await screen.findByRole("dialog", { name: "编辑项目" });
+  expect(
+    within(nonGitDialog).queryByLabelText("默认使用独立 Worktree"),
+  ).toBeNull();
+}, 15_000);

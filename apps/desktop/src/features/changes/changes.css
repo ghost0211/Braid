@@ -71,6 +71,71 @@
   font-size: 12px;
 }
 
+.changes-nongit-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--status-approval) 10%, var(--bg-panel));
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.changes-nongit-banner svg {
+  flex: none;
+  color: var(--status-approval);
+}
+
+.changes-readonly-note {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.changes-unified-preview {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-code);
+}
+
+.changes-unified-pre {
+  margin: 0;
+  padding: 8px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-code);
+}
+
+.changes-unified-line {
+  padding: 0 12px;
+  white-space: pre;
+}
+
+.changes-unified-line[data-line-kind="add"] {
+  background: var(--diff-add-bg);
+  color: var(--status-done);
+}
+
+.changes-unified-line[data-line-kind="del"] {
+  background: var(--diff-del-bg);
+  color: var(--status-error);
+}
+
+.changes-unified-line[data-line-kind="hunk"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.changes-unified-line[data-line-kind="meta"] {
+  color: var(--text-tertiary);
+}
+
 .changes-file-list {
   list-style: none;
   margin: 0;

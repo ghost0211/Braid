@@ -600,6 +600,8 @@ mod tests {
             auto_check_updates: true,
             default_model: None,
             default_effort: None,
+            worktree_root: None,
+            custom_shortcuts: std::collections::BTreeMap::new(),
         }
     }
 
