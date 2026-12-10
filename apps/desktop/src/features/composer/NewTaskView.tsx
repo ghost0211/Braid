@@ -44,6 +44,43 @@ import {
 // Enabled in WP-31: git workspaces can run tasks in an isolated worktree.
 const worktreeEnabled = true;
 
+const NEW_TASK_HISTORY_KEY = "braid:new-task-prompt-history";
+const MAX_NEW_TASK_HISTORY = 30;
+
+function loadNewTaskHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(NEW_TASK_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(-MAX_NEW_TASK_HISTORY);
+  } catch {
+    return [];
+  }
+}
+
+function recordNewTaskHistory(
+  prev: readonly string[],
+  prompt: string,
+): string[] {
+  const trimmed = prompt.trim();
+  if (!trimmed) return [...prev];
+  const next = prev
+    .filter((entry) => entry !== trimmed)
+    .concat(trimmed)
+    .slice(-MAX_NEW_TASK_HISTORY);
+  try {
+    localStorage.setItem(NEW_TASK_HISTORY_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or disabled storage errors.
+  }
+  return next;
+}
+
 /** Codex-style minimalist New Chat view supporting both project-free and project-bound sessions. */
 export function NewTaskView() {
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -85,6 +122,9 @@ export function NewTaskView() {
     value: boolean;
   } | null>(null);
   const [baseBranch, setBaseBranch] = useState<string | null>(null);
+  const [recentPrompts, setRecentPrompts] = useState<string[]>(() =>
+    loadNewTaskHistory(),
+  );
   const [optionsWorkspaceId, setOptionsWorkspaceId] =
     useState(selectedWorkspaceId);
 
@@ -93,6 +133,7 @@ export function NewTaskView() {
     setProviderId(undefined);
     setModelId(undefined);
     setEffort(undefined);
+    setApproval(undefined);
     setBaseBranch(null);
   }
 
@@ -106,7 +147,7 @@ export function NewTaskView() {
     ? worktreeOverride !== null &&
       worktreeOverride.workspaceId === workspace?.id
       ? worktreeOverride.value
-      : settings.defaultUseWorktree
+      : (workspace?.defaultUseWorktree ?? settings.defaultUseWorktree)
     : false;
 
   const ready = providers.filter(({ status }) => status === "ready");
@@ -119,18 +160,32 @@ export function NewTaskView() {
     provider?.id,
     workspace?.id ?? null,
   );
+  const workspaceModel =
+    workspace?.defaultModel &&
+    (!workspace.defaultProvider || provider?.id === workspace.defaultProvider)
+      ? models.find(({ id }) => id === workspace.defaultModel)
+      : undefined;
+  const globalModel =
+    settings.defaultModel &&
+    (!settings.defaultProvider || provider?.id === settings.defaultProvider)
+      ? models.find(({ id }) => id === settings.defaultModel)
+      : undefined;
   const model =
     models.find(({ id }) => id === modelId) ??
-    (!settings.defaultProvider || provider?.id === settings.defaultProvider
-      ? models.find(({ id }) => id === settings.defaultModel)
-      : undefined) ??
+    workspaceModel ??
+    globalModel ??
     models.find(({ isDefault }) => isDefault) ??
     models[0];
   const activeEffort = alignEffortForModel(
-    effort === undefined ? settings.defaultEffort : effort,
+    effort !== undefined
+      ? effort
+      : (workspace?.defaultEffort ?? settings.defaultEffort),
     model,
   );
-  const policy = approval ?? settings.defaultApprovalPolicy;
+  const policy =
+    approval ??
+    workspace?.defaultApprovalPolicy ??
+    settings.defaultApprovalPolicy;
   const enterLabel = settings.enterToSend ? "Enter" : "Shift+Enter";
 
   function selectProject(id: string | null) {
@@ -172,6 +227,9 @@ export function NewTaskView() {
       });
       useTasksStore.getState().upsert(task);
       useDraftsStore.getState().clear(draftId, next);
+      if (next.text.trim()) {
+        setRecentPrompts((prev) => recordNewTaskHistory(prev, next.text));
+      }
       const ui = useUiStore.getState();
       if (
         !keepOpen &&
@@ -211,6 +269,8 @@ export function NewTaskView() {
           imageSupport={provider?.capabilities.images === true}
           commands={commands}
           commandsPending={commandsPending}
+          history={recentPrompts}
+          historyKey={draftId}
           draft={draft}
           update={(change) => useDraftsStore.getState().update(draftId, change)}
           disabled={!provider}

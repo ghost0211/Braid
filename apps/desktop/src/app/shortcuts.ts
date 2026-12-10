@@ -6,7 +6,93 @@ import { useWorkspacesStore } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
 import { getCommands, registerCommand } from "./commands";
 
+const MODIFIER_ONLY_KEYS = new Set([
+  "Control",
+  "Shift",
+  "Alt",
+  "Meta",
+  "AltGraph",
+  "OS",
+  "Dead",
+  "Process",
+  "Unidentified",
+]);
+
+const BARE_FORBIDDEN_KEYS = new Set([
+  "Escape",
+  "Esc",
+  "Enter",
+  "Tab",
+  "Backspace",
+]);
+
+/**
+ * Normalizes a KeyboardEvent into a canonical shortcut display string (e.g. `Ctrl+Shift+K`,
+ * `Ctrl+,`, `Alt+ArrowUp`, `F2`), or returns `null` if the key press is not a valid custom
+ * shortcut binding (bare modifier keys, bare Escape/Enter/Tab/Backspace, or keys without at
+ * least one primary modifier Ctrl/Alt/Meta unless F1-F12).
+ */
+export function normalizeKeyEventToShortcut(
+  event: KeyboardEvent,
+): string | null {
+  const rawKey = event.key;
+  if (!rawKey || MODIFIER_ONLY_KEYS.has(rawKey)) {
+    return null;
+  }
+
+  const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(rawKey);
+  const hasPrimaryModifier = event.ctrlKey || event.altKey || event.metaKey;
+
+  if (!hasPrimaryModifier && !isFunctionKey) {
+    return null;
+  }
+  if (!hasPrimaryModifier && BARE_FORBIDDEN_KEYS.has(rawKey)) {
+    return null;
+  }
+
+  let normalizedKey: string;
+  if (rawKey.length === 1) {
+    if (/^[a-z]$/i.test(rawKey)) {
+      normalizedKey = rawKey.toUpperCase();
+    } else if (rawKey === " ") {
+      normalizedKey = "Space";
+    } else {
+      normalizedKey = rawKey;
+    }
+  } else if (isFunctionKey) {
+    normalizedKey = rawKey.toUpperCase();
+  } else if (rawKey === "Esc") {
+    normalizedKey = "Escape";
+  } else {
+    normalizedKey = rawKey;
+  }
+
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  if (event.metaKey) parts.push("Meta");
+  parts.push(normalizedKey);
+  return parts.join("+");
+}
+
+/**
+ * Resolves the active shortcut for a command, honoring a non-empty user override from
+ * `settings.customShortcuts` before falling back to the command's default shortcut.
+ */
+export function effectiveShortcut(
+  commandId: string,
+  defaultShortcut: string | undefined,
+  customShortcuts?: Readonly<Record<string, string>>,
+): string | undefined {
+  const custom = customShortcuts?.[commandId]?.trim();
+  if (custom) return custom;
+  return defaultShortcut?.trim() || undefined;
+}
+
 function shortcutFor(event: KeyboardEvent) {
+  const normalized = normalizeKeyEventToShortcut(event);
+  if (normalized) return normalized.toLowerCase();
   return [
     event.ctrlKey && "Ctrl",
     event.altKey && "Alt",
@@ -148,9 +234,24 @@ export function bindShortcuts() {
 
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing) return;
+    if (document.querySelector('[data-braid-recording-shortcut="true"]')) {
+      return;
+    }
     const key = shortcutFor(event);
     const ui = useUiStore.getState();
-    const closePalette = key === "ctrl+k" && ui.paletteOpen;
+    const customShortcuts =
+      useSettingsStore.getState().settings.customShortcuts;
+    const paletteCommand = getCommands().find(
+      (cmd) => cmd.id === "shell.palette",
+    );
+    const paletteKey = effectiveShortcut(
+      "shell.palette",
+      paletteCommand?.shortcut ?? "Ctrl+K",
+      customShortcuts,
+    )?.toLowerCase();
+    const closePalette = Boolean(
+      paletteKey && key === paletteKey && ui.paletteOpen,
+    );
     if (closePalette) {
       event.preventDefault();
       ui.setPaletteOpen(false);
@@ -165,7 +266,12 @@ export function bindShortcuts() {
       return;
 
     const command = getCommands().find(
-      (command) => command.shortcut?.toLowerCase() === key,
+      (cmd) =>
+        effectiveShortcut(
+          cmd.id,
+          cmd.shortcut,
+          customShortcuts,
+        )?.toLowerCase() === key,
     );
     if (command) {
       event.preventDefault();

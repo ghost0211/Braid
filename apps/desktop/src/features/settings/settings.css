@@ -1160,16 +1160,29 @@
   flex-direction: column;
 }
 
+.shortcut-row-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 0;
+}
+
+.shortcut-row-wrap + .shortcut-row-wrap {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.shortcut-row-wrap[data-recording="true"] {
+  margin: 0 -10px;
+  padding: 11px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-panel));
+}
+
 .shortcut-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 11px 0;
-}
-
-.shortcut-row + .shortcut-row {
-  border-top: 1px solid var(--border-subtle);
 }
 
 .shortcut-info {
@@ -1179,13 +1192,51 @@
   min-width: 0;
 }
 
+.shortcut-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .shortcut-title {
   font-weight: 500;
+}
+
+.shortcut-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-chip);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.shortcut-badge--builtin {
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+}
+
+.shortcut-badge--custom {
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
 }
 
 .shortcut-desc {
   color: var(--text-secondary);
   font-size: 12px;
+}
+
+.shortcut-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  flex: none;
 }
 
 .shortcut-keys {
@@ -1194,6 +1245,33 @@
   justify-content: flex-end;
   gap: 4px;
   flex: none;
+}
+
+.shortcut-unbound {
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.shortcut-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcut-record-btn,
+.shortcut-reset-btn {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+.shortcut-error {
+  padding: 6px 10px;
+  border-left: 3px solid var(--status-error);
+  border-radius: var(--radius-chip);
+  background: var(--diff-del-bg);
+  color: var(--status-error);
+  font-size: 12px;
 }
 
 .settings-empty-note {
@@ -1212,6 +1290,26 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   background: var(--bg-subtle);
+}
+
+.settings-worktree-root-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-worktree-root-input {
+  flex: 1 1 260px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.settings-field-error {
+  margin: 0;
+  color: var(--status-error);
+  font-size: 12px;
 }
 
 .settings-path-actions,

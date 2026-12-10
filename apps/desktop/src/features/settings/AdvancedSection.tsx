@@ -1,4 +1,5 @@
 import type { DiagnosticsPaths } from "@braid/protocol-ts";
+import { invoke } from "@tauri-apps/api/core";
 import {
   Copy,
   FileArchive,
@@ -87,10 +88,71 @@ export function AdvancedSection() {
   const [retentionDraft, setRetentionDraft] = useState(
     String(settings.rawLogRetentionDays),
   );
+  const [worktreeRootDraft, setWorktreeRootDraft] = useState(
+    settings.worktreeRoot ?? "",
+  );
+  const [savingWorktreeRoot, setSavingWorktreeRoot] = useState(false);
+  const [worktreeRootError, setWorktreeRootError] = useState<string | null>(
+    null,
+  );
 
   useEffect(() => {
     setRetentionDraft(String(settings.rawLogRetentionDays));
   }, [settings.rawLogRetentionDays]);
+
+  useEffect(() => {
+    setWorktreeRootDraft(settings.worktreeRoot ?? "");
+    setWorktreeRootError(null);
+  }, [settings.worktreeRoot]);
+
+  const worktreeRootChanged =
+    (worktreeRootDraft.trim() || null) !== (settings.worktreeRoot ?? null);
+
+  const saveWorktreeRoot = async (nextRaw: string | null) => {
+    const normalized = nextRaw?.trim() || null;
+    setSavingWorktreeRoot(true);
+    setWorktreeRootError(null);
+    try {
+      const saved = await save({ worktreeRoot: normalized });
+      setWorktreeRootDraft(saved.worktreeRoot ?? "");
+      toast(
+        saved.worktreeRoot
+          ? `已保存 Worktree 根目录：${saved.worktreeRoot}`
+          : "已恢复默认 Worktree 根目录",
+      );
+    } catch (error) {
+      const message =
+        error && typeof error === "object" && "message" in error
+          ? String(error.message)
+          : String(error);
+      setWorktreeRootError(message);
+      reportError(error);
+    } finally {
+      setSavingWorktreeRoot(false);
+    }
+  };
+
+  const handlePickWorktreeRoot = async () => {
+    try {
+      const picked = isMockApi
+        ? window.prompt(
+            "输入 Worktree 根目录绝对路径",
+            worktreeRootDraft || "D:\\Braid\\worktrees",
+          )
+        : await invoke<string | null>("plugin:dialog|open", {
+            options: {
+              directory: true,
+              multiple: false,
+              title: "选择 Worktree 根目录",
+            },
+          });
+      if (!picked?.trim()) return;
+      setWorktreeRootDraft(picked.trim());
+      await saveWorktreeRoot(picked.trim());
+    } catch (error) {
+      reportError(error);
+    }
+  };
 
   const updateRetention = (days: number) => {
     const clamped = clampDays(days);
@@ -256,6 +318,74 @@ export function AdvancedSection() {
               </Button>
             </div>
           </div>
+        </div>
+
+        <div className="settings-row settings-row--stacked">
+          <div className="settings-row-info">
+            <label
+              className="settings-row-label"
+              htmlFor="setting-worktree-root"
+            >
+              Worktree 根目录
+            </label>
+            <span className="settings-row-desc">
+              自定义新建隔离 Worktree 的存放目录（留空使用平台默认路径；若设置了
+              BRAID_WORKTREE_DIR 环境变量则以环境变量优先）。仅作用于之后新建的
+              Worktree，已有任务目录不受影响。
+            </span>
+          </div>
+          <div className="settings-worktree-root-bar">
+            <Input
+              id="setting-worktree-root"
+              aria-label="Worktree 根目录"
+              className="settings-worktree-root-input"
+              placeholder="留空使用默认路径（如 %LOCALAPPDATA%\Braid\worktrees）"
+              value={worktreeRootDraft}
+              disabled={savingWorktreeRoot}
+              onChange={(event) => {
+                setWorktreeRootDraft(event.target.value);
+                if (worktreeRootError) setWorktreeRootError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && worktreeRootChanged) {
+                  event.preventDefault();
+                  void saveWorktreeRoot(worktreeRootDraft);
+                }
+              }}
+            />
+            <div className="settings-path-actions">
+              <Button
+                disabled={savingWorktreeRoot}
+                onClick={() => void handlePickWorktreeRoot()}
+              >
+                <FolderOpen size={13} aria-hidden="true" />
+                选择目录
+              </Button>
+              <Button
+                variant="primary"
+                disabled={savingWorktreeRoot || !worktreeRootChanged}
+                onClick={() => void saveWorktreeRoot(worktreeRootDraft)}
+              >
+                保存
+              </Button>
+              <Button
+                variant="ghost"
+                disabled={
+                  savingWorktreeRoot ||
+                  (!settings.worktreeRoot && !worktreeRootDraft.trim())
+                }
+                onClick={() => void saveWorktreeRoot(null)}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                恢复默认
+              </Button>
+            </div>
+          </div>
+          {worktreeRootError && (
+            <p className="settings-field-error" role="alert">
+              {worktreeRootError}
+            </p>
+          )}
         </div>
 
         <div className="settings-row settings-row--stacked">

@@ -9,13 +9,14 @@ import {
   ArrowUpRight,
   FileWarning,
   FolderSearch,
+  Info,
   Maximize2,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportError } from "../../app/actions";
-import { type DiffMode, DiffViewer } from "../../components/code";
+import { CodeViewer, type DiffMode, DiffViewer } from "../../components/code";
 import {
   Button,
   EmptyState,
@@ -26,8 +27,12 @@ import {
 } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
-import { useTurns } from "../../stores/transcript";
+import { useTranscriptItems, useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
 import {
@@ -80,11 +85,70 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+function classifyUnifiedLine(
+  line: string,
+): "add" | "del" | "hunk" | "meta" | "context" {
+  if (line.startsWith("@@")) return "hunk";
+  if (
+    line.startsWith("+++") ||
+    line.startsWith("---") ||
+    line.startsWith("diff --git") ||
+    line.startsWith("index ")
+  ) {
+    return "meta";
+  }
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "context";
+}
+
+function UnifiedDiffPreview({ unified }: { unified: string }) {
+  const lines = useMemo(
+    () => unified.replace(/\r\n/g, "\n").split("\n"),
+    [unified],
+  );
+  return (
+    <section className="changes-unified-preview" aria-label="Unified Diff 预览">
+      <pre className="changes-unified-pre">
+        {lines.map((line, idx) => (
+          <div
+            // biome-ignore lint/suspicious/noArrayIndexKey: static line sequence of a single diff snapshot
+            key={idx}
+            className="changes-unified-line"
+            data-line-kind={classifyUnifiedLine(line)}
+          >
+            {line || " "}
+          </div>
+        ))}
+      </pre>
+    </section>
+  );
+}
+
 function TaskChangesPanel({ task }: { task: Task }) {
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
   const setView = useUiStore((s) => s.setView);
   const turns = useTurns(task.id);
+  const transcriptItems = useTranscriptItems(task.id);
+  const workspace = useWorkspacesStore((s) =>
+    s.workspaces.find((ws) => ws.id === task.workspaceId),
+  );
+  const isNonGit = Boolean(
+    (workspace ? !workspace.isGit : isScratchWorkspace(task.workspaceId)) &&
+      !task.worktree,
+  );
+  const fileChangedSignal = useMemo(() => {
+    let count = 0;
+    let maxSeq = 0;
+    for (const item of transcriptItems) {
+      if (item.kind === "file") {
+        count += 1;
+        if (item.seq > maxSeq) maxSeq = item.seq;
+      }
+    }
+    return `${count}:${maxSeq}`;
+  }, [transcriptItems]);
 
   const defaultDiffMode = useSettingsStore((s) => s.settings.defaultDiffMode);
 
@@ -179,6 +243,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
   useEffect(() => {
     let cancelled = false;
     void refreshTick;
+    void fileChangedSignal;
     setListLoading(true);
     setListError(null);
 
@@ -219,7 +284,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [task.id, scope, refreshTick, payload?.path, rightTab]);
+  }, [task.id, scope, refreshTick, fileChangedSignal, payload?.path, rightTab]);
 
   // Load file diff when selectedPath or scope changes.
   useEffect(() => {
@@ -297,8 +362,10 @@ function TaskChangesPanel({ task }: { task: Task }) {
     [task.id],
   );
 
-  const revertBlocked = isTaskActiveForRevert(task.status);
-  const revertDisabledTooltip = revertDisabledReason(task.status);
+  const revertBlocked = isNonGit || isTaskActiveForRevert(task.status);
+  const revertDisabledTooltip = isNonGit
+    ? "非 Git 目录不支持按文件回滚"
+    : revertDisabledReason(task.status);
 
   const handleReverted = useCallback(
     (revertedPath: string) => {
@@ -324,6 +391,29 @@ function TaskChangesPanel({ task }: { task: Task }) {
     !fileDiff.binary &&
     isOversizedDiff(fileDiff) &&
     !forceLargeDiff;
+
+  const hasRawUnifiedOnly =
+    fileDiff !== null &&
+    !fileDiff.binary &&
+    fileDiff.oldText === null &&
+    fileDiff.newText === null &&
+    fileDiff.unified.trim().length > 0;
+
+  const hasReadOnlyNewTextOnly =
+    isNonGit &&
+    fileDiff !== null &&
+    !fileDiff.binary &&
+    fileDiff.oldText === null &&
+    fileDiff.newText !== null &&
+    fileDiff.unified.trim().length === 0;
+
+  const hasNoDiffContent =
+    isNonGit &&
+    fileDiff !== null &&
+    !fileDiff.binary &&
+    fileDiff.oldText === null &&
+    fileDiff.newText === null &&
+    fileDiff.unified.trim().length === 0;
 
   return (
     <section className="changes-panel" aria-label="文件改动">
@@ -354,6 +444,15 @@ function TaskChangesPanel({ task }: { task: Task }) {
           全屏审阅
         </Button>
       </div>
+
+      {isNonGit && (
+        <div className="changes-nongit-banner" role="note">
+          <Info size={13} aria-hidden="true" />
+          <span>
+            非 Git 目录 · 仅展示 Agent 上报的文件改动（不支持按文件回滚）
+          </span>
+        </div>
+      )}
 
       {listLoading && summaries.length === 0 ? (
         <div
@@ -461,25 +560,29 @@ function TaskChangesPanel({ task }: { task: Task }) {
             {selectedPath && (
               <div className="changes-diff-header">
                 <code title={selectedPath}>{selectedPath}</code>
-                <fieldset
-                  className="changes-mode-toggle"
-                  aria-label="Diff 视图模式"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={diffMode === "unified"}
-                    onClick={() => handleDiffModeChange("unified")}
-                  >
-                    统一
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={diffMode === "split"}
-                    onClick={() => handleDiffModeChange("split")}
-                  >
-                    并排
-                  </button>
-                </fieldset>
+                {!hasRawUnifiedOnly &&
+                  !hasReadOnlyNewTextOnly &&
+                  !hasNoDiffContent && (
+                    <fieldset
+                      className="changes-mode-toggle"
+                      aria-label="Diff 视图模式"
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={diffMode === "unified"}
+                        onClick={() => handleDiffModeChange("unified")}
+                      >
+                        统一
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={diffMode === "split"}
+                        onClick={() => handleDiffModeChange("split")}
+                      >
+                        并排
+                      </button>
+                    </fieldset>
+                  )}
               </div>
             )}
             <div className="changes-diff-body">
@@ -503,6 +606,30 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   <span>二进制文件，暂不支持文本 Diff 预览</span>
                   <code>{selectedPath}</code>
                 </div>
+              ) : hasNoDiffContent ? (
+                <div className="changes-degraded">
+                  <FileWarning size={20} aria-hidden="true" />
+                  <span>Agent 未上报逐行差异，可点击在外部编辑器中查看</span>
+                  {selectedPath && (
+                    <Button onClick={() => openFile(selectedPath, "editor")}>
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                      在外部编辑器中查看
+                    </Button>
+                  )}
+                </div>
+              ) : hasRawUnifiedOnly && fileDiff ? (
+                <UnifiedDiffPreview unified={fileDiff.unified} />
+              ) : hasReadOnlyNewTextOnly && fileDiff ? (
+                <>
+                  <div className="changes-readonly-note">
+                    Agent
+                    未上报逐行差异，以下为当前文件只读预览（可点击在外部编辑器中查看）。
+                  </div>
+                  <CodeViewer
+                    text={fileDiff.newText ?? ""}
+                    path={fileDiff.path}
+                  />
+                </>
               ) : showOversizedDegrade && fileDiff ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />

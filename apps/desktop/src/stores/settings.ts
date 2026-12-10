@@ -30,6 +30,8 @@ const defaultSettings: Settings = {
   autoCheckUpdates: true,
   defaultModel: null,
   defaultEffort: null,
+  worktreeRoot: null,
+  customShortcuts: {},
 };
 
 type PersistedMockSettings = Pick<
@@ -46,6 +48,8 @@ type PersistedMockSettings = Pick<
   | "defaultProvider"
   | "defaultModel"
   | "defaultEffort"
+  | "worktreeRoot"
+  | "customShortcuts"
 >;
 
 function storedMockSettings(): Partial<PersistedMockSettings> {
@@ -66,7 +70,22 @@ function storedMockSettings(): Partial<PersistedMockSettings> {
       defaultProvider,
       defaultModel,
       defaultEffort,
+      worktreeRoot,
+      customShortcuts,
     } = value;
+    const validShortcuts =
+      customShortcuts &&
+      typeof customShortcuts === "object" &&
+      !Array.isArray(customShortcuts)
+        ? Object.fromEntries(
+            Object.entries(customShortcuts as Record<string, unknown>).filter(
+              (entry): entry is [string, string] =>
+                typeof entry[0] === "string" &&
+                typeof entry[1] === "string" &&
+                entry[1].trim().length > 0,
+            ),
+          )
+        : undefined;
     return {
       ...((theme === "dark" || theme === "light" || theme === "system") && {
         theme,
@@ -99,6 +118,10 @@ function storedMockSettings(): Partial<PersistedMockSettings> {
         defaultEffort === "high" ||
         defaultEffort === "xHigh" ||
         defaultEffort === "max") && { defaultEffort }),
+      ...((worktreeRoot === null || typeof worktreeRoot === "string") && {
+        worktreeRoot,
+      }),
+      ...(validShortcuts !== undefined && { customShortcuts: validShortcuts }),
     };
   } catch {
     return {};
@@ -155,6 +178,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
             defaultProvider,
             defaultModel,
             defaultEffort,
+            worktreeRoot,
+            customShortcuts,
           } = settings;
           try {
             localStorage.setItem(
@@ -172,6 +197,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
                 defaultProvider,
                 defaultModel,
                 defaultEffort,
+                worktreeRoot,
+                customShortcuts,
               }),
             );
           } catch {

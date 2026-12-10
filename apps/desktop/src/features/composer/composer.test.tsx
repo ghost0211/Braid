@@ -16,6 +16,11 @@ import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
+import {
+  applySequentialEvents,
+  createTranscriptState,
+  useTranscriptStore,
+} from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import {
   SCRATCH_WORKSPACE_ID,
@@ -1180,4 +1185,241 @@ test("a failed task can switch model and effort and send a new prompt directly",
     expect(turns.at(-1)).toEqual([{ text: { text: "/mock basic-chat" } }]);
     expect((await api.taskGet(task.id)).status).toBe("idle");
   }, waitOptions);
+}, 20_000);
+
+test("FR-WS-04: NewTaskView prioritizes manual > workspace defaults > global defaults", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  const originalSettings = useSettingsStore.getState().settings;
+  const originalWorkspaces = useWorkspacesStore.getState().workspaces;
+
+  const createSpy = vi.spyOn(api, "taskCreate").mockImplementation(
+    async (input) =>
+      ({
+        id: `ws-def-${Math.random().toString(36).slice(2)}`,
+        workspaceId: input.workspaceId,
+        title: input.title ?? "测试",
+        provider: input.provider,
+        model: input.model ?? null,
+        mode: input.mode ?? null,
+        effort: input.effort ?? null,
+        approvalPolicy: input.approvalPolicy,
+        status: "idle",
+        unread: false,
+        cwd: "D:\\proj\\Braid",
+        worktree: null,
+        providerSessionId: null,
+        diffStats: { files: 0, additions: 0, deletions: 0 },
+        pinned: false,
+        archived: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        lastEventSeq: 0,
+      }) as Task,
+  );
+
+  try {
+    act(() => {
+      useSettingsStore.setState({
+        settings: {
+          ...originalSettings,
+          defaultProvider: "agy",
+          defaultModel: "gemini-4-neon",
+          defaultEffort: "low",
+          defaultApprovalPolicy: "ask",
+          defaultUseWorktree: false,
+        },
+      });
+      useWorkspacesStore.setState({
+        workspaces: originalWorkspaces.map((ws) =>
+          ws.id === "ws-braid"
+            ? {
+                ...ws,
+                defaultProvider: "codex",
+                defaultModel: "gpt-5.2-codex",
+                defaultEffort: "high",
+                defaultApprovalPolicy: "autoEdit",
+                defaultUseWorktree: true,
+              }
+            : ws,
+        ),
+      });
+      useUiStore.getState().openNewTask("ws-braid");
+    });
+
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+
+    const modelTrigger = await screen.findByRole("button", {
+      name: "选择 Provider 与模型",
+    });
+    await waitFor(() =>
+      expect(modelTrigger.textContent).toContain("GPT-5.2 Codex"),
+    );
+    expect(modelTrigger.textContent).toContain("高");
+    expect(
+      screen.getByRole("button", { name: "审批策略" }).textContent,
+    ).toContain("自动编辑");
+    expect(
+      screen
+        .getByRole("switch", { name: "独立 worktree" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    // Submit using workspace defaults (beating global defaults).
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "描述任务",
+    });
+    type(input, "使用项目级默认配置");
+    enter(input, { ctrlKey: true });
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy.mock.calls[0][0]).toMatchObject({
+      workspaceId: "ws-braid",
+      provider: "codex",
+      model: "gpt-5.2-codex",
+      effort: "high",
+      approvalPolicy: "autoEdit",
+      useWorktree: true,
+    });
+
+    // Manual override beats workspace defaults.
+    fireEvent.click(screen.getByRole("switch", { name: "独立 worktree" }));
+    fireEvent.keyDown(screen.getByRole("button", { name: "审批策略" }), {
+      key: "Enter",
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "全自动" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("menuitem", { name: "全自动" })).toBeNull(),
+    );
+    fireEvent.click(modelTrigger);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "切换模型：GPT-5.2 Codex" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "GPT-5.3 Codex" }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "低" }));
+    fireEvent.keyDown(document.activeElement ?? modelTrigger, {
+      key: "Escape",
+    });
+
+    type(input, "手动覆盖项目级默认");
+    enter(input, { ctrlKey: true });
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
+    expect(createSpy.mock.calls[1][0]).toMatchObject({
+      workspaceId: "ws-braid",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      effort: "low",
+      approvalPolicy: "fullAuto",
+      useWorktree: false,
+    });
+  } finally {
+    createSpy.mockRestore();
+    act(() => {
+      useSettingsStore.setState({ settings: originalSettings });
+      useWorkspacesStore.setState({ workspaces: originalWorkspaces });
+    });
+  }
+}, 15_000);
+
+test("FR-CMP-07: PromptEditor supports ArrowUp/ArrowDown history, draft stashing, multiline safety, and suggestion priority", async () => {
+  const task = await api.taskCreate({
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    mode: "default",
+    effort: "medium",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "输入框历史记录测试",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(task);
+  const seededTranscript = applySequentialEvents(
+    createTranscriptState(task.id),
+    [
+      {
+        taskId: task.id,
+        seq: 1,
+        ts: Date.now() - 3000,
+        turnId: "t-hist-1",
+        event: {
+          type: "turnStarted",
+          turnId: "t-hist-1",
+          content: [{ text: { text: "第一条历史消息" } }],
+        },
+      },
+      {
+        taskId: task.id,
+        seq: 2,
+        ts: Date.now() - 2000,
+        turnId: "t-hist-2",
+        event: {
+          type: "turnStarted",
+          turnId: "t-hist-2",
+          content: [{ text: { text: "多行历史第一行\n多行历史第二行" } }],
+        },
+      },
+    ],
+  );
+  useTranscriptStore.setState((store) => ({
+    tasks: {
+      ...store.tasks,
+      [task.id]: { ...seededTranscript, ready: true },
+    },
+  }));
+  useUiStore.getState().selectTask(task.id);
+  render(<App />);
+
+  const input = await screen.findByRole<HTMLTextAreaElement>(
+    "textbox",
+    { name: "继续输入" },
+    waitOptions,
+  );
+
+  // 1. Type an unsent draft, press ArrowUp -> loads latest multiline history & places caret at 0.
+  type(input, "尚未发送的草稿");
+  input.setSelectionRange(0, 0);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("多行历史第一行\n多行历史第二行");
+  expect(input.selectionStart).toBe(0);
+
+  // 2. Second ArrowUp smoothly advances to older history without getting stuck on multiline entry.
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("第一条历史消息");
+  expect(input.selectionStart).toBe(0);
+
+  // 3. ArrowDown walks forward through history, then restores the stashed unsent draft.
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(input.value).toBe("多行历史第一行\n多行历史第二行");
+  // Caret is placed at the end (last line), so another ArrowDown restores stashed draft!
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(input.value).toBe("尚未发送的草稿");
+
+  // 4. Multiline draft with caret on line 2: ArrowUp must NOT hijack cursor navigation.
+  type(input, "第一行内容\n第二行内容");
+  input.setSelectionRange(input.value.length, input.value.length);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("第一行内容\n第二行内容");
+
+  // 5. Modifier key (Shift+ArrowUp) or IME composing must NOT hijack history.
+  type(input, "草稿修饰键");
+  input.setSelectionRange(0, 0);
+  fireEvent.keyDown(input, { key: "ArrowUp", shiftKey: true });
+  expect(input.value).toBe("草稿修饰键");
+  fireEvent.compositionStart(input);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("草稿修饰键");
+  fireEvent.compositionEnd(input);
+
+  // 6. When `/` command suggestion popup is open, ArrowUp navigates suggestions instead of history.
+  type(input, "/");
+  await screen.findByRole("listbox", { name: "可用命令" });
+  input.setSelectionRange(1, 1);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("/");
 }, 20_000);

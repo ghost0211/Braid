@@ -6,7 +6,7 @@ import type {
   Task,
 } from "@braid/protocol-ts";
 import { Check, Clock3, Pencil, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Button,
   DropdownMenu,
@@ -23,9 +23,13 @@ import {
   useQueueStore,
 } from "../../stores/queue";
 import { useTasksStore } from "../../stores/tasks";
-import { useAvailableCommands } from "../../stores/transcript";
+import {
+  useAvailableCommands,
+  useTranscriptItems,
+} from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
+import { userMessageText } from "../conversation/turn-timeline";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -85,6 +89,17 @@ function TaskComposer({ task }: { task: Task }) {
   );
   const imageSupport = provider?.capabilities.images === true;
   const isScratch = isScratchWorkspace(task.workspaceId);
+  const transcriptItems = useTranscriptItems(task.id);
+  const promptHistory = useMemo(() => {
+    const entries: string[] = [];
+    for (const item of transcriptItems) {
+      if (item.kind !== "user") continue;
+      const text = userMessageText(item.content).trim();
+      if (!text || entries[entries.length - 1] === text) continue;
+      entries.push(text);
+    }
+    return entries;
+  }, [transcriptItems]);
   const liveCommands = useAvailableCommands(task.id);
   const { commands: fallbackCommands, pending: fallbackCommandsPending } =
     useProviderCommands(
@@ -311,6 +326,8 @@ function TaskComposer({ task }: { task: Task }) {
         imageSupport={imageSupport}
         commands={commands}
         commandsPending={commandsPending}
+        history={promptHistory}
+        historyKey={task.id}
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
         onSubmit={submit}
         onStop={

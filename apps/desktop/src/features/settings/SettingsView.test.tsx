@@ -14,6 +14,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { registerCommand } from "../../app/commands";
+import {
+  bindShortcuts,
+  normalizeKeyEventToShortcut,
+} from "../../app/shortcuts";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
@@ -22,6 +26,7 @@ import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
 import { ModelEffortPicker } from "../composer/ModelEffortPicker";
 import { useProviderModels } from "../composer/options";
+import { CommandPalette } from "../palette/CommandPalette";
 import {
   resetUpdaterAdapter,
   setUpdaterAdapter,
@@ -64,6 +69,8 @@ beforeEach(async () => {
     defaultUseWorktree: false,
     defaultMergeStrategy: "noFf",
     autoCheckUpdates: true,
+    worktreeRoot: null,
+    customShortcuts: {},
   });
   useUpdaterStore.getState().reset();
   useUiStore.setState({
@@ -1376,4 +1383,203 @@ test("WP-67 refresh models button forces fresh fetch on local and SSH cards, pre
   } finally {
     await useSshHostsStore.getState().remove("wp67-host");
   }
+}, 15_000);
+
+test("FR-SET-03: custom shortcut recording, validation, conflict blocking, single/all reset, bindShortcuts, and CommandPalette sync", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  expect(
+    normalizeKeyEventToShortcut(
+      new KeyboardEvent("keydown", { key: "Escape" }),
+    ),
+  ).toBeNull();
+  expect(
+    normalizeKeyEventToShortcut(new KeyboardEvent("keydown", { key: "Enter" })),
+  ).toBeNull();
+  expect(
+    normalizeKeyEventToShortcut(new KeyboardEvent("keydown", { key: "k" })),
+  ).toBeNull();
+  expect(
+    normalizeKeyEventToShortcut(
+      new KeyboardEvent("keydown", { key: "k", ctrlKey: true, shiftKey: true }),
+    ),
+  ).toBe("Ctrl+Shift+K");
+  expect(
+    normalizeKeyEventToShortcut(new KeyboardEvent("keydown", { key: "F2" })),
+  ).toBe("F2");
+
+  const unbind = bindShortcuts();
+  try {
+    render(
+      <TooltipProvider>
+        <SettingsView />
+        <CommandPalette />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    act(() => {
+      useUiStore.getState().openSettings("shortcuts");
+    });
+
+    // Built-in entries show "内置" badge and have no record button.
+    const taskIndexRow = document.querySelector<HTMLElement>(
+      '[data-shortcut-id="nav.task-index"]',
+    );
+    expect(taskIndexRow?.textContent).toContain("内置");
+    expect(
+      taskIndexRow
+        ? within(taskIndexRow).queryByRole("button", { name: /录制/ })
+        : null,
+    ).toBeNull();
+
+    // Start recording for "命令面板" (shell.palette).
+    const paletteRow = document.querySelector<HTMLElement>(
+      '[data-shortcut-id="shell.palette"]',
+    );
+    if (!paletteRow) throw new Error("Missing shell.palette shortcut row");
+    fireEvent.click(
+      within(paletteRow).getByRole("button", { name: "录制 命令面板 快捷键" }),
+    );
+    expect(
+      within(paletteRow).getByRole("button", {
+        name: "按下新快捷键，Esc 取消",
+      }),
+    ).toBeTruthy();
+
+    // While recording, pressing Ctrl+B must NOT toggle sidebar AND must be blocked as conflicting with "折叠侧栏".
+    const collapsedBefore = useUiStore.getState().sidebarCollapsed;
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(useUiStore.getState().sidebarCollapsed).toBe(collapsedBefore);
+    expect(within(paletteRow).getByRole("alert").textContent).toContain(
+      "快捷键 Ctrl+B 已被「折叠侧栏」占用",
+    );
+
+    // Conflict with built-in range Ctrl+1..9 is also rejected.
+    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+    expect(within(paletteRow).getByRole("alert").textContent).toContain(
+      "快捷键 Ctrl+1 已被「切换到第 N 个任务」占用",
+    );
+
+    // Bare Enter / unmodified key is rejected.
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(within(paletteRow).getByRole("alert").textContent).toContain(
+      "Ctrl / Alt / Meta",
+    );
+
+    // Valid unused combo Ctrl+Shift+P saves cleanly and updates store & CommandPalette badge.
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true, shiftKey: true });
+    await waitFor(() =>
+      expect(
+        useSettingsStore.getState().settings.customShortcuts["shell.palette"],
+      ).toBe("Ctrl+Shift+P"),
+    );
+    expect(paletteRow.textContent).toContain("已自定义");
+    expect(paletteRow.textContent).toContain("Ctrl+Shift+P");
+
+    // Global shortcut now triggers CommandPalette with Ctrl+Shift+P (and NOT old Ctrl+K).
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    await Promise.resolve();
+    expect(useUiStore.getState().paletteOpen).toBe(false);
+
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(useUiStore.getState().paletteOpen).toBe(true));
+
+    // CommandPalette shows updated badge for "打开命令面板".
+    const paletteDialog = await screen.findByRole("dialog", {
+      name: "命令面板",
+    });
+    expect(paletteDialog.textContent).toContain("Ctrl+Shift+P");
+
+    // Pressing Ctrl+Shift+P again closes the palette.
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(useUiStore.getState().paletteOpen).toBe(false));
+
+    // Record a second custom shortcut (shell.sidebar -> Alt+B) and test single reset + reset all.
+    const sidebarRow = document.querySelector<HTMLElement>(
+      '[data-shortcut-id="shell.sidebar"]',
+    );
+    if (!sidebarRow) throw new Error("Missing shell.sidebar shortcut row");
+    fireEvent.click(
+      within(sidebarRow).getByRole("button", { name: "录制 折叠侧栏 快捷键" }),
+    );
+    fireEvent.keyDown(window, { key: "b", altKey: true });
+    await waitFor(() =>
+      expect(
+        useSettingsStore.getState().settings.customShortcuts["shell.sidebar"],
+      ).toBe("Alt+B"),
+    );
+
+    // Single reset restores shell.palette back to Ctrl+K while keeping shell.sidebar customized.
+    fireEvent.click(
+      within(paletteRow).getByRole("button", {
+        name: "恢复 命令面板 默认快捷键",
+      }),
+    );
+    await waitFor(() =>
+      expect(useSettingsStore.getState().settings.customShortcuts).toEqual({
+        "shell.sidebar": "Alt+B",
+      }),
+    );
+
+    // Reset all clears all remaining custom shortcuts.
+    fireEvent.click(screen.getByRole("button", { name: "全部恢复默认" }));
+    await waitFor(() =>
+      expect(useSettingsStore.getState().settings.customShortcuts).toEqual({}),
+    );
+  } finally {
+    unbind();
+    vi.unstubAllGlobals();
+  }
+}, 15_000);
+
+test("WP-76: AdvancedSection validates, persists, and resets custom worktreeRoot and SettingsNav finds it", async () => {
+  renderSettings("general", { withNav: true });
+  const nav = screen.getByRole("complementary", { name: "设置导航" });
+  const navSearch = within(nav).getByLabelText<HTMLInputElement>("搜索设置");
+
+  fireEvent.change(navSearch, { target: { value: "根目录" } });
+  expect(within(nav).getByText("匹配：Worktree 根目录")).toBeTruthy();
+  fireEvent.keyDown(navSearch, { key: "Enter" });
+  expect(useUiStore.getState().settingsCategory).toBe("advanced");
+
+  const input =
+    await screen.findByLabelText<HTMLInputElement>("Worktree 根目录");
+  const saveBtn = screen.getByRole<HTMLButtonElement>("button", {
+    name: "保存",
+  });
+  const resetBtn = screen.getByRole<HTMLButtonElement>("button", {
+    name: "恢复默认",
+  });
+
+  // Invalid relative path displays inline alert and does not save.
+  fireEvent.change(input, { target: { value: "relative/wt" } });
+  fireEvent.click(saveBtn);
+  await waitFor(() => {
+    const fieldError = document.querySelector(".settings-field-error");
+    expect(fieldError?.textContent).toContain("绝对路径");
+  });
+  expect(useSettingsStore.getState().settings.worktreeRoot).toBeNull();
+
+  // Valid absolute path persists to store.
+  fireEvent.change(input, { target: { value: "D:\\CustomWorktrees\\Braid" } });
+  fireEvent.click(saveBtn);
+  await waitFor(() =>
+    expect(useSettingsStore.getState().settings.worktreeRoot).toBe(
+      "D:\\CustomWorktrees\\Braid",
+    ),
+  );
+  expect(resetBtn.disabled).toBe(false);
+
+  // Reset restores default null.
+  fireEvent.click(resetBtn);
+  await waitFor(() =>
+    expect(useSettingsStore.getState().settings.worktreeRoot).toBeNull(),
+  );
+  expect(input.value).toBe("");
 }, 15_000);
