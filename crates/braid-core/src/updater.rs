@@ -69,6 +69,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> Option<bool> {
 enum ReleaseSource {
     Agy { remote: bool },
     Codex,
+    Claude,
     OpenCode,
     Pi,
 }
@@ -78,6 +79,7 @@ impl ReleaseSource {
         match id {
             "agy" => Some(Self::Agy { remote: false }),
             "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
             "opencode" => Some(Self::OpenCode),
             "pi" => Some(Self::Pi),
             _ => match id.strip_prefix("ssh:")?.rsplit_once(':')? {
@@ -214,6 +216,14 @@ async fn latest_version(
                     .map_err(|github_error| format!("npm：{npm_error}，GitHub：{github_error}"))
                 }
             }
+        }
+        ReleaseSource::Claude => {
+            fetch_version(
+                client,
+                format!("{npm}/@anthropic-ai/claude-code/latest"),
+                "version",
+            )
+            .await
         }
         ReleaseSource::OpenCode => {
             fetch_version(client, format!("{npm}/@opencode/cli/latest"), "version").await
@@ -430,6 +440,12 @@ mod tests {
                 "1.3.1",
             ),
             (
+                "claude",
+                "/@anthropic-ai/claude-code/latest".into(),
+                r#"{"version":"2.1.342"}"#,
+                "2.1.342",
+            ),
+            (
                 "opencode",
                 "/@opencode/cli/latest".into(),
                 r#"{"version":"1.2.3"}"#,
@@ -507,7 +523,7 @@ mod tests {
         for (id, provider) in [
             ("agy", None),
             ("agy", Some(missing)),
-            ("claude", installed("claude")),
+            ("mock", installed("mock")),
         ] {
             let info = check_with_client(id, provider, Ok(&client), &endpoints).await;
             assert_eq!(info.status, ProviderUpdateStatus::Unsupported);

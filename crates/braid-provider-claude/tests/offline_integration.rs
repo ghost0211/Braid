@@ -1,0 +1,531 @@
+//! End-to-end offline integration tests for `braid-provider-claude` driven by `fake_claude`.
+//!
+//! Covers:
+//! - Dual-path `probe`: official subscription `Ready`, DeepSeek third-party gateway `Ready`
+//!   (with `deepseek-chat` promoted to index 0), unauthenticated `NotLoggedIn` (with
+//!   `` `claude auth login` ``), and `NotInstalled`
+//! - `list_models` TTL cache + `refresh_models` bypass + `list_commands`
+//! - Live `start` + `CLAUDECODE` stripping + streaming thinking & text (verifying
+//!   anti-ghosting deduplication against `assistant` summary frames) + cached token
+//!   normalization & `ContextUpdated`
+//! - Tool calls (`Read`) + `TodoWrite` -> `PlanUpdated`
+//! - Interactive `can_use_tool` permission approval (both allow + deny roundtrips)
+//! - In-flight `cancel` (`interrupt` -> `StopReason::Cancelled`)
+//! - Mid-session `set_model`, `set_mode`, `set_effort`
+//! - `resume` (`--resume`) and `fork_session` -> `resume` (`--resume --fork-session`)
+//! - `update_cli` (`claude update`), sanitized raw wire log, and `shutdown_all` cleanup
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
+use braid_protocol::{
+    ApprovalPolicy, ContentBlock, Effort, PlanStatus, ProviderStatus, StopReason, TaskEvent,
+    TokenUsage, ToolKind, ToolOutput, ToolStatus,
+};
+use braid_provider_claude::{ClaudeConfig, ClaudeProvider};
+use tokio::sync::mpsc;
+
+fn fake_claude_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fake_claude"))
+}
+
+fn make_spec(cwd: PathBuf, raw_log_path: PathBuf) -> SessionSpec {
+    SessionSpec {
+        task_id: "task-claude-int".into(),
+        cwd,
+        model: None,
+        mode: Some("default".into()),
+        effort: Some(Effort::Medium),
+        approval_policy: ApprovalPolicy::Ask,
+        extra_args: Vec::new(),
+        env: Vec::new(),
+        raw_log_path,
+    }
+}
+
+async fn recv_until_turn_completed(
+    rx: &mut mpsc::UnboundedReceiver<SinkMessage>,
+) -> Vec<TaskEvent> {
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv())
+            .await
+            .expect("timed out waiting for TurnCompleted")
+            .expect("sink closed before TurnCompleted");
+        let done = matches!(msg.event, TaskEvent::TurnCompleted { .. });
+        events.push(msg.event);
+        if done {
+            break;
+        }
+    }
+    events
+}
+
+#[tokio::test]
+async fn probe_covers_official_deepseek_not_logged_in_and_models_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_log = tmp.path().join("argv.jsonl");
+
+    // 1. Official Claude subscription logged in -> Ready
+    let official_cfg = ClaudeConfig::new()
+        .with_executable(fake_claude_bin())
+        .with_env(vec![
+            ("FAKE_CLAUDE_AUTH_MODE".into(), "official".into()),
+            (
+                "FAKE_CLAUDE_ARGV_LOG".into(),
+                argv_log.to_string_lossy().into_owned(),
+            ),
+            ("FAKE_CLAUDE_REQUIRE_NO_CLAUDECODE".into(), "1".into()),
+        ]);
+    let provider = ClaudeProvider::with_config(official_cfg);
+    let info = provider.probe_isolated().await;
+    assert_eq!(info.id, "claude");
+    assert_eq!(info.display_name, "Claude Code");
+    assert_eq!(info.status, ProviderStatus::Ready, "{info:?}");
+    assert_eq!(info.version.as_deref(), Some("2.1.341"));
+    assert!(info.capabilities.load_session);
+    assert!(info.capabilities.plan);
+    assert!(info.capabilities.slash_commands);
+
+    // Probe handshake must pass `--no-session-persistence`.
+    let logged = std::fs::read_to_string(&argv_log).unwrap();
+    assert!(
+        logged.contains("--no-session-persistence"),
+        "probe must pass --no-session-persistence: {logged}"
+    );
+
+    // Cached list_models returns populated catalog; refresh_models bypasses TTL cache.
+    let models_v1 = provider.list_models().await.unwrap();
+    assert!(models_v1.iter().any(|m| m.id == "default"));
+    assert!(models_v1.iter().any(|m| m.id == "sonnet"));
+
+    // Update env tag to simulate newly available model on refresh.
+    let mut refreshed_cfg = provider.config();
+    refreshed_cfg
+        .env
+        .push(("FAKE_CLAUDE_MODELS_TAG".into(), "v2".into()));
+    provider.set_config(refreshed_cfg);
+    let models_v2 = provider.refresh_models().await.unwrap();
+    assert!(
+        models_v2.iter().any(|m| m.id == "claude-custom-v2"),
+        "refresh_models should pick up fresh catalog: {models_v2:?}"
+    );
+
+    let commands = provider.list_commands(Some(tmp.path())).await.unwrap();
+    assert!(commands.iter().any(|c| c.name == "code-review"));
+
+    // 2. Official subscription NOT logged in, but DeepSeek gateway configured -> Ready & deepseek-chat on top
+    let deepseek_provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_AUTH_MODE".into(), "deepseek".into()),
+                (
+                    "ANTHROPIC_BASE_URL".into(),
+                    "https://api.deepseek.com/anthropic".into(),
+                ),
+                ("ANTHROPIC_MODEL".into(), "deepseek-chat".into()),
+            ]),
+    );
+    let ds_info = deepseek_provider.probe_isolated().await;
+    assert_eq!(ds_info.status, ProviderStatus::Ready, "{ds_info:?}");
+    let ds_models = deepseek_provider.list_models().await.unwrap();
+    assert_eq!(ds_models[0].id, "deepseek-chat");
+    assert!(ds_models[0].is_default);
+
+    // 3. Neither official subscription nor gateway/API key -> NotLoggedIn with `claude auth login`
+    let unauth_provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_AUTH_MODE".into(), "unauth".into()),
+                ("ANTHROPIC_BASE_URL".into(), String::new()),
+                ("ANTHROPIC_API_KEY".into(), String::new()),
+                ("ANTHROPIC_AUTH_TOKEN".into(), String::new()),
+                ("CLAUDE_CODE_OAUTH_TOKEN".into(), String::new()),
+            ]),
+    );
+    let unauth_info = unauth_provider.probe_isolated().await;
+    assert_eq!(
+        unauth_info.status,
+        ProviderStatus::NotLoggedIn,
+        "{unauth_info:?}"
+    );
+    let detail = unauth_info.status_detail.unwrap();
+    let first_cmd = detail.split('`').nth(1).expect("backticked login command");
+    assert_eq!(first_cmd, "claude auth login");
+
+    // 4. update_cli runs `claude update`
+    let update_out = provider.update_cli().await.unwrap();
+    assert!(
+        update_out.as_deref().is_some_and(|s| s.contains("2.1.342")),
+        "unexpected update_cli output: {update_out:?}"
+    );
+}
+
+#[tokio::test]
+async fn full_session_lifecycle_streaming_tools_plan_approvals_cancel_controls_resume_and_fork() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_log = tmp.path().join("session-argv.jsonl");
+    let raw_log = tmp.path().join("raw.jsonl");
+
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_AUTH_MODE".into(), "official".into()),
+                (
+                    "FAKE_CLAUDE_ARGV_LOG".into(),
+                    argv_log.to_string_lossy().into_owned(),
+                ),
+                ("FAKE_CLAUDE_REQUIRE_NO_CLAUDECODE".into(), "1".into()),
+            ]),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_path_buf(), raw_log.clone()),
+            EventSink::new("task-claude-int".into(), tx),
+        )
+        .await
+        .expect("start session");
+    let orig_session_id = session.provider_session_id().to_string();
+    assert!(!orig_session_id.is_empty());
+
+    // Startup emits SessionStarted + CommandsAvailable.
+    let first = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        first.event,
+        TaskEvent::SessionStarted {
+            provider_session_id,
+            ..
+        } if provider_session_id == orig_session_id
+    ));
+    let second = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(second.event, TaskEvent::CommandsAvailable { .. }));
+
+    // Turn 1: Streaming thinking + text (verifying zero ghosting from assistant summary) + usage + context
+    session
+        .prompt(
+            "turn-1".into(),
+            vec![ContentBlock::Text {
+                text: "hello claude".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let t1_events = recv_until_turn_completed(&mut rx).await;
+    let thinking_text: String = t1_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::ReasoningDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking_text, "先理清思路。");
+
+    let reply_text: String = t1_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reply_text, "收到：hello claude",
+        "text must match exactly once with zero assistant-frame ghosting"
+    );
+    assert!(t1_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ContextUpdated {
+            used_tokens: 690,
+            context_window: 200_000,
+            ..
+        }
+    )));
+    assert!(t1_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::EndTurn,
+            usage: Some(TokenUsage {
+                input: 650,
+                output: 40,
+                cached: Some(500),
+                reasoning: None,
+            }),
+            ..
+        }
+    )));
+
+    // Turn 2: Tool calls (`Read`) + `TodoWrite` -> `PlanUpdated`
+    session
+        .prompt(
+            "turn-2".into(),
+            vec![ContentBlock::Text {
+                text: "plan-and-tool".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let t2_events = recv_until_turn_completed(&mut rx).await;
+    assert!(t2_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ToolCallStarted {
+            kind: ToolKind::Read,
+            ..
+        }
+    )));
+    assert!(t2_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ToolCallUpdated {
+            status: ToolStatus::Completed,
+            ..
+        }
+    )));
+    assert!(t2_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::PlanUpdated { entries }
+        if entries.len() == 2 && entries[0].status == PlanStatus::Completed
+    )));
+
+    // Turn 3: `can_use_tool` interactive approval -> ALLOW
+    session
+        .prompt(
+            "turn-3-allow".into(),
+            vec![ContentBlock::Text {
+                text: "need-approval".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let mut allow_req_id = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while allow_req_id.is_none() {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv()).await.unwrap().unwrap();
+        if let TaskEvent::PermissionRequested { request_id, .. } = msg.event {
+            allow_req_id = Some(request_id);
+        }
+    }
+    session
+        .respond_permission(allow_req_id.as_deref().unwrap(), "allow")
+        .await
+        .unwrap();
+    let t3_events = recv_until_turn_completed(&mut rx).await;
+    assert!(t3_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ToolCallUpdated {
+            status: ToolStatus::Completed,
+            output: Some(ToolOutput::Terminal { output, exit_code: Some(0) }),
+            ..
+        } if output.contains("ran:echo hello-approved")
+    )));
+
+    // Turn 4: `can_use_tool` interactive approval -> DENY
+    session
+        .prompt(
+            "turn-4-deny".into(),
+            vec![ContentBlock::Text {
+                text: "need-approval".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let mut deny_req_id = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while deny_req_id.is_none() {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv()).await.unwrap().unwrap();
+        if let TaskEvent::PermissionRequested { request_id, .. } = msg.event {
+            deny_req_id = Some(request_id);
+        }
+    }
+    session
+        .respond_permission(deny_req_id.as_deref().unwrap(), "deny")
+        .await
+        .unwrap();
+    let t4_events = recv_until_turn_completed(&mut rx).await;
+    assert!(t4_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::ToolCallUpdated {
+            status: ToolStatus::Failed,
+            ..
+        }
+    )));
+
+    // Turn 5: `cancel()` mid-turn via `interrupt` -> StopReason::Cancelled
+    session
+        .prompt(
+            "turn-5-cancel".into(),
+            vec![ContentBlock::Text {
+                text: "slow-cancel".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv()).await.unwrap().unwrap();
+        if matches!(msg.event, TaskEvent::MessageDelta { .. }) {
+            break;
+        }
+    }
+    session.cancel().await.unwrap();
+    let t5_events = recv_until_turn_completed(&mut rx).await;
+    assert!(t5_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::Cancelled,
+            ..
+        }
+    )));
+
+    // Mid-session controls: set_model, set_mode, set_effort
+    session.set_model("opus").await.unwrap();
+    session.set_mode("plan").await.unwrap();
+    session.set_effort(Some(Effort::High)).await.unwrap();
+
+    session
+        .prompt(
+            "turn-6-echo".into(),
+            vec![ContentBlock::Text {
+                text: "echo-session".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let t6_events = recv_until_turn_completed(&mut rx).await;
+    let echo_reply: String = t6_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(echo_reply.contains("model=opus"), "{echo_reply}");
+    assert!(echo_reply.contains("mode=plan"), "{echo_reply}");
+    assert!(echo_reply.contains("thinking=Some(20000)"), "{echo_reply}");
+
+    // Turn 7: Error mapping
+    session
+        .prompt(
+            "turn-7-err".into(),
+            vec![ContentBlock::Text {
+                text: "trigger-error".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let t7_events = recv_until_turn_completed(&mut rx).await;
+    assert!(t7_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::Error { message, .. } if message.contains("Upstream gateway 503")
+    )));
+    assert!(t7_events.iter().any(|e| matches!(
+        e,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::Error,
+            ..
+        }
+    )));
+
+    session.shutdown().await.unwrap();
+    assert!(raw_log.is_file(), "raw wire log must be written to disk");
+
+    // Resume existing session (`--resume <orig_session_id>`)
+    let (tx_res, mut rx_res) = mpsc::unbounded_channel();
+    let resumed = provider
+        .resume(
+            make_spec(
+                tmp.path().to_path_buf(),
+                tmp.path().join("raw-resume.jsonl"),
+            ),
+            &orig_session_id,
+            EventSink::new("task-claude-resume".into(), tx_res),
+        )
+        .await
+        .expect("resume session");
+    assert_eq!(resumed.provider_session_id(), orig_session_id);
+    resumed
+        .prompt(
+            "turn-res".into(),
+            vec![ContentBlock::Text {
+                text: "echo-session".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let res_events = recv_until_turn_completed(&mut rx_res).await;
+    let res_text: String = res_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        res_text.contains(&format!("sid={orig_session_id}|fork=false")),
+        "{res_text}"
+    );
+
+    // Fork session (`fork_session` -> `resume` passes `--resume <id> --fork-session`)
+    let fork_spec = make_spec(tmp.path().to_path_buf(), tmp.path().join("raw-fork.jsonl"));
+    let fork_token = provider
+        .fork_session(&fork_spec, &orig_session_id)
+        .await
+        .unwrap()
+        .expect("fork token");
+    assert_ne!(fork_token, orig_session_id);
+
+    let (tx_fork, mut rx_fork) = mpsc::unbounded_channel();
+    let forked = provider
+        .resume(
+            fork_spec,
+            &fork_token,
+            EventSink::new("task-claude-fork".into(), tx_fork),
+        )
+        .await
+        .expect("resume forked session");
+    let expected_forked_id = format!("forked-{orig_session_id}");
+    assert_eq!(forked.provider_session_id(), expected_forked_id);
+    forked
+        .prompt(
+            "turn-fork".into(),
+            vec![ContentBlock::Text {
+                text: "echo-session".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let fork_events = recv_until_turn_completed(&mut rx_fork).await;
+    let fork_text: String = fork_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        fork_text.contains(&format!("sid={expected_forked_id}|fork=true")),
+        "{fork_text}"
+    );
+
+    // Shutdown all remaining live sessions cleanly (zero lingering processes).
+    provider.shutdown_all().await;
+
+    let logged_args = std::fs::read_to_string(&argv_log).unwrap();
+    assert!(logged_args.contains("--resume"), "{logged_args}");
+    assert!(logged_args.contains("--fork-session"), "{logged_args}");
+}

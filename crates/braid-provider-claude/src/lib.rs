@@ -1,1 +1,1111 @@
-//! Adapts Claude Code to Braid.
+//! Claude Code (`claude -p --input-format stream-json --output-format stream-json`)
+//! native first-class provider for Braid.
+//!
+//! Directly implements [`braid_core::provider::Provider`] and
+//! [`braid_core::provider::ProviderSession`] over Claude Code's official bidirectional
+//! JSONL protocol (verified against `claude 2.1.341`):
+//! - Credential-file-free discovery and dual-path readiness probing: first-class support
+//!   for official Claude subscription logins (`claude auth status`) AND seamless support
+//!   for API Key / third-party Anthropic-compatible gateways (e.g. DeepSeek, OpenRouter,
+//!   LiteLLM) via zero-token `--no-session-persistence` `initialize` handshakes
+//! - Strict byte LF framing and `request_id`-correlated `control_request` /
+//!   `control_response` multiplexing
+//! - Streaming `thinking_delta` / `text_delta` (with `assistant` summary anti-ghosting
+//!   deduplication), tool calls, `TodoWrite` -> `PlanUpdated`, and interactive
+//!   `can_use_tool` permission approval roundtrips
+//! - Unified cached token normalization (`input = input_tokens + cache_read + cache_creation`)
+//!   and `ContextUpdated` reporting
+//! - Live `set_model`, `set_mode` (`set_permission_mode`), `set_effort`
+//!   (`--effort` + `set_max_thinking_tokens`), `--resume`, `--fork-session`, and
+//!   `claude update` self-updating
+//! - Remote SSH configuration hook via [`ClaudeConfig::with_ssh`]
+
+pub mod launch;
+pub mod mapper;
+pub mod models;
+pub mod probe;
+pub mod raw_log;
+pub mod transport;
+pub mod types;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use braid_core::error::{BraidError, Result};
+use braid_core::process::spawn_agent_with_options;
+use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_protocol::{
+    ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
+    SlashCommand, StopReason, TaskEvent, TurnId,
+};
+use parking_lot::{Mutex, RwLock};
+use serde_json::{Map, Value};
+use tracing::{debug, warn};
+
+pub use crate::launch::ClaudeConfig;
+use crate::launch::{
+    FORK_SESSION_PREFIX, ResumeMode, build_session_spawn_options, generate_uuid_v4,
+    normalize_cache_path_for,
+};
+use crate::mapper::{ClaudeMapper, PendingPermission, content_blocks_to_claude_content};
+use crate::models::{
+    build_claude_models, claude_permission_mode, convert_claude_commands,
+    convert_slash_command_names, default_claude_modes, effort_to_max_thinking_tokens,
+    normalize_mode,
+};
+use crate::probe::{
+    INSTALL_GUIDANCE, fetch_claude_commands, fetch_claude_models, probe_claude,
+    probe_claude_with_env_check,
+};
+use crate::raw_log::RawLogWriter;
+use crate::transport::{ClaudeTransport, ClaudeTransportHandler};
+use crate::types::{
+    ClaudeControlResponseBody, ClaudeInboundControlRequest, ClaudeInitializeResponse,
+};
+
+/// Stable Braid provider identifier for Claude Code.
+pub const PROVIDER_ID: &str = "claude";
+
+/// User-facing display name for Claude Code.
+pub const DISPLAY_NAME: &str = "Claude Code";
+
+/// Default TTL for cached models and per-cwd slash commands.
+pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(60);
+
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
+const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
+const SESSION_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct CachedModels {
+    models: Vec<ModelInfo>,
+    fetched_at: Instant,
+}
+
+#[derive(Clone)]
+struct CachedCommands {
+    commands: Vec<SlashCommand>,
+    fetched_at: Instant,
+}
+
+/// Braid [`Provider`] backed by Claude Code's bidirectional `stream-json` protocol.
+pub struct ClaudeProvider {
+    id: String,
+    display_name: String,
+    config: RwLock<ClaudeConfig>,
+    cache_ttl: Duration,
+    cached_models: Mutex<Option<CachedModels>>,
+    cached_commands: Mutex<HashMap<String, CachedCommands>>,
+    active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
+}
+
+impl Default for ClaudeProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClaudeProvider {
+    /// Creates a [`ClaudeProvider`] using automatic `claude` executable discovery.
+    pub fn new() -> Self {
+        Self::with_config(ClaudeConfig::default())
+    }
+
+    /// Creates a [`ClaudeProvider`] with custom [`ClaudeConfig`].
+    pub fn with_config(config: ClaudeConfig) -> Self {
+        Self {
+            id: config
+                .remote_id()
+                .unwrap_or_else(|| PROVIDER_ID.to_string()),
+            display_name: config.display_name(),
+            config: RwLock::new(config),
+            cache_ttl: DEFAULT_CACHE_TTL,
+            cached_models: Mutex::new(None),
+            cached_commands: Mutex::new(HashMap::new()),
+            active_transports: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// Returns a snapshot of this provider's current [`ClaudeConfig`].
+    pub fn config(&self) -> ClaudeConfig {
+        self.config.read().clone()
+    }
+
+    /// Replaces this provider's runtime configuration and invalidates metadata caches.
+    pub fn set_config(&self, config: ClaudeConfig) {
+        *self.config.write() = config;
+        self.clear_caches();
+    }
+
+    /// Clears cached models and per-cwd slash commands.
+    pub fn clear_caches(&self) {
+        *self.cached_models.lock() = None;
+        self.cached_commands.lock().clear();
+    }
+
+    /// Returns cached models if populated and not expired.
+    pub fn cached_models(&self) -> Option<Vec<ModelInfo>> {
+        let guard = self.cached_models.lock();
+        let entry = guard.as_ref()?;
+        (entry.fetched_at.elapsed() < self.cache_ttl).then(|| entry.models.clone())
+    }
+
+    /// Bypasses the TTL cache, re-probes Claude Code models, and updates cache.
+    pub async fn refresh_models(&self) -> Result<Vec<ModelInfo>> {
+        let cfg = self.config();
+        let models = fetch_claude_models(&cfg).await?;
+        *self.cached_models.lock() = Some(CachedModels {
+            models: models.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(models)
+    }
+
+    /// Probes Claude Code while optionally skipping host process environment fallback
+    /// (useful for deterministic isolated offline tests).
+    pub async fn probe_isolated(&self) -> ProviderInfo {
+        let cfg = self.config();
+        let mut outcome = probe_claude_with_env_check(&cfg, false).await;
+        if let Some(models) = outcome.models {
+            *self.cached_models.lock() = Some(CachedModels {
+                models,
+                fetched_at: Instant::now(),
+            });
+        }
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
+        outcome.info
+    }
+
+    /// Gracefully shuts down all live Claude Code session child processes.
+    pub async fn shutdown_all(&self) {
+        let live: Vec<ClaudeTransport> = {
+            let mut guard = self.active_transports.lock();
+            guard.retain(|w| w.strong_count() > 0);
+            guard
+                .iter()
+                .filter_map(|w| w.upgrade())
+                .filter_map(|slot| slot.current())
+                .collect()
+        };
+
+        let mut joins = tokio::task::JoinSet::new();
+        for transport in live {
+            joins.spawn(async move {
+                transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+            });
+        }
+        while joins.join_next().await.is_some() {}
+    }
+
+    fn track_transport_slot(&self, slot: &Arc<LiveTransportSlot>) {
+        let mut guard = self.active_transports.lock();
+        guard.retain(|w| w.strong_count() > 0);
+        guard.push(Arc::downgrade(slot));
+    }
+
+    async fn launch_session(
+        &self,
+        spec: SessionSpec,
+        resume_mode: ResumeMode,
+        sink: EventSink,
+    ) -> Result<Box<dyn ProviderSession>> {
+        let cfg = self.config();
+        let executable = cfg
+            .resolved_executable()
+            .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+
+        let initial_mode = normalize_mode(spec.mode.as_deref()).to_string();
+        let transport_slot = Arc::new(LiveTransportSlot::new());
+        let shared = Arc::new(Mutex::new(SessionSharedState::new(
+            sink,
+            initial_mode.clone(),
+        )));
+
+        let options = build_session_spawn_options(
+            &executable,
+            &cfg,
+            &spec,
+            &initial_mode,
+            spec.effort.as_ref(),
+            &resume_mode,
+        )?;
+        let process = spawn_agent_with_options(&options)?;
+        let raw_log = RawLogWriter::new(spec.raw_log_path.clone());
+        let handler = Arc::new(SessionTransportHandler {
+            shared: Arc::clone(&shared),
+            transport_slot: Arc::clone(&transport_slot),
+        });
+        let transport = ClaudeTransport::spawn(
+            process,
+            raw_log,
+            Arc::clone(&handler) as Arc<dyn ClaudeTransportHandler>,
+        )
+        .map_err(BraidError::from)?;
+
+        transport_slot.set(Some(transport.clone()));
+        self.track_transport_slot(&transport_slot);
+
+        let init_result = initialize_live_session(
+            &transport,
+            &cfg,
+            &spec,
+            &initial_mode,
+            &resume_mode,
+            &shared,
+            &self.cached_models,
+            &self.cached_commands,
+        )
+        .await;
+
+        let setup = match init_result {
+            Ok(setup) => setup,
+            Err(err) => {
+                transport_slot.set(None);
+                transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+                return Err(err);
+            }
+        };
+
+        Ok(Box::new(ClaudeSession {
+            session_id: setup.provider_session_id,
+            spec,
+            transport_slot,
+            shared,
+            runtime: Mutex::new(ClaudeSessionRuntime {
+                mode: initial_mode,
+                model_id: setup.active_model_id,
+                effort: setup.active_effort,
+            }),
+        }))
+    }
+}
+
+/// Convenience constructor matching `braid_provider_pi::pi_provider`.
+pub fn claude_provider() -> ClaudeProvider {
+    ClaudeProvider::new()
+}
+
+/// Convenience constructor matching `braid_provider_pi::pi_provider_with_config`.
+pub fn claude_provider_with_config(config: ClaudeConfig) -> ClaudeProvider {
+    ClaudeProvider::with_config(config)
+}
+
+#[async_trait]
+impl Provider for ClaudeProvider {
+    fn id(&self) -> ProviderId {
+        self.id.clone()
+    }
+
+    fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    async fn probe(&self) -> ProviderInfo {
+        let cfg = self.config();
+        let mut outcome = probe_claude(&cfg).await;
+        if let Some(models) = outcome.models {
+            *self.cached_models.lock() = Some(CachedModels {
+                models,
+                fetched_at: Instant::now(),
+            });
+        }
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
+        outcome.info
+    }
+
+    async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+        if let Some(cached) = self.cached_models() {
+            return Ok(cached);
+        }
+        let cfg = self.config();
+        let models = fetch_claude_models(&cfg).await?;
+        *self.cached_models.lock() = Some(CachedModels {
+            models: models.clone(),
+            fetched_at: Instant::now(),
+        });
+        Ok(models)
+    }
+
+    async fn list_models_fresh(&self) -> Result<Vec<ModelInfo>> {
+        self.refresh_models().await
+    }
+
+    async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
+        let cfg = self.config();
+        let is_remote = cfg.is_remote();
+        let effective_cwd: Option<PathBuf> = if is_remote {
+            cwd.filter(|p| p.to_str().is_some_and(braid_core::ssh::valid_absolute_path))
+                .map(Path::to_path_buf)
+        } else {
+            Some(
+                cwd.filter(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(std::env::temp_dir),
+            )
+        };
+        let cache_key = effective_cwd
+            .as_deref()
+            .map(|p| normalize_cache_path_for(p, is_remote))
+            .unwrap_or_else(|| "~".to_string());
+
+        {
+            let guard = self.cached_commands.lock();
+            if let Some(entry) = guard.get(&cache_key)
+                && entry.fetched_at.elapsed() < self.cache_ttl
+            {
+                return Ok(entry.commands.clone());
+            }
+        }
+
+        let commands = fetch_claude_commands(&cfg, effective_cwd.as_deref()).await?;
+        self.cached_commands.lock().insert(
+            cache_key,
+            CachedCommands {
+                commands: commands.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+        Ok(commands)
+    }
+
+    async fn usage(&self) -> Result<Option<ProviderUsage>> {
+        Ok(None)
+    }
+
+    async fn drain_for_update(&self) {
+        self.shutdown_all().await;
+    }
+
+    async fn update_cli(&self) -> Result<Option<String>> {
+        let result = probe::update_claude(&self.config()).await;
+        self.clear_caches();
+        result
+    }
+
+    async fn fork_session(
+        &self,
+        _spec: &SessionSpec,
+        provider_session_id: &str,
+    ) -> Result<Option<String>> {
+        let trimmed = provider_session_id.trim();
+        let base_id = trimmed
+            .strip_prefix(FORK_SESSION_PREFIX)
+            .unwrap_or(trimmed)
+            .trim();
+        if base_id.is_empty() {
+            return Ok(None);
+        }
+
+        let cfg = self.config();
+        if cfg.resolved_executable().is_none() {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                INSTALL_GUIDANCE,
+            ));
+        }
+
+        // Claude Code materializes `--fork-session` when the forked conversation resumes.
+        // Return a deferred `fork:<source_session_id>` token so `resume()` passes
+        // `--resume <source_session_id> --fork-session` on launch and then persists the
+        // newly minted session UUID via `SessionStarted`.
+        Ok(Some(format!("{FORK_SESSION_PREFIX}{base_id}")))
+    }
+
+    async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {
+        let session_id = generate_uuid_v4();
+        self.launch_session(spec, ResumeMode::Fresh { session_id }, sink)
+            .await
+    }
+
+    async fn resume(
+        &self,
+        spec: SessionSpec,
+        provider_session_id: &str,
+        sink: EventSink,
+    ) -> Result<Box<dyn ProviderSession>> {
+        let trimmed = provider_session_id.trim();
+        let mode = if let Some(source) = trimmed.strip_prefix(FORK_SESSION_PREFIX) {
+            let source = source.trim();
+            if source.is_empty() {
+                ResumeMode::Fresh {
+                    session_id: generate_uuid_v4(),
+                }
+            } else {
+                ResumeMode::Fork {
+                    source_session_id: source.to_string(),
+                }
+            }
+        } else if !trimmed.is_empty() {
+            ResumeMode::Resume {
+                session_id: trimmed.to_string(),
+            }
+        } else {
+            ResumeMode::Fresh {
+                session_id: generate_uuid_v4(),
+            }
+        };
+
+        self.launch_session(spec, mode, sink).await
+    }
+}
+
+struct LiveTransportSlot {
+    transport: Mutex<Option<ClaudeTransport>>,
+}
+
+impl LiveTransportSlot {
+    fn new() -> Self {
+        Self {
+            transport: Mutex::new(None),
+        }
+    }
+
+    fn current(&self) -> Option<ClaudeTransport> {
+        self.transport.lock().clone()
+    }
+
+    fn set(&self, next: Option<ClaudeTransport>) {
+        *self.transport.lock() = next;
+    }
+}
+
+struct SessionSharedState {
+    sink: EventSink,
+    mapper: ClaudeMapper,
+    active_turn_id: Option<TurnId>,
+    turn_started_at: Option<Instant>,
+    cancel_requested: bool,
+    buffering_startup: bool,
+    startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
+    pending_permissions: HashMap<String, PendingPermission>,
+    emitted_session_id: String,
+    known_models: Vec<ModelInfo>,
+    current_model: Option<String>,
+    current_mode: String,
+    commands_emitted: bool,
+}
+
+impl SessionSharedState {
+    fn new(sink: EventSink, initial_mode: String) -> Self {
+        Self {
+            sink,
+            mapper: ClaudeMapper::new(),
+            active_turn_id: None,
+            turn_started_at: None,
+            cancel_requested: false,
+            buffering_startup: true,
+            startup_buffer: Vec::new(),
+            pending_permissions: HashMap::new(),
+            emitted_session_id: String::new(),
+            known_models: Vec::new(),
+            current_model: None,
+            current_mode: initial_mode,
+            commands_emitted: false,
+        }
+    }
+
+    fn emit(&mut self, turn_id: Option<TurnId>, event: TaskEvent) {
+        if self.buffering_startup {
+            self.startup_buffer.push((turn_id, event));
+        } else {
+            self.sink.emit(turn_id, event);
+        }
+    }
+
+    fn flush_startup(
+        &mut self,
+        provider_session_id: String,
+        models: Vec<ModelInfo>,
+        current_model: Option<String>,
+        commands: Vec<SlashCommand>,
+    ) {
+        self.buffering_startup = false;
+        self.emitted_session_id = provider_session_id.clone();
+        self.known_models = models.clone();
+        self.current_model = current_model.clone();
+        self.sink.emit(
+            None,
+            TaskEvent::SessionStarted {
+                provider_session_id,
+                models,
+                modes: default_claude_modes(),
+                current_model,
+                current_mode: Some(self.current_mode.clone()),
+            },
+        );
+        if !commands.is_empty() {
+            self.commands_emitted = true;
+            self.sink
+                .emit(None, TaskEvent::CommandsAvailable { commands });
+        }
+        for (turn_id, ev) in self.startup_buffer.drain(..) {
+            self.sink.emit(turn_id, ev);
+        }
+    }
+}
+
+struct SessionTransportHandler {
+    shared: Arc<Mutex<SessionSharedState>>,
+    transport_slot: Arc<LiveTransportSlot>,
+}
+
+impl ClaudeTransportHandler for SessionTransportHandler {
+    fn on_control_request(&self, request: ClaudeInboundControlRequest) {
+        debug!(
+            request_id = %request.request_id,
+            subtype = %request.request.subtype,
+            tool = ?request.request.tool_name,
+            "Received Claude inbound control_request"
+        );
+
+        if request.request.subtype != "can_use_tool" {
+            if !request.request_id.is_empty()
+                && let Some(transport) = self.transport_slot.current()
+                && let Err(err) = transport.send_control_response_error(
+                    &request.request_id,
+                    &format!(
+                        "Unsupported inbound control_request subtype: {}",
+                        request.request.subtype
+                    ),
+                )
+            {
+                warn!(error = %err, "Failed to reject unsupported Claude control_request");
+            }
+            return;
+        }
+
+        let mut state = self.shared.lock();
+        let turn_id = state.active_turn_id.clone();
+        let (pending, events) = state.mapper.map_can_use_tool(&request);
+        let braid_request_id = events.iter().find_map(|ev| match ev {
+            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        });
+        if let Some(req_id) = braid_request_id {
+            state.pending_permissions.insert(req_id, pending);
+        }
+        for ev in events {
+            state.emit(turn_id.clone(), ev);
+        }
+    }
+
+    fn on_frame(&self, frame_type: &str, raw: Value) {
+        if frame_type == "system" && raw.get("subtype").and_then(Value::as_str) == Some("init") {
+            let mut state = self.shared.lock();
+            let mapped = state.mapper.map_system_init(&raw);
+            let turn_id = state.active_turn_id.clone();
+            for ev in mapped.events {
+                state.emit(turn_id.clone(), ev);
+            }
+
+            // If a real session_id arrives (notably after `--fork-session` materializes
+            // a brand-new UUID on the first turn), emit `SessionStarted` so EventBus
+            // persists the real UUID to SQLite and updates frontend session state.
+            if let Some(new_sid) = mapped
+                .init
+                .session_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && !state.buffering_startup
+                && new_sid != state.emitted_session_id
+            {
+                state.emitted_session_id = new_sid.to_string();
+                if let Some(model) = mapped
+                    .init
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && state.current_model.is_none()
+                {
+                    state.current_model = Some(model.to_string());
+                }
+                let ev = TaskEvent::SessionStarted {
+                    provider_session_id: new_sid.to_string(),
+                    models: state.known_models.clone(),
+                    modes: default_claude_modes(),
+                    current_model: state.current_model.clone(),
+                    current_mode: Some(state.current_mode.clone()),
+                };
+                state.emit(None, ev);
+            }
+
+            if !state.commands_emitted && !mapped.init.slash_commands.is_empty() {
+                let commands = convert_slash_command_names(&mapped.init.slash_commands);
+                if !commands.is_empty() {
+                    state.commands_emitted = true;
+                    state.emit(None, TaskEvent::CommandsAvailable { commands });
+                }
+            }
+            return;
+        }
+
+        if frame_type == "result" {
+            let mut state = self.shared.lock();
+            let Some(turn_id) = state.active_turn_id.take() else {
+                // Ignore spurious result frames outside an active turn.
+                return;
+            };
+            let elapsed_ms = state
+                .turn_started_at
+                .take()
+                .map(|started| started.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            let cancel_requested = state.cancel_requested;
+            state.cancel_requested = false;
+            state.pending_permissions.clear();
+
+            let events =
+                state
+                    .mapper
+                    .finalize_result(turn_id.clone(), &raw, cancel_requested, elapsed_ms);
+            for ev in events {
+                state.emit(Some(turn_id.clone()), ev);
+            }
+            return;
+        }
+
+        let mut state = self.shared.lock();
+        let turn_id = state.active_turn_id.clone();
+        let events = state.mapper.map_frame(frame_type, &raw);
+        for ev in events {
+            state.emit(turn_id.clone(), ev);
+        }
+    }
+
+    fn on_unmatched_control_response(&self, response: ClaudeControlResponseBody) {
+        if !response.is_success()
+            && let Some(err_msg) = response.error
+        {
+            let mut state = self.shared.lock();
+            let turn_id = state.active_turn_id.clone();
+            state.emit(
+                turn_id,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!("Claude Code 控制请求异常：{err_msg}"),
+                },
+            );
+        }
+    }
+
+    fn on_closed(&self, reason: String, intentional: bool) {
+        let mut state = self.shared.lock();
+        state.pending_permissions.clear();
+
+        if let Some(turn_id) = state.active_turn_id.take() {
+            let duration_ms = state
+                .turn_started_at
+                .take()
+                .map(|started| started.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            let cancel_requested = state.cancel_requested;
+            state.cancel_requested = false;
+
+            let closing = state.mapper.finish_open_streams();
+            for ev in closing {
+                state.emit(Some(turn_id.clone()), ev);
+            }
+            if !intentional && !cancel_requested {
+                state.emit(
+                    Some(turn_id.clone()),
+                    TaskEvent::Error {
+                        message: format!("Claude Code 进程意外退出：{reason}"),
+                        recoverable: true,
+                        raw: None,
+                    },
+                );
+            }
+            state.emit(
+                Some(turn_id.clone()),
+                TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason: if intentional || cancel_requested {
+                        StopReason::Cancelled
+                    } else {
+                        StopReason::Error
+                    },
+                    usage: None,
+                    duration_ms,
+                },
+            );
+        } else if !intentional {
+            state.emit(
+                None,
+                TaskEvent::Error {
+                    message: format!("Claude Code 会话已断开：{reason}"),
+                    recoverable: true,
+                    raw: None,
+                },
+            );
+        }
+    }
+}
+
+struct InitializedSessionData {
+    provider_session_id: String,
+    active_model_id: Option<String>,
+    active_effort: Option<Effort>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn initialize_live_session(
+    transport: &ClaudeTransport,
+    config: &ClaudeConfig,
+    spec: &SessionSpec,
+    initial_mode: &str,
+    resume_mode: &ResumeMode,
+    shared: &Arc<Mutex<SessionSharedState>>,
+    cached_models: &Mutex<Option<CachedModels>>,
+    cached_commands: &Mutex<HashMap<String, CachedCommands>>,
+) -> Result<InitializedSessionData> {
+    let init_val = transport
+        .control_request("initialize", Map::new(), Some(CONTROL_TIMEOUT))
+        .await
+        .map_err(BraidError::from)?;
+
+    let init_resp: ClaudeInitializeResponse = init_val
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+
+    let resolved_default_model = init_resp
+        .models
+        .iter()
+        .find(|m| m.value.eq_ignore_ascii_case("default"))
+        .and_then(|m| m.resolved_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let active_for_catalog = init_resp
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(resolved_default_model);
+
+    let merged_env = crate::launch::merge_env(&config.env, &spec.env);
+    let models = build_claude_models(&init_resp.models, active_for_catalog, &merged_env, true);
+    if !models.is_empty() {
+        *cached_models.lock() = Some(CachedModels {
+            models: models.clone(),
+            fetched_at: Instant::now(),
+        });
+    }
+
+    let commands = convert_claude_commands(&init_resp.commands);
+    if !commands.is_empty() {
+        cached_commands.lock().insert(
+            normalize_cache_path_for(&spec.cwd, config.is_remote()),
+            CachedCommands {
+                commands: commands.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+
+    let active_model_id = spec
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| models.iter().find(|m| m.is_default).map(|m| m.id.clone()))
+        .or_else(|| active_for_catalog.map(ToString::to_string));
+
+    let provider_session_id = init_resp
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| match resume_mode {
+            ResumeMode::Fresh { session_id } => session_id.clone(),
+            ResumeMode::Resume { session_id } => session_id.clone(),
+            ResumeMode::Fork { source_session_id } => {
+                format!("{FORK_SESSION_PREFIX}{source_session_id}")
+            }
+        });
+
+    {
+        let mut guard = shared.lock();
+        guard.current_mode = initial_mode.to_string();
+        guard
+            .mapper
+            .set_active_model(active_for_catalog.or(active_model_id.as_deref()));
+        guard.flush_startup(
+            provider_session_id.clone(),
+            models,
+            active_model_id.clone(),
+            commands,
+        );
+    }
+
+    Ok(InitializedSessionData {
+        provider_session_id,
+        active_model_id,
+        active_effort: spec.effort.clone(),
+    })
+}
+
+struct ClaudeSessionRuntime {
+    mode: String,
+    model_id: Option<String>,
+    effort: Option<Effort>,
+}
+
+/// Active Braid [`ProviderSession`] backed by a dedicated Claude Code `stream-json` subprocess.
+pub struct ClaudeSession {
+    session_id: String,
+    spec: SessionSpec,
+    transport_slot: Arc<LiveTransportSlot>,
+    shared: Arc<Mutex<SessionSharedState>>,
+    runtime: Mutex<ClaudeSessionRuntime>,
+}
+
+impl ClaudeSession {
+    fn active_transport(&self) -> Result<ClaudeTransport> {
+        let transport = self.transport_slot.current().ok_or_else(|| {
+            BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!(
+                    "Claude Code session `{}` has already shut down",
+                    self.session_id
+                ),
+            )
+        })?;
+        if transport.is_closed() {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                format!(
+                    "Claude Code process backing session `{}` is closed",
+                    self.session_id
+                ),
+            ));
+        }
+        Ok(transport)
+    }
+
+    fn deny_all_pending_permissions(&self, transport: &ClaudeTransport, reason: &str) {
+        let pending: Vec<PendingPermission> = {
+            let mut state = self.shared.lock();
+            state.pending_permissions.drain().map(|(_, v)| v).collect()
+        };
+        for item in pending {
+            let _ = transport.send_raw(item.build_deny_reply(reason));
+        }
+    }
+}
+
+#[async_trait]
+impl ProviderSession for ClaudeSession {
+    fn provider_session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
+        let transport = self.active_transport()?;
+        let claude_content = content_blocks_to_claude_content(&content);
+
+        {
+            let mut state = self.shared.lock();
+            if state.active_turn_id.is_some() {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    format!(
+                        "Claude Code session `{}` already has an active turn",
+                        self.session_id
+                    ),
+                ));
+            }
+            state.active_turn_id = Some(turn_id.clone());
+            state.turn_started_at = Some(Instant::now());
+            state.cancel_requested = false;
+            state.mapper.begin_turn();
+            state.emit(
+                Some(turn_id.clone()),
+                TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content,
+                },
+            );
+        }
+
+        if let Err(err) = transport.send_user_message(claude_content) {
+            let mut state = self.shared.lock();
+            if state.active_turn_id.as_deref() == Some(turn_id.as_str()) {
+                state.active_turn_id = None;
+                state.turn_started_at = None;
+                state.cancel_requested = false;
+            }
+            return Err(BraidError::from(err));
+        }
+
+        Ok(())
+    }
+
+    async fn cancel(&self) -> Result<()> {
+        let transport = self.active_transport()?;
+        {
+            let mut state = self.shared.lock();
+            state.cancel_requested = true;
+        }
+        self.deny_all_pending_permissions(&transport, "用户取消了当前回合。");
+
+        match transport
+            .control_request("interrupt", Map::new(), Some(INTERRUPT_TIMEOUT))
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                warn!(
+                    session_id = %self.session_id,
+                    error = %err,
+                    "Claude `interrupt` control request failed or timed out; terminating subprocess cleanly"
+                );
+                self.transport_slot.set(None);
+                transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+                Ok(())
+            }
+        }
+    }
+
+    async fn set_model(&self, model: &str) -> Result<()> {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Model ID cannot be empty",
+            ));
+        }
+
+        let transport = self.active_transport()?;
+        let mut fields = Map::new();
+        if trimmed.eq_ignore_ascii_case("default") {
+            fields.insert("model".into(), Value::Null);
+        } else {
+            fields.insert("model".into(), Value::String(trimmed.to_string()));
+        }
+
+        let resp_val = transport
+            .control_request("set_model", fields, Some(CONTROL_TIMEOUT))
+            .await
+            .map_err(BraidError::from)?;
+
+        let resolved_model = resp_val
+            .as_ref()
+            .and_then(|v| v.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        self.runtime.lock().model_id = Some(trimmed.to_string());
+        {
+            let mut state = self.shared.lock();
+            state.current_model = Some(trimmed.to_string());
+            state
+                .mapper
+                .set_active_model(resolved_model.as_deref().or(Some(trimmed)));
+            let turn_id = state.active_turn_id.clone();
+            state.emit(
+                turn_id,
+                TaskEvent::ModelChanged {
+                    model: trimmed.to_string(),
+                },
+            );
+        }
+
+        Ok(())
+    }
+
+    async fn set_mode(&self, mode: &str) -> Result<()> {
+        let target_mode = normalize_mode(Some(mode)).to_string();
+        if self.runtime.lock().mode == target_mode {
+            return Ok(());
+        }
+
+        let transport = self.active_transport()?;
+        let wire_mode = claude_permission_mode(Some(&target_mode), &self.spec.approval_policy);
+        let mut fields = Map::new();
+        fields.insert("mode".into(), Value::String(wire_mode.to_string()));
+
+        transport
+            .control_request("set_permission_mode", fields, Some(CONTROL_TIMEOUT))
+            .await
+            .map_err(BraidError::from)?;
+
+        self.runtime.lock().mode = target_mode.clone();
+        {
+            let mut state = self.shared.lock();
+            state.current_mode = target_mode.clone();
+            let turn_id = state.active_turn_id.clone();
+            state.emit(turn_id, TaskEvent::ModeChanged { mode: target_mode });
+        }
+
+        Ok(())
+    }
+
+    async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
+        let transport = self.active_transport()?;
+        let mut fields = Map::new();
+        match effort.as_ref() {
+            Some(eff) => {
+                fields.insert(
+                    "max_thinking_tokens".into(),
+                    Value::from(effort_to_max_thinking_tokens(eff)),
+                );
+            }
+            None => {
+                fields.insert("max_thinking_tokens".into(), Value::Null);
+            }
+        }
+
+        if let Err(err) = transport
+            .control_request("set_max_thinking_tokens", fields, Some(CONTROL_TIMEOUT))
+            .await
+        {
+            debug!(
+                effort = ?effort,
+                error = %err,
+                "Claude `set_max_thinking_tokens` returned error; keeping recorded effort"
+            );
+        }
+
+        self.runtime.lock().effort = effort;
+        Ok(())
+    }
+
+    async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()> {
+        let transport = self.active_transport()?;
+        let pending = self
+            .shared
+            .lock()
+            .pending_permissions
+            .remove(request_id)
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Pending Claude permission request `{request_id}` not found"),
+                )
+            })?;
+
+        let reply = pending.build_reply(option_id);
+        transport.send_raw(reply).map_err(BraidError::from)?;
+        Ok(())
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        if let Some(transport) = self.transport_slot.current() {
+            self.deny_all_pending_permissions(&transport, "会话正在关闭。");
+            self.transport_slot.set(None);
+            transport.shutdown(SESSION_SHUTDOWN_GRACE).await;
+        }
+        Ok(())
+    }
+}

@@ -422,6 +422,21 @@ dependencies = [
 [[package]]
 name = "braid-provider-claude"
 version = "0.2.1"
+dependencies = [
+ "async-trait",
+ "braid-core",
+ "braid-protocol",
+ "directories",
+ "parking_lot 0.13.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "ulid",
+]
 
 [[package]]
 name = "braid-provider-codex"
