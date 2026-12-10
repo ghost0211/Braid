@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "braid-acp"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-core",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "braid-core"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-acp",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "braid-desktop"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "braid-acp",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "braid-git"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "braid-protocol",
  "tempfile",
@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "braid-protocol"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "braid-provider-agy"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-acp",
@@ -421,11 +421,11 @@ dependencies = [
 
 [[package]]
 name = "braid-provider-claude"
-version = "0.1.3"
+version = "0.2.0"
 
 [[package]]
 name = "braid-provider-codex"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-core",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "braid-provider-mock"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-core",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "braid-provider-opencode"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-acp",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "braid-provider-pi"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "braid-core",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "braid-pty"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "portable-pty",
  "tempfile",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "braid-store"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "braid-protocol",
  "directories",
