@@ -47,6 +47,7 @@
   - `apps/desktop/src/features/settings/SettingsNav.tsx`（在 Providers 搜索关键词中补充 `自定义 ACP`、`ACP`）
   - `apps/desktop/src/features/settings/CustomAcpSection.test.tsx`（新增独立测试文件，避免与 WP-76 修改 `SettingsView.test.tsx` 冲突）
   - `apps/desktop/src/styles/ui.css`（为 `.ui-provider-dot[data-provider^="acp:"]` 添加既有 token 配色）
+  - `apps/desktop/src/app/Titlebar.tsx`、`apps/desktop/src/app/Titlebar.test.tsx`（从顶部「文件」菜单中移除冗余的「设置」项）
 
 ### 红线（不得修改）
 - **禁止修改与 WP-76 共享的非必要文件**：不得改动 `Settings`、`Workspace`、`WorkspacePatch`、`crates/braid-store/src/{settings.rs, workspaces.rs}`、`apps/desktop/src/features/composer/*`、`apps/desktop/src/features/changes/*`、`apps/desktop/src/features/settings/{ShortcutsSection.tsx, AdvancedSection.tsx, SettingsView.test.tsx}`、`crates/braid-provider-pi/*`；
@@ -145,6 +146,9 @@
    - 确认新建会话页、看板筛选、多 Agent 对比（`CompareLauncher`）无需改代码即可自动识别已启用且就绪的 `acp:<id>` Provider；
    - `apps/desktop/src/styles/ui.css` 为 `.ui-provider-dot[data-provider^="acp:"]` 指定清晰可辨识的既有 token 色（如 `var(--info)` 或 `var(--accent)`）；
    - `mock.ts` 完整模拟 `customAcpProviderList/Save/Delete`：保存后自动向 mock `providers` 列表注入就绪的 `acp:<id>` 并支持即时探测与删除，方便 `pnpm dev:web` 端到端验收。
+4. **顶部「文件」菜单精简（`Titlebar.tsx`）**：
+   - 从顶部标题栏「文件」下拉菜单中移除「设置（Ctrl+,）」菜单项（保留最左侧图标栏的设置入口、`Ctrl+,` 全局快捷键，以及「文件」菜单中其余项如「新建聊天」「添加项目目录…」「导入历史会话…」「检查更新…」「导出诊断包」「退出」）。
+   - 在 `Titlebar.test.tsx` 补充断言：打开「文件」菜单后不存在「设置」菜单项。
 
 ## 验收标准
 
@@ -159,8 +163,9 @@
      3. 命令不存在时 `probe()` 返回 `NotInstalled` 与清晰中文提示；
    - `apps/desktop/src-tauri` 单测覆盖 `AppState` 动态保存/热重载/删除校验（含活跃任务拒绝删除）及诊断导出不泄漏 `env` 值；
    - 包含 1 个 `#[ignore]` 真机冒烟测试（用 `agy acp` 配置为 `acp:agy-smoke` 验证真实 ACP CLI 兼容）。
-3. **前端单测（`apps/desktop/src/features/settings/CustomAcpSection.test.tsx`）**：
-   - 覆盖：空态渲染、点击「添加自定义 Agent」校验非法 slug/空命令、提交后调用 `customAcpProviderSave` 并立即在列表显示新 `acp:<id>` 卡片与状态、编辑已有配置、确认删除后调用 `customAcpProviderDelete` 并从列表移除。
+3. **前端单测（`apps/desktop/src/features/settings/CustomAcpSection.test.tsx`、`Titlebar.test.tsx`）**：
+   - 覆盖：空态渲染、点击「添加自定义 Agent」校验非法 slug/空命令、提交后调用 `customAcpProviderSave` 并立即在列表显示新 `acp:<id>` 卡片与状态、编辑已有配置、确认删除后调用 `customAcpProviderDelete` 并从列表移除；
+   - `Titlebar.test.tsx` 验证「文件」菜单已移除「设置」项。
 4. **实机渲染截图与全量门禁**：
    - 在 `pnpm dev:web` 下使用 Edge 抓取至少 3 张验收截图保存至 `docs/handoff/assets/wp77-*.png`：
      1. `设置 → Providers` 页面展示「自定义 ACP Agent」区块（含至少 1 个已添加并探测就绪的自定义 ACP 卡片）；

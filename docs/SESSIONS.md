@@ -1683,5 +1683,5 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 补充说明：
 - GenericAcpFlavor（crates/braid-acp/src/generic.rs）：注册 ID 统一为 acp:<slug>（slug 严格校验 [a-z0-9][a-z0-9_-]{0,39}）；probe 找不到可执行文件返回 NotInstalled，找到则跑 12 秒超时的短生命周期 initialize 握手推断 Ready/NotLoggedIn/Error 与动态能力；list_models 尝试通过池内短会话提取模型并在 Agent 未提供模型时优雅返回空数组；configure_session 宽容忽略 METHOD_NOT_FOUND。
 - AppState 动态生命周期（apps/desktop/src-tauri/src/state.rs）：启动自动加载全部自定义 ACP 配置；save 校验落盘后关闭旧池、热注册新实例并即时 probe 广播；delete 前检查存在 Starting/Running/AwaitingApproval 任务时返回 CONFLICT 拒绝，否则关池并从 registry 卸载（保留历史任务）；支持 set_provider_config("acp:*") 同步模型开关与启停状态；app 退出时统一 shutdown_pool。
-- 前端体验：新增 CustomAcpSection.tsx 挂在 ProvidersSection 的内置本地 Agent 下方与 SSH 主机上方（内置列表过滤掉 acp:* 防重复）；弹窗支持自动生成/校验 slug、实时预览 acp:<slug>、多行参数、KV 环境变量（提示勿填凭据）与进程模式；mock.ts 完整模拟增删改查并即时反映到新建会话与对比页 Provider 下拉框；ui.css 为 [data-provider^="acp:"] 补既有 token 圆点色。
+- 前端体验：新增 CustomAcpSection.tsx 挂在 ProvidersSection 的内置本地 Agent 下方与 SSH 主机上方（内置列表过滤掉 acp:* 防重复）；弹窗支持自动生成/校验 slug、实时预览 acp:<slug>、多行参数、KV 环境变量（提示勿填凭据）与进程模式；mock.ts 完整模拟增删改查并即时反映到新建会话与对比页 Provider 下拉框；ui.css 为 [data-provider^="acp:"] 补既有 token 圆点色；顺手在 apps/desktop/src/app/Titlebar.tsx 中移除「文件」菜单里冗余的「设置」项并在 Titlebar.test.tsx 补断言（保留左侧图标栏设置入口与 Ctrl+, 快捷键）。
 ```
