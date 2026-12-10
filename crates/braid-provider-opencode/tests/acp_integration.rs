@@ -869,11 +869,17 @@ fn main() {
             "OpenCode API / Big Pickle"
         );
 
-        // Wait briefly for `available_commands_update` to populate the command cache.
-        let _cmd_ev = drain_until(&mut rx1, Duration::from_secs(3), |ev| {
-            matches!(ev, TaskEvent::CommandsAvailable { .. })
-        })
-        .await;
+        // `available_commands_update` may arrive before `SessionStarted`
+        // (already captured in `startup`) or shortly afterward.
+        if !startup
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::CommandsAvailable { .. }))
+        {
+            let _cmd_ev = drain_until(&mut rx1, Duration::from_secs(3), |ev| {
+                matches!(ev, TaskEvent::CommandsAvailable { .. })
+            })
+            .await;
+        }
         let cached_cmds = provider.list_commands(Some(&workspace_dir)).await.unwrap();
         assert!(cached_cmds.iter().any(|c| c.name == "review"));
 
