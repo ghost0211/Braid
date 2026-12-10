@@ -480,6 +480,81 @@ test("hides the scroll-to-bottom button when a resized transcript fits", async (
   expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
 });
 
+test("exits follow mode on small upward scroll (< 80px) and is not yanked back to bottom on height resize", async () => {
+  const scrollTaskId = "task-scroll-bounce-test";
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.set(target, this.callback);
+      }
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
+      disconnect() {}
+    },
+  );
+  let height = 2000;
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("conversation-scroll") ? height : 900;
+    },
+  );
+  const events = makeBaseEvents().map((env) => ({
+    ...env,
+    taskId: scrollTaskId,
+  }));
+  const state = applySequentialEvents(
+    createTranscriptState(scrollTaskId),
+    events,
+  );
+  useTasksStore.setState({
+    tasks: [{ ...sampleTask, id: scrollTaskId, lastEventSeq: state.lastSeq }],
+    ready: true,
+  });
+  useTranscriptStore.setState({
+    tasks: { [scrollTaskId]: { ...state, ready: true, loading: false } },
+  });
+  useUiStore.setState({ selectedTaskId: scrollTaskId, view: "main" });
+
+  render(
+    <TooltipProvider>
+      <ConversationView taskId={scrollTaskId} />
+    </TooltipProvider>,
+  );
+  const scroll = screen.getByTestId("conversation-scroll");
+  await waitFor(() => expect(scroll.scrollTop).toBe(2000));
+
+  // Position at exact browser bottom edge (scrollHeight 2000 - clientHeight 900 = 1100; distance = 0).
+  scroll.scrollTop = 1100;
+  fireEvent.scroll(scroll);
+  expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+  // Scroll upward by only 30px (< 80px threshold): must immediately exit follow mode.
+  scroll.scrollTop = 1070;
+  fireEvent.scroll(scroll);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+  // Virtual row re-measurement or syntax highlight increases height while distance is still <= 80px.
+  height = 2030;
+  act(() => observers.get(scroll)?.([], {} as ResizeObserver));
+  expect(scroll.scrollTop).toBe(1070);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+  // Even when height shrinks so distance drops to 10px (<= 80px), still must not yank back to bottom.
+  height = 1980;
+  act(() => observers.get(scroll)?.([], {} as ResizeObserver));
+  expect(scroll.scrollTop).toBe(1070);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+  // Scrolling downward back near the bottom re-engages follow mode.
+  scroll.scrollTop = 1080;
+  fireEvent.scroll(scroll);
+  expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+});
+
 test.each(["agy", "codex"] as const)(
   "edits and resends %s history and refreshes the selected task",
   async (provider) => {

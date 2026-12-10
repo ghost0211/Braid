@@ -2200,17 +2200,22 @@ export function ConversationView({
   const updateAfterResize = useCallback(() => {
     const element = scrollRef.current;
     if (!element || restoreRef.current || jumpFrame.current !== null) return;
-    const distance =
-      element.scrollHeight - element.scrollTop - element.clientHeight;
     if (
       !followingRef.current &&
       element.clientHeight > 0 &&
-      distance <= FOLLOW_THRESHOLD_PX
+      element.scrollHeight <= element.clientHeight
     ) {
       followingRef.current = true;
       unseenBaseRef.current = transcript?.lastSeq ?? 0;
       setFollowing(true);
       setJumpedTurn(null);
+      if (activeTaskId)
+        taskScrollPositions.set(activeTaskId, {
+          top: element.scrollTop,
+          following: true,
+          atSeq: transcript?.lastSeq ?? 0,
+        });
+      return;
     }
     if (followingRef.current) {
       element.scrollTop = element.scrollHeight;
@@ -2256,34 +2261,42 @@ export function ConversationView({
     const element = scrollRef.current;
     if (!element || jumpFrame.current !== null) return;
     const scrollTop = element.scrollTop;
-    const moved = Math.abs(scrollTop - lastScrollTopRef.current) > 0.5;
+    const delta = scrollTop - lastScrollTopRef.current;
+    const moved = Math.abs(delta) > 0.5;
     lastScrollTopRef.current = scrollTop;
     if (moved) setJumpedTurn(null);
     const distance = element.scrollHeight - scrollTop - element.clientHeight;
-    const atBottom = distance <= FOLLOW_THRESHOLD_PX;
     if (followingRef.current && !moved) {
       // Content grew while the user was already at the bottom. Keep following
       // instead of treating the increased scrollHeight as a manual scroll-up.
       return;
     }
-    if (atBottom === followingRef.current) {
+    let nextFollowing = followingRef.current;
+    if (delta < -1 && distance > 4) {
+      nextFollowing = false;
+    } else if (delta >= 0 && distance <= FOLLOW_THRESHOLD_PX) {
+      nextFollowing = true;
+    } else if (distance > FOLLOW_THRESHOLD_PX) {
+      nextFollowing = false;
+    }
+    if (nextFollowing === followingRef.current) {
       if (task?.id) {
         taskScrollPositions.set(task.id, {
           top: scrollTop,
-          following: atBottom,
+          following: nextFollowing,
           atSeq: unseenBaseRef.current,
         });
       }
       return;
     }
-    followingRef.current = atBottom;
-    setFollowing(atBottom);
+    followingRef.current = nextFollowing;
+    setFollowing(nextFollowing);
     unseenBaseRef.current = transcript?.lastSeq ?? 0;
     setUnseen(0);
     if (task?.id) {
       taskScrollPositions.set(task.id, {
         top: scrollTop,
-        following: atBottom,
+        following: nextFollowing,
         atSeq: unseenBaseRef.current,
       });
     }
