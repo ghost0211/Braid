@@ -13,6 +13,8 @@ pub type TurnId = String;
 pub type ItemId = String;
 /// Identifier of an open terminal within Braid.
 pub type TerminalId = String;
+/// Unique multi-agent comparison identifier.
+pub type ComparisonId = String;
 
 /// Detected provider and its capabilities.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

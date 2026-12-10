@@ -476,7 +476,7 @@ async fn migrates_version_one_and_reopens_with_pragmas() -> Result<()> {
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    7
+                    8
                 );
                 assert_eq!(
                     db.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))?,
@@ -549,7 +549,7 @@ async fn migration_0007_preserves_existing_tasks_and_round_trips_parent() -> Res
         .run(|db| {
             assert_eq!(
                 db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?,
-                7
+                8
             );
             let count: u32 = db.query_row(
                 "SELECT count(*) FROM pragma_table_info('tasks') WHERE name = 'parent_json'",
@@ -607,7 +607,7 @@ async fn rejects_newer_schema_without_migrating() -> Result<()> {
         Store::open_in(directory.path()).await,
         Err(StoreError::FutureSchema {
             current: 99,
-            supported: 7
+            supported: 8
         })
     ));
     assert_eq!(
@@ -658,7 +658,7 @@ async fn migrates_version_four_local_and_ssh_workspaces_idempotently() -> Result
             .run(|db| {
                 assert_eq!(
                     db.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))?,
-                    7
+                    8
                 );
                 Ok(())
             })

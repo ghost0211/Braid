@@ -1,4 +1,5 @@
 import type {
+  Comparison,
   ExternalSessionInfo,
   FileDiff,
   FileDiffSummary,
@@ -47,6 +48,7 @@ export interface SeedState {
   tasks: Task[];
   eventsByTask: Record<string, TaskEventEnvelope[]>;
   diffsByTask: Record<string, TaskDiffStore>;
+  comparisons: Comparison[];
   pendingApprovals: PendingApproval[];
   settings: Settings;
 }
@@ -727,6 +729,66 @@ export function createSeedState(): SeedState {
       updatedAt: BASE_TS + 150_000,
       lastEventSeq: 2,
     },
+    {
+      id: "task-cmp-agy",
+      workspaceId: "ws-braid",
+      title: "为登录流程补充 OTP 双因素校验 · Antigravity (agy)",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\cmp-otp-agy",
+      worktree: {
+        path: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\cmp-otp-agy",
+        branch: "braid/cmp-otp-agy",
+        baseBranch: "main",
+        baseCommit: "a1b2c3d4",
+      },
+      providerSessionId: "agy-session-cmp-1",
+      diffStats: {
+        files: toolHeavySummary.length || 2,
+        additions: toolHeavyAdditions || 42,
+        deletions: toolHeavyDeletions || 1,
+      },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 560_000,
+      updatedAt: BASE_TS + 595_000,
+      lastEventSeq: 6,
+    },
+    {
+      id: "task-cmp-codex",
+      workspaceId: "ws-braid",
+      title: "为登录流程补充 OTP 双因素校验 · Codex",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\cmp-otp-codex",
+      worktree: {
+        path: "C:\\Users\\demo\\AppData\\Local\\Braid\\worktrees\\Braid-9a4b2c1d\\cmp-otp-codex",
+        branch: "braid/cmp-otp-codex",
+        baseBranch: "main",
+        baseCommit: "a1b2c3d4",
+      },
+      providerSessionId: "codex-session-cmp-2",
+      diffStats: {
+        files: 2,
+        additions: 31,
+        deletions: 4,
+      },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 560_000,
+      updatedAt: BASE_TS + 598_000,
+      lastEventSeq: 6,
+    },
   ];
 
   const eventsByTask: Record<string, TaskEventEnvelope[]> = {
@@ -1064,6 +1126,180 @@ export function createSeedState(): SeedState {
         },
       },
     ],
+    "task-cmp-agy": [
+      {
+        taskId: "task-cmp-agy",
+        seq: 1,
+        ts: BASE_TS + 561_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-cmp-agy-1",
+          content: [
+            {
+              text: {
+                text: "为登录流程补充 OTP 双因素校验，要求防时序攻击、覆盖过期场景并补充单元测试。",
+              },
+            },
+          ],
+        },
+      },
+      {
+        taskId: "task-cmp-agy",
+        seq: 2,
+        ts: BASE_TS + 565_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "reasoningDelta",
+          itemId: "cmp-agy-thought-1",
+          text: "先检查 `src/auth/login.ts` 与 `src/auth/types.ts`，将 OTP 校验逻辑抽离为独立模块 `src/auth/otp.ts`，采用常量时间比较并支持注入 `now` 便于单测。",
+        },
+      },
+      {
+        taskId: "task-cmp-agy",
+        seq: 3,
+        ts: BASE_TS + 572_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "toolCallStarted",
+          itemId: "cmp-agy-tool-1",
+          kind: "edit",
+          title: "编辑 src/auth/otp.ts 与 src/auth/login.ts",
+          input: { files: ["src/auth/otp.ts", "src/auth/login.ts"] },
+          locations: [{ path: "src/auth/otp.ts", line: 1 }],
+        },
+      },
+      {
+        taskId: "task-cmp-agy",
+        seq: 4,
+        ts: BASE_TS + 578_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "toolCallUpdated",
+          itemId: "cmp-agy-tool-1",
+          status: "completed",
+          title: "已更新 3 个文件并通过 vitest",
+          output: {
+            terminal: {
+              output: "✓ tests/login.spec.ts (4 tests) 28ms",
+              exitCode: 0,
+            },
+          },
+          locations: null,
+        },
+      },
+      {
+        taskId: "task-cmp-agy",
+        seq: 5,
+        ts: BASE_TS + 590_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "messageDelta",
+          itemId: "cmp-agy-msg-1",
+          text: "### 方案一：独立模块化 OTP 校验\n\n已完成以下改动：\n1. **新增 `src/auth/otp.ts`**：实现 `verifyOtp(challenge, code, now)`，使用定长异或比较避免时序侧信道，并统一校验过期窗口。\n2. **更新 `src/auth/login.ts`**：在密码校验通过且 `user.otpEnabled` 时执行 OTP 校验，失败返回 `invalid_otp`。\n3. **补充 `tests/login.spec.ts`**：覆盖有效验证码、错误码、过期码与未开启 OTP 账号 4 个场景。",
+        },
+      },
+      {
+        taskId: "task-cmp-agy",
+        seq: 6,
+        ts: BASE_TS + 595_000,
+        turnId: "turn-cmp-agy-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-cmp-agy-1",
+          stopReason: "endTurn",
+          usage: { input: 24180, output: 618, cached: 12400, reasoning: 210 },
+          durationMs: 7850,
+        },
+      },
+    ],
+    "task-cmp-codex": [
+      {
+        taskId: "task-cmp-codex",
+        seq: 1,
+        ts: BASE_TS + 561_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-cmp-codex-1",
+          content: [
+            {
+              text: {
+                text: "为登录流程补充 OTP 双因素校验，要求防时序攻击、覆盖过期场景并补充单元测试。",
+              },
+            },
+          ],
+        },
+      },
+      {
+        taskId: "task-cmp-codex",
+        seq: 2,
+        ts: BASE_TS + 566_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "reasoningDelta",
+          itemId: "cmp-codex-thought-1",
+          text: "分析现有 `login.ts` 接口：除了常量时间比对，还应对 6 位数字格式做前置正则校验并增加尝试次数防爆破保护。",
+        },
+      },
+      {
+        taskId: "task-cmp-codex",
+        seq: 3,
+        ts: BASE_TS + 576_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "toolCallStarted",
+          itemId: "cmp-codex-tool-1",
+          kind: "execute",
+          title: "pnpm test tests/login.spec.ts",
+          input: { command: "pnpm test tests/login.spec.ts" },
+          locations: [{ path: "src/auth/login.ts", line: 12 }],
+        },
+      },
+      {
+        taskId: "task-cmp-codex",
+        seq: 4,
+        ts: BASE_TS + 584_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "toolCallUpdated",
+          itemId: "cmp-codex-tool-1",
+          status: "completed",
+          title: "pnpm test tests/login.spec.ts",
+          output: {
+            terminal: {
+              output: "PASS tests/login.spec.ts (5 passed)",
+              exitCode: 0,
+            },
+          },
+          locations: null,
+        },
+      },
+      {
+        taskId: "task-cmp-codex",
+        seq: 5,
+        ts: BASE_TS + 593_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "messageDelta",
+          itemId: "cmp-codex-msg-1",
+          text: "### 方案二：防爆破 + 常量时间 OTP 校验\n\n采用更紧凑的改动面（仅改 2 个文件）：\n- **`src/auth/otp.ts`**：基于 `crypto.timingSafeEqual` 封装 `verifyOtpChallenge`，同时校验 6 位数字格式与 `expiresAt > now`。\n- **`src/auth/login.ts`**：引入单账号失败计数阈值保护，避免同一挑战码被暴力枚举，保持原有 `LoginResult` 返回契约不变。",
+        },
+      },
+      {
+        taskId: "task-cmp-codex",
+        seq: 6,
+        ts: BASE_TS + 598_000,
+        turnId: "turn-cmp-codex-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-cmp-codex-1",
+          stopReason: "endTurn",
+          usage: { input: 19840, output: 540, cached: 9200, reasoning: 310 },
+          durationMs: 6920,
+        },
+      },
+    ],
   };
 
   const diffsByTask: Record<string, TaskDiffStore> = {};
@@ -1078,7 +1314,175 @@ export function createSeedState(): SeedState {
         },
       },
     };
+    diffsByTask["task-cmp-agy"] = {
+      summaries: structuredClone(toolHeavyDiff.summaries),
+      files: structuredClone(toolHeavyDiff.files),
+      byTurn: {
+        "turn-cmp-agy-1": {
+          summaries: structuredClone(toolHeavyDiff.summaries),
+          files: structuredClone(toolHeavyDiff.files),
+        },
+      },
+    };
   }
+  const codexOtpNew = [
+    'import { timingSafeEqual } from "node:crypto";',
+    "",
+    "export interface OtpChallenge {",
+    "  userId: string;",
+    "  code: string;",
+    "  expiresAt: number;",
+    "}",
+    "",
+    "export function verifyOtpChallenge(",
+    "  challenge: OtpChallenge | null,",
+    "  submitted: string | undefined,",
+    "  now = Date.now(),",
+    "): boolean {",
+    "  if (!challenge || !submitted || challenge.expiresAt <= now) return false;",
+    "  if (!/^\\d{6}$/.test(submitted)) return false;",
+    "  const a = Buffer.from(challenge.code, \"utf8\");",
+    "  const b = Buffer.from(submitted, \"utf8\");",
+    "  return a.length === b.length && timingSafeEqual(a, b);",
+    "}",
+    "",
+  ].join("\n");
+  const codexLoginOld = [
+    'import { verifyPassword } from "./password";',
+    'import type { LoginRequest, LoginResult } from "./types";',
+    "",
+    "export async function login(req: LoginRequest): Promise<LoginResult> {",
+    "  const user = await verifyPassword(req.username, req.password);",
+    '  if (!user) return { ok: false, reason: "invalid_credentials" };',
+    "  return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+    "}",
+    "",
+  ].join("\n");
+  const codexLoginNew = [
+    'import { verifyOtpChallenge } from "./otp";',
+    'import { verifyPassword } from "./password";',
+    'import type { LoginRequest, LoginResult } from "./types";',
+    "",
+    "const failedOtpAttempts = new Map<string, number>();",
+    "const MAX_OTP_ATTEMPTS = 5;",
+    "",
+    "export async function login(req: LoginRequest): Promise<LoginResult> {",
+    "  const user = await verifyPassword(req.username, req.password);",
+    '  if (!user) return { ok: false, reason: "invalid_credentials" };',
+    "  if (user.otpEnabled) {",
+    "    const tries = failedOtpAttempts.get(user.id) ?? 0;",
+    "    if (tries >= MAX_OTP_ATTEMPTS || !verifyOtpChallenge(user.activeOtp, req.otpCode)) {",
+    "      failedOtpAttempts.set(user.id, tries + 1);",
+    '      return { ok: false, reason: "invalid_otp" };',
+    "    }",
+    "    failedOtpAttempts.delete(user.id);",
+    "  }",
+    "  return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+    "}",
+    "",
+  ].join("\n");
+  const codexCompareDiffs: TaskDiffStore = {
+    summaries: [
+      {
+        path: "src/auth/otp.ts",
+        change: "added",
+        additions: 19,
+        deletions: 0,
+        binary: false,
+      },
+      {
+        path: "src/auth/login.ts",
+        change: "modified",
+        additions: 12,
+        deletions: 4,
+        binary: false,
+      },
+    ],
+    files: {
+      "src/auth/otp.ts": {
+        path: "src/auth/otp.ts",
+        oldText: null,
+        newText: codexOtpNew,
+        unified: [
+          "--- /dev/null",
+          "+++ b/src/auth/otp.ts",
+          "@@ -0,0 +1,19 @@",
+          ...codexOtpNew
+            .trimEnd()
+            .split("\n")
+            .map((line) => `+${line}`),
+          "",
+        ].join("\n"),
+        binary: false,
+      },
+      "src/auth/login.ts": {
+        path: "src/auth/login.ts",
+        oldText: codexLoginOld,
+        newText: codexLoginNew,
+        unified: [
+          "--- a/src/auth/login.ts",
+          "+++ b/src/auth/login.ts",
+          "@@ -1,8 +1,20 @@",
+          '+import { verifyOtpChallenge } from "./otp";',
+          ' import { verifyPassword } from "./password";',
+          ' import type { LoginRequest, LoginResult } from "./types";',
+          " ",
+          "+const failedOtpAttempts = new Map<string, number>();",
+          "+const MAX_OTP_ATTEMPTS = 5;",
+          "+",
+          " export async function login(req: LoginRequest): Promise<LoginResult> {",
+          "   const user = await verifyPassword(req.username, req.password);",
+          '   if (!user) return { ok: false, reason: "invalid_credentials" };',
+          "+  if (user.otpEnabled) {",
+          "+    const tries = failedOtpAttempts.get(user.id) ?? 0;",
+          "+    if (tries >= MAX_OTP_ATTEMPTS || !verifyOtpChallenge(user.activeOtp, req.otpCode)) {",
+          "+      failedOtpAttempts.set(user.id, tries + 1);",
+          '+      return { ok: false, reason: "invalid_otp" };',
+          "+    }",
+          "+    failedOtpAttempts.delete(user.id);",
+          "+  }",
+          "   return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+          " }",
+          "",
+        ].join("\n"),
+        binary: false,
+      },
+    },
+    byTurn: {},
+  };
+  codexCompareDiffs.byTurn["turn-cmp-codex-1"] = {
+    summaries: structuredClone(codexCompareDiffs.summaries),
+    files: structuredClone(codexCompareDiffs.files),
+  };
+  diffsByTask["task-cmp-codex"] = codexCompareDiffs;
+
+  const comparisons: Comparison[] = [
+    {
+      id: "cmp-demo-otp",
+      workspaceId: "ws-braid",
+      title: "为登录流程补充 OTP 双因素校验",
+      promptPreview:
+        "为登录流程补充 OTP 双因素校验，要求防时序攻击、覆盖过期场景并补充单元测试。",
+      baseBranch: "main",
+      useWorktree: true,
+      status: "active",
+      winnerTaskId: null,
+      entries: [
+        {
+          taskId: "task-cmp-agy",
+          position: 0,
+          label: "Antigravity (agy)",
+        },
+        {
+          taskId: "task-cmp-codex",
+          position: 1,
+          label: "Codex",
+        },
+      ],
+      createdAt: BASE_TS + 560_000,
+      updatedAt: BASE_TS + 598_000,
+    },
+  ];
   if (cjkDiff) {
     diffsByTask["task-archived"] = {
       summaries: structuredClone(cjkDiff.summaries),
@@ -1230,6 +1634,7 @@ export function createSeedState(): SeedState {
     tasks,
     eventsByTask,
     diffsByTask,
+    comparisons,
     pendingApprovals,
     settings,
   };

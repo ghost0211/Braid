@@ -1,5 +1,6 @@
 //! Async repositories for Braid's local SQLite database.
 
+mod comparisons;
 mod db;
 mod events;
 pub mod paths;
@@ -19,6 +20,7 @@ use rusqlite::{Row, types::Type};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+pub use comparisons::Comparisons;
 use db::Database;
 pub use events::{EventInput, Events};
 pub use paths::DataPaths;
@@ -137,6 +139,11 @@ impl Store {
     /// Accesses persisted scheduled tasks and execution runs.
     pub fn schedules(&self) -> Schedules<'_> {
         Schedules(&self.db)
+    }
+
+    /// Accesses persisted multi-agent comparisons.
+    pub fn comparisons(&self) -> Comparisons<'_> {
+        Comparisons(&self.db)
     }
 }
 

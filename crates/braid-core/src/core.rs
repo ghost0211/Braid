@@ -8,13 +8,15 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    AttachmentImageData, ContentBlock, CreateScheduleInput, CreateTaskInput, EditAndResendInput,
-    Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget, FileReadResult,
-    GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput, ImportExternalSessionInput,
-    MergeStrategy, ModelInfo, PendingApproval, ProviderInfo, ProviderStatus, ProviderUpdateInfo,
-    ProviderUpdateResult, ProviderUsage, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand,
-    Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId,
-    UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, Comparison, ContentBlock,
+    CreateComparisonInput, CreateScheduleInput, CreateTaskInput, DiscardComparisonInput,
+    EditAndResendInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget,
+    FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
+    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
+    ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, ScheduledTask,
+    ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId,
+    TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
+    WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -23,6 +25,7 @@ use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
 use crate::approval::ApprovalBroker;
+use crate::compare::CompareService;
 use crate::diff::DiffService;
 use crate::error::{BraidError, Result};
 use crate::event_bus::{
@@ -52,6 +55,7 @@ pub struct BraidCore {
     lifecycle: Arc<SessionLifecycle>,
     scheduler: Arc<TaskScheduler>,
     schedules: Arc<ScheduleRunner>,
+    comparisons: Arc<CompareService>,
     live_sessions: SessionMap,
     provider_updates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     bg_shutdown_tx: watch::Sender<bool>,
@@ -224,6 +228,13 @@ impl BraidCore {
             Arc::clone(&sessions),
             bg_shutdown_rx.clone(),
         ));
+        let comparisons = Arc::new(CompareService::new(
+            store.clone(),
+            git.clone(),
+            Arc::clone(&registry),
+            Arc::clone(&sessions),
+            Arc::clone(&worktrees),
+        ));
 
         let mut bg_handles = Vec::with_capacity(4);
 
@@ -335,6 +346,7 @@ impl BraidCore {
             lifecycle,
             scheduler,
             schedules,
+            comparisons,
             live_sessions,
             provider_updates: Mutex::new(HashMap::new()),
             bg_shutdown_tx,
@@ -1209,6 +1221,50 @@ impl BraidCore {
     /// Executes one deterministic due-schedule scan pass at the given UTC millisecond timestamp.
     pub async fn schedule_tick_at(&self, now_ms: i64) -> Result<usize> {
         self.schedules.tick_once(now_ms).await
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Agent Comparisons (IPC v1.17 — WP-75)
+    // -------------------------------------------------------------------------
+
+    /// Lists all persisted multi-agent comparisons ordered by most recently updated first.
+    pub async fn compare_list(&self) -> Result<Vec<Comparison>> {
+        self.comparisons.list().await
+    }
+
+    /// Loads a single multi-agent comparison by ID.
+    pub async fn compare_get(&self, comparison_id: &str) -> Result<Comparison> {
+        self.comparisons.get(comparison_id).await
+    }
+
+    /// Creates and starts a 2..=4 candidate multi-agent comparison with atomic rollback on failure.
+    pub async fn compare_create(&self, input: CreateComparisonInput) -> Result<Comparison> {
+        self.comparisons.create(input).await
+    }
+
+    /// Safely merges the winning candidate first, then cleans up worktrees and archives losers.
+    pub async fn compare_adopt(
+        &self,
+        input: AdoptComparisonInput,
+    ) -> Result<AdoptComparisonResult> {
+        self.comparisons.adopt(input).await
+    }
+
+    /// Stops and cleans up all candidates of a comparison and marks it as discarded.
+    pub async fn compare_discard(
+        &self,
+        input: DiscardComparisonInput,
+    ) -> Result<AdoptComparisonResult> {
+        self.comparisons.discard(input).await
+    }
+
+    /// Deletes a comparison record and optionally deletes its associated candidate tasks.
+    pub async fn compare_delete(
+        &self,
+        comparison_id: &str,
+        delete_tasks: Option<bool>,
+    ) -> Result<()> {
+        self.comparisons.delete(comparison_id, delete_tasks).await
     }
 }
 
