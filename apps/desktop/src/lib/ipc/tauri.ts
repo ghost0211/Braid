@@ -192,6 +192,11 @@ export const tauriApi: BraidApi = {
   customAcpProviderSave: (config) =>
     invoke("custom_acp_provider_save", { config }),
   customAcpProviderDelete: (id) => invoke("custom_acp_provider_delete", { id }),
+  usageAnalytics: (query) => invoke("usage_analytics", { query }),
+  usageSubscriptionList: () => invoke("usage_subscription_list"),
+  usageSubscriptionSave: (subscription) =>
+    invoke("usage_subscription_save", { subscription }),
+  usageSubscriptionDelete: (id) => invoke("usage_subscription_delete", { id }),
 };
 
 interface TauriDebugWindow extends Window {

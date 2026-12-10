@@ -243,4 +243,14 @@ export interface BraidApi {
     config: import("@braid/protocol-ts").CustomAcpProviderConfig,
   ): Promise<import("@braid/protocol-ts").CustomAcpProviderConfig>;
   customAcpProviderDelete(id: string): Promise<void>;
+  usageAnalytics(
+    query: import("@braid/protocol-ts").UsageAnalyticsQuery,
+  ): Promise<import("@braid/protocol-ts").UsageAnalyticsReport>;
+  usageSubscriptionList(): Promise<
+    import("@braid/protocol-ts").UsageSubscription[]
+  >;
+  usageSubscriptionSave(
+    subscription: import("@braid/protocol-ts").UsageSubscription,
+  ): Promise<import("@braid/protocol-ts").UsageSubscription>;
+  usageSubscriptionDelete(id: string): Promise<void>;
 }

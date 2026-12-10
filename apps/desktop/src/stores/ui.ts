@@ -19,6 +19,7 @@ export type View =
   | "board"
   | "compare"
   | "schedules"
+  | "usage"
   | "review"
   | "settings"
   | "onboarding";
@@ -230,6 +231,7 @@ interface UiState {
   selectComparison: (comparisonId: string | null) => void;
   clearCompareDraftPrefill: () => void;
   openSchedules: (scheduleId?: string | null) => void;
+  openUsage: () => void;
   selectSchedule: (scheduleId: string | null) => void;
   openCreateScheduleDialog: (initial?: ScheduleDialogInitial | null) => void;
   openEditScheduleDialog: (schedule: ScheduledTask) => void;
@@ -445,6 +447,16 @@ export const useUiStore = create<UiState>((set, get) => {
         sidebarMobileOpen: false,
         ...pushNavSnapshot(state, {
           view: "schedules",
+          selectedTaskId: state.selectedTaskId,
+          newTaskWorkspaceId: state.newTaskWorkspaceId,
+        }),
+      })),
+    openUsage: () =>
+      set((state) => ({
+        view: "usage",
+        sidebarMobileOpen: false,
+        ...pushNavSnapshot(state, {
+          view: "usage",
           selectedTaskId: state.selectedTaskId,
           newTaskWorkspaceId: state.newTaskWorkspaceId,
         }),
