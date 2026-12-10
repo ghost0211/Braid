@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ApprovalPolicy, ContentBlock, Effort, FileChangeKind, PermissionOption, ProviderId,
-    ProviderInfo, ProviderUpdateStatus, TaskId, TaskStatus, WorkspaceId,
+    ApprovalPolicy, ComparisonId, ContentBlock, Effort, FileChangeKind, PermissionOption,
+    ProviderId, ProviderInfo, ProviderUpdateStatus, TaskId, TaskStatus, WorkspaceId,
 };
 
 /// Latest version check for a registered agent.
@@ -835,4 +835,234 @@ pub struct EditAndResendInput {
     pub content: Vec<ContentBlock>,
     #[serde(default)]
     pub revert_files: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Lifecycle state of a multi-agent comparison.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ComparisonStatus {
+    #[default]
+    Active,
+    Adopted,
+    Discarded,
+}
+
+/// One candidate slot linked to a task inside a multi-agent comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ComparisonEntry {
+    pub task_id: TaskId,
+    pub position: u32,
+    pub label: String,
+}
+
+/// Persisted multi-agent comparison grouping 2..=4 candidate tasks launched from the same prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Comparison {
+    pub id: ComparisonId,
+    pub workspace_id: WorkspaceId,
+    pub title: String,
+    pub prompt_preview: String,
+    pub base_branch: Option<String>,
+    pub use_worktree: bool,
+    pub status: ComparisonStatus,
+    pub winner_task_id: Option<TaskId>,
+    pub entries: Vec<ComparisonEntry>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Candidate agent specification inside [`CreateComparisonInput`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareCandidateInput {
+    pub provider: ProviderId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effort: Option<Effort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub label: Option<String>,
+}
+
+/// Parameters for creating and launching a multi-agent comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateComparisonInput {
+    pub workspace_id: WorkspaceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    pub approval_policy: ApprovalPolicy,
+    pub use_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub base_branch: Option<String>,
+    pub initial_prompt: Vec<ContentBlock>,
+    pub candidates: Vec<CompareCandidateInput>,
+}
+
+/// Parameters for adopting one candidate task as the comparison winner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptComparisonInput {
+    pub comparison_id: ComparisonId,
+    pub winner_task_id: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub merge_strategy: Option<MergeStrategy>,
+    #[serde(default = "default_true")]
+    pub cleanup_winner_worktree: bool,
+    #[serde(default = "default_true")]
+    pub discard_losers: bool,
+    #[serde(default = "default_true")]
+    pub archive_losers: bool,
+}
+
+/// Outcome of adopting a winner or discarding all candidates in a comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptComparisonResult {
+    pub comparison: Comparison,
+    pub warnings: Vec<String>,
+}
+
+/// Parameters for discarding all candidates of an active comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardComparisonInput {
+    pub comparison_id: ComparisonId,
+    #[serde(default = "default_true")]
+    pub archive_tasks: bool,
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn comparison_roundtrips_camel_case_wire_format() {
+        let comparison = Comparison {
+            id: "cmp-1".into(),
+            workspace_id: "ws-1".into(),
+            title: "优化缓存策略".into(),
+            prompt_preview: "请分别给出两种并发安全的缓存失效实现".into(),
+            base_branch: Some("main".into()),
+            use_worktree: true,
+            status: ComparisonStatus::Active,
+            winner_task_id: None,
+            entries: vec![
+                ComparisonEntry {
+                    task_id: "task-1".into(),
+                    position: 0,
+                    label: "Antigravity (agy)".into(),
+                },
+                ComparisonEntry {
+                    task_id: "task-2".into(),
+                    position: 1,
+                    label: "Codex".into(),
+                },
+            ],
+            created_at: 1_730_000_000_000,
+            updated_at: 1_730_000_001_000,
+        };
+
+        let value = serde_json::to_value(&comparison).unwrap();
+        assert_eq!(value["workspaceId"], "ws-1");
+        assert_eq!(
+            value["promptPreview"],
+            "请分别给出两种并发安全的缓存失效实现"
+        );
+        assert_eq!(value["baseBranch"], "main");
+        assert_eq!(value["useWorktree"], true);
+        assert_eq!(value["status"], "active");
+        assert_eq!(value["winnerTaskId"], serde_json::Value::Null);
+        assert_eq!(value["entries"][0]["taskId"], "task-1");
+
+        let decoded: Comparison = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, comparison);
+
+        let adopted = AdoptComparisonResult {
+            comparison: Comparison {
+                status: ComparisonStatus::Adopted,
+                winner_task_id: Some("task-2".into()),
+                ..comparison
+            },
+            warnings: vec!["清理落选 worktree 时跳过已删除目录".into()],
+        };
+        let encoded = serde_json::to_string(&adopted).unwrap();
+        let roundtripped: AdoptComparisonResult = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(roundtripped, adopted);
+    }
+
+    #[test]
+    fn create_adopt_and_discard_inputs_respect_defaults_and_optional_fields() {
+        let create_wire = json!({
+            "workspaceId": "ws-1",
+            "approvalPolicy": "ask",
+            "useWorktree": true,
+            "initialPrompt": [{"text": {"text": "重构调度器"}}],
+            "candidates": [
+                {"provider": "agy", "model": "gemini-4-neon", "effort": "high"},
+                {"provider": "codex"}
+            ]
+        });
+        let create_input: CreateComparisonInput = serde_json::from_value(create_wire).unwrap();
+        assert_eq!(create_input.title, None);
+        assert_eq!(create_input.base_branch, None);
+        assert_eq!(create_input.candidates.len(), 2);
+        assert_eq!(create_input.candidates[0].effort, Some(Effort::High));
+        assert_eq!(create_input.candidates[1].model, None);
+        assert_eq!(
+            serde_json::from_value::<CreateComparisonInput>(
+                serde_json::to_value(&create_input).unwrap()
+            )
+            .unwrap(),
+            create_input
+        );
+
+        let adopt_minimal = json!({
+            "comparisonId": "cmp-1",
+            "winnerTaskId": "task-1"
+        });
+        let adopt: AdoptComparisonInput = serde_json::from_value(adopt_minimal).unwrap();
+        assert_eq!(adopt.merge_strategy, None);
+        assert!(adopt.cleanup_winner_worktree);
+        assert!(adopt.discard_losers);
+        assert!(adopt.archive_losers);
+
+        let adopt_custom = AdoptComparisonInput {
+            comparison_id: "cmp-1".into(),
+            winner_task_id: "task-2".into(),
+            merge_strategy: Some(MergeStrategy::Squash),
+            cleanup_winner_worktree: false,
+            discard_losers: false,
+            archive_losers: true,
+        };
+        assert_eq!(
+            serde_json::from_value::<AdoptComparisonInput>(
+                serde_json::to_value(&adopt_custom).unwrap()
+            )
+            .unwrap(),
+            adopt_custom
+        );
+
+        let discard_minimal = json!({
+            "comparisonId": "cmp-1"
+        });
+        let discard: DiscardComparisonInput = serde_json::from_value(discard_minimal).unwrap();
+        assert!(discard.archive_tasks);
+    }
 }

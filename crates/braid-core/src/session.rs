@@ -1694,6 +1694,52 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Forcefully stops any prepared, queued, or live provider session so a worktree can be
+    /// cleanly discarded (especially on Windows where live child processes hold directory handles).
+    pub(crate) async fn force_stop_for_cleanup(&self, task_id: &str) -> Result<Task> {
+        let _ = self.mark_prepared_cancelled(task_id);
+        let task_lock = self.task_lock(task_id);
+        let _guard = task_lock.lock().await;
+
+        let task = self.get_task(task_id).await?;
+        self.prepared_starts.lock().remove(task_id);
+        self.scheduler.remove_task(task_id);
+        self.approvals.clear_task_pending(task_id);
+        self.event_bus.clear_active_turn(task_id);
+
+        let old_session = self.sessions.write().remove(task_id);
+        if let Some(session) = old_session {
+            let _ = session.cancel().await;
+            if let Err(err) = session.shutdown().await {
+                warn!(
+                    task_id = %task_id,
+                    error = %err,
+                    "Failed to shut down provider session during comparison cleanup"
+                );
+            }
+        }
+
+        if task_is_active(&task.status) {
+            let updated = self
+                .store
+                .tasks()
+                .update_runtime(
+                    task_id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::Cancelled),
+                        unread: Some(false),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_store_error)?;
+            self.event_bus.broadcast_task_updated(updated.clone());
+            return Ok(updated);
+        }
+
+        Ok(task)
+    }
+
     /// Switches the active model for a task.
     pub async fn set_model(&self, task_id: &str, model: &str) -> Result<()> {
         let task_lock = self.task_lock(task_id);

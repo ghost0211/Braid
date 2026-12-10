@@ -787,4 +787,92 @@ describe("createMockApi", () => {
       (await api.providerConfigGet("ssh:remote-1:codex")).disabledModels,
     ).toEqual(["gpt-5.2-codex"]);
   });
+
+  test("supports seeded and dynamic multi-agent comparisons (create, adopt, discard, delete)", async () => {
+    const api = createMockApi({ speed: 1000 });
+
+    // Pre-seeded demo comparison exists out of the box.
+    const initial = await api.compareList();
+    expect(initial.some((item) => item.id === "cmp-demo-otp")).toBe(true);
+    const seeded = await api.compareGet("cmp-demo-otp");
+    expect(seeded.entries).toHaveLength(2);
+    expect(seeded.status).toBe("active");
+
+    // Validation rejects < 2 or > 4 candidates.
+    await expect(
+      api.compareCreate({
+        workspaceId: "ws-braid",
+        approvalPolicy: "ask",
+        useWorktree: true,
+        initialPrompt: [{ text: { text: "测试单候选" } }],
+        candidates: [{ provider: "agy" }],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Create 2-candidate comparison with shared base branch and isolated worktrees.
+    const created = await api.compareCreate({
+      workspaceId: "ws-braid",
+      title: "重构缓存层",
+      approvalPolicy: "ask",
+      useWorktree: true,
+      baseBranch: "main",
+      initialPrompt: [{ text: { text: "请实现线程安全的 LRU 缓存" } }],
+      candidates: [
+        { provider: "agy", model: "gemini-4-neon", effort: "high" },
+        { provider: "codex", model: "gpt-5.3-codex", effort: "medium" },
+      ],
+    });
+    expect(created.entries).toHaveLength(2);
+    expect(created.baseBranch).toBe("main");
+    expect(created.status).toBe("active");
+
+    // Wait for both candidate tasks to reach idle.
+    await Promise.all(
+      created.entries.map((entry) =>
+        waitForEvent(
+          api,
+          entry.taskId,
+          (env) => env.event.type === "turnCompleted",
+        ),
+      ),
+    );
+
+    const winnerId = created.entries[0].taskId;
+    const loserId = created.entries[1].taskId;
+    const adopted = await api.compareAdopt({
+      comparisonId: created.id,
+      winnerTaskId: winnerId,
+      mergeStrategy: "noFf",
+      cleanupWinnerWorktree: true,
+      discardLosers: true,
+      archiveLosers: true,
+    });
+    expect(adopted.comparison.status).toBe("adopted");
+    expect(adopted.comparison.winnerTaskId).toBe(winnerId);
+    expect(adopted.warnings).toEqual([]);
+    expect((await api.taskGet(winnerId)).worktree).toBeNull();
+    expect((await api.taskGet(loserId)).worktree).toBeNull();
+    expect((await api.taskGet(loserId)).archived).toBe(true);
+
+    // Discard seeded comparison.
+    const discarded = await api.compareDiscard({
+      comparisonId: "cmp-demo-otp",
+      archiveTasks: true,
+    });
+    expect(discarded.comparison.status).toBe("discarded");
+    for (const entry of discarded.comparison.entries) {
+      const task = await api.taskGet(entry.taskId);
+      expect(task.worktree).toBeNull();
+      expect(task.archived).toBe(true);
+    }
+
+    // Delete comparison along with its tasks.
+    await api.compareDelete(created.id, true);
+    await expect(api.compareGet(created.id)).rejects.toMatchObject({
+      code: "not_found",
+    });
+    await expect(api.taskGet(winnerId)).rejects.toMatchObject({
+      code: "not_found",
+    });
+  });
 });

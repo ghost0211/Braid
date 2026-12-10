@@ -1,10 +1,16 @@
 import type {
+  AdoptComparisonInput,
+  AdoptComparisonResult,
   AttachmentImageData,
+  Comparison,
+  ComparisonId,
   ContentBlock,
+  CreateComparisonInput,
   CreateScheduleInput,
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
+  DiscardComparisonInput,
   EditAndResendInput,
   Effort,
   ExternalSessionInfo,
@@ -213,6 +219,16 @@ export interface BraidApi {
     scheduleId: string,
     limit?: number | null,
   ): Promise<ScheduledTaskRun[]>;
+
+  compareList(): Promise<Comparison[]>;
+  compareGet(comparisonId: ComparisonId): Promise<Comparison>;
+  compareCreate(input: CreateComparisonInput): Promise<Comparison>;
+  compareAdopt(input: AdoptComparisonInput): Promise<AdoptComparisonResult>;
+  compareDiscard(input: DiscardComparisonInput): Promise<AdoptComparisonResult>;
+  compareDelete(
+    comparisonId: ComparisonId,
+    deleteTasks?: boolean | null,
+  ): Promise<void>;
 
   onTaskEvent(callback: (payload: TaskEventEnvelope) => void): Unsubscribe;
   onTaskUpdated(callback: (payload: Task) => void): Unsubscribe;

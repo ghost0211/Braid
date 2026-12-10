@@ -173,3 +173,27 @@
 - 新建会话可沿用通用设置中选择的模型与思考档位。
 - `Settings` 末尾追加 `defaultModel: string | null` 和 `defaultEffort: Effort | null`。Rust 对应字段 `default_model` 与 `default_effort` 缺省反序列化为 `None`。SQLite 沿用已有按键存储。
 - 影响 WP-74 的 Rust 协议、生成的 TypeScript 类型、设置存储、Web mock、通用设置与新建会话页。
+
+## v1.17 · 2026-12-10 · WP-75（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加多 Agent 并排对比模式（Arena / Compare，对应 PRD `FR-HND-02`）的领域标识、DTO 与 6 个 IPC 命令，不修改任何既有类型、字段或存量表结构。
+
+- **动机**：支持将同一提示词一键并行发送给 2–4 个候选 Agent（Git 工作区下从同一基线提交各自创建独立 worktree 隔离运行），并排实时查看流式对话与代码改动，并安全采纳胜出方案（先合并后清理，冲突时零破坏）。
+- **新增类型别名与 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ComparisonId`（`string`）
+  - `ComparisonStatus`（`"active" | "adopted" | "discarded"`）
+  - `ComparisonEntry { taskId, position, label }`
+  - `Comparison { id, workspaceId, title, promptPreview, baseBranch, useWorktree, status, winnerTaskId, entries, createdAt, updatedAt }`
+  - `CompareCandidateInput { provider, model?, mode?, effort?, label? }`
+  - `CreateComparisonInput { workspaceId, title?, approvalPolicy, useWorktree, baseBranch?, initialPrompt, candidates }`
+  - `AdoptComparisonInput { comparisonId, winnerTaskId, mergeStrategy?, cleanupWinnerWorktree, discardLosers, archiveLosers }`（三个清理/归档布尔开关反序列化缺省均为 `true`）
+  - `AdoptComparisonResult { comparison, warnings }`
+  - `DiscardComparisonInput { comparisonId, archiveTasks }`（`archiveTasks` 反序列化缺省为 `true`）
+- **新增 IPC Commands**：
+  - `compare_list() -> Comparison[]`（TS：`compareList`）
+  - `compare_get(comparisonId: ComparisonId) -> Comparison`（TS：`compareGet`）
+  - `compare_create(input: CreateComparisonInput) -> Comparison`（TS：`compareCreate`）
+  - `compare_adopt(input: AdoptComparisonInput) -> AdoptComparisonResult`（TS：`compareAdopt`）
+  - `compare_discard(input: DiscardComparisonInput) -> AdoptComparisonResult`（TS：`compareDiscard`）
+  - `compare_delete(comparisonId: ComparisonId, deleteTasks?: boolean | null) -> ()`（TS：`compareDelete`）
+- **影响的工作包**：WP-75、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（新增迁移 `0008_comparisons.sql`）、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`、`mock/seed.ts`）。均为向后兼容追加。

@@ -1,21 +1,23 @@
 use std::{collections::BTreeMap, env, error::Error, fmt::Write as _, fs, io, path::Path};
 
 use braid_protocol::{
-    ApprovalPolicy, AttachmentImageData, BoardViewMode, ContentBlock, ConversationDensity,
+    AdoptComparisonInput, AdoptComparisonResult, ApprovalPolicy, AttachmentImageData,
+    BoardViewMode, CompareCandidateInput, Comparison, ComparisonEntry, ComparisonId,
+    ComparisonStatus, ContentBlock, ConversationDensity, CreateComparisonInput,
     CreateScheduleInput, CreateTaskInput, Density, DiagnosticsDirTarget, DiagnosticsPaths,
-    DiffStats, DiffViewMode, EditAndResendInput, Effort, ExternalSessionInfo, FileChangeKind,
-    FileDiff, FileDiffSummary, FileLocation, FileOpenTarget, FileReadResult, GitBranchList,
-    GitStatus, HandoffPreview, HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput,
-    ItemId, MergeStrategy, ModeInfo, ModelInfo, NoticeLevel, Notification, PendingApproval,
-    PermissionKind, PermissionOption, PlanEntry, PlanStatus, ProviderCapabilities, ProviderConfig,
-    ProviderEnvEntry, ProviderId, ProviderInfo, ProviderProcessMode, ProviderStatus,
-    ProviderUpdateInfo, ProviderUpdateResult, ProviderUpdateStatus, ProviderUsage, RemoteDirEntry,
-    ScheduleNotifyMode, ScheduleRepeatKind, ScheduledTask, ScheduledTaskRun, SearchHit, Settings,
-    SlashCommand, SshHostConfig, SshTestResult, StopReason, TaskEvent, TaskEventEnvelope,
-    TaskFilter, TaskId, TaskParent, TaskParentKind, TaskPatch, TaskSnapshot, TaskStatus,
-    TerminalId, Theme, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UpdateSchedulePatch,
-    UsageItem, Workspace, WorkspaceId, WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo,
-    WorktreePruneResult,
+    DiffStats, DiffViewMode, DiscardComparisonInput, EditAndResendInput, Effort,
+    ExternalSessionInfo, FileChangeKind, FileDiff, FileDiffSummary, FileLocation, FileOpenTarget,
+    FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
+    HandoffWorktreeMode, ImportExternalSessionInput, ItemId, MergeStrategy, ModeInfo, ModelInfo,
+    NoticeLevel, Notification, PendingApproval, PermissionKind, PermissionOption, PlanEntry,
+    PlanStatus, ProviderCapabilities, ProviderConfig, ProviderEnvEntry, ProviderId, ProviderInfo,
+    ProviderProcessMode, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult,
+    ProviderUpdateStatus, ProviderUsage, RemoteDirEntry, ScheduleNotifyMode, ScheduleRepeatKind,
+    ScheduledTask, ScheduledTaskRun, SearchHit, Settings, SlashCommand, SshHostConfig,
+    SshTestResult, StopReason, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskParent,
+    TaskParentKind, TaskPatch, TaskSnapshot, TaskStatus, TerminalId, Theme, TokenUsage, ToolKind,
+    ToolOutput, ToolStatus, TurnId, UpdateSchedulePatch, UsageItem, Workspace, WorkspaceId,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreeInfo, WorktreePruneResult,
 };
 use ts_rs::{Config, TS};
 
@@ -70,10 +72,17 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         };
     }
     export_types!(
+        AdoptComparisonInput,
+        AdoptComparisonResult,
         ApprovalPolicy,
         BoardViewMode,
+        CompareCandidateInput,
+        Comparison,
+        ComparisonEntry,
+        ComparisonStatus,
         ContentBlock,
         ConversationDensity,
+        CreateComparisonInput,
         CreateScheduleInput,
         CreateTaskInput,
         Density,
@@ -81,6 +90,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         DiagnosticsPaths,
         DiffStats,
         DiffViewMode,
+        DiscardComparisonInput,
         EditAndResendInput,
         Effort,
         ExternalSessionInfo,
@@ -157,7 +167,15 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
             $(writeln!(index, "export type {} = {};", stringify!($ty), <$ty as TS>::name(&config))?;)+
         };
     }
-    export_aliases!(ItemId, ProviderId, TaskId, TerminalId, TurnId, WorkspaceId);
+    export_aliases!(
+        ComparisonId,
+        ItemId,
+        ProviderId,
+        TaskId,
+        TerminalId,
+        TurnId,
+        WorkspaceId
+    );
 
     for file in type_files(out_dir)?.keys() {
         let name = file.strip_suffix(".ts").expect("TypeScript filename");

@@ -168,6 +168,17 @@ export const tauriApi: BraidApi = {
   scheduleRuns: (scheduleId, limit) =>
     invoke("schedule_runs", { scheduleId, limit: limit ?? null }),
 
+  compareList: () => invoke("compare_list"),
+  compareGet: (comparisonId) => invoke("compare_get", { comparisonId }),
+  compareCreate: (input) => invoke("compare_create", { input }),
+  compareAdopt: (input) => invoke("compare_adopt", { input }),
+  compareDiscard: (input) => invoke("compare_discard", { input }),
+  compareDelete: (comparisonId, deleteTasks) =>
+    invoke("compare_delete", {
+      comparisonId,
+      deleteTasks: deleteTasks ?? null,
+    }),
+
   onTaskEvent: (callback) => subscribe("braid://task-event", callback),
   onTaskUpdated: (callback) => subscribe("braid://task-updated", callback),
   onProviderUpdated: (callback) =>

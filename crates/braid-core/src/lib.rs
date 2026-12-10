@@ -1,6 +1,7 @@
 //! Public interfaces and runtime services for Braid's session coordination.
 
 pub mod approval;
+pub mod compare;
 pub mod core;
 pub mod diff;
 pub mod error;
@@ -21,6 +22,7 @@ mod workspace_backend;
 pub mod worktree;
 
 pub use approval::ApprovalBroker;
+pub use compare::CompareService;
 pub use core::BraidCore;
 pub use diff::DiffService;
 pub use event_bus::{CoreEvent, EventBus};

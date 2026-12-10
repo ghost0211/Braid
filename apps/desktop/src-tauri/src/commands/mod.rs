@@ -2,6 +2,7 @@
 
 pub(crate) mod app;
 mod approval;
+mod compare;
 mod diagnostics;
 mod diff;
 mod file;
@@ -95,5 +96,11 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         schedules::schedule_delete,
         schedules::schedule_run_now,
         schedules::schedule_runs,
+        compare::compare_list,
+        compare::compare_get,
+        compare::compare_create,
+        compare::compare_adopt,
+        compare::compare_discard,
+        compare::compare_delete,
     ])
 }

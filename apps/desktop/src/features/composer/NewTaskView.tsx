@@ -1,5 +1,12 @@
 import type { ApprovalPolicy, Effort } from "@braid/protocol-ts";
-import { Check, Folder, FolderPlus, MessageSquare, Server } from "lucide-react";
+import {
+  Check,
+  Columns2,
+  Folder,
+  FolderPlus,
+  MessageSquare,
+  Server,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
 import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
@@ -15,6 +22,7 @@ import {
   useWorkspacesStore,
 } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import "../compare/compare.css";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { BranchPicker } from "./BranchPicker";
 import { ModelEffortPicker } from "./ModelEffortPicker";
@@ -373,6 +381,21 @@ export function NewTaskView() {
           <span>{enterLabel} 发送</span>
           <span>·</span>
           <span>Ctrl+Enter 创建并继续新建</span>
+          <span>·</span>
+          <button
+            type="button"
+            className="new-task-compare-btn"
+            disabled={pending}
+            onClick={() =>
+              useUiStore.getState().openNewCompare({
+                workspaceId: workspace?.id ?? null,
+                prompt: draft.text,
+              })
+            }
+          >
+            <Columns2 size={13} aria-hidden="true" />
+            <span>多 Agent 对比</span>
+          </button>
         </div>
         {(pending || error || !provider || modelListFailed) && (
           <div className="prompt-feedback" role="status">

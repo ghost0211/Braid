@@ -1,10 +1,16 @@
 import type {
+  AdoptComparisonInput,
+  AdoptComparisonResult,
+  Comparison,
+  ComparisonId,
   ContentBlock,
+  CreateComparisonInput,
   CreateScheduleInput,
   CreateTaskInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiffStats,
+  DiscardComparisonInput,
   Effort,
   ExternalSessionInfo,
   FileChangeKind,
@@ -738,6 +744,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     initialSchedules.schedules.map((item) => [item.id, item]),
   );
   const scheduleRuns = initialSchedules.runsBySchedule;
+  const comparisons = new Map<ComparisonId, Comparison>(
+    seed.comparisons.map((item) => [item.id, structuredClone(item)]),
+  );
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
   const taskUpdatedListeners = new Set<(payload: Task) => void>();
@@ -2793,6 +2802,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       rotationByTask.delete(taskId);
       turnCountByTask.delete(taskId);
       usedItemIdsByTask.delete(taskId);
+      for (const cmp of comparisons.values()) {
+        cmp.entries = cmp.entries.filter((entry) => entry.taskId !== taskId);
+        if (cmp.winnerTaskId === taskId) {
+          cmp.winnerTaskId = null;
+        }
+      }
     },
 
     taskRetry: async (taskId) => {
@@ -3451,6 +3466,279 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const runs = scheduleRuns.get(scheduleId) ?? [];
       const cap = Math.max(1, Math.min(500, limit ?? 50));
       return runs.slice(0, cap).map((item) => structuredClone(item));
+    },
+
+    compareList: async () =>
+      [...comparisons.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map((item) => structuredClone(item)),
+
+    compareGet: async (comparisonId: ComparisonId) => {
+      const cmp = comparisons.get(comparisonId);
+      if (!cmp) {
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
+      }
+      return structuredClone(cmp);
+    },
+
+    compareCreate: async (input: CreateComparisonInput) => {
+      if (input.candidates.length < 2 || input.candidates.length > 4) {
+        throw makeError(
+          "conflict",
+          "对比至少需要 2 个候选方案，最多支持 4 个。",
+        );
+      }
+      if (input.initialPrompt.length === 0) {
+        throw makeError("conflict", "对比提示词不能为空。");
+      }
+      const isScratch = isScratchWorkspaceId(input.workspaceId);
+      const ws = isScratch
+        ? scratchWorkspace
+        : requireWorkspace(input.workspaceId);
+      if (input.useWorktree && (isScratch || !ws.isGit)) {
+        throw makeError(
+          "conflict",
+          "非 Git 工作区不支持独立 worktree 隔离，请关闭 worktree 后发起纯文本对比。",
+        );
+      }
+      for (const candidate of input.candidates) {
+        const provider = providers.get(candidate.provider);
+        if (!provider || !isProviderEffectivelyEnabled(candidate.provider)) {
+          throw makeError(
+            "provider_unavailable",
+            `Agent '${candidate.provider}' 未注册或已停用。`,
+          );
+        }
+        const remoteHostId = candidate.provider.startsWith("ssh:")
+          ? candidate.provider.split(":")[1]
+          : null;
+        if (remoteHostId !== (ws.sshHostId ?? null)) {
+          throw makeError(
+            "conflict",
+            "请选择与工作区位于同一主机的可用 Agent。",
+          );
+        }
+      }
+
+      const firstText = input.initialPrompt.find((block) => "text" in block);
+      const rawPrompt =
+        firstText && "text" in firstText ? firstText.text.text.trim() : "";
+      const title =
+        input.title?.trim() ||
+        rawPrompt.split(/\r?\n/)[0]?.trim().slice(0, 40) ||
+        "多 Agent 对比";
+      const promptPreview =
+        rawPrompt.replace(/\s+/g, " ").slice(0, 280) || title;
+      const baseBranch = input.useWorktree
+        ? input.baseBranch?.trim() ||
+          workspaceBranches.get(ws.id)?.current ||
+          "main"
+        : null;
+
+      const createdTasks: Task[] = [];
+      const entries: Comparison["entries"] = [];
+      try {
+        for (let i = 0; i < input.candidates.length; i += 1) {
+          const candidate = input.candidates[i];
+          const providerInfo = providers.get(candidate.provider);
+          const slotLabel =
+            candidate.label?.trim() ||
+            providerInfo?.displayName ||
+            candidate.provider;
+          const task = await createTask({
+            workspaceId: ws.id,
+            provider: candidate.provider,
+            model: candidate.model ?? null,
+            mode: candidate.mode ?? null,
+            effort: candidate.effort ?? null,
+            approvalPolicy: input.approvalPolicy,
+            useWorktree: input.useWorktree,
+            baseBranch,
+            title: `${title} · ${slotLabel}`,
+            initialPrompt: input.initialPrompt,
+          });
+          createdTasks.push(task);
+          entries.push({
+            taskId: task.id,
+            position: i,
+            label: slotLabel,
+          });
+        }
+      } catch (err) {
+        for (const task of createdTasks) {
+          await mockApi.taskDelete(task.id).catch(() => undefined);
+        }
+        throw err;
+      }
+
+      const now = Date.now();
+      const comparison: Comparison = {
+        id: ulid(),
+        workspaceId: ws.id,
+        title,
+        promptPreview,
+        baseBranch,
+        useWorktree: input.useWorktree,
+        status: "active",
+        winnerTaskId: null,
+        entries,
+        createdAt: now,
+        updatedAt: now,
+      };
+      comparisons.set(comparison.id, comparison);
+      return structuredClone(comparison);
+    },
+
+    compareAdopt: async (
+      input: AdoptComparisonInput,
+    ): Promise<AdoptComparisonResult> => {
+      const cmp = comparisons.get(input.comparisonId);
+      if (!cmp) {
+        throw makeError(
+          "not_found",
+          `Comparison '${input.comparisonId}' not found`,
+        );
+      }
+      if (cmp.status !== "active") {
+        throw makeError("conflict", "该对比已结束，无法重复采纳。");
+      }
+      if (!cmp.entries.some((entry) => entry.taskId === input.winnerTaskId)) {
+        throw makeError("not_found", "胜出候选任务不属于当前对比。");
+      }
+      const winner = requireTask(input.winnerTaskId);
+      if (
+        winner.status === "starting" ||
+        winner.status === "running" ||
+        winner.status === "awaitingApproval"
+      ) {
+        throw makeError(
+          "conflict",
+          "胜出候选仍在运行中，请先停止或等待本轮结束。",
+        );
+      }
+
+      const warnings: string[] = [];
+      if (winner.worktree) {
+        await mockApi.worktreeMerge(winner.id, input.mergeStrategy ?? "noFf");
+        if (input.cleanupWinnerWorktree) {
+          try {
+            await mockApi.worktreeDiscard(winner.id, true);
+          } catch (err) {
+            warnings.push(
+              `清理胜出者 worktree 失败：${
+                err && typeof err === "object" && "message" in err
+                  ? String((err as { message: unknown }).message)
+                  : String(err)
+              }`,
+            );
+          }
+        }
+      }
+
+      for (const entry of cmp.entries) {
+        if (entry.taskId === winner.id) continue;
+        const loser = tasks.get(entry.taskId);
+        if (!loser) continue;
+        if (input.discardLosers) {
+          if (
+            loser.status === "starting" ||
+            loser.status === "running" ||
+            loser.status === "awaitingApproval"
+          ) {
+            await mockApi.taskCancel(loser.id).catch(() => undefined);
+          }
+          if (loser.worktree) {
+            try {
+              await mockApi.worktreeDiscard(loser.id, true);
+            } catch (err) {
+              warnings.push(
+                `清理落选者 ${entry.label} 的 worktree 失败：${
+                  err && typeof err === "object" && "message" in err
+                    ? String((err as { message: unknown }).message)
+                    : String(err)
+                }`,
+              );
+            }
+          }
+        }
+        if (input.archiveLosers && !loser.archived) {
+          await mockApi.taskUpdate(loser.id, { archived: true });
+        }
+      }
+
+      cmp.status = "adopted";
+      cmp.winnerTaskId = winner.id;
+      cmp.updatedAt = Date.now();
+      return {
+        comparison: structuredClone(cmp),
+        warnings,
+      };
+    },
+
+    compareDiscard: async (
+      input: DiscardComparisonInput,
+    ): Promise<AdoptComparisonResult> => {
+      const cmp = comparisons.get(input.comparisonId);
+      if (!cmp) {
+        throw makeError(
+          "not_found",
+          `Comparison '${input.comparisonId}' not found`,
+        );
+      }
+      const warnings: string[] = [];
+      for (const entry of cmp.entries) {
+        const task = tasks.get(entry.taskId);
+        if (!task) continue;
+        if (
+          task.status === "starting" ||
+          task.status === "running" ||
+          task.status === "awaitingApproval"
+        ) {
+          await mockApi.taskCancel(task.id).catch(() => undefined);
+        }
+        if (task.worktree) {
+          try {
+            await mockApi.worktreeDiscard(task.id, true);
+          } catch (err) {
+            warnings.push(
+              `清理 ${entry.label} 的 worktree 失败：${
+                err && typeof err === "object" && "message" in err
+                  ? String((err as { message: unknown }).message)
+                  : String(err)
+              }`,
+            );
+          }
+        }
+        if (input.archiveTasks && !task.archived) {
+          await mockApi.taskUpdate(task.id, { archived: true });
+        }
+      }
+      cmp.status = "discarded";
+      cmp.winnerTaskId = null;
+      cmp.updatedAt = Date.now();
+      return {
+        comparison: structuredClone(cmp),
+        warnings,
+      };
+    },
+
+    compareDelete: async (
+      comparisonId: ComparisonId,
+      deleteTasks?: boolean | null,
+    ) => {
+      const cmp = comparisons.get(comparisonId);
+      if (!cmp) {
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
+      }
+      const taskIds = cmp.entries.map((entry) => entry.taskId);
+      comparisons.delete(comparisonId);
+      if (deleteTasks) {
+        for (const taskId of taskIds) {
+          if (tasks.has(taskId)) {
+            await mockApi.taskDelete(taskId);
+          }
+        }
+      }
     },
 
     onTaskEvent: (callback): Unsubscribe => {
