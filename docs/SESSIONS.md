@@ -30,7 +30,7 @@
 | v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
 | v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
-| v0.2.0-W2 | 1 | WP-76 | 进行中：高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动（零迁移、契约 v1.18）；完成后按序推进 WP-77（通用 ACP）→ WP-78（i18n/a11y） |
+| v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 进行中：WP-76（高频工作流收口与 Pi todolist 计划联动，契约 v1.18）；WP-77（通用自定义 ACP Provider，契约 v1.19）；两路业务与 UI 文件完全隔离、均零迁移，合并后单路收口 WP-78（i18n/a11y） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -101,6 +101,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-74 | `d:\proj\Braid-wp74` | `wp/74-sidebar-scratch-section` |
 | WP-75 | `d:\proj\Braid-wp75` | `wp/75-multi-agent-compare` |
 | WP-76 | `d:\proj\Braid-wp76` | `wp/76-workflow-efficiency-and-pi-plan` |
+| WP-77 | `d:\proj\Braid-wp77` | `wp/77-generic-acp-provider` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1656,4 +1657,31 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 非 Git 改动降级（FR-DIF-06）：无 baseline_tree 时降级扫描持久化 TaskEvent::FileChanged 事件去重并计算 unified_diff 增删行；ChangesPanel 顶部显示温和降级提示条并禁用回滚按钮。
 - 自定义 Worktree 根目录：settings_set 严格校验非空路径须为绝对路径且不含 ..；解析优先级为构造覆盖 > BRAID_WORKTREE_DIR > settings.worktree_root > 默认目录；AdvancedSection 提供输入、目录选择与恢复默认按钮。
 - Pi todolist 计划联动：PiMapper 在 map_tool_execution_start 缓存 tool_args，在 !is_error 的 map_tool_execution_end 识别 todolist/todowrite/todo_write/update_plan 等工具，依次从 result.details.todos（兼容 items/entries/plan/steps）或 args.todos 解析条目（done/completed->Completed、in_progress/running->InProgress、其余如 queued/pending->Pending）发射 PlanUpdated，并将 probe.rs 中 capabilities.plan 设为 true。
+```
+
+### WP-77 通用自定义 ACP Provider（工作区 `d:\proj\Braid-wp77`）
+
+```text
+你负责 Braid 项目的工作包 WP-77（通用自定义 ACP Provider，对应 PRD FR-PRV-06）。
+当前工作区是该工作包专用的 git worktree，分支 wp/77-generic-acp-provider，已基于最新 main（含 WP-75 多 Agent 对比），与 WP-76 并行开发，含兼容追加契约 v1.19（零 SQLite 迁移、零新增外部 Cargo / npm 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-77-generic-acp-provider.md。
+2. 查看关键文件：
+   - 契约与持久化：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{ipc.rs, bin/export-types.rs}、crates/braid-store/src/{lib.rs, settings.rs}
+   - ACP 引擎与桌面端状态：crates/braid-acp/src/{lib.rs, provider.rs, pool.rs, mapper.rs}、crates/braid-acp/tests/fake_agent/bin.rs、apps/desktop/src-tauri/src/{state.rs, commands/provider.rs, commands/mod.rs}
+   - 前端 Providers 设置：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/stores/providers.ts、apps/desktop/src/features/settings/{ProvidersSection.tsx, provider-meta.ts, SettingsNav.tsx, settings.css}、apps/desktop/src/styles/ui.css
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-76 严格保持文件边界隔离：严禁修改 Settings、Workspace、WorkspacePatch、crates/braid-store/src/{settings.rs, workspaces.rs}、apps/desktop/src/features/{composer, changes}/*、ShortcutsSection.tsx、AdvancedSection.tsx、SettingsView.test.tsx 与 crates/braid-provider-pi/*；契约与 IPC 文件仅在末尾做纯追加。
+- 零 SQLite 迁移（在 crates/braid-store/src/custom_acp.rs 中使用 settings 表独立 key "custom_acp_providers" 持久化）、零新增 npm / Cargo 依赖；严禁修改 apps/desktop/src-tauri/capabilities/main.json、apps/desktop/src/styles/tokens.css 与 docs/STATUS.md。
+- Rust 常规测试不得依赖真实外部 CLI（使用仓库自带 fake_agent 验证通用 ACP 全链路，真机 agy acp 冒烟测试标 #[ignore]）；严禁存储或打印任何凭据/环境变量值。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-store 单测、crates/braid-acp/tests/generic_acp.rs 集成测、src-tauri 动态热重载/活跃任务删除保护/诊断脱敏单测、独立测试文件 apps/desktop/src/features/settings/CustomAcpSection.test.tsx 与至少 3 张 Edge 验收截图 docs/handoff/assets/wp77-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-77.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- GenericAcpFlavor（crates/braid-acp/src/generic.rs）：注册 ID 统一为 acp:<slug>（slug 严格校验 [a-z0-9][a-z0-9_-]{0,39}）；probe 找不到可执行文件返回 NotInstalled，找到则跑 12 秒超时的短生命周期 initialize 握手推断 Ready/NotLoggedIn/Error 与动态能力；list_models 尝试通过池内短会话提取模型并在 Agent 未提供模型时优雅返回空数组；configure_session 宽容忽略 METHOD_NOT_FOUND。
+- AppState 动态生命周期（apps/desktop/src-tauri/src/state.rs）：启动自动加载全部自定义 ACP 配置；save 校验落盘后关闭旧池、热注册新实例并即时 probe 广播；delete 前检查存在 Starting/Running/AwaitingApproval 任务时返回 CONFLICT 拒绝，否则关池并从 registry 卸载（保留历史任务）；支持 set_provider_config("acp:*") 同步模型开关与启停状态；app 退出时统一 shutdown_pool。
+- 前端体验：新增 CustomAcpSection.tsx 挂在 ProvidersSection 的内置本地 Agent 下方与 SSH 主机上方（内置列表过滤掉 acp:* 防重复）；弹窗支持自动生成/校验 slug、实时预览 acp:<slug>、多行参数、KV 环境变量（提示勿填凭据）与进程模式；mock.ts 完整模拟增删改查并即时反映到新建会话与对比页 Provider 下拉框；ui.css 为 [data-provider^="acp:"] 补既有 token 圆点色。
 ```

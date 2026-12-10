@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）以及 `v0.2.0-W1`（**WP-75 多 Agent 并排对比模式**）均已合入 `main`。当前推进 **`v0.2.0-W2`：WP-76（高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动，进行中）**，随后按序推进 WP-77（通用自定义 ACP Provider）→ WP-78（中英文与无障碍）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）以及 `v0.2.0-W1`（**WP-75 多 Agent 并排对比模式**）均已合入 `main`。当前两路并行推进 **`v0.2.0-W2`：WP-76（高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动，进行中）** 与 **WP-77（通用自定义 ACP Provider，进行中）**，合并后单路收口 WP-78（中英文与无障碍）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -77,6 +77,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-74 | 侧栏无项目会话专区、快捷主题切换与新建会话默认配置 | v0.1.3 | 已合并 | wp/74-sidebar-scratch-section | 兼容契约 v1.16（零迁移）：无项目会话下沉折叠/默认5条展开 + 图标栏账号额度上方快捷主题切换 + 设置页新建会话默认 Agent/模型/思考档位，4 张 Edge 截图与全量检查通过 |
 | WP-75 | 多 Agent 并排对比模式（Arena / Compare） | v0.2.0-W1 | 已合并 | wp/75-multi-agent-compare | 兼容契约 v1.17 + 迁移 0008：2~4 候选同基线独立 worktree 并行对比、多列实时对话/Diff 切换、同步追问与合并优先安全采纳/落选清理，5 张 Edge 验收图与 main 全量检查通过 |
 | WP-76 | 高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动 | v0.2.0-W2 | 进行中 | wp/76-workflow-efficiency-and-pi-plan | 兼容契约 v1.18（零迁移）：项目级默认配置（FR-WS-04）、输入框上下键历史（FR-CMP-07）、快捷键自定义录制（FR-SET-03）、非 Git 目录改动降级（FR-DIF-06）、自定义 worktree 根目录持久化、Pi 扩展 todolist/计划类工具自动映射为 PlanUpdated |
+| WP-77 | 通用自定义 ACP Provider（FR-PRV-06） | v0.2.0-W2 | 进行中 | wp/77-generic-acp-provider | 与 WP-76 并行，兼容契约 v1.19（零迁移）：基于 `braid-acp` 实现 `GenericAcpFlavor` 动态注册为 `acp:<id>`、`settings` 独立 key 持久化、设置页「自定义 ACP Agent」增删改查与即时探测 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
