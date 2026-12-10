@@ -2032,10 +2032,17 @@ export function ConversationView({
   const turns = useMemo(() => extractTurnAnchors(rows, locale), [rows, locale]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeTaskRef = useRef<string | undefined>(undefined);
+  const activeTaskIdRef = useRef<string | undefined>(undefined);
+  activeTaskIdRef.current = activeTaskId;
   const followingRef = useRef(true);
   const unseenBaseRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  const transcriptLastSeqRef = useRef(0);
+  transcriptLastSeqRef.current = transcript?.lastSeq ?? 0;
+  const rowCountRef = useRef(0);
+  rowCountRef.current = rows.length;
   const restoreRef = useRef<RestoreSnapshot | null>(null);
+  const restoreFrameRef = useRef<number | null>(null);
   const jumpFrame = useRef<number | null>(null);
   const [following, setFollowing] = useState(true);
   const [unseen, setUnseen] = useState(0);
@@ -2071,6 +2078,15 @@ export function ConversationView({
     useFlushSync: false,
     useAnimationFrameWithResizeObserver: true,
   });
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (
+    item,
+    _delta,
+    instance,
+  ) =>
+    !followingRef.current &&
+    restoreRef.current === null &&
+    restoreFrameRef.current === null &&
+    item.start < (instance.scrollOffset ?? 0);
   const virtualRows = virtualizer.getVirtualItems();
   const measureRows = useCallback(
     (body: HTMLDivElement | null, expanded: boolean) => {
@@ -2109,13 +2125,102 @@ export function ConversationView({
     : (turns.find(({ itemId }) => itemId === jumpedTurn) ??
       turns[findActiveTurnIndex(turns, virtualizer.range?.startIndex ?? 0)]);
 
+  const cancelRestoreFrame = useCallback(() => {
+    if (restoreFrameRef.current !== null) {
+      cancelAnimationFrame(restoreFrameRef.current);
+      restoreFrameRef.current = null;
+    }
+  }, []);
+
+  const interruptRestore = useCallback(() => {
+    if (restoreRef.current === null && restoreFrameRef.current === null) return;
+    cancelRestoreFrame();
+    restoreRef.current = null;
+    const element = scrollRef.current;
+    if (element) {
+      lastScrollTopRef.current = element.scrollTop;
+    }
+  }, [cancelRestoreFrame]);
+
+  const scheduleBottomSettle = useCallback(
+    (targetTaskId: string, clearRestore: boolean) => {
+      const element = scrollRef.current;
+      if (!element) return;
+      cancelRestoreFrame();
+      restoreFrameRef.current = requestAnimationFrame(() => {
+        if (activeTaskIdRef.current !== targetTaskId) {
+          restoreFrameRef.current = null;
+          return;
+        }
+        const count = rowCountRef.current;
+        if (count > 0) {
+          virtualizer.scrollToIndex(count - 1, { align: "end" });
+        }
+        element.scrollTop = Math.max(
+          0,
+          element.scrollHeight - element.clientHeight,
+        );
+        lastScrollTopRef.current = element.scrollTop;
+        restoreFrameRef.current = requestAnimationFrame(() => {
+          restoreFrameRef.current = null;
+          if (activeTaskIdRef.current !== targetTaskId) return;
+          if (rowCountRef.current > 0) {
+            virtualizer.scrollToIndex(rowCountRef.current - 1, {
+              align: "end",
+            });
+          }
+          element.scrollTop = element.scrollHeight;
+          lastScrollTopRef.current = element.scrollTop;
+          unseenBaseRef.current = transcriptLastSeqRef.current;
+          taskScrollPositions.set(targetTaskId, {
+            top: element.scrollTop,
+            following: true,
+            atSeq: unseenBaseRef.current,
+          });
+          if (clearRestore && restoreRef.current?.taskId === targetTaskId) {
+            restoreRef.current = null;
+          }
+        });
+      });
+    },
+    [cancelRestoreFrame, virtualizer],
+  );
+
   useLayoutEffect(() => {
     void task?.id;
     return () => {
       if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
       jumpFrame.current = null;
+      cancelRestoreFrame();
     };
-  }, [task?.id]);
+  }, [task?.id, cancelRestoreFrame]);
+
+  useEffect(() => {
+    void activeTaskId;
+    const element = scrollRef.current;
+    if (!element) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "ArrowUp" ||
+        event.key === "PageUp" ||
+        event.key === "Home"
+      ) {
+        interruptRestore();
+      }
+    };
+    element.addEventListener("wheel", interruptRestore, { passive: true });
+    element.addEventListener("touchstart", interruptRestore, { passive: true });
+    element.addEventListener("pointerdown", interruptRestore, {
+      passive: true,
+    });
+    element.addEventListener("keydown", onKeyDown);
+    return () => {
+      element.removeEventListener("wheel", interruptRestore);
+      element.removeEventListener("touchstart", interruptRestore);
+      element.removeEventListener("pointerdown", interruptRestore);
+      element.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeTaskId, interruptRestore]);
 
   useLayoutEffect(() => {
     void conversationDensity;
@@ -2157,11 +2262,17 @@ export function ConversationView({
     [isScratch, task?.id, task?.cwd, tr],
   );
 
+  const hasItems = (items?.length ?? 0) > 0;
   useLayoutEffect(() => {
-    const activeTaskId = task?.id;
     if (!activeTaskId) return;
     if (activeTaskRef.current !== activeTaskId) {
       activeTaskRef.current = activeTaskId;
+      cancelRestoreFrame();
+      if (jumpFrame.current !== null) {
+        cancelAnimationFrame(jumpFrame.current);
+        jumpFrame.current = null;
+      }
+      lastScrollTopRef.current = 0;
       const saved = taskScrollPositions.get(activeTaskId);
       restoreRef.current = saved
         ? { taskId: activeTaskId, ...saved }
@@ -2169,25 +2280,61 @@ export function ConversationView({
             taskId: activeTaskId,
             top: 0,
             following: true,
-            atSeq: transcript?.lastSeq ?? 0,
+            atSeq: transcriptLastSeqRef.current,
           };
       followingRef.current = saved?.following ?? true;
-      unseenBaseRef.current = saved?.atSeq ?? transcript?.lastSeq ?? 0;
+      unseenBaseRef.current =
+        saved?.following === false
+          ? saved.atSeq
+          : transcriptLastSeqRef.current || saved?.atSeq || 0;
     }
     const pending = restoreRef.current;
     if (!pending || pending.taskId !== activeTaskId) return;
-    if (!items?.length && !transcript?.ready) return;
+    if (pending.following) {
+      if (!hasItems && !transcript?.ready) return;
+    } else if (!transcript?.ready) {
+      return;
+    }
     const element = scrollRef.current;
     if (!element) return;
-    restoreRef.current = null;
     followingRef.current = pending.following;
-    const frame = requestAnimationFrame(() => {
-      if (pending.following) element.scrollTop = element.scrollHeight;
-      else element.scrollTop = pending.top;
-      lastScrollTopRef.current = element.scrollTop;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [items?.length, task?.id, transcript?.lastSeq, transcript?.ready]);
+    if (pending.following) {
+      scheduleBottomSettle(activeTaskId, true);
+    } else {
+      cancelRestoreFrame();
+      restoreFrameRef.current = requestAnimationFrame(() => {
+        if (activeTaskIdRef.current !== activeTaskId) {
+          restoreFrameRef.current = null;
+          return;
+        }
+        element.scrollTop = pending.top;
+        lastScrollTopRef.current = element.scrollTop;
+        restoreFrameRef.current = requestAnimationFrame(() => {
+          restoreFrameRef.current = null;
+          if (activeTaskIdRef.current !== activeTaskId) return;
+          element.scrollTop = pending.top;
+          lastScrollTopRef.current = element.scrollTop;
+          taskScrollPositions.set(activeTaskId, {
+            top: element.scrollTop,
+            following: false,
+            atSeq: unseenBaseRef.current,
+          });
+          if (restoreRef.current?.taskId === activeTaskId) {
+            restoreRef.current = null;
+          }
+        });
+      });
+    }
+    return () => {
+      cancelRestoreFrame();
+    };
+  }, [
+    activeTaskId,
+    cancelRestoreFrame,
+    hasItems,
+    scheduleBottomSettle,
+    transcript?.ready,
+  ]);
 
   useEffect(() => {
     if (!task?.id) return;
@@ -2199,7 +2346,14 @@ export function ConversationView({
 
   const updateAfterResize = useCallback(() => {
     const element = scrollRef.current;
-    if (!element || restoreRef.current || jumpFrame.current !== null) return;
+    if (
+      !element ||
+      restoreRef.current !== null ||
+      restoreFrameRef.current !== null ||
+      jumpFrame.current !== null
+    ) {
+      return;
+    }
     if (
       !followingRef.current &&
       element.clientHeight > 0 &&
@@ -2213,18 +2367,19 @@ export function ConversationView({
         taskScrollPositions.set(activeTaskId, {
           top: element.scrollTop,
           following: true,
-          atSeq: transcript?.lastSeq ?? 0,
+          atSeq: unseenBaseRef.current,
         });
       return;
     }
     if (followingRef.current) {
       element.scrollTop = element.scrollHeight;
       lastScrollTopRef.current = element.scrollTop;
+      unseenBaseRef.current = transcript?.lastSeq ?? 0;
       if (activeTaskId)
         taskScrollPositions.set(activeTaskId, {
           top: element.scrollTop,
           following: true,
-          atSeq: transcript?.lastSeq ?? 0,
+          atSeq: unseenBaseRef.current,
         });
     }
   }, [activeTaskId, transcript?.lastSeq]);
@@ -2259,25 +2414,27 @@ export function ConversationView({
 
   const handleScroll = () => {
     const element = scrollRef.current;
-    if (!element || jumpFrame.current !== null) return;
+    if (
+      !element ||
+      jumpFrame.current !== null ||
+      restoreRef.current !== null ||
+      restoreFrameRef.current !== null
+    ) {
+      return;
+    }
     const scrollTop = element.scrollTop;
     const delta = scrollTop - lastScrollTopRef.current;
     const moved = Math.abs(delta) > 0.5;
     lastScrollTopRef.current = scrollTop;
     if (moved) setJumpedTurn(null);
     const distance = element.scrollHeight - scrollTop - element.clientHeight;
-    if (followingRef.current && !moved) {
-      // Content grew while the user was already at the bottom. Keep following
-      // instead of treating the increased scrollHeight as a manual scroll-up.
-      return;
-    }
     let nextFollowing = followingRef.current;
-    if (delta < -1 && distance > 4) {
-      nextFollowing = false;
+    if (followingRef.current) {
+      if (delta < -1 && distance > 4) {
+        nextFollowing = false;
+      }
     } else if (delta >= 0 && distance <= FOLLOW_THRESHOLD_PX) {
       nextFollowing = true;
-    } else if (distance > FOLLOW_THRESHOLD_PX) {
-      nextFollowing = false;
     }
     if (nextFollowing === followingRef.current) {
       if (task?.id) {
@@ -2304,7 +2461,12 @@ export function ConversationView({
 
   const scrollToBottom = () => {
     const element = scrollRef.current;
-    if (!element) return;
+    if (!element || !activeTaskId) return;
+    if (jumpFrame.current !== null) {
+      cancelAnimationFrame(jumpFrame.current);
+      jumpFrame.current = null;
+    }
+    restoreRef.current = null;
     unseenBaseRef.current = transcript?.lastSeq ?? 0;
     followingRef.current = true;
     setFollowing(true);
@@ -2312,8 +2474,17 @@ export function ConversationView({
     setJumpedTurn(null);
     // Jumping is deliberate: a smooth scroll across thousands of virtual rows
     // can monopolize the main thread for several seconds.
+    if (rows.length > 0) {
+      virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
+    }
     element.scrollTop = element.scrollHeight;
     lastScrollTopRef.current = element.scrollTop;
+    taskScrollPositions.set(activeTaskId, {
+      top: element.scrollTop,
+      following: true,
+      atSeq: unseenBaseRef.current,
+    });
+    scheduleBottomSettle(activeTaskId, false);
   };
 
   function jumpToRow(turn: TurnAnchor) {
@@ -2328,6 +2499,8 @@ export function ConversationView({
     ) => {
       const element = scrollRef.current;
       if (!activeTaskId || !element) return;
+      cancelRestoreFrame();
+      restoreRef.current = null;
       if (jumpFrame.current !== null) cancelAnimationFrame(jumpFrame.current);
       followingRef.current = false;
       unseenBaseRef.current = transcript?.lastSeq ?? 0;
@@ -2363,7 +2536,7 @@ export function ConversationView({
         });
       });
     },
-    [activeTaskId, transcript?.lastSeq, turns, virtualizer],
+    [activeTaskId, cancelRestoreFrame, transcript?.lastSeq, turns, virtualizer],
   );
 
   useLayoutEffect(() => {
@@ -2435,6 +2608,8 @@ export function ConversationView({
     const store = useTasksStore.getState();
     if (task.id === next.id) {
       store.upsert(next, true);
+      cancelRestoreFrame();
+      restoreRef.current = null;
       followingRef.current = true;
       setFollowing(true);
       setJumpedTurn(null);

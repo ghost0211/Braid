@@ -1,5 +1,6 @@
 import type { TaskEvent, TaskEventEnvelope } from "@braid/protocol-ts";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { api } from "../lib/ipc";
 import {
   listAvailableScenarios,
   loadScenarioSteps,
@@ -11,6 +12,7 @@ import {
   reduce,
   type TranscriptItem,
   type TranscriptState,
+  useTranscriptStore,
 } from "./transcript";
 
 const TASK_ID = "task-transcript-test";
@@ -662,4 +664,197 @@ describe("transcript reducer", () => {
       ]);
     },
   );
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeNoticeEnvelopes(
+  taskId: string,
+  fromSeq: number,
+  toSeq: number,
+  prefix = "msg",
+): TaskEventEnvelope[] {
+  const list: TaskEventEnvelope[] = [];
+  for (let seq = fromSeq; seq <= toSeq; seq += 1) {
+    list.push({
+      taskId,
+      seq,
+      ts: BASE_TS + seq * 10,
+      turnId: null,
+      event: {
+        type: "notice",
+        level: "info",
+        message: `${prefix}-${seq}`,
+      },
+    });
+  }
+  return list;
+}
+
+describe("transcript store resetTask atomic offscreen reload", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("rebuilds multi-page existing tasks offscreen atomically without clearing or exposing partial pages, then catches up live events", async () => {
+    const taskId = "task-atomic-reload-live";
+    let emitLiveEvent: ((env: TaskEventEnvelope) => void) | undefined;
+    const origOnTaskEvent = api.onTaskEvent.bind(api);
+    vi.spyOn(api, "onTaskEvent").mockImplementation((handler) => {
+      emitLiveEvent = handler;
+      return origOnTaskEvent(handler);
+    });
+
+    const initialEvents = makeNoticeEnvelopes(taskId, 1, 5, "initial");
+    const initialState = applySequentialEvents(
+      createTranscriptState(taskId),
+      initialEvents,
+    );
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [taskId]: { ...initialState, loading: false, ready: true, error: null },
+      },
+    }));
+
+    const page1 = deferred<TaskEventEnvelope[]>();
+    const page2 = deferred<TaskEventEnvelope[]>();
+    const catchUpPage = deferred<TaskEventEnvelope[]>();
+    const observedSeqs: number[] = [];
+    const unsubscribe = useTranscriptStore.subscribe((store) => {
+      const current = store.tasks[taskId];
+      if (current) observedSeqs.push(current.lastSeq);
+    });
+
+    const taskEventsSpy = vi
+      .spyOn(api, "taskEvents")
+      .mockImplementation((id, afterSeq) => {
+        if (id !== taskId) return Promise.resolve([]);
+        if (afterSeq === 0) return page1.promise;
+        if (afterSeq === 1000) return page2.promise;
+        if (afterSeq === 1500) return catchUpPage.promise;
+        return Promise.resolve([]);
+      });
+
+    try {
+      const resetPromise = useTranscriptStore.getState().resetTask(taskId);
+
+      // Must NOT flash empty or skeleton while page 1 is inflight.
+      const beforePage1 = useTranscriptStore.getState().tasks[taskId];
+      expect(beforePage1?.items).toHaveLength(5);
+      expect(beforePage1?.loading).toBe(false);
+      expect(beforePage1?.ready).toBe(true);
+
+      // Resolve page 1 (1..1000): store must still retain original 5 items and NEVER expose partial 1000.
+      page1.resolve(makeNoticeEnvelopes(taskId, 1, 1000, "reloaded"));
+      await vi.waitFor(() =>
+        expect(taskEventsSpy).toHaveBeenCalledWith(taskId, 1000, 1000),
+      );
+      const afterPage1 = useTranscriptStore.getState().tasks[taskId];
+      expect(afterPage1?.lastSeq).toBe(5);
+      expect(afterPage1?.items).toHaveLength(5);
+
+      // Simulate a live event arriving while page 2 is still loading.
+      expect(emitLiveEvent).toBeDefined();
+      emitLiveEvent?.({
+        taskId,
+        seq: 1501,
+        ts: BASE_TS + 15010,
+        turnId: null,
+        event: {
+          type: "notice",
+          level: "info",
+          message: "live-1501",
+        },
+      });
+
+      // Resolve page 2 (1001..1500): store swaps atomically straight from 5 -> 1500.
+      page2.resolve(makeNoticeEnvelopes(taskId, 1001, 1500, "reloaded"));
+      await resetPromise;
+
+      expect(observedSeqs).not.toContain(0);
+      expect(observedSeqs).not.toContain(1000);
+      expect(useTranscriptStore.getState().tasks[taskId]?.lastSeq).toBe(1500);
+      expect(useTranscriptStore.getState().tasks[taskId]?.items).toHaveLength(
+        1500,
+      );
+
+      // Catch-up load must automatically fetch from new lastSeq (1500) and apply live event 1501.
+      await vi.waitFor(() =>
+        expect(taskEventsSpy).toHaveBeenCalledWith(taskId, 1500, 1000),
+      );
+      catchUpPage.resolve(makeNoticeEnvelopes(taskId, 1501, 1501, "live"));
+      await vi.waitFor(() =>
+        expect(useTranscriptStore.getState().tasks[taskId]?.lastSeq).toBe(1501),
+      );
+      expect(useTranscriptStore.getState().tasks[taskId]?.ready).toBe(true);
+      expect(useTranscriptStore.getState().tasks[taskId]?.items).toHaveLength(
+        1501,
+      );
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  test("preserves existing content on offscreen reload error while keeping empty-task skeleton/error behavior", async () => {
+    const existingTaskId = "task-atomic-reload-error-existing";
+    const emptyTaskId = "task-atomic-reload-error-empty";
+    const seeded = applySequentialEvents(
+      createTranscriptState(existingTaskId),
+      makeNoticeEnvelopes(existingTaskId, 1, 3, "keep"),
+    );
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [existingTaskId]: {
+          ...seeded,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+      },
+    }));
+
+    const taskEventsSpy = vi
+      .spyOn(api, "taskEvents")
+      .mockRejectedValueOnce(new Error("sync network error"))
+      .mockRejectedValueOnce(new Error("initial load error"))
+      .mockResolvedValueOnce(
+        makeNoticeEnvelopes(existingTaskId, 4, 4, "retry"),
+      );
+
+    // Existing task error keeps original items readable and allows retry.
+    await useTranscriptStore.getState().resetTask(existingTaskId);
+    const failedExisting = useTranscriptStore.getState().tasks[existingTaskId];
+    expect(failedExisting?.items).toHaveLength(3);
+    expect(failedExisting?.lastSeq).toBe(3);
+    expect(failedExisting?.error).toContain("sync network error");
+
+    // Empty task error keeps empty state with error.
+    await useTranscriptStore.getState().resetTask(emptyTaskId);
+    const failedEmpty = useTranscriptStore.getState().tasks[emptyTaskId];
+    expect(failedEmpty?.items).toHaveLength(0);
+    expect(failedEmpty?.ready).toBe(false);
+    expect(failedEmpty?.error).toContain("initial load error");
+
+    // Retrying the existing task clears the error and fetches incremental events.
+    useTranscriptStore.getState().retry(existingTaskId);
+    await vi.waitFor(() =>
+      expect(useTranscriptStore.getState().tasks[existingTaskId]?.lastSeq).toBe(
+        4,
+      ),
+    );
+    expect(useTranscriptStore.getState().tasks[existingTaskId]?.error).toBe(
+      null,
+    );
+    expect(taskEventsSpy).toHaveBeenCalledTimes(3);
+  });
 });

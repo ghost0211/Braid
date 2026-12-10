@@ -758,6 +758,7 @@ interface TranscriptStore {
 }
 
 const inflight = new Map<string, Promise<void>>();
+const offscreenReloads = new Set<string>();
 const queuedCatchUp = new Set<string>();
 const generations = new Map<string, number>();
 let connected = false;
@@ -866,10 +867,84 @@ function loadTask(
   return operation;
 }
 
+function reloadTaskOffscreen(
+  taskId: string,
+  set: (updater: (state: TranscriptStore) => Partial<TranscriptStore>) => void,
+  get: () => TranscriptStore,
+  generation: number,
+): Promise<void> {
+  const currentLoad = () => generations.get(taskId) === generation;
+  offscreenReloads.add(taskId);
+  const operation = (async () => {
+    try {
+      let rebuilt = emptyState(taskId);
+      while (true) {
+        const cursor = rebuilt.lastSeq;
+        const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
+        if (!currentLoad()) return;
+        if (page.length === 0) break;
+
+        rebuilt = applySequentialEvents(rebuilt, page);
+        if (rebuilt.lastSeq === cursor) break;
+        if (page.length < PAGE_SIZE) break;
+      }
+
+      if (!currentLoad()) return;
+      offscreenReloads.delete(taskId);
+      set((store) => ({
+        tasks: {
+          ...store.tasks,
+          [taskId]: {
+            ...rebuilt,
+            loading: false,
+            ready: true,
+            error: null,
+          },
+        },
+      }));
+    } catch (error) {
+      if (!currentLoad()) return;
+      offscreenReloads.delete(taskId);
+      set((store) => {
+        const current = store.tasks[taskId] ?? emptyState(taskId);
+        return {
+          tasks: {
+            ...store.tasks,
+            [taskId]: {
+              ...current,
+              loading: false,
+              ready: current.items.length > 0 ? current.ready : false,
+              error: errorMessage(error),
+            },
+          },
+        };
+      });
+    } finally {
+      if (currentLoad()) {
+        offscreenReloads.delete(taskId);
+        inflight.delete(taskId);
+      }
+      if (currentLoad() && queuedCatchUp.delete(taskId)) {
+        const state = get().tasks[taskId];
+        if (state && !state.error) {
+          void loadTask(taskId, set, get, false);
+        }
+      }
+    }
+  })();
+
+  inflight.set(taskId, operation);
+  return operation;
+}
+
 function connect(): void {
   if (connected) return;
   connected = true;
   api.onTaskEvent((envelope) => {
+    if (offscreenReloads.has(envelope.taskId)) {
+      queuedCatchUp.add(envelope.taskId);
+      return;
+    }
     const { tasks, ensureTask } = useTranscriptStore.getState();
     const current = tasks[envelope.taskId];
     if (!current) return;
@@ -938,9 +1013,15 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
   },
   resetTask: (taskId) => {
     connect();
-    generations.set(taskId, (generations.get(taskId) ?? 0) + 1);
+    const generation = (generations.get(taskId) ?? 0) + 1;
+    generations.set(taskId, generation);
     inflight.delete(taskId);
+    offscreenReloads.delete(taskId);
     queuedCatchUp.delete(taskId);
+    const existing = get().tasks[taskId];
+    if (existing && existing.items.length > 0) {
+      return reloadTaskOffscreen(taskId, set, get, generation);
+    }
     set(({ tasks }) => ({ tasks: { ...tasks, [taskId]: emptyState(taskId) } }));
     return loadTask(taskId, set, get, true);
   },

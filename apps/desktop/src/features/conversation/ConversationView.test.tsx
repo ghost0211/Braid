@@ -1288,3 +1288,422 @@ describe("ConversationView density modes and activity folding", () => {
     }
   });
 });
+
+function makeTurnEvents(
+  taskId: string,
+  turnCount: number,
+  startTurn = 1,
+  startSeq = 1,
+): TaskEventEnvelope[] {
+  const events: TaskEventEnvelope[] = [];
+  let seq = startSeq;
+  for (let i = 0; i < turnCount; i += 1) {
+    const turnNum = startTurn + i;
+    const turnId = `turn-${turnNum}`;
+    const ts = 1_700_000_000_000 + turnNum * 60_000;
+    events.push({
+      taskId,
+      turnId,
+      seq: seq++,
+      ts,
+      event: {
+        type: "turnStarted",
+        turnId,
+        content: [{ text: { text: `第 ${turnNum} 轮问题` } }],
+      },
+    });
+    events.push({
+      taskId,
+      turnId,
+      seq: seq++,
+      ts: ts + 1000,
+      event: {
+        type: "messageDelta",
+        itemId: `msg-${turnNum}`,
+        text: `第 ${turnNum} 轮详细回答内容`,
+      },
+    });
+    events.push({
+      taskId,
+      turnId,
+      seq: seq++,
+      ts: ts + 1500,
+      event: { type: "messageDone", itemId: `msg-${turnNum}` },
+    });
+    events.push({
+      taskId,
+      turnId,
+      seq: seq++,
+      ts: ts + 2000,
+      event: {
+        type: "turnCompleted",
+        turnId,
+        stopReason: "endTurn",
+        usage: null,
+        durationMs: 2000,
+      },
+    });
+  }
+  return events;
+}
+
+describe("WP-81 conversation scroll restore and follow stability", () => {
+  test("stays at latest bottom without false unseen badge after long<->short task switch with clamp, cancelled first rAF, and height growth", async () => {
+    const longTaskId = "task-wp81-long-switch";
+    const shortTaskId = "task-wp81-short-switch";
+
+    const initialLongEvents = makeTurnEvents(longTaskId, 60, 1, 1);
+    const shortEvents = makeTurnEvents(shortTaskId, 1, 1, 1);
+    const initialLongState = applySequentialEvents(
+      createTranscriptState(longTaskId),
+      initialLongEvents,
+    );
+    const shortState = applySequentialEvents(
+      createTranscriptState(shortTaskId),
+      shortEvents,
+    );
+
+    const longTask: Task = {
+      ...sampleTask,
+      id: longTaskId,
+      title: "百轮长会话",
+      status: "idle",
+      lastEventSeq: initialLongState.lastSeq,
+    };
+    const shortTask: Task = {
+      ...sampleTask,
+      id: shortTaskId,
+      title: "短会话",
+      status: "idle",
+      lastEventSeq: shortState.lastSeq,
+    };
+
+    let currentHeight = 12_000;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll")
+          ? currentHeight
+          : 900;
+      },
+    );
+
+    // Control rAF deterministically so we can test clamp + cancelled first rAF.
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      rafQueue.delete(id);
+    });
+    const flushOneFrame = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(performance.now());
+    };
+
+    useTasksStore.setState({ tasks: [longTask, shortTask], ready: true });
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [longTaskId]: {
+          ...initialLongState,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+        [shortTaskId]: {
+          ...shortState,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+      },
+    }));
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ConversationView taskId={longTaskId} />
+      </TooltipProvider>,
+    );
+    const scroll = screen.getByTestId("conversation-scroll");
+
+    // Settle initial long conversation to bottom (2 frames).
+    act(() => flushOneFrame());
+    act(() => flushOneFrame());
+    expect(scroll.scrollTop).toBe(12_000);
+    expect(
+      screen.queryByRole("button", { name: /回到底部|条新内容/ }),
+    ).toBeNull();
+
+    // Switch to short conversation: height shrinks and browser clamps scrollTop to 0.
+    currentHeight = 600;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={shortTaskId} />
+      </TooltipProvider>,
+    );
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+    act(() => flushOneFrame());
+    act(() => flushOneFrame());
+
+    // Long conversation receives 50 new turns in the background and begins incremental sync (ready: false first).
+    const extraLongEvents = makeTurnEvents(
+      longTaskId,
+      50,
+      61,
+      initialLongState.lastSeq + 1,
+    );
+    const updatedLongState = applySequentialEvents(
+      initialLongState,
+      extraLongEvents,
+    );
+    useTasksStore.setState({
+      tasks: [
+        { ...longTask, lastEventSeq: updatedLongState.lastSeq },
+        shortTask,
+      ],
+    });
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [longTaskId]: {
+          ...initialLongState,
+          loading: false,
+          ready: false,
+          error: null,
+        },
+      },
+    }));
+
+    // Switch back to long conversation.
+    currentHeight = 12_000;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={longTaskId} />
+      </TooltipProvider>,
+    );
+
+    // 1. Browser fires scroll event from clamped scrollTop during restore before first rAF runs.
+    scroll.scrollTop = 0;
+    fireEvent.scroll(scroll);
+
+    // 2. Dependency change (ready: false -> true + new replies + height growth) cancels first rAF!
+    currentHeight = 22_000;
+    act(() => {
+      useTranscriptStore.setState((store) => ({
+        tasks: {
+          ...store.tasks,
+          [longTaskId]: {
+            ...updatedLongState,
+            loading: false,
+            ready: true,
+            error: null,
+          },
+        },
+      }));
+    });
+
+    // 3. Flush the two settle frames: restoreRef must NOT have been lost, and scroll must land at 22_000.
+    act(() => flushOneFrame());
+    // Simulate virtual measurement expanding scrollHeight further between frame 1 and frame 2.
+    currentHeight = 24_500;
+    act(() => flushOneFrame());
+
+    expect(scroll.scrollTop).toBe(24_500);
+    expect(
+      screen.queryByRole("button", { name: /回到底部|条新内容/ }),
+    ).toBeNull();
+  });
+
+  test("stays in follow mode when content grows or virtual row height increases with delta >= 0 and distance > 80px", async () => {
+    const taskId = "task-wp81-content-growth";
+    const events = makeTurnEvents(taskId, 10, 1, 1);
+    const state = applySequentialEvents(createTranscriptState(taskId), events);
+    useTasksStore.setState({
+      tasks: [{ ...sampleTask, id: taskId, lastEventSeq: state.lastSeq }],
+      ready: true,
+    });
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [taskId]: { ...state, loading: false, ready: true, error: null },
+      },
+    }));
+
+    let height = 2000;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll") ? height : 900;
+      },
+    );
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+    const scroll = screen.getByTestId("conversation-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(2000));
+
+    // Align at browser bottom edge (distance = 0).
+    scroll.scrollTop = 1100;
+    fireEvent.scroll(scroll);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    // Content height jumps significantly (distance becomes 1595px > 80px) with non-negative scroll delta.
+    height = 3600;
+    scroll.scrollTop = 1105;
+    fireEvent.scroll(scroll);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    // True manual upward scroll still exits follow mode immediately.
+    scroll.scrollTop = 1080;
+    fireEvent.scroll(scroll);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+  });
+
+  test("preserves deliberate historical scroll position across task switches and yields immediately on user wheel during restore", async () => {
+    const historyTaskId = "task-wp81-history-memory";
+    const otherTaskId = "task-wp81-other-memory";
+    const historyEvents = makeTurnEvents(historyTaskId, 30, 1, 1);
+    const otherEvents = makeTurnEvents(otherTaskId, 2, 1, 1);
+    const historyState = applySequentialEvents(
+      createTranscriptState(historyTaskId),
+      historyEvents,
+    );
+    const otherState = applySequentialEvents(
+      createTranscriptState(otherTaskId),
+      otherEvents,
+    );
+
+    let height = 8000;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll") ? height : 900;
+      },
+    );
+
+    useTasksStore.setState({
+      tasks: [
+        {
+          ...sampleTask,
+          id: historyTaskId,
+          status: "idle",
+          lastEventSeq: historyState.lastSeq,
+        },
+        {
+          ...sampleTask,
+          id: otherTaskId,
+          status: "idle",
+          lastEventSeq: otherState.lastSeq,
+        },
+      ],
+      ready: true,
+    });
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [historyTaskId]: {
+          ...historyState,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+        [otherTaskId]: {
+          ...otherState,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+      },
+    }));
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ConversationView taskId={historyTaskId} />
+      </TooltipProvider>,
+    );
+    const scroll = screen.getByTestId("conversation-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(8000));
+
+    // User deliberately scrolls up to historical position 1400.
+    scroll.scrollTop = 7100;
+    fireEvent.scroll(scroll);
+    scroll.scrollTop = 1400;
+    fireEvent.scroll(scroll);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+    // Switch away to other task and back to history task.
+    height = 700;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={otherTaskId} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(scroll.scrollTop).toBe(700));
+
+    height = 8000;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={historyTaskId} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(scroll.scrollTop).toBe(1400));
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+    // Clicking scroll-to-bottom settles cleanly at bottom.
+    fireEvent.click(screen.getByRole("button", { name: "回到底部" }));
+    await waitFor(() => expect(scroll.scrollTop).toBe(8000));
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    // Verify immediate user takeover during the 2-frame restore window via wheel event.
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      rafQueue.delete(id);
+    });
+
+    height = 700;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={otherTaskId} />
+      </TooltipProvider>,
+    );
+    height = 8000;
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={historyTaskId} />
+      </TooltipProvider>,
+    );
+
+    // Run only frame 1, then user wheels up before frame 2 arrives.
+    const frame1 = [...rafQueue.entries()];
+    rafQueue.clear();
+    act(() => {
+      for (const [, cb] of frame1) cb(performance.now());
+    });
+    expect(scroll.scrollTop).toBe(7100);
+
+    fireEvent.wheel(scroll, { deltaY: -120 });
+    scroll.scrollTop = 6950;
+    fireEvent.scroll(scroll);
+
+    // Any remaining frames must not pull scrollTop back to bottom.
+    const remaining = [...rafQueue.entries()];
+    rafQueue.clear();
+    act(() => {
+      for (const [, cb] of remaining) cb(performance.now());
+    });
+    expect(scroll.scrollTop).toBe(6950);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+  });
+});
