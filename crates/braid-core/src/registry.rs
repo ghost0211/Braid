@@ -158,6 +158,11 @@ impl ProviderRegistry {
         Arc::clone(self.activity.write().entry(id.to_owned()).or_default())
     }
 
+    /// Serializes replacement with task starts and metadata requests for this provider.
+    pub async fn lock_for_replacement(&self, id: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.activity_lock(id).write_owned().await
+    }
+
     pub(crate) fn try_activity(&self, id: &str) -> Result<OwnedRwLockReadGuard<()>> {
         self.activity_lock(id)
             .try_read_owned()

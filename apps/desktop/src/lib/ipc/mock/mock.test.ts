@@ -13,66 +13,6 @@ import {
   loadScenarioSteps,
 } from "./fixtures";
 
-test("mock custom ACP definitions stay in sync with the Provider catalog", async () => {
-  const api = createMockApi();
-  const input = {
-    id: "devbox",
-    displayName: "Devbox ACP",
-    command: "devbox-acp",
-    args: ["--stdio"],
-    env: [],
-    processMode: "shared",
-    enabled: true,
-  } as const;
-  const config = { ...input, args: [...input.args], env: [] };
-  await expect(api.customAcpProviderList()).resolves.toEqual([]);
-  await expect(
-    api.customAcpProviderSave({ ...config, id: "Invalid:ID" }),
-  ).rejects.toMatchObject({
-    code: "invalid_path",
-  });
-  await expect(api.customAcpProviderSave(config)).resolves.toEqual(config);
-  expect(await api.providerList()).toContainEqual(
-    expect.objectContaining({
-      id: "acp:devbox",
-      status: "ready",
-      displayName: "Devbox ACP",
-    }),
-  );
-  expect(await api.providerModels("acp:devbox")).toContainEqual(
-    expect.objectContaining({
-      id: "acp-standard",
-    }),
-  );
-
-  const overrides = await api.providerConfigGet("acp:devbox");
-  await api.providerConfigSet("acp:devbox", {
-    ...overrides,
-    enabled: false,
-    processMode: "perTask",
-    disabledModels: ["acp-standard"],
-  });
-  await expect(api.providerProbe("acp:devbox")).resolves.toMatchObject({
-    statusDetail: "已停用",
-  });
-  await expect(api.customAcpProviderList()).resolves.toEqual([
-    { ...config, enabled: false, processMode: "perTask" },
-  ]);
-  await api.customAcpProviderSave({ ...config, displayName: "Devbox Edited" });
-  expect((await api.providerConfigGet("acp:devbox")).disabledModels).toEqual([
-    "acp-standard",
-  ]);
-  await expect(api.providerProbe("acp:devbox")).resolves.toMatchObject({
-    status: "ready",
-    displayName: "Devbox Edited",
-  });
-  await api.customAcpProviderDelete("devbox");
-  await expect(api.customAcpProviderList()).resolves.toEqual([]);
-  expect((await api.providerList()).some(({ id }) => id === "acp:devbox")).toBe(
-    false,
-  );
-});
-
 test("mock CLI update emits and preserves the detected version", async () => {
   const api = createMockApi();
   const before = await api.providerCheckUpdate("codex");
@@ -935,4 +875,64 @@ describe("createMockApi", () => {
       code: "not_found",
     });
   });
+});
+
+test("mock custom ACP definitions stay in sync with the Provider catalog", async () => {
+  const api = createMockApi();
+  const input = {
+    id: "devbox",
+    displayName: "Devbox ACP",
+    command: "devbox-acp",
+    args: ["--stdio"],
+    env: [],
+    processMode: "shared",
+    enabled: true,
+  } as const;
+  const config = { ...input, args: [...input.args], env: [] };
+  await expect(api.customAcpProviderList()).resolves.toEqual([]);
+  await expect(
+    api.customAcpProviderSave({ ...config, id: "Invalid:ID" }),
+  ).rejects.toMatchObject({
+    code: "invalid_path",
+  });
+  await expect(api.customAcpProviderSave(config)).resolves.toEqual(config);
+  expect(await api.providerList()).toContainEqual(
+    expect.objectContaining({
+      id: "acp:devbox",
+      status: "ready",
+      displayName: "Devbox ACP",
+    }),
+  );
+  expect(await api.providerModels("acp:devbox")).toContainEqual(
+    expect.objectContaining({
+      id: "acp-standard",
+    }),
+  );
+
+  const overrides = await api.providerConfigGet("acp:devbox");
+  await api.providerConfigSet("acp:devbox", {
+    ...overrides,
+    enabled: false,
+    processMode: "perTask",
+    disabledModels: ["acp-standard"],
+  });
+  await expect(api.providerProbe("acp:devbox")).resolves.toMatchObject({
+    statusDetail: "已停用",
+  });
+  await expect(api.customAcpProviderList()).resolves.toEqual([
+    { ...config, enabled: false, processMode: "perTask" },
+  ]);
+  await api.customAcpProviderSave({ ...config, displayName: "Devbox Edited" });
+  expect((await api.providerConfigGet("acp:devbox")).disabledModels).toEqual([
+    "acp-standard",
+  ]);
+  await expect(api.providerProbe("acp:devbox")).resolves.toMatchObject({
+    status: "ready",
+    displayName: "Devbox Edited",
+  });
+  await api.customAcpProviderDelete("devbox");
+  await expect(api.customAcpProviderList()).resolves.toEqual([]);
+  expect((await api.providerList()).some(({ id }) => id === "acp:devbox")).toBe(
+    false,
+  );
 });

@@ -837,7 +837,7 @@ impl AppState {
         });
         let name_changed = previous.is_some_and(|old| old.display_name != definition.display_name);
         let was_enabled = self.core.is_provider_enabled(&id);
-        let _exclusive = self.core.lock_provider_for_replacement(&id).await;
+        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
         self.ensure_custom_acp_writable()?;
         let replace_pool = if previous.is_some() && (launch_changed || reload_idle_pool) {
             self.prepare_custom_acp_replacement(&id, launch_changed.then_some("修改启动配置"))
@@ -886,7 +886,7 @@ impl AppState {
         let slug = validate_custom_acp_id(slug)?;
         let id = format!("acp:{slug}");
         let _write = self.provider_config_write.lock().await;
-        let _exclusive = self.core.lock_provider_for_replacement(&id).await;
+        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
         self.ensure_custom_acp_writable()?;
         if self
             .core
