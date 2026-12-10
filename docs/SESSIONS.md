@@ -32,7 +32,7 @@
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
-| v0.2.1 | 2（串行） | WP-80、WP-81 | WP-80 已合入 `main`；WP-81 进行中：切换会话与源会话同步的滚动落位根治（纯前端、零契约变更） |
+| v0.2.1 | 2（串行） | WP-80、WP-81 | WP-80 已合入 `main`；WP-81 进行中：会话切换滚动落位根治与 SSH 远程项目新建目录（兼容契约 v1.20，零迁移） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -1761,25 +1761,27 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 语言防误切标识：zh-CN.ts 将 settings.general.locale 改为 "界面语言 / Language"，en.ts 改为 "Interface Language / 语言"（登记进 i18n.test.ts 的 EN_CJK_AUTONYM_WHITELIST），GeneralSection.tsx 标题前加 14px Globe 图标（aria-hidden="true"），下拉选项继续保持母语自称（简体中文 / English）。
 ```
 
-### WP-81 切换会话与源会话同步的滚动落位根治（工作区 `d:\proj\Braid-wp81`）
+### WP-81 会话切换滚动落位根治与 SSH 远程项目新建目录（工作区 `d:\proj\Braid-wp81`）
 
 ```text
-你负责 Braid 项目的工作包 WP-81（彻底修复切换会话及源会话自动同步后，长会话意外落位到历史中部并误报 ↓ 99+ 条新内容的滚动竞态缺陷）。
-当前工作区是该工作包专用的 git worktree，分支 wp/81-conversation-scroll-restore，已基于最新 main（含 WP-80），纯前端改动、零契约变更、零 SQLite 迁移、零新增 npm / Cargo 依赖。
+你负责 Braid 项目的工作包 WP-81（1. 彻底修复切换会话及源会话自动同步后，长会话意外落位到历史中部并误报 ↓ 99+ 条新内容的滚动竞态缺陷；2. 在「添加 SSH 远程项目」弹窗支持新建远端目录并自动切入）。
+当前工作区是该工作包专用的 git worktree，分支 wp/81-conversation-scroll-restore，已基于最新 main（含 WP-80），含兼容追加契约 v1.20（仅追加 ssh_create_dir 命令，零 SQLite 迁移、零新增外部 npm / Cargo 依赖）。
 
 开工前：
-1. 阅读 AGENTS.md 与 docs/tasks/WP-81-conversation-scroll-restore.md（内含 4 条已验证根因与具体修复规格）。
-2. 查看关键文件：apps/desktop/src/features/conversation/{ConversationView.tsx, ConversationHeader.tsx, ConversationView.test.tsx}、apps/desktop/src/stores/{transcript.ts, transcript.test.ts}。
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）与 docs/tasks/WP-81-conversation-scroll-restore.md（内含 Part A 4 条已验证根因及 Part B 远端新建目录完整规格）。
+2. 查看关键文件：
+   - Part A：apps/desktop/src/features/conversation/{ConversationView.tsx, ConversationHeader.tsx, ConversationView.test.tsx}、apps/desktop/src/stores/{transcript.ts, transcript.test.ts}
+   - Part B：docs/contracts/CHANGELOG.md、crates/braid-git/src/ssh.rs、crates/braid-core/src/core.rs、crates/braid-core/tests/ssh_remote_integration.rs、apps/desktop/src-tauri/src/commands/{ssh.rs, mod.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/sidebar/RemoteWorkspaceDialog.tsx、apps/desktop/src/features/settings/settings.css、apps/desktop/src/i18n/{zh-CN.ts, en.ts}
 3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
 
 规则：
-- 纯前端精准修复，严禁修改任何 Rust 代码、契约文件、capabilities/main.json、tokens.css 与 docs/STATUS.md；零新增 npm / Cargo 依赖。
-- 必须完整保留 WP-78 的「小幅手动上滚立即退出跟随且 ResizeObserver 不回弹」以及 WP-62 Codex 编辑重发等全部既有单测零回归。
+- 严禁修改或删除既有契约字段/命令语义（v1.20 仅兼容追加 ssh_create_dir）；零 SQLite 迁移、零新增 npm / Cargo 依赖；严禁修改 capabilities/main.json、tokens.css 与 docs/STATUS.md。
+- 必须完整保留 WP-78 的「小幅手动上滚立即退出跟随且 ResizeObserver 不回弹」与 WP-62 Codex 编辑重发等全部既有测试零回归；严格通过 i18n.test.ts 静态门禁与 a11y.test.tsx。
+- Rust 常规测试不得依赖真实外部 SSH 主机（复用 ssh_remote_integration.rs 假 SSH 测试桩验证建目录与非法路径拒绝）。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准（含长↔短会话互切 + 后台新回复、跟随时内容突增、主动历史位置保留、resetTask 原子多页重载及并发 live 事件追平等 Vitest 回归单测，以及至少 2 张 Edge 长会话实测截图 docs/handoff/assets/wp81-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-81.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准（Part A 滚动与 resetTask 原子重载 Vitest 单测、Part B Rust 校验/假 SSH 集成测 + RemoteWorkspaceDialog.test.tsx，以及至少 3 张 Edge 实测截图 docs/handoff/assets/wp81-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-81.md，最后告诉我分支名、验收结果摘要和遗留问题。
 
 补充说明：
-- transcript.ts 原子 resetTask：已有历史条目的任务调用 resetTask 时不再先清空成 emptyState 闪骨架屏，改为离屏循环拉完所有 taskEvents 分页（校验 generation）后单次原子替换并置 ready=true；期间若到达更新的 live 事件则在替换后自动增量追平；空任务保留原有骨架态。
-- ConversationView 恢复帧守卫：切换 activeTaskId 时取消上一任务的 restoreFrameRef/jumpFrame 并重置 lastScrollTopRef=0；禁止在 rAF 执行前清空 restoreRef（确保依赖变化 cancelAnimationFrame 后下次 layoutEffect 自动重试）；restoreRef / restoreFrameRef / jumpFrame 任一活跃期间 handleScroll 直接返回，防止浏览器 clamp 事件污染 followingRef / unseenBaseRef / taskScrollPositions；监听 wheel / touchstart / pointerdown / 上翻键，若用户主动操作立刻打断恢复帧把控制权交还用户。
-- 跟随态状态机与虚拟测量防回拉：followingRef===true 时仅真实上滚（delta < -1 && distance > 4）才退出跟随，绝不因内容增长导致 distance > 80px 而误退出；updateAfterResize 贴底时同步刷新 unseenBaseRef；通过 virtualizer.shouldAdjustScrollPositionOnItemSizeChange 在跟随态/底贴恢复期返回 false 避免上方行缩高触发负向 scrollTop 调整；恢复贴底与点击回到底部均采用 virtualizer.scrollToIndex(rows.length - 1, { align: "end" }) + 两帧 scrollTop = scrollHeight 稳定沉底。
+- Part A（滚动与原子重载）：transcript.ts 中对已有条目的任务调用 resetTask 改为离屏拉完所有 taskEvents 分页（校验 generation）后单次原子替换并置 ready=true，期间到达的 live 事件随后自动增量追平；ConversationView 切换 activeTaskId 时取消上一任务 restoreFrameRef/jumpFrame 并重置 lastScrollTopRef=0，禁止在 rAF 前清空 restoreRef，restoreRef/restoreFrameRef/jumpFrame 活跃期间屏蔽 handleScroll，监听 wheel/touchstart/pointerdown/上翻键允许用户即时接管；followingRef===true 时仅真实上滚（delta < -1 && distance > 4）才退出跟随，绝不因内容增长误退出，updateAfterResize 同步刷新 unseenBaseRef，通过 virtualizer.shouldAdjustScrollPositionOnItemSizeChange 在跟随态/恢复期返回 false；恢复贴底与点击回到底部均用 virtualizer.scrollToIndex(rows.length - 1, { align: "end" }) + 两帧 scrollTop = scrollHeight 稳定沉底。
+- Part B（SSH 远程新建目录）：crates/braid-git/src/ssh.rs 新增 Ssh::create_dir(path)，严格拒绝相对路径、/、..、控制字符及 .ssh/.git 受保护段，经 posix_quote 安全执行 mkdir -p 并校验物理路径 $PWD，区分目录已存在/同名文件/权限不足清晰报错；BraidCore::ssh_create_dir → Tauri ssh_create_dir → 前端 api.sshCreateDir（含 mock 内存目录联动）。RemoteWorkspaceDialog 在「浏览目录」旁加「新建目录」（FolderPlus），点击展开内联输入栏（Enter 仅建目录绝不提交外层表单、Esc 收起内联栏），成功后自动切入新目录路径并刷新列表供直接添加项目；中英文词条补齐进 zh-CN.ts / en.ts。
 ```
