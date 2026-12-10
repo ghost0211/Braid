@@ -2135,4 +2135,5 @@ export const zhCN = {
   "usage.dashboard.export.mdModels": "## 三、模型用量明细",
   "usage.dashboard.export.mdWorkspaces": "## 四、项目使用分布",
   "usage.dashboard.export.mdSources": "## 五、数据来源与去重",
+  "sidebar.resizeScratchPane": "调整无项目会话区高度",
 } as const;

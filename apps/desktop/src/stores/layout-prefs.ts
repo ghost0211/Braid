@@ -10,11 +10,16 @@ export const DEFAULT_PANEL_WIDTH = 380;
 export const MIN_PANEL_WIDTH = 320;
 export const MAX_PANEL_WIDTH = 900;
 
+export const DEFAULT_SCRATCH_PANE_HEIGHT = 220;
+export const MIN_SCRATCH_PANE_HEIGHT = 112;
+export const MAX_SCRATCH_PANE_HEIGHT = 420;
+
 export interface LayoutPrefs {
   sidebarCollapsed: boolean;
   sidebarWidth: number;
   panelWidth: number;
   collapsedGroups: string[];
+  scratchPaneHeight: number;
 }
 
 export const DEFAULT_LAYOUT_PREFS: Readonly<LayoutPrefs> = {
@@ -22,6 +27,7 @@ export const DEFAULT_LAYOUT_PREFS: Readonly<LayoutPrefs> = {
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   panelWidth: DEFAULT_PANEL_WIDTH,
   collapsedGroups: [],
+  scratchPaneHeight: DEFAULT_SCRATCH_PANE_HEIGHT,
 };
 
 /** Clamps a sidebar width candidate to `[190, 360]`, falling back to `236`. */
@@ -46,6 +52,17 @@ export function clampPanelWidth(value: unknown): number {
   );
 }
 
+/** Clamps a sidebar scratch-pane max height candidate to `[112, 420]`, falling back to `220`. */
+export function clampScratchPaneHeight(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_SCRATCH_PANE_HEIGHT;
+  }
+  return Math.min(
+    MAX_SCRATCH_PANE_HEIGHT,
+    Math.max(MIN_SCRATCH_PANE_HEIGHT, Math.round(value)),
+  );
+}
+
 function sanitizeCollapsedGroups(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -67,6 +84,7 @@ function sanitizeLayoutPrefs(raw: unknown): LayoutPrefs {
       sidebarWidth: DEFAULT_LAYOUT_PREFS.sidebarWidth,
       panelWidth: DEFAULT_LAYOUT_PREFS.panelWidth,
       collapsedGroups: [],
+      scratchPaneHeight: DEFAULT_LAYOUT_PREFS.scratchPaneHeight,
     };
   }
   const record = raw as Record<string, unknown>;
@@ -78,6 +96,7 @@ function sanitizeLayoutPrefs(raw: unknown): LayoutPrefs {
     sidebarWidth: clampSidebarWidth(record.sidebarWidth),
     panelWidth: clampPanelWidth(record.panelWidth),
     collapsedGroups: sanitizeCollapsedGroups(record.collapsedGroups),
+    scratchPaneHeight: clampScratchPaneHeight(record.scratchPaneHeight),
   };
 }
 

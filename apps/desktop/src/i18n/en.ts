@@ -2246,4 +2246,5 @@ export const en: Record<MessageKey, string> = {
   "usage.dashboard.export.mdModels": "## 3. Model Usage Breakdown",
   "usage.dashboard.export.mdWorkspaces": "## 4. Workspace Breakdown",
   "usage.dashboard.export.mdSources": "## 5. Data Sources & Deduplication",
+  "sidebar.resizeScratchPane": "Resize project-free chats height",
 };
