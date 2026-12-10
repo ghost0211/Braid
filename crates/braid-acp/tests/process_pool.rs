@@ -490,18 +490,33 @@ async fn idle_process_exits_after_last_session_closes_and_reclaims_process_tree(
 
     // On Windows, capture the entire process tree (root, grandchild sleeper, conhost) before
     // idle reclaim so we can assert every single PID in the tree is gone afterward.
+    // Filter descendants by `CreationDate >= parent.CreationDate` and record each process's
+    // creation timestamp so Windows PID reuse (e.g. a grandchild inheriting an exited
+    // `smss.exe` PID whose boot-time children still reference that `ParentProcessId`) never
+    // pulls unrelated system processes into the snapshot or confuses liveness checks.
     #[cfg(windows)]
-    let before_tree: Vec<(u32, String)> = {
+    let before_tree: Vec<(u32, String, i64)> = {
         let script = format!(
-            "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name; \
-             $byP = @{{}}; \
-             foreach ($p in $all) {{ $k = [int]$p.ParentProcessId; if (-not $byP.ContainsKey($k)) {{ $byP[$k] = @() }}; $byP[$k] += $p }}; \
+            "$all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CreationDate; \
+             $byId = @{{}}; $byP = @{{}}; \
+             foreach ($p in $all) {{ \
+               $pidInt = [int]$p.ProcessId; $byId[$pidInt] = $p; \
+               $k = [int]$p.ParentProcessId; if (-not $byP.ContainsKey($k)) {{ $byP[$k] = @() }}; $byP[$k] += $p \
+             }}; \
              $q = [System.Collections.Generic.Queue[int]]::new(); $q.Enqueue({root_pid}); $seen = @{{}}; $out = @(); \
              while ($q.Count -gt 0) {{ \
                $cur = $q.Dequeue(); if ($seen.ContainsKey($cur)) {{ continue }}; $seen[$cur] = $true; \
-               $proc = $all | Where-Object {{ $_.ProcessId -eq $cur }} | Select-Object -First 1; \
-               if ($null -ne $proc) {{ $out += \"$($proc.ProcessId)|$($proc.Name)\" }}; \
-               if ($byP.ContainsKey($cur)) {{ foreach ($c in $byP[$cur]) {{ $q.Enqueue([int]$c.ProcessId) }} }} \
+               $proc = $byId[$cur]; \
+               if ($null -eq $proc -or $null -eq $proc.CreationDate) {{ continue }}; \
+               $ticks = $proc.CreationDate.ToUniversalTime().Ticks; \
+               $out += \"$($proc.ProcessId)|$($proc.Name)|$ticks\"; \
+               if ($byP.ContainsKey($cur)) {{ \
+                 foreach ($c in $byP[$cur]) {{ \
+                   if ([int]$c.ProcessId -ne $cur -and $null -ne $c.CreationDate -and $c.CreationDate.ToUniversalTime().Ticks -ge $ticks) {{ \
+                     $q.Enqueue([int]$c.ProcessId) \
+                   }} \
+                 }} \
+               }} \
              }}; \
              $out -join \"`n\""
         );
@@ -512,8 +527,11 @@ async fn idle_process_exits_after_last_session_closes_and_reclaims_process_tree(
         String::from_utf8_lossy(&out.stdout)
             .lines()
             .filter_map(|line| {
-                let (pid_str, name) = line.trim().split_once('|')?;
-                Some((pid_str.parse::<u32>().ok()?, name.to_string()))
+                let mut parts = line.trim().splitn(3, '|');
+                let pid = parts.next()?.parse::<u32>().ok()?;
+                let name = parts.next()?.to_string();
+                let ticks = parts.next()?.parse::<i64>().ok()?;
+                Some((pid, name, ticks))
             })
             .collect()
     };
@@ -541,38 +559,65 @@ async fn idle_process_exits_after_last_session_closes_and_reclaims_process_tree(
     // On Windows, verify root fake_agent, its MCP-like sleeper grandchild, and any conhost exited.
     #[cfg(windows)]
     {
-        let is_alive = |pid: u32| -> bool {
+        use std::collections::HashMap;
+
+        let snapshot_live = || -> HashMap<u32, i64> {
             let out = std::process::Command::new("powershell.exe")
                 .args([
                     "-NoProfile",
                     "-Command",
-                    &format!(
-                        "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ 'ALIVE' }} else {{ 'DEAD' }}"
-                    ),
+                    "Get-CimInstance Win32_Process | Where-Object { $null -ne $_.CreationDate } | ForEach-Object { \"$($_.ProcessId)|$($_.CreationDate.ToUniversalTime().Ticks)\" }",
                 ])
                 .output()
                 .expect("powershell");
-            String::from_utf8_lossy(&out.stdout).trim() == "ALIVE"
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|line| {
+                    let (pid_str, ticks_str) = line.trim().split_once('|')?;
+                    Some((pid_str.parse::<u32>().ok()?, ticks_str.parse::<i64>().ok()?))
+                })
+                .collect()
+        };
+        let is_same_alive = |live: &HashMap<u32, i64>, pid: u32, expected: Option<i64>| -> bool {
+            match live.get(&pid) {
+                Some(&actual) => expected.is_none_or(|ticks| actual == ticks),
+                None => false,
+            }
         };
 
+        let root_ticks = before_tree
+            .iter()
+            .find(|(pid, _, _)| *pid == root_pid)
+            .map(|(_, _, ticks)| *ticks);
+        let grandchild_ticks = before_tree
+            .iter()
+            .find(|(pid, _, _)| *pid == grandchild_pid)
+            .map(|(_, _, ticks)| *ticks);
+
         let mut tree_clean = false;
+        let mut last_live = HashMap::new();
         for _ in 0..20 {
+            let live = snapshot_live();
             let survivors: Vec<_> = before_tree
                 .iter()
-                .filter(|(pid, _)| is_alive(*pid))
+                .filter(|(pid, _, ticks)| is_same_alive(&live, *pid, Some(*ticks)))
                 .cloned()
                 .collect();
-            if survivors.is_empty() && !is_alive(root_pid) && !is_alive(grandchild_pid) {
+            if survivors.is_empty()
+                && !is_same_alive(&live, root_pid, root_ticks)
+                && !is_same_alive(&live, grandchild_pid, grandchild_ticks)
+            {
                 tree_clean = true;
                 break;
             }
+            last_live = live;
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         assert!(
             tree_clean,
             "lingering processes after idle reclaim: before_tree={before_tree:?}, root={root_pid} alive={}, grandchild={grandchild_pid} alive={}",
-            is_alive(root_pid),
-            is_alive(grandchild_pid)
+            is_same_alive(&last_live, root_pid, root_ticks),
+            is_same_alive(&last_live, grandchild_pid, grandchild_ticks)
         );
     }
     let _ = (root_pid, grandchild_pid);
