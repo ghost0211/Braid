@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 use braid_protocol::{
     ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    PlanStatus, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode, StopReason,
+    TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -146,6 +147,111 @@ impl PendingPermission {
             }
         })
     }
+}
+
+/// Deferred `can_use_tool(AskUserQuestion)` request awaiting `respond_question`.
+#[derive(Debug, Clone)]
+pub struct PendingQuestion {
+    pub wire_request_id: String,
+    pub original_input: Value,
+    /// Maps `question_id` -> original `question` text used as key in `updatedInput.answers`.
+    pub question_prompts: HashMap<String, String>,
+    /// Maps `(question_id, option_id)` -> original wire option label.
+    pub option_labels: HashMap<(String, String), String>,
+}
+
+impl PendingQuestion {
+    /// Builds the outbound `control_response` JSON frame for `respond_question`.
+    pub fn build_reply(&self, answers: &[QuestionAnswer], dismissed: bool) -> Value {
+        if dismissed {
+            return self.build_deny_reply("用户跳过了问卷回答。");
+        }
+
+        let mut updated_input = match &self.original_input {
+            Value::Object(map) => map.clone(),
+            _ => serde_json::Map::new(),
+        };
+        let mut answer_map = serde_json::Map::new();
+        for ans in answers {
+            let question_key = self
+                .question_prompts
+                .get(&ans.question_id)
+                .cloned()
+                .unwrap_or_else(|| ans.question_id.clone());
+
+            let mut selected: Vec<String> = Vec::new();
+            for opt_id in &ans.selected_option_ids {
+                if let Some(raw_label) = self
+                    .option_labels
+                    .get(&(ans.question_id.clone(), opt_id.clone()))
+                {
+                    selected.push(raw_label.clone());
+                }
+            }
+            if selected.is_empty() {
+                for label in &ans.selected_labels {
+                    let trimmed = label.trim();
+                    if !trimmed.is_empty() {
+                        selected.push(trimmed.to_owned());
+                    }
+                }
+            }
+            if let Some(custom) = ans
+                .custom_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                selected.push(custom.to_owned());
+            }
+            answer_map.insert(question_key, Value::String(selected.join(", ")));
+        }
+        updated_input.insert("answers".into(), Value::Object(answer_map));
+
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": self.wire_request_id,
+                "response": {
+                    "behavior": "allow",
+                    "updatedInput": Value::Object(updated_input),
+                }
+            }
+        })
+    }
+
+    /// Builds a denial `control_response` (used on dismiss, cancel, or shutdown).
+    pub fn build_deny_reply(&self, message: &str) -> Value {
+        json!({
+            "type": "control_response",
+            "response": {
+                "subtype": "success",
+                "request_id": self.wire_request_id,
+                "response": {
+                    "behavior": "deny",
+                    "message": message,
+                }
+            }
+        })
+    }
+}
+
+/// Outcome of mapping an inbound `can_use_tool` control request.
+#[derive(Debug, Clone)]
+pub enum CanUseToolOutcome {
+    /// Standard tool permission approval.
+    Permission {
+        request_id: String,
+        pending: PendingPermission,
+        events: Vec<TaskEvent>,
+    },
+    /// Interactive `AskUserQuestion` questionnaire (`BlockingRpc`).
+    Question {
+        request_id: String,
+        pending: PendingQuestion,
+        events: Vec<TaskEvent>,
+    },
 }
 
 /// Pending `tool_use` content block accumulating `input_json_delta` fragments.
@@ -303,13 +409,10 @@ impl ClaudeMapper {
         }
     }
 
-    /// Maps an inbound `can_use_tool` control request into a [`PendingPermission`] and
-    /// corresponding Braid events (flushing any pending `ToolCallStarted` first so
-    /// `ApprovalBroker` can inspect its `ToolKind`).
-    pub fn map_can_use_tool(
-        &mut self,
-        req: &ClaudeInboundControlRequest,
-    ) -> (PendingPermission, Vec<TaskEvent>) {
+    /// Maps an inbound `can_use_tool` control request into either a [`PendingQuestion`]
+    /// (for `AskUserQuestion` with a valid `input.questions` array) or a standard
+    /// [`PendingPermission`] and corresponding Braid events.
+    pub fn map_can_use_tool(&mut self, req: &ClaudeInboundControlRequest) -> CanUseToolOutcome {
         let tool_name = req
             .request
             .tool_name
@@ -357,6 +460,37 @@ impl ClaudeMapper {
             }
         }
 
+        if tool_name == "AskUserQuestion"
+            && let Some((questions, question_prompts, option_labels)) =
+                parse_claude_ask_user_questions(&input)
+        {
+            let request_id = Ulid::generate().to_string();
+            let title = input
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            events.push(TaskEvent::QuestionRequested {
+                request_id: request_id.clone(),
+                item_id,
+                title,
+                mode: QuestionReplyMode::BlockingRpc,
+                questions,
+            });
+            let pending = PendingQuestion {
+                wire_request_id: req.request_id.clone(),
+                original_input: input,
+                question_prompts,
+                option_labels,
+            };
+            return CanUseToolOutcome::Question {
+                request_id,
+                pending,
+                events,
+            };
+        }
+
         let request_id = Ulid::generate().to_string();
         let title = format!("允许执行 {}", format_tool_title(&tool_name, Some(&input)));
         let detail = build_permission_detail(
@@ -398,7 +532,11 @@ impl ClaudeMapper {
             permission_suggestions: req.request.permission_suggestions.clone(),
         };
 
-        (pending, events)
+        CanUseToolOutcome::Permission {
+            request_id,
+            pending,
+            events,
+        }
     }
 
     /// Finalizes the active turn when a `type: "result"` frame arrives.
@@ -1236,6 +1374,161 @@ fn extract_tool_locations(input: Option<&Value>) -> Vec<FileLocation> {
     }]
 }
 
+#[allow(clippy::type_complexity)]
+fn parse_claude_ask_user_questions(
+    input: &Value,
+) -> Option<(
+    Vec<QuestionItem>,
+    HashMap<String, String>,
+    HashMap<(String, String), String>,
+)> {
+    let raw_questions = input.get("questions").and_then(Value::as_array)?;
+    if raw_questions.is_empty() {
+        return None;
+    }
+
+    let mut items = Vec::with_capacity(raw_questions.len());
+    let mut question_prompts = HashMap::new();
+    let mut option_labels = HashMap::new();
+
+    for (q_idx, q) in raw_questions.iter().enumerate() {
+        let Some(raw_prompt) = q
+            .get("question")
+            .or_else(|| q.get("prompt"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let q_id = q
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("q{}", q_idx + 1));
+        question_prompts.insert(q_id.clone(), raw_prompt.to_string());
+
+        let header = q
+            .get("header")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let multi_select = q
+            .get("multiSelect")
+            .or_else(|| q.get("multi_select"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let allow_other = q
+            .get("allowOther")
+            .or_else(|| q.get("allow_other"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let is_secret = q
+            .get("isSecret")
+            .or_else(|| q.get("is_secret"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut options = Vec::new();
+        if let Some(raw_opts) = q.get("options").and_then(Value::as_array) {
+            for (o_idx, opt) in raw_opts.iter().enumerate() {
+                let (raw_label, description, explicit_rec) = if let Some(s) = opt.as_str() {
+                    (s.trim().to_string(), None, false)
+                } else if let Some(obj) = opt.as_object() {
+                    let Some(lbl) = obj
+                        .get("label")
+                        .or_else(|| obj.get("title"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        continue;
+                    };
+                    let desc = obj
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let rec = obj
+                        .get("recommended")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    (lbl.to_string(), desc, rec)
+                } else {
+                    continue;
+                };
+                if raw_label.is_empty() {
+                    continue;
+                }
+                let opt_id = format!("opt_{}", o_idx + 1);
+                option_labels.insert((q_id.clone(), opt_id.clone()), raw_label.clone());
+                let (label, tag_rec) = strip_claude_recommended_tag(&raw_label);
+                options.push(QuestionOption {
+                    id: opt_id,
+                    label,
+                    description,
+                    recommended: explicit_rec || tag_rec,
+                });
+            }
+        }
+
+        items.push(QuestionItem {
+            id: q_id,
+            header,
+            prompt: raw_prompt.to_string(),
+            options,
+            multi_select,
+            allow_other,
+            is_secret,
+        });
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    Some((items, question_prompts, option_labels))
+}
+
+fn strip_claude_recommended_tag(raw: &str) -> (String, bool) {
+    let mut current = raw.trim();
+    let mut recommended = false;
+    loop {
+        let before = current;
+        if current.len() >= 13 && current[..13].eq_ignore_ascii_case("(recommended)") {
+            recommended = true;
+            current = current[13..]
+                .trim_start_matches([' ', '\t', '-', ':', '：'])
+                .trim();
+        } else if let Some(rest) = current.strip_prefix("（推荐）") {
+            recommended = true;
+            current = rest.trim_start_matches([' ', '\t', '-', ':', '：']).trim();
+        }
+        if current.len() >= 13
+            && current[current.len() - 13..].eq_ignore_ascii_case("(recommended)")
+        {
+            recommended = true;
+            current = current[..current.len() - 13].trim();
+        } else if let Some(rest) = current.strip_suffix("（推荐）") {
+            recommended = true;
+            current = rest.trim();
+        }
+        if current == before {
+            break;
+        }
+    }
+    let label = if current.is_empty() {
+        raw.trim().to_string()
+    } else {
+        current.to_string()
+    };
+    (label, recommended)
+}
+
 fn build_permission_detail(
     decision_reason: Option<&str>,
     blocked_path: Option<&str>,
@@ -1615,7 +1908,11 @@ mod tests {
             }] if item_id == "toolu_bash" && title == "Bash: git status"
         ));
 
-        let (pending, perm_events) = mapper.map_can_use_tool(&ClaudeInboundControlRequest {
+        let CanUseToolOutcome::Permission {
+            pending,
+            events: perm_events,
+            ..
+        } = mapper.map_can_use_tool(&ClaudeInboundControlRequest {
             request_id: "wire-perm-1".into(),
             request: ClaudeInboundControlBody {
                 subtype: "can_use_tool".into(),
@@ -1625,7 +1922,10 @@ mod tests {
                 decision_reason: Some("Run shell command".into()),
                 ..Default::default()
             },
-        });
+        })
+        else {
+            panic!("expected Permission outcome");
+        };
         assert_eq!(perm_events.len(), 1);
         assert!(matches!(
             &perm_events[0],

@@ -26,6 +26,10 @@ export function eventText(
       return `等待审批：${event.title}`;
     case "permissionResolved":
       return event.byPolicy ? "由审批策略自动处理" : "审批已处理";
+    case "questionRequested":
+      return `等待回答：${event.title || event.questions[0]?.prompt || "请回答问题"}`;
+    case "questionResolved":
+      return event.dismissed ? "已跳过问卷" : "已提交问卷回答";
     case "error":
     case "notice":
       return event.message;

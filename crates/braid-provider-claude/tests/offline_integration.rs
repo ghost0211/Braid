@@ -529,3 +529,147 @@ async fn full_session_lifecycle_streaming_tools_plan_approvals_cancel_controls_r
     assert!(logged_args.contains("--resume"), "{logged_args}");
     assert!(logged_args.contains("--fork-session"), "{logged_args}");
 }
+
+#[tokio::test]
+async fn ask_user_question_control_request_roundtrips_answers_and_dismiss() {
+    use braid_protocol::{QuestionAnswer, QuestionReplyMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![("ANTHROPIC_API_KEY".into(), "sk-ant-test-key".into())]),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_path_buf(), tmp.path().join("raw-ask.jsonl")),
+            EventSink::new("task-claude-ask".into(), tx),
+        )
+        .await
+        .unwrap();
+
+    // Drain startup SessionStarted / CommandsAvailable.
+    let _ = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+
+    // 1. Answered round-trip: must emit QuestionRequested (NOT PermissionRequested)
+    //    and send back `behavior: "allow"` + `updatedInput.questions` + `updatedInput.answers`.
+    session
+        .prompt(
+            "turn-ask-1".into(),
+            vec![ContentBlock::Text {
+                text: "ask-question".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let mut req_id = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while req_id.is_none() {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv()).await.unwrap().unwrap();
+        assert!(
+            !matches!(msg.event, TaskEvent::PermissionRequested { .. }),
+            "AskUserQuestion must NOT be mapped to PermissionRequested"
+        );
+        if let TaskEvent::QuestionRequested {
+            request_id,
+            mode,
+            questions,
+            ..
+        } = msg.event
+        {
+            assert_eq!(mode, QuestionReplyMode::BlockingRpc);
+            assert_eq!(questions.len(), 2);
+            assert_eq!(questions[0].header.as_deref(), Some("Auth"));
+            assert!(!questions[0].multi_select);
+            assert!(questions[1].multi_select);
+            req_id = Some(request_id);
+        }
+    }
+
+    session
+        .respond_question(
+            req_id.as_deref().unwrap(),
+            vec![
+                QuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_option_ids: vec!["opt_1".into()],
+                    selected_labels: vec!["OAuth 2.0".into()],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "q2".into(),
+                    selected_option_ids: vec!["opt_1".into(), "opt_2".into()],
+                    selected_labels: vec!["Unit tests".into(), "Lint".into()],
+                    custom_text: None,
+                },
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let t1_events = recv_until_turn_completed(&mut rx).await;
+    let reply1: String = t1_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply1.contains("CLAUDE_ASK=allow"), "{reply1}");
+    assert!(
+        reply1.contains("\"Which auth method should we implement?\":\"OAuth 2.0\""),
+        "expected question-keyed single answer in updatedInput.answers, got: {reply1}"
+    );
+    assert!(
+        reply1.contains("\"Which checks should run?\":\"Unit tests, Lint\""),
+        "expected comma-joined multiSelect answer in updatedInput.answers, got: {reply1}"
+    );
+    assert!(
+        reply1.contains("\"questions\":["),
+        "updatedInput must preserve original questions array, got: {reply1}"
+    );
+
+    // 2. Dismiss round-trip: must send `behavior: "deny"`.
+    session
+        .prompt(
+            "turn-ask-2".into(),
+            vec![ContentBlock::Text {
+                text: "ask-question".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let mut req_id2 = None;
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
+    while req_id2.is_none() {
+        let rem = deadline2.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(rem, rx.recv()).await.unwrap().unwrap();
+        if let TaskEvent::QuestionRequested { request_id, .. } = msg.event {
+            req_id2 = Some(request_id);
+        }
+    }
+
+    session
+        .respond_question(req_id2.as_deref().unwrap(), vec![], true)
+        .await
+        .unwrap();
+    let t2_events = recv_until_turn_completed(&mut rx).await;
+    let reply2: String = t2_events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply2.contains("CLAUDE_ASK=deny"), "{reply2}");
+
+    provider.shutdown_all().await;
+}

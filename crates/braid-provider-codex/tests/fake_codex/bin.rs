@@ -763,6 +763,80 @@ async fn run_turn(
         std::process::exit(42);
     }
 
+    if prompt.contains("ask-user-input") {
+        let q_item_id = format!("ask-{codex_turn_id}");
+        let resp = state
+            .send_server_request(
+                "item/tool/requestUserInput",
+                json!({
+                    "threadId": tid,
+                    "turnId": codex_turn_id,
+                    "itemId": q_item_id,
+                    "isBlocking": true,
+                    "questions": [
+                        {
+                            "id": "env",
+                            "header": "环境",
+                            "question": "选择目标部署环境",
+                            "isOther": true,
+                            "isSecret": false,
+                            "options": [
+                                { "label": "Staging (Recommended)", "description": "预发环境验证" },
+                                { "label": "Production", "description": "直接上线" }
+                            ]
+                        },
+                        {
+                            "id": "token",
+                            "header": "凭据",
+                            "question": "输入临时部署口令",
+                            "isOther": true,
+                            "isSecret": true,
+                            "options": null
+                        }
+                    ]
+                }),
+            )
+            .await;
+
+        let summary = resp
+            .as_ref()
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "no-response".to_string());
+        let msg_id = format!("msg-{codex_turn_id}");
+        state.send(json!({
+            "method": "item/started",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "startedAtMs": 1050,
+                "item": { "type": "agentMessage", "id": msg_id, "text": "" }
+            }
+        }));
+        state.send(json!({
+            "method": "item/agentMessage/delta",
+            "params": { "threadId": tid, "turnId": codex_turn_id, "itemId": msg_id, "delta": format!("USER_INPUT={summary}") }
+        }));
+        state.send(json!({
+            "method": "item/completed",
+            "params": {
+                "threadId": tid, "turnId": codex_turn_id, "completedAtMs": 1100,
+                "item": { "type": "agentMessage", "id": msg_id, "text": format!("USER_INPUT={summary}") }
+            }
+        }));
+        state.send(json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": tid,
+                "turn": {
+                    "id": codex_turn_id,
+                    "status": "completed",
+                    "items": [],
+                    "durationMs": 80
+                }
+            }
+        }));
+        state.cancel_tokens.lock().remove(&tid);
+        return;
+    }
+
     if prompt.contains("slow-cancel") {
         let item_id = format!("msg-{codex_turn_id}");
         state.send(json!({

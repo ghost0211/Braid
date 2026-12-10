@@ -121,6 +121,15 @@ export const tauriApi: BraidApi = {
     invoke("approval_respond", { taskId, requestId, optionId }),
   approvalListPending: () => invoke("approval_list_pending"),
 
+  questionListPending: () => invoke("question_list_pending"),
+  questionRespond: (taskId, requestId, answers, dismissed) =>
+    invoke("question_respond", {
+      taskId,
+      requestId,
+      answers,
+      dismissed: dismissed ?? false,
+    }),
+
   gitStatus: (taskId) => invoke("git_status", { taskId }),
 
   diffTask: (taskId) => invoke("diff_task", { taskId }),

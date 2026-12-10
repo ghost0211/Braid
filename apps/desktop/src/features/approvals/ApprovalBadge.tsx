@@ -6,6 +6,7 @@ import { Popover } from "../../components/ui";
 import { useT, zhCN } from "../../i18n";
 import { commandSearchSynonyms } from "../../i18n/search-keywords";
 import { useApprovalsStore } from "../../stores/approvals";
+import { useQuestionsStore } from "../../stores/questions";
 import { ApprovalInbox } from "./ApprovalInbox";
 import "./approvals.css";
 
@@ -15,12 +16,18 @@ import "./approvals.css";
  */
 export function ApprovalBadge() {
   const t = useT();
-  const count = useApprovalsStore((state) => state.pending.length);
+  const approvalCount = useApprovalsStore((state) => state.pending.length);
+  const blockingQuestionCount = useQuestionsStore(
+    (state) =>
+      state.pending.filter((item) => item.mode === "blockingRpc").length,
+  );
+  const count = approvalCount + blockingQuestionCount;
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
 
   useEffect(() => {
-    const disconnect = useApprovalsStore.getState().connect();
+    const disconnectApprovals = useApprovalsStore.getState().connect();
+    const disconnectQuestions = useQuestionsStore.getState().connect();
     const unregister = registerCommand({
       id: "approvals.inbox",
       title: zhCN["command.approvalsInbox"],
@@ -30,7 +37,8 @@ export function ApprovalBadge() {
     });
     return () => {
       unregister();
-      disconnect();
+      disconnectQuestions();
+      disconnectApprovals();
     };
   }, []);
 

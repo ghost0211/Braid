@@ -533,6 +533,137 @@ fn handle_user_turn<R: BufRead>(
         return;
     }
 
+    if text.contains("ask-question") {
+        let tool_id = format!("toolu_ask_{}", state.turn_counter);
+        let q_req_id = format!("ask-req-{}", state.turn_counter);
+        let original_questions = json!([
+            {
+                "question": "Which auth method should we implement?",
+                "header": "Auth",
+                "multiSelect": false,
+                "options": [
+                    { "label": "OAuth 2.0", "description": "Standard OAuth flow" },
+                    { "label": "API Key", "description": "Header token" }
+                ]
+            },
+            {
+                "question": "Which checks should run?",
+                "header": "Checks",
+                "multiSelect": true,
+                "options": [
+                    { "label": "Unit tests", "description": "Fast checks" },
+                    { "label": "Lint", "description": "Biome & Clippy" }
+                ]
+            }
+        ]);
+
+        emit(
+            stdout,
+            &json!({
+                "type": "control_request",
+                "request_id": q_req_id,
+                "request": {
+                    "subtype": "can_use_tool",
+                    "tool_name": "AskUserQuestion",
+                    "tool_use_id": tool_id,
+                    "input": { "questions": original_questions }
+                }
+            }),
+        );
+
+        let mut behavior = "deny".to_string();
+        let mut updated_input = Value::Null;
+        for next_line in lines.by_ref() {
+            let Ok(l) = next_line else { break };
+            let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
+                continue;
+            };
+            if v.get("type").and_then(Value::as_str) == Some("control_response")
+                && v.pointer("/response/request_id").and_then(Value::as_str)
+                    == Some(q_req_id.as_str())
+            {
+                behavior = v
+                    .pointer("/response/response/behavior")
+                    .and_then(Value::as_str)
+                    .unwrap_or("deny")
+                    .to_string();
+                updated_input = v
+                    .pointer("/response/response/updatedInput")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                break;
+            }
+        }
+
+        let summary = format!("CLAUDE_ASK={behavior}|updated={updated_input}");
+        emit(
+            stdout,
+            &json!({
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": tool_id,
+                        "content": summary,
+                        "is_error": behavior != "allow"
+                    }]
+                }
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "message_start",
+                    "message": { "id": format!("{msg_id}_reply"), "model": state.model }
+                }
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": { "type": "text" }
+                }
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": { "type": "text_delta", "text": summary }
+                }
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "stream_event",
+                "event": { "type": "content_block_stop", "index": 0 }
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "result",
+                "subtype": "success",
+                "is_error": false,
+                "duration_ms": 25,
+                "stop_reason": "end_turn",
+                "session_id": state.session_id
+            }),
+        );
+        return;
+    }
+
     if text.contains("need-approval") {
         let tool_id = format!("toolu_bash_{}", state.turn_counter);
         let perm_req_id = format!("perm-req-{}", state.turn_counter);

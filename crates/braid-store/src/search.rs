@@ -178,6 +178,50 @@ fn index_event(
             "审批已处理"
         }
         .into(),
+        TaskEvent::QuestionRequested {
+            title, questions, ..
+        } => {
+            let summary = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    questions
+                        .first()
+                        .map(|q| q.prompt.trim())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("请回答问题");
+            format!("等待回答：{summary}")
+        }
+        TaskEvent::QuestionResolved {
+            answers, dismissed, ..
+        } => {
+            if *dismissed {
+                "已跳过问卷".into()
+            } else {
+                let first = answers
+                    .iter()
+                    .find_map(|answer| {
+                        if !answer.selected_labels.is_empty() {
+                            Some(answer.selected_labels.join("、"))
+                        } else {
+                            answer
+                                .custom_text
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string)
+                        }
+                    })
+                    .unwrap_or_default();
+                if first.is_empty() {
+                    "已提交问卷回答".into()
+                } else {
+                    format!("已回答：{first}")
+                }
+            }
+        }
         TaskEvent::Error { message, .. } | TaskEvent::Notice { message, .. } => message.clone(),
         _ => return Ok(None),
     };
@@ -199,7 +243,8 @@ pub(crate) fn backfill(db: &Connection) -> Result<()> {
         "SELECT task_id, seq, payload FROM events
          WHERE type IN ('turnStarted', 'messageDelta', 'reasoningDelta', 'toolCallStarted',
                         'toolCallUpdated', 'fileChanged', 'planUpdated', 'permissionRequested',
-                        'permissionResolved', 'error', 'notice')
+                        'permissionResolved', 'questionRequested', 'questionResolved',
+                        'error', 'notice')
          ORDER BY task_id, seq",
     )?;
     let mut events = statement.query([])?;

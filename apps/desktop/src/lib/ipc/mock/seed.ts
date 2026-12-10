@@ -7,6 +7,7 @@ import type {
   ModeInfo,
   ModelInfo,
   PendingApproval,
+  PendingQuestion,
   ProviderId,
   ProviderInfo,
   ProviderUsage,
@@ -50,6 +51,7 @@ export interface SeedState {
   diffsByTask: Record<string, TaskDiffStore>;
   comparisons: Comparison[];
   pendingApprovals: PendingApproval[];
+  pendingQuestions: PendingQuestion[];
   settings: Settings;
 }
 
@@ -619,6 +621,27 @@ export function createSeedState(): SeedState {
       lastEventSeq: 6,
     },
     {
+      id: "task-questionnaire-agy",
+      workspaceId: "ws-braid",
+      title: "确认发布策略与回归范围",
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "D:\\proj\\Braid",
+      worktree: null,
+      providerSessionId: "agy-session-seed-q1",
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: BASE_TS + 270_000,
+      updatedAt: BASE_TS + 550_000,
+      lastEventSeq: 7,
+    },
+    {
       id: "task-starting",
       workspaceId: "ws-erow-api",
       title: "初始化接口性能压测环境",
@@ -997,6 +1020,179 @@ export function createSeedState(): SeedState {
           contextWindow: 512000,
           instructionsTokens: null,
           lastUsage: { input: 20278, output: 133, cached: 8022, reasoning: 69 },
+        },
+      },
+    ],
+    "task-questionnaire-agy": [
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 1,
+        ts: BASE_TS + 542_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "turnStarted",
+          turnId: "turn-seed-q-1",
+          content: [
+            {
+              text: {
+                text: "帮我规划本周末的 v0.4.0 发布与回归验证方案。",
+              },
+            },
+          ],
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 2,
+        ts: BASE_TS + 543_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "toolCallStarted",
+          itemId: "call_ask_seed_1",
+          kind: "other",
+          title: "Run ask_question",
+          input: {
+            questions: [
+              {
+                question: "本次 v0.4.0 优先发布到哪个环境？",
+                options: [
+                  "(Recommended) Staging 预发环境",
+                  "Canary 灰度集群",
+                  "Production 生产环境",
+                ],
+                is_multi_select: false,
+              },
+              {
+                question: "上线前需要附带执行哪些自动化回归项？",
+                options: [
+                  "Rust 协议与离线集成测试",
+                  "前端 Vitest 与无障碍门禁",
+                  "Edge 桌面端 UI 实机验收",
+                ],
+                is_multi_select: true,
+              },
+            ],
+          },
+          locations: [],
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 3,
+        ts: BASE_TS + 544_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "questionRequested",
+          requestId: "call_ask_seed_1",
+          itemId: "call_ask_seed_1",
+          title: "确认发布与回归方案",
+          mode: "promptReply",
+          questions: [
+            {
+              id: "q1",
+              header: "目标环境",
+              prompt: "本次 v0.4.0 优先发布到哪个环境？",
+              options: [
+                {
+                  id: "opt_1",
+                  label: "Staging 预发环境",
+                  description: "先完整跑通回归验证与灰度监控，风险最低",
+                  recommended: true,
+                },
+                {
+                  id: "opt_2",
+                  label: "Canary 灰度集群",
+                  description: "面向 10% 内部开发者先行验证",
+                  recommended: false,
+                },
+                {
+                  id: "opt_3",
+                  label: "Production 生产环境",
+                  description: "直接全量发布到正式环境",
+                  recommended: false,
+                },
+              ],
+              multiSelect: false,
+              allowOther: true,
+              isSecret: false,
+            },
+            {
+              id: "q2",
+              header: "回归验证",
+              prompt: "上线前需要附带执行哪些自动化回归项？",
+              options: [
+                {
+                  id: "opt_1",
+                  label: "Rust 协议与离线集成测试",
+                  description: "覆盖 agy / Codex / Claude / Core",
+                  recommended: true,
+                },
+                {
+                  id: "opt_2",
+                  label: "前端 Vitest 与无障碍门禁",
+                  description: "包含 i18n 零泄漏与 axe 检查",
+                  recommended: false,
+                },
+                {
+                  id: "opt_3",
+                  label: "Edge 桌面端 UI 实机验收",
+                  description: "验证深浅主题与响应式布局",
+                  recommended: false,
+                },
+              ],
+              multiSelect: true,
+              allowOther: true,
+              isSecret: false,
+            },
+          ],
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 4,
+        ts: BASE_TS + 545_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "toolCallUpdated",
+          itemId: "call_ask_seed_1",
+          status: "pending",
+          title: null,
+          output: null,
+          locations: null,
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 5,
+        ts: BASE_TS + 546_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "messageDelta",
+          itemId: "seed-msg-q-fallback",
+          text: "在生成最终发布脚本之前，请先确认以下两个关键决策：\n\n1. 本次 v0.4.0 优先发布到哪个环境？\n- [1] (Recommended) Staging 预发环境\n- [2] Canary 灰度集群\n- [3] Production 生产环境\n\n2. 上线前需要附带执行哪些自动化回归项？\n- [1] Rust 协议与离线集成测试\n- [2] 前端 Vitest 与无障碍门禁\n- [3] Edge 桌面端 UI 实机验收",
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 6,
+        ts: BASE_TS + 547_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "messageDone",
+          itemId: "seed-msg-q-fallback",
+        },
+      },
+      {
+        taskId: "task-questionnaire-agy",
+        seq: 7,
+        ts: BASE_TS + 550_000,
+        turnId: "turn-seed-q-1",
+        event: {
+          type: "turnCompleted",
+          turnId: "turn-seed-q-1",
+          stopReason: "endTurn",
+          usage: { input: 18420, output: 268, cached: 9210, reasoning: 112 },
+          durationMs: 1420,
         },
       },
     ],
@@ -1512,6 +1708,77 @@ export function createSeedState(): SeedState {
     },
   ];
 
+  const pendingQuestions: PendingQuestion[] = [
+    {
+      taskId: "task-questionnaire-agy",
+      taskTitle: "确认发布策略与回归范围",
+      provider: "agy",
+      requestId: "call_ask_seed_1",
+      itemId: "call_ask_seed_1",
+      title: "确认发布与回归方案",
+      mode: "promptReply",
+      questions: [
+        {
+          id: "q1",
+          header: "目标环境",
+          prompt: "本次 v0.4.0 优先发布到哪个环境？",
+          options: [
+            {
+              id: "opt_1",
+              label: "Staging 预发环境",
+              description: "先完整跑通回归验证与灰度监控，风险最低",
+              recommended: true,
+            },
+            {
+              id: "opt_2",
+              label: "Canary 灰度集群",
+              description: "面向 10% 内部开发者先行验证",
+              recommended: false,
+            },
+            {
+              id: "opt_3",
+              label: "Production 生产环境",
+              description: "直接全量发布到正式环境",
+              recommended: false,
+            },
+          ],
+          multiSelect: false,
+          allowOther: true,
+          isSecret: false,
+        },
+        {
+          id: "q2",
+          header: "回归验证",
+          prompt: "上线前需要附带执行哪些自动化回归项？",
+          options: [
+            {
+              id: "opt_1",
+              label: "Rust 协议与离线集成测试",
+              description: "覆盖 agy / Codex / Claude / Core",
+              recommended: true,
+            },
+            {
+              id: "opt_2",
+              label: "前端 Vitest 与无障碍门禁",
+              description: "包含 i18n 零泄漏与 axe 检查",
+              recommended: false,
+            },
+            {
+              id: "opt_3",
+              label: "Edge 桌面端 UI 实机验收",
+              description: "验证深浅主题与响应式布局",
+              recommended: false,
+            },
+          ],
+          multiSelect: true,
+          allowOther: true,
+          isSecret: false,
+        },
+      ],
+      requestedAt: BASE_TS + 544_000,
+    },
+  ];
+
   const settings: Settings = {
     theme: "dark",
     density: "compact",
@@ -1638,6 +1905,7 @@ export function createSeedState(): SeedState {
     diffsByTask,
     comparisons,
     pendingApprovals,
+    pendingQuestions,
     settings,
   };
 }

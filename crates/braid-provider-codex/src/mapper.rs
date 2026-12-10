@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use braid_protocol::{
     ContentBlock, FileChangeKind, FileLocation, NoticeLevel, PermissionKind, PermissionOption,
-    PlanEntry, PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus,
-    TurnId,
+    PlanEntry, PlanStatus, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
+    StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -25,7 +25,8 @@ use crate::types::{
     PermissionsRequestApprovalParams, ReasoningSummaryPartAddedNotification,
     ReasoningSummaryTextDeltaNotification, ReasoningTextDeltaNotification, RequestId,
     ThreadNameUpdatedNotification, ThreadSettingsUpdatedNotification,
-    ThreadTokenUsageUpdatedNotification, TokenUsageBreakdown, TurnLifecycleNotification,
+    ThreadTokenUsageUpdatedNotification, TokenUsageBreakdown, ToolRequestUserInputAnswer,
+    ToolRequestUserInputParams, ToolRequestUserInputResponse, TurnLifecycleNotification,
     TurnPlanUpdatedNotification, TurnStatus, WarningNotification,
 };
 
@@ -39,6 +40,63 @@ pub struct PendingApprovalMeta {
     pub wire_id: RequestId,
     pub item_id: Option<String>,
     pub kind: ApprovalRequestKind,
+}
+
+/// Metadata stored for each deferred Codex `item/tool/requestUserInput` server request.
+#[derive(Debug, Clone)]
+pub struct PendingQuestionMeta {
+    pub wire_id: RequestId,
+    pub item_id: Option<String>,
+    /// Maps `(question_id, option_id)` -> original wire option label expected by Codex.
+    pub option_labels: HashMap<(String, String), String>,
+}
+
+impl PendingQuestionMeta {
+    /// Builds the `ToolRequestUserInputResponse` JSON payload for `respond_question`.
+    pub fn build_reply(&self, answers: &[QuestionAnswer], dismissed: bool) -> Value {
+        if dismissed {
+            return Self::build_cancel_reply();
+        }
+        let mut map = HashMap::new();
+        for ans in answers {
+            let mut values = Vec::new();
+            for opt_id in &ans.selected_option_ids {
+                if let Some(raw_label) = self
+                    .option_labels
+                    .get(&(ans.question_id.clone(), opt_id.clone()))
+                {
+                    values.push(raw_label.clone());
+                }
+            }
+            if values.is_empty() {
+                for label in &ans.selected_labels {
+                    let trimmed = label.trim();
+                    if !trimmed.is_empty() {
+                        values.push(trimmed.to_owned());
+                    }
+                }
+            }
+            if let Some(custom) = ans
+                .custom_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                values.push(custom.to_owned());
+            }
+            map.insert(
+                ans.question_id.clone(),
+                ToolRequestUserInputAnswer { answers: values },
+            );
+        }
+        serde_json::to_value(ToolRequestUserInputResponse { answers: map })
+            .unwrap_or_else(|_| Self::build_cancel_reply())
+    }
+
+    /// Builds an empty-answers reply used on dismiss, cancel, or shutdown so the server never hangs.
+    pub fn build_cancel_reply() -> Value {
+        json!({ "answers": {} })
+    }
 }
 
 /// Specific Codex server approval request variant.
@@ -933,6 +991,85 @@ impl CodexMapper {
             }
             _ => None,
         }
+    }
+
+    /// Maps an inbound `item/tool/requestUserInput` server request into
+    /// [`TaskEvent::QuestionRequested`] (`BlockingRpc`) and [`PendingQuestionMeta`].
+    pub fn map_user_input_request(
+        &mut self,
+        wire_id: RequestId,
+        params: &Value,
+    ) -> Option<(String, Vec<TaskEvent>, PendingQuestionMeta)> {
+        let parsed: ToolRequestUserInputParams = serde_json::from_value(params.clone()).ok()?;
+        let mut option_labels = HashMap::new();
+        let mut questions = Vec::with_capacity(parsed.questions.len());
+
+        for (q_idx, q) in parsed.questions.into_iter().enumerate() {
+            let prompt = q.question.trim().to_string();
+            if prompt.is_empty() {
+                continue;
+            }
+            let q_id = if q.id.trim().is_empty() {
+                format!("q{}", q_idx + 1)
+            } else {
+                q.id.trim().to_string()
+            };
+            let header = {
+                let h = q.header.trim();
+                (!h.is_empty()).then(|| h.to_string())
+            };
+            let raw_options = q.options.unwrap_or_default();
+            let mut options = Vec::with_capacity(raw_options.len());
+            for (o_idx, opt) in raw_options.into_iter().enumerate() {
+                let raw_label = opt.label.trim().to_string();
+                if raw_label.is_empty() {
+                    continue;
+                }
+                let opt_id = format!("opt_{}", o_idx + 1);
+                option_labels.insert((q_id.clone(), opt_id.clone()), raw_label.clone());
+                let (label, recommended) = strip_recommended_tag(&raw_label);
+                let description = {
+                    let d = opt.description.trim();
+                    (!d.is_empty()).then(|| d.to_string())
+                };
+                options.push(QuestionOption {
+                    id: opt_id,
+                    label,
+                    description,
+                    recommended,
+                });
+            }
+            let allow_other = q.is_other || options.is_empty();
+            questions.push(QuestionItem {
+                id: q_id,
+                header,
+                prompt,
+                options,
+                multi_select: false,
+                allow_other,
+                is_secret: q.is_secret,
+            });
+        }
+
+        if questions.is_empty() {
+            return None;
+        }
+
+        let request_id = Ulid::generate().to_string();
+        let item_id = (!parsed.item_id.trim().is_empty()).then_some(parsed.item_id);
+        let events = vec![TaskEvent::QuestionRequested {
+            request_id: request_id.clone(),
+            item_id: item_id.clone(),
+            title: None,
+            mode: QuestionReplyMode::BlockingRpc,
+            questions,
+        }];
+        let meta = PendingQuestionMeta {
+            wire_id,
+            item_id,
+            option_labels,
+        };
+        Some((request_id, events, meta))
     }
 
     fn close_open_reasonings(&mut self) -> Vec<TaskEvent> {
@@ -1867,6 +2004,41 @@ fn append_bounded(buf: &mut String, chunk: &str, max_bytes: usize) {
         }
         buf.push_str(&chunk[..end]);
     }
+}
+
+fn strip_recommended_tag(raw: &str) -> (String, bool) {
+    let mut current = raw.trim();
+    let mut recommended = false;
+    loop {
+        let before = current;
+        if current.len() >= 13 && current[..13].eq_ignore_ascii_case("(recommended)") {
+            recommended = true;
+            current = current[13..]
+                .trim_start_matches([' ', '\t', '-', ':', '：'])
+                .trim();
+        } else if let Some(rest) = current.strip_prefix("（推荐）") {
+            recommended = true;
+            current = rest.trim_start_matches([' ', '\t', '-', ':', '：']).trim();
+        }
+        if current.len() >= 13
+            && current[current.len() - 13..].eq_ignore_ascii_case("(recommended)")
+        {
+            recommended = true;
+            current = current[..current.len() - 13].trim();
+        } else if let Some(rest) = current.strip_suffix("（推荐）") {
+            recommended = true;
+            current = rest.trim();
+        }
+        if current == before {
+            break;
+        }
+    }
+    let label = if current.is_empty() {
+        raw.trim().to_string()
+    } else {
+        current.to_string()
+    };
+    (label, recommended)
 }
 
 fn truncate_text(s: &str, max_chars: usize) -> String {

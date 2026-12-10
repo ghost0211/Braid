@@ -1,0 +1,581 @@
+//! Interactive questionnaire broker, persisted recovery, and plain-text answer formatting.
+
+use std::collections::HashMap;
+
+use braid_protocol::{
+    PendingQuestion, QuestionAnswer, QuestionItem, QuestionReplyMode, Task, TaskEvent, TaskId,
+    TurnId,
+};
+use braid_store::Store;
+use parking_lot::Mutex;
+
+use crate::error::{BraidError, Result};
+use crate::support::map_store_error;
+
+/// Maximum trailing event window scanned when recovering unresolved `PromptReply`
+/// questionnaires after an application restart.
+const PERSISTED_SCAN_WINDOW: u64 = 2000;
+const PERSISTED_SCAN_PAGE_SIZE: u32 = 1000;
+
+struct PendingQuestionEntry {
+    question: PendingQuestion,
+    turn_id: Option<TurnId>,
+}
+
+#[derive(Default)]
+struct QuestionState {
+    pending: HashMap<(TaskId, String), PendingQuestionEntry>,
+}
+
+/// Outcome returned when removing and resolving a pending questionnaire request.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedPendingQuestion {
+    pub turn_id: Option<TurnId>,
+    pub has_remaining_blocking_for_task: bool,
+}
+
+/// Tracks live pending interactive questionnaires across all tasks.
+#[derive(Default)]
+pub struct QuestionBroker {
+    state: Mutex<QuestionState>,
+}
+
+impl QuestionBroker {
+    /// Creates an empty questionnaire broker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a pending interactive questionnaire for `task_id`.
+    pub fn add_pending(&self, question: PendingQuestion, turn_id: Option<TurnId>) {
+        let key = (question.task_id.clone(), question.request_id.clone());
+        self.state
+            .lock()
+            .pending
+            .insert(key, PendingQuestionEntry { question, turn_id });
+    }
+
+    /// Returns a cloned copy of a pending questionnaire without removing it.
+    pub fn get_pending(
+        &self,
+        task_id: &str,
+        request_id: &str,
+    ) -> Option<(PendingQuestion, Option<TurnId>)> {
+        let state = self.state.lock();
+        state
+            .pending
+            .get(&(task_id.to_owned(), request_id.to_owned()))
+            .map(|entry| (entry.question.clone(), entry.turn_id.clone()))
+    }
+
+    /// Removes a pending questionnaire and reports whether any `BlockingRpc`
+    /// questionnaires remain for the same task.
+    pub(crate) fn remove_pending(
+        &self,
+        task_id: &str,
+        request_id: &str,
+    ) -> Option<ResolvedPendingQuestion> {
+        let mut state = self.state.lock();
+        let entry = state
+            .pending
+            .remove(&(task_id.to_owned(), request_id.to_owned()))?;
+        let has_remaining_blocking_for_task = state.pending.iter().any(|((tid, _), item)| {
+            tid == task_id && item.question.mode == QuestionReplyMode::BlockingRpc
+        });
+        Some(ResolvedPendingQuestion {
+            turn_id: entry.turn_id,
+            has_remaining_blocking_for_task,
+        })
+    }
+
+    /// Lists all pending questionnaires sorted oldest-first.
+    pub fn list_pending(&self) -> Vec<PendingQuestion> {
+        let state = self.state.lock();
+        let mut items: Vec<PendingQuestion> = state
+            .pending
+            .values()
+            .map(|entry| entry.question.clone())
+            .collect();
+        sort_pending_questions(&mut items);
+        items
+    }
+
+    /// Returns `true` when `task_id` has at least one pending `BlockingRpc` questionnaire.
+    pub fn has_pending_blocking(&self, task_id: &str) -> bool {
+        self.state.lock().pending.iter().any(|((tid, _), entry)| {
+            tid == task_id && entry.question.mode == QuestionReplyMode::BlockingRpc
+        })
+    }
+
+    /// Returns `true` when `task_id` has at least one pending `PromptReply` questionnaire.
+    pub fn has_pending_prompt_reply(&self, task_id: &str) -> bool {
+        self.state.lock().pending.iter().any(|((tid, _), entry)| {
+            tid == task_id && entry.question.mode == QuestionReplyMode::PromptReply
+        })
+    }
+
+    /// Removes and returns all pending `PromptReply` questionnaires for `task_id`
+    /// (oldest first).
+    pub(crate) fn take_pending_prompt_replies(
+        &self,
+        task_id: &str,
+    ) -> Vec<(PendingQuestion, Option<TurnId>)> {
+        let mut state = self.state.lock();
+        let keys: Vec<(TaskId, String)> = state
+            .pending
+            .iter()
+            .filter(|((tid, _), entry)| {
+                tid == task_id && entry.question.mode == QuestionReplyMode::PromptReply
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut removed: Vec<(PendingQuestion, Option<TurnId>)> = keys
+            .into_iter()
+            .filter_map(|key| {
+                state
+                    .pending
+                    .remove(&key)
+                    .map(|entry| (entry.question, entry.turn_id))
+            })
+            .collect();
+        removed.sort_by(|(a, _), (b, _)| {
+            a.requested_at
+                .cmp(&b.requested_at)
+                .then_with(|| a.request_id.cmp(&b.request_id))
+        });
+        removed
+    }
+
+    /// Clears only `BlockingRpc` questionnaires for `task_id` (e.g. on turn completion,
+    /// cancel, or crash). `PromptReply` questionnaires survive `TurnCompleted`!
+    pub fn clear_task_blocking(&self, task_id: &str) {
+        self.state.lock().pending.retain(|(tid, _), entry| {
+            tid != task_id || entry.question.mode != QuestionReplyMode::BlockingRpc
+        });
+    }
+
+    /// Clears every pending questionnaire for `task_id` (e.g. when deleting a task).
+    pub fn clear_task_all(&self, task_id: &str) {
+        self.state
+            .lock()
+            .pending
+            .retain(|(tid, _), _| tid != task_id);
+    }
+}
+
+fn sort_pending_questions(items: &mut [PendingQuestion]) {
+    items.sort_by(|a, b| {
+        a.requested_at
+            .cmp(&b.requested_at)
+            .then_with(|| a.task_id.cmp(&b.task_id))
+            .then_with(|| a.request_id.cmp(&b.request_id))
+    });
+}
+
+/// Scans persisted trailing events for `task` to recover any unresolved
+/// `QuestionReplyMode::PromptReply` questionnaires that have not been followed
+/// by a newer `TurnStarted` or matching `QuestionResolved`.
+pub(crate) async fn find_persisted_pending_prompt_questions(
+    store: &Store,
+    task: &Task,
+) -> Result<Vec<(PendingQuestion, Option<TurnId>)>> {
+    let mut cursor = task.last_event_seq.saturating_sub(PERSISTED_SCAN_WINDOW);
+    let mut active: HashMap<String, (PendingQuestion, Option<TurnId>)> = HashMap::new();
+
+    loop {
+        let page = store
+            .events()
+            .after(&task.id, cursor, PERSISTED_SCAN_PAGE_SIZE)
+            .await
+            .map_err(map_store_error)?;
+        if page.is_empty() {
+            break;
+        }
+        let page_len = page.len();
+        cursor = page.last().expect("non-empty page").seq;
+
+        for env in page {
+            match env.event {
+                TaskEvent::TurnStarted { .. } => {
+                    // A subsequent user turn implicitly answers or supersedes earlier PromptReply questionnaires.
+                    active.clear();
+                }
+                TaskEvent::QuestionRequested {
+                    request_id,
+                    item_id,
+                    title,
+                    mode: QuestionReplyMode::PromptReply,
+                    questions,
+                } => {
+                    let pending = PendingQuestion {
+                        task_id: task.id.clone(),
+                        task_title: task.title.clone(),
+                        provider: task.provider.clone(),
+                        request_id: request_id.clone(),
+                        item_id,
+                        title,
+                        mode: QuestionReplyMode::PromptReply,
+                        questions,
+                        requested_at: env.ts,
+                    };
+                    active.insert(request_id, (pending, env.turn_id));
+                }
+                TaskEvent::QuestionResolved { request_id, .. } => {
+                    active.remove(&request_id);
+                }
+                _ => {}
+            }
+        }
+
+        if (page_len as u32) < PERSISTED_SCAN_PAGE_SIZE {
+            break;
+        }
+    }
+
+    let mut result: Vec<(PendingQuestion, Option<TurnId>)> = active.into_values().collect();
+    result.sort_by(|(a, _), (b, _)| {
+        a.requested_at
+            .cmp(&b.requested_at)
+            .then_with(|| a.request_id.cmp(&b.request_id))
+    });
+    Ok(result)
+}
+
+/// Fills missing `selected_labels` from `questions` so persisted `QuestionResolved`
+/// events always carry human-readable labels even if a caller sent only option IDs.
+pub fn normalize_answers(
+    questions: &[QuestionItem],
+    answers: Vec<QuestionAnswer>,
+) -> Vec<QuestionAnswer> {
+    answers
+        .into_iter()
+        .map(|mut ans| {
+            let item = questions.iter().find(|q| q.id == ans.question_id);
+            if let Some(q) = item {
+                if ans.selected_labels.is_empty() && !ans.selected_option_ids.is_empty() {
+                    ans.selected_labels = ans
+                        .selected_option_ids
+                        .iter()
+                        .filter_map(|opt_id| {
+                            q.options
+                                .iter()
+                                .find(|opt| &opt.id == opt_id)
+                                .map(|opt| opt.label.clone())
+                        })
+                        .collect();
+                } else if ans.selected_option_ids.is_empty() && !ans.selected_labels.is_empty() {
+                    ans.selected_option_ids = ans
+                        .selected_labels
+                        .iter()
+                        .filter_map(|label| {
+                            q.options
+                                .iter()
+                                .find(|opt| &opt.label == label)
+                                .map(|opt| opt.id.clone())
+                        })
+                        .collect();
+                }
+            }
+            if let Some(text) = ans.custom_text.as_deref() {
+                let trimmed = text.trim();
+                ans.custom_text = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            }
+            ans
+        })
+        .collect()
+}
+
+/// Formats structured questionnaire answers into a clear, unambiguous plain-text reply
+/// suitable for `QuestionReplyMode::PromptReply` follow-up turns.
+///
+/// - Single-question questionnaires emit the selected option index & label directly
+///   (and/or custom "Other" text).
+/// - Multi-question questionnaires list each question as:
+///   `1. <question prompt>\n-> [index] <option label>` separated by blank lines.
+pub fn format_prompt_reply_answers(
+    questions: &[QuestionItem],
+    answers: &[QuestionAnswer],
+) -> Result<String> {
+    let mut formatted_entries: Vec<(usize, String, String)> = Vec::new();
+
+    if questions.is_empty() {
+        for (idx, ans) in answers.iter().enumerate() {
+            let value = format_single_answer(None, ans);
+            if !value.is_empty() {
+                formatted_entries.push((idx + 1, ans.question_id.clone(), value));
+            }
+        }
+    } else {
+        for (idx, question) in questions.iter().enumerate() {
+            let ans = answers
+                .iter()
+                .find(|a| a.question_id == question.id)
+                .or_else(|| {
+                    if questions.len() == 1 && answers.len() == 1 {
+                        answers.first()
+                    } else {
+                        None
+                    }
+                });
+            if let Some(answer) = ans {
+                let value = format_single_answer(Some(question), answer);
+                if !value.is_empty() {
+                    formatted_entries.push((idx + 1, question.prompt.trim().to_owned(), value));
+                }
+            }
+        }
+    }
+
+    if formatted_entries.is_empty() {
+        return Err(BraidError::new(
+            "invalid_input",
+            "请至少选择一个选项或填写自定义回答。",
+        ));
+    }
+
+    if questions.len() <= 1 && formatted_entries.len() == 1 {
+        return Ok(formatted_entries.remove(0).2);
+    }
+
+    let blocks: Vec<String> = formatted_entries
+        .into_iter()
+        .map(|(num, prompt, answer)| format!("{num}. {prompt}\n-> {answer}"))
+        .collect();
+    Ok(blocks.join("\n\n"))
+}
+
+fn format_single_answer(question: Option<&QuestionItem>, answer: &QuestionAnswer) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(q) = question {
+        if !answer.selected_option_ids.is_empty() {
+            for opt_id in &answer.selected_option_ids {
+                if let Some((idx, opt)) = q
+                    .options
+                    .iter()
+                    .enumerate()
+                    .find(|(_, opt)| &opt.id == opt_id)
+                {
+                    parts.push(format!("[{}] {}", idx + 1, opt.label));
+                }
+            }
+        }
+        if parts.is_empty() && !answer.selected_labels.is_empty() {
+            for label in &answer.selected_labels {
+                if let Some((idx, opt)) = q
+                    .options
+                    .iter()
+                    .enumerate()
+                    .find(|(_, opt)| &opt.label == label)
+                {
+                    parts.push(format!("[{}] {}", idx + 1, opt.label));
+                } else {
+                    let trimmed = label.trim();
+                    if !trimmed.is_empty() {
+                        parts.push(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+    } else {
+        for label in &answer.selected_labels {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                parts.push(trimmed.to_owned());
+            }
+        }
+        if parts.is_empty() {
+            for opt_id in &answer.selected_option_ids {
+                let trimmed = opt_id.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+
+    if let Some(custom) = answer
+        .custom_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if parts.is_empty() {
+            parts.push(custom.to_owned());
+        } else {
+            parts.push(format!("其他：{custom}"));
+        }
+    }
+
+    parts.join("；")
+}
+
+/// Checks whether a provider error message corresponds to a recoverable JSON-RPC `-32602`
+/// rejection caused by sending media attachments while a question is pending.
+pub(crate) fn is_recoverable_pending_question_rejection(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    (lower.contains("-32602") || lower.contains("invalid params"))
+        && (lower.contains("pending question") || lower.contains("media attachments"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use braid_protocol::QuestionOption;
+
+    fn sample_questions() -> Vec<QuestionItem> {
+        vec![
+            QuestionItem {
+                id: "q1".into(),
+                header: Some("部署环境".into()),
+                prompt: "目标发布环境？".into(),
+                options: vec![
+                    QuestionOption {
+                        id: "opt_1".into(),
+                        label: "Staging".into(),
+                        description: None,
+                        recommended: true,
+                    },
+                    QuestionOption {
+                        id: "opt_2".into(),
+                        label: "Production".into(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+                multi_select: false,
+                allow_other: true,
+                is_secret: false,
+            },
+            QuestionItem {
+                id: "q2".into(),
+                header: Some("验证项".into()),
+                prompt: "需要执行哪些检查？".into(),
+                options: vec![
+                    QuestionOption {
+                        id: "opt_1".into(),
+                        label: "单元测试".into(),
+                        description: None,
+                        recommended: false,
+                    },
+                    QuestionOption {
+                        id: "opt_2".into(),
+                        label: "E2E 回归".into(),
+                        description: None,
+                        recommended: false,
+                    },
+                ],
+                multi_select: true,
+                allow_other: true,
+                is_secret: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn formats_single_and_multi_question_prompt_replies() {
+        let questions = sample_questions();
+
+        let single = format_prompt_reply_answers(
+            &questions[..1],
+            &[QuestionAnswer {
+                question_id: "q1".into(),
+                selected_option_ids: vec!["opt_1".into()],
+                selected_labels: vec!["Staging".into()],
+                custom_text: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(single, "[1] Staging");
+
+        let single_custom = format_prompt_reply_answers(
+            &questions[..1],
+            &[QuestionAnswer {
+                question_id: "q1".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("先发 canary 再观察 10 分钟".into()),
+            }],
+        )
+        .unwrap();
+        assert_eq!(single_custom, "先发 canary 再观察 10 分钟");
+
+        let multi = format_prompt_reply_answers(
+            &questions,
+            &[
+                QuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_option_ids: vec!["opt_2".into()],
+                    selected_labels: vec![],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "q2".into(),
+                    selected_option_ids: vec!["opt_1".into(), "opt_2".into()],
+                    selected_labels: vec![],
+                    custom_text: Some("补充性能压测".into()),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            multi,
+            "1. 目标发布环境？\n-> [2] Production\n\n2. 需要执行哪些检查？\n-> [1] 单元测试；[2] E2E 回归；其他：补充性能压测"
+        );
+    }
+
+    #[test]
+    fn broker_preserves_prompt_reply_when_clearing_blocking_questions() {
+        let broker = QuestionBroker::new();
+        broker.add_pending(
+            PendingQuestion {
+                task_id: "t1".into(),
+                task_title: "T1".into(),
+                provider: "codex".into(),
+                request_id: "req-blocking".into(),
+                item_id: None,
+                title: None,
+                mode: QuestionReplyMode::BlockingRpc,
+                questions: vec![],
+                requested_at: 100,
+            },
+            Some("turn-1".into()),
+        );
+        broker.add_pending(
+            PendingQuestion {
+                task_id: "t1".into(),
+                task_title: "T1".into(),
+                provider: "agy".into(),
+                request_id: "req-prompt".into(),
+                item_id: None,
+                title: None,
+                mode: QuestionReplyMode::PromptReply,
+                questions: vec![],
+                requested_at: 200,
+            },
+            Some("turn-1".into()),
+        );
+
+        assert!(broker.has_pending_blocking("t1"));
+        assert!(broker.has_pending_prompt_reply("t1"));
+
+        broker.clear_task_blocking("t1");
+        assert!(!broker.has_pending_blocking("t1"));
+        assert!(broker.has_pending_prompt_reply("t1"));
+        assert_eq!(broker.list_pending().len(), 1);
+        assert_eq!(broker.list_pending()[0].request_id, "req-prompt");
+    }
+
+    #[test]
+    fn detects_recoverable_pending_question_media_rejection() {
+        assert!(is_recoverable_pending_question_rejection(
+            "JSON-RPC error (-32602): Media attachments can't answer the agent's pending question; reply in text"
+        ));
+        assert!(!is_recoverable_pending_question_rejection(
+            "JSON-RPC error (-32602): Invalid sessionId"
+        ));
+        assert!(!is_recoverable_pending_question_rejection(
+            "ACP transport closed: EOF"
+        ));
+    }
+}

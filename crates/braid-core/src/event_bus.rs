@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
-    DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, ProviderInfo, ScheduledTask,
-    StopReason, Task, TaskEvent, TaskEventEnvelope, TaskId, TaskPatch, TaskStatus, TokenUsage,
-    TurnId,
+    DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, PendingQuestion, ProviderInfo,
+    QuestionItem, QuestionReplyMode, ScheduledTask, StopReason, Task, TaskEvent, TaskEventEnvelope,
+    TaskId, TaskPatch, TaskStatus, TokenUsage, TurnId,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::{Mutex, RwLock};
@@ -22,6 +22,7 @@ use crate::approval::ApprovalBroker;
 use crate::error::{BraidError, Result};
 use crate::lifecycle::{CrashDecision, SessionLifecycle};
 use crate::provider::{EventSink, ProviderSession, SinkMessage};
+use crate::question::{QuestionBroker, is_recoverable_pending_question_rejection};
 use crate::registry::ProviderRegistry;
 use crate::scheduler::TaskScheduler;
 use crate::support::{extract_fallback_title, map_store_error, now_ms};
@@ -64,6 +65,7 @@ pub(crate) struct TaskTrackingMeta {
     pub first_prompt_fallback: Option<String>,
     pub active_turn_id: Option<TurnId>,
     persisted_start: Option<TurnId>,
+    recoverable_turn_rejection: Option<TurnId>,
     pub provider: Option<String>,
 }
 
@@ -140,6 +142,7 @@ impl EventBus {
         git: Option<Git>,
         registry: Arc<ProviderRegistry>,
         approvals: Arc<ApprovalBroker>,
+        questions: Arc<QuestionBroker>,
         sessions: SessionMap,
         lifecycle: Arc<SessionLifecycle>,
         scheduler: Arc<TaskScheduler>,
@@ -156,6 +159,7 @@ impl EventBus {
             git,
             registry,
             approvals,
+            questions,
             sessions,
             lifecycle,
             scheduler,
@@ -379,6 +383,7 @@ struct WorkerContext {
     git: Option<Git>,
     registry: Arc<ProviderRegistry>,
     approvals: Arc<ApprovalBroker>,
+    questions: Arc<QuestionBroker>,
     sessions: SessionMap,
     lifecycle: Arc<SessionLifecycle>,
     scheduler: Arc<TaskScheduler>,
@@ -585,34 +590,52 @@ impl WorkerContext {
     ) -> Result<TaskEventEnvelope> {
         let mut crash_decision: Option<CrashDecision> = None;
         if let TaskEvent::Error {
+            ref message,
             ref mut recoverable,
             ..
         } = event
         {
-            let active_turn_present = self
-                .task_meta
-                .lock()
-                .get(&task_id)
-                .is_some_and(|entry| entry.active_turn_id.is_some());
-            let is_idle_exit = !active_turn_present
-                && matches!(
-                    self.store.tasks().get(&task_id).await.ok().flatten(),
-                    Some(ref t) if matches!(t.status, TaskStatus::Idle | TaskStatus::Disconnected)
-                );
-            if !is_idle_exit {
+            if is_recoverable_pending_question_rejection(message) {
+                *recoverable = true;
                 let effective_turn = turn_id.clone().or_else(|| {
                     self.task_meta
                         .lock()
                         .get(&task_id)
                         .and_then(|entry| entry.active_turn_id.clone())
                 });
-                let decision = self
-                    .lifecycle
-                    .record_crash(&task_id, effective_turn.as_deref());
-                if decision.breaker_tripped {
-                    *recoverable = false;
+                if let Some(tid) = effective_turn {
+                    self.task_meta
+                        .lock()
+                        .entry(task_id.clone())
+                        .or_default()
+                        .recoverable_turn_rejection = Some(tid);
                 }
-                crash_decision = Some(decision);
+            } else {
+                let active_turn_present = self
+                    .task_meta
+                    .lock()
+                    .get(&task_id)
+                    .is_some_and(|entry| entry.active_turn_id.is_some());
+                let is_idle_exit = !active_turn_present
+                    && matches!(
+                        self.store.tasks().get(&task_id).await.ok().flatten(),
+                        Some(ref t) if matches!(t.status, TaskStatus::Idle | TaskStatus::Disconnected)
+                    );
+                if !is_idle_exit {
+                    let effective_turn = turn_id.clone().or_else(|| {
+                        self.task_meta
+                            .lock()
+                            .get(&task_id)
+                            .and_then(|entry| entry.active_turn_id.clone())
+                    });
+                    let decision = self
+                        .lifecycle
+                        .record_crash(&task_id, effective_turn.as_deref());
+                    if decision.breaker_tripped {
+                        *recoverable = false;
+                    }
+                    crash_decision = Some(decision);
+                }
             }
         } else if !matches!(event, TaskEvent::Notice { .. }) {
             self.lifecycle.touch_activity(&task_id);
@@ -757,6 +780,29 @@ impl WorkerContext {
                 .await;
             }
 
+            TaskEvent::QuestionRequested {
+                request_id,
+                item_id,
+                title,
+                mode,
+                questions,
+            } => {
+                self.handle_question_requested(
+                    env,
+                    request_id,
+                    item_id.as_deref(),
+                    title.as_deref(),
+                    *mode,
+                    questions,
+                )
+                .await;
+            }
+
+            TaskEvent::QuestionResolved { request_id, .. } => {
+                let _ = self.questions.remove_pending(task_id, request_id);
+                let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            }
+
             TaskEvent::TitleSuggested { title } => {
                 let trimmed = title.trim();
                 let allow_update = if trimmed.is_empty() {
@@ -890,6 +936,24 @@ impl WorkerContext {
             }
 
             TaskEvent::Error { message, .. } => {
+                if is_recoverable_pending_question_rejection(message) {
+                    let updated = self
+                        .handle_recoverable_question_rejection(task_id, env.ts)
+                        .await;
+                    let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+                    if let Some(task) = updated {
+                        let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(task));
+                    }
+                    self.scheduler.release(task_id);
+                    let _ = self
+                        .broadcast_tx
+                        .send(CoreEvent::Notification(Notification {
+                            kind: "warning".into(),
+                            task_id: task_id.clone(),
+                            message: "当前有待回答问卷，请移除图片附件后以纯文本回复。".into(),
+                        }));
+                    return;
+                }
                 let (updated, became_failed) =
                     self.handle_error(task_id, env.ts, crash_decision).await;
                 let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
@@ -1013,6 +1077,75 @@ impl WorkerContext {
             }));
     }
 
+    async fn handle_question_requested(
+        &mut self,
+        env: &TaskEventEnvelope,
+        request_id: &str,
+        item_id: Option<&str>,
+        title: Option<&str>,
+        mode: QuestionReplyMode,
+        questions: &[QuestionItem],
+    ) {
+        let task_id = &env.task_id;
+        let Ok(Some(task)) = self.store.tasks().get(task_id).await else {
+            let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+            return;
+        };
+
+        let pending = PendingQuestion {
+            task_id: task.id.clone(),
+            task_title: task.title.clone(),
+            provider: task.provider.clone(),
+            request_id: request_id.to_owned(),
+            item_id: item_id.map(str::to_owned),
+            title: title.map(str::to_owned),
+            mode,
+            questions: questions.to_vec(),
+            requested_at: env.ts,
+        };
+        self.questions.add_pending(pending, env.turn_id.clone());
+
+        let summary = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                questions
+                    .first()
+                    .map(|q| q.prompt.trim())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("需要回答交互式问卷")
+            .to_owned();
+
+        let updated = if mode == QuestionReplyMode::BlockingRpc {
+            self.store
+                .tasks()
+                .update_runtime(
+                    task_id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::AwaitingApproval),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .ok()
+        } else {
+            None
+        };
+
+        let _ = self.broadcast_tx.send(CoreEvent::TaskEvent(env.clone()));
+        if let Some(updated_task) = updated {
+            let _ = self.broadcast_tx.send(CoreEvent::TaskUpdated(updated_task));
+        }
+        let _ = self
+            .broadcast_tx
+            .send(CoreEvent::Notification(Notification {
+                kind: "approval".into(),
+                task_id: task.id,
+                message: summary,
+            }));
+    }
+
     async fn handle_turn_completed(
         &self,
         task_id: &str,
@@ -1022,12 +1155,23 @@ impl WorkerContext {
         ts: i64,
     ) -> (Option<Task>, Option<CrashDecision>) {
         self.approvals.clear_task_pending(task_id);
+        // Only clear BlockingRpc questions on turn end; PromptReply questions remain
+        // pending across end_turn until the user submits or sends a text reply.
+        self.questions.clear_task_blocking(task_id);
         self.lifecycle.touch_activity(task_id);
-        {
-            if let Some(entry) = self.task_meta.lock().get_mut(task_id) {
+        let recoverable_rejection = {
+            let mut meta = self.task_meta.lock();
+            if let Some(entry) = meta.get_mut(task_id) {
                 entry.active_turn_id = None;
+                let matched = entry.recoverable_turn_rejection.as_deref() == Some(turn_id);
+                if matched {
+                    entry.recoverable_turn_rejection = None;
+                }
+                matched
+            } else {
+                false
             }
-        }
+        };
 
         if let Err(err) = self
             .store
@@ -1083,6 +1227,7 @@ impl WorkerContext {
         let mut turn_crash = None;
         let next_status = match stop_reason {
             StopReason::Cancelled => TaskStatus::Cancelled,
+            StopReason::Error if recoverable_rejection => TaskStatus::Idle,
             StopReason::Error => {
                 turn_crash = Some(self.lifecycle.record_crash(task_id, Some(turn_id)));
                 TaskStatus::Failed
@@ -1173,6 +1318,36 @@ impl WorkerContext {
         }
     }
 
+    async fn handle_recoverable_question_rejection(&self, task_id: &str, ts: i64) -> Option<Task> {
+        let active_turn = self
+            .task_meta
+            .lock()
+            .get_mut(task_id)
+            .and_then(|entry| entry.active_turn_id.take());
+        if let Some(turn_id) = active_turn {
+            let _ = self
+                .store
+                .turns()
+                .finish(&turn_id, ts, StopReason::Cancelled, None)
+                .await;
+        }
+        self.lifecycle.touch_activity(task_id);
+        // Keep the live provider session intact and transition back to Idle so the user
+        // can remove the image and answer the pending questionnaire immediately.
+        self.store
+            .tasks()
+            .update_runtime(
+                task_id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::Idle),
+                    unread: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .ok()
+    }
+
     async fn handle_error(
         &self,
         task_id: &str,
@@ -1180,6 +1355,7 @@ impl WorkerContext {
         crash_decision: Option<CrashDecision>,
     ) -> (Option<Task>, bool) {
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         let active_turn = self
             .task_meta
             .lock()
@@ -1326,6 +1502,7 @@ mod tests {
         let (broadcast_tx, _) = broadcast::channel(64);
         let registry = Arc::new(ProviderRegistry::new(broadcast_tx.clone()));
         let approvals = Arc::new(ApprovalBroker::new());
+        let questions = Arc::new(QuestionBroker::new());
         let sessions: SessionMap = Arc::new(RwLock::new(HashMap::new()));
         let lifecycle = Arc::new(SessionLifecycle::new(LifecycleConfig::default()));
         let scheduler = Arc::new(TaskScheduler::new(store.clone()));
@@ -1334,6 +1511,7 @@ mod tests {
             None,
             registry,
             approvals,
+            questions,
             sessions,
             lifecycle,
             scheduler,

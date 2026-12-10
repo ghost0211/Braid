@@ -39,7 +39,7 @@ use braid_core::process::spawn_agent_with_options;
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
     ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
-    SlashCommand, StopReason, TaskEvent, TurnId,
+    QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
@@ -50,7 +50,10 @@ use crate::launch::{
     FORK_SESSION_PREFIX, ResumeMode, build_session_spawn_options, generate_uuid_v4,
     normalize_cache_path_for,
 };
-use crate::mapper::{ClaudeMapper, PendingPermission, content_blocks_to_claude_content};
+use crate::mapper::{
+    CanUseToolOutcome, ClaudeMapper, PendingPermission, PendingQuestion,
+    content_blocks_to_claude_content,
+};
 use crate::models::{
     build_claude_models, claude_permission_mode, convert_claude_commands,
     convert_slash_command_names, default_claude_modes, effort_to_max_thinking_tokens,
@@ -483,6 +486,7 @@ struct SessionSharedState {
     buffering_startup: bool,
     startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pending_permissions: HashMap<String, PendingPermission>,
+    pending_questions: HashMap<String, PendingQuestion>,
     emitted_session_id: String,
     known_models: Vec<ModelInfo>,
     current_model: Option<String>,
@@ -501,6 +505,7 @@ impl SessionSharedState {
             buffering_startup: true,
             startup_buffer: Vec::new(),
             pending_permissions: HashMap::new(),
+            pending_questions: HashMap::new(),
             emitted_session_id: String::new(),
             known_models: Vec::new(),
             current_model: None,
@@ -581,16 +586,27 @@ impl ClaudeTransportHandler for SessionTransportHandler {
 
         let mut state = self.shared.lock();
         let turn_id = state.active_turn_id.clone();
-        let (pending, events) = state.mapper.map_can_use_tool(&request);
-        let braid_request_id = events.iter().find_map(|ev| match ev {
-            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
-            _ => None,
-        });
-        if let Some(req_id) = braid_request_id {
-            state.pending_permissions.insert(req_id, pending);
-        }
-        for ev in events {
-            state.emit(turn_id.clone(), ev);
+        match state.mapper.map_can_use_tool(&request) {
+            CanUseToolOutcome::Permission {
+                request_id,
+                pending,
+                events,
+            } => {
+                state.pending_permissions.insert(request_id, pending);
+                for ev in events {
+                    state.emit(turn_id.clone(), ev);
+                }
+            }
+            CanUseToolOutcome::Question {
+                request_id,
+                pending,
+                events,
+            } => {
+                state.pending_questions.insert(request_id, pending);
+                for ev in events {
+                    state.emit(turn_id.clone(), ev);
+                }
+            }
         }
     }
 
@@ -660,6 +676,7 @@ impl ClaudeTransportHandler for SessionTransportHandler {
             let cancel_requested = state.cancel_requested;
             state.cancel_requested = false;
             state.pending_permissions.clear();
+            state.pending_questions.clear();
 
             let events =
                 state
@@ -698,6 +715,7 @@ impl ClaudeTransportHandler for SessionTransportHandler {
     fn on_closed(&self, reason: String, intentional: bool) {
         let mut state = self.shared.lock();
         state.pending_permissions.clear();
+        state.pending_questions.clear();
 
         if let Some(turn_id) = state.active_turn_id.take() {
             let duration_ms = state
@@ -892,11 +910,16 @@ impl ClaudeSession {
     }
 
     fn deny_all_pending_permissions(&self, transport: &ClaudeTransport, reason: &str) {
-        let pending: Vec<PendingPermission> = {
+        let (pending_perms, pending_qs): (Vec<PendingPermission>, Vec<PendingQuestion>) = {
             let mut state = self.shared.lock();
-            state.pending_permissions.drain().map(|(_, v)| v).collect()
+            let perms = state.pending_permissions.drain().map(|(_, v)| v).collect();
+            let qs = state.pending_questions.drain().map(|(_, v)| v).collect();
+            (perms, qs)
         };
-        for item in pending {
+        for item in pending_perms {
+            let _ = transport.send_raw(item.build_deny_reply(reason));
+        }
+        for item in pending_qs {
             let _ = transport.send_raw(item.build_deny_reply(reason));
         }
     }
@@ -1096,6 +1119,30 @@ impl ProviderSession for ClaudeSession {
             })?;
 
         let reply = pending.build_reply(option_id);
+        transport.send_raw(reply).map_err(BraidError::from)?;
+        Ok(())
+    }
+
+    async fn respond_question(
+        &self,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        let transport = self.active_transport()?;
+        let pending = self
+            .shared
+            .lock()
+            .pending_questions
+            .remove(request_id)
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Pending Claude question request `{request_id}` not found"),
+                )
+            })?;
+
+        let reply = pending.build_reply(&answers, dismissed);
         transport.send_raw(reply).map_err(BraidError::from)?;
         Ok(())
     }

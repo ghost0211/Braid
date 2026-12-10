@@ -27,12 +27,14 @@ import type {
   ModelInfo,
   Notification,
   PendingApproval,
+  PendingQuestion,
   ProviderConfig,
   ProviderId,
   ProviderInfo,
   ProviderUpdateInfo,
   ProviderUpdateResult,
   ProviderUsage,
+  QuestionAnswer,
   RemoteDirEntry,
   ScheduledTask,
   ScheduledTaskRun,
@@ -170,6 +172,14 @@ export interface BraidApi {
     optionId: string,
   ): Promise<void>;
   approvalListPending(): Promise<PendingApproval[]>;
+
+  questionListPending(): Promise<PendingQuestion[]>;
+  questionRespond(
+    taskId: TaskId,
+    requestId: string,
+    answers: QuestionAnswer[],
+    dismissed?: boolean,
+  ): Promise<void>;
 
   gitStatus(taskId: TaskId): Promise<GitStatus>;
 

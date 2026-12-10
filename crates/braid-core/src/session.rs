@@ -10,9 +10,9 @@ use std::sync::{
 use braid_git::Git;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CreateTaskInput, DiffStats, EditAndResendInput, HandoffPreview,
-    HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput, NoticeLevel, StopReason,
-    Task, TaskEvent, TaskEventEnvelope, TaskFilter, TaskId, TaskParent, TaskParentKind, TaskPatch,
-    TaskStatus, ToolStatus, TurnId, Workspace,
+    HandoffTaskInput, HandoffWorktreeMode, ImportExternalSessionInput, NoticeLevel, QuestionAnswer,
+    QuestionItem, QuestionReplyMode, StopReason, Task, TaskEvent, TaskEventEnvelope, TaskFilter,
+    TaskId, TaskParent, TaskParentKind, TaskPatch, TaskStatus, ToolStatus, TurnId, Workspace,
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::Mutex;
@@ -25,6 +25,10 @@ use crate::event_bus::{EventBus, SessionMap};
 use crate::handoff;
 use crate::lifecycle::SessionLifecycle;
 use crate::provider::{ExternalHistory, ProviderSession, SessionSpec, external_cwd_matches};
+use crate::question::{
+    QuestionBroker, find_persisted_pending_prompt_questions, format_prompt_reply_answers,
+    normalize_answers,
+};
 use crate::registry::ProviderRegistry;
 use crate::scheduler::{AcquireOutcome, QueuedTask, TaskScheduler};
 use crate::support::{extract_fallback_title, map_store_error, now_ms, paths_equal};
@@ -42,6 +46,7 @@ pub struct SessionManager {
     registry: Arc<ProviderRegistry>,
     event_bus: Arc<EventBus>,
     approvals: Arc<ApprovalBroker>,
+    questions: Arc<QuestionBroker>,
     git: Option<Git>,
     worktrees: Arc<WorktreeService>,
     lifecycle: Arc<SessionLifecycle>,
@@ -66,6 +71,7 @@ impl SessionManager {
         registry: Arc<ProviderRegistry>,
         event_bus: Arc<EventBus>,
         approvals: Arc<ApprovalBroker>,
+        questions: Arc<QuestionBroker>,
         git: Option<Git>,
         worktrees: Arc<WorktreeService>,
         lifecycle: Arc<SessionLifecycle>,
@@ -77,6 +83,7 @@ impl SessionManager {
             registry,
             event_bus,
             approvals,
+            questions,
             git,
             worktrees,
             lifecycle,
@@ -1263,6 +1270,49 @@ impl SessionManager {
         }
         // Fail fast for disabled/unregistered providers before persisting a dirty turn.
         self.registry.get(&task.provider)?;
+
+        // First-layer guard against JSON-RPC -32602 session corruption when a PromptReply
+        // questionnaire (e.g. Antigravity ask_question) is awaiting an answer:
+        // reject image attachments BEFORE persisting TurnStarted or altering task status,
+        // and auto-resolve pending PromptReply questionnaires on manual plain-text replies.
+        self.event_bus.flush().await;
+        let has_image = content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }));
+        let mut pending_prompt_questions = self.questions.take_pending_prompt_replies(task_id);
+        if pending_prompt_questions.is_empty() {
+            pending_prompt_questions =
+                find_persisted_pending_prompt_questions(&self.store, &task).await?;
+        }
+        if !pending_prompt_questions.is_empty() {
+            if has_image {
+                for (q, q_turn_id) in pending_prompt_questions {
+                    self.questions.add_pending(q, q_turn_id);
+                }
+                return Err(BraidError::new(
+                    "invalid_input",
+                    "当前有待回答问卷，暂不支持附带图片回复。请先移除图片附件，或直接通过上方问卷卡片提交。",
+                ));
+            }
+            let plain_reply = extract_plain_text_reply(&content);
+            for (q, q_turn_id) in pending_prompt_questions {
+                let auto_answers = build_manual_text_answers(&q.questions, plain_reply.as_deref());
+                let _ = self
+                    .event_bus
+                    .publish_immediate(
+                        task_id.to_owned(),
+                        q_turn_id,
+                        TaskEvent::QuestionResolved {
+                            request_id: q.request_id,
+                            answers: auto_answers,
+                            dismissed: false,
+                        },
+                    )
+                    .await?;
+            }
+            task = self.get_task(task_id).await?;
+        }
+
         if task.status == TaskStatus::Failed {
             self.reset_session_for_prompt(task_id).await;
             task.status = TaskStatus::Disconnected;
@@ -1407,6 +1457,7 @@ impl SessionManager {
 
     async fn reset_session_for_prompt(&self, task_id: &str) {
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         self.event_bus.clear_active_turn(task_id);
         self.scheduler.release(task_id);
         let old_session = self.sessions.write().remove(task_id);
@@ -1566,6 +1617,7 @@ impl SessionManager {
     /// Cancels a turn that was persisted but has not finished provider dispatch yet.
     async fn cancel_prepared_start(&self, task_id: &str, start: Arc<PreparedStart>) -> Result<()> {
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         self.lifecycle.touch_activity(task_id);
         let was_queued = self.scheduler.cancel_queued(task_id);
         let was_active = self.scheduler.release(task_id);
@@ -1630,6 +1682,7 @@ impl SessionManager {
             return self.cancel_prepared_start(task_id, start).await;
         }
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         self.lifecycle.touch_activity(task_id);
 
         if self.scheduler.cancel_queued(task_id) {
@@ -1705,6 +1758,7 @@ impl SessionManager {
         self.prepared_starts.lock().remove(task_id);
         self.scheduler.remove_task(task_id);
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         self.event_bus.clear_active_turn(task_id);
 
         let old_session = self.sessions.write().remove(task_id);
@@ -1932,6 +1986,7 @@ impl SessionManager {
         }
 
         self.approvals.clear_task_all(task_id);
+        self.questions.clear_task_all(task_id);
         self.event_bus.discard_pending(task_id.to_owned()).await;
         self.event_bus.remove_task_meta(task_id);
 
@@ -1967,6 +2022,7 @@ impl SessionManager {
         }
 
         self.approvals.clear_task_pending(task_id);
+        self.questions.clear_task_blocking(task_id);
         self.event_bus.clear_active_turn(task_id);
         self.scheduler.release(task_id);
 
@@ -2109,6 +2165,7 @@ impl SessionManager {
                     .list_pending()
                     .iter()
                     .any(|p| p.task_id == task_id)
+                || self.questions.has_pending_blocking(&task_id)
             {
                 continue;
             }
@@ -2223,7 +2280,7 @@ impl SessionManager {
             )
             .await?;
 
-        if !resolved.has_remaining_for_task {
+        if !resolved.has_remaining_for_task && !self.questions.has_pending_blocking(task_id) {
             let current = self.get_task(task_id).await?;
             if current.status == TaskStatus::AwaitingApproval {
                 let updated = self
@@ -2243,6 +2300,160 @@ impl SessionManager {
         }
 
         session.respond_permission(request_id, option_id).await
+    }
+
+    /// Responds to a pending interactive questionnaire (either `BlockingRpc` via direct
+    /// provider reply or `PromptReply` via formatted plain-text follow-up prompt).
+    pub async fn respond_question(
+        self: &Arc<Self>,
+        task_id: &str,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        self.event_bus.flush().await;
+        let _ = self.get_task(task_id).await?;
+        self.lifecycle.touch_activity(task_id);
+
+        if let Some((pending, _)) = self.questions.get_pending(task_id, request_id)
+            && pending.mode == QuestionReplyMode::BlockingRpc
+        {
+            let session = self.sessions.read().get(task_id).cloned().ok_or_else(|| {
+                BraidError::new(
+                    BraidError::PROVIDER_UNAVAILABLE,
+                    format!("No active session for task '{task_id}'"),
+                )
+            })?;
+
+            let normalized = if dismissed {
+                Vec::new()
+            } else {
+                normalize_answers(&pending.questions, answers)
+            };
+
+            let resolved = self
+                .questions
+                .remove_pending(task_id, request_id)
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::NOT_FOUND,
+                        format!("Pending question '{request_id}' not found for task '{task_id}'"),
+                    )
+                })?;
+
+            self.event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    resolved.turn_id,
+                    TaskEvent::QuestionResolved {
+                        request_id: request_id.to_owned(),
+                        answers: normalized.clone(),
+                        dismissed,
+                    },
+                )
+                .await?;
+
+            if !resolved.has_remaining_blocking_for_task && !self.approvals.has_pending(task_id) {
+                let current = self.get_task(task_id).await?;
+                if current.status == TaskStatus::AwaitingApproval {
+                    let updated = self
+                        .store
+                        .tasks()
+                        .update_runtime(
+                            task_id,
+                            TaskRuntimePatch {
+                                status: Some(TaskStatus::Running),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(map_store_error)?;
+                    self.event_bus.broadcast_task_updated(updated);
+                }
+            }
+
+            return session
+                .respond_question(request_id, normalized, dismissed)
+                .await;
+        }
+
+        // PromptReply path (including post-restart recovery from persisted events).
+        let task_lock = self.task_lock(task_id);
+        let _guard = task_lock.lock().await;
+        self.event_bus.flush().await;
+        let task = self.get_task(task_id).await?;
+
+        let (pending, q_turn_id) = match self.questions.get_pending(task_id, request_id) {
+            Some(found) if found.0.mode == QuestionReplyMode::PromptReply => found,
+            Some(_) => {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    format!("Question '{request_id}' mode changed unexpectedly"),
+                ));
+            }
+            None => find_persisted_pending_prompt_questions(&self.store, &task)
+                .await?
+                .into_iter()
+                .find(|(q, _)| q.request_id == request_id)
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::NOT_FOUND,
+                        format!("Pending question '{request_id}' not found for task '{task_id}'"),
+                    )
+                })?,
+        };
+
+        if dismissed {
+            let _ = self.questions.remove_pending(task_id, request_id);
+            self.event_bus
+                .publish_immediate(
+                    task_id.to_owned(),
+                    q_turn_id,
+                    TaskEvent::QuestionResolved {
+                        request_id: request_id.to_owned(),
+                        answers: Vec::new(),
+                        dismissed: true,
+                    },
+                )
+                .await?;
+            return Ok(());
+        }
+
+        if task_is_active(&task.status) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "当前轮次仍在执行中，请等待本轮结束后再提交回答。",
+            ));
+        }
+
+        let _activity = self.registry.try_activity(&task.provider)?;
+        self.registry.get(&task.provider)?;
+
+        let normalized = normalize_answers(&pending.questions, answers);
+        let formatted_text = format_prompt_reply_answers(&pending.questions, &normalized)?;
+
+        let _ = self.questions.remove_pending(task_id, request_id);
+        self.event_bus
+            .publish_immediate(
+                task_id.to_owned(),
+                q_turn_id,
+                TaskEvent::QuestionResolved {
+                    request_id: request_id.to_owned(),
+                    answers: normalized,
+                    dismissed: false,
+                },
+            )
+            .await?;
+
+        let latest = self.get_task(task_id).await?;
+        self.prompt_locked(
+            latest,
+            vec![ContentBlock::Text {
+                text: formatted_text,
+            }],
+        )
+        .await?;
+        Ok(())
     }
 
     /// Returns the path of the task's raw JSON-RPC protocol log file.
@@ -2904,6 +3115,39 @@ impl SessionManager {
     }
 }
 
+fn extract_plain_text_reply(content: &[ContentBlock]) -> Option<String> {
+    let joined = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => {
+                let trimmed = text.trim();
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!joined.is_empty()).then_some(joined)
+}
+
+fn build_manual_text_answers(
+    questions: &[QuestionItem],
+    plain_reply: Option<&str>,
+) -> Vec<QuestionAnswer> {
+    let Some(reply) = plain_reply.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let Some(first) = questions.first() else {
+        return Vec::new();
+    };
+    vec![QuestionAnswer {
+        question_id: first.id.clone(),
+        selected_option_ids: Vec::new(),
+        selected_labels: Vec::new(),
+        custom_text: Some(reply.to_owned()),
+    }]
+}
+
 fn task_is_active(status: &TaskStatus) -> bool {
     matches!(
         status,
@@ -2918,6 +3162,7 @@ fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInpu
     let mut reasoning = HashSet::new();
     let mut tools = HashSet::new();
     let mut approvals = HashSet::new();
+    let mut resolved_questions = HashSet::new();
     for envelope in &history {
         match &envelope.event {
             TaskEvent::TurnStarted { turn_id, .. } => {
@@ -2942,6 +3187,9 @@ fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInpu
             }
             TaskEvent::PermissionResolved { request_id, .. } => {
                 approvals.insert(request_id.clone());
+            }
+            TaskEvent::QuestionResolved { request_id, .. } => {
+                resolved_questions.insert(request_id.clone());
             }
             _ => {}
         }
@@ -2993,6 +3241,13 @@ fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInpu
             {
                 continue;
             }
+            TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::BlockingRpc,
+                ..
+            } if !resolved_questions.contains(request_id) => {
+                continue;
+            }
             _ => {}
         }
         // History and a fresh provider session may use the same item IDs.
@@ -3008,13 +3263,19 @@ fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInpu
                 request_id,
                 item_id,
                 ..
+            }
+            | TaskEvent::QuestionRequested {
+                request_id,
+                item_id,
+                ..
             } => {
                 *request_id = format!("{task_id}:{request_id}");
                 if let Some(id) = item_id {
                     *id = format!("{task_id}:{id}");
                 }
             }
-            TaskEvent::PermissionResolved { request_id, .. } => {
+            TaskEvent::PermissionResolved { request_id, .. }
+            | TaskEvent::QuestionResolved { request_id, .. } => {
                 *request_id = format!("{task_id}:{request_id}")
             }
             _ => {}
@@ -3043,11 +3304,14 @@ mod tests {
     use crate::provider::{EventSink, Provider};
     use crate::{BraidCore, CoreEvent};
 
+    type QuestionResponseLog = Arc<Mutex<Vec<(String, Vec<QuestionAnswer>, bool)>>>;
+
     #[derive(Default)]
     struct ControlledProvider {
         name: Option<&'static str>,
         sinks: Arc<Mutex<HashMap<TaskId, EventSink>>>,
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
+        question_responses: QuestionResponseLog,
         setup: Mutex<Option<SessionSpec>>,
         reverted: Mutex<Vec<(String, usize)>>,
         native_history: bool,
@@ -3065,6 +3329,7 @@ mod tests {
     struct ControlledSession {
         session_id: String,
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
+        question_responses: QuestionResponseLog,
         sink: Option<EventSink>,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
         shutdown_delay: Duration,
@@ -3177,6 +3442,7 @@ mod tests {
             Ok(Box::new(ControlledSession {
                 session_id,
                 prompts: self.prompts.clone(),
+                question_responses: self.question_responses.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
                 shutdown_delay: self.shutdown_delay,
@@ -3194,6 +3460,7 @@ mod tests {
             Ok(Box::new(ControlledSession {
                 session_id: provider_session_id.to_owned(),
                 prompts: self.prompts.clone(),
+                question_responses: self.question_responses.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
                 shutdown_delay: self.shutdown_delay,
@@ -3246,6 +3513,18 @@ mod tests {
         }
 
         async fn respond_permission(&self, _request_id: &str, _option_id: &str) -> Result<()> {
+            Ok(())
+        }
+
+        async fn respond_question(
+            &self,
+            request_id: &str,
+            answers: Vec<QuestionAnswer>,
+            dismissed: bool,
+        ) -> Result<()> {
+            self.question_responses
+                .lock()
+                .push((request_id.to_owned(), answers, dismissed));
             Ok(())
         }
 
@@ -4251,6 +4530,363 @@ mod tests {
         core.event_bus().flush().await;
         let after_ai = core.task_get(&created.id).await.unwrap();
         assert_eq!(after_ai.title, "首屏白屏排查");
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn blocking_rpc_questionnaire_transitions_running_awaiting_approval_running() {
+        use braid_protocol::QuestionOption;
+
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("Codex 问卷测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        let turn_id = core
+            .task_prompt(&task.id, prompt_text("开始分析"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn_id).await;
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::Running
+        );
+
+        let sink = provider.sinks.lock().get(&task.id).unwrap().clone();
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::QuestionRequested {
+                request_id: "q-rpc-1".into(),
+                item_id: Some("item-q1".into()),
+                title: Some("需要确认架构".into()),
+                mode: QuestionReplyMode::BlockingRpc,
+                questions: vec![QuestionItem {
+                    id: "arch".into(),
+                    header: Some("架构".into()),
+                    prompt: "选择存储引擎".into(),
+                    options: vec![
+                        QuestionOption {
+                            id: "opt_1".into(),
+                            label: "SQLite".into(),
+                            description: Some("轻量零配置".into()),
+                            recommended: true,
+                        },
+                        QuestionOption {
+                            id: "opt_2".into(),
+                            label: "PostgreSQL".into(),
+                            description: None,
+                            recommended: false,
+                        },
+                    ],
+                    multi_select: false,
+                    allow_other: true,
+                    is_secret: false,
+                }],
+            },
+        );
+        core.event_bus().flush().await;
+
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::AwaitingApproval
+        );
+        let pending = core.question_list_pending().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request_id, "q-rpc-1");
+        assert_eq!(pending[0].mode, QuestionReplyMode::BlockingRpc);
+
+        core.question_respond(
+            &task.id,
+            "q-rpc-1",
+            vec![QuestionAnswer {
+                question_id: "arch".into(),
+                selected_option_ids: vec!["opt_1".into()],
+                selected_labels: vec![],
+                custom_text: None,
+            }],
+            false,
+        )
+        .await
+        .unwrap();
+        core.event_bus().flush().await;
+
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::Running
+        );
+        assert!(core.question_list_pending().await.unwrap().is_empty());
+
+        let responses = provider.question_responses.lock().clone();
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].0, "q-rpc-1");
+        assert_eq!(responses[0].1[0].selected_labels, vec!["SQLite"]);
+        assert!(!responses[0].2);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn prompt_reply_questionnaire_survives_turn_completed_blocks_images_and_recovers_after_restart()
+     {
+        use braid_protocol::QuestionOption;
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let ws_path = dir.path().join("ws");
+        std::fs::create_dir_all(&ws_path).unwrap();
+
+        let store = Store::open_in(&data_dir).await.unwrap();
+        let core = BraidCore::with_git(store, None);
+        let provider = Arc::new(ControlledProvider {
+            name: Some("agy"),
+            ..Default::default()
+        });
+        core.register_provider(provider.clone());
+        let ws = core.workspace_add(ws_path.to_str().unwrap()).await.unwrap();
+
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws.id.clone(),
+                provider: "agy".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("agy 问卷测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        let turn1 = core
+            .task_prompt(&task.id, prompt_text("帮我规划重构"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn1).await;
+
+        let sink = provider.sinks.lock().get(&task.id).unwrap().clone();
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::QuestionRequested {
+                request_id: "call_ask_1".into(),
+                item_id: Some("call_ask_1".into()),
+                title: None,
+                mode: QuestionReplyMode::PromptReply,
+                questions: vec![QuestionItem {
+                    id: "q1".into(),
+                    header: None,
+                    prompt: "优先处理哪个模块？".into(),
+                    options: vec![
+                        QuestionOption {
+                            id: "opt_1".into(),
+                            label: "协议层".into(),
+                            description: None,
+                            recommended: true,
+                        },
+                        QuestionOption {
+                            id: "opt_2".into(),
+                            label: "前端 UI".into(),
+                            description: None,
+                            recommended: false,
+                        },
+                    ],
+                    multi_select: false,
+                    allow_other: true,
+                    is_secret: false,
+                }],
+            },
+        );
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id: turn1,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 40,
+            },
+        );
+        core.event_bus().flush().await;
+
+        // Task returns to Idle cleanly, yet PromptReply question stays pending!
+        let idle_task = core.task_get(&task.id).await.unwrap();
+        assert_eq!(idle_task.status, TaskStatus::Idle);
+        let seq_before = idle_task.last_event_seq;
+        assert_eq!(core.question_list_pending().await.unwrap().len(), 1);
+
+        // Sending an image attachment while PromptReply question is pending must be
+        // rejected BEFORE persisting TurnStarted, keeping task Idle and session alive!
+        let img_err = core
+            .task_prompt(
+                &task.id,
+                vec![
+                    ContentBlock::Text {
+                        text: "选第一个并看截图".into(),
+                    },
+                    ContentBlock::Image {
+                        mime_type: "image/png".into(),
+                        data_base64: "iVBORw0KGgo=".into(),
+                    },
+                ],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(img_err.code, "invalid_input");
+        let after_reject = core.task_get(&task.id).await.unwrap();
+        assert_eq!(after_reject.status, TaskStatus::Idle);
+        assert_eq!(after_reject.last_event_seq, seq_before);
+        assert_eq!(
+            provider.shutdowns.load(Ordering::SeqCst),
+            0,
+            "live session must not be shut down"
+        );
+        assert_eq!(core.question_list_pending().await.unwrap().len(), 1);
+
+        // Simulate app restart with empty in-memory QuestionBroker against the same SQLite DB.
+        core.shutdown().await;
+        let reopened_store = Store::open_in(&data_dir).await.unwrap();
+        let core2 = BraidCore::with_git(reopened_store, None);
+        let provider2 = Arc::new(ControlledProvider {
+            name: Some("agy"),
+            ..Default::default()
+        });
+        core2.register_provider(provider2.clone());
+
+        // Even after restart (empty in-memory broker), image prompt is STILL blocked!
+        let restart_img_err = core2
+            .task_prompt(
+                &task.id,
+                vec![ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                }],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(restart_img_err.code, "invalid_input");
+
+        // Submitting the persisted PromptReply question after restart formats plain text and dispatches a turn!
+        core2
+            .question_respond(
+                &task.id,
+                "call_ask_1",
+                vec![QuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_option_ids: vec!["opt_1".into()],
+                    selected_labels: vec![],
+                    custom_text: None,
+                }],
+                false,
+            )
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while provider2.prompts.lock().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let sent = provider2.prompts.lock().values().next().unwrap().clone();
+        assert_eq!(
+            sent,
+            vec![ContentBlock::Text {
+                text: "[1] 协议层".into(),
+            }]
+        );
+        core2.event_bus().flush().await;
+        let events = core2.task_events(&task.id, 0, 100).await.unwrap();
+        assert!(events.iter().any(|env| matches!(
+            &env.event,
+            TaskEvent::QuestionResolved {
+                request_id,
+                dismissed: false,
+                ..
+            } if request_id == "call_ask_1"
+        )));
+
+        core2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn recoverable_32602_pending_question_error_keeps_session_alive_and_task_idle() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("-32602 兜底测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        let turn1 = core
+            .task_prompt(&task.id, prompt_text("第一轮"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn1).await;
+
+        let sink = provider.sinks.lock().get(&task.id).unwrap().clone();
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::Error {
+                message: "JSON-RPC error (-32602): Media attachments can't answer the agent's pending question; reply in text".into(),
+                recoverable: true,
+                raw: None,
+            },
+        );
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id: turn1,
+                stop_reason: StopReason::Error,
+                usage: None,
+                duration_ms: 15,
+            },
+        );
+        core.event_bus().flush().await;
+
+        // Task must be Idle (NOT Failed!), and live session must still be registered!
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::Idle
+        );
+        assert!(
+            core.has_live_provider_tasks("codex").await.unwrap(),
+            "live session must not be evicted on recoverable -32602 pending question rejection"
+        );
+
+        // User can immediately follow up with a plain-text prompt on the SAME live session!
+        let turn2 = core
+            .task_prompt(&task.id, prompt_text("纯文本回答"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn2).await;
+        assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 0);
 
         core.shutdown().await;
     }

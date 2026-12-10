@@ -40,6 +40,22 @@ impl AcpError {
     pub fn is_method_not_found(&self) -> bool {
         matches!(self, Self::Rpc { code: -32601, .. })
     }
+
+    /// Returns true if the remote agent rejected media attachments because a pending
+    /// interactive question must be answered in plain text (JSON-RPC `-32602`).
+    pub fn is_pending_question_media_rejection(&self) -> bool {
+        match self {
+            Self::Rpc {
+                code: -32602,
+                message,
+                ..
+            } => {
+                let lower = message.to_ascii_lowercase();
+                lower.contains("pending question") || lower.contains("media attachments")
+            }
+            _ => false,
+        }
+    }
 }
 
 impl From<AcpError> for BraidError {

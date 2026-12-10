@@ -771,6 +771,62 @@ pub struct LegacyApplyPatchApprovalParams {
     pub grant_root: Option<String>,
 }
 
+/// One option in Codex `item/tool/requestUserInput`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestUserInputOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// One question in Codex `item/tool/requestUserInput`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestUserInputQuestion {
+    pub id: String,
+    #[serde(default)]
+    pub header: String,
+    pub question: String,
+    #[serde(default)]
+    pub is_other: bool,
+    #[serde(default)]
+    pub is_secret: bool,
+    #[serde(default)]
+    pub options: Option<Vec<ToolRequestUserInputOption>>,
+}
+
+/// Params for server request `item/tool/requestUserInput`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestUserInputParams {
+    pub thread_id: String,
+    pub turn_id: String,
+    pub item_id: String,
+    #[serde(default = "default_blocking_true")]
+    pub is_blocking: bool,
+    #[serde(default)]
+    pub questions: Vec<ToolRequestUserInputQuestion>,
+}
+
+const fn default_blocking_true() -> bool {
+    true
+}
+
+/// Answer entry in [`ToolRequestUserInputResponse`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestUserInputAnswer {
+    pub answers: Vec<String>,
+}
+
+/// Response payload for `item/tool/requestUserInput`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRequestUserInputResponse {
+    pub answers: HashMap<String, ToolRequestUserInputAnswer>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

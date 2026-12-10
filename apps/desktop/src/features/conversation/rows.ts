@@ -1,7 +1,13 @@
-import type { ConversationDensity, ToolKind } from "@braid/protocol-ts";
+import type {
+  ConversationDensity,
+  QuestionItem,
+  ToolKind,
+} from "@braid/protocol-ts";
 import { t } from "../../i18n";
 import type {
+  TranscriptAgentItem,
   TranscriptItem,
+  TranscriptQuestionItem,
   TranscriptToolItem,
 } from "../../stores/transcript";
 
@@ -111,6 +117,7 @@ export function isCollapsibleActivityItem(item: TranscriptItem): boolean {
       return taskTool(item) === null;
     case "permission":
       return item.resolution !== null;
+    case "question":
     case "user":
     case "agent":
     case "error":
@@ -120,14 +127,169 @@ export function isCollapsibleActivityItem(item: TranscriptItem): boolean {
   }
 }
 
+const FALLBACK_OPTION_LINE_RE = /^\s*(?:[-*•]\s*)?\[(\d+)\]\s+(.+)$/;
+const NUMBERED_PROMPT_PREFIX_RE = /^\s*(?:Q?\d+[.)]\s*|[-*•]\s*)/i;
+const RECOMMENDED_TAG_RE =
+  /(?:\(recommended\)|\(\u63A8\u8350\)|\uFF08\u63A8\u8350\uFF09)/gi;
+
+function normalizeQuestionMatchText(text: string): string {
+  return text
+    .replace(RECOMMENDED_TAG_RE, "")
+    .replace(NUMBERED_PROMPT_PREFIX_RE, "")
+    .replace(/[*_`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Strips a trailing Antigravity (`agy`) plain-text fallback option list
+ * (`- [1] ...`) that duplicates a structured `TranscriptQuestionItem` in the
+ * same turn. Returns:
+ * - `undefined` when the agent text does NOT match the questionnaire fallback
+ *   (keep untouched),
+ * - `""` when the entire agent message is solely the duplicate fallback list
+ *   (suppress the entire row),
+ * - non-empty intro text when the agent included introductory prose before the
+ *   repeated fallback list (keep only the intro prose).
+ */
+export function stripDuplicateQuestionFallbackText(
+  agentText: string,
+  questions: readonly QuestionItem[],
+): string | undefined {
+  if (questions.length === 0) return undefined;
+  const optionLabels = new Set<string>();
+  const questionPrompts = new Set<string>();
+  for (const q of questions) {
+    const promptKey = normalizeQuestionMatchText(q.prompt);
+    if (promptKey) questionPrompts.add(promptKey);
+    for (const opt of q.options) {
+      const labelKey = normalizeQuestionMatchText(opt.label);
+      if (labelKey) optionLabels.add(labelKey);
+    }
+  }
+  if (optionLabels.size === 0) return undefined;
+
+  const lines = agentText.split(/\r?\n/);
+  let firstOptionLine = -1;
+  let matchedOptions = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = FALLBACK_OPTION_LINE_RE.exec(lines[i]);
+    if (!match) continue;
+    const normalizedLabel = normalizeQuestionMatchText(match[2]);
+    if (normalizedLabel && optionLabels.has(normalizedLabel)) {
+      if (firstOptionLine === -1) firstOptionLine = i;
+      matchedOptions += 1;
+    }
+  }
+
+  if (firstOptionLine === -1 || matchedOptions === 0) {
+    return undefined;
+  }
+
+  // Walk upward across blank lines and the repeated question prompt line(s)
+  // immediately preceding the first `- [1] ...` option line.
+  let cutIndex = firstOptionLine;
+  let scan = firstOptionLine - 1;
+  while (scan >= 0) {
+    const trimmed = lines[scan].trim();
+    if (!trimmed) {
+      scan -= 1;
+      continue;
+    }
+    const normalizedLine = normalizeQuestionMatchText(trimmed);
+    if (normalizedLine && questionPrompts.has(normalizedLine)) {
+      cutIndex = scan;
+      scan -= 1;
+      continue;
+    }
+    break;
+  }
+
+  return lines.slice(0, cutIndex).join("\n").trim();
+}
+
+function isRedundantQuestionTool(
+  item: TranscriptItem,
+  questionItemIds: ReadonlySet<string>,
+): boolean {
+  if (item.kind !== "tool") return false;
+  if (!questionItemIds.has(item.itemId)) return false;
+  const normalizedTitle = item.title.trim().toLowerCase();
+  return (
+    normalizedTitle === "ask_question" ||
+    normalizedTitle === "run ask_question" ||
+    normalizedTitle === "askuserquestion" ||
+    normalizedTitle.startsWith("askuserquestion:")
+  );
+}
+
+/**
+ * Deduplicates `agy` plain-text fallback option lists adjacent to a structured
+ * `TranscriptQuestionItem` in the same turn, and hides redundant `ask_question`
+ * tool rows paired with that questionnaire card.
+ */
+export function deduplicateQuestionFallbackItems(
+  items: readonly TranscriptItem[],
+): TranscriptItem[] {
+  const questionsByTurn = new Map<string, TranscriptQuestionItem[]>();
+  const questionItemIds = new Set<string>();
+  const hasAnyQuestion = items.some((item) => item.kind === "question");
+  if (!hasAnyQuestion) return [...items];
+
+  for (const item of items) {
+    if (item.kind === "question") {
+      if (item.itemId) questionItemIds.add(item.itemId);
+      const turnKey = item.turnId ?? "__no_turn__";
+      const list = questionsByTurn.get(turnKey) ?? [];
+      list.push(item);
+      questionsByTurn.set(turnKey, list);
+    }
+  }
+
+  const output: TranscriptItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (isRedundantQuestionTool(item, questionItemIds)) {
+      continue;
+    }
+    if (item.kind === "agent") {
+      const turnKey = item.turnId ?? "__no_turn__";
+      const turnQuestions = questionsByTurn.get(turnKey);
+      if (turnQuestions && turnQuestions.length > 0) {
+        const combinedQuestions = turnQuestions.flatMap((q) => q.questions);
+        const stripped = stripDuplicateQuestionFallbackText(
+          item.text,
+          combinedQuestions,
+        );
+        if (stripped !== undefined) {
+          if (stripped.length === 0) {
+            continue;
+          }
+          const trimmedItem: TranscriptAgentItem = {
+            ...item,
+            text: stripped,
+          };
+          output.push(trimmedItem);
+          continue;
+        }
+      }
+    }
+    output.push(item);
+  }
+  return output;
+}
+
 /**
  * Transforms flat transcript items into virtualized rows according to the
  * configured conversation information density.
  */
 export function buildConversationRows(
-  items: readonly TranscriptItem[],
+  rawItems: readonly TranscriptItem[],
   density: ConversationDensity = "compact",
 ): ConversationRow[] {
+  const items = deduplicateQuestionFallbackItems(rawItems);
   if (density === "detailed") {
     return items.map((item) => ({
       key: item.id,

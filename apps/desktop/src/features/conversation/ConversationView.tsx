@@ -81,6 +81,7 @@ import {
   type TranscriptNoticeItem,
   type TranscriptPermissionItem,
   type TranscriptPlanItem,
+  type TranscriptQuestionItem,
   type TranscriptReasoningItem,
   type TranscriptToolItem,
   type TranscriptTurnSeparatorItem,
@@ -97,6 +98,7 @@ import { ApprovalCard } from "../approvals";
 import { attachmentPath } from "../composer/attachments";
 import { ImageAttachmentPreview } from "../composer/PromptEditor";
 import { relativePath } from "../composer/prompt";
+import { QuestionCard } from "./QuestionCard";
 import {
   buildConversationRows,
   type ConversationRow,
@@ -259,6 +261,10 @@ function rowEstimate(
       return 118;
     case "permission":
       return 150;
+    case "question":
+      return item.resolution
+        ? 72
+        : Math.max(180, 110 + item.questions.length * 130);
     case "error":
       return 74;
     case "notice":
@@ -759,7 +765,8 @@ function collectFinalAgentActionItemIds(
       item.kind === "reasoning" ||
       item.kind === "file" ||
       item.kind === "plan" ||
-      item.kind === "permission"
+      item.kind === "permission" ||
+      item.kind === "question"
     ) {
       seenLaterOutput = true;
     }
@@ -1571,6 +1578,28 @@ function PermissionRow({
   );
 }
 
+function QuestionRow({
+  item,
+  task,
+}: {
+  item: TranscriptQuestionItem;
+  task: Task;
+}) {
+  return (
+    <div className="conversation-question">
+      <QuestionCard
+        taskId={task.id}
+        provider={task.provider}
+        requestId={item.requestId}
+        title={item.title}
+        mode={item.mode}
+        questions={item.questions}
+        resolution={item.resolution}
+      />
+    </div>
+  );
+}
+
 function ErrorRow({ item, task }: { item: TranscriptErrorItem; task: Task }) {
   const tr = useT();
   const [retrying, setRetrying] = useState(false);
@@ -1783,6 +1812,8 @@ const SingleItemRow = memo(
         return <PlanRow item={item} />;
       case "permission":
         return <PermissionRow item={item} task={task} />;
+      case "question":
+        return <QuestionRow item={item} task={task} />;
       case "error":
         return <ErrorRow item={item} task={task} />;
       case "notice":
@@ -1810,7 +1841,11 @@ const SingleItemRow = memo(
         previous.task.status === next.task.status &&
         previous.task.archived === next.task.archived
       );
-    if (previous.item.kind === "permission" || previous.item.kind === "error")
+    if (
+      previous.item.kind === "permission" ||
+      previous.item.kind === "question" ||
+      previous.item.kind === "error"
+    )
       return (
         previous.task.id === next.task.id &&
         previous.task.title === next.task.title &&
