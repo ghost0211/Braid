@@ -49,7 +49,7 @@
     1. **WP-87（W1，Windows 本机）**：`crates/braid-server` 核心库（供桌面端内嵌常驻）+ 独立无头 CLI（`braid-server serve / pair / devices`），默认绑定 Tailscale IPv4 或安全回退 `127.0.0.1`。
     2. **WP-89（W1，Ubuntu 远端并行）**：原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose + Material 3），严格对齐 `remote-gateway-v1.md`，内置 Mock 网关模式，Ubuntu 端先检/配 JDK 17 与 Android SDK 并产出 Debug APK。
     3. **WP-90（W1，Windows 本机并行，契约 `v1.24`）**：跨 Agent 统一交互式问卷全链路（Antigravity `ask_question`、Codex `item/tool/requestUserInput`、Claude Code `AskUserQuestion`、Mock）+ 桌面端交互问卷卡片，并双保险根治待答问卷带图片附件触发 `-32602` 损坏原会话的问题。
-    4. **WP-88（W2，待 WP-87 / WP-90 合入后）**：桌面端 Tauri 内嵌 `RemoteGateway` 生命周期与设置页二维码配对/设备管理 UI，并补齐网关侧问卷响应路由。
+    4. **WP-88（W2，待 WP-87 / WP-90 合入后）**：桌面端 Tauri 内嵌 `RemoteGateway` 生命周期与设置页二维码配对/设备管理 UI，补齐网关侧问卷响应路由，并顺手修复先建空目录后初始化/克隆 Git 仓库时工作区 `is_git` 不自动刷新导致分支与 Worktree 隐藏的缺陷。
   - **全部状态留守桌面**：SQLite 数据库、Worktree 隔离目录、Agent 进程池、审批与问卷队列全部仍在桌面端统一运行，手机端只负责轻客户端遥控与实时订阅，断网重连零数据丢失；后续按同一网关契约独立补齐原生 iOS 客户端。
 - **移动端聚焦场景**：
   - 任务状态总览与完成/审批提醒（可选 Web Push / Tailscale 局域网轮询保活）。
