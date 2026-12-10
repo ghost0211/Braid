@@ -562,7 +562,8 @@ export const zhCN = {
 
   // Settings: Custom ACP
   "settings.customAcp.heading": "自定义 ACP Agent",
-  "settings.customAcp.subtitleBefore": "接入兼容 ACP 的本地 CLI，例如 ",
+  "settings.customAcp.subtitleBefore":
+    "接入本机或 SSH 远端兼容 ACP 的 CLI，例如 ",
   "settings.customAcp.subtitleMiddle": " 或 ",
   "settings.customAcp.subtitleAfter": "。请在 CLI 中完成登录。",
   "settings.customAcp.add": "添加自定义 Agent",
@@ -574,7 +575,16 @@ export const zhCN = {
   "settings.customAcp.deleteAria": "删除 {name}",
   "settings.customAcp.editTitle": "编辑自定义 ACP Agent",
   "settings.customAcp.addTitle": "添加自定义 ACP Agent",
-  "settings.customAcp.dialogDesc": "配置通过标准输入输出运行的 ACP 命令。",
+  "settings.customAcp.dialogDesc":
+    "配置通过标准输入输出运行的 ACP 命令，支持本机或任意已配置的 SSH 远程主机。",
+  "settings.customAcp.targetHost": "运行位置",
+  "settings.customAcp.hostLocal": "本机（Local）",
+  "settings.customAcp.hostLocalBadge": "本机",
+  "settings.customAcp.hostRemoteOption": "SSH · {name}（{host}）",
+  "settings.customAcp.hostRemoteBadge": "SSH · {name}",
+  "settings.customAcp.hostMissingOption": "SSH · {id}（主机已移除）",
+  "settings.customAcp.hostMissingHint":
+    "绑定的 SSH 主机「{id}」已移除，请点击编辑重新绑定运行位置或删除此配置。",
   "settings.customAcp.displayName": "展示名称",
   "settings.customAcp.displayNamePlaceholder": "例如 Antigravity ACP",
   "settings.customAcp.displayNameError": "展示名称须为 1 到 60 个字符。",
@@ -584,7 +594,11 @@ export const zhCN = {
     "以小写字母或数字开头，最多 40 个字符，可用小写字母、数字、下划线和连字符。",
   "settings.customAcp.command": "可执行命令",
   "settings.customAcp.commandPlaceholder": "agy 或 CLI 的完整路径",
+  "settings.customAcp.remoteCommandPlaceholder":
+    "hermes 或 /home/dev/.local/bin/hermes",
   "settings.customAcp.commandError": "请填写单行可执行命令或路径。",
+  "settings.customAcp.remoteCommandError":
+    "远端命令须为安全命令名或 POSIX 绝对路径（不能包含 .. 或控制字符）。",
   "settings.customAcp.args": "启动参数",
   "settings.customAcp.argsPlaceholder": "acp\n每行一个参数",
   "settings.customAcp.argsError": "启动参数不能包含空字符。",
@@ -600,12 +614,12 @@ export const zhCN = {
   "settings.customAcp.savedWithStatusToast": "{name} 已保存 · {status}",
   "settings.customAcp.deletedToast": "已删除 {name}",
   "settings.customAcp.deleteTitle": "删除自定义 Agent",
-  "settings.customAcp.deleteDesc": "删除 {name}（acp:{id}）？历史任务将保留。",
+  "settings.customAcp.deleteDesc": "删除 {name}（{id}）？历史任务将保留。",
 
   // Settings: SSH Hosts
   "settings.ssh.heading": "SSH 远程主机与 Agent",
   "settings.ssh.subtitle":
-    "连接 Linux 或 macOS 开发机上的 Antigravity、Codex 与 Pi。",
+    "连接 Linux 或 macOS 开发机上的 Antigravity、Codex、OpenCode 与 Pi。",
   "settings.ssh.add": "添加 SSH 主机",
   "settings.ssh.empty": "尚未添加 SSH 主机。",
   "settings.ssh.hostCardAria": "{name} SSH 主机",
@@ -635,6 +649,7 @@ export const zhCN = {
   "settings.ssh.defaultRemoteRoot": "默认远端目录",
   "settings.ssh.agyCommand": "远端 agy 命令",
   "settings.ssh.codexCommand": "远端 codex 命令",
+  "settings.ssh.opencodeCommand": "远端 opencode 命令",
   "settings.ssh.piCommand": "远端 pi 命令",
   "settings.ssh.savingHost": "正在保存…",
   "settings.ssh.saveHost": "保存主机",

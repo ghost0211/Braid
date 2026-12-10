@@ -27,6 +27,7 @@ function newHost(): SshHostConfig {
     defaultRemoteRoot: null,
     agyCommand: null,
     codexCommand: null,
+    opencodeCommand: null,
     piCommand: null,
     enabled: true,
   };
@@ -39,6 +40,7 @@ const optionalFields: readonly {
     | "defaultRemoteRoot"
     | "agyCommand"
     | "codexCommand"
+    | "opencodeCommand"
     | "piCommand";
   labelKey: MessageKey;
   hintKey?: MessageKey;
@@ -61,6 +63,11 @@ const optionalFields: readonly {
   },
   { key: "agyCommand", labelKey: "settings.ssh.agyCommand", hint: "agy" },
   { key: "codexCommand", labelKey: "settings.ssh.codexCommand", hint: "codex" },
+  {
+    key: "opencodeCommand",
+    labelKey: "settings.ssh.opencodeCommand",
+    hint: "opencode",
+  },
   { key: "piCommand", labelKey: "settings.ssh.piCommand", hint: "pi" },
 ];
 
@@ -86,6 +93,7 @@ function ConnectionResult({ result }: { result: SshTestResult }) {
             ["Git", result.gitVersion],
             ["Antigravity", result.agyVersion],
             ["Codex", result.codexVersion],
+            ["OpenCode", result.opencodeVersion ?? null],
             ["Pi", result.piVersion ?? null],
           ].map(([label, value]) => (
             <div key={label}>
@@ -139,6 +147,7 @@ function HostEditor({
     user: draft.user?.trim() || null,
     agyCommand: draft.agyCommand?.trim() || null,
     codexCommand: draft.codexCommand?.trim() || null,
+    opencodeCommand: draft.opencodeCommand?.trim() || null,
     piCommand: draft.piCommand?.trim() || null,
   });
 
@@ -291,15 +300,24 @@ function HostEditor({
 
 function fallbackRemoteProvider(
   host: SshHostConfig,
-  kind: "agy" | "codex" | "pi",
+  kind: "agy" | "codex" | "opencode" | "pi",
 ): ProviderInfo {
-  const label = kind === "agy" ? "Antigravity" : kind === "pi" ? "Pi" : "Codex";
+  const label =
+    kind === "agy"
+      ? "Antigravity"
+      : kind === "opencode"
+        ? "OpenCode"
+        : kind === "pi"
+          ? "Pi"
+          : "Codex";
   const command =
     kind === "agy"
       ? host.agyCommand
-      : kind === "pi"
-        ? host.piCommand
-        : host.codexCommand;
+      : kind === "opencode"
+        ? host.opencodeCommand
+        : kind === "pi"
+          ? host.piCommand
+          : host.codexCommand;
   return {
     id: `ssh:${host.id}:${kind}`,
     displayName: `${label} · ${host.name}`,
@@ -354,6 +372,7 @@ function HostCard({
       [
         `ssh:${host.id}:agy`,
         `ssh:${host.id}:codex`,
+        `ssh:${host.id}:opencode`,
         `ssh:${host.id}:pi`,
       ] as const,
     [host.id],
@@ -490,7 +509,7 @@ function HostCard({
       </div>
       {result && <ConnectionResult result={result} />}
       <div className="ssh-agent-cards">
-        {(["agy", "codex", "pi"] as const).map((kind) => {
+        {(["agy", "codex", "opencode", "pi"] as const).map((kind) => {
           const providerId = `ssh:${host.id}:${kind}`;
           const provider =
             providers.find(({ id }) => id === providerId) ??

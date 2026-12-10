@@ -42,6 +42,7 @@ import {
   defaultProviderConfig,
   getProviderLoginCommand,
   getProviderStatusHint,
+  isCustomAcpProviderId,
   isValidRemoteCommand,
   type ProviderEnvEntry,
   type ProviderProcessMode,
@@ -133,7 +134,11 @@ export interface ProviderCardProps {
   sshHost?: SshHostConfig;
   /** Visual variant for nested remote agent cards inside an SSH host group. */
   nested?: boolean;
-  customAcp?: { command: string; actions: ReactNode };
+  customAcp?: {
+    command: string;
+    locationBadge?: ReactNode;
+    actions: ReactNode;
+  };
 }
 
 export function ProviderCard({
@@ -230,18 +235,21 @@ export function ProviderCard({
     effectiveEnabled && effectiveStatus !== "checking"
       ? getProviderStatusHint(provider)
       : null;
-  const hostCommandFallback = remote
-    ? remote.kind === "agy"
-      ? sshHost?.agyCommand
-      : remote.kind === "pi"
-        ? sshHost?.piCommand
-        : sshHost?.codexCommand
-    : null;
+  const hostCommandFallback =
+    remote && !remote.isCustomAcp
+      ? remote.kind === "agy"
+        ? sshHost?.agyCommand
+        : remote.kind === "opencode"
+          ? sshHost?.opencodeCommand
+          : remote.kind === "pi"
+            ? sshHost?.piCommand
+            : sshHost?.codexCommand
+      : null;
   const displayExecutable =
     config.executable ??
     hostCommandFallback ??
     provider.executable ??
-    (remote ? remote.kind : t("common.notDetected"));
+    (remote && !remote.isCustomAcp ? remote.kind : t("common.notDetected"));
   const remoteCommandInvalid =
     isRemote &&
     executableDraft.trim().length > 0 &&
@@ -439,8 +447,9 @@ export function ProviderCard({
           />
           <strong className="provider-card-name">{name}</strong>
           <Chip className="provider-id-chip" title={provider.id}>
-            {remote ? `ssh:${remote.kind}` : provider.id}
+            {remote && !remote.isCustomAcp ? `ssh:${remote.kind}` : provider.id}
           </Chip>
+          {customAcp?.locationBadge}
           <ProviderStatusBadge
             status={effectiveStatus}
             disabledLabel={disabledLabel}
@@ -984,7 +993,10 @@ export function ProvidersSection() {
   const t = useT();
   const allProviders = useProvidersStore((state) => state.providers);
   const providers = allProviders.filter(
-    ({ id }) => !id.startsWith("ssh:") && !id.startsWith("acp:"),
+    ({ id }) =>
+      !id.startsWith("ssh:") &&
+      !id.startsWith("acp:") &&
+      !isCustomAcpProviderId(id),
   );
   const configs = useProviderConfigsStore((state) => state.configs);
   const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
@@ -1036,7 +1048,7 @@ export function ProvidersSection() {
       enabledProviders
         .filter(
           ({ id, status }) =>
-            !id.startsWith("acp:") && status !== "notInstalled",
+            !isCustomAcpProviderId(id) && status !== "notInstalled",
         )
         .map(({ id }) => id),
     );
@@ -1046,7 +1058,7 @@ export function ProvidersSection() {
     for (const provider of allProviders) {
       if (
         provider.id.startsWith("ssh:") ||
-        (provider.id.startsWith("acp:") && provider.status !== "ready") ||
+        (isCustomAcpProviderId(provider.id) && provider.status !== "ready") ||
         !configs[provider.id]?.enabled ||
         modelsByProvider[provider.id] !== undefined ||
         loadingModels[provider.id] ||
@@ -1078,7 +1090,7 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      if (!providerId.startsWith("acp:")) {
+      if (!isCustomAcpProviderId(providerId)) {
         void useProvidersStore.getState().checkUpdate(providerId, true);
       }
       await loadModels(providerId, true).catch(() => undefined);

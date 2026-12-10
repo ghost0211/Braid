@@ -99,7 +99,9 @@ function useHeaderTask(taskId: string | undefined): Task | undefined {
 
 function providerLabel(provider: string): string {
   const remote = parseRemoteProviderId(provider);
-  if (remote) return providerLabel(remote.kind);
+  if (remote) {
+    return remote.isCustomAcp ? remote.slug : providerLabel(remote.kind);
+  }
   if (provider === "agy") return "agy";
   if (provider === "codex") return "codex";
   if (provider === "claude") return "claude";

@@ -1680,6 +1680,16 @@
   min-height: var(--row-height);
 }
 
+.custom-acp-host-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.custom-acp-host-badge[data-remote="true"] {
+  color: var(--accent);
+}
+
 @media (width < 520px) {
   .custom-acp-form {
     grid-template-columns: minmax(0, 1fr);

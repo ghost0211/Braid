@@ -720,6 +720,7 @@ test("checks enabled local and remote Agents on entry and forces checks on repro
         "codex",
         "ssh:update-host:agy",
         "ssh:update-host:codex",
+        "ssh:update-host:opencode",
         "ssh:update-host:pi",
       ]),
     );
@@ -1755,5 +1756,140 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
     dismissToasts();
     cleanup();
     await useSshHostsStore.getState().remove("ubuntu-pi-box");
+  }
+}, 15_000);
+
+test("WP-85: SSH host embeds four built-in agent cards including OpenCode with opencodeCommand and version probe", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  await useSshHostsStore.getState().save({
+    id: "ubuntu-oc-box",
+    name: "Ubuntu 开发机",
+    host: "ubuntu-oc",
+    port: 2222,
+    user: "ubuntu",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/ubuntu/work",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  const modelsSpy = vi.spyOn(api, "providerModels");
+  try {
+    renderSettings("providers");
+
+    const hostCard = await screen.findByRole("article", {
+      name: "Ubuntu 开发机 SSH 主机",
+    });
+
+    // All four independent built-in agent cards render inside the SSH host card.
+    const remoteAgyCard = await within(hostCard).findByLabelText(
+      "Antigravity · Ubuntu 开发机 配置卡片",
+    );
+    const remoteCodexCard = await within(hostCard).findByLabelText(
+      "Codex · Ubuntu 开发机 配置卡片",
+    );
+    const remoteOpenCodeCard = await within(hostCard).findByLabelText(
+      "OpenCode · Ubuntu 开发机 配置卡片",
+    );
+    const remotePiCard = await within(hostCard).findByLabelText(
+      "Pi · Ubuntu 开发机 配置卡片",
+    );
+    expect(remoteAgyCard).toBeTruthy();
+    expect(remoteCodexCard).toBeTruthy();
+    expect(remotePiCard).toBeTruthy();
+    expect(within(remoteOpenCodeCard).getByText("ssh:opencode")).toBeTruthy();
+
+    // Test Connection displays OpenCode version alongside Git / Antigravity / Codex / Pi.
+    fireEvent.click(within(hostCard).getByRole("button", { name: "测试连接" }));
+    const connStatus = await within(hostCard).findByRole("status");
+    expect(within(connStatus).getByText("OpenCode")).toBeTruthy();
+    expect(within(connStatus).getByText("opencode v2.4.5")).toBeTruthy();
+
+    // Editing the host configures opencodeCommand and updates the remote login command.
+    fireEvent.click(within(hostCard).getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog");
+    const ocCmdInput =
+      within(dialog).getByLabelText<HTMLInputElement>("远端 opencode 命令");
+    expect(ocCmdInput.placeholder).toBe("opencode");
+    fireEvent.change(ocCmdInput, {
+      target: { value: "/home/ubuntu/.local/bin/opencode" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存主机" }));
+
+    await waitFor(() =>
+      expect(
+        useSshHostsStore
+          .getState()
+          .hosts.find(({ id }) => id === "ubuntu-oc-box")?.opencodeCommand,
+      ).toBe("/home/ubuntu/.local/bin/opencode"),
+    );
+
+    const updatedOcCard = await within(hostCard).findByLabelText(
+      "OpenCode · Ubuntu 开发机 配置卡片",
+    );
+    expect(
+      within(updatedOcCard).getByText("/home/ubuntu/.local/bin/opencode"),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(updatedOcCard).getByRole("button", {
+        name: "复制 OpenCode · Ubuntu 开发机 远端登录命令",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "ssh -p 2222 ubuntu@ubuntu-oc /home/ubuntu/.local/bin/opencode auth login",
+      ),
+    );
+
+    // Refreshing models on remote OpenCode fetches OpenCode models.
+    const refreshModelsBtn = within(updatedOcCard).getByRole("button", {
+      name: "更新 OpenCode · Ubuntu 开发机 模型列表",
+    });
+    fireEvent.click(refreshModelsBtn);
+    await waitFor(() =>
+      expect(modelsSpy).toHaveBeenCalledWith(
+        "ssh:ubuntu-oc-box:opencode",
+        true,
+      ),
+    );
+    const modelsToggle = await within(updatedOcCard).findByRole("button", {
+      name: /可用模型（已启用 3 \/ 共 3）/,
+    });
+    fireEvent.click(modelsToggle);
+    expect(
+      await within(updatedOcCard).findByText("OpenCode / Big Pickle"),
+    ).toBeTruthy();
+
+    // Independent toggle disables only remote OpenCode.
+    const ocToggle = within(updatedOcCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 OpenCode · Ubuntu 开发机" },
+    );
+    await waitFor(() => expect(ocToggle.disabled).toBe(false));
+    fireEvent.click(ocToggle);
+    await waitFor(async () => {
+      expect(ocToggle.getAttribute("aria-checked")).toBe("false");
+      expect(
+        (await api.providerConfigGet("ssh:ubuntu-oc-box:opencode")).enabled,
+      ).toBe(false);
+    });
+    expect(updatedOcCard.getAttribute("data-status")).toBe("disabled");
+    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
+    expect(remoteCodexCard.getAttribute("data-status")).toBe("ready");
+    expect(remotePiCard.getAttribute("data-status")).toBe("ready");
+  } finally {
+    dismissToasts();
+    cleanup();
+    await useSshHostsStore.getState().remove("ubuntu-oc-box");
   }
 }, 15_000);

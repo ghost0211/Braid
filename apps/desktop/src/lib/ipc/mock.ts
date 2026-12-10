@@ -748,6 +748,69 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const speed = sanitizeSpeed(options?.speed);
   const seed = createSeedState();
 
+  const remoteOpenCodeTemplate: ProviderInfo = {
+    id: "opencode",
+    displayName: "OpenCode",
+    status: "ready",
+    version: "2.4.5",
+    executable: "opencode",
+    capabilities: {
+      loadSession: true,
+      setModel: true,
+      setMode: true,
+      images: true,
+      slashCommands: true,
+      plan: true,
+      usage: false,
+    },
+    statusDetail: null,
+  };
+  seed.modelsByProvider.opencode ??= [
+    {
+      id: "opencode/big-pickle",
+      displayName: "OpenCode / Big Pickle",
+      efforts: ["low", "high", "max"],
+      isDefault: true,
+    },
+    {
+      id: "opencode/deepseek-v4.1-flash-free",
+      displayName: "OpenCode / DeepSeek V4.1 Flash",
+      efforts: ["low", "high", "max"],
+      isDefault: false,
+    },
+    {
+      id: "opencode/flint-40b-free",
+      displayName: "OpenCode / Flint 40B Free",
+      efforts: [],
+      isDefault: false,
+    },
+  ];
+  seed.modesByProvider.opencode ??= [
+    {
+      id: "build",
+      displayName: "Build",
+      description: "Full coding toolset for editing and running commands.",
+    },
+    {
+      id: "plan",
+      displayName: "Plan",
+      description: "Read-only exploration and planning mode.",
+    },
+  ];
+  seed.commandsByProvider.opencode ??= [
+    {
+      name: "review",
+      description: "检查当前代码改动",
+      inputHint: null,
+    },
+    {
+      name: "compact",
+      description: "压缩当前会话上下文",
+      inputHint: null,
+    },
+  ];
+  seed.usageByProvider.opencode ??= null;
+
   const remotePiTemplate: ProviderInfo = {
     id: "pi",
     displayName: "Pi",
@@ -1646,6 +1709,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       host.defaultRemoteRoot,
       host.agyCommand,
       host.codexCommand,
+      host.opencodeCommand ?? null,
       host.piCommand ?? null,
       ...host.extraSshArgs,
     ];
@@ -1664,7 +1728,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       );
     }
     if (host.defaultRemoteRoot) remotePath(host.defaultRemoteRoot);
-    for (const cmd of [host.agyCommand, host.codexCommand, host.piCommand]) {
+    for (const cmd of [
+      host.agyCommand,
+      host.codexCommand,
+      host.opencodeCommand,
+      host.piCommand,
+    ]) {
       if (cmd && !isValidRemoteCommand(cmd)) {
         throw makeError(
           "invalid_path",
@@ -1674,36 +1743,93 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     }
   }
 
-  function providerKind(id: string) {
-    return id.startsWith("ssh:") ? id.split(":")[2] : id;
+  type BuiltinRemoteKind = "agy" | "codex" | "opencode" | "pi";
+  type ParsedRemote =
+    | { hostId: string; kind: BuiltinRemoteKind; isCustomAcp: false }
+    | {
+        hostId: string;
+        kind: `acp:${string}`;
+        slug: string;
+        isCustomAcp: true;
+      };
+
+  function customAcpProviderId(
+    slug: string,
+    sshHostId?: string | null,
+  ): string {
+    const host = sshHostId?.trim();
+    return host ? `ssh:${host}:acp:${slug}` : `acp:${slug}`;
   }
 
-  function parseRemoteProviderId(
+  function parseCustomAcpId(
     id: string,
-  ): { hostId: string; kind: "agy" | "codex" | "pi" } | null {
+  ): { hostId: string | null; slug: string } | null {
+    if (id.startsWith("acp:")) {
+      const slug = id.slice(4);
+      return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug)
+        ? { hostId: null, slug }
+        : null;
+    }
+    const parsed = parseRemoteProviderId(id);
+    if (parsed?.isCustomAcp) {
+      return { hostId: parsed.hostId, slug: parsed.slug };
+    }
+    return null;
+  }
+
+  function providerKind(id: string) {
+    const parsed = parseRemoteProviderId(id);
+    if (parsed) {
+      return parsed.isCustomAcp ? id : parsed.kind;
+    }
+    return id;
+  }
+
+  function parseRemoteProviderId(id: string): ParsedRemote | null {
     if (!id.startsWith("ssh:")) return null;
     const rest = id.slice(4);
     const sep = rest.indexOf(":");
     if (sep <= 0) return null;
     const hostId = rest.slice(0, sep);
     const kind = rest.slice(sep + 1);
-    if (kind !== "agy" && kind !== "codex" && kind !== "pi") return null;
-    return { hostId, kind };
+    if (
+      kind === "agy" ||
+      kind === "codex" ||
+      kind === "opencode" ||
+      kind === "pi"
+    ) {
+      return { hostId, kind, isCustomAcp: false };
+    }
+    if (kind.startsWith("acp:")) {
+      const slug = kind.slice(4);
+      if (/^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug)) {
+        return { hostId, kind: `acp:${slug}`, slug, isCustomAcp: true };
+      }
+    }
+    return null;
   }
 
-  function remoteLabelForKind(kind: "agy" | "codex" | "pi"): string {
-    return kind === "agy" ? "Antigravity" : kind === "pi" ? "Pi" : "Codex";
+  function remoteLabelForKind(kind: BuiltinRemoteKind): string {
+    return kind === "agy"
+      ? "Antigravity"
+      : kind === "opencode"
+        ? "OpenCode"
+        : kind === "pi"
+          ? "Pi"
+          : "Codex";
   }
 
   function remoteCommandForHost(
     host: SshHostConfig,
-    kind: "agy" | "codex" | "pi",
+    kind: BuiltinRemoteKind,
   ): string | null | undefined {
     return kind === "agy"
       ? host.agyCommand
-      : kind === "pi"
-        ? host.piCommand
-        : host.codexCommand;
+      : kind === "opencode"
+        ? host.opencodeCommand
+        : kind === "pi"
+          ? host.piCommand
+          : host.codexCommand;
   }
 
   function isValidRemoteCommand(command: string): boolean {
@@ -1749,9 +1875,14 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   function buildRemoteProviderInfo(
     host: SshHostConfig,
-    kind: "agy" | "codex" | "pi",
+    kind: BuiltinRemoteKind,
   ): ProviderInfo | null {
-    const base = kind === "pi" ? remotePiTemplate : seedProviders.get(kind);
+    const base =
+      kind === "pi"
+        ? remotePiTemplate
+        : kind === "opencode"
+          ? (seedProviders.get("opencode") ?? remoteOpenCodeTemplate)
+          : seedProviders.get(kind);
     if (!base) return null;
     const id = `ssh:${host.id}:${kind}`;
     const displayName = `${remoteLabelForKind(kind)} · ${host.name}`;
@@ -1776,7 +1907,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       isProviderEffectivelyEnabled(id) && provider?.status !== "notInstalled"
         ? (provider?.version ?? null)
         : null;
-    const kind = parseRemoteProviderId(id)?.kind ?? id;
+    const parsed = parseRemoteProviderId(id);
+    const kind = parsed ? (parsed.isCustomAcp ? id : parsed.kind) : id;
     const latestVersion = currentVersion
       ? kind === "codex"
         ? "0.175.0"
@@ -1902,11 +2034,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     sshHostSave: async (host) => {
       validateSshHost(host);
       sshHosts.set(host.id, structuredClone(host));
-      for (const kind of ["agy", "codex", "pi"] as const) {
+      for (const kind of ["agy", "codex", "opencode", "pi"] as const) {
         const provider = buildRemoteProviderInfo(host, kind);
         if (provider) {
           providers.set(provider.id, provider);
           emitProviderUpdated(provider);
+        }
+      }
+      for (const definition of customAcp.values()) {
+        if (definition.sshHostId === host.id) {
+          const info = putCustomAcp(definition);
+          emitProviderUpdated(info);
         }
       }
       return structuredClone(host);
@@ -1918,7 +2056,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       sshHosts.delete(hostId);
       providers.delete(`ssh:${hostId}:agy`);
       providers.delete(`ssh:${hostId}:codex`);
+      providers.delete(`ssh:${hostId}:opencode`);
       providers.delete(`ssh:${hostId}:pi`);
+      for (const id of [...providers.keys()]) {
+        if (id.startsWith(`ssh:${hostId}:acp:`)) {
+          providers.delete(id);
+          seedProviders.delete(id);
+          delete seed.modelsByProvider[id];
+        }
+      }
     },
     sshHostTest: async (host) => {
       validateSshHost(host);
@@ -1930,6 +2076,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         gitVersion: reachable ? "git version 2.43.0" : null,
         agyVersion: reachable ? "agy 1.5.24" : null,
         codexVersion: reachable ? "codex-cli 0.173.0" : null,
+        opencodeVersion: reachable ? "opencode v2.4.5" : null,
         piVersion: reachable ? "1.8.0" : null,
         error: reachable
           ? null
@@ -2070,7 +2217,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         return structuredClone(disabled);
       }
       const remote = parseRemoteProviderId(providerId);
-      if (remote) {
+      if (remote && !remote.isCustomAcp) {
         const host = sshHosts.get(remote.hostId);
         if (host) {
           const refreshed =
@@ -2194,6 +2341,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const remote = parseRemoteProviderId(id);
       if (
         remote &&
+        !remote.isCustomAcp &&
         sshHosts.has(remote.hostId) &&
         sanitized.executable !== null &&
         !isValidRemoteCommand(sanitized.executable)
@@ -2206,7 +2354,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       providerConfigs.set(id, sanitized);
       savePersistedProviderConfigs(providerConfigs);
 
-      if (remote) {
+      if (remote && !remote.isCustomAcp) {
         const host = sshHosts.get(remote.hostId);
         if (host) {
           const existing = providers.get(id);
@@ -2788,7 +2936,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         : requireWorkspace(source.workspaceId);
       const remote = parseRemoteProviderId(input.targetProvider);
       const provider = remote
-        ? buildRemoteProviderInfo(requireSshHost(remote.hostId), remote.kind)
+        ? remote.isCustomAcp
+          ? providers.get(input.targetProvider)
+          : buildRemoteProviderInfo(requireSshHost(remote.hostId), remote.kind)
         : seedProviders.get(input.targetProvider);
       if (
         (remote?.hostId ?? null) !== (workspace.sshHostId ?? null) ||
@@ -4124,18 +4274,46 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     customAcpProviderList: async () => structuredClone([...customAcp.values()]),
     customAcpProviderSave: async (input) => {
       const config = normalizeCustomAcp(input);
-      const id = `acp:${config.id}`;
+      if (config.sshHostId) {
+        if (!sshHosts.has(config.sshHostId)) {
+          throw makeError(
+            "not_found",
+            `指定的 SSH 主机「${config.sshHostId}」不存在，请先添加 SSH 主机。`,
+          );
+        }
+        if (!isValidRemoteCommand(config.command)) {
+          throw makeError(
+            "invalid_path",
+            "远端可执行命令须为命令名或 POSIX 绝对路径，不能包含 .. 或控制字符。",
+          );
+        }
+      }
+      const id = customAcpProviderId(config.id, config.sshHostId);
       const previous = customAcp.get(config.id);
+      const previousId = previous
+        ? customAcpProviderId(previous.id, previous.sshHostId)
+        : null;
+      if (previousId && previousId !== id) {
+        ensureCustomIdle(previousId, "修改运行位置");
+      }
       if (
         previous &&
         (previous.command !== config.command ||
           previous.processMode !== config.processMode ||
+          (previous.sshHostId ?? null) !== (config.sshHostId ?? null) ||
           JSON.stringify(previous.args) !== JSON.stringify(config.args) ||
           JSON.stringify(previous.env) !== JSON.stringify(config.env))
       ) {
         ensureCustomIdle(id, "修改启动配置");
       }
-      const settings = providerConfigs.get(id) ?? defaultProviderConfig();
+      const settings =
+        providerConfigs.get(previousId ?? id) ?? defaultProviderConfig();
+      if (previousId && previousId !== id) {
+        providers.delete(previousId);
+        seedProviders.delete(previousId);
+        delete seed.modelsByProvider[previousId];
+        providerConfigs.delete(previousId);
+      }
       providerConfigs.set(id, {
         ...settings,
         enabled: config.enabled,
@@ -4149,7 +4327,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
     customAcpProviderDelete: async (slug) => {
       const validated = customAcpSlug(slug);
-      const id = `acp:${validated}`;
+      const existing = customAcp.get(validated);
+      const id = customAcpProviderId(validated, existing?.sshHostId);
       ensureCustomIdle(id, "删除该自定义 Agent");
       customAcp.delete(validated);
       providers.delete(id);
@@ -4229,7 +4408,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     import.meta.env?.MODE === "mock" && typeof localStorage !== "undefined";
 
   function putCustomAcp(config: CustomAcpDefinition): ProviderInfo {
-    const id = `acp:${config.id}`;
+    const id = customAcpProviderId(config.id, config.sshHostId);
+    const host = config.sshHostId ? sshHosts.get(config.sshHostId) : undefined;
     const ready: ProviderInfo = {
       id,
       displayName: config.displayName,
@@ -4257,7 +4437,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         isDefault: true,
       },
     ];
-    const info = config.enabled
+    const effectiveEnabled = config.enabled && (host ? host.enabled : true);
+    const info = effectiveEnabled
       ? ready
       : makeDisabledProviderInfo(id, config.displayName);
     providers.set(id, info);
@@ -4290,14 +4471,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       const raw = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
       for (const input of Array.isArray(raw) ? raw : []) {
         const config = normalizeCustomAcp(input);
-        const id = `acp:${config.id}`;
+        const id = customAcpProviderId(config.id, config.sshHostId);
         const settings = providerConfigs.get(id) ?? defaultProviderConfig();
         providerConfigs.set(id, {
           ...settings,
           enabled: config.enabled,
           processMode: config.processMode,
         });
-        putCustomAcp(config);
+        if (!config.sshHostId || sshHosts.has(config.sshHostId)) {
+          putCustomAcp(config);
+        } else {
+          customAcp.set(config.id, config);
+        }
       }
     } catch {
       // Ignore invalid browser preview state.
@@ -4307,9 +4492,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const setProviderConfig = mockApi.providerConfigSet;
   mockApi.providerConfigSet = async (providerId, input) => {
     const id = providerId.trim();
-    if (!id.startsWith("acp:")) return setProviderConfig(id, input);
-    const config = customAcp.get(id.slice(4));
-    if (!config) throw makeError("not_found", "自定义 ACP Agent 不存在。");
+    const parsedCustom = parseCustomAcpId(id);
+    if (!parsedCustom) return setProviderConfig(id, input);
+    const config = customAcp.get(parsedCustom.slug);
+    if (!config || (config.sshHostId ?? null) !== parsedCustom.hostId) {
+      throw makeError("not_found", "自定义 ACP Agent 不存在。");
+    }
     const settings = sanitizeProviderConfig({ ...input, executable: null });
     const current = providerConfigs.get(id) ?? defaultProviderConfig();
     if (
@@ -4370,6 +4558,13 @@ function normalizeCustomAcp(config: CustomAcpDefinition): CustomAcpDefinition {
   ) {
     throw makeError("invalid_path", "启动参数或环境变量含有非法字符。");
   }
+  const sshHostId =
+    typeof config.sshHostId === "string" && config.sshHostId.trim().length > 0
+      ? config.sshHostId.trim()
+      : null;
+  if (sshHostId && !/^[A-Za-z0-9_-]{1,64}$/.test(sshHostId)) {
+    throw makeError("invalid_path", "SSH 主机标识无效。");
+  }
   return {
     id,
     displayName,
@@ -4380,6 +4575,7 @@ function normalizeCustomAcp(config: CustomAcpDefinition): CustomAcpDefinition {
       .filter(({ key }) => key),
     processMode: config.processMode ?? "shared",
     enabled: config.enabled ?? true,
+    ...(sshHostId ? { sshHostId } : {}),
   };
 }
 

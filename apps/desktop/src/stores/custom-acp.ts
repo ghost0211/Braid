@@ -1,7 +1,10 @@
 import type { CustomAcpProviderConfig } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { reportError } from "../app/actions";
-import { useProviderConfigsStore } from "../features/settings/provider-meta";
+import {
+  customAcpProviderId,
+  useProviderConfigsStore,
+} from "../features/settings/provider-meta";
 import { api } from "../lib/ipc";
 import { useProvidersStore } from "./providers";
 
@@ -30,8 +33,12 @@ export const useCustomAcpStore = create<CustomAcpState>((set, get) => {
       }
     },
     save: async (config) => {
+      const previous = get().items.find((item) => item.id === config.id);
+      const previousId = previous
+        ? customAcpProviderId(previous.id, previous.sshHostId)
+        : null;
       const saved = await api.customAcpProviderSave(config);
-      const id = `acp:${saved.id}`;
+      const id = customAcpProviderId(saved.id, saved.sshHostId);
       generation++;
       const items = get().items;
       set({
@@ -41,6 +48,10 @@ export const useCustomAcpStore = create<CustomAcpState>((set, get) => {
           : [...items, saved],
       });
       const providers = useProvidersStore.getState();
+      if (previousId && previousId !== id) {
+        providers.clearModelsCache(previousId);
+        useProviderConfigsStore.getState().forgetConfig(previousId);
+      }
       providers.clearModelsCache(id);
       await Promise.all([
         providers.load().catch(reportError),
@@ -49,8 +60,9 @@ export const useCustomAcpStore = create<CustomAcpState>((set, get) => {
       return saved;
     },
     remove: async (slug) => {
+      const existing = get().items.find((item) => item.id === slug);
+      const id = customAcpProviderId(slug, existing?.sshHostId);
       await api.customAcpProviderDelete(slug);
-      const id = `acp:${slug}`;
       generation++;
       set(({ items }) => ({
         items: items.filter((item) => item.id !== slug),

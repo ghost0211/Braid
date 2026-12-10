@@ -214,14 +214,16 @@ pre {
 .ui-provider-dot[data-provider="claude"] {
   background: var(--p-claude);
 }
-.ui-provider-dot[data-provider="opencode"] {
+.ui-provider-dot[data-provider="opencode"],
+.ui-provider-dot[data-provider$=":opencode"] {
   background: var(--p-opencode);
 }
 .ui-provider-dot[data-provider="pi"],
 .ui-provider-dot[data-provider$=":pi"] {
   background: var(--p-pi);
 }
-.ui-provider-dot[data-provider^="acp:"] {
+.ui-provider-dot[data-provider^="acp:"],
+.ui-provider-dot[data-provider*=":acp:"] {
   background: var(--p-acp);
 }
 .ui-provider-dot[data-muted] {

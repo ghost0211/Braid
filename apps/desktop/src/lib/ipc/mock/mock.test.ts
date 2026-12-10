@@ -874,6 +874,139 @@ describe("createMockApi", () => {
     ).toBe(false);
   });
 
+  test("WP-85: SSH host registers remote OpenCode and supports SSH-bound custom ACP agents", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const host: SshHostConfig = {
+      id: "ubuntu-dev",
+      name: "Ubuntu Dev",
+      host: "ubuntu-dev",
+      port: 22,
+      user: "dev",
+      identityFile: null,
+      extraSshArgs: [],
+      defaultRemoteRoot: "/home/dev/projects",
+      agyCommand: null,
+      codexCommand: null,
+      opencodeCommand: "/home/dev/.local/bin/opencode",
+      piCommand: null,
+      enabled: true,
+    };
+
+    const testResult = await api.sshHostTest(host);
+    expect(testResult.reachable).toBe(true);
+    expect(testResult.opencodeVersion).toBe("opencode v2.4.5");
+
+    // Saving a remote custom ACP for an unknown host fails clearly.
+    await expect(
+      api.customAcpProviderSave({
+        id: "hermes",
+        displayName: "Hermes",
+        command: "/home/dev/.local/bin/hermes",
+        args: ["acp"],
+        env: [],
+        processMode: "shared",
+        enabled: true,
+        sshHostId: "ubuntu-dev",
+      }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    await api.sshHostSave(host);
+    const providers = await api.providerList();
+    expect(
+      providers.find((p) => p.id === "ssh:ubuntu-dev:opencode"),
+    ).toMatchObject({
+      id: "ssh:ubuntu-dev:opencode",
+      displayName: "OpenCode · Ubuntu Dev",
+      status: "ready",
+      version: "2.4.5",
+      executable: "/home/dev/.local/bin/opencode",
+    });
+
+    const ocModels = await api.providerModels("ssh:ubuntu-dev:opencode");
+    expect(ocModels.some((m) => m.id === "opencode/big-pickle")).toBe(true);
+    expect(
+      (await api.providerCheckUpdate("ssh:ubuntu-dev:opencode")).status,
+    ).toBe("upToDate");
+
+    // Register remote custom ACP agent `ssh:ubuntu-dev:acp:hermes`.
+    const savedHermes = await api.customAcpProviderSave({
+      id: "hermes",
+      displayName: "Hermes",
+      command: "/home/dev/.local/bin/hermes",
+      args: ["acp"],
+      env: [],
+      processMode: "shared",
+      enabled: true,
+      sshHostId: "ubuntu-dev",
+    });
+    expect(savedHermes.sshHostId).toBe("ubuntu-dev");
+    expect(
+      (await api.providerList()).find(
+        (p) => p.id === "ssh:ubuntu-dev:acp:hermes",
+      ),
+    ).toMatchObject({
+      id: "ssh:ubuntu-dev:acp:hermes",
+      displayName: "Hermes",
+      status: "ready",
+    });
+    expect(
+      await api.providerModels("ssh:ubuntu-dev:acp:hermes"),
+    ).toContainEqual(expect.objectContaining({ id: "acp-standard" }));
+
+    // Provider config updates work on ssh:ubuntu-dev:acp:hermes.
+    await api.providerConfigSet("ssh:ubuntu-dev:acp:hermes", {
+      ...(await api.providerConfigGet("ssh:ubuntu-dev:acp:hermes")),
+      disabledModels: ["acp-standard"],
+    });
+    expect(
+      (await api.providerConfigGet("ssh:ubuntu-dev:acp:hermes")).disabledModels,
+    ).toEqual(["acp-standard"]);
+
+    // Running tasks work for both ssh:ubuntu-dev:opencode and ssh:ubuntu-dev:acp:hermes.
+    const remoteWs = await api.workspaceAddRemote(
+      host.id,
+      "/home/dev/projects/hermes-app",
+    );
+    const ocTask = await api.taskCreate({
+      workspaceId: remoteWs.id,
+      provider: "ssh:ubuntu-dev:opencode",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    expect(ocTask.provider).toBe("ssh:ubuntu-dev:opencode");
+
+    const hermesTask = await api.taskCreate({
+      workspaceId: remoteWs.id,
+      provider: "ssh:ubuntu-dev:acp:hermes",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    expect(hermesTask.provider).toBe("ssh:ubuntu-dev:acp:hermes");
+
+    // Disabling host disables both remote opencode and remote custom ACP.
+    await api.sshHostSave({ ...host, enabled: false });
+    expect(await api.providerModels("ssh:ubuntu-dev:opencode")).toEqual([]);
+    expect(await api.providerModels("ssh:ubuntu-dev:acp:hermes")).toEqual([]);
+
+    // Re-enabling host restores them; deleting host unregisters both while keeping custom ACP definition.
+    await api.sshHostSave({ ...host, enabled: true });
+    await api.sshHostDelete(host.id);
+    const afterDelete = await api.providerList();
+    expect(afterDelete.some((p) => p.id === "ssh:ubuntu-dev:opencode")).toBe(
+      false,
+    );
+    expect(afterDelete.some((p) => p.id === "ssh:ubuntu-dev:acp:hermes")).toBe(
+      false,
+    );
+    expect(
+      (await api.customAcpProviderList()).some((c) => c.id === "hermes"),
+    ).toBe(true);
+    await api.customAcpProviderDelete("hermes");
+    expect(await api.customAcpProviderList()).toEqual([]);
+  });
+
   test("supports seeded and dynamic multi-agent comparisons (create, adopt, discard, delete)", async () => {
     const api = createMockApi({ speed: 1000 });
 
