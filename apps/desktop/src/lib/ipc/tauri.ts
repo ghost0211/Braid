@@ -71,6 +71,8 @@ export const tauriApi: BraidApi = {
   sshConfigAliases: () => invoke("ssh_config_aliases"),
   sshListDir: (sshHostId, remotePath) =>
     invoke("ssh_list_dir", { sshHostId, remotePath }),
+  sshCreateDir: (sshHostId, remotePath) =>
+    invoke("ssh_create_dir", { sshHostId, remotePath }),
   workspaceAddRemote: (sshHostId, remotePath, name) =>
     invoke("workspace_add_remote", { sshHostId, remotePath, name }),
 

@@ -794,6 +794,15 @@ impl BraidCore {
             .map_err(crate::ssh::map_ssh_error)
     }
 
+    /// Creates a new directory on a saved SSH host and returns its canonical POSIX path.
+    pub async fn ssh_create_dir(&self, host_id: &str, path: &str) -> Result<String> {
+        ssh_for_host(&self.store, host_id)
+            .await?
+            .create_dir(path)
+            .await
+            .map_err(crate::ssh::map_ssh_error)
+    }
+
     /// Updates mutable workspace metadata (display name, default provider, pinned, archived).
     pub async fn workspace_update(
         &self,

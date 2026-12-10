@@ -1441,6 +1441,57 @@
   gap: 8px;
 }
 
+.ssh-path-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ssh-path-actions button {
+  white-space: nowrap;
+}
+
+.ssh-new-dir-bar {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+}
+
+.ssh-new-dir-context {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.ssh-new-dir-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.ssh-new-dir-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ssh-new-dir-actions button {
+  white-space: nowrap;
+}
+
+.ssh-new-dir-error {
+  margin: 0;
+  color: var(--status-error);
+  font-size: 12px;
+}
+
 .ssh-directory-list {
   display: grid;
   gap: 2px;

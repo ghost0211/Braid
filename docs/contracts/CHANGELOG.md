@@ -215,3 +215,12 @@
 - 追加 `CustomAcpProviderConfig { id, displayName, command, args, env, processMode, enabled }`。参数和环境变量缺省为空，进程模式缺省为共享，启用缺省为 true。
 - 追加 `custom_acp_provider_list()`、`custom_acp_provider_save(config)`、`custom_acp_provider_delete(id)`，对应 `customAcpProviderList`、`customAcpProviderSave`、`customAcpProviderDelete`。
 - 影响 WP-77 的协议生成、存储、ACP 适配器、Tauri IPC 和 Web mock。沿用现有 SQLite `settings` 表。
+
+## v1.20 · 2026-12-10 · WP-81（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加远端 SSH 新建目录命令，零 DTO 变更、零 SQLite 迁移，不修改或删除任何既有字段或命令语义。
+
+- **动机**：在「添加 SSH 远程项目」弹窗中支持直接在远端父目录下新建项目目录并自动切入绑定，无需切出到终端手工执行 `mkdir`。
+- **新增 IPC Command**：
+  - `ssh_create_dir(sshHostId: string, remotePath: string) -> string`（TS 方法名 `sshCreateDir`，返回创建并规范化后的远端 POSIX 绝对路径）。
+- **影响范围**：`braid-git`（`Ssh::create_dir`）、`braid-core`（`BraidCore::ssh_create_dir`）、桌面 Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `RemoteWorkspaceDialog`。均为向后兼容追加。

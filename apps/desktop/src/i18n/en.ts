@@ -903,6 +903,25 @@ export const en: Record<MessageKey, string> = {
   "sidebar.remote.dir": "Remote Directory",
   "sidebar.remote.browsing": "Loading…",
   "sidebar.remote.browse": "Browse",
+  "sidebar.remote.newDir": "New Folder",
+  "sidebar.remote.newDirAria": "Create remote directory",
+  "sidebar.remote.newDirContext": "Create folder in {parent}",
+  "sidebar.remote.newDirPlaceholder":
+    "Folder name or relative path, e.g. my-app or services/api",
+  "sidebar.remote.newDirInputAria": "New folder name",
+  "sidebar.remote.creating": "Creating…",
+  "sidebar.remote.create": "Create",
+  "sidebar.remote.newDirNeedParent":
+    "Enter a valid absolute parent path starting with / first",
+  "sidebar.remote.newDirEmpty": "Enter a folder name to create.",
+  "sidebar.remote.newDirRelativeOnly":
+    "Enter a relative folder name without a leading /.",
+  "sidebar.remote.newDirInvalidChars":
+    "Folder name cannot contain backslashes or control characters.",
+  "sidebar.remote.newDirInvalidSegment":
+    "Folder name cannot contain empty segments, . or ..",
+  "sidebar.remote.newDirProtected":
+    "Cannot create inside protected directories (.ssh / .git).",
   "sidebar.remote.dirListAria": "Remote directory list",
   "sidebar.remote.parentDir": "Parent Directory",
   "sidebar.remote.noSubdirs": "No subdirectories in this folder.",
