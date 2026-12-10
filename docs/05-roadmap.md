@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
-| **v0.4.0** | Tailscale 远程接入与移动端（Android 优先，iOS 后续） | 桌面端内嵌远控网关（`braid-server` HTTP/WS，Tailscale 网卡绑定与设备配对）+ 原生 Android 客户端（Kotlin + Jetpack Compose）；后续独立补齐原生 iOS | 规划中 |
+| **v0.4.0** | Tailscale 远程接入、原生 Android 端与交互式问卷（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；W1 并行推进 PC 远控轻服务 `braid-server`（WP-87，桌面内嵌 + 独立无头 CLI）、原生 Android 客户端（WP-89，Kotlin + Jetpack Compose）与交互式问卷全链路/防损修复（WP-90）；W2 补齐桌面远控设置页与二维码配对 UI（WP-88） | 进行中（W1 启动） |
 | **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 
@@ -42,13 +42,15 @@
    - 支持单会话导出干净 Markdown（可选折叠或保留工具调用摘要）。
    - 基于本机现有 `git` 与 `gh` CLI 提供一键生成 Commit Message 与 PR 草稿（所有推送与提交操作保持显式人工确认）。
 
-### v0.4.0：Tailscale 远程接入与移动端（Android 优先，iOS 后续）
-- **核心架构选型（已定稿：桌面远控网关 + 原生 Android Kotlin / Jetpack Compose）**：
-  - 不让手机通过 SSH 直连 Windows 或远程单独拉起 Agent CLI，避免 Windows OpenSSH、环境变量、ConPTY 与多端状态割裂问题。
-  - 采用 **桌面端内嵌远控网关（`braid-server`）+ 原生移动端客户端** 架构：
-    1. **桌面宿主网关（`crates/braid-server`）**：在 Braid 桌面端内嵌（并支持独立无头模式）提供版本化 HTTP + WebSocket API（`/api/v1/*` + `/ws/v1/events`），默认仅绑定 Tailscale 虚拟网卡地址（`100.x.y.z`）或 `127.0.0.1`，不暴露公网端口；启用首次二维码 / 一次性令牌配对、Bearer 设备会话令牌与设备撤销列表。
-    2. **原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose + Material 3）**：优先在 Ubuntu 远端并行推进开发，基于冻结的 `braid-server` HTTP/WS 契约实现原生手势导航、会话流式阅读、审批一键放行、本地前台保活通知与 Diff 浏览；提供可独立运行的 Mock 网关模式便于无桌面宿主时单独测试与构建 APK。
-    3. **全部状态留守桌面**：SQLite 数据库、Worktree 隔离目录、Agent 进程池、审批队列全部仍在桌面端统一运行，手机端只负责轻客户端遥控与实时订阅，断网重连零数据丢失；后续按同一网关契约独立补齐原生 iOS 客户端。
+### v0.4.0：Tailscale 远程接入、原生 Android 端与交互式问卷（Android 优先，iOS 后续）
+- **核心架构选型（已定稿：桌面远控网关内嵌+独立无头 CLI + 原生 Android Kotlin / Jetpack Compose）**：
+  - 冻结线协议：`docs/contracts/remote-gateway-v1.md`（统一 HTTP `/api/v1/*` + WebSocket `/ws/v1/events`、一次性配对码与二维码 URI、Bearer Token 哈希落盘与即时撤销、断线 `afterSeq` 零丢数补齐）。
+  - 分波次零冲突落地：
+    1. **WP-87（W1，Windows 本机）**：`crates/braid-server` 核心库（供桌面端内嵌常驻）+ 独立无头 CLI（`braid-server serve / pair / devices`），默认绑定 Tailscale IPv4 或安全回退 `127.0.0.1`。
+    2. **WP-89（W1，Ubuntu 远端并行）**：原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose + Material 3），严格对齐 `remote-gateway-v1.md`，内置 Mock 网关模式，Ubuntu 端先检/配 JDK 17 与 Android SDK 并产出 Debug APK。
+    3. **WP-90（W1，Windows 本机并行，契约 `v1.24`）**：跨 Agent 统一交互式问卷全链路（Antigravity `ask_question`、Codex `item/tool/requestUserInput`、Claude Code `AskUserQuestion`、Mock）+ 桌面端交互问卷卡片，并双保险根治待答问卷带图片附件触发 `-32602` 损坏原会话的问题。
+    4. **WP-88（W2，待 WP-87 / WP-90 合入后）**：桌面端 Tauri 内嵌 `RemoteGateway` 生命周期与设置页二维码配对/设备管理 UI，并补齐网关侧问卷响应路由。
+  - **全部状态留守桌面**：SQLite 数据库、Worktree 隔离目录、Agent 进程池、审批与问卷队列全部仍在桌面端统一运行，手机端只负责轻客户端遥控与实时订阅，断网重连零数据丢失；后续按同一网关契约独立补齐原生 iOS 客户端。
 - **移动端聚焦场景**：
   - 任务状态总览与完成/审批提醒（可选 Web Push / Tailscale 局域网轮询保活）。
   - 实时流式查看会话进展、查看精简文件 Diff。

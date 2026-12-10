@@ -33,6 +33,7 @@
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
+| v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | 冻结 `docs/contracts/remote-gateway-v1.md` 后三路并行：Windows 本机推进 `braid-server`（WP-87）与交互式问卷全链路/防损修复（WP-90），Ubuntu 远端同步推进原生 Android 客户端（WP-89）；W1 合入后再开 W2 桌面远控设置页与二维码配对（WP-88） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -113,6 +114,9 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-84 | `d:\proj\Braid-wp84` | `wp/84-sidebar-scratch-dock` |
 | WP-85 | `d:\proj\Braid-wp85` | `wp/85-ssh-remote-opencode-and-custom-acp` |
 | WP-86 | `d:\proj\Braid-wp86` | `wp/86-provider-claude-code` |
+| WP-87 | `d:\proj\Braid-wp87` | `wp/87-remote-gateway-server` |
+| WP-89 | Ubuntu 远端 `../Braid-wp89` | `wp/89-android-client` |
+| WP-90 | `d:\proj\Braid-wp90` | `wp/90-interactive-questionnaire` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1918,4 +1922,77 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 补充说明：
 - 双路径兼容探测：自动发现 PATH 及 ~/.local/bin/claude.exe、%APPDATA%\npm\claude.cmd 等路径（Windows 加 CREATE_NO_WINDOW 防闪窗，剥离 CLAUDECODE 防嵌套冲突）；先跑 `claude auth status` 检查官方订阅登录态，已登录直接 Ready；未登录官方订阅时再经零 Token 的 --no-session-persistence 初始化握手及环境/config.env（ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）判断是否为 DeepSeek 等第三方网关或 API Key 用户，可用则 Ready 并把实际生效模型（如 deepseek-chat / deepseek-reasoner）置顶并入模型列表；均未配置则返回 NotLoggedIn（首条反引号命令保留 `claude auth login` 自动对接复制登录命令按钮）。
 - 完整能力：流式 thinking_delta/text_delta（assistant 汇总帧防重影去重）、工具调用与 TodoWrite → PlanUpdated、can_use_tool 交互式审批往返（Ask/AutoEdit/FullAuto + plan 模式）、--effort 思考档位、--resume 与 --fork-session、TokenUsage 按含缓存总输入统一口径归一化与 ContextUpdated、claude update 自更新；同时在 ClaudeConfig 预留 with_ssh(Ssh) 远程构造与单测，便于后续一步挂载 ssh:<host>:claude。
+```
+
+---
+
+## v0.4.0-W1 三路零冲突并行（WP-87 + WP-89 + WP-90）
+
+> 共同基线：已落盘并冻结 `docs/contracts/remote-gateway-v1.md`。WP-87（Windows 本机）、WP-89（Ubuntu 远端）与 WP-90（Windows 本机）文件边界 100% 零交集，可同时开工；待 W1 合入 `main` 后，再于 W2 开启 WP-88（桌面端内嵌挂接、设置页与二维码配对 UI）。
+
+### WP-87 PC 端远控轻服务 `braid-server`（工作区 `d:\proj\Braid-wp87`）
+
+```text
+你负责 Braid 项目的工作包 WP-87（PC 端远控轻服务 crates/braid-server：提供可内嵌于桌面端的 RemoteGateway 宿主库 + 可命令行独立常驻的无头 CLI 二进制 braid-server，严格实现 docs/contracts/remote-gateway-v1.md）。
+当前工作区是该工作包专用的 git worktree，分支 wp/87-remote-gateway-server，已基于最新本地 main，与 WP-89（Ubuntu Android）、WP-90（交互式问卷）100% 零文件冲突并行开发。
+
+开工前：
+1. 阅读 AGENTS.md、docs/contracts/remote-gateway-v1.md 与 docs/tasks/WP-87-remote-gateway-server.md。
+2. 查看关键文件：根 Cargo.toml、Cargo.lock、crates/braid-core/src/{core.rs, event_bus.rs, error.rs}、crates/braid-store/src/lib.rs、crates/braid-protocol/src/{entities.rs, events.rs, ipc.rs}、apps/desktop/src-tauri/src/state.rs（仅只读参考全部 Provider 初始化方式，严禁修改该文件）。
+3. 读完任务卡和契约后，不要先输出复述文本等待，直接通过工具开始搭建 crate 与编码连续推进实现。
+
+规则：
+- 与 WP-89 / WP-90 严格零冲突：只修改根 Cargo.toml、Cargo.lock、crates/braid-server/** 与 docs/handoff/WP-87.md；严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、docs/contracts/CHANGELOG.md、crates/braid-store/**、crates/braid-core/**、crates/braid-acp/**、crates/braid-provider-*/**、apps/desktop/**、apps/android/** 与 docs/STATUS.md！
+- 允许新增最小锁定依赖（axum 含 ws/json 及对齐现有 Cargo.lock 的 sha2/base64/rand/futures-util、dev 依赖 tokio-tungstenite），全部新增依赖必须在 handoff 逐条列出；零 SQLite 迁移（配置、已配对设备哈希与待兑换配对码哈希均原子落盘于 <data_dir>/remote-gateway.json，严禁落盘任何明文 Token 或明文配对码，Unix 权限 0600）。
+- 安全红线：默认仅绑定自动探测到的 Tailscale IPv4（100.64.0.0/10）或安全回退 127.0.0.1，严禁默认绑定 0.0.0.0；严禁在 URL query 接收永久令牌；严禁读取或打印外部 Agent 凭据及 accessToken。
+- 常规测试不得依赖真实 Tailscale 网卡或真实外部 Agent CLI（全部使用 127.0.0.1:0 + MockProvider + 真实 WebSocket 集成测试）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（Tailscale 探测与安全回退、配对单次有效/过期/限流 429/磁盘零明文、全量 /api/v1/* 路由与分页、WS Header 与首帧 auth/订阅过滤/ping-pong/lagged/撤销即时断连 4401、CLI pair 与 devices 冒烟），运行 pnpm check 全绿，写 docs/handoff/WP-87.md，最后告诉我分支名、验收结果摘要和遗留问题。
+```
+
+### WP-89 原生 Android 客户端（Ubuntu 远端工作区 `../Braid-wp89`）
+
+```text
+你负责 Braid 项目的工作包 WP-89（原生 Android 客户端 apps/android/：Kotlin + Jetpack Compose + Material 3，严格对接冻结契约 docs/contracts/remote-gateway-v1.md，同时内置可零 PC 宿主独立体验与测试的 Mock 网关模式）。
+当前工作区是 Ubuntu 远端专用的 git worktree，分支 wp/89-android-client，已基于最新 main，与 Windows 侧 WP-87（braid-server）、WP-90（交互式问卷）100% 零文件冲突并行开发。
+
+开工前：
+1. 阅读 AGENTS.md、docs/contracts/remote-gateway-v1.md 与 docs/tasks/WP-89-android-client.md。
+2. 第一步先检测本机 Ubuntu 的 Android 构建环境（java -version、javac -version、ANDROID_HOME / ANDROID_SDK_ROOT、sdkmanager、磁盘空间）：若缺少 JDK 17+ 或 Android SDK（platform-tools、platforms;android-35、build-tools;35.0.0），优先在用户可写目录（如 ~/.local/jdk-17 与 ~/Android/Sdk）完成安装配置，并写入已被忽略的 apps/android/local.properties。
+3. 读完任务卡和契约并核验/就绪构建环境后，不要先输出复述文本等待，直接连续推进工程搭建、核心实现、单元测试与 Debug APK 编译。
+
+规则：
+- 与 WP-87 / WP-90 严格零冲突：只允许修改/新增 apps/android/** 与 docs/handoff/WP-89.md；严禁触碰仓库内任何其他文件（crates/**、apps/desktop/**、packages/**、根 Cargo.toml/package.json、docs/STATUS.md、docs/contracts/**）！
+- 必须新增 apps/android/.gitignore 忽略 .gradle/、build/、local.properties、.idea/、*.apk、*.aab、*.keystore、*.jks，严禁把二进制 APK 或构建缓存提交进 git，并保证不留未格式化的孤立 JSON 避免影响根 biome ci .。
+- 零 GMS / Firebase 强依赖：扫码配对采用 CameraX + 纯开源 ZXing Core（并保留手动输入 URL/配对码与粘贴 braid://pair?... URI 入口）；Token 必须经 Android Keystore 加密持久化，严禁打印日志，严禁拼入 WS URL query。
+- 严格遵循 docs/contracts/remote-gateway-v1.md 的 JSON 线格式：TaskEvent 内部标签 "type"（未知 type 映射为 Unknown 安全忽略不崩溃）、ContentBlock/ToolOutput/FileChangeKind 外部标签、WS 重连指数退避与 afterSeq 零丢数补齐。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后实跑 ./gradlew testDebugUnitTest 与 ./gradlew assembleDebug 全部通过，核实 git status 干净，写 docs/handoff/WP-89.md（记录 JDK/SDK 环境版本、单测结果与生成的 Debug APK 路径和大小），最后告诉我分支名、验收结果摘要和遗留问题。
+```
+
+### WP-90 交互式问卷全链路支持与带附件防损修复（工作区 `d:\proj\Braid-wp90`）
+
+```text
+你负责 Braid 项目的工作包 WP-90（落地跨 Agent 统一的交互式问卷协议与桌面端交互卡片，支持 Antigravity ask_question、Codex item/tool/requestUserInput、Claude Code AskUserQuestion 与 Mock，并彻底修复“待答问卷时附带图片回复触发 -32602 损坏原会话”的严重缺陷）。
+当前工作区是该工作包专用的 git worktree，分支 wp/90-interactive-questionnaire，已基于最新本地 main，与 WP-87（braid-server）、WP-89（Ubuntu Android）100% 零文件冲突并行开发，含兼容追加契约 v1.24（零 SQLite 迁移、零新增第三方 Cargo / npm 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-90-interactive-questionnaire.md。
+2. 查看关键文件：
+   - 协议与存储：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{events.rs, ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/search.rs
+   - Core 与审批参考：crates/braid-core/src/{provider.rs, approval.rs, event_bus.rs, session.rs, core.rs}
+   - 多 Provider：crates/braid-acp/src/{provider.rs, pool.rs, mapper.rs}、crates/braid-provider-agy/src/mapping.rs、crates/braid-provider-codex/src/{pool.rs, mapper.rs}、crates/braid-provider-codex/schema/{ToolRequestUserInputParams.json, ToolRequestUserInputResponse.json}、crates/braid-provider-claude/src/{mapper.rs, lib.rs}、crates/braid-provider-mock/src/lib.rs
+   - 桌面端与 UI：apps/desktop/src-tauri/src/{lib.rs, commands/mod.rs, commands/approval.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/stores/transcript.ts、apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, conversation.css}、apps/desktop/src/features/approvals/{ApprovalCard.tsx, ApprovalInbox.tsx}、apps/desktop/src/features/composer/Composer.tsx、apps/desktop/src/i18n/{zh-CN.ts, en.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-87 / WP-89 严格零冲突：严禁修改根 Cargo.toml、Cargo.lock、crates/braid-server/**、apps/android/**、apps/desktop/src-tauri/Cargo.toml、capabilities/main.json、apps/desktop/src/styles/tokens.css 与 docs/STATUS.md！
+- 兼容追加契约 v1.24（执行 pnpm gen:types 同步 packages/protocol-ts），零 SQLite 表结构迁移、零新增 Cargo / npm 依赖，不改 TaskStatus 既有变体与既有契约字段语义。
+- Rust 常规测试不得依赖真实外部 CLI（使用离线单测与 fake_agent / fake_codex / fake_claude 集成测试）；前端严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 protocol / agy / codex / claude / core / acp 离线测试、QuestionCard / transcript 去重 / Composer 带图拦截 Vitest 单测、至少 3 张 Edge 验收截图 docs/handoff/assets/wp90-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-90.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 双模式问卷：BlockingRpc（Codex item/tool/requestUserInput、Claude AskUserQuestion）沿用 TaskStatus::AwaitingApproval 联动侧栏/看板/审批收件箱并通过 ProviderSession::respond_question 直接回包；PromptReply（Antigravity ask_question，实测 wire 为 tool_call name="ask_question" + rawInput.questions，随后 tool_call_update status="pending" + 文本回退 + end_turn）在 TurnCompleted 后保持待答态，点击提交后格式化为无歧义纯文本发出续聊，并自动抑制同一轮重复的 agy 纯文本回退列表。
+- 双保险根治 -32602 会话损坏：第一层在 Composer 提示并拦截待答 PromptReply 问卷时的图片发送，同时 SessionManager::prompt_locked 在写入 TurnStarted 前前置拒绝含 Image 的回复（保持 Idle 与活会话不断开）；第二层在 braid-acp / event_bus 中对 JSON-RPC -32602 pending question 拒绝做可恢复兜底，绝不销毁活会话或让任务卡死。
 ```
