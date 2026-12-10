@@ -397,6 +397,11 @@
   gap: 12px;
 }
 
+.settings-section-header--row > div {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
 .settings-section-header h2 {
   margin: 0;
   color: var(--text-primary);
