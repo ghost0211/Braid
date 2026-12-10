@@ -88,6 +88,7 @@
     <string name="conversation_model_effort">Model &amp; Effort</string>
     <string name="conversation_jump_bottom">Jump to bottom</string>
     <string name="conversation_thinking">Thinking…</string>
+    <string name="conversation_streaming">Streaming…</string>
     <string name="conversation_thought_for">Thought for %1$s</string>
     <string name="conversation_plan_title">Plan (%1$d/%2$d)</string>
     <string name="conversation_attach_image">Attach image</string>
@@ -139,6 +140,7 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
     <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
 
     <!-- Notification channels -->
     <string name="channel_approvals_name">Agent Approvals</string>

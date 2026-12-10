@@ -1,5 +1,8 @@
 package com.braid.android.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -7,11 +10,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.braid.android.data.storage.ThemePreference
 
 val LocalBraidColors = staticCompositionLocalOf { DarkBraidColors }
@@ -78,16 +84,28 @@ fun BraidTheme(
     }
 
     val braidColors = if (darkTheme) DarkBraidColors else LightBraidColors
+    val accentTint = braidColors.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
     val materialScheme = if (darkTheme) {
         darkColorScheme(
             primary = braidColors.accent,
             onPrimary = braidColors.textOnAccent,
+            primaryContainer = accentTint,
+            onPrimaryContainer = braidColors.accent,
+            secondary = braidColors.accent,
+            onSecondary = braidColors.textOnAccent,
+            secondaryContainer = accentTint,
+            onSecondaryContainer = braidColors.accent,
             background = braidColors.bgApp,
             onBackground = braidColors.textPrimary,
             surface = braidColors.bgPanel,
             onSurface = braidColors.textPrimary,
             surfaceVariant = braidColors.bgSubtle,
             onSurfaceVariant = braidColors.textSecondary,
+            surfaceContainerLowest = braidColors.bgApp,
+            surfaceContainerLow = braidColors.bgPanel,
+            surfaceContainer = braidColors.bgPanel,
+            surfaceContainerHigh = braidColors.bgElevated,
+            surfaceContainerHighest = braidColors.bgSubtle,
             outline = braidColors.border,
             outlineVariant = braidColors.borderStrong,
             error = braidColors.statusError,
@@ -97,17 +115,39 @@ fun BraidTheme(
         lightColorScheme(
             primary = braidColors.accent,
             onPrimary = braidColors.textOnAccent,
+            primaryContainer = accentTint,
+            onPrimaryContainer = braidColors.accent,
+            secondary = braidColors.accent,
+            onSecondary = braidColors.textOnAccent,
+            secondaryContainer = accentTint,
+            onSecondaryContainer = braidColors.accent,
             background = braidColors.bgApp,
             onBackground = braidColors.textPrimary,
             surface = braidColors.bgPanel,
             onSurface = braidColors.textPrimary,
             surfaceVariant = braidColors.bgSubtle,
             onSurfaceVariant = braidColors.textSecondary,
+            surfaceContainerLowest = braidColors.bgPanel,
+            surfaceContainerLow = braidColors.bgPanel,
+            surfaceContainer = braidColors.bgSubtle,
+            surfaceContainerHigh = braidColors.bgElevated,
+            surfaceContainerHighest = braidColors.bgSubtle,
             outline = braidColors.border,
             outlineVariant = braidColors.borderStrong,
             error = braidColors.statusError,
             onError = braidColors.textOnAccent,
         )
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = !darkTheme
+                isAppearanceLightNavigationBars = !darkTheme
+            }
+        }
     }
 
     CompositionLocalProvider(LocalBraidColors provides braidColors) {
@@ -117,4 +157,10 @@ fun BraidTheme(
             content = content,
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

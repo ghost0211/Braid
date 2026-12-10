@@ -88,6 +88,7 @@
     <string name="conversation_model_effort">模型与档位</string>
     <string name="conversation_jump_bottom">回到底部</string>
     <string name="conversation_thinking">思考中…</string>
+    <string name="conversation_streaming">生成中…</string>
     <string name="conversation_thought_for">已思考 %1$s</string>
     <string name="conversation_plan_title">执行计划 (%1$d/%2$d)</string>
     <string name="conversation_attach_image">附加图片</string>
@@ -139,6 +140,7 @@
     <string name="action_cancel">取消</string>
     <string name="action_confirm">确认</string>
     <string name="action_close">关闭</string>
+    <string name="action_back">返回</string>
 
     <!-- 通知通道 -->
     <string name="channel_approvals_name">Agent 审批请求</string>

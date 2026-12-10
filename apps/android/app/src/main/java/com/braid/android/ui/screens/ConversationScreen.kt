@@ -214,7 +214,7 @@ fun ConversationScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.action_back),
                             tint = colors.textPrimary,
                         )
                     }
@@ -594,7 +594,7 @@ private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage) {
                     color = colors.accent,
                 )
                 Text(
-                    text = "Streaming…",
+                    text = stringResource(R.string.conversation_streaming),
                     color = colors.textTertiary,
                     fontSize = 11.sp,
                 )
@@ -699,7 +699,12 @@ private fun ToolCallCollapsibleCard(item: TranscriptItem.ToolCallItem) {
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = item.status.name.lowercase(),
+                text = when (item.status) {
+                    ToolStatus.Pending -> "pending"
+                    ToolStatus.InProgress -> "running"
+                    ToolStatus.Completed -> "completed"
+                    ToolStatus.Failed -> "failed"
+                },
                 color = statusColor,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
