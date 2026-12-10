@@ -137,6 +137,7 @@ export const zhCN = {
   "shell.loadingTask": "加载任务",
   "shell.rightPanel": "任务详情",
   "shell.rightPanelTabs": "任务详情选项卡",
+  "shell.moreRightTabs": "更多面板标签",
   "shell.closeRightPanel": "关闭右面板",
   "shell.collapseRightPanel": "收起任务详情",
   "shell.resizeSidebar": "调整侧栏宽度",
@@ -373,7 +374,7 @@ export const zhCN = {
   "settings.general.idleReclaimDesc":
     "任务空闲超过该时长后回收底层 Agent 进程，设为 0 表示不自动回收。",
   "settings.general.unitMinutes": "分钟",
-  "settings.general.locale": "界面语言",
+  "settings.general.locale": "界面语言 / Language",
   "settings.general.localeDesc": "切换后立即生效，无需重启。",
 
   // Settings: Appearance

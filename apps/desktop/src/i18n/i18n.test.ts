@@ -29,10 +29,12 @@ const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
 
 /**
  * Explicit, centralized whitelist of English dictionary entries allowed to
- * contain Chinese characters (strictly language autonyms).
+ * contain Chinese characters (strictly language autonyms and bilingual
+ * anti-lost language signposts).
  */
 const EN_CJK_AUTONYM_WHITELIST: ReadonlySet<string> = new Set([
   "common.language.zhCN", // Language self-name "简体中文" shown in the language picker.
+  "settings.general.locale", // Bilingual signpost "Interface Language / 语言" so users can always find the language setting back.
 ]);
 
 /**

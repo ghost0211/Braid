@@ -942,13 +942,94 @@
 }
 
 .right-toolbar {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
   height: var(--toolbar-height);
-  padding: 0 10px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
+}
+
+.right-tabs-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.right-tabs-list,
+.right-tabs-measure {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.right-tabs-list .ui-tabs-trigger {
+  flex: none;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+
+.right-tabs-list .ui-tabs-trigger:focus-visible {
+  outline-offset: -2px;
+}
+
+.right-tabs-measure {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.right-tabs-measure-item {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 4px 7px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.right-toolbar-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.right-tabs-overflow-btn {
+  color: var(--text-secondary);
+}
+
+.right-tabs-overflow-btn[data-state="open"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.right-tabs-overflow-menu {
+  min-width: 148px;
+}
+
+.right-tabs-overflow-item {
+  justify-content: space-between;
+}
+
+.right-tabs-overflow-item[data-active="true"] {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.right-tabs-overflow-check {
+  flex: none;
+  color: var(--accent);
 }
 
 .right-tab-content {
