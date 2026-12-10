@@ -24,6 +24,9 @@ use braid_protocol::{
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
 };
+use braid_provider_claude::{
+    ClaudeConfig, ClaudeProvider, PROVIDER_ID as CLAUDE_PROVIDER_ID, claude_provider_with_config,
+};
 use braid_provider_codex::pool::{CodexPoolConfig, ProcessMode as CodexProcessMode};
 use braid_provider_codex::{
     CodexConfig, CodexProvider, PROVIDER_ID as CODEX_PROVIDER_ID, codex_provider_with_config,
@@ -54,6 +57,7 @@ pub(crate) struct AppState {
     core: Arc<BraidCore>,
     agy_provider: Arc<AgyProvider>,
     codex_provider: Arc<CodexProvider>,
+    claude_provider: Arc<ClaudeProvider>,
     opencode_provider: Arc<OpenCodeProvider>,
     pi_provider: Arc<PiProvider>,
     provider_config_write: Mutex<()>,
@@ -314,19 +318,27 @@ impl AppState {
         let pi_config = load_provider_config(&store, PI_PROVIDER_ID).await?;
         let pi_provider = Arc::new(pi_provider_with_config(to_pi_settings(&pi_config)));
 
+        let claude_config = load_provider_config(&store, CLAUDE_PROVIDER_ID).await?;
+        let claude_provider = Arc::new(claude_provider_with_config(to_claude_settings(
+            &claude_config,
+        )));
+
         let core = Arc::new(BraidCore::with_git(store.clone(), git));
         core.register_provider(Arc::clone(&agy_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&claude_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&opencode_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&pi_provider) as Arc<dyn Provider>);
         core.set_provider_enabled(AGY_PROVIDER_ID, agy_config.enabled);
         core.set_provider_enabled(CODEX_PROVIDER_ID, codex_config.enabled);
+        core.set_provider_enabled(CLAUDE_PROVIDER_ID, claude_config.enabled);
         core.set_provider_enabled(OPENCODE_PROVIDER_ID, opencode_config.enabled);
         core.set_provider_enabled(PI_PROVIDER_ID, pi_config.enabled);
 
         let mut registered_providers = vec![
             AGY_PROVIDER_ID,
             CODEX_PROVIDER_ID,
+            CLAUDE_PROVIDER_ID,
             OPENCODE_PROVIDER_ID,
             PI_PROVIDER_ID,
         ];
@@ -435,6 +447,7 @@ impl AppState {
             core,
             agy_provider,
             codex_provider,
+            claude_provider,
             opencode_provider,
             pi_provider,
             provider_config_write: Mutex::new(()),
@@ -745,6 +758,7 @@ impl AppState {
         enum LiveTarget {
             LocalAgy,
             LocalCodex,
+            LocalClaude,
             LocalOpenCode,
             LocalPi,
             RemoteAgy {
@@ -781,6 +795,8 @@ impl AppState {
             LiveTarget::LocalAgy
         } else if id == CODEX_PROVIDER_ID {
             LiveTarget::LocalCodex
+        } else if id == CLAUDE_PROVIDER_ID {
+            LiveTarget::LocalClaude
         } else if id == OPENCODE_PROVIDER_ID {
             LiveTarget::LocalOpenCode
         } else if id == PI_PROVIDER_ID {
@@ -918,6 +934,18 @@ impl AppState {
                         "Applied updated provider_configs to CodexProvider"
                     );
                 }
+                LiveTarget::LocalClaude => {
+                    self.claude_provider
+                        .set_config(to_claude_settings(&sanitized));
+                    self.core
+                        .register_provider(Arc::clone(&self.claude_provider) as Arc<dyn Provider>);
+                    info!(
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to ClaudeProvider"
+                    );
+                }
                 LiveTarget::LocalOpenCode => {
                     let (opencode_cfg, pool_mode) = to_opencode_settings(&sanitized);
                     self.opencode_provider.flavor().set_config(opencode_cfg);
@@ -1027,6 +1055,13 @@ impl AppState {
                     Ok(true) => {}
                     Err(err) => {
                         warn!(provider_id = id, error = %err, "Could not check whether provider pool is idle")
+                    }
+                },
+                LiveTarget::LocalClaude => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.claude_provider.shutdown_all().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether Claude provider is idle")
                     }
                 },
                 LiveTarget::LocalOpenCode => match self.core.has_live_provider_tasks(id).await {
@@ -1371,6 +1406,7 @@ impl AppState {
         let providers = self.core.provider_list().await?;
         let agy_cfg = self.provider_config_get(AGY_PROVIDER_ID).await?;
         let codex_cfg = self.provider_config_get(CODEX_PROVIDER_ID).await?;
+        let claude_cfg = self.provider_config_get(CLAUDE_PROVIDER_ID).await?;
         let opencode_cfg = self.provider_config_get(OPENCODE_PROVIDER_ID).await?;
         let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
         let mut custom_acp_summary = Vec::new();
@@ -1427,6 +1463,12 @@ impl AppState {
                 "hasCustomExecutable": codex_cfg.executable.is_some(),
                 "extraArgCount": codex_cfg.extra_args.len(),
                 "envEntryCount": codex_cfg.env.len(),
+            },
+            "claudeConfigSummary": {
+                "processMode": claude_cfg.process_mode,
+                "hasCustomExecutable": claude_cfg.executable.is_some(),
+                "extraArgCount": claude_cfg.extra_args.len(),
+                "envEntryCount": claude_cfg.env.len(),
             },
             "opencodeConfigSummary": {
                 "processMode": opencode_cfg.process_mode,
@@ -1504,6 +1546,7 @@ impl AppState {
             tokio::join!(
                 self.agy_provider.shutdown_pool(),
                 self.codex_provider.shutdown_pool(),
+                self.claude_provider.shutdown_all(),
                 self.opencode_provider.shutdown_pool(),
                 self.pi_provider.shutdown_all(),
                 async {
@@ -1745,6 +1788,27 @@ pub(crate) fn to_opencode_settings(config: &ProviderConfig) -> (OpenCodeConfig, 
         ProviderProcessMode::PerTask => ProcessMode::PerTask,
     };
     (opencode, mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into [`ClaudeConfig`].
+pub(crate) fn to_claude_settings(config: &ProviderConfig) -> ClaudeConfig {
+    let mut claude = ClaudeConfig::new();
+    if let Some(exe) = &config.executable {
+        claude = claude.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        claude = claude.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        claude = claude.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+    claude
 }
 
 /// Converts persisted [`ProviderConfig`] into [`PiConfig`].
@@ -2097,6 +2161,7 @@ mod tests {
         for id in [
             AGY_PROVIDER_ID,
             CODEX_PROVIDER_ID,
+            CLAUDE_PROVIDER_ID,
             OPENCODE_PROVIDER_ID,
             PI_PROVIDER_ID,
         ] {
@@ -3407,7 +3472,109 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        restarted.run_shutdown().await;
+    }
 
+    #[tokio::test]
+    async fn claude_provider_registers_persists_hot_reloads_and_exports_sanitized_diagnostics() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        assert!(state.core().registry().get(CLAUDE_PROVIDER_ID).is_ok());
+        assert!(state.core().is_provider_enabled(CLAUDE_PROVIDER_ID));
+
+        for other in [
+            AGY_PROVIDER_ID,
+            CODEX_PROVIDER_ID,
+            OPENCODE_PROVIDER_ID,
+            PI_PROVIDER_ID,
+        ] {
+            state.core().set_provider_enabled(other, false);
+        }
+
+        let fake_exe = data_dir.path().join("missing-claude").join("claude.exe");
+        let saved = state
+            .provider_config_set(
+                CLAUDE_PROVIDER_ID,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(format!("  {}  ", fake_exe.display())),
+                    extra_args: vec![" --strict-mcp-config ".into(), " ".into()],
+                    enabled: true,
+                    env: vec![
+                        ProviderEnvEntry {
+                            key: " ANTHROPIC_API_KEY ".into(),
+                            value: "sk-ant-secret-must-never-leak".into(),
+                        },
+                        ProviderEnvEntry {
+                            key: "ANTHROPIC_AUTH_TOKEN".into(),
+                            value: "tok-deepseek-secret-must-never-leak".into(),
+                        },
+                        ProviderEnvEntry {
+                            key: "ANTHROPIC_BASE_URL".into(),
+                            value: "https://api.deepseek.com/anthropic".into(),
+                        },
+                    ],
+                    disabled_models: vec!["haiku".into()],
+                },
+            )
+            .await
+            .unwrap();
+
+        let live_cfg = state.claude_provider.config();
+        assert_eq!(live_cfg.executable, Some(fake_exe));
+        assert_eq!(live_cfg.extra_args, vec!["--strict-mcp-config"]);
+        assert_eq!(live_cfg.env.len(), 3);
+
+        let probe = state
+            .core()
+            .provider_probe(CLAUDE_PROVIDER_ID)
+            .await
+            .unwrap();
+        assert_eq!(probe.status, ProviderStatus::NotInstalled);
+
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains("sk-ant-secret-must-never-leak"));
+        assert!(!exported.contains("tok-deepseek-secret-must-never-leak"));
+        assert!(!exported.contains("ANTHROPIC_API_KEY"));
+        assert!(!exported.contains("ANTHROPIC_AUTH_TOKEN"));
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["claudeConfigSummary"]["hasCustomExecutable"], true);
+        assert_eq!(parsed["claudeConfigSummary"]["extraArgCount"], 1);
+        assert_eq!(parsed["claudeConfigSummary"]["envEntryCount"], 3);
+
+        // Disable claude and verify persistence across restart.
+        state
+            .provider_config_set(
+                CLAUDE_PROVIDER_ID,
+                ProviderConfig {
+                    enabled: false,
+                    ..saved
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!state.core().is_provider_enabled(CLAUDE_PROVIDER_ID));
+        assert_eq!(
+            state
+                .core()
+                .provider_probe(CLAUDE_PROVIDER_ID)
+                .await
+                .unwrap()
+                .status_detail
+                .as_deref(),
+            Some("已停用")
+        );
+        state.run_shutdown().await;
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(!restarted.core().is_provider_enabled(CLAUDE_PROVIDER_ID));
+        assert_eq!(
+            restarted.claude_provider.config().extra_args,
+            vec!["--strict-mcp-config"]
+        );
         restarted.run_shutdown().await;
     }
 }
