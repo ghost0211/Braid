@@ -19,6 +19,7 @@ async fn real_ssh_read_only_smoke() {
         default_remote_root: None,
         agy_command: None,
         codex_command: None,
+        opencode_command: None,
         pi_command: None,
     })
     .unwrap();

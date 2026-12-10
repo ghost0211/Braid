@@ -3,4 +3,4 @@
 /**
  * Results from a non-interactive remote environment check.
  */
-export type SshTestResult = { reachable: boolean, os: string | null, remoteHome: string | null, gitVersion: string | null, agyVersion: string | null, codexVersion: string | null, piVersion?: string | null, error: string | null, };
+export type SshTestResult = { reachable: boolean, os: string | null, remoteHome: string | null, gitVersion: string | null, agyVersion: string | null, codexVersion: string | null, opencodeVersion?: string | null, piVersion?: string | null, error: string | null, };

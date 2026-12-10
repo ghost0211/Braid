@@ -445,7 +445,7 @@ exec head -c "$limit" "$file"
             .next()
             .filter(|s| s.starts_with('/'))
             .map(str::to_owned);
-        let (git, agy, codex, pi) = tokio::join!(
+        let (git, agy, codex, opencode, pi) = tokio::join!(
             self.agent_output("git", &["--version"]),
             self.agent_output(
                 self.host.agy_command.as_deref().unwrap_or("agy"),
@@ -453,6 +453,10 @@ exec head -c "$limit" "$file"
             ),
             self.agent_output(
                 self.host.codex_command.as_deref().unwrap_or("codex"),
+                &["--version"]
+            ),
+            self.agent_output(
+                self.host.opencode_command.as_deref().unwrap_or("opencode"),
                 &["--version"]
             ),
             self.agent_output(
@@ -479,6 +483,7 @@ exec head -c "$limit" "$file"
             git_version: version(git),
             agy_version: version(agy),
             codex_version: version(codex),
+            opencode_version: version(opencode),
             pi_version: version(pi),
             error: None,
         }
@@ -533,6 +538,7 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
                 &host.default_remote_root,
                 &host.agy_command,
                 &host.codex_command,
+                &host.opencode_command,
                 &host.pi_command,
             ]
             .into_iter()
@@ -579,19 +585,24 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
         .default_remote_root
         .as_deref()
         .is_some_and(|path| !valid_absolute_path(path))
-        || [&host.agy_command, &host.codex_command, &host.pi_command]
-            .into_iter()
-            .flatten()
-            .any(|command| {
-                if command.starts_with('/') {
-                    !valid_absolute_path(command)
-                } else {
-                    command.starts_with('-')
-                        || !command
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                }
-            })
+        || [
+            &host.agy_command,
+            &host.codex_command,
+            &host.opencode_command,
+            &host.pi_command,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|command| {
+            if command.starts_with('/') {
+                !valid_absolute_path(command)
+            } else {
+                command.starts_with('-')
+                    || !command
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            }
+        })
     {
         return Err(SshError::Invalid(
             "远端目录须为 POSIX 绝对路径，Agent 命令须为命令名或 POSIX 绝对路径。",
@@ -692,6 +703,7 @@ mod tests {
             default_remote_root: Some("/home/alice".into()),
             agy_command: None,
             codex_command: None,
+            opencode_command: None,
             pi_command: None,
             enabled: true,
         }
@@ -741,6 +753,46 @@ mod tests {
             assert!(
                 matches!(err, SshError::Invalid(_)),
                 "expected Invalid for pi_command {invalid:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_accepts_safe_opencode_command_and_rejects_unsafe_inputs() {
+        for valid in [
+            None,
+            Some("opencode"),
+            Some("opencode-beta_2.4"),
+            Some("/home/alice/.local/bin/opencode"),
+            Some("/home/alice/.npm-global/bin/opencode"),
+            Some("/opt/my tools/opencode"),
+        ] {
+            let mut host = sample_host();
+            host.opencode_command = valid.map(str::to_owned);
+            assert!(
+                validate(&host).is_ok(),
+                "expected valid opencode_command {valid:?}"
+            );
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "-v",
+            "--version",
+            "opencode;rm -rf /",
+            "opencode $(whoami)",
+            "relative/bin/opencode",
+            "/home/alice/../bin/opencode",
+            "opencode\nwhoami",
+            "-----BEGIN PRIVATE KEY-----",
+        ] {
+            let mut host = sample_host();
+            host.opencode_command = Some(invalid.to_owned());
+            let err = validate(&host).unwrap_err();
+            assert!(
+                matches!(err, SshError::Invalid(_)),
+                "expected Invalid for opencode_command {invalid:?}, got {err:?}"
             );
         }
     }

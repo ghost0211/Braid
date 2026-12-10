@@ -93,6 +93,7 @@ fn make_remote_host(
         default_remote_root: Some(posix_path(root)),
         agy_command: None,
         codex_command: None,
+        opencode_command: None,
         pi_command,
         enabled: true,
     }

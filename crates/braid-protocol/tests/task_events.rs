@@ -354,6 +354,89 @@ fn v15_workspace_and_ssh_host_defaults_round_trip() {
 }
 
 #[test]
+fn v123_ssh_opencode_and_remote_custom_acp_optional_fields_round_trip() {
+    let legacy_host: braid_protocol::SshHostConfig = serde_json::from_value(json!({
+        "id": "ubuntu-dev",
+        "name": "Ubuntu Dev",
+        "host": "ubuntu-dev"
+    }))
+    .unwrap();
+    assert_eq!(legacy_host.opencode_command, None);
+    let legacy_host_wire = serde_json::to_value(&legacy_host).unwrap();
+    assert!(legacy_host_wire.get("opencodeCommand").is_none());
+
+    let host_with_opencode = braid_protocol::SshHostConfig {
+        opencode_command: Some("/home/dev/.local/bin/opencode".into()),
+        ..legacy_host
+    };
+    let host_wire = serde_json::to_value(&host_with_opencode).unwrap();
+    assert_eq!(
+        host_wire["opencodeCommand"],
+        "/home/dev/.local/bin/opencode"
+    );
+    assert_eq!(
+        serde_json::from_value::<braid_protocol::SshHostConfig>(host_wire).unwrap(),
+        host_with_opencode
+    );
+
+    let legacy_result: braid_protocol::SshTestResult = serde_json::from_value(json!({
+        "reachable": true,
+        "os": "Linux",
+        "remoteHome": "/home/dev",
+        "gitVersion": "git version 2.43.0",
+        "agyVersion": null,
+        "codexVersion": null,
+        "error": null
+    }))
+    .unwrap();
+    assert_eq!(legacy_result.opencode_version, None);
+    assert!(
+        serde_json::to_value(&legacy_result)
+            .unwrap()
+            .get("opencodeVersion")
+            .is_none()
+    );
+
+    let result_with_opencode = braid_protocol::SshTestResult {
+        opencode_version: Some("opencode v2.4.5".into()),
+        ..legacy_result
+    };
+    let result_wire = serde_json::to_value(&result_with_opencode).unwrap();
+    assert_eq!(result_wire["opencodeVersion"], "opencode v2.4.5");
+    assert_eq!(
+        serde_json::from_value::<braid_protocol::SshTestResult>(result_wire).unwrap(),
+        result_with_opencode
+    );
+
+    let legacy_custom_acp: braid_protocol::CustomAcpProviderConfig =
+        serde_json::from_value(json!({
+            "id": "hermes",
+            "displayName": "Hermes",
+            "command": "hermes",
+            "args": ["acp"]
+        }))
+        .unwrap();
+    assert_eq!(legacy_custom_acp.ssh_host_id, None);
+    assert!(
+        serde_json::to_value(&legacy_custom_acp)
+            .unwrap()
+            .get("sshHostId")
+            .is_none()
+    );
+
+    let remote_custom_acp = braid_protocol::CustomAcpProviderConfig {
+        ssh_host_id: Some("ubuntu-dev".into()),
+        ..legacy_custom_acp
+    };
+    let remote_acp_wire = serde_json::to_value(&remote_custom_acp).unwrap();
+    assert_eq!(remote_acp_wire["sshHostId"], "ubuntu-dev");
+    assert_eq!(
+        serde_json::from_value::<braid_protocol::CustomAcpProviderConfig>(remote_acp_wire).unwrap(),
+        remote_custom_acp
+    );
+}
+
+#[test]
 fn v16_workspace_patch_distinguishes_absent_null_and_set_default_provider() {
     let absent: braid_protocol::WorkspacePatch =
         serde_json::from_value(json!({"name": "新名称", "pinned": true})).unwrap();

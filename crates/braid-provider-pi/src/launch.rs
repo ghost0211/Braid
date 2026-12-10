@@ -609,6 +609,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
                 default_remote_root: Some("/home/alice/work".into()),
                 agy_command: None,
                 codex_command: None,
+                opencode_command: None,
                 pi_command: Some("/home/alice/.bun/bin/pi".into()),
                 enabled: true,
             },

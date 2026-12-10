@@ -80,10 +80,11 @@ impl ReleaseSource {
             "codex" => Some(Self::Codex),
             "opencode" => Some(Self::OpenCode),
             "pi" => Some(Self::Pi),
-            _ => match id.strip_prefix("ssh:")?.rsplit_once(':')? {
+            _ => match id.strip_prefix("ssh:")?.split_once(':')? {
                 ("", _) => None,
                 (_, "agy") => Some(Self::Agy { remote: true }),
                 (_, "codex") => Some(Self::Codex),
+                (_, "opencode") => Some(Self::OpenCode),
                 (_, "pi") => Some(Self::Pi),
                 _ => None,
             },
@@ -436,6 +437,12 @@ mod tests {
                 "1.2.3",
             ),
             (
+                "ssh:vm:opencode",
+                "/@opencode/cli/latest".into(),
+                r#"{"version":"1.2.4"}"#,
+                "1.2.4",
+            ),
+            (
                 "pi",
                 "/@earendil-works/pi-coding-agent/latest".into(),
                 r#"{"version":"1.2.5"}"#,
@@ -508,6 +515,8 @@ mod tests {
             ("agy", None),
             ("agy", Some(missing)),
             ("claude", installed("claude")),
+            ("ssh:vm:acp:opencode", installed("ssh:vm:acp:opencode")),
+            ("ssh:vm:acp:hermes", installed("ssh:vm:acp:hermes")),
         ] {
             let info = check_with_client(id, provider, Ok(&client), &endpoints).await;
             assert_eq!(info.status, ProviderUpdateStatus::Unsupported);

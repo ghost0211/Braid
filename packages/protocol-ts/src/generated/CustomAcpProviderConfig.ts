@@ -3,6 +3,7 @@ import type { ProviderEnvEntry } from "./ProviderEnvEntry.js";
 import type { ProviderProcessMode } from "./ProviderProcessMode.js";
 
 /**
- * User-configured ACP-compatible CLI registered as `acp:<id>`.
+ * User-configured ACP-compatible CLI registered as `acp:<id>` (local) or
+ * `ssh:<sshHostId>:acp:<id>` (remote).
  */
-export type CustomAcpProviderConfig = { id: string, displayName: string, command: string, args: Array<string>, env: Array<ProviderEnvEntry>, processMode: ProviderProcessMode, enabled: boolean, };
+export type CustomAcpProviderConfig = { id: string, displayName: string, command: string, args: Array<string>, env: Array<ProviderEnvEntry>, processMode: ProviderProcessMode, enabled: boolean, sshHostId?: string | null, };

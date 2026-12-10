@@ -250,3 +250,14 @@
   - `SshHostConfig` 追加可选可空字段 `piCommand?: string | null`（Rust `pi_command: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量 JSON 缺失时反序列化为 `None`）。
   - `SshTestResult` 追加可选可空字段 `piVersion?: string | null`（Rust `pi_version: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
 - **影响的工作包**：WP-83、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-git`、`braid-core`、`braid-provider-pi`、桌面端 `state.rs` 及前端设置/Mock/UI。均为向后兼容追加。
+
+## v1.23 · 2026-12-10 · WP-85（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，为 SSH 远程主机补齐内置 OpenCode Agent（`ssh:<host_id>:opencode`）配置与探测字段，并允许「自定义 ACP Agent」绑定任意 SSH 主机注册为 `ssh:<host_id>:acp:<slug>`，零 SQLite 迁移，不修改或删除任何既有类型、字段或命令语义。
+
+- **动机**：在 Ubuntu 等 SSH 远程开发机上提供内置 4 大 Agent（Antigravity、Codex、OpenCode、Pi），并让任意兼容标准 ACP stdio 协议的远端 CLI（如 Hermes、OpenClaw 等）通过「自定义 ACP Agent」零改代码直接接入。
+- **追加字段（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `SshHostConfig` 追加可选可空字段 `opencodeCommand?: string | null`（Rust `opencode_command: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量 JSON 缺失时反序列化为 `None`）。
+  - `SshTestResult` 追加可选可空字段 `opencodeVersion?: string | null`（Rust `opencode_version: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
+  - `CustomAcpProviderConfig` 追加可选可空字段 `sshHostId?: string | null`（Rust `ssh_host_id: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`；缺省或为 `null` 时在本机注册为 `acp:<id>`，指定主机时注册为 `ssh:<sshHostId>:acp:<id>`）。
+- **影响的工作包**：WP-85、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-git`、`braid-core`、`braid-provider-opencode`、`braid-acp`、`braid-store`、桌面端 `state.rs` 及前端设置/Mock/UI。均为向后兼容追加。

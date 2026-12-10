@@ -15,12 +15,14 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use braid_core::error::{BraidError, Result};
+use braid_core::ssh::{SshError, map_ssh_error};
 use braid_protocol::{ModelInfo, ProviderCapabilities, ProviderInfo, ProviderStatus};
 use tokio::process::Command;
 use tracing::debug;
 
+use crate::launch::remote_env_setup;
 use crate::models::{parse_models_output, strip_ansi_codes};
-use crate::{DISPLAY_NAME, OpenCodeConfig, PROVIDER_ID};
+use crate::{OpenCodeConfig, PROVIDER_ID};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
@@ -31,12 +33,18 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Guidance shown when `opencode` cannot be found on the machine.
 pub const INSTALL_GUIDANCE: &str = "未找到 OpenCode CLI (opencode)。请安装 OpenCode 并确保 `opencode` 在 PATH 中，或在设置中指定可执行路径后重试。";
 
+/// Guidance shown when `opencode` cannot be found on a remote SSH host.
+pub const REMOTE_INSTALL_GUIDANCE: &str = "未在远端主机找到 OpenCode CLI (opencode)。请在远端安装 OpenCode，或在 SSH 主机设置中填写 opencode 的绝对路径后重试。";
+
 /// Guidance shown when `opencode` is installed but has no authenticated providers/models.
 ///
 /// Keeps `` `opencode auth login` `` as the first backticked command so the Settings UI
 /// copy-login button extracts it automatically.
 pub const LOGIN_GUIDANCE: &str =
     "尚未登录 OpenCode 或未配置可用模型。请在终端运行 `opencode auth login` 完成登录后重试。";
+
+/// Guidance shown when remote `opencode` is installed but has no authenticated providers/models.
+pub const REMOTE_LOGIN_GUIDANCE: &str = "尚未登录远端 OpenCode 或未配置可用模型。请在远端终端运行 `opencode auth login` 完成登录后重试。";
 
 /// Capabilities advertised by the OpenCode ACP adapter.
 pub fn opencode_capabilities() -> ProviderCapabilities {
@@ -260,6 +268,27 @@ async fn run_opencode_cli(
     config: &OpenCodeConfig,
     timeout: Duration,
 ) -> std::result::Result<CliOutput, CliRunError> {
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let setup = remote_env_setup(&config.env);
+        let output = match ssh
+            .agent_output_with_setup(program, args, &setup, timeout)
+            .await
+        {
+            Ok(output) if output.status.code() == Some(127) => {
+                return Err(CliRunError::NotFound);
+            }
+            Ok(output) => output,
+            Err(SshError::Timeout) => return Err(CliRunError::Timeout(timeout)),
+            Err(error) => return Err(CliRunError::Spawn(io::Error::other(error))),
+        };
+        return Ok(CliOutput {
+            exit_code: output.status.code(),
+            success: output.status.success(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
+
     let runtime_exe = resolve_runtime_executable(executable);
     let mut cmd = Command::new(&runtime_exe);
     cmd.args(args)
@@ -298,7 +327,16 @@ async fn run_opencode_cli(
 }
 
 pub(crate) async fn update_opencode(config: &OpenCodeConfig) -> Result<Option<String>> {
-    use braid_core::updater::{run_update, update_command};
+    use braid_core::updater::{UPDATE_TIMEOUT, run_update, update_command, update_output};
+
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let setup = remote_env_setup(&config.env);
+        let output = ssh
+            .agent_output_with_setup(program, &["upgrade"], &setup, UPDATE_TIMEOUT)
+            .await
+            .map_err(map_ssh_error)?;
+        return update_output(&config.display_name(), output);
+    }
 
     let executable = config
         .resolved_executable()
@@ -414,14 +452,17 @@ fn first_meaningful_error_line(stderr: &str, stdout: &str) -> Option<String> {
 }
 
 fn build_provider_info(
+    config: &OpenCodeConfig,
     status: ProviderStatus,
     version: Option<String>,
     executable: Option<String>,
     status_detail: Option<String>,
 ) -> ProviderInfo {
     ProviderInfo {
-        id: PROVIDER_ID.to_string(),
-        display_name: DISPLAY_NAME.to_string(),
+        id: config
+            .remote_id()
+            .unwrap_or_else(|| PROVIDER_ID.to_string()),
+        display_name: config.display_name(),
         status,
         version,
         executable,
@@ -430,24 +471,56 @@ fn build_provider_info(
     }
 }
 
+fn install_guidance(config: &OpenCodeConfig) -> &'static str {
+    if config.is_remote() {
+        REMOTE_INSTALL_GUIDANCE
+    } else {
+        INSTALL_GUIDANCE
+    }
+}
+
+fn format_models_failure_for_config(
+    config: &OpenCodeConfig,
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> (ProviderStatus, String) {
+    let (status, detail) = classify_models_failure(exit_code, stdout, stderr);
+    if config.is_remote() && status == ProviderStatus::NotLoggedIn {
+        (
+            status,
+            detail.replace(LOGIN_GUIDANCE, REMOTE_LOGIN_GUIDANCE),
+        )
+    } else {
+        (status, detail)
+    }
+}
+
 /// Probes `opencode` installation, version, and model readiness without creating sessions.
 pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
+    let guidance = install_guidance(config);
     let Some(executable) = config.resolved_executable() else {
         let detail = match &config.executable {
             Some(configured) => format!(
-                "配置的 opencode 可执行文件不存在：{}。{INSTALL_GUIDANCE}",
+                "配置的 opencode 可执行文件不存在：{}。{guidance}",
                 configured.display()
             ),
-            None => INSTALL_GUIDANCE.to_string(),
+            None => guidance.to_string(),
         };
         return ProbeOutcome {
-            info: build_provider_info(ProviderStatus::NotInstalled, None, None, Some(detail)),
+            info: build_provider_info(
+                config,
+                ProviderStatus::NotInstalled,
+                None,
+                None,
+                Some(detail),
+            ),
             models: None,
         };
     };
 
     let exe_str = executable.to_string_lossy().into_owned();
-    debug!(executable = %exe_str, "Probing OpenCode CLI");
+    debug!(executable = %exe_str, remote = config.is_remote(), "Probing OpenCode CLI");
 
     let version = match run_opencode_cli(&executable, &["--version"], config, VERSION_TIMEOUT).await
     {
@@ -459,6 +532,7 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
                 .unwrap_or_else(|| format!("exit code {:?}", out.exit_code));
             return ProbeOutcome {
                 info: build_provider_info(
+                    config,
                     ProviderStatus::Error,
                     None,
                     Some(exe_str),
@@ -470,10 +544,11 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
         Err(CliRunError::NotFound) => {
             return ProbeOutcome {
                 info: build_provider_info(
+                    config,
                     ProviderStatus::NotInstalled,
                     None,
                     None,
-                    Some(INSTALL_GUIDANCE.to_string()),
+                    Some(guidance.to_string()),
                 ),
                 models: None,
             };
@@ -481,6 +556,7 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
         Err(CliRunError::Timeout(dur)) => {
             return ProbeOutcome {
                 info: build_provider_info(
+                    config,
                     ProviderStatus::Error,
                     None,
                     Some(exe_str),
@@ -495,6 +571,7 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
         Err(CliRunError::Spawn(err)) => {
             return ProbeOutcome {
                 info: build_provider_info(
+                    config,
                     ProviderStatus::Error,
                     None,
                     Some(exe_str),
@@ -509,37 +586,50 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
         Ok(out) if out.success => {
             let models = parse_models_output(&out.stdout);
             if models.is_empty() {
-                let (status, detail) =
-                    classify_models_failure(out.exit_code, &out.stdout, &out.stderr);
+                let (status, detail) = format_models_failure_for_config(
+                    config,
+                    out.exit_code,
+                    &out.stdout,
+                    &out.stderr,
+                );
                 ProbeOutcome {
-                    info: build_provider_info(status, version, Some(exe_str), Some(detail)),
+                    info: build_provider_info(config, status, version, Some(exe_str), Some(detail)),
                     models: None,
                 }
             } else {
                 ProbeOutcome {
-                    info: build_provider_info(ProviderStatus::Ready, version, Some(exe_str), None),
+                    info: build_provider_info(
+                        config,
+                        ProviderStatus::Ready,
+                        version,
+                        Some(exe_str),
+                        None,
+                    ),
                     models: Some(models),
                 }
             }
         }
         Ok(out) => {
-            let (status, detail) = classify_models_failure(out.exit_code, &out.stdout, &out.stderr);
+            let (status, detail) =
+                format_models_failure_for_config(config, out.exit_code, &out.stdout, &out.stderr);
             ProbeOutcome {
-                info: build_provider_info(status, version, Some(exe_str), Some(detail)),
+                info: build_provider_info(config, status, version, Some(exe_str), Some(detail)),
                 models: None,
             }
         }
         Err(CliRunError::NotFound) => ProbeOutcome {
             info: build_provider_info(
+                config,
                 ProviderStatus::NotInstalled,
                 None,
                 None,
-                Some(INSTALL_GUIDANCE.to_string()),
+                Some(guidance.to_string()),
             ),
             models: None,
         },
         Err(CliRunError::Timeout(dur)) => ProbeOutcome {
             info: build_provider_info(
+                config,
                 ProviderStatus::Error,
                 version,
                 Some(exe_str),
@@ -552,6 +642,7 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
         },
         Err(CliRunError::Spawn(err)) => ProbeOutcome {
             info: build_provider_info(
+                config,
                 ProviderStatus::Error,
                 version,
                 Some(exe_str),
@@ -564,27 +655,33 @@ pub async fn probe_opencode(config: &OpenCodeConfig) -> ProbeOutcome {
 
 /// Fetches and parses available models by invoking `opencode models`.
 pub async fn fetch_opencode_models(config: &OpenCodeConfig) -> Result<Vec<ModelInfo>> {
+    let guidance = install_guidance(config);
     let executable = config
         .resolved_executable()
-        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, INSTALL_GUIDANCE))?;
+        .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, guidance))?;
 
     match run_opencode_cli(&executable, &["models"], config, MODELS_TIMEOUT).await {
         Ok(out) if out.success => {
             let models = parse_models_output(&out.stdout);
             if models.is_empty() {
-                let (_, detail) = classify_models_failure(out.exit_code, &out.stdout, &out.stderr);
+                let (_, detail) = format_models_failure_for_config(
+                    config,
+                    out.exit_code,
+                    &out.stdout,
+                    &out.stderr,
+                );
                 return Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, detail));
             }
             Ok(models)
         }
         Ok(out) => {
-            let (_, detail) = classify_models_failure(out.exit_code, &out.stdout, &out.stderr);
+            let (_, detail) =
+                format_models_failure_for_config(config, out.exit_code, &out.stdout, &out.stderr);
             Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, detail))
         }
-        Err(CliRunError::NotFound) => Err(BraidError::new(
-            BraidError::PROVIDER_UNAVAILABLE,
-            INSTALL_GUIDANCE,
-        )),
+        Err(CliRunError::NotFound) => {
+            Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, guidance))
+        }
         Err(CliRunError::Timeout(dur)) => Err(BraidError::new(
             BraidError::PROVIDER_UNAVAILABLE,
             format!("`opencode models` timed out after {}s", dur.as_secs()),

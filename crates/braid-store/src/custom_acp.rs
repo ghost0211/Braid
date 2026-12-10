@@ -6,6 +6,18 @@ use crate::{Database, Result, json_column};
 
 const KEY: &str = "custom_acp_providers";
 
+fn provider_id_for(config: &CustomAcpProviderConfig) -> String {
+    match config
+        .ssh_host_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+    {
+        Some(host_id) => format!("ssh:{host_id}:acp:{}", config.id),
+        None => format!("acp:{}", config.id),
+    }
+}
+
 /// User-defined ACP agents stored independently of application preferences.
 pub struct CustomAcpProviders<'a>(pub(crate) &'a Database);
 
@@ -49,14 +61,24 @@ impl CustomAcpProviders<'_> {
             .run(move |db| {
                 let tx = db.transaction()?;
                 let mut configs = read_configs(&tx)?;
+                let new_provider_id = provider_id_for(&config);
+                let old_provider_id = configs
+                    .iter()
+                    .find(|item| item.id == config.id)
+                    .map(provider_id_for);
+                if let Some(old_id) = old_provider_id
+                    && old_id != new_provider_id
+                {
+                    tx.execute(
+                        "DELETE FROM provider_configs WHERE provider_id = ?1",
+                        [old_id],
+                    )?;
+                }
                 if let Some(settings) = provider_settings {
                     tx.execute(
                         "INSERT INTO provider_configs (provider_id, config_json) VALUES (?1, ?2)
                      ON CONFLICT (provider_id) DO UPDATE SET config_json = excluded.config_json",
-                        params![
-                            format!("acp:{}", config.id),
-                            serde_json::to_string(&settings)?
-                        ],
+                        params![new_provider_id, serde_json::to_string(&settings)?],
                     )?;
                 }
                 if let Some(existing) = configs.iter_mut().find(|item| item.id == config.id) {
@@ -78,12 +100,22 @@ impl CustomAcpProviders<'_> {
             .run(move |db| {
                 let tx = db.transaction()?;
                 let mut configs = read_configs(&tx)?;
+                let removed_provider_id = configs
+                    .iter()
+                    .find(|config| config.id == id)
+                    .map(provider_id_for);
                 let len = configs.len();
                 configs.retain(|config| config.id != id);
                 if configs.len() == len {
                     return Ok(false);
                 }
                 write_configs(&tx, &configs)?;
+                if let Some(provider_id) = removed_provider_id {
+                    tx.execute(
+                        "DELETE FROM provider_configs WHERE provider_id = ?1",
+                        [provider_id],
+                    )?;
+                }
                 tx.execute(
                     "DELETE FROM provider_configs WHERE provider_id = ?1",
                     [format!("acp:{id}")],
@@ -127,6 +159,7 @@ mod tests {
             env: vec![],
             process_mode: Default::default(),
             enabled: true,
+            ssh_host_id: None,
         }
     }
 
@@ -173,6 +206,56 @@ mod tests {
         assert!(repo.delete("first").await?);
         assert!(store.provider_configs().get("acp:first").await?.is_none());
         assert_eq!(repo.list().await?, [second]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_custom_acp_stores_and_migrates_provider_settings_by_registered_id() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        let repo = store.custom_acp_providers();
+        let mut hermes = config("hermes");
+        hermes.ssh_host_id = Some("ubuntu-dev".into());
+        let overrides = serde_json::json!({"enabled": true, "disabledModels": ["slow"]});
+        repo.upsert_with_provider_settings(&hermes, &overrides)
+            .await?;
+        assert_eq!(
+            store
+                .provider_configs()
+                .get("ssh:ubuntu-dev:acp:hermes")
+                .await?,
+            Some(overrides.clone())
+        );
+        assert!(store.provider_configs().get("acp:hermes").await?.is_none());
+
+        // Switching target host cleans up the old provider_configs row.
+        hermes.ssh_host_id = Some("gpu-box".into());
+        repo.upsert_with_provider_settings(&hermes, &overrides)
+            .await?;
+        assert!(
+            store
+                .provider_configs()
+                .get("ssh:ubuntu-dev:acp:hermes")
+                .await?
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .provider_configs()
+                .get("ssh:gpu-box:acp:hermes")
+                .await?,
+            Some(overrides)
+        );
+
+        assert!(repo.delete("hermes").await?);
+        assert!(
+            store
+                .provider_configs()
+                .get("ssh:gpu-box:acp:hermes")
+                .await?
+                .is_none()
+        );
         Ok(())
     }
 }
