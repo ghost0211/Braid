@@ -12,16 +12,19 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use braid_core::error::{BraidError, Result};
 use braid_core::process::SpawnOptions;
 use braid_core::provider::SessionSpec;
+use braid_core::ssh::{Ssh, normalize_posix_path, posix_quote, valid_absolute_path};
 
 use crate::models::{MODE_READ_ONLY, READ_ONLY_TOOLS, normalize_mode};
 
 /// Configuration options for [`crate::PiProvider`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct PiConfig {
     /// Optional explicit path (or bare command name) to the `pi` executable.
     pub executable: Option<PathBuf>,
+    remote: Option<Ssh>,
     /// Additional process-level CLI arguments appended when spawning `pi --mode rpc`.
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `pi`.
@@ -32,6 +35,44 @@ impl PiConfig {
     /// Creates a [`PiConfig`] using automatic executable discovery.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configures this adapter to execute `pi` over the specified SSH transport.
+    pub fn with_ssh(mut self, ssh: Ssh) -> Self {
+        self.remote = Some(ssh);
+        self
+    }
+
+    /// Returns the configured SSH transport when running in remote mode.
+    pub fn remote(&self) -> Option<&Ssh> {
+        self.remote.as_ref()
+    }
+
+    /// Returns `true` when this configuration targets a remote SSH host.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Returns the remote `pi` CLI command name or POSIX absolute path.
+    pub fn ssh_program(&self) -> Option<&str> {
+        self.remote
+            .as_ref()
+            .map(|ssh| ssh.host().pi_command.as_deref().unwrap_or("pi"))
+    }
+
+    /// Returns the Braid provider ID (`ssh:<host_id>:pi`) when configured for SSH.
+    pub fn remote_id(&self) -> Option<String> {
+        self.remote
+            .as_ref()
+            .map(|ssh| format!("ssh:{}:pi", ssh.host().id))
+    }
+
+    /// Returns the user-facing provider display name (`"Pi"` or `"Pi · <host_name>"`).
+    pub fn display_name(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(|ssh| format!("{} · {}", crate::DISPLAY_NAME, ssh.host().name))
+            .unwrap_or_else(|| crate::DISPLAY_NAME.to_string())
     }
 
     /// Sets an explicit `pi` executable path (or command name).
@@ -54,7 +95,9 @@ impl PiConfig {
 
     /// Resolves the configured or auto-discovered `pi` executable path.
     pub fn resolved_executable(&self) -> Option<PathBuf> {
-        find_pi_executable(self.executable.as_deref())
+        self.ssh_program()
+            .map(PathBuf::from)
+            .or_else(|| find_pi_executable(self.executable.as_deref()))
     }
 }
 
@@ -211,23 +254,104 @@ pub(crate) fn parse_npm_cmd_script_relpath(cmd_contents: &str) -> Option<String>
     None
 }
 
+/// Returns `true` if `name` is a valid POSIX shell variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+pub(crate) fn is_valid_posix_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Builds safe POSIX `export KEY='val'` statements for valid variable names only.
+pub(crate) fn build_remote_env_setup(env: &[(String, String)]) -> String {
+    env.iter()
+        .filter(|(key, _)| is_valid_posix_env_name(key))
+        .map(|(key, value)| format!("export {key}={}", posix_quote(value)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Builds a safe remote shell prelude with optional `cd -P -- <cwd> || exit 44`
+/// followed by quoted environment variable exports.
+pub(crate) fn build_remote_setup(
+    remote_cwd: Option<&str>,
+    env: &[(String, String)],
+) -> Result<String> {
+    let mut lines = Vec::new();
+    if let Some(cwd) = remote_cwd {
+        if !valid_absolute_path(cwd) || cwd.chars().any(char::is_control) {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                "远端工作目录须为合法的 POSIX 绝对路径，不能包含 .. 或控制字符。",
+            ));
+        }
+        lines.push(format!("cd -P -- {} || exit 44", posix_quote(cwd)));
+    }
+    let env_setup = build_remote_env_setup(env);
+    if !env_setup.is_empty() {
+        lines.push(env_setup);
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Returns a guaranteed existing local directory for spawning the local `ssh` executable.
+///
+/// Remote POSIX paths must never be passed to `Command::current_dir` on Windows.
+pub(crate) fn local_ssh_spawn_cwd() -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// Builds [`SpawnOptions`] for short-lived metadata/probe RPC invocations.
 ///
 /// Always passes `--mode rpc --no-session` to avoid creating session files in `~/.pi/agent/sessions`.
-pub fn build_probe_spawn_options(executable: &Path, config: &PiConfig, cwd: &Path) -> SpawnOptions {
+pub fn build_probe_spawn_options(
+    executable: &Path,
+    config: &PiConfig,
+    cwd: Option<&Path>,
+) -> Result<SpawnOptions> {
     let mut args = vec![
         "--mode".to_string(),
         "rpc".to_string(),
         "--no-session".to_string(),
     ];
     args.extend(config.extra_args.iter().cloned());
+
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let remote_cwd = match cwd {
+            Some(dir) => Some(dir.to_str().ok_or_else(|| {
+                BraidError::new(
+                    BraidError::INVALID_PATH,
+                    "远端工作目录须为合法 UTF-8 POSIX 绝对路径。",
+                )
+            })?),
+            None => None,
+        };
+        let setup = build_remote_setup(remote_cwd, &config.env)?;
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        return Ok(SpawnOptions::new(
+            ssh.executable().to_path_buf(),
+            ssh.agent_argv_with_setup(program, &arg_refs, &setup),
+            local_ssh_spawn_cwd(),
+            Vec::new(),
+        ));
+    }
+
+    let effective_cwd = cwd
+        .filter(|dir| dir.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
     let (program, resolved_args) = resolve_spawn_target(executable, args);
-    SpawnOptions::new(
+    Ok(SpawnOptions::new(
         program,
         resolved_args,
-        cwd.to_path_buf(),
+        effective_cwd,
         config.env.clone(),
-    )
+    ))
 }
 
 /// Builds [`SpawnOptions`] for a live business task session (without `--no-session`).
@@ -240,7 +364,7 @@ pub fn build_session_spawn_options(
     spec: &SessionSpec,
     mode: &str,
     resume_session_file: Option<&str>,
-) -> SpawnOptions {
+) -> Result<SpawnOptions> {
     let mut args = vec!["--mode".to_string(), "rpc".to_string()];
 
     if let Some(session_file) = resume_session_file.map(str::trim).filter(|s| !s.is_empty()) {
@@ -256,12 +380,46 @@ pub fn build_session_spawn_options(
     args.extend(config.extra_args.iter().cloned());
     args.extend(spec.extra_args.iter().cloned());
 
+    if let (Some(ssh), Some(program)) = (config.remote(), config.ssh_program()) {
+        let remote_cwd = spec.cwd.to_str().ok_or_else(|| {
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                "远端工作目录须为合法 UTF-8 POSIX 绝对路径。",
+            )
+        })?;
+        let env = merge_env_with_case(&config.env, &spec.env, false);
+        let setup = build_remote_setup(Some(remote_cwd), &env)?;
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        return Ok(SpawnOptions::new(
+            ssh.executable().to_path_buf(),
+            ssh.agent_argv_with_setup(program, &arg_refs, &setup),
+            local_ssh_spawn_cwd(),
+            Vec::new(),
+        ));
+    }
+
     let env = merge_env(&config.env, &spec.env);
     let (program, resolved_args) = resolve_spawn_target(executable, args);
-    SpawnOptions::new(program, resolved_args, spec.cwd.clone(), env)
+    Ok(SpawnOptions::new(
+        program,
+        resolved_args,
+        spec.cwd.clone(),
+        env,
+    ))
 }
 
-/// Normalizes a filesystem path into a canonical cache/comparison key that tolerates
+/// Normalizes a filesystem path into a canonical cache/comparison key.
+///
+/// For remote SSH paths, uses lexical POSIX normalization without touching the local filesystem
+/// or lowercasing path segments.
+pub fn normalize_cache_path_for(path: &Path, remote: bool) -> String {
+    if remote {
+        return normalize_posix_path(&path.to_string_lossy());
+    }
+    normalize_cache_path(path)
+}
+
+/// Normalizes a local filesystem path into a canonical cache/comparison key that tolerates
 /// Windows 8.3 short paths (`C:\Users\NAME~1\...`), verbatim prefixes (`\\?\`),
 /// separator differences, and Windows case-insensitivity.
 pub fn normalize_cache_path(path: &Path) -> String {
@@ -283,10 +441,18 @@ pub fn merge_env(
     base: &[(String, String)],
     overrides: &[(String, String)],
 ) -> Vec<(String, String)> {
+    merge_env_with_case(base, overrides, cfg!(windows))
+}
+
+fn merge_env_with_case(
+    base: &[(String, String)],
+    overrides: &[(String, String)],
+    case_insensitive: bool,
+) -> Vec<(String, String)> {
     let mut out = base.to_vec();
     for (k, v) in overrides {
         let same_key = |existing: &(String, String)| {
-            if cfg!(windows) {
+            if case_insensitive {
                 existing.0.eq_ignore_ascii_case(k)
             } else {
                 existing.0 == *k
@@ -377,7 +543,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
             .with_extra_args(vec!["--offline".into()])
             .with_env(vec![("BASE_KEY".into(), "1".into())]);
 
-        let probe_opts = build_probe_spawn_options(&fake_exe, &cfg, dir.path());
+        let probe_opts = build_probe_spawn_options(&fake_exe, &cfg, Some(dir.path())).unwrap();
         assert_eq!(
             probe_opts.args,
             vec!["--mode", "rpc", "--no-session", "--offline"]
@@ -404,7 +570,8 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
             &spec,
             "read-only",
             Some(r"C:\sessions\demo.jsonl"),
-        );
+        )
+        .unwrap();
         assert!(!session_opts.args.iter().any(|a| a == "--no-session"));
         assert_eq!(
             session_opts.args,
@@ -426,5 +593,115 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
                 ("TASK_KEY".into(), "ok".into()),
             ]
         );
+    }
+
+    #[test]
+    fn remote_session_spawn_uses_local_cwd_remote_cd_and_safe_env_exports() {
+        let ssh = Ssh::with_executable(
+            braid_protocol::SshHostConfig {
+                id: "ubuntu-dev".into(),
+                name: "Ubuntu Dev".into(),
+                host: "ubuntu.example".into(),
+                port: Some(2222),
+                user: Some("alice".into()),
+                identity_file: None,
+                extra_ssh_args: vec![],
+                default_remote_root: Some("/home/alice/work".into()),
+                agy_command: None,
+                codex_command: None,
+                pi_command: Some("/home/alice/.bun/bin/pi".into()),
+                enabled: true,
+            },
+            PathBuf::from("fake-ssh"),
+        )
+        .unwrap();
+        let cfg = PiConfig::new()
+            .with_ssh(ssh)
+            .with_extra_args(vec!["--offline".into()])
+            .with_env(vec![
+                ("VALID_KEY".into(), "val'with spaces".into()),
+                ("BAD;rm -rf /".into(), "evil".into()),
+                ("1INVALID".into(), "nope".into()),
+            ]);
+
+        assert_eq!(cfg.remote_id().as_deref(), Some("ssh:ubuntu-dev:pi"));
+        assert_eq!(cfg.display_name(), "Pi · Ubuntu Dev");
+        assert_eq!(cfg.ssh_program(), Some("/home/alice/.bun/bin/pi"));
+        assert_eq!(
+            normalize_cache_path_for(Path::new("/Home/Alice//Proj/../App/"), true),
+            "/Home/Alice/App"
+        );
+
+        let spec = SessionSpec {
+            task_id: "t-remote".into(),
+            cwd: PathBuf::from("/home/alice/项目 ' repo"),
+            model: None,
+            mode: Some("default".into()),
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![("SPEC_VAR".into(), "ok".into())],
+            raw_log_path: PathBuf::from("raw.jsonl"),
+        };
+
+        let opts = build_session_spawn_options(
+            Path::new("/home/alice/.bun/bin/pi"),
+            &cfg,
+            &spec,
+            "default",
+            Some("/home/alice/.pi/agent/sessions/s1.jsonl"),
+        )
+        .unwrap();
+
+        assert_eq!(opts.program, PathBuf::from("fake-ssh"));
+        assert!(
+            opts.cwd.is_dir(),
+            "local ssh process cwd must be an existing local directory: {:?}",
+            opts.cwd
+        );
+        assert_ne!(opts.cwd, spec.cwd);
+        assert!(
+            opts.env.is_empty(),
+            "remote env vars must be exported on remote host, not local ssh process"
+        );
+
+        let remote_cmd = opts.args.last().expect("ssh remote command");
+        assert!(
+            remote_cmd.contains("cd -P -- ") && remote_cmd.contains("|| exit 44"),
+            "remote shell prelude must cd -P into remote cwd: {remote_cmd}"
+        );
+        assert!(
+            remote_cmd.contains("export VALID_KEY="),
+            "valid env var must be exported: {remote_cmd}"
+        );
+        assert!(
+            remote_cmd.contains("export SPEC_VAR="),
+            "session env var must be exported: {remote_cmd}"
+        );
+        assert!(
+            !remote_cmd.contains("BAD;rm") && !remote_cmd.contains("1INVALID"),
+            "invalid env var names must be ignored: {remote_cmd}"
+        );
+        assert!(
+            remote_cmd.contains("/home/alice/.bun/bin/pi")
+                && remote_cmd.contains("--session")
+                && remote_cmd.contains("/home/alice/.pi/agent/sessions/s1.jsonl"),
+            "remote argv must carry program and --session path: {remote_cmd}"
+        );
+
+        // Reject invalid remote cwd (relative / traversal).
+        let bad_spec = SessionSpec {
+            cwd: PathBuf::from("/home/alice/../etc"),
+            ..spec
+        };
+        let err = build_session_spawn_options(
+            Path::new("/home/alice/.bun/bin/pi"),
+            &cfg,
+            &bad_spec,
+            "default",
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, BraidError::INVALID_PATH);
     }
 }

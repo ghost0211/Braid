@@ -788,6 +788,92 @@ describe("createMockApi", () => {
     ).toEqual(["gpt-5.2-codex"]);
   });
 
+  test("WP-83: SSH host registers remote Pi agent, reports piVersion, and runs remote Pi tasks", async () => {
+    const api = createMockApi({ speed: 1000 });
+    const host: SshHostConfig = {
+      id: "ubuntu-dev",
+      name: "Ubuntu Dev",
+      host: "ubuntu-dev",
+      port: 22,
+      user: "dev",
+      identityFile: null,
+      extraSshArgs: [],
+      defaultRemoteRoot: "/home/dev/projects",
+      agyCommand: null,
+      codexCommand: null,
+      piCommand: "/home/dev/.bun/bin/pi",
+      enabled: true,
+    };
+
+    const testResult = await api.sshHostTest(host);
+    expect(testResult.reachable).toBe(true);
+    expect(testResult.piVersion).toBe("1.8.0");
+
+    await api.sshHostSave(host);
+    const providers = await api.providerList();
+    const remotePi = providers.find((p) => p.id === "ssh:ubuntu-dev:pi");
+    expect(remotePi).toMatchObject({
+      id: "ssh:ubuntu-dev:pi",
+      displayName: "Pi · Ubuntu Dev",
+      status: "ready",
+      version: "1.8.0",
+      executable: "/home/dev/.bun/bin/pi",
+    });
+
+    const piModels = await api.providerModels("ssh:ubuntu-dev:pi");
+    expect(piModels).toHaveLength(3);
+    expect(piModels[0]).toMatchObject({
+      id: "agy-router/codex/gpt-6-luna",
+      isDefault: true,
+    });
+    expect(piModels[0].efforts.length).toBeGreaterThan(0);
+
+    const remoteWs = await api.workspaceAddRemote(
+      host.id,
+      "/home/dev/projects/pi-service",
+    );
+    const [localWs] = await api.workspaceList();
+
+    const piTask = await api.taskCreate({
+      workspaceId: remoteWs.id,
+      provider: "ssh:ubuntu-dev:pi",
+      model: "agy-router/codex/gpt-6-luna",
+      effort: "high",
+      approvalPolicy: "ask",
+      useWorktree: false,
+      initialPrompt: [],
+    });
+    expect(piTask.provider).toBe("ssh:ubuntu-dev:pi");
+    expect(piTask.model).toBe("agy-router/codex/gpt-6-luna");
+    expect(piTask.effort).toBe("high");
+
+    const done = waitForEvent(
+      api,
+      piTask.id,
+      (env) => env.event.type === "turnCompleted",
+    );
+    await api.taskPrompt(piTask.id, [{ text: { text: "check remote pi" } }]);
+    await done;
+    expect((await api.taskGet(piTask.id)).status).toBe("idle");
+
+    // Cross-host / local mismatch is rejected.
+    await expect(
+      api.taskCreate({
+        workspaceId: localWs.id,
+        provider: "ssh:ubuntu-dev:pi",
+        approvalPolicy: "ask",
+        useWorktree: false,
+        initialPrompt: [],
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Deleting SSH host cleans up ssh:ubuntu-dev:pi.
+    await api.sshHostDelete(host.id);
+    expect(
+      (await api.providerList()).some((p) => p.id === "ssh:ubuntu-dev:pi"),
+    ).toBe(false);
+  });
+
   test("supports seeded and dynamic multi-agent comparisons (create, adopt, discard, delete)", async () => {
     const api = createMockApi({ speed: 1000 });
 

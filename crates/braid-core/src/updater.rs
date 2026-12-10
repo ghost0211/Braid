@@ -84,6 +84,7 @@ impl ReleaseSource {
                 ("", _) => None,
                 (_, "agy") => Some(Self::Agy { remote: true }),
                 (_, "codex") => Some(Self::Codex),
+                (_, "pi") => Some(Self::Pi),
                 _ => None,
             },
         }
@@ -439,6 +440,12 @@ mod tests {
                 "/@earendil-works/pi-coding-agent/latest".into(),
                 r#"{"version":"1.2.5"}"#,
                 "1.2.5",
+            ),
+            (
+                "ssh:vm:pi",
+                "/@earendil-works/pi-coding-agent/latest".into(),
+                r#"{"version":"1.2.6"}"#,
+                "1.2.6",
             ),
         ];
         let mut routes = Vec::new();

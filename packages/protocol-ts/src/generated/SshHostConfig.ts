@@ -3,4 +3,4 @@
 /**
  * Connection settings for a host reachable through the local OpenSSH client.
  */
-export type SshHostConfig = { id: string, name: string, host: string, port: number | null, user: string | null, identityFile: string | null, extraSshArgs: Array<string>, defaultRemoteRoot: string | null, agyCommand: string | null, codexCommand: string | null, enabled: boolean, };
+export type SshHostConfig = { id: string, name: string, host: string, port: number | null, user: string | null, identityFile: string | null, extraSshArgs: Array<string>, defaultRemoteRoot: string | null, agyCommand: string | null, codexCommand: string | null, piCommand?: string | null, enabled: boolean, };

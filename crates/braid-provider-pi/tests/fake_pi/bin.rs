@@ -213,14 +213,84 @@ fn maybe_spawn_sleeper() {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn run_fake_ssh_shim() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(split) = args.iter().position(|arg| arg == "--") else {
+        eprintln!("fake_ssh: missing '--' option terminator in {args:?}");
+        return 255;
+    };
+    if !args[..split]
+        .windows(2)
+        .any(|pair| pair == ["-o", "BatchMode=yes"])
+    {
+        eprintln!("fake_ssh: expected -o BatchMode=yes");
+        return 255;
+    }
+    if args.len() != split + 3 {
+        eprintln!("fake_ssh: expected host and remote command after '--'");
+        return 255;
+    }
+    let host = args[split + 1].as_str();
+    if host == "unreachable-host" {
+        eprintln!("Permission denied (publickey).");
+        return 255;
+    }
+
+    let shell = std::env::var_os("BRAID_PI_TEST_SH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+
+    let status = std::process::Command::new(shell)
+        .env("MSYS2_ARG_CONV_EXCL", "*")
+        .env("MSYS_NO_PATHCONV", "1")
+        .arg("-c")
+        .arg(&args[split + 2])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status();
+
+    match status {
+        Ok(st) => st.code().unwrap_or(255),
+        Err(err) => {
+            eprintln!("fake_ssh: failed to spawn shell: {err}");
+            255
+        }
+    }
+}
+
+fn main() {
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("fake_ssh"))
+    {
+        std::process::exit(run_fake_ssh_shim());
+    }
+
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build fake_pi tokio runtime")
+        .block_on(async_main());
+}
+
+async fn async_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     record_invocation(&args);
 
     if args.first().map(String::as_str) == Some("--version") {
         let ver = std::env::var("FAKE_PI_VERSION").unwrap_or_else(|_| "1.8.0".to_string());
         println!("{ver}");
+        return;
+    }
+
+    if args.first().map(String::as_str) == Some("update") {
+        if std::env::var("FAKE_PI_UPDATE_FAIL").as_deref() == Ok("1") {
+            eprintln!("simulated remote pi update failure");
+            std::process::exit(7);
+        }
+        println!("pi updated: {}", args.join(" "));
         return;
     }
 

@@ -39,7 +39,7 @@ use serde_json::{Map, Value};
 use tracing::{debug, warn};
 
 pub use crate::launch::PiConfig;
-use crate::launch::{build_session_spawn_options, normalize_cache_path};
+use crate::launch::{build_session_spawn_options, normalize_cache_path_for};
 use crate::mapper::{
     ExtensionUiOutcome, PendingExtensionDialog, PiMapper, content_blocks_to_pi_prompt,
 };
@@ -85,6 +85,8 @@ struct CachedCommands {
 
 /// Braid [`Provider`] backed by `pi --mode rpc`.
 pub struct PiProvider {
+    id: String,
+    display_name: String,
     config: RwLock<PiConfig>,
     cache_ttl: Duration,
     cached_models: Mutex<Option<CachedModels>>,
@@ -107,6 +109,10 @@ impl PiProvider {
     /// Creates a [`PiProvider`] with custom [`PiConfig`].
     pub fn with_config(config: PiConfig) -> Self {
         Self {
+            id: config
+                .remote_id()
+                .unwrap_or_else(|| PROVIDER_ID.to_string()),
+            display_name: config.display_name(),
             config: RwLock::new(config),
             cache_ttl: DEFAULT_CACHE_TTL,
             cached_models: Mutex::new(None),
@@ -210,6 +216,7 @@ impl PiProvider {
             &spec,
             resume_session_file,
             &initial_mode,
+            cfg.is_remote(),
             &shared,
             &self.cached_models,
             &self.cached_commands,
@@ -257,16 +264,16 @@ pub fn pi_provider_with_config(config: PiConfig) -> PiProvider {
 #[async_trait]
 impl Provider for PiProvider {
     fn id(&self) -> ProviderId {
-        PROVIDER_ID.to_string()
+        self.id.clone()
     }
 
     fn display_name(&self) -> &str {
-        DISPLAY_NAME
+        &self.display_name
     }
 
     async fn probe(&self) -> ProviderInfo {
         let cfg = self.config();
-        let outcome = probe_pi(&cfg).await;
+        let mut outcome = probe_pi(&cfg).await;
         if let (Some(models), Some(raw_models)) = (outcome.models, outcome.raw_models) {
             *self.cached_models.lock() = Some(CachedModels {
                 models,
@@ -274,6 +281,8 @@ impl Provider for PiProvider {
                 fetched_at: Instant::now(),
             });
         }
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
         outcome.info
     }
 
@@ -296,11 +305,22 @@ impl Provider for PiProvider {
     }
 
     async fn list_commands(&self, cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
-        let effective_cwd = cwd
-            .filter(|p| p.is_dir())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(std::env::temp_dir);
-        let cache_key = normalize_cache_path(&effective_cwd);
+        let cfg = self.config();
+        let is_remote = cfg.is_remote();
+        let effective_cwd: Option<PathBuf> = if is_remote {
+            cwd.filter(|p| p.to_str().is_some_and(braid_core::ssh::valid_absolute_path))
+                .map(Path::to_path_buf)
+        } else {
+            Some(
+                cwd.filter(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(std::env::temp_dir),
+            )
+        };
+        let cache_key = effective_cwd
+            .as_deref()
+            .map(|p| normalize_cache_path_for(p, is_remote))
+            .unwrap_or_else(|| "~".to_string());
 
         {
             let guard = self.cached_commands.lock();
@@ -311,8 +331,7 @@ impl Provider for PiProvider {
             }
         }
 
-        let cfg = self.config();
-        let commands = fetch_pi_commands(&cfg, Some(&effective_cwd)).await?;
+        let commands = fetch_pi_commands(&cfg, effective_cwd.as_deref()).await?;
         self.cached_commands.lock().insert(
             cache_key,
             CachedCommands {
@@ -354,7 +373,7 @@ impl Provider for PiProvider {
 
         let mode = normalize_mode(spec.mode.as_deref());
         let options =
-            build_session_spawn_options(&executable, &cfg, spec, mode, Some(source_session));
+            build_session_spawn_options(&executable, &cfg, spec, mode, Some(source_session))?;
         let process = spawn_agent_with_options(&options)?;
 
         let slot = Arc::new(LiveTransportSlot::new());
@@ -411,10 +430,15 @@ impl Provider for PiProvider {
         provider_session_id: &str,
         sink: EventSink,
     ) -> Result<Box<dyn ProviderSession>> {
+        let is_remote = self.config().is_remote();
         let resume_target = provider_session_id.trim();
         let target = (!resume_target.is_empty())
             .then_some(resume_target)
             .filter(|id| {
+                if is_remote {
+                    // Remote session files live on the SSH host; never pre-check locally.
+                    return true;
+                }
                 // Pi creates `sessionFile` lazily on the first message; if a task disconnected
                 // before any turn materialized the file on disk, start fresh instead of failing.
                 let looks_like_path = id.contains('/') || id.contains('\\');
@@ -720,7 +744,7 @@ fn spawn_session_transport(
     shared: Arc<Mutex<SessionSharedState>>,
     transport_slot: Arc<LiveTransportSlot>,
 ) -> Result<PiTransport> {
-    let options = build_session_spawn_options(executable, config, spec, mode, resume_session_file);
+    let options = build_session_spawn_options(executable, config, spec, mode, resume_session_file)?;
     let process = spawn_agent_with_options(&options)?;
     let raw_log = RawLogWriter::new(spec.raw_log_path.clone());
     let handler = Arc::new(SessionTransportHandler {
@@ -735,11 +759,13 @@ fn spawn_session_transport(
     .map_err(BraidError::from)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn initialize_live_session(
     transport: &PiTransport,
     spec: &SessionSpec,
     resume_session_file: Option<&str>,
     initial_mode: &str,
+    is_remote: bool,
     shared: &Arc<Mutex<SessionSharedState>>,
     cached_models: &Mutex<Option<CachedModels>>,
     cached_commands: &Mutex<HashMap<String, CachedCommands>>,
@@ -869,7 +895,7 @@ async fn initialize_live_session(
     };
     if !commands.is_empty() {
         cached_commands.lock().insert(
-            normalize_cache_path(&spec.cwd),
+            normalize_cache_path_for(&spec.cwd, is_remote),
             CachedCommands {
                 commands: commands.clone(),
                 fetched_at: Instant::now(),
@@ -1214,7 +1240,7 @@ impl ProviderSession for PiSession {
             let resume_file = self
                 .session_file
                 .as_deref()
-                .filter(|path| Path::new(path).is_file());
+                .filter(|path| self.config.is_remote() || Path::new(path).is_file());
             let old_transport = self.transport_slot.current();
             let new_transport = spawn_session_transport(
                 &self.executable,

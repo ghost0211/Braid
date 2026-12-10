@@ -553,6 +553,9 @@ pub struct SshHostConfig {
     pub default_remote_root: Option<String>,
     pub agy_command: Option<String>,
     pub codex_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pi_command: Option<String>,
     #[serde(default = "ssh_host_enabled")]
     pub enabled: bool,
 }
@@ -571,6 +574,9 @@ pub struct SshTestResult {
     pub git_version: Option<String>,
     pub agy_version: Option<String>,
     pub codex_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pi_version: Option<String>,
     pub error: Option<String>,
 }
 

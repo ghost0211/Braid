@@ -69,6 +69,7 @@ pub(crate) struct AppState {
 enum RemoteProviderKind {
     Agy,
     Codex,
+    Pi,
 }
 
 fn parse_remote_provider_id(provider_id: &str) -> Option<(&str, RemoteProviderKind)> {
@@ -80,6 +81,7 @@ fn parse_remote_provider_id(provider_id: &str) -> Option<(&str, RemoteProviderKi
     let kind = match kind {
         "agy" => RemoteProviderKind::Agy,
         "codex" => RemoteProviderKind::Codex,
+        "pi" => RemoteProviderKind::Pi,
         _ => return None,
     };
     Some((host_id, kind))
@@ -95,6 +97,7 @@ fn remote_ssh_for_agent(
         match kind {
             RemoteProviderKind::Agy => effective_host.agy_command = Some(custom_cmd.clone()),
             RemoteProviderKind::Codex => effective_host.codex_command = Some(custom_cmd.clone()),
+            RemoteProviderKind::Pi => effective_host.pi_command = Some(custom_cmd.clone()),
         }
     }
     Ssh::new(effective_host).map_err(map_ssh_error)
@@ -104,6 +107,7 @@ struct RemoteProviders {
     host: SshHostConfig,
     agy: Arc<AgyProvider>,
     codex: Arc<CodexProvider>,
+    pi: Arc<PiProvider>,
 }
 
 impl RemoteProviders {
@@ -112,6 +116,7 @@ impl RemoteProviders {
         host: &SshHostConfig,
         agy_config: &ProviderConfig,
         codex_config: &ProviderConfig,
+        pi_config: &ProviderConfig,
     ) -> Result<Self> {
         let base_ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
         let agy_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Agy, agy_config)
@@ -129,6 +134,15 @@ impl RemoteProviders {
                     host_id = %host.id,
                     %error,
                     "Stored remote codex executable override is invalid; falling back to SSH host command"
+                );
+                base_ssh.clone()
+            });
+        let pi_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Pi, pi_config)
+            .unwrap_or_else(|error| {
+                warn!(
+                    host_id = %host.id,
+                    %error,
+                    "Stored remote pi executable override is invalid; falling back to SSH host command"
                 );
                 base_ssh
             });
@@ -150,24 +164,45 @@ impl RemoteProviders {
                 ..CodexPoolConfig::default()
             },
         ));
+        let pi = Arc::new(pi_provider_with_config(to_remote_pi_settings(
+            pi_config, pi_ssh,
+        )));
         core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&pi) as Arc<dyn Provider>);
         let providers = Self {
             host: host.clone(),
             agy,
             codex,
+            pi,
         };
-        providers.apply_enabled(core, agy_config.enabled, codex_config.enabled);
+        providers.apply_enabled(
+            core,
+            agy_config.enabled,
+            codex_config.enabled,
+            pi_config.enabled,
+        );
         Ok(providers)
     }
 
-    fn apply_enabled(&self, core: &BraidCore, agy_enabled: bool, codex_enabled: bool) {
+    fn apply_enabled(
+        &self,
+        core: &BraidCore,
+        agy_enabled: bool,
+        codex_enabled: bool,
+        pi_enabled: bool,
+    ) {
         core.set_provider_enabled(&self.agy.id(), self.host.enabled && agy_enabled);
         core.set_provider_enabled(&self.codex.id(), self.host.enabled && codex_enabled);
+        core.set_provider_enabled(&self.pi.id(), self.host.enabled && pi_enabled);
     }
 
     async fn shutdown(&self) {
-        tokio::join!(self.agy.shutdown_pool(), self.codex.shutdown_pool());
+        tokio::join!(
+            self.agy.shutdown_pool(),
+            self.codex.shutdown_pool(),
+            self.pi.shutdown_all()
+        );
     }
 }
 
@@ -256,7 +291,8 @@ impl AppState {
             let id = host.id.clone();
             let agy_cfg = load_provider_config(&store, &format!("ssh:{id}:agy")).await?;
             let codex_cfg = load_provider_config(&store, &format!("ssh:{id}:codex")).await?;
-            match RemoteProviders::register(&core, &host, &agy_cfg, &codex_cfg) {
+            let pi_cfg = load_provider_config(&store, &format!("ssh:{id}:pi")).await?;
+            match RemoteProviders::register(&core, &host, &agy_cfg, &codex_cfg, &pi_cfg) {
                 Ok(remote) => {
                     ssh_providers.insert(id, remote);
                 }
@@ -354,11 +390,18 @@ impl AppState {
             load_provider_config(self.core.store(), &format!("ssh:{}:agy", host.id)).await?;
         let codex_cfg =
             load_provider_config(self.core.store(), &format!("ssh:{}:codex", host.id)).await?;
+        let pi_cfg =
+            load_provider_config(self.core.store(), &format!("ssh:{}:pi", host.id)).await?;
         if let Some(current) = providers.get_mut(&host.id).filter(|_| toggle_only) {
             current.host = host.clone();
-            current.apply_enabled(&self.core, agy_cfg.enabled, codex_cfg.enabled);
+            current.apply_enabled(
+                &self.core,
+                agy_cfg.enabled,
+                codex_cfg.enabled,
+                pi_cfg.enabled,
+            );
         } else {
-            let new = RemoteProviders::register(&self.core, &host, &agy_cfg, &codex_cfg)?;
+            let new = RemoteProviders::register(&self.core, &host, &agy_cfg, &codex_cfg, &pi_cfg)?;
             if let Some(old) = providers.insert(host.id.clone(), new) {
                 old.shutdown().await;
             }
@@ -383,13 +426,14 @@ impl AppState {
         if let Some(old) = providers.remove(host_id) {
             self.core.registry().unregister(&old.agy.id());
             self.core.registry().unregister(&old.codex.id());
+            self.core.registry().unregister(&old.pi.id());
             old.shutdown().await;
         }
         Ok(())
     }
 
     async fn ensure_host_idle(&self, id: &str) -> Result<()> {
-        for kind in ["agy", "codex"] {
+        for kind in ["agy", "codex", "pi"] {
             if self
                 .core
                 .has_live_provider_tasks(&format!("ssh:{id}:{kind}"))
@@ -494,6 +538,11 @@ impl AppState {
                 ssh: Ssh,
                 host_enabled: bool,
             },
+            RemotePi {
+                provider: Arc<PiProvider>,
+                ssh: Ssh,
+                host_enabled: bool,
+            },
             Other,
         }
 
@@ -520,10 +569,11 @@ impl AppState {
                         entry.host.clone(),
                         Arc::clone(&entry.agy),
                         Arc::clone(&entry.codex),
+                        Arc::clone(&entry.pi),
                     )
                 })
             };
-            if let Some((host, agy, codex)) = remote_entry {
+            if let Some((host, agy, codex, pi)) = remote_entry {
                 let ssh = remote_ssh_for_agent(&host, kind, &sanitized)?;
                 match kind {
                     RemoteProviderKind::Agy => LiveTarget::RemoteAgy {
@@ -533,6 +583,11 @@ impl AppState {
                     },
                     RemoteProviderKind::Codex => LiveTarget::RemoteCodex {
                         provider: codex,
+                        ssh,
+                        host_enabled: host.enabled,
+                    },
+                    RemoteProviderKind::Pi => LiveTarget::RemotePi {
+                        provider: pi,
                         ssh,
                         host_enabled: host.enabled,
                     },
@@ -590,7 +645,8 @@ impl AppState {
             || previous_config.env != sanitized.env;
         let effective_enabled = match &target {
             LiveTarget::RemoteAgy { host_enabled, .. }
-            | LiveTarget::RemoteCodex { host_enabled, .. } => *host_enabled && sanitized.enabled,
+            | LiveTarget::RemoteCodex { host_enabled, .. }
+            | LiveTarget::RemotePi { host_enabled, .. } => *host_enabled && sanitized.enabled,
             _ => sanitized.enabled,
         };
 
@@ -690,6 +746,18 @@ impl AppState {
                         "Applied updated provider_configs to remote CodexProvider"
                     );
                 }
+                LiveTarget::RemotePi { provider, ssh, .. } => {
+                    provider.set_config(to_remote_pi_settings(&sanitized, ssh.clone()));
+                    self.core
+                        .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
+                    info!(
+                        provider_id = id,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to remote PiProvider"
+                    );
+                }
                 LiveTarget::Other => {}
             }
         }
@@ -743,6 +811,15 @@ impl AppState {
                         Ok(true) => {}
                         Err(err) => {
                             warn!(provider_id = id, error = %err, "Could not check whether remote provider pool is idle")
+                        }
+                    }
+                }
+                LiveTarget::RemotePi { provider, .. } => {
+                    match self.core.has_live_provider_tasks(id).await {
+                        Ok(false) => provider.shutdown_all().await,
+                        Ok(true) => {}
+                        Err(err) => {
+                            warn!(provider_id = id, error = %err, "Could not check whether remote Pi provider is idle")
                         }
                     }
                 }
@@ -1120,8 +1197,13 @@ impl AppState {
                     for provider in providers.values() {
                         let agy = Arc::clone(&provider.agy);
                         let codex = Arc::clone(&provider.codex);
+                        let pi = Arc::clone(&provider.pi);
                         drains.spawn(async move {
-                            tokio::join!(agy.shutdown_pool(), codex.shutdown_pool());
+                            tokio::join!(
+                                agy.shutdown_pool(),
+                                codex.shutdown_pool(),
+                                pi.shutdown_all()
+                            );
                         });
                     }
                     while drains.join_next().await.is_some() {}
@@ -1230,6 +1312,11 @@ pub(crate) fn to_remote_codex_settings(
 ) -> (CodexConfig, CodexProcessMode) {
     let (codex, mode) = to_codex_settings(config);
     (codex.with_ssh(ssh), mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into remote [`PiConfig`].
+pub(crate) fn to_remote_pi_settings(config: &ProviderConfig, ssh: Ssh) -> PiConfig {
+    to_pi_settings(config).with_ssh(ssh)
 }
 
 /// Converts persisted [`ProviderConfig`] into [`AgyConfig`] and [`ProcessMode`].
@@ -1761,10 +1848,12 @@ mod tests {
         state.ssh_host_save(host.clone()).await.unwrap();
         assert!(state.core().registry().get("ssh:offline:agy").is_ok());
         assert!(state.core().registry().get("ssh:offline:codex").is_ok());
+        assert!(state.core().registry().get("ssh:offline:pi").is_ok());
         host.name = "Build host".into();
         host.enabled = false;
         state.ssh_host_save(host.clone()).await.unwrap();
         assert!(!state.core().is_provider_enabled("ssh:offline:agy"));
+        assert!(!state.core().is_provider_enabled("ssh:offline:pi"));
 
         let restarted = AppState::initialize(store).await.unwrap();
         assert_eq!(
@@ -1772,6 +1861,7 @@ mod tests {
             [host.clone()]
         );
         assert!(!restarted.core().is_provider_enabled("ssh:offline:codex"));
+        assert!(!restarted.core().is_provider_enabled("ssh:offline:pi"));
         host.enabled = true;
         restarted.ssh_host_save(host).await.unwrap();
         assert_eq!(
@@ -1783,8 +1873,18 @@ mod tests {
                 .display_name(),
             "Codex · Build host"
         );
+        assert_eq!(
+            restarted
+                .core()
+                .registry()
+                .get("ssh:offline:pi")
+                .unwrap()
+                .display_name(),
+            "Pi · Build host"
+        );
         restarted.ssh_host_delete("offline").await.unwrap();
         assert!(restarted.core().registry().get("ssh:offline:agy").is_err());
+        assert!(restarted.core().registry().get("ssh:offline:pi").is_err());
         assert!(
             restarted
                 .core()
@@ -2174,15 +2274,22 @@ mod tests {
             "name": "DevBox",
             "host": "devbox.invalid",
             "agyCommand": "/usr/local/bin/agy",
-            "codexCommand": "/usr/local/bin/codex"
+            "codexCommand": "/usr/local/bin/codex",
+            "piCommand": "/home/dev/.bun/bin/pi"
         }))
         .unwrap();
         state.ssh_host_save(host.clone()).await.unwrap();
 
         let agy_id = "ssh:devbox:agy";
         let codex_id = "ssh:devbox:codex";
+        let pi_id = "ssh:devbox:pi";
         assert!(state.core().is_provider_enabled(agy_id));
         assert!(state.core().is_provider_enabled(codex_id));
+        assert!(state.core().is_provider_enabled(pi_id));
+        assert_eq!(
+            state.core().registry().get(pi_id).unwrap().display_name(),
+            "Pi · DevBox"
+        );
 
         // 1. Independently disable remote codex; remote agy stays enabled.
         let codex_saved = state
@@ -2362,6 +2469,104 @@ mod tests {
             .unwrap();
         assert!(restarted.core().is_provider_enabled(codex_id));
         assert!(restarted.core().is_provider_enabled(agy_id));
+        assert!(restarted.core().is_provider_enabled(pi_id));
+
+        // 7. Remote Pi supports hot-reload of executable override, extra_args, env, and independent toggle.
+        let pi_saved = restarted
+            .provider_config_set(
+                pi_id,
+                ProviderConfig {
+                    executable: Some(" /opt/pi-custom/bin/pi ".into()),
+                    extra_args: vec!["--offline".into()],
+                    env: vec![ProviderEnvEntry {
+                        key: "PI_REMOTE_FLAG".into(),
+                        value: "enabled".into(),
+                    }],
+                    enabled: true,
+                    disabled_models: vec!["local/llama-fast".into()],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            pi_saved.executable.as_deref(),
+            Some("/opt/pi-custom/bin/pi")
+        );
+        {
+            let map = restarted.ssh_providers.lock().await;
+            let remote = map.get("devbox").unwrap();
+            let pi_cfg = remote.pi.config();
+            assert_eq!(pi_cfg.ssh_program(), Some("/opt/pi-custom/bin/pi"));
+            assert_eq!(pi_cfg.extra_args, vec!["--offline"]);
+            assert_eq!(
+                pi_cfg.env,
+                vec![("PI_REMOTE_FLAG".into(), "enabled".into())]
+            );
+            let spawn = braid_provider_pi::launch::build_session_spawn_options(
+                Path::new("/opt/pi-custom/bin/pi"),
+                &pi_cfg,
+                &braid_core::provider::SessionSpec {
+                    task_id: "t-remote-pi".into(),
+                    cwd: PathBuf::from("/home/dev/repo"),
+                    model: None,
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    extra_args: vec![],
+                    env: vec![],
+                    raw_log_path: directory.path().join("raw-pi.jsonl"),
+                },
+                "default",
+                None,
+            )
+            .unwrap();
+            assert!(
+                spawn.cwd.is_dir(),
+                "remote pi ssh spawn must use local existing cwd"
+            );
+            assert!(
+                spawn
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains("/opt/pi-custom/bin/pi")
+                        && arg.contains("PI_REMOTE_FLAG")),
+                "remote pi spawn should carry overridden executable and env: {:?}",
+                spawn.args
+            );
+        }
+
+        // Invalid remote Pi executable override is rejected before persistence.
+        let bad_pi_err = restarted
+            .provider_config_set(
+                pi_id,
+                ProviderConfig {
+                    executable: Some("--not-a-command".into()),
+                    ..pi_saved.clone()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(bad_pi_err.code, BraidError::INVALID_PATH);
+
+        // Disabling remote Pi independently does not disable agy or codex.
+        restarted
+            .provider_config_set(
+                pi_id,
+                ProviderConfig {
+                    enabled: false,
+                    ..pi_saved
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!restarted.core().is_provider_enabled(pi_id));
+        assert!(restarted.core().is_provider_enabled(agy_id));
+        assert!(restarted.core().is_provider_enabled(codex_id));
+
+        // Deleting the SSH host unregisters ssh:devbox:pi cleanly.
+        restarted.ssh_host_delete("devbox").await.unwrap();
+        assert!(restarted.core().registry().get(pi_id).is_err());
 
         restarted.run_shutdown().await;
     }

@@ -308,6 +308,49 @@ fn v15_workspace_and_ssh_host_defaults_round_trip() {
     .unwrap();
     assert!(config.enabled);
     assert!(config.extra_ssh_args.is_empty());
+    assert_eq!(config.pi_command, None);
+    let config_wire = serde_json::to_value(&config).unwrap();
+    assert!(config_wire.get("piCommand").is_none());
+
+    let with_pi = braid_protocol::SshHostConfig {
+        pi_command: Some("/home/dev/.bun/bin/pi".into()),
+        ..config
+    };
+    let with_pi_wire = serde_json::to_value(&with_pi).unwrap();
+    assert_eq!(with_pi_wire["piCommand"], "/home/dev/.bun/bin/pi");
+    assert_eq!(
+        serde_json::from_value::<braid_protocol::SshHostConfig>(with_pi_wire).unwrap(),
+        with_pi
+    );
+
+    let legacy_test_result: braid_protocol::SshTestResult = serde_json::from_value(json!({
+        "reachable": true,
+        "os": "Linux",
+        "remoteHome": "/home/dev",
+        "gitVersion": "git version 2.43.0",
+        "agyVersion": null,
+        "codexVersion": null,
+        "error": null
+    }))
+    .unwrap();
+    assert_eq!(legacy_test_result.pi_version, None);
+    assert!(
+        serde_json::to_value(&legacy_test_result)
+            .unwrap()
+            .get("piVersion")
+            .is_none()
+    );
+
+    let pi_test_result = braid_protocol::SshTestResult {
+        pi_version: Some("1.8.0".into()),
+        ..legacy_test_result
+    };
+    let pi_test_wire = serde_json::to_value(&pi_test_result).unwrap();
+    assert_eq!(pi_test_wire["piVersion"], "1.8.0");
+    assert_eq!(
+        serde_json::from_value::<braid_protocol::SshTestResult>(pi_test_wire).unwrap(),
+        pi_test_result
+    );
 }
 
 #[test]

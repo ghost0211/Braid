@@ -27,6 +27,7 @@ function newHost(): SshHostConfig {
     defaultRemoteRoot: null,
     agyCommand: null,
     codexCommand: null,
+    piCommand: null,
     enabled: true,
   };
 }
@@ -37,7 +38,8 @@ const optionalFields: readonly {
     | "identityFile"
     | "defaultRemoteRoot"
     | "agyCommand"
-    | "codexCommand";
+    | "codexCommand"
+    | "piCommand";
   labelKey: MessageKey;
   hintKey?: MessageKey;
   hint?: string;
@@ -59,6 +61,7 @@ const optionalFields: readonly {
   },
   { key: "agyCommand", labelKey: "settings.ssh.agyCommand", hint: "agy" },
   { key: "codexCommand", labelKey: "settings.ssh.codexCommand", hint: "codex" },
+  { key: "piCommand", labelKey: "settings.ssh.piCommand", hint: "pi" },
 ];
 
 function ConnectionResult({ result }: { result: SshTestResult }) {
@@ -83,6 +86,7 @@ function ConnectionResult({ result }: { result: SshTestResult }) {
             ["Git", result.gitVersion],
             ["Antigravity", result.agyVersion],
             ["Codex", result.codexVersion],
+            ["Pi", result.piVersion ?? null],
           ].map(([label, value]) => (
             <div key={label}>
               <dt>{label}</dt>
@@ -135,6 +139,7 @@ function HostEditor({
     user: draft.user?.trim() || null,
     agyCommand: draft.agyCommand?.trim() || null,
     codexCommand: draft.codexCommand?.trim() || null,
+    piCommand: draft.piCommand?.trim() || null,
   });
 
   const test = async () => {
@@ -286,14 +291,21 @@ function HostEditor({
 
 function fallbackRemoteProvider(
   host: SshHostConfig,
-  kind: "agy" | "codex",
+  kind: "agy" | "codex" | "pi",
 ): ProviderInfo {
+  const label = kind === "agy" ? "Antigravity" : kind === "pi" ? "Pi" : "Codex";
+  const command =
+    kind === "agy"
+      ? host.agyCommand
+      : kind === "pi"
+        ? host.piCommand
+        : host.codexCommand;
   return {
     id: `ssh:${host.id}:${kind}`,
-    displayName: `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
+    displayName: `${label} · ${host.name}`,
     status: host.enabled ? "checking" : "notInstalled",
     version: null,
-    executable: (kind === "agy" ? host.agyCommand : host.codexCommand) ?? kind,
+    executable: command ?? kind,
     capabilities: {
       loadSession: false,
       setModel: false,
@@ -338,7 +350,12 @@ function HostCard({
   const [confirming, setConfirming] = useState(false);
 
   const agentIds = useMemo(
-    () => [`ssh:${host.id}:agy`, `ssh:${host.id}:codex`] as const,
+    () =>
+      [
+        `ssh:${host.id}:agy`,
+        `ssh:${host.id}:codex`,
+        `ssh:${host.id}:pi`,
+      ] as const,
     [host.id],
   );
   const updatingAgent = agentIds.some((id) => updatingProviders[id]);
@@ -473,7 +490,7 @@ function HostCard({
       </div>
       {result && <ConnectionResult result={result} />}
       <div className="ssh-agent-cards">
-        {(["agy", "codex"] as const).map((kind) => {
+        {(["agy", "codex", "pi"] as const).map((kind) => {
           const providerId = `ssh:${host.id}:${kind}`;
           const provider =
             providers.find(({ id }) => id === providerId) ??

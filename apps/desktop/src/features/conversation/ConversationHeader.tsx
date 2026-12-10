@@ -39,6 +39,7 @@ import {
 } from "../../stores/workspaces";
 import { setReviewEntryHint } from "../changes/review/utils";
 import { HandoffDialog, TaskLineage } from "../handoff";
+import { parseRemoteProviderId } from "../settings/provider-meta";
 import "./conversation-header.css";
 
 function modeLabel(modeId: string): string {
@@ -97,6 +98,8 @@ function useHeaderTask(taskId: string | undefined): Task | undefined {
 }
 
 function providerLabel(provider: string): string {
+  const remote = parseRemoteProviderId(provider);
+  if (remote) return providerLabel(remote.kind);
   if (provider === "agy") return "agy";
   if (provider === "codex") return "codex";
   if (provider === "claude") return "claude";

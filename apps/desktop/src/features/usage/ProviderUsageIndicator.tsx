@@ -77,6 +77,7 @@ function stripHostSuffix(provider: ProviderInfo): string {
   }
   if (provider.id.endsWith(":agy")) return "Antigravity";
   if (provider.id.endsWith(":codex")) return "Codex";
+  if (provider.id.endsWith(":pi")) return "Pi";
   return raw || provider.id;
 }
 
