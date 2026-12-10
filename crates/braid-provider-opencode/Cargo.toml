@@ -24,3 +24,7 @@ tracing-subscriber.workspace = true
 [[test]]
 name = "acp_integration"
 harness = false
+
+[[test]]
+name = "ssh_remote"
+harness = false

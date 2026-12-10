@@ -24,8 +24,9 @@ pub mod types;
 
 pub use error::AcpError;
 pub use generic::{
-    GenericAcpConfig, GenericAcpFlavor, GenericAcpProvider, generic_acp_provider,
-    generic_acp_provider_with_config, validate_custom_acp_config, validate_custom_acp_id,
+    GenericAcpConfig, GenericAcpFlavor, GenericAcpProvider, custom_acp_provider_id,
+    generic_acp_provider, generic_acp_provider_with_config, validate_custom_acp_config,
+    validate_custom_acp_id,
 };
 pub use mapper::{
     AcpMapper, build_session_started_event, extract_models_from_setup, extract_modes_from_setup,

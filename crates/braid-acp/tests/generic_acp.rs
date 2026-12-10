@@ -1,11 +1,16 @@
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use braid_acp::{GenericAcpProvider, ProcessMode, generic_acp_provider};
+use braid_acp::{
+    GenericAcpConfig, GenericAcpProvider, ProcessMode, generic_acp_provider,
+    validate_custom_acp_config,
+};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec, SinkMessage};
+use braid_core::ssh::Ssh;
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, CustomAcpProviderConfig, ProviderProcessMode, ProviderStatus,
-    StopReason, TaskEvent, ToolStatus,
+    ApprovalPolicy, ContentBlock, CustomAcpProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    ProviderStatus, SshHostConfig, StopReason, TaskEvent, ToolStatus,
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -18,6 +23,7 @@ fn config(id: &str, command: &str, args: &[&str]) -> CustomAcpProviderConfig {
         env: vec![],
         process_mode: ProviderProcessMode::Shared,
         enabled: true,
+        ssh_host_id: None,
     }
 }
 
@@ -267,5 +273,252 @@ async fn generic_acp_agy_smoke() {
         ProviderStatus::Ready,
         "{:?}",
         info.status_detail
+    );
+}
+
+fn canonical_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical
+        .to_str()
+        .and_then(|value| value.strip_prefix(r"\\?\"))
+        .map(PathBuf::from)
+        .unwrap_or(canonical)
+}
+
+fn posix_path(path: &Path) -> String {
+    let path = canonical_path(path);
+    let raw = path.to_str().expect("UTF-8 test path");
+    if cfg!(windows) {
+        let (drive, rest) = raw
+            .split_once(':')
+            .expect("Windows temp path has a drive letter");
+        format!("/{}{}", drive.to_ascii_lowercase(), rest.replace('\\', "/"))
+    } else {
+        raw.to_string()
+    }
+}
+
+fn posix_shell() -> PathBuf {
+    if cfg!(windows) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .filter(|dir| dir.join("git.exe").is_file())
+            .filter_map(|dir| {
+                dir.parent()
+                    .map(|parent| parent.join("bin").join("bash.exe"))
+            })
+            .chain(
+                std::env::var_os("ProgramFiles")
+                    .map(|dir| PathBuf::from(dir).join("Git").join("bin").join("bash.exe")),
+            )
+            .find(|candidate| candidate.is_file())
+            .expect("Windows SSH integration test requires Git Bash")
+    } else {
+        PathBuf::from("/bin/sh")
+    }
+}
+
+#[test]
+fn generic_acp_validates_remote_host_id_and_command() {
+    let mut cfg = config("hermes", "/home/dev/.local/bin/hermes", &["acp"]);
+    cfg.ssh_host_id = Some("  ubuntu-dev  ".into());
+    let normalized = validate_custom_acp_config(cfg).unwrap();
+    assert_eq!(normalized.ssh_host_id.as_deref(), Some("ubuntu-dev"));
+
+    let mut blank_host = config("hermes", "hermes", &["acp"]);
+    blank_host.ssh_host_id = Some("   ".into());
+    assert_eq!(
+        validate_custom_acp_config(blank_host).unwrap().ssh_host_id,
+        None
+    );
+
+    for bad_cmd in [
+        "hermes;rm -rf /",
+        "-bad",
+        "/home/dev/../bin/hermes",
+        "relative/bin/hermes",
+    ] {
+        let mut bad = config("hermes", bad_cmd, &["acp"]);
+        bad.ssh_host_id = Some("ubuntu-dev".into());
+        assert!(
+            validate_custom_acp_config(bad).is_err(),
+            "expected remote command {bad_cmd:?} to be rejected"
+        );
+    }
+
+    let mut bad_host = config("hermes", "hermes", &["acp"]);
+    bad_host.ssh_host_id = Some("bad:host".into());
+    assert!(validate_custom_acp_config(bad_host).is_err());
+}
+
+#[tokio::test]
+async fn generic_acp_remote_ssh_full_lifecycle() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = canonical_path(temp.path());
+    let tools = root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_fake_agent"));
+    let fake_ssh = tools.join(format!("fake_ssh{}", std::env::consts::EXE_SUFFIX));
+    let fake_hermes = tools.join(format!("fake_hermes{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(&bin, &fake_ssh).unwrap();
+    fs::copy(&bin, &fake_hermes).unwrap();
+
+    let shell = posix_shell();
+    // SAFETY: scoped test binary env for fake_ssh child processes.
+    unsafe {
+        std::env::set_var("BRAID_ACP_FAKE_SSH_SH", &shell);
+        std::env::set_var("BRAID_ACP_FAKE_SSH_HOME", posix_path(&root));
+    }
+
+    let make_host = |default_root: Option<String>| SshHostConfig {
+        id: "ubuntu-dev".into(),
+        name: "Ubuntu Dev".into(),
+        host: "offline-ubuntu".into(),
+        port: Some(2222),
+        user: Some("dev".into()),
+        identity_file: None,
+        extra_ssh_args: vec![],
+        default_remote_root: default_root,
+        agy_command: None,
+        codex_command: None,
+        opencode_command: None,
+        pi_command: None,
+        enabled: true,
+    };
+
+    // 1. Remote custom ACP with explicit default_remote_root + --require-posix-cwd + safe env export.
+    let ssh_with_root =
+        Ssh::with_executable(make_host(Some(posix_path(&root))), fake_ssh.clone()).unwrap();
+    let mut hermes_def = config(
+        "hermes",
+        &posix_path(&fake_hermes),
+        &["--require-posix-cwd"],
+    );
+    hermes_def.display_name = "Hermes".into();
+    hermes_def.ssh_host_id = Some("ubuntu-dev".into());
+    hermes_def.env = vec![
+        ProviderEnvEntry {
+            key: "BRAID_ACP_ECHO_ENV".into(),
+            value: "HERMES_CUSTOM_VAL".into(),
+        },
+        ProviderEnvEntry {
+            key: "HERMES_CUSTOM_VAL".into(),
+            value: "hello 'ssh' world".into(),
+        },
+        ProviderEnvEntry {
+            key: "BAD;INJECT".into(),
+            value: "ignored".into(),
+        },
+    ];
+    let hermes_cfg = GenericAcpConfig::try_from(hermes_def)
+        .unwrap()
+        .with_ssh(ssh_with_root);
+    let provider = generic_acp_provider(hermes_cfg);
+    assert_eq!(provider.id(), "ssh:ubuntu-dev:acp:hermes");
+    assert_eq!(provider.display_name(), "Hermes");
+
+    let info = provider.probe().await;
+    assert_eq!(info.id, "ssh:ubuntu-dev:acp:hermes");
+    assert_eq!(info.display_name, "Hermes");
+    assert_eq!(info.status, ProviderStatus::Ready, "info={info:?}");
+    assert_eq!(info.version.as_deref(), Some("0.1.0"));
+
+    // discover_models passes POSIX default_remote_root (verified by --require-posix-cwd).
+    let models = provider.list_models().await.unwrap();
+    assert!(models.iter().any(|m| m.id == "fake-fast" && m.is_default));
+    assert!(models.iter().any(|m| m.id == "fake-smart"));
+
+    // start + prompt with remote POSIX cwd and quoted env var.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let remote_spec = SessionSpec {
+        task_id: "remote-hermes-task".into(),
+        cwd: PathBuf::from("/home/dev/hermes-project"),
+        model: Some("fake-smart".into()),
+        mode: Some("accept-edits".into()),
+        effort: None,
+        approval_policy: ApprovalPolicy::Ask,
+        extra_args: vec![],
+        env: vec![],
+        raw_log_path: root.join("raw-hermes.jsonl"),
+    };
+    let session = provider
+        .start(remote_spec, EventSink::new("remote-hermes-task".into(), tx))
+        .await
+        .unwrap();
+    send(session.as_ref(), "basic").await;
+    let reply = events_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(
+        reply.iter().any(|ev| matches!(
+            ev,
+            TaskEvent::MessageDelta { text, .. }
+                if text.contains("model=fake-smart")
+                    && text.contains("mode=accept-edits")
+                    && text.contains("cwd=/home/dev/hermes-project")
+                    && text.contains("env=hello 'ssh' world")
+        )),
+        "unexpected remote reply events: {reply:?}"
+    );
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+
+    // 2. Remote custom ACP WITHOUT default_remote_root falls back to ssh.canonical_dir(None)
+    //    (still strictly POSIX, verified by --require-posix-cwd).
+    let ssh_no_root = Ssh::with_executable(make_host(None), fake_ssh.clone()).unwrap();
+    let mut fallback_def = config(
+        "openclaw",
+        &posix_path(&fake_hermes),
+        &["--require-posix-cwd"],
+    );
+    fallback_def.display_name = "OpenClaw".into();
+    fallback_def.ssh_host_id = Some("ubuntu-dev".into());
+    let fallback_provider = generic_acp_provider(
+        GenericAcpConfig::try_from(fallback_def)
+            .unwrap()
+            .with_ssh(ssh_no_root),
+    );
+    let fallback_models = fallback_provider.list_models().await.unwrap();
+    assert!(fallback_models.iter().any(|m| m.id == "fake-fast"));
+    fallback_provider.shutdown_pool().await;
+
+    // 3. Remote missing executable maps to NotInstalled; auth-required maps to NotLoggedIn.
+    let ssh_check = Ssh::with_executable(make_host(Some(posix_path(&root))), fake_ssh).unwrap();
+    let mut missing_def = config("missing-remote", "braid-wp85-nonexistent-acp", &["acp"]);
+    missing_def.ssh_host_id = Some("ubuntu-dev".into());
+    let missing_info = generic_acp_provider(
+        GenericAcpConfig::try_from(missing_def)
+            .unwrap()
+            .with_ssh(ssh_check.clone()),
+    )
+    .probe()
+    .await;
+    assert_eq!(missing_info.status, ProviderStatus::NotInstalled);
+    assert!(
+        missing_info
+            .status_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("Ubuntu Dev")),
+        "missing_info={missing_info:?}"
+    );
+
+    let mut auth_def = config(
+        "auth-remote",
+        &posix_path(&fake_hermes),
+        &["--auth-required"],
+    );
+    auth_def.ssh_host_id = Some("ubuntu-dev".into());
+    let auth_info = generic_acp_provider(
+        GenericAcpConfig::try_from(auth_def)
+            .unwrap()
+            .with_ssh(ssh_check),
+    )
+    .probe()
+    .await;
+    assert_eq!(auth_info.status, ProviderStatus::NotLoggedIn);
+    assert!(
+        auth_info
+            .status_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("远端")),
+        "auth_info={auth_info:?}"
     );
 }

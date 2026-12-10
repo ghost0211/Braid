@@ -7,10 +7,34 @@ use std::path::Path;
 
 use crate::error::{BraidError, Result};
 
-/// Returns the SSH host ID encoded in a remote provider ID.
+/// Returns `true` when `slug` matches Braid's custom ACP identifier grammar
+/// (`[a-z0-9][a-z0-9_-]{0,39}`).
+pub fn is_valid_custom_acp_slug(slug: &str) -> bool {
+    let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    !slug.is_empty()
+        && slug.len() <= 40
+        && slug.bytes().next().is_some_and(alphanumeric)
+        && slug
+            .bytes()
+            .all(|b| alphanumeric(b) || b == b'_' || b == b'-')
+}
+
+/// Returns the SSH host ID encoded in a remote provider ID (`ssh:<host>:<kind>`
+/// where `<kind>` is `agy`, `codex`, `opencode`, `pi`, or `acp:<slug>`).
 pub fn provider_host(id: &str) -> Option<&str> {
     let (host, kind) = id.strip_prefix("ssh:")?.split_once(':')?;
-    (!host.is_empty() && matches!(kind, "agy" | "codex" | "pi")).then_some(host)
+    if host.is_empty() {
+        return None;
+    }
+    if matches!(kind, "agy" | "codex" | "opencode" | "pi") {
+        return Some(host);
+    }
+    if let Some(slug) = kind.strip_prefix("acp:")
+        && is_valid_custom_acp_slug(slug)
+    {
+        return Some(host);
+    }
+    None
 }
 
 /// Rejects a workspace/provider mismatch before launching an agent.
@@ -82,21 +106,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_host_recognizes_agy_codex_and_pi() {
+    fn provider_host_recognizes_builtins_and_custom_acp() {
         assert_eq!(provider_host("ssh:ubuntu-dev:agy"), Some("ubuntu-dev"));
         assert_eq!(provider_host("ssh:ubuntu-dev:codex"), Some("ubuntu-dev"));
+        assert_eq!(provider_host("ssh:ubuntu-dev:opencode"), Some("ubuntu-dev"));
         assert_eq!(provider_host("ssh:ubuntu-dev:pi"), Some("ubuntu-dev"));
+        assert_eq!(
+            provider_host("ssh:ubuntu-dev:acp:hermes"),
+            Some("ubuntu-dev")
+        );
+        assert_eq!(
+            provider_host("ssh:ubuntu-dev:acp:open_claw-2"),
+            Some("ubuntu-dev")
+        );
         assert_eq!(provider_host("ssh:ubuntu-dev:unknown"), None);
+        assert_eq!(provider_host("ssh:ubuntu-dev:acp:"), None);
+        assert_eq!(provider_host("ssh:ubuntu-dev:acp:-bad"), None);
+        assert_eq!(provider_host("ssh:ubuntu-dev:acp:BadCase"), None);
+        assert_eq!(provider_host("ssh:ubuntu-dev:acp:a:b"), None);
+        assert_eq!(
+            provider_host(&format!("ssh:ubuntu-dev:acp:{}", "a".repeat(41))),
+            None
+        );
         assert_eq!(provider_host("ssh::pi"), None);
+        assert_eq!(provider_host("ssh::opencode"), None);
+        assert_eq!(provider_host("ssh::acp:hermes"), None);
         assert_eq!(provider_host("pi"), None);
+        assert_eq!(provider_host("opencode"), None);
+        assert_eq!(provider_host("acp:hermes"), None);
     }
 
     #[test]
-    fn ensure_provider_target_enforces_host_matching_for_remote_pi() {
-        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", Some("ubuntu-dev")).is_ok());
-        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", None).is_err());
-        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", Some("other-host")).is_err());
+    fn ensure_provider_target_enforces_host_matching_for_remote_agents() {
+        for remote in [
+            "ssh:ubuntu-dev:pi",
+            "ssh:ubuntu-dev:opencode",
+            "ssh:ubuntu-dev:acp:hermes",
+        ] {
+            assert!(ensure_provider_target(remote, Some("ubuntu-dev")).is_ok());
+            assert!(ensure_provider_target(remote, None).is_err());
+            assert!(ensure_provider_target(remote, Some("other-host")).is_err());
+        }
+        assert!(ensure_provider_target("ssh:ubuntu-dev:acp:BadSlug", Some("ubuntu-dev")).is_err());
+        assert!(ensure_provider_target("ssh:ubuntu-dev:acp:", Some("ubuntu-dev")).is_err());
         assert!(ensure_provider_target("pi", Some("ubuntu-dev")).is_err());
+        assert!(ensure_provider_target("opencode", Some("ubuntu-dev")).is_err());
+        assert!(ensure_provider_target("acp:hermes", Some("ubuntu-dev")).is_err());
         assert!(ensure_provider_target("pi", None).is_ok());
+        assert!(ensure_provider_target("opencode", None).is_ok());
+        assert!(ensure_provider_target("acp:hermes", None).is_ok());
     }
 }

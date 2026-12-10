@@ -12,6 +12,10 @@ import { api } from "../../lib/ipc";
 import { createMockApi } from "../../lib/ipc/mock";
 import { useCustomAcpStore } from "../../stores/custom-acp";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
+import { useUiStore } from "../../stores/ui";
+import { useWorkspacesStore } from "../../stores/workspaces";
+import { NewTaskView } from "../composer/NewTaskView";
 import { CustomAcpSection } from "./CustomAcpSection";
 import { useProviderConfigsStore } from "./provider-meta";
 
@@ -30,12 +34,24 @@ beforeEach(() => {
   useCustomAcpStore.setState({ items: [], loading: false });
   useProvidersStore.setState({ providers: [] });
   useProvidersStore.getState().clearModelsCache();
+  useSshHostsStore.setState({ hosts: [] });
   useProviderConfigsStore.getState().resetAll();
   vi.spyOn(api, "customAcpProviderList").mockImplementation(
     mock.customAcpProviderList,
   );
+  vi.spyOn(api, "sshHostList").mockImplementation(mock.sshHostList);
+  vi.spyOn(api, "sshHostSave").mockImplementation(mock.sshHostSave);
   vi.spyOn(api, "providerList").mockImplementation(mock.providerList);
   vi.spyOn(api, "providerConfigGet").mockImplementation(mock.providerConfigGet);
+  vi.spyOn(api, "providerModels").mockImplementation(mock.providerModels);
+  vi.spyOn(api, "providerCommands").mockImplementation(mock.providerCommands);
+  vi.spyOn(api, "workspaceAddRemote").mockImplementation(
+    mock.workspaceAddRemote,
+  );
+  vi.spyOn(api, "workspaceList").mockImplementation(mock.workspaceList);
+  vi.spyOn(api, "workspaceGitBranches").mockImplementation(
+    mock.workspaceGitBranches,
+  );
 });
 
 afterEach(() => {
@@ -159,5 +175,150 @@ test("adds a ready Provider, edits its definition, and deletes it after confirma
     useProvidersStore
       .getState()
       .providers.some(({ id }) => id === "acp:example-agent"),
+  ).toBe(false);
+});
+
+test("WP-85: binds a custom ACP agent to an SSH host, previews ssh:<host>:acp:<slug>, shows host badge, and appears in remote NewTaskView", async () => {
+  const save = vi
+    .spyOn(api, "customAcpProviderSave")
+    .mockImplementation(mock.customAcpProviderSave);
+  const remove = vi
+    .spyOn(api, "customAcpProviderDelete")
+    .mockImplementation(mock.customAcpProviderDelete);
+  const onProbe = vi.fn(async () => {});
+
+  await useSshHostsStore.getState().save({
+    id: "ubuntu-dev",
+    name: "Ubuntu Dev",
+    host: "ubuntu-dev.local",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev/work",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  render(
+    <TooltipProvider>
+      <CustomAcpSection onProbe={onProbe} probingIds={{}} />
+    </TooltipProvider>,
+  );
+
+  await screen.findByText(/还没有自定义 Agent/);
+  fireEvent.click(screen.getByRole("button", { name: "添加自定义 Agent" }));
+  const dialog = within(screen.getByRole("dialog"));
+
+  fireEvent.change(dialog.getByLabelText("展示名称"), {
+    target: { value: "Hermes" },
+  });
+  expect(dialog.getByText("acp:hermes")).toBeTruthy();
+
+  // Select remote SSH host and verify live ID preview updates immediately.
+  fireEvent.change(dialog.getByLabelText("运行位置"), {
+    target: { value: "ubuntu-dev" },
+  });
+  expect(dialog.getByText("ssh:ubuntu-dev:acp:hermes")).toBeTruthy();
+
+  // Unsafe remote command is rejected inline before calling save.
+  fireEvent.change(dialog.getByLabelText("可执行命令"), {
+    target: { value: "hermes;rm -rf /" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+  expect(dialog.getByText(/远端命令须为安全命令名/)).toBeTruthy();
+  expect(save).not.toHaveBeenCalled();
+
+  // Fix remote command and save.
+  fireEvent.change(dialog.getByLabelText(/可执行命令/), {
+    target: { value: "/home/dev/.local/bin/hermes" },
+  });
+  fireEvent.change(dialog.getByLabelText("启动参数"), {
+    target: { value: "acp" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+
+  const card = within(
+    await screen.findByRole("article", { name: "Hermes 配置卡片" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(save).toHaveBeenCalledWith({
+    id: "hermes",
+    displayName: "Hermes",
+    command: "/home/dev/.local/bin/hermes",
+    args: ["acp"],
+    env: [],
+    enabled: true,
+    processMode: "shared",
+    sshHostId: "ubuntu-dev",
+  });
+
+  // Card shows full registered remote ID, remote SSH host badge, and probes via the full ID.
+  expect(card.getByText("ssh:ubuntu-dev:acp:hermes")).toBeTruthy();
+  expect(card.getByText("SSH · Ubuntu Dev")).toBeTruthy();
+  expect(card.getByText("可用")).toBeTruthy();
+
+  fireEvent.click(card.getByRole("button", { name: "重新检测 Hermes" }));
+  expect(onProbe).toHaveBeenCalledWith("ssh:ubuntu-dev:acp:hermes");
+
+  // Remote workspace in NewTaskView automatically exposes both OpenCode · Ubuntu Dev and Hermes.
+  const remoteWs = await api.workspaceAddRemote(
+    "ubuntu-dev",
+    "/home/dev/work/hermes-demo",
+  );
+  useWorkspacesStore.setState({
+    workspaces: [remoteWs],
+    activeWorkspaceId: remoteWs.id,
+  });
+  useUiStore.setState({ newTaskWorkspaceId: remoteWs.id });
+  cleanup();
+
+  render(
+    <TooltipProvider>
+      <NewTaskView />
+    </TooltipProvider>,
+  );
+
+  const modelTrigger = await screen.findByRole("button", {
+    name: "选择 Provider 与模型",
+  });
+  fireEvent.click(modelTrigger);
+  const switchModelBtn = screen.queryByRole("button", {
+    name: /切换模型/,
+  });
+  if (switchModelBtn) {
+    fireEvent.click(switchModelBtn);
+  }
+  expect(
+    await screen.findByRole("button", { name: "OpenCode · Ubuntu Dev" }),
+  ).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Hermes" })).toBeTruthy();
+
+  // Cleanup & delete remote custom ACP card cleanly.
+  cleanup();
+  render(
+    <TooltipProvider>
+      <CustomAcpSection onProbe={onProbe} probingIds={{}} />
+    </TooltipProvider>,
+  );
+  const reloadedCard = within(
+    await screen.findByRole("article", { name: "Hermes 配置卡片" }),
+  );
+  fireEvent.click(reloadedCard.getByRole("button", { name: "删除 Hermes" }));
+  const confirm = within(
+    screen.getByRole("dialog", { name: "删除自定义 Agent" }),
+  );
+  expect(confirm.getByText(/ssh:ubuntu-dev:acp:hermes/)).toBeTruthy();
+  fireEvent.click(confirm.getByRole("button", { name: "确认删除" }));
+  await screen.findByText(/还没有自定义 Agent/);
+  expect(remove).toHaveBeenCalledWith("hermes");
+  expect(
+    useProvidersStore
+      .getState()
+      .providers.some(({ id }) => id === "ssh:ubuntu-dev:acp:hermes"),
   ).toBe(false);
 });

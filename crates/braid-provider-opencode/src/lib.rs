@@ -29,6 +29,7 @@ use braid_acp::types::SessionConfigOption;
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
+use braid_core::ssh::Ssh;
 use braid_protocol::{Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, SlashCommand};
 use parking_lot::{Mutex, RwLock};
 use tracing::{debug, warn};
@@ -62,10 +63,11 @@ const COMMAND_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 pub type OpenCodeProvider = AcpProvider<OpenCodeFlavor>;
 
 /// Configuration options for [`OpenCodeFlavor`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct OpenCodeConfig {
     /// Optional explicit path (or command name) to the `opencode` executable.
     pub executable: Option<PathBuf>,
+    remote: Option<Ssh>,
     /// Additional process-level CLI arguments appended to `opencode acp`.
     pub extra_args: Vec<String>,
     /// Additional environment variables applied when probing or spawning `opencode`.
@@ -76,6 +78,44 @@ impl OpenCodeConfig {
     /// Creates an [`OpenCodeConfig`] using auto-discovery and default settings.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configures this adapter to execute `opencode` over the specified SSH transport.
+    pub fn with_ssh(mut self, ssh: Ssh) -> Self {
+        self.remote = Some(ssh);
+        self
+    }
+
+    /// Returns the configured SSH transport when running in remote mode.
+    pub fn remote(&self) -> Option<&Ssh> {
+        self.remote.as_ref()
+    }
+
+    /// Returns `true` when this configuration targets a remote SSH host.
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Returns the remote `opencode` CLI command name or POSIX absolute path.
+    pub fn ssh_program(&self) -> Option<&str> {
+        self.remote
+            .as_ref()
+            .map(|ssh| ssh.host().opencode_command.as_deref().unwrap_or("opencode"))
+    }
+
+    /// Returns the Braid provider ID (`ssh:<host_id>:opencode`) when configured for SSH.
+    pub fn remote_id(&self) -> Option<String> {
+        self.remote
+            .as_ref()
+            .map(|ssh| format!("ssh:{}:opencode", ssh.host().id))
+    }
+
+    /// Returns the user-facing provider display name (`"OpenCode"` or `"OpenCode · <host_name>"`).
+    pub fn display_name(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(|ssh| format!("{DISPLAY_NAME} · {}", ssh.host().name))
+            .unwrap_or_else(|| DISPLAY_NAME.to_string())
     }
 
     /// Sets an explicit `opencode` executable path (or command name).
@@ -97,7 +137,9 @@ impl OpenCodeConfig {
     }
 
     pub(crate) fn resolved_executable(&self) -> Option<PathBuf> {
-        find_opencode_executable(self.executable.as_deref())
+        self.ssh_program()
+            .map(PathBuf::from)
+            .or_else(|| find_opencode_executable(self.executable.as_deref()))
     }
 }
 
@@ -113,15 +155,15 @@ struct OpenCodeCommandCache {
     latest: Option<(Vec<SlashCommand>, Instant)>,
 }
 
-fn cwd_cache_key(cwd: Option<&Path>) -> String {
+fn cwd_cache_key(cwd: Option<&Path>, remote: bool) -> String {
     match cwd {
         None => "__global__".to_owned(),
         Some(path) => {
             let trimmed = path
                 .to_string_lossy()
-                .trim_end_matches(['/', '\\'])
+                .trim_end_matches(|ch| ch == '/' || (!remote && ch == '\\'))
                 .to_owned();
-            if cfg!(windows) {
+            if cfg!(windows) && !remote {
                 trimmed.to_ascii_lowercase()
             } else {
                 trimmed
@@ -132,6 +174,8 @@ fn cwd_cache_key(cwd: Option<&Path>) -> String {
 
 /// [`AcpFlavor`] implementation for OpenCode CLI (`opencode acp`).
 pub struct OpenCodeFlavor {
+    id: String,
+    display_name: String,
     config: RwLock<OpenCodeConfig>,
     cached_models: Mutex<Option<CachedModels>>,
     cached_commands: Mutex<OpenCodeCommandCache>,
@@ -152,6 +196,8 @@ impl OpenCodeFlavor {
     /// Creates an [`OpenCodeFlavor`] with custom [`OpenCodeConfig`].
     pub fn with_config(config: OpenCodeConfig) -> Self {
         Self {
+            id: config.remote_id().unwrap_or_else(|| PROVIDER_ID.into()),
+            display_name: config.display_name(),
             config: RwLock::new(config),
             cached_models: Mutex::new(None),
             cached_commands: Mutex::new(OpenCodeCommandCache::default()),
@@ -212,7 +258,7 @@ impl OpenCodeFlavor {
     }
 
     fn lookup_cached_commands(&self, cwd: Option<&Path>) -> Option<Vec<SlashCommand>> {
-        let key = cwd_cache_key(cwd);
+        let key = cwd_cache_key(cwd, self.config.read().is_remote());
         let cache = self.cached_commands.lock();
         if let Some((cmds, at)) = cache.by_cwd.get(&key)
             && at.elapsed() < COMMAND_CACHE_TTL
@@ -236,9 +282,10 @@ impl OpenCodeFlavor {
         let now = Instant::now();
         let owned = commands.to_vec();
         let mut cache = self.cached_commands.lock();
-        cache
-            .by_cwd
-            .insert(cwd_cache_key(cwd), (owned.clone(), now));
+        cache.by_cwd.insert(
+            cwd_cache_key(cwd, self.config.read().is_remote()),
+            (owned.clone(), now),
+        );
         cache.latest = Some((owned, now));
     }
 
@@ -315,19 +362,19 @@ fn effort_option_metadata(
 #[async_trait]
 impl AcpFlavor for OpenCodeFlavor {
     fn id(&self) -> ProviderId {
-        PROVIDER_ID.to_string()
+        self.id.clone()
     }
 
     fn display_name(&self) -> &str {
-        DISPLAY_NAME
+        &self.display_name
     }
 
     fn supports_external_sessions(&self) -> bool {
-        true
+        !self.config().is_remote()
     }
 
     fn polls_prompt_context(&self) -> bool {
-        true
+        !self.config().is_remote()
     }
 
     async fn read_prompt_context(
@@ -335,7 +382,11 @@ impl AcpFlavor for OpenCodeFlavor {
         session_id: &str,
         since_ms: i64,
     ) -> Option<(u64, braid_protocol::TokenUsage)> {
-        let path = context::database_path(&self.config().env)?;
+        let config = self.config();
+        if config.is_remote() {
+            return None;
+        }
+        let path = context::database_path(&config.env)?;
         let session_id = session_id.to_owned();
         tokio::task::spawn_blocking(move || context::latest_tokens(&path, &session_id, since_ms))
             .await
@@ -348,6 +399,9 @@ impl AcpFlavor for OpenCodeFlavor {
     }
 
     fn external_session_sources(&self, spec: &SessionSpec) -> Vec<ExternalSessionSource> {
+        if self.config().is_remote() {
+            return Vec::new();
+        }
         vec![ExternalSessionSource {
             source_id: Some(history::SOURCE_OPENCODE.to_string()),
             pool_key_suffix: "history".to_string(),
@@ -364,10 +418,12 @@ impl AcpFlavor for OpenCodeFlavor {
 
     async fn probe(&self) -> ProviderInfo {
         let config = self.config();
-        let outcome = probe_opencode(&config).await;
+        let mut outcome = probe_opencode(&config).await;
         if let Some(models) = outcome.models {
             self.store_cached_models(models);
         }
+        outcome.info.id = self.id();
+        outcome.info.display_name = self.display_name.clone();
         outcome.info
     }
 

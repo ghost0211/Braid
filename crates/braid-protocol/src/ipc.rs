@@ -555,6 +555,9 @@ pub struct SshHostConfig {
     pub codex_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
+    pub opencode_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
     pub pi_command: Option<String>,
     #[serde(default = "ssh_host_enabled")]
     pub enabled: bool,
@@ -574,6 +577,9 @@ pub struct SshTestResult {
     pub git_version: Option<String>,
     pub agy_version: Option<String>,
     pub codex_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub opencode_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub pi_version: Option<String>,
@@ -1218,7 +1224,8 @@ mod compare_tests {
     }
 }
 
-/// User-configured ACP-compatible CLI registered as `acp:<id>`.
+/// User-configured ACP-compatible CLI registered as `acp:<id>` (local) or
+/// `ssh:<sshHostId>:acp:<id>` (remote).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomAcpProviderConfig {
@@ -1233,6 +1240,9 @@ pub struct CustomAcpProviderConfig {
     pub process_mode: ProviderProcessMode,
     #[serde(default = "default_provider_enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub ssh_host_id: Option<String>,
 }
 
 #[cfg(test)]

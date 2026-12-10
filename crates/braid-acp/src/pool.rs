@@ -1167,7 +1167,14 @@ impl AcpProcessPool {
         task_raw_log_path: &Path,
         cfg: &AcpPoolConfig,
     ) -> Result<Arc<AcpConnection>> {
-        let remote = braid_core::ssh::provider_host(&key.provider_id).is_some();
+        let base_provider_id = key
+            .provider_id
+            .strip_suffix(":metadata")
+            .or_else(|| key.provider_id.strip_suffix(":history:desktop"))
+            .or_else(|| key.provider_id.strip_suffix(":history"))
+            .or_else(|| key.provider_id.strip_suffix(":desktop"))
+            .unwrap_or(&key.provider_id);
+        let remote = braid_core::ssh::provider_host(base_provider_id).is_some();
         let options = SpawnOptions::new(
             launch.program.clone(),
             launch.args.clone(),
@@ -1235,8 +1242,9 @@ impl AcpProcessPool {
         {
             Ok(val) => val,
             Err(err) => {
+                let transport_closed = matches!(err, AcpError::TransportClosed { .. });
                 conn.shutdown_now().await;
-                if remote && conn.is_closed() {
+                if remote && transport_closed {
                     let message =
                         braid_core::ssh::connection_hint(&conn.recent_stderr().join("\n"));
                     return Err(BraidError::new(BraidError::PROVIDER_UNAVAILABLE, message));

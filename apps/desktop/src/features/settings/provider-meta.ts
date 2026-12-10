@@ -25,18 +25,62 @@ export const defaultProviderConfig: ProviderConfig = {
   disabledModels: [],
 };
 
-/** Parses `ssh:<host_id>:<agy|codex|pi>` remote provider identifiers. */
+export type BuiltinRemoteProviderKind = "agy" | "codex" | "opencode" | "pi";
+
+export type RemoteProviderIdInfo =
+  | { hostId: string; kind: BuiltinRemoteProviderKind; isCustomAcp: false }
+  | {
+      hostId: string;
+      kind: `acp:${string}`;
+      slug: string;
+      isCustomAcp: true;
+    };
+
+const CUSTOM_ACP_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/** Computes the canonical provider ID for a local (`acp:<slug>`) or SSH remote (`ssh:<host>:acp:<slug>`) custom ACP agent. */
+export function customAcpProviderId(
+  slug: string,
+  sshHostId?: string | null,
+): ProviderId {
+  const host = sshHostId?.trim();
+  return host ? `ssh:${host}:acp:${slug}` : `acp:${slug}`;
+}
+
+/** Returns true for both local `acp:<slug>` and SSH remote `ssh:<host>:acp:<slug>` provider IDs. */
+export function isCustomAcpProviderId(providerId: ProviderId): boolean {
+  if (providerId.startsWith("acp:")) {
+    return CUSTOM_ACP_SLUG_RE.test(providerId.slice(4));
+  }
+  const parsed = parseRemoteProviderId(providerId);
+  return parsed?.isCustomAcp === true;
+}
+
+/** Parses `ssh:<host_id>:<agy|codex|opencode|pi|acp:<slug>>` remote provider identifiers. */
 export function parseRemoteProviderId(
   providerId: ProviderId,
-): { hostId: string; kind: "agy" | "codex" | "pi" } | null {
+): RemoteProviderIdInfo | null {
   if (!providerId.startsWith("ssh:")) return null;
   const rest = providerId.slice(4);
   const sep = rest.indexOf(":");
   if (sep <= 0) return null;
   const hostId = rest.slice(0, sep);
   const kind = rest.slice(sep + 1);
-  if (kind !== "agy" && kind !== "codex" && kind !== "pi") return null;
-  return { hostId, kind };
+  if (
+    kind === "agy" ||
+    kind === "codex" ||
+    kind === "opencode" ||
+    kind === "pi"
+  ) {
+    return { hostId, kind, isCustomAcp: false };
+  }
+  if (kind.startsWith("acp:")) {
+    const slug = kind.slice(4);
+    if (CUSTOM_ACP_SLUG_RE.test(slug)) {
+      return { hostId, kind: `acp:${slug}`, slug, isCustomAcp: true };
+    }
+  }
+  return null;
 }
 
 /** Validates a remote POSIX command name or absolute path override. */
@@ -133,7 +177,7 @@ function builtinGuide(providerId: string): ProviderGuide | null {
 }
 
 function guideFor(providerId: ProviderId): ProviderGuide {
-  if (providerId.startsWith("acp:")) {
+  if (isCustomAcpProviderId(providerId) || providerId.startsWith("acp:")) {
     return {
       loginCommand: "",
       installHint: t("settings.providers.guide.acpInstall"),
@@ -143,7 +187,7 @@ function guideFor(providerId: ProviderId): ProviderGuide {
     };
   }
   const remote = parseRemoteProviderId(providerId);
-  if (remote) {
+  if (remote && !remote.isCustomAcp) {
     const base = builtinGuide(remote.kind);
     if (base) {
       return {
@@ -171,7 +215,7 @@ export function getProviderLoginCommand(
   sshHost?: SshHostConfig,
 ): string {
   const remote = parseRemoteProviderId(provider.id);
-  if (remote) {
+  if (remote && !remote.isCustomAcp) {
     const target = sshHost
       ? `${sshHost.user ? `${sshHost.user}@` : ""}${sshHost.host}`
       : "<host>";
@@ -179,9 +223,11 @@ export function getProviderLoginCommand(
     const remoteCmd =
       remote.kind === "agy"
         ? `${sshHost?.agyCommand ?? "agy"} --login`
-        : remote.kind === "pi"
-          ? `${sshHost?.piCommand ?? "pi"} auth`
-          : `${sshHost?.codexCommand ?? "codex"} login`;
+        : remote.kind === "opencode"
+          ? `${sshHost?.opencodeCommand ?? "opencode"} auth login`
+          : remote.kind === "pi"
+            ? `${sshHost?.piCommand ?? "pi"} auth`
+            : `${sshHost?.codexCommand ?? "codex"} login`;
     return `ssh${portArg} ${target} ${remoteCmd}`;
   }
   const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();

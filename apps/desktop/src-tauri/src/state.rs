@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use braid_acp::{
-    AcpPoolConfig, GenericAcpConfig, GenericAcpProvider, ProcessMode, generic_acp_provider,
-    validate_custom_acp_config, validate_custom_acp_id,
+    AcpPoolConfig, GenericAcpConfig, GenericAcpProvider, ProcessMode, custom_acp_provider_id,
+    generic_acp_provider, validate_custom_acp_config, validate_custom_acp_id,
 };
 use braid_core::BraidCore;
 use braid_core::error::{BraidError, Result};
@@ -69,6 +69,7 @@ pub(crate) struct AppState {
 enum RemoteProviderKind {
     Agy,
     Codex,
+    OpenCode,
     Pi,
 }
 
@@ -81,10 +82,28 @@ fn parse_remote_provider_id(provider_id: &str) -> Option<(&str, RemoteProviderKi
     let kind = match kind {
         "agy" => RemoteProviderKind::Agy,
         "codex" => RemoteProviderKind::Codex,
+        "opencode" => RemoteProviderKind::OpenCode,
         "pi" => RemoteProviderKind::Pi,
         _ => return None,
     };
     Some((host_id, kind))
+}
+
+fn parse_custom_acp_provider_id(provider_id: &str) -> Option<(Option<&str>, &str)> {
+    if let Some(slug) = provider_id.strip_prefix("acp:") {
+        return braid_core::ssh::is_valid_custom_acp_slug(slug).then_some((None, slug));
+    }
+    let rest = provider_id.strip_prefix("ssh:")?;
+    let (host_id, tail) = rest.split_once(':')?;
+    if host_id.is_empty() {
+        return None;
+    }
+    let slug = tail.strip_prefix("acp:")?;
+    braid_core::ssh::is_valid_custom_acp_slug(slug).then_some((Some(host_id), slug))
+}
+
+fn custom_acp_registered_id(definition: &CustomAcpProviderConfig) -> String {
+    custom_acp_provider_id(&definition.id, definition.ssh_host_id.as_deref())
 }
 
 fn remote_ssh_for_agent(
@@ -97,6 +116,9 @@ fn remote_ssh_for_agent(
         match kind {
             RemoteProviderKind::Agy => effective_host.agy_command = Some(custom_cmd.clone()),
             RemoteProviderKind::Codex => effective_host.codex_command = Some(custom_cmd.clone()),
+            RemoteProviderKind::OpenCode => {
+                effective_host.opencode_command = Some(custom_cmd.clone())
+            }
             RemoteProviderKind::Pi => effective_host.pi_command = Some(custom_cmd.clone()),
         }
     }
@@ -107,6 +129,7 @@ struct RemoteProviders {
     host: SshHostConfig,
     agy: Arc<AgyProvider>,
     codex: Arc<CodexProvider>,
+    opencode: Arc<OpenCodeProvider>,
     pi: Arc<PiProvider>,
 }
 
@@ -116,6 +139,7 @@ impl RemoteProviders {
         host: &SshHostConfig,
         agy_config: &ProviderConfig,
         codex_config: &ProviderConfig,
+        opencode_config: &ProviderConfig,
         pi_config: &ProviderConfig,
     ) -> Result<Self> {
         let base_ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
@@ -137,6 +161,19 @@ impl RemoteProviders {
                 );
                 base_ssh.clone()
             });
+        let opencode_ssh = remote_ssh_for_agent(
+            host,
+            RemoteProviderKind::OpenCode,
+            opencode_config,
+        )
+        .unwrap_or_else(|error| {
+            warn!(
+                host_id = %host.id,
+                %error,
+                "Stored remote opencode executable override is invalid; falling back to SSH host command"
+            );
+            base_ssh.clone()
+        });
         let pi_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Pi, pi_config)
             .unwrap_or_else(|error| {
                 warn!(
@@ -164,22 +201,34 @@ impl RemoteProviders {
                 ..CodexPoolConfig::default()
             },
         ));
+        let (opencode_cfg, opencode_mode) =
+            to_remote_opencode_settings(opencode_config, opencode_ssh);
+        let opencode = Arc::new(opencode_provider_with_config(
+            opencode_cfg,
+            AcpPoolConfig {
+                process_mode: opencode_mode,
+                ..AcpPoolConfig::default()
+            },
+        ));
         let pi = Arc::new(pi_provider_with_config(to_remote_pi_settings(
             pi_config, pi_ssh,
         )));
         core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&opencode) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&pi) as Arc<dyn Provider>);
         let providers = Self {
             host: host.clone(),
             agy,
             codex,
+            opencode,
             pi,
         };
         providers.apply_enabled(
             core,
             agy_config.enabled,
             codex_config.enabled,
+            opencode_config.enabled,
             pi_config.enabled,
         );
         Ok(providers)
@@ -190,10 +239,12 @@ impl RemoteProviders {
         core: &BraidCore,
         agy_enabled: bool,
         codex_enabled: bool,
+        opencode_enabled: bool,
         pi_enabled: bool,
     ) {
         core.set_provider_enabled(&self.agy.id(), self.host.enabled && agy_enabled);
         core.set_provider_enabled(&self.codex.id(), self.host.enabled && codex_enabled);
+        core.set_provider_enabled(&self.opencode.id(), self.host.enabled && opencode_enabled);
         core.set_provider_enabled(&self.pi.id(), self.host.enabled && pi_enabled);
     }
 
@@ -201,6 +252,7 @@ impl RemoteProviders {
         tokio::join!(
             self.agy.shutdown_pool(),
             self.codex.shutdown_pool(),
+            self.opencode.shutdown_pool(),
             self.pi.shutdown_all()
         );
     }
@@ -291,8 +343,16 @@ impl AppState {
             let id = host.id.clone();
             let agy_cfg = load_provider_config(&store, &format!("ssh:{id}:agy")).await?;
             let codex_cfg = load_provider_config(&store, &format!("ssh:{id}:codex")).await?;
+            let opencode_cfg = load_provider_config(&store, &format!("ssh:{id}:opencode")).await?;
             let pi_cfg = load_provider_config(&store, &format!("ssh:{id}:pi")).await?;
-            match RemoteProviders::register(&core, &host, &agy_cfg, &codex_cfg, &pi_cfg) {
+            match RemoteProviders::register(
+                &core,
+                &host,
+                &agy_cfg,
+                &codex_cfg,
+                &opencode_cfg,
+                &pi_cfg,
+            ) {
                 Ok(remote) => {
                     ssh_providers.insert(id, remote);
                 }
@@ -307,13 +367,42 @@ impl AppState {
             .await
             .map_err(ssh_store_error)?
         {
-            let id = format!("acp:{}", definition.id);
+            let id = custom_acp_registered_id(&definition);
             let overrides = load_provider_config(&store, &id).await?;
-            match custom_acp_launch(&definition, &overrides).try_into() {
+            let (host_enabled, remote_ssh) = match definition
+                .ssh_host_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+            {
+                Some(host_id) => match ssh_providers.get(host_id) {
+                    Some(remote) => match Ssh::new(remote.host.clone()) {
+                        Ok(ssh) => (remote.host.enabled, Some(ssh)),
+                        Err(error) => {
+                            warn!(
+                                host_id = %host_id,
+                                %error,
+                                "Could not build SSH transport for saved remote custom ACP configuration"
+                            );
+                            continue;
+                        }
+                    },
+                    None => {
+                        warn!(
+                            host_id = %host_id,
+                            slug = %definition.id,
+                            "Skipping saved remote custom ACP configuration because its SSH host is missing"
+                        );
+                        continue;
+                    }
+                },
+                None => (true, None),
+            };
+            match build_generic_acp_config(&definition, &overrides, remote_ssh) {
                 Ok(config) => {
                     let provider = Arc::new(generic_acp_provider(config));
                     core.register_provider(provider.clone());
-                    core.set_provider_enabled(&id, definition.enabled);
+                    core.set_provider_enabled(&id, host_enabled && definition.enabled);
                     custom_acp_providers.insert(id, provider);
                 }
                 Err(_) => warn!("Could not register an invalid saved custom ACP configuration"),
@@ -373,7 +462,8 @@ impl AppState {
     }
 
     pub(crate) async fn ssh_host_save(&self, host: SshHostConfig) -> Result<SshHostConfig> {
-        Ssh::new(host.clone()).map_err(map_ssh_error)?;
+        let host_ssh = Ssh::new(host.clone()).map_err(map_ssh_error)?;
+        let _write = self.provider_config_write.lock().await;
         let _route = self.ssh_routing.write().await;
         let mut providers = self.ssh_providers.lock().await;
         let hosts = self.core.store().ssh_hosts();
@@ -390,6 +480,8 @@ impl AppState {
             load_provider_config(self.core.store(), &format!("ssh:{}:agy", host.id)).await?;
         let codex_cfg =
             load_provider_config(self.core.store(), &format!("ssh:{}:codex", host.id)).await?;
+        let opencode_cfg =
+            load_provider_config(self.core.store(), &format!("ssh:{}:opencode", host.id)).await?;
         let pi_cfg =
             load_provider_config(self.core.store(), &format!("ssh:{}:pi", host.id)).await?;
         if let Some(current) = providers.get_mut(&host.id).filter(|_| toggle_only) {
@@ -398,18 +490,76 @@ impl AppState {
                 &self.core,
                 agy_cfg.enabled,
                 codex_cfg.enabled,
+                opencode_cfg.enabled,
                 pi_cfg.enabled,
             );
         } else {
-            let new = RemoteProviders::register(&self.core, &host, &agy_cfg, &codex_cfg, &pi_cfg)?;
+            let new = RemoteProviders::register(
+                &self.core,
+                &host,
+                &agy_cfg,
+                &codex_cfg,
+                &opencode_cfg,
+                &pi_cfg,
+            )?;
             if let Some(old) = providers.insert(host.id.clone(), new) {
                 old.shutdown().await;
+            }
+        }
+        drop(providers);
+
+        // Synchronize remote custom ACP providers bound to this SSH host.
+        let definitions = self
+            .core
+            .store()
+            .custom_acp_providers()
+            .list()
+            .await
+            .map_err(ssh_store_error)?;
+        for definition in definitions
+            .into_iter()
+            .filter(|def| def.ssh_host_id.as_deref() == Some(host.id.as_str()))
+        {
+            let id = custom_acp_registered_id(&definition);
+            if toggle_only {
+                let effective = host.enabled && definition.enabled;
+                self.core.set_provider_enabled(&id, effective);
+                if !effective
+                    && matches!(self.core.has_live_provider_tasks(&id).await, Ok(false))
+                    && let Some(provider) = self.custom_acp_providers.lock().await.get(&id).cloned()
+                {
+                    provider.shutdown_pool().await;
+                }
+            } else {
+                let overrides = load_provider_config(self.core.store(), &id).await?;
+                match build_generic_acp_config(&definition, &overrides, Some(host_ssh.clone())) {
+                    Ok(config) => {
+                        self.core.hibernate_idle_provider_sessions(&id).await?;
+                        let mut custom_map = self.custom_acp_providers.lock().await;
+                        if let Some(old) = custom_map.remove(&id) {
+                            old.shutdown_pool().await;
+                        }
+                        let provider = Arc::new(generic_acp_provider(config));
+                        self.core.register_provider(provider.clone());
+                        custom_map.insert(id.clone(), provider);
+                        self.core
+                            .set_provider_enabled(&id, host.enabled && definition.enabled);
+                    }
+                    Err(error) => {
+                        warn!(
+                            provider_id = %id,
+                            %error,
+                            "Could not reload remote custom ACP provider after SSH host edit"
+                        );
+                    }
+                }
             }
         }
         Ok(host)
     }
 
     pub(crate) async fn ssh_host_delete(&self, host_id: &str) -> Result<()> {
+        let _write = self.provider_config_write.lock().await;
         let _route = self.ssh_routing.write().await;
         let mut providers = self.ssh_providers.lock().await;
         self.ensure_host_idle(host_id).await?;
@@ -426,19 +576,60 @@ impl AppState {
         if let Some(old) = providers.remove(host_id) {
             self.core.registry().unregister(&old.agy.id());
             self.core.registry().unregister(&old.codex.id());
+            self.core.registry().unregister(&old.opencode.id());
             self.core.registry().unregister(&old.pi.id());
             old.shutdown().await;
+        }
+        drop(providers);
+
+        // Unregister and shut down any remote custom ACP providers bound to the removed host,
+        // keeping their saved configuration definitions so users can rebind or delete them.
+        let prefix = format!("ssh:{host_id}:acp:");
+        let removed_custom: Vec<(String, Arc<GenericAcpProvider>)> = {
+            let mut custom_map = self.custom_acp_providers.lock().await;
+            let keys: Vec<String> = custom_map
+                .keys()
+                .filter(|id| id.starts_with(&prefix))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|id| custom_map.remove(&id).map(|provider| (id, provider)))
+                .collect()
+        };
+        for (id, provider) in removed_custom {
+            self.core.hibernate_idle_provider_sessions(&id).await?;
+            self.core.registry().unregister(&id);
+            provider.shutdown_pool().await;
         }
         Ok(())
     }
 
     async fn ensure_host_idle(&self, id: &str) -> Result<()> {
-        for kind in ["agy", "codex", "pi"] {
+        for kind in ["agy", "codex", "opencode", "pi"] {
             if self
                 .core
                 .has_live_provider_tasks(&format!("ssh:{id}:{kind}"))
                 .await?
             {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "此 SSH 主机仍有活跃会话，请先结束会话后再编辑连接或移除主机。",
+                ));
+            }
+        }
+        let definitions = self
+            .core
+            .store()
+            .custom_acp_providers()
+            .list()
+            .await
+            .map_err(ssh_store_error)?;
+        for definition in definitions
+            .into_iter()
+            .filter(|def| def.ssh_host_id.as_deref() == Some(id))
+        {
+            let provider_id = custom_acp_registered_id(&definition);
+            if self.core.has_live_provider_tasks(&provider_id).await? {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
                     "此 SSH 主机仍有活跃会话，请先结束会话后再编辑连接或移除主机。",
@@ -452,7 +643,7 @@ impl AppState {
     pub(crate) async fn provider_config_get(&self, provider_id: &str) -> Result<ProviderConfig> {
         let id = normalize_provider_id(provider_id)?;
         let mut config = load_provider_config(self.core.store(), id).await?;
-        if let Some(slug) = id.strip_prefix("acp:")
+        if let Some((host_opt, slug)) = parse_custom_acp_provider_id(id)
             && let Some(definition) = self
                 .core
                 .store()
@@ -460,6 +651,7 @@ impl AppState {
                 .get(slug)
                 .await
                 .map_err(ssh_store_error)?
+            && definition.ssh_host_id.as_deref() == host_opt
         {
             config.enabled = definition.enabled;
             config.process_mode = definition.process_mode;
@@ -470,7 +662,9 @@ impl AppState {
     /// Updates the selected CLI while keeping its SSH routing stable.
     pub(crate) async fn provider_update(&self, provider_id: &str) -> Result<ProviderUpdateResult> {
         let id = normalize_provider_id(provider_id)?;
-        let _route = if parse_remote_provider_id(id).is_some() {
+        let is_remote = parse_remote_provider_id(id).is_some()
+            || parse_custom_acp_provider_id(id).is_some_and(|(host, _)| host.is_some());
+        let _route = if is_remote {
             Some(self.ssh_routing.try_read().map_err(|_| {
                 BraidError::new(BraidError::CONFLICT, "SSH 主机配置正在修改，请稍候。")
             })?)
@@ -489,15 +683,38 @@ impl AppState {
         let id = normalize_provider_id(provider_id)?;
         let _write = self.provider_config_write.lock().await;
         let sanitized = sanitize_provider_config(config);
-        if let Some(slug) = id.strip_prefix("acp:") {
+        if let Some((host_opt, slug)) = parse_custom_acp_provider_id(id) {
+            let _route = if host_opt.is_some() {
+                Some(self.ssh_routing.read().await)
+            } else {
+                None
+            };
             let definitions = self.core.store().custom_acp_providers();
             let previous = definitions
                 .get(slug)
                 .await
                 .map_err(ssh_store_error)?
+                .filter(|def| def.ssh_host_id.as_deref() == host_opt)
                 .ok_or_else(|| {
                     BraidError::new(BraidError::NOT_FOUND, "自定义 ACP Agent 不存在。")
                 })?;
+            let remote_host = match host_opt {
+                Some(host_id) => Some(
+                    self.core
+                        .store()
+                        .ssh_hosts()
+                        .get(host_id)
+                        .await
+                        .map_err(ssh_store_error)?
+                        .ok_or_else(|| {
+                            BraidError::new(
+                                BraidError::NOT_FOUND,
+                                format!("SSH 主机「{host_id}」不存在。"),
+                            )
+                        })?,
+                ),
+                None => None,
+            };
             let (raw, current) = self.custom_acp_overrides(id).await?;
             let mut updated = sanitized;
             updated.executable = None;
@@ -510,12 +727,14 @@ impl AppState {
                 .apply_custom_acp_config(
                     &definition,
                     Some(&previous),
+                    remote_host.as_ref(),
                     &raw,
                     &current,
                     &updated,
                     false,
                 )
                 .await?;
+            drop(_route);
             drop(_write);
             if reprobe {
                 let _ = self.core.provider_probe(id).await;
@@ -535,6 +754,11 @@ impl AppState {
             },
             RemoteCodex {
                 provider: Arc<CodexProvider>,
+                ssh: Ssh,
+                host_enabled: bool,
+            },
+            RemoteOpenCode {
+                provider: Arc<OpenCodeProvider>,
                 ssh: Ssh,
                 host_enabled: bool,
             },
@@ -569,11 +793,12 @@ impl AppState {
                         entry.host.clone(),
                         Arc::clone(&entry.agy),
                         Arc::clone(&entry.codex),
+                        Arc::clone(&entry.opencode),
                         Arc::clone(&entry.pi),
                     )
                 })
             };
-            if let Some((host, agy, codex, pi)) = remote_entry {
+            if let Some((host, agy, codex, opencode, pi)) = remote_entry {
                 let ssh = remote_ssh_for_agent(&host, kind, &sanitized)?;
                 match kind {
                     RemoteProviderKind::Agy => LiveTarget::RemoteAgy {
@@ -583,6 +808,11 @@ impl AppState {
                     },
                     RemoteProviderKind::Codex => LiveTarget::RemoteCodex {
                         provider: codex,
+                        ssh,
+                        host_enabled: host.enabled,
+                    },
+                    RemoteProviderKind::OpenCode => LiveTarget::RemoteOpenCode {
+                        provider: opencode,
                         ssh,
                         host_enabled: host.enabled,
                     },
@@ -646,6 +876,7 @@ impl AppState {
         let effective_enabled = match &target {
             LiveTarget::RemoteAgy { host_enabled, .. }
             | LiveTarget::RemoteCodex { host_enabled, .. }
+            | LiveTarget::RemoteOpenCode { host_enabled, .. }
             | LiveTarget::RemotePi { host_enabled, .. } => *host_enabled && sanitized.enabled,
             _ => sanitized.enabled,
         };
@@ -746,6 +977,22 @@ impl AppState {
                         "Applied updated provider_configs to remote CodexProvider"
                     );
                 }
+                LiveTarget::RemoteOpenCode { provider, ssh, .. } => {
+                    let (opencode_cfg, pool_mode) =
+                        to_remote_opencode_settings(&sanitized, ssh.clone());
+                    provider.flavor().set_config(opencode_cfg);
+                    provider.set_process_mode(pool_mode);
+                    self.core
+                        .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
+                    info!(
+                        provider_id = id,
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to remote OpenCodeProvider"
+                    );
+                }
                 LiveTarget::RemotePi { provider, ssh, .. } => {
                     provider.set_config(to_remote_pi_settings(&sanitized, ssh.clone()));
                     self.core
@@ -814,6 +1061,15 @@ impl AppState {
                         }
                     }
                 }
+                LiveTarget::RemoteOpenCode { provider, .. } => {
+                    match self.core.has_live_provider_tasks(id).await {
+                        Ok(false) => provider.shutdown_pool().await,
+                        Ok(true) => {}
+                        Err(err) => {
+                            warn!(provider_id = id, error = %err, "Could not check whether remote OpenCode provider pool is idle")
+                        }
+                    }
+                }
                 LiveTarget::RemotePi { provider, .. } => {
                     match self.core.has_live_provider_tasks(id).await {
                         Ok(false) => provider.shutdown_all().await,
@@ -846,8 +1102,26 @@ impl AppState {
         config: CustomAcpProviderConfig,
     ) -> Result<CustomAcpProviderConfig> {
         let definition = validate_custom_acp_config(config)?;
-        let id = format!("acp:{}", definition.id);
+        let id = custom_acp_registered_id(&definition);
         let write = self.provider_config_write.lock().await;
+        let route = self.ssh_routing.read().await;
+        let remote_host = match definition.ssh_host_id.as_deref() {
+            Some(host_id) => Some(
+                self.core
+                    .store()
+                    .ssh_hosts()
+                    .get(host_id)
+                    .await
+                    .map_err(ssh_store_error)?
+                    .ok_or_else(|| {
+                        BraidError::new(
+                            BraidError::NOT_FOUND,
+                            format!("指定的 SSH 主机「{host_id}」不存在，请先添加 SSH 主机。"),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
         let previous = self
             .core
             .store()
@@ -855,23 +1129,30 @@ impl AppState {
             .get(&definition.id)
             .await
             .map_err(ssh_store_error)?;
-        let (raw, current) = self.custom_acp_overrides(&id).await?;
+        let overrides_source = previous
+            .as_ref()
+            .map(custom_acp_registered_id)
+            .unwrap_or_else(|| id.clone());
+        let (raw, current) = self.custom_acp_overrides(&overrides_source).await?;
         let updated = ProviderConfig {
             enabled: definition.enabled,
             process_mode: definition.process_mode,
             ..current.clone()
         };
-        self.apply_custom_acp_config(
-            &definition,
-            previous.as_ref(),
-            &raw,
-            &current,
-            &updated,
-            true,
-        )
-        .await?;
+        let should_probe = self
+            .apply_custom_acp_config(
+                &definition,
+                previous.as_ref(),
+                remote_host.as_ref(),
+                &raw,
+                &current,
+                &updated,
+                true,
+            )
+            .await?;
+        drop(route);
         drop(write);
-        if definition.enabled {
+        if should_probe {
             let _ = self.core.provider_probe(&id).await;
         }
         Ok(definition)
@@ -893,30 +1174,64 @@ impl AppState {
     }
 
     // Called with provider_config_write held across the database and runtime update.
+    #[allow(clippy::too_many_arguments)]
     async fn apply_custom_acp_config(
         &self,
         definition: &CustomAcpProviderConfig,
         previous: Option<&CustomAcpProviderConfig>,
+        remote_host: Option<&SshHostConfig>,
         raw: &Value,
         current: &ProviderConfig,
         updated: &ProviderConfig,
         reload_idle_pool: bool,
     ) -> Result<bool> {
-        let id = format!("acp:{}", definition.id);
+        let id = custom_acp_registered_id(definition);
+        let old_id = previous.map(custom_acp_registered_id);
+        let host_changed = old_id.as_deref().is_some_and(|prev_id| prev_id != id);
+        let remote_ssh = match remote_host {
+            Some(host) => Some(Ssh::new(host.clone()).map_err(map_ssh_error)?),
+            None => None,
+        };
+        let host_enabled = remote_host.is_none_or(|host| host.enabled);
+        let effective_enabled = host_enabled && definition.enabled;
+
         let desired = custom_acp_launch(definition, updated);
-        let config = GenericAcpConfig::try_from(desired.clone())?;
-        let launch_changed = previous.is_none_or(|old| {
-            let old = custom_acp_launch(old, current);
-            old.command != desired.command
-                || old.args != desired.args
-                || old.env != desired.env
-                || old.process_mode != desired.process_mode
-        });
+        let config = build_generic_acp_config(definition, updated, remote_ssh)?;
+        let launch_changed = host_changed
+            || previous.is_none_or(|old| {
+                let old = custom_acp_launch(old, current);
+                old.command != desired.command
+                    || old.args != desired.args
+                    || old.env != desired.env
+                    || old.process_mode != desired.process_mode
+                    || old.ssh_host_id != desired.ssh_host_id
+            });
         let name_changed = previous.is_some_and(|old| old.display_name != definition.display_name);
         let was_enabled = self.core.is_provider_enabled(&id);
-        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
+
+        // Lock replacement slots in sorted order when migrating across provider IDs.
+        let (_lock_a, _lock_b) = if let Some(prev_id) = old_id.as_deref().filter(|p| *p != id) {
+            if prev_id < id.as_str() {
+                let a = self.core.registry().lock_for_replacement(prev_id).await;
+                let b = self.core.registry().lock_for_replacement(&id).await;
+                (a, Some(b))
+            } else {
+                let a = self.core.registry().lock_for_replacement(&id).await;
+                let b = self.core.registry().lock_for_replacement(prev_id).await;
+                (a, Some(b))
+            }
+        } else {
+            (self.core.registry().lock_for_replacement(&id).await, None)
+        };
+
         self.ensure_custom_acp_writable()?;
-        let replace_pool = if previous.is_some() && (launch_changed || reload_idle_pool) {
+        if let Some(prev_id) = old_id.as_deref().filter(|p| *p != id) {
+            self.prepare_custom_acp_replacement(prev_id, Some("修改运行位置"))
+                .await?;
+        }
+        let replace_pool = if host_changed {
+            true
+        } else if previous.is_some() && (launch_changed || reload_idle_pool) {
             self.prepare_custom_acp_replacement(&id, launch_changed.then_some("修改启动配置"))
                 .await?
         } else {
@@ -937,6 +1252,12 @@ impl AppState {
             .map_err(ssh_store_error)?;
 
         let mut providers = self.custom_acp_providers.lock().await;
+        if let Some(prev_id) = old_id.as_deref().filter(|p| *p != id) {
+            if let Some(old) = providers.remove(prev_id) {
+                old.shutdown_pool().await;
+            }
+            self.core.registry().unregister(prev_id);
+        }
         if replace_pool || !providers.contains_key(&id) {
             if let Some(old) = providers.remove(&id) {
                 old.shutdown_pool().await;
@@ -953,29 +1274,29 @@ impl AppState {
             self.core.register_provider(provider.clone());
             providers.insert(id.clone(), provider);
         }
-        self.core.set_provider_enabled(&id, definition.enabled);
+        self.core.set_provider_enabled(&id, effective_enabled);
         self.core.notify_limits_changed();
-        Ok(definition.enabled && (replace_pool || name_changed || !was_enabled))
+        Ok(effective_enabled && (replace_pool || name_changed || !was_enabled))
     }
 
     /// Removes a custom adapter after checking that its tasks and pool can be disconnected.
     pub(crate) async fn custom_acp_provider_delete(&self, slug: &str) -> Result<()> {
         let slug = validate_custom_acp_id(slug)?;
-        let id = format!("acp:{slug}");
         let _write = self.provider_config_write.lock().await;
-        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
+        let _route = self.ssh_routing.read().await;
         self.ensure_custom_acp_writable()?;
-        if self
+        let Some(existing) = self
             .core
             .store()
             .custom_acp_providers()
             .get(slug)
             .await
             .map_err(ssh_store_error)?
-            .is_none()
-        {
+        else {
             return Ok(());
-        }
+        };
+        let id = custom_acp_registered_id(&existing);
+        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
         self.prepare_custom_acp_replacement(&id, Some("删除该自定义 Agent"))
             .await?;
         self.core
@@ -1054,7 +1375,7 @@ impl AppState {
         let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
         let mut custom_acp_summary = Vec::new();
         for definition in self.custom_acp_provider_list().await? {
-            let id = format!("acp:{}", definition.id);
+            let id = custom_acp_registered_id(&definition);
             let overrides = load_provider_config(self.core.store(), &id).await?;
             let env_keys: std::collections::BTreeSet<_> = definition
                 .env
@@ -1062,11 +1383,14 @@ impl AppState {
                 .chain(&overrides.env)
                 .map(|entry| &entry.key)
                 .collect();
-            custom_acp_summary.push(json!({
-                "id": id,
-                "command": definition.command,
-                "envKeys": env_keys,
-            }));
+            let mut entry = serde_json::Map::new();
+            entry.insert("id".into(), json!(id));
+            if let Some(host_id) = &definition.ssh_host_id {
+                entry.insert("sshHostId".into(), json!(host_id));
+            }
+            entry.insert("command".into(), json!(definition.command));
+            entry.insert("envKeys".into(), json!(env_keys));
+            custom_acp_summary.push(Value::Object(entry));
         }
 
         let log_files = list_log_filenames(&logs_dir);
@@ -1083,7 +1407,7 @@ impl AppState {
             "settings": settings,
             "workspaceCount": workspaces.len(),
             "taskCount": tasks.len(),
-            "providers": providers.iter().filter(|p| !p.id.starts_with("acp:")).map(|p| json!({
+            "providers": providers.iter().filter(|p| parse_custom_acp_provider_id(&p.id).is_none()).map(|p| json!({
                 "id": p.id,
                 "displayName": p.display_name,
                 "status": p.status,
@@ -1197,11 +1521,13 @@ impl AppState {
                     for provider in providers.values() {
                         let agy = Arc::clone(&provider.agy);
                         let codex = Arc::clone(&provider.codex);
+                        let opencode = Arc::clone(&provider.opencode);
                         let pi = Arc::clone(&provider.pi);
                         drains.spawn(async move {
                             tokio::join!(
                                 agy.shutdown_pool(),
                                 codex.shutdown_pool(),
+                                opencode.shutdown_pool(),
                                 pi.shutdown_all()
                             );
                         });
@@ -1232,6 +1558,18 @@ fn custom_acp_launch(
     effective.args.extend(overrides.extra_args.iter().cloned());
     effective.env.extend(overrides.env.iter().cloned());
     effective
+}
+
+fn build_generic_acp_config(
+    definition: &CustomAcpProviderConfig,
+    overrides: &ProviderConfig,
+    remote_ssh: Option<Ssh>,
+) -> Result<GenericAcpConfig> {
+    let config = GenericAcpConfig::try_from(custom_acp_launch(definition, overrides))?;
+    Ok(match remote_ssh {
+        Some(ssh) => config.with_ssh(ssh),
+        None => config,
+    })
 }
 
 fn ssh_store_error(error: braid_store::StoreError) -> BraidError {
@@ -1312,6 +1650,15 @@ pub(crate) fn to_remote_codex_settings(
 ) -> (CodexConfig, CodexProcessMode) {
     let (codex, mode) = to_codex_settings(config);
     (codex.with_ssh(ssh), mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into remote [`OpenCodeConfig`] and [`ProcessMode`].
+pub(crate) fn to_remote_opencode_settings(
+    config: &ProviderConfig,
+    ssh: Ssh,
+) -> (OpenCodeConfig, ProcessMode) {
+    let (opencode, mode) = to_opencode_settings(config);
+    (opencode.with_ssh(ssh), mode)
 }
 
 /// Converts persisted [`ProviderConfig`] into remote [`PiConfig`].
@@ -1561,6 +1908,7 @@ mod tests {
             env: vec![],
             process_mode: ProviderProcessMode::Shared,
             enabled: true,
+            ssh_host_id: None,
         }
     }
 
@@ -2783,6 +3131,283 @@ mod tests {
             restarted.opencode_provider.pool().config().process_mode,
             ProcessMode::PerTask
         );
+        restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_opencode_and_remote_custom_acp_lifecycle_host_sync_and_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        // 1. Saving a remote custom ACP referencing an unknown SSH host is rejected cleanly.
+        let mut hermes = CustomAcpProviderConfig {
+            id: "hermes".into(),
+            display_name: "Hermes".into(),
+            command: "/home/dev/.local/bin/hermes".into(),
+            args: vec!["acp".into()],
+            env: vec![ProviderEnvEntry {
+                key: "HERMES_SECRET_KEY".into(),
+                value: "super-secret-value-wp85".into(),
+            }],
+            process_mode: ProviderProcessMode::Shared,
+            enabled: true,
+            ssh_host_id: Some("ubuntu-dev".into()),
+        };
+        let err = state
+            .custom_acp_provider_save(hermes.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, BraidError::NOT_FOUND);
+        assert!(err.message.contains("ubuntu-dev"));
+
+        // 2. Add SSH host with opencodeCommand -> registers ssh:ubuntu-dev:opencode automatically.
+        let mut host: SshHostConfig = serde_json::from_value(json!({
+            "id": "ubuntu-dev",
+            "name": "Ubuntu Dev",
+            "host": "ubuntu-dev.invalid",
+            "port": 2222,
+            "opencodeCommand": "/home/dev/.local/bin/opencode"
+        }))
+        .unwrap();
+        state.ssh_host_save(host.clone()).await.unwrap();
+
+        let oc_id = "ssh:ubuntu-dev:opencode";
+        assert!(state.core().is_provider_enabled(oc_id));
+        assert_eq!(
+            state.core().registry().get(oc_id).unwrap().display_name(),
+            "OpenCode · Ubuntu Dev"
+        );
+
+        // Hot-reload remote OpenCode config (processMode, executable override, extraArgs, disabledModels).
+        let oc_saved = state
+            .provider_config_set(
+                oc_id,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(" /opt/opencode/bin/opencode ".into()),
+                    extra_args: vec!["--log-level".into(), "warn".into()],
+                    env: vec![ProviderEnvEntry {
+                        key: "OC_REMOTE_ENV".into(),
+                        value: "remote-oc-secret-val".into(),
+                    }],
+                    enabled: true,
+                    disabled_models: vec!["opencode/big-pickle".into()],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            oc_saved.executable.as_deref(),
+            Some("/opt/opencode/bin/opencode")
+        );
+        {
+            let map = state.ssh_providers.lock().await;
+            let remote = map.get("ubuntu-dev").unwrap();
+            assert_eq!(
+                remote.opencode.pool().config().process_mode,
+                ProcessMode::PerTask
+            );
+            let oc_cfg = remote.opencode.flavor().config();
+            assert_eq!(oc_cfg.ssh_program(), Some("/opt/opencode/bin/opencode"));
+            assert_eq!(oc_cfg.extra_args, vec!["--log-level", "warn"]);
+        }
+
+        // 3. Save remote custom ACP bound to ubuntu-dev -> registers as ssh:ubuntu-dev:acp:hermes.
+        let hermes_id = "ssh:ubuntu-dev:acp:hermes";
+        state
+            .custom_acp_provider_save(hermes.clone())
+            .await
+            .unwrap();
+        assert!(state.core().registry().get(hermes_id).is_ok());
+        assert!(state.core().is_provider_enabled(hermes_id));
+        assert_eq!(
+            state
+                .core()
+                .registry()
+                .get(hermes_id)
+                .unwrap()
+                .display_name(),
+            "Hermes"
+        );
+
+        // provider_config_set on ssh:ubuntu-dev:acp:hermes persists disabledModels & processMode.
+        let hermes_overrides = state
+            .provider_config_set(
+                hermes_id,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    enabled: true,
+                    disabled_models: vec!["hermes-slow".into()],
+                    ..ProviderConfig::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(hermes_overrides.disabled_models, vec!["hermes-slow"]);
+        assert_eq!(
+            state
+                .provider_config_get(hermes_id)
+                .await
+                .unwrap()
+                .disabled_models,
+            vec!["hermes-slow"]
+        );
+
+        // 4. Toggling parent SSH host OFF disables both remote opencode and remote custom ACP;
+        //    toggling ON restores both.
+        host.enabled = false;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(!state.core().is_provider_enabled(oc_id));
+        assert!(!state.core().is_provider_enabled(hermes_id));
+
+        host.enabled = true;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(state.core().is_provider_enabled(oc_id));
+        assert!(state.core().is_provider_enabled(hermes_id));
+
+        // 5. Editing parent SSH host connection hot-reloads remote custom ACP instance.
+        let before_ptr = state.custom_acp_providers.lock().await[hermes_id].clone();
+        host.port = Some(2200);
+        state.ssh_host_save(host.clone()).await.unwrap();
+        let after_ptr = state.custom_acp_providers.lock().await[hermes_id].clone();
+        assert!(!Arc::ptr_eq(&before_ptr, &after_ptr));
+        assert!(state.core().is_provider_enabled(hermes_id));
+
+        // 6. Sanitized diagnostics export includes ssh:ubuntu-dev:acp:hermes + sshHostId
+        //    and NEVER leaks env values.
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains("super-secret-value-wp85"));
+        assert!(!exported.contains("remote-oc-secret-val"));
+        let diag: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        let custom_entries = diag["customAcpProviders"].as_array().unwrap();
+        assert!(custom_entries.iter().any(|entry| {
+            entry["id"] == hermes_id
+                && entry["sshHostId"] == "ubuntu-dev"
+                && entry["envKeys"] == json!(["HERMES_SECRET_KEY"])
+        }));
+        // Custom ACP provider is not duplicated in top-level built-in providers array.
+        assert!(
+            !diag["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == hermes_id)
+        );
+
+        // 7. Persists cleanly across restart (`AppState::initialize`).
+        state.run_shutdown().await;
+        let restarted = AppState::initialize(store.clone()).await.unwrap();
+        assert!(restarted.core().registry().get(oc_id).is_ok());
+        assert!(restarted.core().is_provider_enabled(oc_id));
+        assert!(restarted.core().registry().get(hermes_id).is_ok());
+        assert!(restarted.core().is_provider_enabled(hermes_id));
+        assert_eq!(
+            restarted
+                .provider_config_get(hermes_id)
+                .await
+                .unwrap()
+                .disabled_models,
+            vec!["hermes-slow"]
+        );
+
+        // 8. Active task protection blocks ssh_host_delete and custom_acp_provider_delete
+        //    while a running task exists on ssh:ubuntu-dev:acp:hermes.
+        let remote_ws = braid_protocol::Workspace {
+            id: "ws-remote-hermes".into(),
+            name: "Remote Repo".into(),
+            path: "/home/dev/repo".into(),
+            is_git: true,
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+            ssh_host_id: Some("ubuntu-dev".into()),
+            pinned: false,
+            archived: false,
+            created_at: 1,
+        };
+        store.workspaces().insert(&remote_ws).await.unwrap();
+        let live_task = braid_protocol::Task {
+            id: "task-live-hermes".into(),
+            workspace_id: remote_ws.id.clone(),
+            title: "Running Hermes".into(),
+            provider: hermes_id.into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: braid_protocol::TaskStatus::Running,
+            unread: false,
+            cwd: "/home/dev/repo".into(),
+            worktree: None,
+            parent: None,
+            provider_session_id: None,
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 1,
+            last_event_seq: 0,
+        };
+        store.tasks().insert(&live_task).await.unwrap();
+
+        let del_host_err = restarted.ssh_host_delete("ubuntu-dev").await.unwrap_err();
+        assert_eq!(del_host_err.code, BraidError::CONFLICT);
+        let del_acp_err = restarted
+            .custom_acp_provider_delete("hermes")
+            .await
+            .unwrap_err();
+        assert_eq!(del_acp_err.code, BraidError::CONFLICT);
+
+        // Finish task -> ssh_host_delete succeeds and unregisters both ssh:ubuntu-dev:opencode
+        // and ssh:ubuntu-dev:acp:hermes while preserving the saved custom ACP definition.
+        store
+            .tasks()
+            .update_runtime(
+                &live_task.id,
+                braid_store::TaskRuntimePatch {
+                    status: Some(braid_protocol::TaskStatus::Idle),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        restarted.ssh_host_delete("ubuntu-dev").await.unwrap();
+        assert!(restarted.core().registry().get(oc_id).is_err());
+        assert!(restarted.core().registry().get(hermes_id).is_err());
+        assert!(
+            !restarted
+                .custom_acp_providers
+                .lock()
+                .await
+                .contains_key(hermes_id)
+        );
+        // Saved config definition remains visible so user can rebind or delete it.
+        let remaining = restarted.custom_acp_provider_list().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "hermes");
+
+        // Deleting the orphaned remote custom ACP config succeeds cleanly.
+        hermes.ssh_host_id = Some("ubuntu-dev".into());
+        restarted
+            .custom_acp_provider_delete(&hermes.id)
+            .await
+            .unwrap();
+        assert!(
+            restarted
+                .custom_acp_provider_list()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
         restarted.run_shutdown().await;
     }
 }

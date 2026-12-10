@@ -23,6 +23,7 @@ struct Config {
     spawn_grandchild: bool,
     minimal: bool,
     auth_required: bool,
+    require_posix_cwd: bool,
     tag: String,
 }
 
@@ -34,6 +35,7 @@ impl Config {
         let mut spawn_grandchild = false;
         let mut minimal = false;
         let mut auth_required = false;
+        let mut require_posix_cwd = false;
         let mut tag = "default".to_string();
         let mut i = 1;
         while i < args.len() {
@@ -48,6 +50,7 @@ impl Config {
                 "--spawn-grandchild" => spawn_grandchild = true,
                 "--minimal" => minimal = true,
                 "--auth-required" => auth_required = true,
+                "--require-posix-cwd" => require_posix_cwd = true,
                 "--tag" => {
                     if let Some(val) = args.get(i + 1) {
                         tag = val.clone();
@@ -64,6 +67,7 @@ impl Config {
             spawn_grandchild,
             minimal,
             auth_required,
+            require_posix_cwd,
             tag,
         }
     }
@@ -172,7 +176,38 @@ impl AgentState {
     }
 }
 
+fn run_fake_ssh() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(remote_cmd) = args.last() else {
+        eprintln!("fake_ssh: missing remote command");
+        return 255;
+    };
+    let shell = std::env::var("BRAID_ACP_FAKE_SSH_SH").unwrap_or_else(|_| "/bin/sh".into());
+    let home = std::env::var("BRAID_ACP_FAKE_SSH_HOME").unwrap_or_else(|_| "/tmp".into());
+    let mut cmd = Command::new(shell);
+    cmd.args(["-c", remote_cmd])
+        .env("HOME", home)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    match cmd.status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("fake_ssh: failed to spawn shell: {err}");
+            255
+        }
+    }
+}
+
 fn main() {
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_os_string()))
+        .is_some_and(|stem| stem == "fake_ssh")
+    {
+        std::process::exit(run_fake_ssh());
+    }
+
     let config = Config::from_args();
     let pid = std::process::id();
 
@@ -300,6 +335,19 @@ fn main() {
                     .and_then(Value::as_str)
                     .unwrap_or(".")
                     .to_string();
+                if state.config.require_posix_cwd && !cwd.starts_with('/') {
+                    if let Some(id) = id {
+                        state.send_json(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": {
+                                "code": -32602,
+                                "message": format!("Expected POSIX absolute cwd, got: {cwd}")
+                            }
+                        }));
+                    }
+                    continue;
+                }
                 let seq = state.next_session_seq.fetch_add(1, Ordering::SeqCst);
                 let session_id = format!("fake-sess-{}-{seq}", state.pid);
                 state.sessions.lock().unwrap().insert(
@@ -1037,9 +1085,15 @@ fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_t
                 &session_id,
                 json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}}),
             );
+            let extra_reply = if let Ok(var_name) = std::env::var("BRAID_ACP_ECHO_ENV") {
+                let val = std::env::var(&var_name).unwrap_or_else(|_| "unset".into());
+                format!(",cwd={cwd},env={val}")
+            } else {
+                String::new()
+            };
             state.send_update(
                 &session_id,
-                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("reply(model={model},mode={mode},thought={thought_level},pid={})", state.pid)}}),
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("reply(model={model},mode={mode},thought={thought_level},pid={}{extra_reply})", state.pid)}}),
             );
             state.send_update(
                 &session_id,

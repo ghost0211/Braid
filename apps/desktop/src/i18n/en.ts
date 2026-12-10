@@ -588,7 +588,7 @@ export const en: Record<MessageKey, string> = {
   // Settings: Custom ACP
   "settings.customAcp.heading": "Custom ACP Agents",
   "settings.customAcp.subtitleBefore":
-    "Connect any local ACP-compatible CLI such as ",
+    "Connect any local or SSH remote ACP-compatible CLI such as ",
   "settings.customAcp.subtitleMiddle": " or ",
   "settings.customAcp.subtitleAfter": ". Sign in using the CLI directly.",
   "settings.customAcp.add": "Add Custom Agent",
@@ -601,7 +601,15 @@ export const en: Record<MessageKey, string> = {
   "settings.customAcp.editTitle": "Edit Custom ACP Agent",
   "settings.customAcp.addTitle": "Add Custom ACP Agent",
   "settings.customAcp.dialogDesc":
-    "Configure an ACP command that communicates over stdio.",
+    "Configure an ACP command that communicates over stdio, locally or on any configured SSH host.",
+  "settings.customAcp.targetHost": "Target Host",
+  "settings.customAcp.hostLocal": "Local machine",
+  "settings.customAcp.hostLocalBadge": "Local",
+  "settings.customAcp.hostRemoteOption": "SSH · {name} ({host})",
+  "settings.customAcp.hostRemoteBadge": "SSH · {name}",
+  "settings.customAcp.hostMissingOption": "SSH · {id} (host removed)",
+  "settings.customAcp.hostMissingHint":
+    'Bound SSH host "{id}" was removed. Edit to rebind a target host or delete this agent.',
   "settings.customAcp.displayName": "Display Name",
   "settings.customAcp.displayNamePlaceholder": "e.g. Antigravity ACP",
   "settings.customAcp.displayNameError":
@@ -612,8 +620,12 @@ export const en: Record<MessageKey, string> = {
     "Must start with a lowercase letter or digit, up to 40 chars (a-z, 0-9, _, -).",
   "settings.customAcp.command": "Executable Command",
   "settings.customAcp.commandPlaceholder": "agy or full path to CLI",
+  "settings.customAcp.remoteCommandPlaceholder":
+    "hermes or /home/dev/.local/bin/hermes",
   "settings.customAcp.commandError":
     "Enter a single-line executable command or path.",
+  "settings.customAcp.remoteCommandError":
+    "Remote command must be a safe command name or POSIX absolute path (no .. or control characters).",
   "settings.customAcp.args": "Launch Arguments",
   "settings.customAcp.argsPlaceholder": "acp\nOne argument per line",
   "settings.customAcp.argsError": "Arguments cannot contain null characters.",
@@ -631,12 +643,12 @@ export const en: Record<MessageKey, string> = {
   "settings.customAcp.deletedToast": "Deleted {name}",
   "settings.customAcp.deleteTitle": "Delete Custom Agent",
   "settings.customAcp.deleteDesc":
-    "Delete {name} (acp:{id})? Past tasks will be preserved.",
+    "Delete {name} ({id})? Past tasks will be preserved.",
 
   // Settings: SSH Hosts
   "settings.ssh.heading": "SSH Remote Hosts & Agents",
   "settings.ssh.subtitle":
-    "Connect to Antigravity, Codex, and Pi on Linux or macOS dev machines.",
+    "Connect to Antigravity, Codex, OpenCode, and Pi on Linux or macOS dev machines.",
   "settings.ssh.add": "Add SSH Host",
   "settings.ssh.empty": "No SSH hosts added yet.",
   "settings.ssh.hostCardAria": "{name} SSH host",
@@ -666,6 +678,7 @@ export const en: Record<MessageKey, string> = {
   "settings.ssh.defaultRemoteRoot": "Default Remote Directory",
   "settings.ssh.agyCommand": "Remote agy Command",
   "settings.ssh.codexCommand": "Remote codex Command",
+  "settings.ssh.opencodeCommand": "Remote opencode Command",
   "settings.ssh.piCommand": "Remote pi Command",
   "settings.ssh.savingHost": "Saving…",
   "settings.ssh.saveHost": "Save Host",

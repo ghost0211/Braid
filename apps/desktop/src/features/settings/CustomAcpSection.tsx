@@ -2,14 +2,16 @@ import type {
   CustomAcpProviderConfig,
   ProviderProcessMode,
 } from "@braid/protocol-ts";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Monitor, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
+  Chip,
   Dialog,
   IconButton,
   Input,
+  ProviderDot,
   Switch,
   Textarea,
   toast,
@@ -17,8 +19,14 @@ import {
 import { t, useT } from "../../i18n";
 import { useCustomAcpStore } from "../../stores/custom-acp";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { ProviderCard } from "./ProvidersSection";
-import { providerStatusLabels, useProviderConfigsStore } from "./provider-meta";
+import {
+  customAcpProviderId,
+  isValidRemoteCommand,
+  providerStatusLabels,
+  useProviderConfigsStore,
+} from "./provider-meta";
 
 const slugPattern = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 
@@ -51,9 +59,11 @@ function CustomAcpDialog({
 }) {
   const tr = useT();
   const save = useCustomAcpStore((state) => state.save);
+  const sshHosts = useSshHostsStore((state) => state.hosts);
   const [name, setName] = useState(config?.displayName ?? "");
   const [slug, setSlug] = useState(config?.id ?? "");
   const [manualSlug, setManualSlug] = useState(Boolean(config));
+  const [sshHostId, setSshHostId] = useState(config?.sshHostId ?? "");
   const [command, setCommand] = useState(config?.command ?? "");
   const [args, setArgs] = useState(config?.args.join("\n") ?? "");
   const [env, setEnv] = useState(() =>
@@ -72,9 +82,16 @@ function CustomAcpDialog({
   const [error, setError] = useState("");
 
   const id = slug.trim();
+  const isRemote = sshHostId.trim().length > 0;
+  const hostMissing =
+    isRemote && !sshHosts.some((host) => host.id === sshHostId);
+  const previewId = customAcpProviderId(id || "<slug>", sshHostId || null);
   const nameInvalid = !name.trim() || [...name.trim()].length > 60;
   const slugInvalid = !slugPattern.test(id);
-  const commandInvalid = !command.trim() || /[\r\n\0]/.test(command);
+  const commandBlankOrMultiline = !command.trim() || /[\r\n\0]/.test(command);
+  const remoteCommandInvalid =
+    isRemote && !commandBlankOrMultiline && !isValidRemoteCommand(command);
+  const commandInvalid = commandBlankOrMultiline || remoteCommandInvalid;
   const argsInvalid = args.includes("\0");
   const envInvalid = env.some(
     ({ key, value }) => /[=\r\n\0]/.test(key) || value.includes("\0"),
@@ -95,7 +112,7 @@ function CustomAcpDialog({
       return;
     setSaving(true);
     try {
-      const saved = await save({
+      const payload: CustomAcpProviderConfig = {
         id,
         displayName: name.trim(),
         command: command.trim(),
@@ -105,10 +122,13 @@ function CustomAcpDialog({
           .map(({ key, value }) => ({ key: key.trim(), value })),
         processMode,
         enabled,
-      });
+        ...(isRemote ? { sshHostId: sshHostId.trim() } : {}),
+      };
+      const saved = await save(payload);
+      const registeredId = customAcpProviderId(saved.id, saved.sshHostId);
       const provider = useProvidersStore
         .getState()
-        .providers.find((item) => item.id === `acp:${saved.id}`);
+        .providers.find((item) => item.id === registeredId);
       const status = saved.enabled
         ? provider && providerStatusLabels[provider.status]
         : tr("status.provider.disabled");
@@ -190,10 +210,6 @@ function CustomAcpDialog({
                     : "custom-acp-id"
                 }
               />
-              <span className="custom-acp-id" id="custom-acp-id">
-                {tr("settings.customAcp.registeredId")}{" "}
-                <code>acp:{id || "<slug>"}</code>
-              </span>
               {submitted && slugInvalid && (
                 <span
                   className="provider-field-error"
@@ -205,6 +221,37 @@ function CustomAcpDialog({
               )}
             </label>
             <label
+              className="ssh-field custom-acp-wide"
+              htmlFor="custom-acp-host"
+            >
+              <span>{tr("settings.customAcp.targetHost")}</span>
+              <select
+                id="custom-acp-host"
+                value={sshHostId}
+                onChange={(event) => setSshHostId(event.target.value)}
+              >
+                <option value="">{tr("settings.customAcp.hostLocal")}</option>
+                {hostMissing && (
+                  <option value={sshHostId}>
+                    {tr("settings.customAcp.hostMissingOption", {
+                      id: sshHostId,
+                    })}
+                  </option>
+                )}
+                {sshHosts.map((host) => (
+                  <option key={host.id} value={host.id}>
+                    {tr("settings.customAcp.hostRemoteOption", {
+                      name: host.name,
+                      host: host.host,
+                    })}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="custom-acp-id custom-acp-wide" id="custom-acp-id">
+              {tr("settings.customAcp.registeredId")} <code>{previewId}</code>
+            </div>
+            <label
               className="provider-field custom-acp-wide"
               htmlFor="custom-acp-command"
             >
@@ -212,7 +259,11 @@ function CustomAcpDialog({
               <Input
                 id="custom-acp-command"
                 value={command}
-                placeholder={tr("settings.customAcp.commandPlaceholder")}
+                placeholder={
+                  isRemote
+                    ? tr("settings.customAcp.remoteCommandPlaceholder")
+                    : tr("settings.customAcp.commandPlaceholder")
+                }
                 spellCheck={false}
                 onChange={(event) => setCommand(event.target.value)}
                 aria-invalid={submitted && commandInvalid}
@@ -228,7 +279,9 @@ function CustomAcpDialog({
                   id="custom-acp-command-error"
                   role="alert"
                 >
-                  {tr("settings.customAcp.commandError")}
+                  {remoteCommandInvalid
+                    ? tr("settings.customAcp.remoteCommandError")
+                    : tr("settings.customAcp.commandError")}
                 </span>
               )}
             </label>
@@ -414,7 +467,7 @@ function DeleteCustomAcpDialog({
         <Dialog.Description>
           {tr("settings.customAcp.deleteDesc", {
             name: config.displayName,
-            id: config.id,
+            id: customAcpProviderId(config.id, config.sshHostId),
           })}
         </Dialog.Description>
         {error && (
@@ -451,17 +504,56 @@ export function CustomAcpSection({
   const items = useCustomAcpStore((state) => state.items);
   const loading = useCustomAcpStore((state) => state.loading);
   const load = useCustomAcpStore((state) => state.load);
+  const sshHosts = useSshHostsStore((state) => state.hosts);
+  const loadSshHosts = useSshHostsStore((state) => state.load);
   const providers = useProvidersStore((state) => state.providers);
   const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
   const loadingModels = useProvidersStore((state) => state.loadingModels);
   const modelsFailed = useProvidersStore((state) => state.modelsFailed);
   const loadModels = useProvidersStore((state) => state.loadModels);
   const configs = useProviderConfigsStore((state) => state.configs);
+  const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
 
   useEffect(() => {
     void load().catch(reportError);
-  }, [load]);
+    if (useSshHostsStore.getState().hosts.length === 0) {
+      void loadSshHosts().catch(reportError);
+    }
+  }, [load, loadSshHosts]);
+
+  useEffect(() => {
+    for (const item of items) {
+      if (!item.sshHostId) continue;
+      const host = sshHosts.find(
+        (candidate) => candidate.id === item.sshHostId,
+      );
+      if (!host?.enabled) continue;
+      const id = customAcpProviderId(item.id, item.sshHostId);
+      const provider = providers.find((candidate) => candidate.id === id);
+      if (
+        provider?.status !== "ready" ||
+        !loadedConfigs[id] ||
+        !configs[id]?.enabled ||
+        modelsByProvider[id] !== undefined ||
+        loadingModels[id] ||
+        modelsFailed[id]
+      ) {
+        continue;
+      }
+      void loadModels(id).catch(() => undefined);
+    }
+  }, [
+    configs,
+    items,
+    loadModels,
+    loadedConfigs,
+    loadingModels,
+    modelsByProvider,
+    modelsFailed,
+    providers,
+    sshHosts,
+  ]);
 
   return (
     <section
@@ -494,7 +586,10 @@ export function CustomAcpSection({
       {items.length > 0 && (
         <div className="provider-card-list">
           {items.map((item) => {
-            const id = `acp:${item.id}`;
+            const id = customAcpProviderId(item.id, item.sshHostId);
+            const sshHost = item.sshHostId
+              ? sshHosts.find((candidate) => candidate.id === item.sshHostId)
+              : undefined;
             const provider = providers.find((candidate) => candidate.id === id);
             const config = configs[id];
             const definition = config
@@ -504,6 +599,87 @@ export function CustomAcpSection({
                   processMode: config.processMode,
                 }
               : item;
+            const locationBadge = item.sshHostId ? (
+              <Chip
+                className="custom-acp-host-badge"
+                data-remote="true"
+                title={
+                  sshHost ? `${sshHost.name} (${sshHost.host})` : item.sshHostId
+                }
+              >
+                <Server size={11} aria-hidden="true" />
+                {sshHost
+                  ? tr("settings.customAcp.hostRemoteBadge", {
+                      name: sshHost.name,
+                    })
+                  : tr("settings.customAcp.hostMissingOption", {
+                      id: item.sshHostId,
+                    })}
+              </Chip>
+            ) : (
+              <Chip className="custom-acp-host-badge" data-remote="false">
+                <Monitor size={11} aria-hidden="true" />
+                {tr("settings.customAcp.hostLocalBadge")}
+              </Chip>
+            );
+            const actions = (
+              <>
+                <Button
+                  onClick={() =>
+                    setDialog({ kind: "edit", config: definition })
+                  }
+                  aria-label={tr("settings.customAcp.editAria", {
+                    name: item.displayName,
+                  })}
+                >
+                  <Pencil size={13} aria-hidden="true" /> {tr("common.edit")}
+                </Button>
+                <IconButton
+                  onClick={() =>
+                    setDialog({ kind: "delete", config: definition })
+                  }
+                  label={tr("settings.customAcp.deleteAria", {
+                    name: item.displayName,
+                  })}
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                </IconButton>
+              </>
+            );
+            if (!provider && item.sshHostId && !sshHost) {
+              return (
+                <article
+                  key={id}
+                  className="provider-card"
+                  data-provider-id={id}
+                  data-status="disabled"
+                  aria-label={tr("settings.providers.cardAria", {
+                    name: item.displayName,
+                  })}
+                >
+                  <div className="provider-card-header">
+                    <div className="provider-card-identity">
+                      <ProviderDot provider={id} muted />
+                      <strong className="provider-card-name">
+                        {item.displayName}
+                      </strong>
+                      <Chip className="provider-id-chip" title={id}>
+                        {id}
+                      </Chip>
+                      {locationBadge}
+                    </div>
+                    <div className="provider-card-actions">{actions}</div>
+                  </div>
+                  <div className="provider-status-hint" data-status="disabled">
+                    <span>
+                      {tr("settings.customAcp.hostMissingHint", {
+                        id: item.sshHostId,
+                      })}
+                    </span>
+                  </div>
+                </article>
+              );
+            }
             if (!provider)
               return (
                 <p className="custom-acp-empty" key={id}>
@@ -522,35 +698,14 @@ export function CustomAcpSection({
                 probing={Boolean(probingIds[id])}
                 onProbe={onProbe}
                 onLoadModels={loadModels}
+                hostEnabled={sshHost ? sshHost.enabled : true}
+                sshHost={sshHost}
                 customAcp={{
                   command: [item.command, ...item.args]
                     .map((arg) => (/\s/.test(arg) ? JSON.stringify(arg) : arg))
                     .join(" "),
-                  actions: (
-                    <>
-                      <Button
-                        onClick={() =>
-                          setDialog({ kind: "edit", config: definition })
-                        }
-                        aria-label={tr("settings.customAcp.editAria", {
-                          name: item.displayName,
-                        })}
-                      >
-                        <Pencil size={13} aria-hidden="true" />{" "}
-                        {tr("common.edit")}
-                      </Button>
-                      <IconButton
-                        onClick={() =>
-                          setDialog({ kind: "delete", config: definition })
-                        }
-                        label={tr("settings.customAcp.deleteAria", {
-                          name: item.displayName,
-                        })}
-                      >
-                        <Trash2 size={14} aria-hidden="true" />
-                      </IconButton>
-                    </>
-                  ),
+                  locationBadge,
+                  actions,
                 }}
               />
             );
