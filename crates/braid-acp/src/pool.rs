@@ -228,30 +228,47 @@ impl TransportHandler for ConnectionDispatcher {
             let map = self.sessions.lock();
             map.get(&parsed.session_id).cloned()
         };
-        let Some(session_arc) = session else {
-            // Capture `available_commands_update` for unregistered sessions: this
-            // serves lightweight command probes and prevents races when an agent
-            // pushes commands immediately after `session/new` before `register_session`.
-            if let Ok(SessionUpdate::AvailableCommandsUpdate(cmd_update)) =
-                SessionUpdate::from_value(&parsed.update)
-            {
+        let session_arc = match session {
+            Some(arc) => arc,
+            None => {
+                // Capture `available_commands_update` for unregistered sessions: this
+                // serves lightweight command probes and prevents races when an agent
+                // pushes commands immediately after `session/new` before `register_session`.
+                let Ok(SessionUpdate::AvailableCommandsUpdate(cmd_update)) =
+                    SessionUpdate::from_value(&parsed.update)
+                else {
+                    debug!(
+                        session_id = %parsed.session_id,
+                        "Received session/update for unregistered session"
+                    );
+                    return;
+                };
                 let commands = map_available_commands(&cmd_update);
-                let mut probe = self.probe_commands.lock();
-                if let Some(waiter) = probe.waiters.remove(&parsed.session_id) {
-                    let _ = waiter.send(commands);
-                } else {
-                    if probe.pending.len() >= 64 {
-                        probe.pending.clear();
+                // Re-check `sessions` under the same lock order as `register_session`
+                // (`sessions` -> `probe_commands`) so an update arriving concurrently with
+                // `register_session` can never be stranded in `probe.pending`.
+                let late_session = {
+                    let sessions = self.sessions.lock();
+                    if let Some(arc) = sessions.get(&parsed.session_id).cloned() {
+                        Some(arc)
+                    } else {
+                        let mut probe = self.probe_commands.lock();
+                        if let Some(waiter) = probe.waiters.remove(&parsed.session_id) {
+                            let _ = waiter.send(commands);
+                        } else {
+                            if probe.pending.len() >= 64 {
+                                probe.pending.clear();
+                            }
+                            probe.pending.insert(parsed.session_id.clone(), commands);
+                        }
+                        None
                     }
-                    probe.pending.insert(parsed.session_id, commands);
-                }
-            } else {
-                debug!(
-                    session_id = %parsed.session_id,
-                    "Received session/update for unregistered session"
-                );
+                };
+                let Some(arc) = late_session else {
+                    return;
+                };
+                arc
             }
-            return;
         };
 
         let mut state = session_arc.lock();
@@ -921,18 +938,14 @@ impl AcpConnection {
             .raw_log()
             .register_session(session_id, raw_log_path);
         let arc = Arc::new(Mutex::new(state));
-        self.dispatcher
-            .sessions
-            .lock()
-            .insert(session_id.to_string(), Arc::clone(&arc));
-
-        // Deliver any `available_commands_update` buffered right after `session/new`.
-        let buffered_commands = self
-            .dispatcher
-            .probe_commands
-            .lock()
-            .pending
-            .remove(session_id);
+        // Hold `sessions` and `probe_commands` in strict lock order (`sessions` -> `probe_commands`)
+        // to make session registration and draining early `available_commands_update` atomic.
+        let buffered_commands = {
+            let mut sessions = self.dispatcher.sessions.lock();
+            let mut probe = self.dispatcher.probe_commands.lock();
+            sessions.insert(session_id.to_string(), Arc::clone(&arc));
+            probe.pending.remove(session_id)
+        };
         if let Some(commands) = buffered_commands {
             let mut guard = arc.lock();
             if let Some(ref callback) = guard.on_commands_available {
