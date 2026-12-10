@@ -2,6 +2,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   CalendarClock,
+  Columns2,
   Home,
   Inbox,
   LayoutGrid,
@@ -38,6 +39,7 @@ import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
 import { useApprovalsStore } from "../stores/approvals";
+import { useCompareStore } from "../stores/compare";
 import {
   clampPanelWidth,
   clampSidebarWidth,
@@ -70,6 +72,16 @@ const FilesPanel = lazy(() =>
 const ScheduleSidebar = lazy(() =>
   import("../features/schedules/ScheduleSidebar").then((m) => ({
     default: m.ScheduleSidebar,
+  })),
+);
+const CompareSidebar = lazy(() =>
+  import("../features/compare/CompareSidebar").then((m) => ({
+    default: m.CompareSidebar,
+  })),
+);
+const CompareView = lazy(() =>
+  import("../features/compare/CompareView").then((m) => ({
+    default: m.CompareView,
   })),
 );
 const ScheduleFormDialog = lazy(() =>
@@ -183,23 +195,51 @@ function RailThemeToggle() {
 function AppIconRail({ narrow }: { narrow: boolean }) {
   const view = useUiStore((state) => state.view);
   const selectedTaskId = useUiStore((state) => state.selectedTaskId);
+  const selectedComparisonId = useUiStore(
+    (state) => state.selectedComparisonId,
+  );
   const setView = useUiStore((state) => state.setView);
+  const openCompare = useUiStore((state) => state.openCompare);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const tasks = useTasksStore((state) => state.tasks);
+  const comparisons = useCompareStore((state) => state.comparisons);
   const pendingCount = useApprovalsStore((state) => state.pending.length);
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
 
   useEffect(() => {
     const disconnect = useApprovalsStore.getState().connect();
-    const unregister = registerCommand({
+    const unregisterInbox = registerCommand({
       id: "approvals.inbox",
       title: "打开审批收件箱",
       keywords: ["approval", "inbox", "permission", "审批"],
       run: () => useApprovalsStore.getState().setInboxOpen(true),
     });
+    const unregisterCompareOpen = registerCommand({
+      id: "compare.open",
+      title: "打开多 Agent 对比",
+      keywords: ["compare", "arena", "diff", "side by side", "对比", "竞技场"],
+      run: () => {
+        const list = useCompareStore.getState().comparisons;
+        const current = useUiStore.getState().selectedComparisonId;
+        const fallback =
+          current ??
+          list.find((item) => item.status === "active")?.id ??
+          list[0]?.id ??
+          null;
+        useUiStore.getState().openCompare(fallback);
+      },
+    });
+    const unregisterCompareNew = registerCommand({
+      id: "compare.new",
+      title: "新建多 Agent 对比",
+      keywords: ["compare", "new", "arena", "新建对比", "多 agent"],
+      run: () => useUiStore.getState().openNewCompare(),
+    });
     return () => {
-      unregister();
+      unregisterCompareNew();
+      unregisterCompareOpen();
+      unregisterInbox();
       disconnect();
     };
   }, []);
@@ -207,6 +247,20 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
   const runningCount = tasks.filter(
     (task) => !task.archived && isTaskRunning(task.status),
   ).length;
+  const tasksById = new Map(tasks.map((task) => [task.id, task]));
+  const activeCompareTasks = comparisons
+    .filter((item) => item.status === "active")
+    .flatMap((item) =>
+      item.entries
+        .map((entry) => tasksById.get(entry.taskId))
+        .filter((task): task is NonNullable<typeof task> => Boolean(task)),
+    );
+  const compareHasApproval = activeCompareTasks.some(
+    (task) => task.status === "awaitingApproval",
+  );
+  const compareHasRunning = activeCompareTasks.some(
+    (task) => task.status === "running" || task.status === "starting",
+  );
   const isChatView = view === "main" || view === "newTask";
 
   return (
@@ -250,6 +304,50 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
                 aria-hidden="true"
               />
             )}
+          </button>
+        </Tooltip>
+
+        <Tooltip
+          content={
+            compareHasApproval
+              ? "对比 · 有待审批候选"
+              : compareHasRunning
+                ? "对比 · 候选中运行"
+                : "多 Agent 对比"
+          }
+          side="right"
+        >
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label="对比"
+            aria-current={view === "compare" ? "page" : undefined}
+            data-active={view === "compare" || undefined}
+            onClick={() => {
+              if (view !== "compare") {
+                const defaultId =
+                  selectedComparisonId ??
+                  comparisons.find((item) => item.status === "active")?.id ??
+                  comparisons[0]?.id ??
+                  null;
+                openCompare(defaultId);
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
+          >
+            <Columns2 size={17} strokeWidth={view === "compare" ? 2.1 : 1.75} />
+            {compareHasApproval ? (
+              <span
+                className="app-rail-dot app-rail-dot--approval"
+                aria-hidden="true"
+              />
+            ) : compareHasRunning ? (
+              <span
+                className="app-rail-dot app-rail-dot--running"
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
         </Tooltip>
 
@@ -426,6 +524,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     const store = useSchedulesStore.getState();
     const disconnect = store.connect();
     void store.load().catch(() => undefined);
+    void useCompareStore
+      .getState()
+      .load()
+      .catch(() => undefined);
     return disconnect;
   }, []);
 
@@ -485,6 +587,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   } = useUiStore();
   const isSettings = view === "settings";
   const isSchedules = view === "schedules";
+  const isCompare = view === "compare";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight =
@@ -510,6 +613,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     view === "main" ||
     view === "newTask" ||
     view === "settings" ||
+    view === "compare" ||
     view === "schedules"
       ? null
       : pageViews[view];
@@ -529,6 +633,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
           <div className="sidebar-frame" style={{ width: sidebar }}>
             {isSettings ? (
               <SettingsNav />
+            ) : isCompare ? (
+              <Suspense fallback={<FeatureLoading />}>
+                <CompareSidebar />
+              </Suspense>
             ) : isSchedules ? (
               <Suspense fallback={<FeatureLoading />}>
                 <ScheduleSidebar />
@@ -541,9 +649,11 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               controls={
                 isSettings
                   ? "braid-settings-nav"
-                  : isSchedules
-                    ? "braid-schedule-sidebar"
-                    : "braid-sidebar"
+                  : isCompare
+                    ? "braid-compare-sidebar"
+                    : isSchedules
+                      ? "braid-schedule-sidebar"
+                      : "braid-sidebar"
               }
               side="left"
               value={sidebar}
@@ -561,9 +671,11 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               aria-label={
                 isSettings
                   ? "收起设置侧栏"
-                  : isSchedules
-                    ? "收起定时任务侧栏"
-                    : "收起任务侧栏"
+                  : isCompare
+                    ? "收起对比侧栏"
+                    : isSchedules
+                      ? "收起定时任务侧栏"
+                      : "收起任务侧栏"
               }
               onClick={toggleSidebar}
             />
@@ -573,6 +685,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
             >
               {isSettings ? (
                 <SettingsNav />
+              ) : isCompare ? (
+                <Suspense fallback={<FeatureLoading />}>
+                  <CompareSidebar />
+                </Suspense>
               ) : isSchedules ? (
                 <Suspense fallback={<FeatureLoading />}>
                   <ScheduleSidebar />
@@ -593,6 +709,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               ) : view === "settings" ? (
                 <div className="feature-page feature-page--settings">
                   <SettingsView navHidden={!showDesktopSidebar} />
+                </div>
+              ) : view === "compare" ? (
+                <div className="feature-page feature-page--compare">
+                  <CompareView />
                 </div>
               ) : view === "schedules" ? (
                 <div className="feature-page feature-page--schedules">

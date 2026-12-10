@@ -157,11 +157,11 @@ impl CompareService {
                 create_base_ref = Some(base.to_owned());
             } else {
                 let branches = git.list_branches(&repo_root).await.map_err(map_git_error)?;
-                if let Some(current) = branches.current.or(branches.detached_head) {
-                    if git.verify_base_ref(&repo_root, &current).await.is_ok() {
-                        resolved_base_branch = Some(current.clone());
-                        create_base_ref = Some(current);
-                    }
+                if let Some(current) = branches.current.or(branches.detached_head)
+                    && git.verify_base_ref(&repo_root, &current).await.is_ok()
+                {
+                    resolved_base_branch = Some(current.clone());
+                    create_base_ref = Some(current);
                 }
             }
         }
@@ -219,15 +219,15 @@ impl CompareService {
 
             match self.sessions.create_task(task_input).await {
                 Ok(task) => {
-                    if input.use_worktree {
-                        if let Some(wt) = &task.worktree {
-                            if resolved_base_branch.is_none() {
-                                resolved_base_branch = Some(wt.base_branch.clone());
-                            }
-                            // Lock subsequent candidates to the exact same commit SHA / base ref.
-                            if create_base_ref.is_none() {
-                                create_base_ref = Some(wt.base_commit.clone());
-                            }
+                    if input.use_worktree
+                        && let Some(wt) = &task.worktree
+                    {
+                        if resolved_base_branch.is_none() {
+                            resolved_base_branch = Some(wt.base_branch.clone());
+                        }
+                        // Lock subsequent candidates to the exact same commit SHA / base ref.
+                        if create_base_ref.is_none() {
+                            create_base_ref = Some(wt.base_commit.clone());
                         }
                     }
                     created_task_ids.push(task.id.clone());
@@ -314,10 +314,10 @@ impl CompareService {
                     .await?;
             }
 
-            if input.cleanup_winner_worktree {
-                if let Err(err) = self.discard_task_worktree(&winner.id).await {
-                    warnings.push(format!("清理胜出者 worktree 失败：{}", err.message));
-                }
+            if input.cleanup_winner_worktree
+                && let Err(err) = self.discard_task_worktree(&winner.id).await
+            {
+                warnings.push(format!("清理胜出者 worktree 失败：{}", err.message));
             }
         }
 
@@ -337,13 +337,13 @@ impl CompareService {
             };
 
             if input.discard_losers {
-                if task_is_active(&loser.status) {
-                    if let Err(err) = self.sessions.force_stop_for_cleanup(&loser.id).await {
-                        warnings.push(format!(
-                            "停止落选候选「{}」失败：{}",
-                            entry.label, err.message
-                        ));
-                    }
+                if task_is_active(&loser.status)
+                    && let Err(err) = self.sessions.force_stop_for_cleanup(&loser.id).await
+                {
+                    warnings.push(format!(
+                        "停止落选候选「{}」失败：{}",
+                        entry.label, err.message
+                    ));
                 }
                 let latest_loser = self
                     .store
@@ -352,13 +352,13 @@ impl CompareService {
                     .await
                     .map_err(map_store_error)?
                     .unwrap_or(loser);
-                if latest_loser.worktree.is_some() {
-                    if let Err(err) = self.discard_task_worktree(&latest_loser.id).await {
-                        warnings.push(format!(
-                            "丢弃落选候选「{}」的 worktree 失败：{}",
-                            entry.label, err.message
-                        ));
-                    }
+                if latest_loser.worktree.is_some()
+                    && let Err(err) = self.discard_task_worktree(&latest_loser.id).await
+                {
+                    warnings.push(format!(
+                        "丢弃落选候选「{}」的 worktree 失败：{}",
+                        entry.label, err.message
+                    ));
                 }
             }
 
@@ -437,10 +437,10 @@ impl CompareService {
                 continue;
             };
 
-            if task_is_active(&task.status) {
-                if let Err(err) = self.sessions.force_stop_for_cleanup(&task.id).await {
-                    warnings.push(format!("停止候选「{}」失败：{}", entry.label, err.message));
-                }
+            if task_is_active(&task.status)
+                && let Err(err) = self.sessions.force_stop_for_cleanup(&task.id).await
+            {
+                warnings.push(format!("停止候选「{}」失败：{}", entry.label, err.message));
             }
 
             let latest = self
@@ -450,13 +450,13 @@ impl CompareService {
                 .await
                 .map_err(map_store_error)?
                 .unwrap_or(task);
-            if latest.worktree.is_some() {
-                if let Err(err) = self.discard_task_worktree(&latest.id).await {
-                    warnings.push(format!(
-                        "丢弃候选「{}」的 worktree 失败：{}",
-                        entry.label, err.message
-                    ));
-                }
+            if latest.worktree.is_some()
+                && let Err(err) = self.discard_task_worktree(&latest.id).await
+            {
+                warnings.push(format!(
+                    "丢弃候选「{}」的 worktree 失败：{}",
+                    entry.label, err.message
+                ));
             }
 
             if input.archive_tasks {

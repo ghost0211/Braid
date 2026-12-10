@@ -3476,10 +3476,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     compareGet: async (comparisonId: ComparisonId) => {
       const cmp = comparisons.get(comparisonId);
       if (!cmp) {
-        throw makeError(
-          "not_found",
-          `Comparison '${comparisonId}' not found`,
-        );
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
       }
       return structuredClone(cmp);
     },
@@ -3516,7 +3513,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           ? candidate.provider.split(":")[1]
           : null;
         if (remoteHostId !== (ws.sshHostId ?? null)) {
-          throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
+          throw makeError(
+            "conflict",
+            "请选择与工作区位于同一主机的可用 Agent。",
+          );
         }
       }
 
@@ -3728,10 +3728,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     ) => {
       const cmp = comparisons.get(comparisonId);
       if (!cmp) {
-        throw makeError(
-          "not_found",
-          `Comparison '${comparisonId}' not found`,
-        );
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
       }
       const taskIds = cmp.entries.map((entry) => entry.taskId);
       comparisons.delete(comparisonId);

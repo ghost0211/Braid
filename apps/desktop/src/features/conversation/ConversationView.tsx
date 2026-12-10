@@ -1838,8 +1838,14 @@ function BackgroundTasks({
   );
 }
 
-/** Virtualized transcript for the selected task. */
-export function ConversationView({ taskId }: { taskId?: string } = {}) {
+/** Virtualized transcript for the selected task (or an explicit `taskId`, optionally in compact layout). */
+export function ConversationView({
+  taskId,
+  compact = false,
+}: {
+  taskId?: string;
+  compact?: boolean;
+} = {}) {
   const task = useTaskForView(taskId);
   const activeTaskId = task?.id;
   const target = useUiStore((state) => state.pendingScrollTarget);
@@ -2266,6 +2272,7 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
       className="conversation-view"
       data-task-id={task.id}
       data-density={conversationDensity}
+      data-compact={compact || undefined}
       data-disconnected={task.status === "disconnected"}
     >
       <div
@@ -2369,12 +2376,14 @@ export function ConversationView({ taskId }: { taskId?: string } = {}) {
           </div>
         )}
       </div>
-      <TurnTimelineRail
-        key={task.id}
-        turns={turns}
-        activeTurnNumber={activeTurn?.turnNumber}
-        onJump={jumpToRow}
-      />
+      {!compact && (
+        <TurnTimelineRail
+          key={task.id}
+          turns={turns}
+          activeTurnNumber={activeTurn?.turnNumber}
+          onJump={jumpToRow}
+        />
+      )}
       {task.status === "disconnected" && (
         <div className="conversation-session-banner">
           会话已休眠，发送消息将自动恢复。

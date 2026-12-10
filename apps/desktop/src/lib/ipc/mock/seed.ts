@@ -1181,7 +1181,7 @@ export function createSeedState(): SeedState {
           title: "已更新 3 个文件并通过 vitest",
           output: {
             terminal: {
-              output: "✓ tests/login.spec.ts (4 tests) 28ms",
+              output: "✓ tests/otp-verify.spec.ts (4 tests) 28ms",
               exitCode: 0,
             },
           },
@@ -1196,7 +1196,7 @@ export function createSeedState(): SeedState {
         event: {
           type: "messageDelta",
           itemId: "cmp-agy-msg-1",
-          text: "### 方案一：独立模块化 OTP 校验\n\n已完成以下改动：\n1. **新增 `src/auth/otp.ts`**：实现 `verifyOtp(challenge, code, now)`，使用定长异或比较避免时序侧信道，并统一校验过期窗口。\n2. **更新 `src/auth/login.ts`**：在密码校验通过且 `user.otpEnabled` 时执行 OTP 校验，失败返回 `invalid_otp`。\n3. **补充 `tests/login.spec.ts`**：覆盖有效验证码、错误码、过期码与未开启 OTP 账号 4 个场景。",
+          text: "### 方案一：独立模块化 OTP 校验\n\n已完成以下改动：\n1. **新增 `src/auth/otp.ts`**：实现 `verifyOtp(challenge, code, now)`，使用定长异或比较避免时序侧信道，并统一校验过期窗口。\n2. **更新 `src/auth/login.ts`**：在密码校验通过且 `user.otpEnabled` 时执行 OTP 校验，失败返回 `invalid_otp`。\n3. **补充 `tests/otp-verify.spec.ts`**：覆盖有效验证码、错误码、过期码与未开启 OTP 账号 4 个场景。",
         },
       },
       {
@@ -1251,8 +1251,8 @@ export function createSeedState(): SeedState {
           type: "toolCallStarted",
           itemId: "cmp-codex-tool-1",
           kind: "execute",
-          title: "pnpm test tests/login.spec.ts",
-          input: { command: "pnpm test tests/login.spec.ts" },
+          title: "pnpm test tests/otp-verify.spec.ts",
+          input: { command: "pnpm test tests/otp-verify.spec.ts" },
           locations: [{ path: "src/auth/login.ts", line: 12 }],
         },
       },
@@ -1265,10 +1265,10 @@ export function createSeedState(): SeedState {
           type: "toolCallUpdated",
           itemId: "cmp-codex-tool-1",
           status: "completed",
-          title: "pnpm test tests/login.spec.ts",
+          title: "pnpm test tests/otp-verify.spec.ts",
           output: {
             terminal: {
-              output: "PASS tests/login.spec.ts (5 passed)",
+              output: "PASS tests/otp-verify.spec.ts (5 passed)",
               exitCode: 0,
             },
           },
@@ -1341,8 +1341,8 @@ export function createSeedState(): SeedState {
     "): boolean {",
     "  if (!challenge || !submitted || challenge.expiresAt <= now) return false;",
     "  if (!/^\\d{6}$/.test(submitted)) return false;",
-    "  const a = Buffer.from(challenge.code, \"utf8\");",
-    "  const b = Buffer.from(submitted, \"utf8\");",
+    '  const a = Buffer.from(challenge.code, "utf8");',
+    '  const b = Buffer.from(submitted, "utf8");',
     "  return a.length === b.length && timingSafeEqual(a, b);",
     "}",
     "",
@@ -1354,7 +1354,7 @@ export function createSeedState(): SeedState {
     "export async function login(req: LoginRequest): Promise<LoginResult> {",
     "  const user = await verifyPassword(req.username, req.password);",
     '  if (!user) return { ok: false, reason: "invalid_credentials" };',
-    "  return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+    '  return { ok: true, userId: user.id, token: "tok_" + user.id };',
     "}",
     "",
   ].join("\n");
@@ -1377,7 +1377,7 @@ export function createSeedState(): SeedState {
     "    }",
     "    failedOtpAttempts.delete(user.id);",
     "  }",
-    "  return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+    '  return { ok: true, userId: user.id, token: "tok_" + user.id };',
     "}",
     "",
   ].join("\n");
@@ -1441,7 +1441,7 @@ export function createSeedState(): SeedState {
           "+    }",
           "+    failedOtpAttempts.delete(user.id);",
           "+  }",
-          "   return { ok: true, userId: user.id, token: `tok_${user.id}` };",
+          '   return { ok: true, userId: user.id, token: "tok_" + user.id };',
           " }",
           "",
         ].join("\n"),

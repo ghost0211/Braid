@@ -16,10 +16,17 @@ export type View =
   | "main"
   | "newTask"
   | "board"
+  | "compare"
   | "schedules"
   | "review"
   | "settings"
   | "onboarding";
+
+/** Optional prefill payload when jumping into CompareLauncher from NewTaskView. */
+export interface CompareDraftPrefill {
+  workspaceId: string | null;
+  prompt: string;
+}
 
 /** Optional prefill or edit payload for the global ScheduleFormDialog. */
 export interface ScheduleDialogInitial {
@@ -206,6 +213,8 @@ interface UiState {
   rightTab: RightTab;
   rightPanelPayload?: RightPanelPayload;
   paletteOpen: boolean;
+  selectedComparisonId: string | null;
+  compareDraftPrefill: CompareDraftPrefill | null;
   selectedScheduleId: string | null;
   scheduleDialogOpen: boolean;
   scheduleDialogInitial: ScheduleDialogInitial | null;
@@ -215,6 +224,10 @@ interface UiState {
   setView: (v: View) => void;
   openSettings: (category?: SettingsSection) => void;
   openNewTask: (workspaceId?: string | null) => void;
+  openCompare: (comparisonId?: string | null) => void;
+  openNewCompare: (prefill?: CompareDraftPrefill | null) => void;
+  selectComparison: (comparisonId: string | null) => void;
+  clearCompareDraftPrefill: () => void;
   openSchedules: (scheduleId?: string | null) => void;
   selectSchedule: (scheduleId: string | null) => void;
   openCreateScheduleDialog: (initial?: ScheduleDialogInitial | null) => void;
@@ -313,6 +326,8 @@ export const useUiStore = create<UiState>((set, get) => {
     rightPanelOpen: false,
     rightTab: "changes",
     paletteOpen: false,
+    selectedComparisonId: null,
+    compareDraftPrefill: null,
     selectedScheduleId: null,
     scheduleDialogOpen: false,
     scheduleDialogInitial: null,
@@ -393,6 +408,35 @@ export const useUiStore = create<UiState>((set, get) => {
           newTaskWorkspaceId: workspaceId,
         }),
       })),
+    openCompare: (comparisonId) =>
+      set((state) => ({
+        view: "compare",
+        selectedComparisonId:
+          comparisonId !== undefined
+            ? comparisonId
+            : state.selectedComparisonId,
+        sidebarMobileOpen: false,
+        ...pushNavSnapshot(state, {
+          view: "compare",
+          selectedTaskId: state.selectedTaskId,
+          newTaskWorkspaceId: state.newTaskWorkspaceId,
+        }),
+      })),
+    openNewCompare: (prefill = null) =>
+      set((state) => ({
+        view: "compare",
+        selectedComparisonId: null,
+        compareDraftPrefill: prefill,
+        sidebarMobileOpen: false,
+        ...pushNavSnapshot(state, {
+          view: "compare",
+          selectedTaskId: state.selectedTaskId,
+          newTaskWorkspaceId: state.newTaskWorkspaceId,
+        }),
+      })),
+    selectComparison: (selectedComparisonId) =>
+      set({ selectedComparisonId, sidebarMobileOpen: false }),
+    clearCompareDraftPrefill: () => set({ compareDraftPrefill: null }),
     openSchedules: (scheduleId = null) =>
       set((state) => ({
         view: "schedules",
