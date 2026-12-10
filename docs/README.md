@@ -1,6 +1,8 @@
-# Braid 文档索引
+# Braid 开发文档索引
 
-Braid：本地桌面多 agent 编排工具，在一个窗口里并行驱动 agy、Codex、Claude Code。
+这是 Braid 的内部开发文档索引。Braid 在本地桌面并行编排 Antigravity（agy）、OpenAI Codex、OpenCode、Pi Agent 与自定义 ACP Agent，支持通过 SSH 运行远端 agy 和 Codex。
+
+[← 返回项目简介（README.md）](../README.md)
 
 | 文档 | 内容 | 读者 |
 |---|---|---|
