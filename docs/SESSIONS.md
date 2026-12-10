@@ -32,7 +32,7 @@
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
-| v0.2.1 | 2（串行） | WP-80、WP-81 | WP-80 已合入 `main`；WP-81 进行中：会话切换滚动落位根治与 SSH 远程项目新建目录（兼容契约 v1.20，零迁移） |
+| v0.2.1 | 2（并行） | WP-81、WP-82 | WP-80 已合入 `main`；WP-81（滚动落位根治 + SSH 新建目录，契约 v1.20）与 WP-82（用量统计与订阅周期报销仪表盘，契约 v1.21）并行开发 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -108,6 +108,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-79 | `d:\proj\Braid-wp79` | `wp/79-product-readme` |
 | WP-80 | `d:\proj\Braid-wp80` | `wp/80-right-panel-overflow-and-locale-signpost` |
 | WP-81 | `d:\proj\Braid-wp81` | `wp/81-conversation-scroll-restore` |
+| WP-82 | `d:\proj\Braid-wp82` | `wp/82-usage-analytics-dashboard` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1784,4 +1785,31 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 补充说明：
 - Part A（滚动与原子重载）：transcript.ts 中对已有条目的任务调用 resetTask 改为离屏拉完所有 taskEvents 分页（校验 generation）后单次原子替换并置 ready=true，期间到达的 live 事件随后自动增量追平；ConversationView 切换 activeTaskId 时取消上一任务 restoreFrameRef/jumpFrame 并重置 lastScrollTopRef=0，禁止在 rAF 前清空 restoreRef，restoreRef/restoreFrameRef/jumpFrame 活跃期间屏蔽 handleScroll，监听 wheel/touchstart/pointerdown/上翻键允许用户即时接管；followingRef===true 时仅真实上滚（delta < -1 && distance > 4）才退出跟随，绝不因内容增长误退出，updateAfterResize 同步刷新 unseenBaseRef，通过 virtualizer.shouldAdjustScrollPositionOnItemSizeChange 在跟随态/恢复期返回 false；恢复贴底与点击回到底部均用 virtualizer.scrollToIndex(rows.length - 1, { align: "end" }) + 两帧 scrollTop = scrollHeight 稳定沉底。
 - Part B（SSH 远程新建目录）：crates/braid-git/src/ssh.rs 新增 Ssh::create_dir(path)，严格拒绝相对路径、/、..、控制字符及 .ssh/.git 受保护段，经 posix_quote 安全执行 mkdir -p 并校验物理路径 $PWD，区分目录已存在/同名文件/权限不足清晰报错；BraidCore::ssh_create_dir → Tauri ssh_create_dir → 前端 api.sshCreateDir（含 mock 内存目录联动）。RemoteWorkspaceDialog 在「浏览目录」旁加「新建目录」（FolderPlus），点击展开内联输入栏（Enter 仅建目录绝不提交外层表单、Esc 收起内联栏），成功后自动切入新目录路径并刷新列表供直接添加项目；中英文词条补齐进 zh-CN.ts / en.ts。
+```
+
+### WP-82 用量统计与订阅周期报销仪表盘（工作区 `d:\proj\Braid-wp82`）
+
+```text
+你负责 Braid 项目的工作包 WP-82（用量统计与订阅周期报销仪表盘：自动汇总各 Agent 与模型用量、自定义配置各订阅计费周期及用量、提供公司报销友好的截图模式与 Markdown/CSV 导出）。
+当前工作区是该工作包专用的 git worktree，分支 wp/82-usage-analytics-dashboard，已基于最新 main（含 WP-80），与 WP-81 并行开发，含兼容追加契约 v1.21（零 SQLite 表结构迁移、零新增外部 npm / Cargo 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-82-usage-analytics-dashboard.md。
+2. 查看关键文件：
+   - 协议与存储：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{ipc.rs, lib.rs, bin/export-types.rs}、crates/braid-store/src/{lib.rs, turns.rs, events.rs, custom_acp.rs}
+   - Core 与日志参考：crates/braid-core/src/{lib.rs, core.rs}、crates/braid-provider-opencode/src/{context.rs, history.rs}、crates/braid-provider-codex/src/types.rs、crates/braid-provider-pi/src/mapper.rs、apps/desktop/src-tauri/src/commands/mod.rs
+   - 前端入口与现有额度：apps/desktop/src/stores/ui.ts、apps/desktop/src/app/AppShell.tsx、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/usage/{ProviderUsageIndicator.tsx, useProviderUsageRefresh.ts, usage.css}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-81 严格保持文件边界隔离：严禁修改 ConversationView.tsx、stores/transcript.ts、crates/braid-git/src/ssh.rs、RemoteWorkspaceDialog.tsx、settings.css、commands/ssh.rs；在共享注册/词典文件（CHANGELOG.md、core.rs、commands/mod.rs、lib/ipc/*、i18n/*）仅在末尾做纯追加。
+- 零 SQLite 迁移（订阅配置参照 custom_acp.rs 存入 settings 表独立 key "usage_subscriptions"）、零新增 npm / Cargo 依赖；严禁修改 capabilities/main.json、tokens.css 与 docs/STATUS.md。
+- 严禁读取或打印任何外部 Agent 凭据文件（auth.json、oauth_creds.json、.env、.ssh/*）；外部日志只读扫描器必须支持显式注入根目录，所有 Rust 测试仅用 tempfile::tempdir() 夹具，不得依赖真实家目录。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-store 聚合与订阅持久化单测、braid-core 周期计算与三类只读日志去重扫描单测、export-types 校验、UsageDashboardView.test.tsx、i18n.test.ts、a11y.test.tsx 及至少 4 张 Edge 验收截图 docs/handoff/assets/wp82-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-82.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 自动三层采集：层 1 聚合 Braid SQLite 的 turns + events（含 turnCompleted/sessionStarted/modelChanged 精准归因每轮 model）+ tasks + workspaces，口径沿用 input 为含缓存总输入；层 2 在 includeExternalLogs=true 时只读扫描 OpenCode opencode.db（SQLITE_OPEN_READ_ONLY + 75ms timeout）、Codex ~/.codex/sessions/**/*.jsonl 与 Pi ~/.pi/agent/sessions/**/*.jsonl，按 session_id（兼容剥离 desktop: 前缀）与 Braid 库精确去重，缺失或畸形文件静默降级；层 3 复用已有 providerUsage 在仪表盘支持一键同步实时官方配额并内联展示到对应订阅卡。
+- 订阅周期与报销体验：支持按月/季/年/周/自定义天数 + 锚定日、费用与币种、多选 Provider（支持 includeRemote 自动含 ssh:* 同类）、可选模型关键词过滤、Token/轮次额度、以及手动补充网页端百分比/Token/备注；按 query 参考时间点自动算出每个订阅各自对应的当期/上期账单窗口。
+- 仪表盘 UI：左侧图标栏增 BarChart3 入口、左下角额度弹窗加跳转链接、命令面板注册 usage.open；顶部提供本月/上月/近 7 天/近 30 天/自定义日期、含外部日志开关、合并 SSH 开关、同步实时额度、添加订阅、复制报销 Markdown 摘要、导出 CSV 与「报销截图模式」（隐藏编辑删除等杂项、展示带周期与可选本地备注的凭证抬头，纯 SVG 每日堆叠趋势图 + 订阅周期卡 + 模型/项目明细表，深浅双主题高对比度）。
 ```
