@@ -233,7 +233,9 @@ export function ProviderCard({
   const hostCommandFallback = remote
     ? remote.kind === "agy"
       ? sshHost?.agyCommand
-      : sshHost?.codexCommand
+      : remote.kind === "pi"
+        ? sshHost?.piCommand
+        : sshHost?.codexCommand
     : null;
   const displayExecutable =
     config.executable ??

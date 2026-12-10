@@ -25,17 +25,17 @@ export const defaultProviderConfig: ProviderConfig = {
   disabledModels: [],
 };
 
-/** Parses `ssh:<host_id>:<agy|codex>` remote provider identifiers. */
+/** Parses `ssh:<host_id>:<agy|codex|pi>` remote provider identifiers. */
 export function parseRemoteProviderId(
   providerId: ProviderId,
-): { hostId: string; kind: "agy" | "codex" } | null {
+): { hostId: string; kind: "agy" | "codex" | "pi" } | null {
   if (!providerId.startsWith("ssh:")) return null;
   const rest = providerId.slice(4);
   const sep = rest.indexOf(":");
   if (sep <= 0) return null;
   const hostId = rest.slice(0, sep);
   const kind = rest.slice(sep + 1);
-  if (kind !== "agy" && kind !== "codex") return null;
+  if (kind !== "agy" && kind !== "codex" && kind !== "pi") return null;
   return { hostId, kind };
 }
 
@@ -170,8 +170,6 @@ export function getProviderLoginCommand(
   provider: ProviderInfo,
   sshHost?: SshHostConfig,
 ): string {
-  const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();
-  if (fromDetail) return fromDetail;
   const remote = parseRemoteProviderId(provider.id);
   if (remote) {
     const target = sshHost
@@ -181,9 +179,13 @@ export function getProviderLoginCommand(
     const remoteCmd =
       remote.kind === "agy"
         ? `${sshHost?.agyCommand ?? "agy"} --login`
-        : `${sshHost?.codexCommand ?? "codex"} login`;
+        : remote.kind === "pi"
+          ? `${sshHost?.piCommand ?? "pi"} auth`
+          : `${sshHost?.codexCommand ?? "codex"} login`;
     return `ssh${portArg} ${target} ${remoteCmd}`;
   }
+  const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();
+  if (fromDetail) return fromDetail;
   return guideFor(provider.id).loginCommand;
 }
 

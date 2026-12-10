@@ -636,7 +636,7 @@ export const en: Record<MessageKey, string> = {
   // Settings: SSH Hosts
   "settings.ssh.heading": "SSH Remote Hosts & Agents",
   "settings.ssh.subtitle":
-    "Connect to Antigravity and Codex on Linux or macOS dev machines.",
+    "Connect to Antigravity, Codex, and Pi on Linux or macOS dev machines.",
   "settings.ssh.add": "Add SSH Host",
   "settings.ssh.empty": "No SSH hosts added yet.",
   "settings.ssh.hostCardAria": "{name} SSH host",
@@ -666,6 +666,7 @@ export const en: Record<MessageKey, string> = {
   "settings.ssh.defaultRemoteRoot": "Default Remote Directory",
   "settings.ssh.agyCommand": "Remote agy Command",
   "settings.ssh.codexCommand": "Remote codex Command",
+  "settings.ssh.piCommand": "Remote pi Command",
   "settings.ssh.savingHost": "Saving…",
   "settings.ssh.saveHost": "Save Host",
   "settings.ssh.removeTitle": "Remove {name}?",

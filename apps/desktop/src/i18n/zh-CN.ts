@@ -605,7 +605,7 @@ export const zhCN = {
   // Settings: SSH Hosts
   "settings.ssh.heading": "SSH 远程主机与 Agent",
   "settings.ssh.subtitle":
-    "连接 Linux 或 macOS 开发机上的 Antigravity 与 Codex。",
+    "连接 Linux 或 macOS 开发机上的 Antigravity、Codex 与 Pi。",
   "settings.ssh.add": "添加 SSH 主机",
   "settings.ssh.empty": "尚未添加 SSH 主机。",
   "settings.ssh.hostCardAria": "{name} SSH 主机",
@@ -635,6 +635,7 @@ export const zhCN = {
   "settings.ssh.defaultRemoteRoot": "默认远端目录",
   "settings.ssh.agyCommand": "远端 agy 命令",
   "settings.ssh.codexCommand": "远端 codex 命令",
+  "settings.ssh.piCommand": "远端 pi 命令",
   "settings.ssh.savingHost": "正在保存…",
   "settings.ssh.saveHost": "保存主机",
   "settings.ssh.removeTitle": "移除 {name}？",

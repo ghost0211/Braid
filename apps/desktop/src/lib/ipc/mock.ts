@@ -748,6 +748,69 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const speed = sanitizeSpeed(options?.speed);
   const seed = createSeedState();
 
+  const remotePiTemplate: ProviderInfo = {
+    id: "pi",
+    displayName: "Pi",
+    status: "ready",
+    version: "1.8.0",
+    executable: "pi",
+    capabilities: {
+      loadSession: true,
+      setModel: true,
+      setMode: true,
+      images: true,
+      slashCommands: true,
+      plan: true,
+      usage: false,
+    },
+    statusDetail: null,
+  };
+  seed.modelsByProvider.pi ??= [
+    {
+      id: "agy-router/codex/gpt-6-luna",
+      displayName: "GPT-6 Luna",
+      efforts: ["low", "medium", "high", "xHigh", "max"],
+      isDefault: true,
+    },
+    {
+      id: "anthropic/claude-sonnet-4",
+      displayName: "Claude Sonnet 4",
+      efforts: ["low", "medium", "high"],
+      isDefault: false,
+    },
+    {
+      id: "local/llama-fast",
+      displayName: "Llama Fast",
+      efforts: [],
+      isDefault: false,
+    },
+  ];
+  seed.modesByProvider.pi ??= [
+    {
+      id: "default",
+      displayName: "Default",
+      description: "Full coding toolset (read, bash, edit, write).",
+    },
+    {
+      id: "read-only",
+      displayName: "Read-only",
+      description: "Read-only inspection tools (read, grep, find, ls).",
+    },
+  ];
+  seed.commandsByProvider.pi ??= [
+    {
+      name: "compact",
+      description: "压缩当前会话上下文",
+      inputHint: null,
+    },
+    {
+      name: "plan",
+      description: "先规划方案再执行",
+      inputHint: "[任务描述]",
+    },
+  ];
+  seed.usageByProvider.pi ??= null;
+
   const seedProviders = new Map<ProviderId, ProviderInfo>(
     seed.providers.map((provider) => [provider.id, structuredClone(provider)]),
   );
@@ -1583,6 +1646,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       host.defaultRemoteRoot,
       host.agyCommand,
       host.codexCommand,
+      host.piCommand ?? null,
       ...host.extraSshArgs,
     ];
     if (
@@ -1600,6 +1664,14 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       );
     }
     if (host.defaultRemoteRoot) remotePath(host.defaultRemoteRoot);
+    for (const cmd of [host.agyCommand, host.codexCommand, host.piCommand]) {
+      if (cmd && !isValidRemoteCommand(cmd)) {
+        throw makeError(
+          "invalid_path",
+          "远端 Agent 命令须为命令名或 POSIX 绝对路径。",
+        );
+      }
+    }
   }
 
   function providerKind(id: string) {
@@ -1608,15 +1680,30 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   function parseRemoteProviderId(
     id: string,
-  ): { hostId: string; kind: "agy" | "codex" } | null {
+  ): { hostId: string; kind: "agy" | "codex" | "pi" } | null {
     if (!id.startsWith("ssh:")) return null;
     const rest = id.slice(4);
     const sep = rest.indexOf(":");
     if (sep <= 0) return null;
     const hostId = rest.slice(0, sep);
     const kind = rest.slice(sep + 1);
-    if (kind !== "agy" && kind !== "codex") return null;
+    if (kind !== "agy" && kind !== "codex" && kind !== "pi") return null;
     return { hostId, kind };
+  }
+
+  function remoteLabelForKind(kind: "agy" | "codex" | "pi"): string {
+    return kind === "agy" ? "Antigravity" : kind === "pi" ? "Pi" : "Codex";
+  }
+
+  function remoteCommandForHost(
+    host: SshHostConfig,
+    kind: "agy" | "codex" | "pi",
+  ): string | null | undefined {
+    return kind === "agy"
+      ? host.agyCommand
+      : kind === "pi"
+        ? host.piCommand
+        : host.codexCommand;
   }
 
   function isValidRemoteCommand(command: string): boolean {
@@ -1662,12 +1749,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   function buildRemoteProviderInfo(
     host: SshHostConfig,
-    kind: "agy" | "codex",
+    kind: "agy" | "codex" | "pi",
   ): ProviderInfo | null {
-    const base = seedProviders.get(kind);
+    const base = kind === "pi" ? remotePiTemplate : seedProviders.get(kind);
     if (!base) return null;
     const id = `ssh:${host.id}:${kind}`;
-    const displayName = `${kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`;
+    const displayName = `${remoteLabelForKind(kind)} · ${host.name}`;
     const cfg = providerConfigs.get(id) ?? defaultProviderConfig();
     if (!host.enabled || !cfg.enabled) {
       return makeDisabledProviderInfo(id, displayName);
@@ -1677,10 +1764,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       id,
       displayName,
       version: installedVersions.get(id) ?? base.version,
-      executable:
-        cfg.executable ??
-        (kind === "agy" ? host.agyCommand : host.codexCommand) ??
-        kind,
+      executable: cfg.executable ?? remoteCommandForHost(host, kind) ?? kind,
       status: "ready",
       statusDetail: null,
     };
@@ -1818,7 +1902,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     sshHostSave: async (host) => {
       validateSshHost(host);
       sshHosts.set(host.id, structuredClone(host));
-      for (const kind of ["agy", "codex"] as const) {
+      for (const kind of ["agy", "codex", "pi"] as const) {
         const provider = buildRemoteProviderInfo(host, kind);
         if (provider) {
           providers.set(provider.id, provider);
@@ -1834,6 +1918,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       sshHosts.delete(hostId);
       providers.delete(`ssh:${hostId}:agy`);
       providers.delete(`ssh:${hostId}:codex`);
+      providers.delete(`ssh:${hostId}:pi`);
     },
     sshHostTest: async (host) => {
       validateSshHost(host);
@@ -1845,6 +1930,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         gitVersion: reachable ? "git version 2.43.0" : null,
         agyVersion: reachable ? "agy 1.5.24" : null,
         codexVersion: reachable ? "codex-cli 0.173.0" : null,
+        piVersion: reachable ? "1.8.0" : null,
         error: reachable
           ? null
           : "SSH 连接失败，请检查主机地址及本机 SSH 配置。",
@@ -1994,9 +2080,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
                   ...existing,
                   executable:
                     providerConfigs.get(providerId)?.executable ??
-                    (remote.kind === "agy"
-                      ? host.agyCommand
-                      : host.codexCommand) ??
+                    remoteCommandForHost(host, remote.kind) ??
                     remote.kind,
                 };
           providers.set(providerId, refreshed);
@@ -2130,7 +2214,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
             const disabled = makeDisabledProviderInfo(
               id,
               existing?.displayName ??
-                `${remote.kind === "agy" ? "Antigravity" : "Codex"} · ${host.name}`,
+                `${remoteLabelForKind(remote.kind)} · ${host.name}`,
             );
             providers.set(id, disabled);
             emitProviderUpdated(disabled);
@@ -2139,7 +2223,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
               ...existing,
               executable:
                 sanitized.executable ??
-                (remote.kind === "agy" ? host.agyCommand : host.codexCommand) ??
+                remoteCommandForHost(host, remote.kind) ??
                 remote.kind,
             };
             providers.set(id, updated);

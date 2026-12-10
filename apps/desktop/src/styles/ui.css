@@ -203,10 +203,12 @@ pre {
   border-radius: 50%;
   background: var(--p-acp);
 }
-.ui-provider-dot[data-provider="agy"] {
+.ui-provider-dot[data-provider="agy"],
+.ui-provider-dot[data-provider$=":agy"] {
   background: var(--p-agy);
 }
-.ui-provider-dot[data-provider="codex"] {
+.ui-provider-dot[data-provider="codex"],
+.ui-provider-dot[data-provider$=":codex"] {
   background: var(--p-codex);
 }
 .ui-provider-dot[data-provider="claude"] {
@@ -215,7 +217,8 @@ pre {
 .ui-provider-dot[data-provider="opencode"] {
   background: var(--p-opencode);
 }
-.ui-provider-dot[data-provider="pi"] {
+.ui-provider-dot[data-provider="pi"],
+.ui-provider-dot[data-provider$=":pi"] {
   background: var(--p-pi);
 }
 .ui-provider-dot[data-provider^="acp:"] {

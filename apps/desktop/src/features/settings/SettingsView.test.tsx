@@ -720,6 +720,7 @@ test("checks enabled local and remote Agents on entry and forces checks on repro
         "codex",
         "ssh:update-host:agy",
         "ssh:update-host:codex",
+        "ssh:update-host:pi",
       ]),
     );
     const local = within(
@@ -1632,3 +1633,127 @@ test("WP-80: locale row shows decorative Globe icon, bilingual signpost in zh-CN
   fireEvent.change(navSearch, { target: { value: "language" } });
   expect(within(nav).getByRole("button", { name: /General/ })).toBeTruthy();
 });
+
+test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edit, Pi version test result, toggle, and model refresh", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  await useSshHostsStore.getState().save({
+    id: "ubuntu-pi-box",
+    name: "Ubuntu 开发机",
+    host: "ubuntu-dev",
+    port: 2222,
+    user: "ubuntu",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/ubuntu/work",
+    agyCommand: null,
+    codexCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  const modelsSpy = vi.spyOn(api, "providerModels");
+  try {
+    renderSettings("providers");
+
+    const hostCard = await screen.findByRole("article", {
+      name: "Ubuntu 开发机 SSH 主机",
+    });
+
+    // All three independent agent cards render inside the SSH host card.
+    const remoteAgyCard = await within(hostCard).findByLabelText(
+      "Antigravity · Ubuntu 开发机 配置卡片",
+    );
+    const remoteCodexCard = await within(hostCard).findByLabelText(
+      "Codex · Ubuntu 开发机 配置卡片",
+    );
+    const remotePiCard = await within(hostCard).findByLabelText(
+      "Pi · Ubuntu 开发机 配置卡片",
+    );
+    expect(remoteAgyCard).toBeTruthy();
+    expect(remoteCodexCard).toBeTruthy();
+    expect(within(remotePiCard).getByText("ssh:pi")).toBeTruthy();
+
+    // Test Connection displays Pi version alongside OS/Home/Git/Antigravity/Codex.
+    fireEvent.click(within(hostCard).getByRole("button", { name: "测试连接" }));
+    const connStatus = await within(hostCard).findByRole("status");
+    expect(within(connStatus).getByText("Pi")).toBeTruthy();
+    expect(within(connStatus).getByText("1.8.0")).toBeTruthy();
+
+    // Editing the host supports configuring piCommand and updates remote Pi login command.
+    fireEvent.click(within(hostCard).getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog");
+    const piCmdInput =
+      within(dialog).getByLabelText<HTMLInputElement>("远端 pi 命令");
+    expect(piCmdInput.placeholder).toBe("pi");
+    fireEvent.change(piCmdInput, {
+      target: { value: "/home/ubuntu/.bun/bin/pi" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存主机" }));
+
+    await waitFor(() =>
+      expect(
+        useSshHostsStore
+          .getState()
+          .hosts.find(({ id }) => id === "ubuntu-pi-box")?.piCommand,
+      ).toBe("/home/ubuntu/.bun/bin/pi"),
+    );
+
+    const updatedPiCard = await within(hostCard).findByLabelText(
+      "Pi · Ubuntu 开发机 配置卡片",
+    );
+    expect(
+      within(updatedPiCard).getByText("/home/ubuntu/.bun/bin/pi"),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(updatedPiCard).getByRole("button", {
+        name: "复制 Pi · Ubuntu 开发机 远端登录命令",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "ssh -p 2222 ubuntu@ubuntu-dev /home/ubuntu/.bun/bin/pi auth",
+      ),
+    );
+
+    // Refreshing models on remote Pi invokes providerModels(id, true) and shows Pi models.
+    const refreshModelsBtn = within(updatedPiCard).getByRole("button", {
+      name: "更新 Pi · Ubuntu 开发机 模型列表",
+    });
+    fireEvent.click(refreshModelsBtn);
+    await waitFor(() =>
+      expect(modelsSpy).toHaveBeenCalledWith("ssh:ubuntu-pi-box:pi", true),
+    );
+    const modelsToggle = await within(updatedPiCard).findByRole("button", {
+      name: /可用模型（已启用 3 \/ 共 3）/,
+    });
+    fireEvent.click(modelsToggle);
+    expect(await within(updatedPiCard).findByText("GPT-6 Luna")).toBeTruthy();
+
+    // Independent enable switch disables only remote Pi without disabling Antigravity or Codex.
+    const piToggle = within(updatedPiCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 Pi · Ubuntu 开发机" },
+    );
+    await waitFor(() => expect(piToggle.disabled).toBe(false));
+    fireEvent.click(piToggle);
+    await waitFor(async () => {
+      expect(piToggle.getAttribute("aria-checked")).toBe("false");
+      expect(
+        (await api.providerConfigGet("ssh:ubuntu-pi-box:pi")).enabled,
+      ).toBe(false);
+    });
+    expect(updatedPiCard.getAttribute("data-status")).toBe("disabled");
+    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
+    expect(remoteCodexCard.getAttribute("data-status")).toBe("ready");
+  } finally {
+    dismissToasts();
+    cleanup();
+    await useSshHostsStore.getState().remove("ubuntu-pi-box");
+  }
+}, 15_000);
