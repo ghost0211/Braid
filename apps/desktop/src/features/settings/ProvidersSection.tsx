@@ -19,7 +19,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
@@ -35,6 +35,7 @@ import {
 import { isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
+import { CustomAcpSection } from "./CustomAcpSection";
 import {
   copyTextToClipboard,
   defaultProviderConfig,
@@ -48,7 +49,6 @@ import {
   setMockProviderStatus,
   useProviderConfigsStore,
 } from "./provider-meta";
-
 import { SshHostsSection } from "./SshHostsSection";
 
 const mockStatusChoices: readonly {
@@ -129,6 +129,7 @@ export interface ProviderCardProps {
   sshHost?: SshHostConfig;
   /** Visual variant for nested remote agent cards inside an SSH host group. */
   nested?: boolean;
+  customAcp?: { command: string; actions: ReactNode };
 }
 
 export function ProviderCard({
@@ -142,6 +143,7 @@ export function ProviderCard({
   hostEnabled = true,
   sshHost,
   nested = false,
+  customAcp,
 }: ProviderCardProps) {
   const config = useProviderConfigsStore(
     (state) => state.configs[provider.id] ?? defaultProviderConfig,
@@ -472,18 +474,21 @@ export function ProviderCard({
             />
             {probing ? "检测中…" : "重新检测"}
           </Button>
-          <Button
-            disabled={!effectiveEnabled || updating}
-            onClick={() => {
-              void handleCopyLogin();
-            }}
-            aria-label={
-              isRemote ? `复制 ${name} 远端登录命令` : `复制 ${name} 登录命令`
-            }
-          >
-            <Copy size={13} aria-hidden="true" />
-            {isRemote ? "远端登录命令" : "复制登录命令"}
-          </Button>
+          {!customAcp && (
+            <Button
+              disabled={!effectiveEnabled || updating}
+              onClick={() => {
+                void handleCopyLogin();
+              }}
+              aria-label={
+                isRemote ? `复制 ${name} 远端登录命令` : `复制 ${name} 登录命令`
+              }
+            >
+              <Copy size={13} aria-hidden="true" />
+              {isRemote ? "远端登录命令" : "复制登录命令"}
+            </Button>
+          )}
+          {customAcp?.actions}
         </div>
       </div>
 
@@ -527,10 +532,15 @@ export function ProviderCard({
           </dd>
         </div>
         <div className="provider-meta-item provider-meta-item--wide">
-          <dt>{isRemote ? "远端命令路径" : "可执行路径"}</dt>
-          <dd className="settings-mono-path" title={displayExecutable}>
-            {displayExecutable}
-            {config.executable && (
+          <dt>
+            {customAcp ? "启动命令" : isRemote ? "远端命令路径" : "可执行路径"}
+          </dt>
+          <dd
+            className="settings-mono-path"
+            title={customAcp?.command ?? displayExecutable}
+          >
+            {customAcp?.command ?? displayExecutable}
+            {!customAcp && config.executable && (
               <Chip className="provider-override-chip">已覆盖</Chip>
             )}
           </dd>
@@ -540,13 +550,13 @@ export function ProviderCard({
       {statusHint && (
         <div className="provider-status-hint" data-status={effectiveStatus}>
           <span>{statusHint}</span>
-          {effectiveStatus === "notLoggedIn" && (
+          {effectiveStatus === "notLoggedIn" && !customAcp && (
             <code className="provider-login-cmd">{loginCommand}</code>
           )}
         </div>
       )}
 
-      {isMockApi && effectiveEnabled && (
+      {isMockApi && effectiveEnabled && !customAcp && (
         <div className="provider-mock-bar">
           <span className="provider-mock-label">Mock 状态模拟</span>
           <div className="provider-mock-choices">
@@ -698,29 +708,31 @@ export function ProviderCard({
         )}
       </div>
 
-      <div className="provider-config-footer">
-        <button
-          type="button"
-          className="provider-config-toggle"
-          aria-expanded={expanded}
-          disabled={updating}
-          onClick={() => setExpanded((prev) => !prev)}
-        >
-          {expanded ? (
-            <ChevronDown size={14} aria-hidden="true" />
-          ) : (
-            <ChevronRight size={14} aria-hidden="true" />
-          )}
-          <span>启动配置与进程模式</span>
-        </button>
-        <span className="provider-config-note">
-          {isMockApi
-            ? "写入 provider_configs.config_json（Mock 本地暂存）"
-            : "持久化到 SQLite provider_configs.config_json，保存后作用于后续检测与会话"}
-        </span>
-      </div>
+      {!customAcp && (
+        <div className="provider-config-footer">
+          <button
+            type="button"
+            className="provider-config-toggle"
+            aria-expanded={expanded}
+            disabled={updating}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
+            <span>启动配置与进程模式</span>
+          </button>
+          <span className="provider-config-note">
+            {isMockApi
+              ? "写入 provider_configs.config_json（Mock 本地暂存）"
+              : "持久化到 SQLite provider_configs.config_json，保存后作用于后续检测与会话"}
+          </span>
+        </div>
+      )}
 
-      {expanded && (
+      {!customAcp && expanded && (
         <fieldset
           className="provider-config-form"
           disabled={updating}
@@ -900,7 +912,9 @@ export function ProviderCard({
 /** Providers management section with live probe, status display, and per-provider config. */
 export function ProvidersSection() {
   const allProviders = useProvidersStore((state) => state.providers);
-  const providers = allProviders.filter(({ id }) => !id.startsWith("ssh:"));
+  const providers = allProviders.filter(
+    ({ id }) => !id.startsWith("ssh:") && !id.startsWith("acp:"),
+  );
   const configs = useProviderConfigsStore((state) => state.configs);
   const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
   const hosts = useSshHostsStore((state) => state.hosts);
@@ -949,7 +963,10 @@ export function ProvidersSection() {
   useEffect(() => {
     void checkAllUpdates(
       enabledProviders
-        .filter(({ status }) => status !== "notInstalled")
+        .filter(
+          ({ id, status }) =>
+            !id.startsWith("acp:") && status !== "notInstalled",
+        )
         .map(({ id }) => id),
     );
   }, [checkAllUpdates, enabledProviders]);
@@ -958,6 +975,7 @@ export function ProvidersSection() {
     for (const provider of allProviders) {
       if (
         provider.id.startsWith("ssh:") ||
+        (provider.id.startsWith("acp:") && provider.status !== "ready") ||
         !configs[provider.id]?.enabled ||
         modelsByProvider[provider.id] !== undefined ||
         loadingModels[provider.id] ||
@@ -989,7 +1007,9 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      void useProvidersStore.getState().checkUpdate(providerId, true);
+      if (!providerId.startsWith("acp:")) {
+        void useProvidersStore.getState().checkUpdate(providerId, true);
+      }
       await loadModels(providerId, true).catch(() => undefined);
       toast(
         `${result.displayName || result.id} 检测完成：${providerStatusLabels[result.status]}`,
@@ -1064,6 +1084,7 @@ export function ProvidersSection() {
           ))}
         </div>
       )}
+      <CustomAcpSection onProbe={handleProbe} probingIds={probingIds} />
       <SshHostsSection onProbe={handleProbe} probingIds={probingIds} />
     </section>
   );

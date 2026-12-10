@@ -236,4 +236,11 @@ export interface BraidApi {
   onNotification(callback: (payload: Notification) => void): Unsubscribe;
   onScheduleUpdated(callback: (payload: ScheduledTask) => void): Unsubscribe;
   onScheduleDeleted(callback: (payload: string) => void): Unsubscribe;
+  customAcpProviderList(): Promise<
+    import("@braid/protocol-ts").CustomAcpProviderConfig[]
+  >;
+  customAcpProviderSave(
+    config: import("@braid/protocol-ts").CustomAcpProviderConfig,
+  ): Promise<import("@braid/protocol-ts").CustomAcpProviderConfig>;
+  customAcpProviderDelete(id: string): Promise<void>;
 }

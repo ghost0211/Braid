@@ -159,6 +159,10 @@ test("File Exit requests app exit and the close button requests window close", a
   renderTitlebar();
 
   openMenu("文件");
+  expect(
+    await screen.findByRole("menuitem", { name: /新建聊天/ }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: /^设置/ })).toBeNull();
   fireEvent.click(await screen.findByRole("menuitem", { name: "退出" }));
   expect(appExit).toHaveBeenCalledTimes(1);
   expect(mockState.close).not.toHaveBeenCalled();

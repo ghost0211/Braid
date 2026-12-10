@@ -537,13 +537,6 @@ export function Titlebar() {
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
-        onSelect={() => setView("settings")}
-      >
-        <span>设置</span>
-        <MenuShortcut>Ctrl+,</MenuShortcut>
-      </DropdownMenu.Item>
-      <DropdownMenu.Item
-        className="ui-menu-item"
         onSelect={() => void checkForUpdates({ openDialog: true })}
       >
         <span>检查更新…</span>

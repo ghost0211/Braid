@@ -8,15 +8,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use braid_acp::{AcpPoolConfig, ProcessMode};
+use braid_acp::{
+    AcpPoolConfig, GenericAcpConfig, GenericAcpProvider, ProcessMode, generic_acp_provider,
+    validate_custom_acp_config, validate_custom_acp_id,
+};
 use braid_core::BraidCore;
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::Provider;
 use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
-    DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
-    ProviderUpdateResult, SshHostConfig,
+    CustomAcpProviderConfig, DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig,
+    ProviderEnvEntry, ProviderProcessMode, ProviderUpdateResult, SshHostConfig,
 };
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
@@ -35,7 +38,7 @@ use braid_provider_pi::{
 };
 use braid_pty::PtyManager;
 use braid_store::Store;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 use tracing::{info, warn};
 
@@ -56,6 +59,7 @@ pub(crate) struct AppState {
     provider_config_write: Mutex<()>,
     ssh_routing: RwLock<()>,
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
+    custom_acp_providers: Mutex<HashMap<String, Arc<GenericAcpProvider>>>,
     pty: PtyManager,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
@@ -260,6 +264,26 @@ impl AppState {
             }
         }
 
+        let mut custom_acp_providers = HashMap::new();
+        for definition in store
+            .custom_acp_providers()
+            .list()
+            .await
+            .map_err(ssh_store_error)?
+        {
+            let id = format!("acp:{}", definition.id);
+            let overrides = load_provider_config(&store, &id).await?;
+            match custom_acp_launch(&definition, &overrides).try_into() {
+                Ok(config) => {
+                    let provider = Arc::new(generic_acp_provider(config));
+                    core.register_provider(provider.clone());
+                    core.set_provider_enabled(&id, definition.enabled);
+                    custom_acp_providers.insert(id, provider);
+                }
+                Err(_) => warn!("Could not register an invalid saved custom ACP configuration"),
+            }
+        }
+
         match core.recover_interrupted_tasks().await {
             Ok(recovered) if !recovered.is_empty() => {
                 info!(
@@ -291,6 +315,7 @@ impl AppState {
             provider_config_write: Mutex::new(()),
             ssh_routing: RwLock::new(()),
             ssh_providers: Mutex::new(ssh_providers),
+            custom_acp_providers: Mutex::new(custom_acp_providers),
             pty: PtyManager::new(),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
@@ -382,7 +407,20 @@ impl AppState {
     /// Reads persisted per-provider configuration (`provider_configs.config_json`).
     pub(crate) async fn provider_config_get(&self, provider_id: &str) -> Result<ProviderConfig> {
         let id = normalize_provider_id(provider_id)?;
-        load_provider_config(self.core.store(), id).await
+        let mut config = load_provider_config(self.core.store(), id).await?;
+        if let Some(slug) = id.strip_prefix("acp:")
+            && let Some(definition) = self
+                .core
+                .store()
+                .custom_acp_providers()
+                .get(slug)
+                .await
+                .map_err(ssh_store_error)?
+        {
+            config.enabled = definition.enabled;
+            config.process_mode = definition.process_mode;
+        }
+        Ok(config)
     }
 
     /// Updates the selected CLI while keeping its SSH routing stable.
@@ -407,6 +445,39 @@ impl AppState {
         let id = normalize_provider_id(provider_id)?;
         let _write = self.provider_config_write.lock().await;
         let sanitized = sanitize_provider_config(config);
+        if let Some(slug) = id.strip_prefix("acp:") {
+            let definitions = self.core.store().custom_acp_providers();
+            let previous = definitions
+                .get(slug)
+                .await
+                .map_err(ssh_store_error)?
+                .ok_or_else(|| {
+                    BraidError::new(BraidError::NOT_FOUND, "自定义 ACP Agent 不存在。")
+                })?;
+            let (raw, current) = self.custom_acp_overrides(id).await?;
+            let mut updated = sanitized;
+            updated.executable = None;
+            let definition = CustomAcpProviderConfig {
+                enabled: updated.enabled,
+                process_mode: updated.process_mode,
+                ..previous.clone()
+            };
+            let reprobe = self
+                .apply_custom_acp_config(
+                    &definition,
+                    Some(&previous),
+                    &raw,
+                    &current,
+                    &updated,
+                    false,
+                )
+                .await?;
+            drop(_write);
+            if reprobe {
+                let _ = self.core.provider_probe(id).await;
+            }
+            return Ok(updated);
+        }
 
         enum LiveTarget {
             LocalAgy,
@@ -682,6 +753,193 @@ impl AppState {
         Ok(sanitized)
     }
 
+    /// Lists custom ACP definitions in settings order.
+    pub(crate) async fn custom_acp_provider_list(&self) -> Result<Vec<CustomAcpProviderConfig>> {
+        self.core
+            .store()
+            .custom_acp_providers()
+            .list()
+            .await
+            .map_err(ssh_store_error)
+    }
+
+    /// Saves and applies a custom ACP definition, then probes the enabled adapter.
+    pub(crate) async fn custom_acp_provider_save(
+        &self,
+        config: CustomAcpProviderConfig,
+    ) -> Result<CustomAcpProviderConfig> {
+        let definition = validate_custom_acp_config(config)?;
+        let id = format!("acp:{}", definition.id);
+        let write = self.provider_config_write.lock().await;
+        let previous = self
+            .core
+            .store()
+            .custom_acp_providers()
+            .get(&definition.id)
+            .await
+            .map_err(ssh_store_error)?;
+        let (raw, current) = self.custom_acp_overrides(&id).await?;
+        let updated = ProviderConfig {
+            enabled: definition.enabled,
+            process_mode: definition.process_mode,
+            ..current.clone()
+        };
+        self.apply_custom_acp_config(
+            &definition,
+            previous.as_ref(),
+            &raw,
+            &current,
+            &updated,
+            true,
+        )
+        .await?;
+        drop(write);
+        if definition.enabled {
+            let _ = self.core.provider_probe(&id).await;
+        }
+        Ok(definition)
+    }
+
+    async fn custom_acp_overrides(&self, id: &str) -> Result<(Value, ProviderConfig)> {
+        let raw = self
+            .core
+            .store()
+            .provider_configs()
+            .get(id)
+            .await
+            .map_err(ssh_store_error)?
+            .unwrap_or_default();
+        let config = serde_json::from_value::<ProviderConfig>(raw.clone())
+            .map(sanitize_provider_config)
+            .unwrap_or_default();
+        Ok((raw, config))
+    }
+
+    // Called with provider_config_write held across the database and runtime update.
+    async fn apply_custom_acp_config(
+        &self,
+        definition: &CustomAcpProviderConfig,
+        previous: Option<&CustomAcpProviderConfig>,
+        raw: &Value,
+        current: &ProviderConfig,
+        updated: &ProviderConfig,
+        reload_idle_pool: bool,
+    ) -> Result<bool> {
+        let id = format!("acp:{}", definition.id);
+        let desired = custom_acp_launch(definition, updated);
+        let config = GenericAcpConfig::try_from(desired.clone())?;
+        let launch_changed = previous.is_none_or(|old| {
+            let old = custom_acp_launch(old, current);
+            old.command != desired.command
+                || old.args != desired.args
+                || old.env != desired.env
+                || old.process_mode != desired.process_mode
+        });
+        let name_changed = previous.is_some_and(|old| old.display_name != definition.display_name);
+        let was_enabled = self.core.is_provider_enabled(&id);
+        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
+        self.ensure_custom_acp_writable()?;
+        let replace_pool = if previous.is_some() && (launch_changed || reload_idle_pool) {
+            self.prepare_custom_acp_replacement(&id, launch_changed.then_some("修改启动配置"))
+                .await?
+        } else {
+            launch_changed
+        };
+
+        let mut value = raw.as_object().cloned().unwrap_or_default();
+        if let Value::Object(fields) = serde_json::to_value(updated)
+            .map_err(|_| BraidError::new(BraidError::INTERNAL, "无法保存 ACP Provider 设置。"))?
+        {
+            value.extend(fields);
+        }
+        self.core
+            .store()
+            .custom_acp_providers()
+            .upsert_with_provider_settings(definition, &Value::Object(value))
+            .await
+            .map_err(ssh_store_error)?;
+
+        let mut providers = self.custom_acp_providers.lock().await;
+        if replace_pool || !providers.contains_key(&id) {
+            if let Some(old) = providers.remove(&id) {
+                old.shutdown_pool().await;
+            }
+            let provider = Arc::new(generic_acp_provider(config));
+            self.core.register_provider(provider.clone());
+            providers.insert(id.clone(), provider);
+        } else if name_changed && let Some(old) = providers.get(&id) {
+            // A display-name edit can keep live sessions and their process pool.
+            let provider = Arc::new(GenericAcpProvider::with_config_and_pool(
+                config,
+                old.pool().clone(),
+            ));
+            self.core.register_provider(provider.clone());
+            providers.insert(id.clone(), provider);
+        }
+        self.core.set_provider_enabled(&id, definition.enabled);
+        self.core.notify_limits_changed();
+        Ok(definition.enabled && (replace_pool || name_changed || !was_enabled))
+    }
+
+    /// Removes a custom adapter after checking that its tasks and pool can be disconnected.
+    pub(crate) async fn custom_acp_provider_delete(&self, slug: &str) -> Result<()> {
+        let slug = validate_custom_acp_id(slug)?;
+        let id = format!("acp:{slug}");
+        let _write = self.provider_config_write.lock().await;
+        let _exclusive = self.core.registry().lock_for_replacement(&id).await;
+        self.ensure_custom_acp_writable()?;
+        if self
+            .core
+            .store()
+            .custom_acp_providers()
+            .get(slug)
+            .await
+            .map_err(ssh_store_error)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        self.prepare_custom_acp_replacement(&id, Some("删除该自定义 Agent"))
+            .await?;
+        self.core
+            .store()
+            .custom_acp_providers()
+            .delete(slug)
+            .await
+            .map_err(ssh_store_error)?;
+        if let Some(provider) = self.custom_acp_providers.lock().await.remove(&id) {
+            provider.shutdown_pool().await;
+        }
+        self.core.registry().unregister(&id);
+        self.core.notify_limits_changed();
+        Ok(())
+    }
+
+    fn ensure_custom_acp_writable(&self) -> Result<()> {
+        if self.shutdown_started.load(Ordering::Acquire) {
+            return Err(BraidError::new(BraidError::CONFLICT, "Braid 正在退出。"));
+        }
+        Ok(())
+    }
+
+    async fn prepare_custom_acp_replacement(
+        &self,
+        id: &str,
+        active_conflict: Option<&str>,
+    ) -> Result<bool> {
+        if self.core.has_active_running_provider_tasks(id).await? {
+            if let Some(action) = active_conflict {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    format!("存在运行中的任务，请先停止后再{action}。"),
+                ));
+            }
+            return Ok(false);
+        }
+        self.core.hibernate_idle_provider_sessions(id).await?;
+        Ok(true)
+    }
+
     /// Returns real platform data, logs, and raw protocol log paths.
     pub(crate) fn diagnostics_paths(&self) -> DiagnosticsPaths {
         let paths = self.core.store().paths();
@@ -717,6 +975,22 @@ impl AppState {
         let codex_cfg = self.provider_config_get(CODEX_PROVIDER_ID).await?;
         let opencode_cfg = self.provider_config_get(OPENCODE_PROVIDER_ID).await?;
         let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
+        let mut custom_acp_summary = Vec::new();
+        for definition in self.custom_acp_provider_list().await? {
+            let id = format!("acp:{}", definition.id);
+            let overrides = load_provider_config(self.core.store(), &id).await?;
+            let env_keys: std::collections::BTreeSet<_> = definition
+                .env
+                .iter()
+                .chain(&overrides.env)
+                .map(|entry| &entry.key)
+                .collect();
+            custom_acp_summary.push(json!({
+                "id": id,
+                "command": definition.command,
+                "envKeys": env_keys,
+            }));
+        }
 
         let log_files = list_log_filenames(&logs_dir);
         let now = SystemTime::now();
@@ -732,7 +1006,7 @@ impl AppState {
             "settings": settings,
             "workspaceCount": workspaces.len(),
             "taskCount": tasks.len(),
-            "providers": providers.iter().map(|p| json!({
+            "providers": providers.iter().filter(|p| !p.id.starts_with("acp:")).map(|p| json!({
                 "id": p.id,
                 "displayName": p.display_name,
                 "status": p.status,
@@ -765,6 +1039,7 @@ impl AppState {
                 "extraArgCount": pi_cfg.extra_args.len(),
                 "envEntryCount": pi_cfg.env.len(),
             },
+            "customAcpProviders": custom_acp_summary,
             "logFiles": log_files,
         });
 
@@ -831,6 +1106,15 @@ impl AppState {
                 self.opencode_provider.shutdown_pool(),
                 self.pi_provider.shutdown_all(),
                 async {
+                    let providers = self.custom_acp_providers.lock().await;
+                    let mut drains = tokio::task::JoinSet::new();
+                    for provider in providers.values() {
+                        let provider = Arc::clone(provider);
+                        drains.spawn(async move { provider.shutdown_pool().await });
+                    }
+                    while drains.join_next().await.is_some() {}
+                },
+                async {
                     let providers = self.ssh_providers.lock().await;
                     let mut drains = tokio::task::JoinSet::new();
                     for provider in providers.values() {
@@ -856,6 +1140,16 @@ impl AppState {
         self.shutdown_completed.store(true, Ordering::Release);
         info!("Braid desktop shutdown complete");
     }
+}
+
+fn custom_acp_launch(
+    definition: &CustomAcpProviderConfig,
+    overrides: &ProviderConfig,
+) -> CustomAcpProviderConfig {
+    let mut effective = definition.clone();
+    effective.args.extend(overrides.extra_args.iter().cloned());
+    effective.env.extend(overrides.env.iter().cloned());
+    effective
 }
 
 fn ssh_store_error(error: braid_store::StoreError) -> BraidError {
@@ -1170,6 +1464,237 @@ mod tests {
     use braid_protocol::{ApprovalPolicy, CreateTaskInput, ProviderStatus};
 
     use super::*;
+
+    fn custom_acp_fixture() -> CustomAcpProviderConfig {
+        CustomAcpProviderConfig {
+            id: "local-test".into(),
+            display_name: "Local Test ACP".into(),
+            command: "braid-wp77-unavailable-test-agent".into(),
+            args: vec!["acp".into()],
+            env: vec![],
+            process_mode: ProviderProcessMode::Shared,
+            enabled: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_acp_hot_reload_broadcasts_and_persists_provider_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+        let mut config = custom_acp_fixture();
+        let id = "acp:local-test";
+        let mut events = state.core.subscribe();
+        state
+            .custom_acp_provider_save(config.clone())
+            .await
+            .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, braid_core::CoreEvent::ProviderUpdated(info)
+            if info.id == id && info.status == ProviderStatus::NotInstalled));
+
+        let old = state.custom_acp_providers.lock().await[id].clone();
+        config.display_name = "Edited ACP".into();
+        config.command.push_str("-updated");
+        state
+            .custom_acp_provider_save(config.clone())
+            .await
+            .unwrap();
+        let updated = state.custom_acp_providers.lock().await[id].clone();
+        assert!(!Arc::ptr_eq(&old, &updated));
+        assert_eq!(old.pool().active_process_count().await, 0);
+        assert_eq!(
+            state.core.registry().get(id).unwrap().display_name(),
+            "Edited ACP"
+        );
+
+        let mut overrides = state.provider_config_get(id).await.unwrap();
+        overrides.enabled = false;
+        overrides.process_mode = ProviderProcessMode::PerTask;
+        overrides.disabled_models = vec!["disabled-model".into()];
+        overrides.extra_args = vec!["--extra-flag".into()];
+        state
+            .provider_config_set(id, overrides.clone())
+            .await
+            .unwrap();
+        config.enabled = false;
+        config.process_mode = ProviderProcessMode::PerTask;
+        assert!(!state.core.is_provider_enabled(id));
+        assert_eq!(
+            state.custom_acp_provider_list().await.unwrap(),
+            [config.clone()]
+        );
+
+        config.display_name = "Persisted ACP".into();
+        state
+            .custom_acp_provider_save(config.clone())
+            .await
+            .unwrap();
+        assert_eq!(state.provider_config_get(id).await.unwrap(), overrides);
+        state.run_shutdown().await;
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert_eq!(
+            restarted.custom_acp_provider_list().await.unwrap(),
+            [config]
+        );
+        assert_eq!(
+            restarted.custom_acp_providers.lock().await[id]
+                .pool()
+                .config()
+                .process_mode,
+            ProcessMode::PerTask
+        );
+        assert_eq!(restarted.provider_config_get(id).await.unwrap(), overrides);
+        assert!(!restarted.core.is_provider_enabled(id));
+        restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_acp_active_tasks_block_removal_and_launch_changes_but_keep_history() {
+        use braid_protocol::{DiffStats, Task, TaskStatus};
+        use braid_store::TaskRuntimePatch;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+        let config = custom_acp_fixture();
+        state
+            .custom_acp_provider_save(config.clone())
+            .await
+            .unwrap();
+        let workspace = state
+            .core
+            .workspace_add(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        let task = Task {
+            id: "custom-acp-history".into(),
+            workspace_id: workspace.id,
+            title: "Custom ACP history".into(),
+            provider: "acp:local-test".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Starting,
+            unread: false,
+            cwd: workspace.path,
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 0,
+            updated_at: 0,
+            last_event_seq: 0,
+            parent: None,
+        };
+        store.tasks().insert(&task).await.unwrap();
+        for status in [
+            TaskStatus::Starting,
+            TaskStatus::Running,
+            TaskStatus::AwaitingApproval,
+        ] {
+            store
+                .tasks()
+                .update_runtime(
+                    &task.id,
+                    TaskRuntimePatch {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let error = state
+                .custom_acp_provider_delete(&config.id)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, BraidError::CONFLICT);
+            let mut changed = config.clone();
+            changed.args.push("--new".into());
+            assert_eq!(
+                state
+                    .custom_acp_provider_save(changed)
+                    .await
+                    .unwrap_err()
+                    .code,
+                BraidError::CONFLICT
+            );
+            assert_eq!(
+                state.custom_acp_provider_list().await.unwrap().as_slice(),
+                std::slice::from_ref(&config)
+            );
+        }
+        let mut renamed = config.clone();
+        renamed.display_name = "Renamed while active".into();
+        state.custom_acp_provider_save(renamed).await.unwrap();
+        store
+            .tasks()
+            .update_runtime(
+                &task.id,
+                TaskRuntimePatch {
+                    status: Some(TaskStatus::Idle),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        state.custom_acp_provider_delete(&config.id).await.unwrap();
+        assert!(state.custom_acp_provider_list().await.unwrap().is_empty());
+        assert!(state.core.registry().get(&task.provider).is_err());
+        assert!(store.tasks().get(&task.id).await.unwrap().is_some());
+        state.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_acp_diagnostics_list_environment_keys_without_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let state = AppState::initialize(store).await.unwrap();
+        for id in [
+            AGY_PROVIDER_ID,
+            CODEX_PROVIDER_ID,
+            OPENCODE_PROVIDER_ID,
+            PI_PROVIDER_ID,
+        ] {
+            state.core.set_provider_enabled(id, false);
+        }
+        let mut config = custom_acp_fixture();
+        config.args.push("--private-launch-argument".into());
+        config.env.push(ProviderEnvEntry {
+            key: "FIXTURE_LOCALE".into(),
+            value: "test-value-from-definition".into(),
+        });
+        state.custom_acp_provider_save(config).await.unwrap();
+        let id = "acp:local-test";
+        let mut overrides = state.provider_config_get(id).await.unwrap();
+        overrides.env.push(ProviderEnvEntry {
+            key: "FIXTURE_COLOR".into(),
+            value: "test-value-from-override".into(),
+        });
+        state.provider_config_set(id, overrides).await.unwrap();
+        let report = fs::read_to_string(state.diagnostics_export().await.unwrap()).unwrap();
+        assert!(!report.contains("test-value-from-"));
+        assert!(!report.contains("--private-launch-argument"));
+        let payload: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(
+            payload["customAcpProviders"],
+            json!([{
+                "id": id,
+                "command": "braid-wp77-unavailable-test-agent",
+                "envKeys": ["FIXTURE_COLOR", "FIXTURE_LOCALE"]
+            }])
+        );
+        state.run_shutdown().await;
+    }
 
     #[cfg(windows)]
     #[tokio::test]

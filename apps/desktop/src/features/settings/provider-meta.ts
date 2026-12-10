@@ -113,6 +113,16 @@ const builtinGuides: Record<string, ProviderGuide> = {
 };
 
 function guideFor(providerId: ProviderId): ProviderGuide {
+  if (providerId.startsWith("acp:")) {
+    return {
+      loginCommand: "",
+      installHint:
+        "请检查自定义 Agent 的可执行命令和 PATH，或在编辑中填写完整路径。",
+      loginHint: "请在终端按该 CLI 的说明完成登录，然后点击重新检测。",
+      defaultExecutable: "",
+      defaultVersion: "",
+    };
+  }
   const remote = parseRemoteProviderId(providerId);
   if (remote) {
     const base = builtinGuides[remote.kind];
@@ -316,6 +326,7 @@ interface ProviderConfigsState {
     providerId: ProviderId,
     patch: Partial<ProviderConfig>,
   ) => Promise<void>;
+  forgetConfig: (providerId: ProviderId) => void;
   resetAll: () => void;
 }
 
@@ -372,6 +383,18 @@ export const useProviderConfigsStore = create<ProviderConfigsState>(
       writeGenerations.clear();
       set({ configs: {}, loaded: {} });
       persistLocalConfigs({});
+    },
+    forgetConfig: (providerId) => {
+      writeGenerations.set(
+        providerId,
+        (writeGenerations.get(providerId) ?? 0) + 1,
+      );
+      set(({ configs, loaded }) => {
+        const { [providerId]: _config, ...nextConfigs } = configs;
+        const { [providerId]: _loaded, ...nextLoaded } = loaded;
+        persistLocalConfigs(nextConfigs);
+        return { configs: nextConfigs, loaded: nextLoaded };
+      });
     },
   }),
 );

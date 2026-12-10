@@ -21,6 +21,8 @@ struct Config {
     no_resume: bool,
     no_load: bool,
     spawn_grandchild: bool,
+    minimal: bool,
+    auth_required: bool,
     tag: String,
 }
 
@@ -30,6 +32,8 @@ impl Config {
         let mut no_resume = false;
         let mut no_load = false;
         let mut spawn_grandchild = false;
+        let mut minimal = false;
+        let mut auth_required = false;
         let mut tag = "default".to_string();
         let mut i = 1;
         while i < args.len() {
@@ -42,6 +46,8 @@ impl Config {
                 "--no-resume" => no_resume = true,
                 "--no-load" => no_load = true,
                 "--spawn-grandchild" => spawn_grandchild = true,
+                "--minimal" => minimal = true,
+                "--auth-required" => auth_required = true,
                 "--tag" => {
                     if let Some(val) = args.get(i + 1) {
                         tag = val.clone();
@@ -56,6 +62,8 @@ impl Config {
             no_resume,
             no_load,
             spawn_grandchild,
+            minimal,
+            auth_required,
             tag,
         }
     }
@@ -230,6 +238,15 @@ fn main() {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
 
         match method_str {
+            "initialize" if state.config.auth_required => {
+                if let Some(id) = id {
+                    state.send_json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32000, "message": "Authentication required"}
+                    }));
+                }
+            }
             "initialize" => {
                 let count = state.init_count.fetch_add(1, Ordering::SeqCst) + 1;
                 let mut session_caps = serde_json::Map::new();
@@ -296,6 +313,16 @@ fn main() {
                     },
                 );
                 if let Some(id) = id {
+                    if state.config.minimal {
+                        state.send_json(&json!({
+                            "jsonrpc": "2.0", "id": id, "result": {"sessionId": session_id}
+                        }));
+                        state.send_update(&session_id, json!({
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [{"name": "plan", "description": "Enter plan mode"}]
+                        }));
+                        continue;
+                    }
                     state.send_json(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
@@ -481,7 +508,7 @@ fn main() {
                     }
                 }));
             }
-            "session/set_model" => {
+            "session/set_model" if !state.config.minimal => {
                 let session_id = params["sessionId"].as_str().unwrap_or("").to_string();
                 let model_id = params["modelId"].as_str().unwrap_or("").to_string();
                 let updated = {
@@ -506,7 +533,7 @@ fn main() {
                     state.send_json(&json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                 }
             }
-            "session/set_mode" => {
+            "session/set_mode" if !state.config.minimal => {
                 let session_id = params["sessionId"].as_str().unwrap_or("").to_string();
                 let mode_id = params["modeId"].as_str().unwrap_or("").to_string();
                 let updated = {

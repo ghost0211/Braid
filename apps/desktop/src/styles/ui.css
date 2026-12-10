@@ -218,6 +218,9 @@ pre {
 .ui-provider-dot[data-provider="pi"] {
   background: var(--p-pi);
 }
+.ui-provider-dot[data-provider^="acp:"] {
+  background: var(--p-acp);
+}
 .ui-provider-dot[data-muted] {
   background: var(--text-tertiary);
 }

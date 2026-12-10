@@ -1533,6 +1533,92 @@
   font-weight: 600;
 }
 
+.custom-acp-section {
+  display: grid;
+  gap: 14px;
+  margin-top: 12px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.custom-acp-section .settings-section-header {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.custom-acp-section .settings-section-header h2 {
+  font-size: 17px;
+}
+
+.custom-acp-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+}
+
+.custom-acp-dialog {
+  width: min(580px, calc(100vw - 32px));
+  padding: 20px;
+}
+
+.custom-acp-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.custom-acp-form textarea {
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.custom-acp-wide {
+  grid-column: 1 / -1;
+}
+
+.custom-acp-id {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.custom-acp-id code {
+  color: var(--accent);
+}
+
+.custom-acp-env {
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+
+.custom-acp-env .provider-env-list {
+  margin-top: 8px;
+}
+
+.custom-acp-env .provider-env-list:empty {
+  display: none;
+}
+
+.custom-acp-enabled {
+  align-self: end;
+  justify-self: start;
+  min-height: var(--row-height);
+}
+
+@media (width < 520px) {
+  .custom-acp-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .settings-spin {
     animation: none;

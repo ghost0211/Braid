@@ -208,3 +208,10 @@
   - `WorkspacePatch` 末尾追加对应 4 个双层可选字段：`defaultModel`、`defaultEffort`、`defaultApprovalPolicy`、`defaultUseWorktree`（省略保持不变、传 `null` 清空回退全局）。
   - `Settings` 末尾追加 `worktreeRoot: string | null`（缺省 `null`）与 `customShortcuts: Record<string, string>`（Rust `BTreeMap<String, String>`，缺省空映射）。
 - **影响的工作包**：WP-76、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core` 与前端 `lib/ipc`（`mock.ts`、`mock/seed.ts`）、`stores/settings.ts`、`features/{sidebar,composer,settings,palette,changes}`。均为向后兼容追加。
+
+## v1.19 · 2026-12-10 · WP-77（兼容追加）
+
+- 自定义 ACP CLI 可以动态注册为 `acp:<id>` 并参与会话和多 Agent 对比。
+- 追加 `CustomAcpProviderConfig { id, displayName, command, args, env, processMode, enabled }`。参数和环境变量缺省为空，进程模式缺省为共享，启用缺省为 true。
+- 追加 `custom_acp_provider_list()`、`custom_acp_provider_save(config)`、`custom_acp_provider_delete(id)`，对应 `customAcpProviderList`、`customAcpProviderSave`、`customAcpProviderDelete`。
+- 影响 WP-77 的协议生成、存储、ACP 适配器、Tauri IPC 和 Web mock。沿用现有 SQLite `settings` 表。

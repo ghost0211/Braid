@@ -272,6 +272,7 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       "codex",
       "claude",
       "acp",
+      "自定义 ACP",
       "模型",
       "登录",
       "检测",
@@ -306,6 +307,10 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
           "额外参数",
           "可执行路径",
         ],
+      },
+      {
+        label: "自定义 ACP Agent",
+        keywords: ["自定义 ACP", "ACP", "添加自定义 Agent", "slug"],
       },
       {
         label: "SSH 远程主机与 Agent",

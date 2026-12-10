@@ -188,6 +188,10 @@ export const tauriApi: BraidApi = {
     subscribe("braid://schedule-updated", callback),
   onScheduleDeleted: (callback) =>
     subscribe("braid://schedule-deleted", callback),
+  customAcpProviderList: () => invoke("custom_acp_provider_list"),
+  customAcpProviderSave: (config) =>
+    invoke("custom_acp_provider_save", { config }),
+  customAcpProviderDelete: (id) => invoke("custom_acp_provider_delete", { id }),
 };
 
 interface TauriDebugWindow extends Window {

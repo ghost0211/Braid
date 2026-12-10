@@ -3932,6 +3932,153 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         scheduleDeletedListeners.delete(callback);
       };
     },
+    customAcpProviderList: async () => structuredClone([...customAcp.values()]),
+    customAcpProviderSave: async (input) => {
+      const config = normalizeCustomAcp(input);
+      const id = `acp:${config.id}`;
+      const previous = customAcp.get(config.id);
+      if (
+        previous &&
+        (previous.command !== config.command ||
+          previous.processMode !== config.processMode ||
+          JSON.stringify(previous.args) !== JSON.stringify(config.args) ||
+          JSON.stringify(previous.env) !== JSON.stringify(config.env))
+      ) {
+        ensureCustomIdle(id, "修改启动配置");
+      }
+      const settings = providerConfigs.get(id) ?? defaultProviderConfig();
+      providerConfigs.set(id, {
+        ...settings,
+        enabled: config.enabled,
+        processMode: config.processMode,
+      });
+      savePersistedProviderConfigs(providerConfigs);
+      const info = putCustomAcp(config);
+      persistCustomAcp();
+      emitProviderUpdated(info);
+      return structuredClone(config);
+    },
+    customAcpProviderDelete: async (slug) => {
+      const validated = customAcpSlug(slug);
+      const id = `acp:${validated}`;
+      ensureCustomIdle(id, "删除该自定义 Agent");
+      customAcp.delete(validated);
+      providers.delete(id);
+      seedProviders.delete(id);
+      delete seed.modelsByProvider[id];
+      providerConfigs.delete(id);
+      savePersistedProviderConfigs(providerConfigs);
+      persistCustomAcp();
+    },
+  };
+
+  const customAcp = new Map<string, CustomAcpDefinition>();
+  const storageKey = "braid:mock:custom-acp-providers";
+  const persistDefinitions =
+    import.meta.env?.MODE === "mock" && typeof localStorage !== "undefined";
+
+  function putCustomAcp(config: CustomAcpDefinition): ProviderInfo {
+    const id = `acp:${config.id}`;
+    const ready: ProviderInfo = {
+      id,
+      displayName: config.displayName,
+      executable: config.command,
+      status: "ready",
+      version: "1.0.0-mock",
+      statusDetail: null,
+      capabilities: {
+        loadSession: true,
+        images: true,
+        setModel: true,
+        setMode: true,
+        slashCommands: true,
+        plan: true,
+        usage: false,
+      },
+    };
+    customAcp.set(config.id, config);
+    seedProviders.set(id, ready);
+    seed.modelsByProvider[id] = [
+      {
+        id: "acp-standard",
+        displayName: "ACP Standard",
+        efforts: [],
+        isDefault: true,
+      },
+    ];
+    const info = config.enabled
+      ? ready
+      : makeDisabledProviderInfo(id, config.displayName);
+    providers.set(id, info);
+    return info;
+  }
+
+  function ensureCustomIdle(id: string, action: string) {
+    if (
+      [...tasks.values()].some(
+        (task) =>
+          task.provider === id &&
+          ["starting", "running", "awaitingApproval"].includes(task.status),
+      )
+    ) {
+      throw makeError("conflict", `存在运行中的任务，请先停止后再${action}。`);
+    }
+  }
+
+  function persistCustomAcp() {
+    if (!persistDefinitions) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...customAcp.values()]));
+    } catch {
+      // Browser storage may be unavailable in private preview sessions.
+    }
+  }
+
+  if (persistDefinitions) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+      for (const input of Array.isArray(raw) ? raw : []) {
+        const config = normalizeCustomAcp(input);
+        const id = `acp:${config.id}`;
+        const settings = providerConfigs.get(id) ?? defaultProviderConfig();
+        providerConfigs.set(id, {
+          ...settings,
+          enabled: config.enabled,
+          processMode: config.processMode,
+        });
+        putCustomAcp(config);
+      }
+    } catch {
+      // Ignore invalid browser preview state.
+    }
+  }
+
+  const setProviderConfig = mockApi.providerConfigSet;
+  mockApi.providerConfigSet = async (providerId, input) => {
+    const id = providerId.trim();
+    if (!id.startsWith("acp:")) return setProviderConfig(id, input);
+    const config = customAcp.get(id.slice(4));
+    if (!config) throw makeError("not_found", "自定义 ACP Agent 不存在。");
+    const settings = sanitizeProviderConfig({ ...input, executable: null });
+    const current = providerConfigs.get(id) ?? defaultProviderConfig();
+    if (
+      current.processMode !== settings.processMode ||
+      JSON.stringify(current.extraArgs) !==
+        JSON.stringify(settings.extraArgs) ||
+      JSON.stringify(current.env) !== JSON.stringify(settings.env)
+    ) {
+      ensureCustomIdle(id, "修改启动配置");
+    }
+    providerConfigs.set(id, settings);
+    savePersistedProviderConfigs(providerConfigs);
+    const info = putCustomAcp({
+      ...config,
+      enabled: settings.enabled,
+      processMode: settings.processMode,
+    });
+    persistCustomAcp();
+    if (current.enabled !== settings.enabled) emitProviderUpdated(info);
+    return structuredClone(settings);
   };
 
   if (import.meta.env?.MODE === "mock" && typeof window !== "undefined") {
@@ -3939,4 +4086,48 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   }
 
   return mockApi;
+}
+
+type CustomAcpDefinition = import("@braid/protocol-ts").CustomAcpProviderConfig;
+
+function customAcpSlug(input: string): string {
+  const slug = input.trim();
+  if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(slug)) {
+    throw makeError(
+      "invalid_path",
+      "标识须为 1 到 40 个小写字母、数字、下划线或连字符，并以字母或数字开头。",
+    );
+  }
+  return slug;
+}
+
+function normalizeCustomAcp(config: CustomAcpDefinition): CustomAcpDefinition {
+  const id = customAcpSlug(config.id);
+  const displayName = config.displayName.trim();
+  if (!displayName || [...displayName].length > 60) {
+    throw makeError("invalid_path", "展示名称须为 1 到 60 个字符。");
+  }
+  const command = config.command.trim();
+  if (!command || /[\r\n\0]/.test(config.command)) {
+    throw makeError("invalid_path", "请填写单行可执行命令或路径。");
+  }
+  const args = (config.args ?? []).filter((arg) => arg.trim());
+  const env = config.env ?? [];
+  if (
+    args.some((arg) => arg.includes("\0")) ||
+    env.some(({ key, value }) => /[=\r\n\0]/.test(key) || value.includes("\0"))
+  ) {
+    throw makeError("invalid_path", "启动参数或环境变量含有非法字符。");
+  }
+  return {
+    id,
+    displayName,
+    command,
+    args,
+    env: env
+      .map(({ key, value }) => ({ key: key.trim(), value }))
+      .filter(({ key }) => key),
+    processMode: config.processMode ?? "shared",
+    enabled: config.enabled ?? true,
+  };
 }

@@ -1211,3 +1211,47 @@ mod compare_tests {
         );
     }
 }
+
+/// User-configured ACP-compatible CLI registered as `acp:<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomAcpProviderConfig {
+    pub id: String,
+    pub display_name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<ProviderEnvEntry>,
+    #[serde(default)]
+    pub process_mode: ProviderProcessMode,
+    #[serde(default = "default_provider_enabled")]
+    pub enabled: bool,
+}
+
+#[cfg(test)]
+mod custom_acp_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_acp_defaults_and_round_trip() {
+        let mut config: CustomAcpProviderConfig = serde_json::from_value(json!({
+            "id": "local", "displayName": "Local Agent", "command": "agent"
+        }))
+        .unwrap();
+        assert!(config.enabled);
+        assert_eq!(config.process_mode, ProviderProcessMode::Shared);
+        assert!(config.args.is_empty());
+        assert!(config.env.is_empty());
+        config.enabled = false;
+        config.process_mode = ProviderProcessMode::PerTask;
+        config.args.push("acp".into());
+        let wire = serde_json::to_value(&config).unwrap();
+        assert_eq!(wire["displayName"], "Local Agent");
+        assert_eq!(
+            serde_json::from_value::<CustomAcpProviderConfig>(wire).unwrap(),
+            config
+        );
+    }
+}
