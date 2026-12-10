@@ -29,7 +29,8 @@
 | v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
 | v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
 | v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
-| v0.2.0-W1 | 1 | WP-75 | 进行中：多 Agent 并排对比模式（FR-HND-02），完成后按序推进 WP-76（高频工作流收口）→ WP-77（通用 ACP）→ WP-78（i18n/a11y） |
+| v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
+| v0.2.0-W2 | 1 | WP-76 | 进行中：高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动（零迁移、契约 v1.18）；完成后按序推进 WP-77（通用 ACP）→ WP-78（i18n/a11y） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -99,6 +100,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-73 | `d:\proj\Braid-wp73` | `wp/73-provider-update-and-no-flash` |
 | WP-74 | `d:\proj\Braid-wp74` | `wp/74-sidebar-scratch-section` |
 | WP-75 | `d:\proj\Braid-wp75` | `wp/75-multi-agent-compare` |
+| WP-76 | `d:\proj\Braid-wp76` | `wp/76-workflow-efficiency-and-pi-plan` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1625,4 +1627,33 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 采纳合并安全红线（核心）：compare_adopt 必须先校验胜出候选处于空闲态并先执行 worktrees.merge；如果合并发生冲突或源工作区脏污，立即返回错误，绝不丢弃任何落选候选的 worktree/分支、绝不归档、绝不修改对比状态为 Adopted；仅在合并成功后才按选项清理胜出者 worktree、先停会话再丢弃落选者 worktree/分支并归档落选会话（清理失败记入 warnings，不推翻已成功的合并）。
 - 复用优先：ConversationView 仅做最小向后兼容扩展（可选 props taskId?: string、compact?: boolean，compact 下隐藏 TurnTimelineRail），从而直接在 CompareColumn 内并排复用真实流式渲染与审批卡片；Diff 子标签复用现有 DiffViewer + api.diffTask / api.diffFile；底部「同步追问」并行调用 api.taskPrompt（Promise.allSettled）同时向所有未归档候选追问。
 - 导航与 Mock：在 AppIconRail 的「看板」与「定时任务」之间新增「对比」（Columns2）入口，CompareSidebar + CompareView 沿用 Schedules 同款壳层布局，并在 NewTaskView 提供带入草稿的「多 Agent 对比」跳转按钮；mock/seed.ts 预置 1 条双候选演示对比以便 pnpm dev:web 直观验收。
+```
+
+### WP-76 高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动（工作区 `d:\proj\Braid-wp76`）
+
+```text
+你负责 Braid 项目的工作包 WP-76（1. 项目级默认配置 FR-WS-04；2. 输入框上下键历史 FR-CMP-07；3. 快捷键自定义录制 FR-SET-03；4. 非 Git 目录文件改动降级展示 FR-DIF-06；5. 自定义 Worktree 根目录持久化；6. Pi Agent 扩展 todolist/计划类工具自动映射为 PlanUpdated）。
+当前工作区是该工作包专用的 git worktree，分支 wp/76-workflow-efficiency-and-pi-plan，已基于最新 main（含 WP-75 多 Agent 对比），含轻量兼容追加契约 v1.18（零 SQLite 迁移、零新增外部 Cargo / npm 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-76-workflow-efficiency-and-pi-plan.md。
+2. 查看关键文件：
+   - 契约与持久化：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{entities.rs, ipc.rs}、crates/braid-store/src/{workspaces.rs, settings.rs, tests.rs}
+   - 核心与 Pi Provider：crates/braid-core/src/{core.rs, worktree.rs, diff.rs}、crates/braid-provider-pi/src/{mapper.rs, probe.rs}
+   - 前端：apps/desktop/src/features/sidebar/WorkspaceRowMenu.tsx、apps/desktop/src/features/composer/{NewTaskView.tsx, Composer.tsx, PromptEditor.tsx, composer.test.tsx}、apps/desktop/src/app/shortcuts.ts、apps/desktop/src/features/settings/{ShortcutsSection.tsx, shortcuts-data.ts, AdvancedSection.tsx, SettingsNav.tsx, SettingsView.test.tsx}、apps/desktop/src/features/palette/CommandPalette.tsx、apps/desktop/src/features/changes/ChangesPanel.tsx
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 按 docs/02-architecture.md 第 10 节执行兼容追加契约 v1.18：Workspace / WorkspacePatch 追加 4 个项目默认可选字段（复用存量 workspaces.settings_json 列持久化，零 SQLite 迁移，完整保留其他未知 JSON 键）；Settings 追加 worktree_root 与 custom_shortcuts；运行 pnpm gen:types 同步 packages/protocol-ts 并补齐 mock/settings store；零新增 npm / Cargo 依赖。
+- 严禁修改 apps/desktop/src-tauri/capabilities/main.json、apps/desktop/src/styles/tokens.css 与 docs/STATUS.md；颜色与圆角只用 styles/tokens.css 已有 token；Rust 常规测试不得依赖真实 agent CLI。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-store / braid-core / braid-provider-pi / Vitest 全量单测，以及 Edge 4 张验收截图保存到 docs/handoff/assets/wp76-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-76.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 项目级默认配置（FR-WS-04）：Workspace 新增 defaultModel、defaultEffort、defaultApprovalPolicy、defaultUseWorktree，WorkspacePatch 均采用 Option<Option<T>> 语义（省略不变、null 清空）；NewTaskView 优先级严格按「手动 > 项目默认 > 全局默认 > Provider/模型默认」套用。
+- 输入框历史（FR-CMP-07）：仅在补全浮层关闭、非 IME 组合态、无修饰键且光标在首行（ArrowUp）/末行（ArrowDown）时翻阅；首次上翻暂存当前未发草稿并在下翻越界时还原，多行历史项上翻将光标置 0 保证连续上翻不卡顿。
+- 快捷键自定义（FR-SET-03）：录制要求至少含修饰键（或 F1-F12），拒绝裸 Esc/Enter/Tab/Backspace，严格做冲突检测并标出冲突项名称，录制态不误触全局命令，CommandPalette 徽章同步显示生效快捷键。
+- 非 Git 改动降级（FR-DIF-06）：无 baseline_tree 时降级扫描持久化 TaskEvent::FileChanged 事件去重并计算 unified_diff 增删行；ChangesPanel 顶部显示温和降级提示条并禁用回滚按钮。
+- 自定义 Worktree 根目录：settings_set 严格校验非空路径须为绝对路径且不含 ..；解析优先级为构造覆盖 > BRAID_WORKTREE_DIR > settings.worktree_root > 默认目录；AdvancedSection 提供输入、目录选择与恢复默认按钮。
+- Pi todolist 计划联动：PiMapper 在 map_tool_execution_start 缓存 tool_args，在 !is_error 的 map_tool_execution_end 识别 todolist/todowrite/todo_write/update_plan 等工具，依次从 result.details.todos（兼容 items/entries/plan/steps）或 args.todos 解析条目（done/completed->Completed、in_progress/running->InProgress、其余如 queued/pending->Pending）发射 PlanUpdated，并将 probe.rs 中 capabilities.plan 设为 true。
 ```
