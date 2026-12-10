@@ -6,7 +6,7 @@
 
 | 版本 | 主题 | 核心交付 | 状态 |
 |---|---|---|---|
-| **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 进行中 |
+| **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
 | **v0.4.0** | Tailscale 远程接入与移动端（Android 优先，iOS 后续） | 桌面端内嵌远控网关（`braid-server` HTTP/WS，Tailscale 网卡绑定与设备配对）+ 原生 Android 客户端（Kotlin + Jetpack Compose）；后续独立补齐原生 iOS | 规划中 |
 | **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
@@ -22,8 +22,8 @@
 - **WP-82（已合入 `main`，从 v0.3.0 提前至 v0.2.1 交付）**：用量统计与订阅周期报销仪表盘（契约 `v1.21`：Braid SQLite 全量聚合 + OpenCode/Codex/Pi 本机日志只读去重扫描 + 官方实时额度联动 + 自定义订阅计费周期/费用/额度/手动补充 + 报销截图模式与 Markdown/CSV 导出）。
 - **WP-83（已合入 `main`）**：SSH 远程主机支持一等 Pi Agent（`ssh:<host>:pi`，契约 `v1.22`：远端 `pi --version` 探测、`.bun/bin` 与 `.volta/bin` PATH 扩展、安全 `cd -P` 远端 RPC 会话/续聊/分支/升级与独立设置卡片）。
 - **WP-84（已合入 `main`）**：侧栏项目列表区与「无项目会话」专区上下隔离（项目独立滚动、无项目会话贴底停靠、折叠收成单行、展开弹性限高内部独立滚动且支持拖拽分隔线微调持久化）。
-- **WP-85（进行中，与 WP-86 并行）**：内置 SSH 远程 OpenCode（`ssh:<host>:opencode`）+ 自定义 ACP Agent 支持绑定任意 SSH 主机（`ssh:<host>:acp:<slug>`，契约 `v1.23`），解锁 Ubuntu 上 Hermes、OpenClaw 等任意 ACP CLI。
-- **WP-86（进行中，与 WP-85 并行）**：Claude Code 完整适配（`crates/braid-provider-claude`，原生双向 `stream-json` 协议，一等支持官方 Claude 订阅并无缝兼容 API Key 与 DeepSeek 等第三方 Anthropic 兼容网关）。
+- **WP-85（已合入 `main`）**：内置 SSH 远程 OpenCode（`ssh:<host>:opencode`）+ 自定义 ACP Agent 支持绑定任意 SSH 主机（`ssh:<host>:acp:<slug>`，契约 `v1.23`），解锁 Ubuntu 上 Hermes、OpenClaw 等任意 ACP CLI。
+- **WP-86（已合入 `main`）**：Claude Code 完整适配（`crates/braid-provider-claude`，原生双向 `stream-json` 协议，一等支持官方 Claude 订阅并无缝兼容 API Key 与 DeepSeek 等第三方 Anthropic 兼容网关）。
 
 ### v0.3.0：工程效率与跨 Agent 评审闭环
 按四条并行度高、风险低的能力线推进：
