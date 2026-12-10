@@ -307,6 +307,7 @@
   flex-direction: column;
   width: 100%;
   min-width: 0;
+  min-height: 0;
   background: var(--bg-sidebar);
 }
 
@@ -399,13 +400,13 @@
   color: var(--text-secondary);
 }
 
-.sidebar-task-list {
-  flex: 1;
+.sidebar-projects-scroll {
+  flex: 1 1 auto;
   min-height: 0;
 }
 
-.sidebar-task-list .ui-scroll-viewport {
-  padding: 2px 8px 14px;
+.sidebar-projects-scroll .ui-scroll-viewport {
+  padding: 2px 8px 12px;
 }
 
 .sidebar-batch {
@@ -430,7 +431,9 @@
   font-size: inherit;
 }
 
-:where(.sidebar-task-list) .ui-scroll-viewport > div {
+:where(.sidebar-projects-scroll, .sidebar-scratch-scroll)
+  .ui-scroll-viewport
+  > div {
   table-layout: fixed;
   width: 100%;
 }
@@ -551,10 +554,72 @@
   white-space: nowrap;
 }
 
-.sidebar-scratch-section {
-  margin-top: 10px;
-  padding-top: 8px;
+.sidebar-scratch-dock {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
   border-top: 1px solid var(--border);
+}
+
+.sidebar-scratch-resizer {
+  position: absolute;
+  top: -3px;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  height: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.sidebar-scratch-resizer::after {
+  position: absolute;
+  inset: 2px 8px;
+  border-radius: 999px;
+  content: "";
+  transition: background-color var(--motion-fast);
+}
+
+.sidebar-scratch-resizer:hover::after,
+.sidebar-scratch-resizer:focus-visible::after,
+.sidebar-scratch-resizer[data-resizing="true"]::after {
+  background: var(--accent);
+}
+
+.sidebar-scratch-resizer:focus-visible {
+  outline-offset: -1px;
+}
+
+.sidebar-scratch-header {
+  flex: none;
+  padding: 2px 8px;
+}
+
+.sidebar-scratch-scroll {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(var(--scratch-pane-max-height, 220px), 48vh);
+}
+
+.sidebar-scratch-scroll .ui-scroll-viewport {
+  flex: 0 1 auto;
+  height: auto;
+  max-height: inherit;
+  padding: 0 8px 6px;
+}
+
+.sidebar-scratch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .sidebar-scratch-toggle,

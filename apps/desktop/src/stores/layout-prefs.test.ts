@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   clampPanelWidth,
+  clampScratchPaneHeight,
   clampSidebarWidth,
   clearLayoutPrefs,
   DEFAULT_LAYOUT_PREFS,
+  DEFAULT_SCRATCH_PANE_HEIGHT,
   LAYOUT_PREFS_STORAGE_KEY,
   loadLayoutPrefs,
+  MAX_SCRATCH_PANE_HEIGHT,
+  MIN_SCRATCH_PANE_HEIGHT,
   saveLayoutPrefs,
 } from "./layout-prefs";
 import { useUiStore } from "./ui";
@@ -35,12 +39,14 @@ describe("layout-prefs localStorage persistence", () => {
       sidebarWidth: 280.4,
       panelWidth: 512.7,
       collapsedGroups: ["ws-braid", "ws-erow-api", "ws-braid"],
+      scratchPaneHeight: 299.6,
     });
     expect(saved).toEqual({
       sidebarCollapsed: true,
       sidebarWidth: 280,
       panelWidth: 513,
       collapsedGroups: ["ws-braid", "ws-erow-api"],
+      scratchPaneHeight: 300,
     });
     expect(loadLayoutPrefs()).toEqual(saved);
 
@@ -59,6 +65,20 @@ describe("layout-prefs localStorage persistence", () => {
     expect(clampPanelWidth(Number.POSITIVE_INFINITY)).toBe(380);
     expect(clampPanelWidth(null)).toBe(380);
 
+    expect(clampScratchPaneHeight(40)).toBe(MIN_SCRATCH_PANE_HEIGHT);
+    expect(clampScratchPaneHeight(MIN_SCRATCH_PANE_HEIGHT)).toBe(112);
+    expect(clampScratchPaneHeight(260.4)).toBe(260);
+    expect(clampScratchPaneHeight(260.6)).toBe(261);
+    expect(clampScratchPaneHeight(MAX_SCRATCH_PANE_HEIGHT)).toBe(420);
+    expect(clampScratchPaneHeight(999)).toBe(MAX_SCRATCH_PANE_HEIGHT);
+    expect(clampScratchPaneHeight(Number.NaN)).toBe(
+      DEFAULT_SCRATCH_PANE_HEIGHT,
+    );
+    expect(clampScratchPaneHeight(Number.NEGATIVE_INFINITY)).toBe(220);
+    expect(clampScratchPaneHeight("tall")).toBe(220);
+    expect(clampScratchPaneHeight(undefined)).toBe(220);
+    expect(clampScratchPaneHeight(null)).toBe(220);
+
     localStorage.setItem(
       LAYOUT_PREFS_STORAGE_KEY,
       JSON.stringify({
@@ -66,6 +86,7 @@ describe("layout-prefs localStorage persistence", () => {
         sidebarWidth: 42,
         panelWidth: 1400,
         collapsedGroups: ["ws-1", 123, "", null, "ws-2", "ws-1"],
+        scratchPaneHeight: 9999,
       }),
     );
     expect(loadLayoutPrefs()).toEqual({
@@ -73,6 +94,25 @@ describe("layout-prefs localStorage persistence", () => {
       sidebarWidth: 190,
       panelWidth: 900,
       collapsedGroups: ["ws-1", "ws-2"],
+      scratchPaneHeight: 420,
+    });
+
+    // Legacy payloads saved before scratchPaneHeight existed fall back cleanly to 220.
+    localStorage.setItem(
+      LAYOUT_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        sidebarCollapsed: true,
+        sidebarWidth: 260,
+        panelWidth: 440,
+        collapsedGroups: ["ws-legacy"],
+      }),
+    );
+    expect(loadLayoutPrefs()).toEqual({
+      sidebarCollapsed: true,
+      sidebarWidth: 260,
+      panelWidth: 440,
+      collapsedGroups: ["ws-legacy"],
+      scratchPaneHeight: 220,
     });
 
     localStorage.setItem(LAYOUT_PREFS_STORAGE_KEY, "{broken json");
@@ -95,6 +135,7 @@ describe("layout-prefs localStorage persistence", () => {
       sidebarWidth: 300,
       panelWidth: 380,
       collapsedGroups: [],
+      scratchPaneHeight: 220,
     });
   });
 

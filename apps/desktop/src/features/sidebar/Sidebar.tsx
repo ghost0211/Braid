@@ -13,7 +13,16 @@ import {
   Server,
   SquarePen,
 } from "lucide-react";
-import { type MouseEvent, useEffect, useMemo, useState } from "react";
+import {
+  type CSSProperties,
+  type MouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { addWorkspace, newTask, reportError } from "../../app/actions";
 import {
   Button,
@@ -27,6 +36,14 @@ import {
 } from "../../components/ui";
 import { useI18n, useT } from "../../i18n";
 import { useApprovalsStore } from "../../stores/approvals";
+import {
+  clampScratchPaneHeight,
+  DEFAULT_SCRATCH_PANE_HEIGHT,
+  loadLayoutPrefs,
+  MAX_SCRATCH_PANE_HEIGHT,
+  MIN_SCRATCH_PANE_HEIGHT,
+  saveLayoutPrefs,
+} from "../../stores/layout-prefs";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
@@ -48,6 +65,7 @@ import {
 } from "./WorkspaceRowMenu";
 
 const SCRATCH_DEFAULT_VISIBLE = 5;
+const SCRATCH_RESIZE_STEP = 16;
 
 function FilterMenuButton() {
   const t = useT();
@@ -167,6 +185,18 @@ export function Sidebar() {
   );
   const [busy, setBusy] = useState(false);
   const [scratchShowAll, setScratchShowAll] = useState(false);
+  const [scratchPaneHeight, setScratchPaneHeight] = useState(
+    () => loadLayoutPrefs().scratchPaneHeight,
+  );
+  const [resizingScratch, setResizingScratch] = useState(false);
+  const scratchScrollRef = useRef<HTMLDivElement | null>(null);
+  const scratchDragRef = useRef<{
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+    lastHeight: number;
+    moved: boolean;
+  } | null>(null);
   const hosts = useSshHostsStore((state) => state.hosts);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -288,6 +318,93 @@ export function Sidebar() {
   const worktreeInConfirmation = affectedTasks.some(
     ({ worktree }) => worktree !== null,
   );
+
+  function commitScratchPaneHeight(next: number) {
+    const clamped = clampScratchPaneHeight(next);
+    setScratchPaneHeight(clamped);
+    saveLayoutPrefs({ scratchPaneHeight: clamped });
+  }
+
+  function handleScratchResizePointerDown(
+    event: ReactPointerEvent<HTMLHRElement>,
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      /* Synthetic test events or unsupported environments may ignore capture. */
+    }
+    const viewport = scratchScrollRef.current?.querySelector<HTMLElement>(
+      ".ui-scroll-viewport",
+    );
+    const startHeight =
+      viewport &&
+      viewport.scrollHeight > viewport.clientHeight &&
+      scratchPaneHeight - viewport.clientHeight > 2
+        ? clampScratchPaneHeight(viewport.clientHeight)
+        : scratchPaneHeight;
+    scratchDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight,
+      lastHeight: scratchPaneHeight,
+      moved: false,
+    };
+    setResizingScratch(true);
+  }
+
+  function handleScratchResizePointerMove(
+    event: ReactPointerEvent<HTMLHRElement>,
+  ) {
+    const drag = scratchDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (event.clientY === drag.startY && !drag.moved) return;
+    drag.moved = true;
+    const next = clampScratchPaneHeight(
+      drag.startHeight + (drag.startY - event.clientY),
+    );
+    drag.lastHeight = next;
+    setScratchPaneHeight(next);
+  }
+
+  function finishScratchResize(
+    event: ReactPointerEvent<HTMLHRElement>,
+    persist: boolean,
+  ) {
+    const drag = scratchDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    scratchDragRef.current = null;
+    setResizingScratch(false);
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      /* Ignore release errors if pointer capture was already lost. */
+    }
+    if (persist && drag.moved) {
+      saveLayoutPrefs({ scratchPaneHeight: drag.lastHeight });
+    }
+  }
+
+  function handleScratchResizeKeyDown(
+    event: ReactKeyboardEvent<HTMLHRElement>,
+  ) {
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      commitScratchPaneHeight(scratchPaneHeight + SCRATCH_RESIZE_STEP);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      commitScratchPaneHeight(scratchPaneHeight - SCRATCH_RESIZE_STEP);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      commitScratchPaneHeight(MIN_SCRATCH_PANE_HEIGHT);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      commitScratchPaneHeight(MAX_SCRATCH_PANE_HEIGHT);
+    }
+  }
 
   function activateRow(
     kind: SidebarSelection["kind"],
@@ -477,7 +594,7 @@ export function Sidebar() {
         <span>{t("sidebar.newSchedule")}</span>
       </button>
 
-      <ScrollArea className="sidebar-task-list">
+      <ScrollArea className="sidebar-projects-scroll">
         {pinnedGroup && (
           <section
             className="sidebar-section-list"
@@ -597,11 +714,49 @@ export function Sidebar() {
           );
         })}
 
-        {scratchGroup && (
-          <section
-            className="sidebar-scratch-section"
-            aria-label={scratchGroup.label}
-          >
+        {!projectGroups.length && !scratchGroup && !pinnedGroup && (
+          <p className="sidebar-empty">
+            {hasActiveFilter
+              ? t("sidebar.emptyFiltered")
+              : t("sidebar.emptyDefault")}
+          </p>
+        )}
+      </ScrollArea>
+
+      {scratchGroup && (
+        <section
+          className="sidebar-scratch-dock"
+          data-expanded={scratchExpanded}
+          aria-label={scratchGroup.label}
+          style={
+            {
+              "--scratch-pane-max-height": `${scratchPaneHeight}px`,
+            } as CSSProperties
+          }
+        >
+          {scratchExpanded && (
+            <hr
+              aria-label={t("sidebar.resizeScratchPane")}
+              aria-controls="braid-scratch-scroll"
+              aria-orientation="horizontal"
+              aria-valuemin={MIN_SCRATCH_PANE_HEIGHT}
+              aria-valuemax={MAX_SCRATCH_PANE_HEIGHT}
+              aria-valuenow={scratchPaneHeight}
+              tabIndex={0}
+              className="sidebar-scratch-resizer"
+              data-resizing={resizingScratch || undefined}
+              onPointerDown={handleScratchResizePointerDown}
+              onPointerMove={handleScratchResizePointerMove}
+              onPointerUp={(event) => finishScratchResize(event, true)}
+              onPointerCancel={(event) => finishScratchResize(event, true)}
+              onLostPointerCapture={(event) => finishScratchResize(event, true)}
+              onKeyDown={handleScratchResizeKeyDown}
+              onDoubleClick={() =>
+                commitScratchPaneHeight(DEFAULT_SCRATCH_PANE_HEIGHT)
+              }
+            />
+          )}
+          <div className="sidebar-scratch-header">
             <button
               type="button"
               className="sidebar-project-toggle sidebar-scratch-toggle"
@@ -625,37 +780,39 @@ export function Sidebar() {
                 {scratchGroup.tasks.length}
               </span>
             </button>
-            {visibleScratchTasks.map((task) => renderTask(task, true))}
-            {scratchExpanded && hiddenScratchCount > 0 && (
-              <button
-                type="button"
-                className="sidebar-scratch-more"
-                aria-expanded={scratchShowAll}
-                onClick={() => setScratchShowAll(!scratchShowAll)}
-              >
-                {scratchShowAll ? (
-                  <ChevronUp size={13} aria-hidden="true" />
-                ) : (
-                  <ChevronDown size={13} aria-hidden="true" />
+          </div>
+          {scratchExpanded && (
+            <ScrollArea
+              id="braid-scratch-scroll"
+              className="sidebar-scratch-scroll"
+              ref={scratchScrollRef}
+            >
+              <div className="sidebar-scratch-list">
+                {visibleScratchTasks.map((task) => renderTask(task, true))}
+                {hiddenScratchCount > 0 && (
+                  <button
+                    type="button"
+                    className="sidebar-scratch-more"
+                    aria-expanded={scratchShowAll}
+                    onClick={() => setScratchShowAll(!scratchShowAll)}
+                  >
+                    {scratchShowAll ? (
+                      <ChevronUp size={13} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={13} aria-hidden="true" />
+                    )}
+                    {scratchShowAll
+                      ? t("common.collapse")
+                      : t("sidebar.expandMoreChats", {
+                          count: hiddenScratchCount,
+                        })}
+                  </button>
                 )}
-                {scratchShowAll
-                  ? t("common.collapse")
-                  : t("sidebar.expandMoreChats", {
-                      count: hiddenScratchCount,
-                    })}
-              </button>
-            )}
-          </section>
-        )}
-
-        {!projectGroups.length && !scratchGroup && !pinnedGroup && (
-          <p className="sidebar-empty">
-            {hasActiveFilter
-              ? t("sidebar.emptyFiltered")
-              : t("sidebar.emptyDefault")}
-          </p>
-        )}
-      </ScrollArea>
+              </div>
+            </ScrollArea>
+          )}
+        </section>
+      )}
       {selectedCount > 0 && (
         <section className="sidebar-batch" aria-label={t("sidebar.batch.aria")}>
           <span role="status">
