@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）以及 **`v0.1.3` 打磨波次（WP-73、WP-74）**均已合入 `main`，版本号已升级至 `0.1.3` 准备发布 `v0.1.3`；WP-40 Claude Code 暂缓，WP-52 macOS 暂缓待后续在 MacBook 补齐，后续新功能暂缓。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）以及 `v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）均已合入 `main`。现正式启动 **`v0.2.0` 新功能阶段**：按序推进 **WP-75（多 Agent 并排对比模式，进行中）** → WP-76（高频工作流与 PRD 遗留效率项收口）→ WP-77（通用自定义 ACP Provider）→ WP-78（中英文与无障碍）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -75,6 +75,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-72 | 时间轴圆点长条视觉统一与远程桌面运行态圆环动效修复 | v0.1.2 | 已合并 | wp/72-timeline-and-spinner-polish | 纯 CSS 精修：长条与圆点严格等宽（5×12 / 5×5）、统一 4px 净间距、柔和中性色与等尺寸活跃点；RDP / 减弱动态模式下运行态圆环改为 2.2s 温和慢转，3 张 Edge 实测截图通过 |
 | WP-73 | 消除 agy 自动更新闪窗与 Providers Agent 更新管理 | v0.1.3 | 已合并 | wp/73-provider-update-and-no-flash | 兼容契约 v1.15、`AGY_CLI_DISABLE_AUTO_UPDATE=true` 根治闪窗（已实机冷却期后实测 0 闪窗）+ 进入 Providers 自动检测全部本地/SSH Agent 版本并支持安全一键更新 |
 | WP-74 | 侧栏无项目会话专区、快捷主题切换与新建会话默认配置 | v0.1.3 | 已合并 | wp/74-sidebar-scratch-section | 兼容契约 v1.16（零迁移）：无项目会话下沉折叠/默认5条展开 + 图标栏账号额度上方快捷主题切换 + 设置页新建会话默认 Agent/模型/思考档位，4 张 Edge 截图与全量检查通过 |
+| WP-75 | 多 Agent 并排对比模式（Arena / Compare） | v0.2.0-W1 | 进行中 | wp/75-multi-agent-compare | 对应 PRD FR-HND-02，兼容契约 v1.17 + 迁移 0008：2~4 候选同基线独立 worktree 并行对比、多列实时对话/Diff 切换、同步追问与安全采纳合并/落选清理 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog

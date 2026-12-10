@@ -28,7 +28,8 @@
 | M4 / W7 | 2 | WP-51、WP-68 | 已合入 `main` 并发布正式版 `v0.1.0`（2026-12-08） |
 | v0.1.1 | 2（串行） | WP-69、WP-70 | 已合入 `main` 并发布正式版 `v0.1.1`（2026-12-08） |
 | v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
-| v0.1.3 | 2（串行） | WP-73、WP-74 | 已全部合入 `main`（WP-73 消除 agy 闪窗与 Providers 更新管理；WP-74 无项目会话专区、图标栏快捷主题切换与新建会话默认 Agent/模型/思考档位），版本号已升级至 `0.1.3` 待发布 `v0.1.3` |
+| v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
+| v0.2.0-W1 | 1 | WP-75 | 进行中：多 Agent 并排对比模式（FR-HND-02），完成后按序推进 WP-76（高频工作流收口）→ WP-77（通用 ACP）→ WP-78（i18n/a11y） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -97,6 +98,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-72 | `d:\proj\Braid-wp72` | `wp/72-timeline-and-spinner-polish` |
 | WP-73 | `d:\proj\Braid-wp73` | `wp/73-provider-update-and-no-flash` |
 | WP-74 | `d:\proj\Braid-wp74` | `wp/74-sidebar-scratch-section` |
+| WP-75 | `d:\proj\Braid-wp75` | `wp/75-multi-agent-compare` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1596,4 +1598,31 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 无项目会话专区：task-groups.ts 将 scratch label 改为「无项目会话」并移到 groupTasks 返回数组末尾；Sidebar.tsx 将其移到所有 projectGroups 最下方（无任务时不渲染），标题行复用 collapsedGroups + toggleGroup(scratchGroupId) 整体折叠并展示总数量；展开默认仅展示前 5 条，超 5 条底部显示「展开其余 N 个会话」点击完全展开并切为「收起」；visibleIds.task 同步排除隐藏项。
 - 主题快捷切换按钮：放在 AppShell.tsx 的 .app-rail-footer 中 <AccountQuotaRing /> 正上方，沿用 .app-rail-btn 样式；按当前生效外观（含 system 解析）显示 Sun（深色下切浅色）或 Moon（浅色下切深色）及清晰 Tooltip，点击调用 useSettingsStore.getState().setTheme() 即时切换并持久化。
 - 新建会话默认配置：Settings 新增 defaultModel 与 defaultEffort；GeneralSection.tsx 顶部串联「默认 Agent -> 默认模型 -> 默认思考档位」（切换默认 Agent 清空旧默认模型；未选具体默认 Agent 时默认模型置为「跟随 Agent 默认」禁用提示；选定具体模型时思考档位按该模型 efforts 过滤/对齐）；NewTaskView.tsx 在用户未手动覆盖时自动套用 settings.defaultProvider / settings.defaultModel / settings.defaultEffort（用 alignEffortForModel 兜底对齐合法档位）。
+```
+
+### WP-75 多 Agent 并排对比模式（工作区 `d:\proj\Braid-wp75`）
+
+```text
+你负责 Braid 项目的工作包 WP-75（多 Agent 并排对比模式 Arena / Compare，对应 PRD FR-HND-02）。
+当前工作区是该工作包专用的 git worktree，分支 wp/75-multi-agent-compare，已基于最新 main（v0.1.3 + process_pool 测试修复），含兼容追加契约 v1.17 与 SQLite 迁移 0008（零新增外部 Cargo / npm 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-75-multi-agent-compare.md。
+2. 查看关键文件：
+   - 契约与 IPC：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{entities.rs, ipc.rs, bin/export-types.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts, mock/seed.ts}
+   - 持久化与核心：crates/braid-store/src/{db.rs, lib.rs, schedules.rs, tasks.rs}、crates/braid-core/src/{core.rs, worktree.rs, handoff.rs, session.rs}、apps/desktop/src-tauri/src/commands/{mod.rs, schedules.rs, worktree.rs}
+   - 前端壳层与复用组件：apps/desktop/src/app/AppShell.tsx、apps/desktop/src/stores/{ui.ts, transcript.ts, schedules.ts}、apps/desktop/src/features/schedules/{SchedulesView.tsx, ScheduleSidebar.tsx}、apps/desktop/src/features/conversation/ConversationView.tsx、apps/desktop/src/features/changes/ChangesPanel.tsx、apps/desktop/src/features/composer/NewTaskView.tsx
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 按 docs/02-architecture.md 第 10 节执行兼容追加契约 v1.17：同步更新 docs/contracts/CHANGELOG.md、crates/braid-protocol、运行 pnpm gen:types 同步 packages/protocol-ts 并补齐前端 IPC types/tauri/mock；不得修改任何存量 SQLite 表结构（仅新增 0008_comparisons.sql）；零新增 npm / Cargo 依赖。
+- 严禁修改 apps/desktop/src-tauri/capabilities/main.json、apps/desktop/src/styles/tokens.css 与 docs/STATUS.md；颜色与圆角只用 styles/tokens.css 已有 token；Rust 常规测试不得依赖真实 agent CLI。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-store v7->v8 迁移与级联单测、crates/braid-core/tests/compare.rs 真实临时 Git 仓库 + MockProvider 全链路与合并冲突安全测试、apps/desktop/src/features/compare/compare.test.tsx 前端交互单测、Edge 4 张验收截图保存到 docs/handoff/assets/wp75-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-75.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 创建公平性与原子回滚：compare_create 校验候选数 2..=4、提示词非空、所有候选 Provider 已注册启用且与工作区本地/SSH 归属匹配；开启 worktree 时先锁定共同基线（默认当前 HEAD），若第 k 个候选创建失败必须立即 delete_task 回滚前 k-1 个候选及其 worktree，绝不留孤立 worktree 或半成品对比。
+- 采纳合并安全红线（核心）：compare_adopt 必须先校验胜出候选处于空闲态并先执行 worktrees.merge；如果合并发生冲突或源工作区脏污，立即返回错误，绝不丢弃任何落选候选的 worktree/分支、绝不归档、绝不修改对比状态为 Adopted；仅在合并成功后才按选项清理胜出者 worktree、先停会话再丢弃落选者 worktree/分支并归档落选会话（清理失败记入 warnings，不推翻已成功的合并）。
+- 复用优先：ConversationView 仅做最小向后兼容扩展（可选 props taskId?: string、compact?: boolean，compact 下隐藏 TurnTimelineRail），从而直接在 CompareColumn 内并排复用真实流式渲染与审批卡片；Diff 子标签复用现有 DiffViewer + api.diffTask / api.diffFile；底部「同步追问」并行调用 api.taskPrompt（Promise.allSettled）同时向所有未归档候选追问。
+- 导航与 Mock：在 AppIconRail 的「看板」与「定时任务」之间新增「对比」（Columns2）入口，CompareSidebar + CompareView 沿用 Schedules 同款壳层布局，并在 NewTaskView 提供带入草稿的「多 Agent 对比」跳转按钮；mock/seed.ts 预置 1 条双候选演示对比以便 pnpm dev:web 直观验收。
 ```
