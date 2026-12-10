@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）以及 **`v0.2.0`（WP-75 ~ WP-79，已发布正式版 `v0.2.0`）**均已合入 `main`。当前推进 `v0.2.1` 体验打磨与报销刚需：WP-80 已合入 `main` 并通过全量回归，**WP-81（会话切换滚动落位根治与 SSH 远程项目新建目录，进行中）**与 **WP-82（用量统计与订阅周期报销仪表盘，进行中，与 WP-81 并行）**同步推进；后续 `v0.3.0` – `v0.5.0` 演进规划已归档于 `docs/05-roadmap.md`；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）、`v0.2.0`（WP-75 ~ WP-79，已发布正式版 `v0.2.0`）以及 **`v0.2.1`（WP-80 ~ WP-82，待推送发版）**均已合入 `main`。后续 `v0.3.0` – `v0.5.0` 演进规划已归档于 `docs/05-roadmap.md`（已定稿移动端先推进桌面远控网关 `braid-server` + 原生 Android Kotlin / Jetpack Compose）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -81,8 +81,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-78 | 中英文双语界面（i18n）与无障碍完善（a11y） | v0.2.0-W3 | 已合并 | wp/78-i18n-and-a11y | 零契约变更、零迁移、零新增依赖：660+ 词条强类型 `src/i18n/`、中英文实时切换、未翻译硬编码静态扫描门禁、全量图标按钮 ARIA/焦点环/WCAG AA 对比度实测全部 ≥ 4.5:1、附带 `ConversationView` 小幅上滚回弹修复及回归单测，6 张英文态 Edge 截图与 main 全量检查通过 |
 | WP-79 | 产品级 GitHub README 与真实界面展示配图 | v0.2.0-W3 | 已合并 | wp/79-product-readme | 零业务代码改动：新增根目录双语产品主页 `README.md` / `README.en.md`（深浅主题自适应 Hero）、7 张 `1440×900` 统一规格实机展示截图（`docs/assets/readme/`）并整理 `docs/README.md` 内部索引 |
 | WP-80 | 右面板标签栏窄宽溢出收拢与双语语言设置标识 | v0.2.1 | 已合并 | wp/80-right-panel-overflow-and-locale-signpost | 纯前端、零契约变更：抽离 `RightPanelTabs` 实现右面板关闭按钮钉死 + 窄宽溢出标签自动收拢至 `···` 下拉菜单与激活项保活；设置页语言项加 `Globe` 图标与双语标题 `界面语言 / Language`（英文态 `Interface Language / 语言`），4 张 Edge 截图与 `main` 全量检查通过（45 files / 298 tests） |
-| WP-81 | 会话切换滚动落位根治与 SSH 远程项目新建目录 | v0.2.1 | 进行中 | wp/81-conversation-scroll-restore | 兼容追加契约 `v1.20`（`ssh_create_dir`，零迁移）：修复恢复帧提前清空、`handleScroll` 切任务与内容增长误退出跟随、长会话两帧沉底及 `resetTask` 原子离屏重载；「添加 SSH 远程项目」弹窗支持新建远端目录并自动切入 |
-| WP-82 | 用量统计与订阅周期报销仪表盘 | v0.2.1 | 进行中 | wp/82-usage-analytics-dashboard | 兼容追加契约 `v1.21`（零迁移、零新增依赖）：Braid SQLite 全量轮次聚合 + OpenCode/Codex/Pi 本机日志只读去重扫描 + 官方实时额度联动 + 自定义订阅计费周期/费用/额度/手动补充 + 每日趋势 SVG 图 + 报销截图模式与 Markdown/CSV 导出 |
+| WP-81 | 会话切换滚动落位根治与 SSH 远程项目新建目录 | v0.2.1 | 已合并 | wp/81-conversation-scroll-restore | 兼容追加契约 `v1.20`（`ssh_create_dir`，零迁移）：修复恢复帧提前清空、`handleScroll` 切任务与内容增长误退出跟随、长会话两帧沉底、禁用跟随态测量回拉及 `resetTask` 原子离屏重载；「添加 SSH 远程项目」弹窗支持新建远端目录并自动切入，3 张 Edge 截图与全量检查通过 |
+| WP-82 | 用量统计与订阅周期报销仪表盘 | v0.2.1 | 已合并 | wp/82-usage-analytics-dashboard | 兼容追加契约 `v1.21`（零迁移、零新增依赖）：Braid SQLite 全量轮次聚合 + OpenCode/Codex/Pi 本机日志只读去重扫描 + 官方实时额度联动 + 自定义订阅计费周期/费用/额度/手动补充 + 每日堆叠 SVG 趋势图 + 报销截图模式与 Markdown/CSV 导出，5 张 Edge 截图与全量检查通过 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
