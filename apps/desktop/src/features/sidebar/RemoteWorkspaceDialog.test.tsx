@@ -42,9 +42,8 @@ beforeEach(async () => {
   await useSettingsStore.getState().save({ locale: "zh-CN" });
   useSshHostsStore.setState({
     hosts: [hostAlpha, hostBeta],
-    ready: true,
   });
-  useWorkspacesStore.setState({ workspaces: [], ready: true });
+  useWorkspacesStore.setState({ workspaces: [] });
 });
 
 afterEach(async () => {
