@@ -32,7 +32,7 @@
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
-| v0.2.1 | 2（并行） | WP-80、WP-81、WP-82 | 已全部合入 `main`（WP-80 右面板溢出收拢 + 双语标识；WP-81 滚动落位根治 + SSH 新建目录，契约 v1.20；WP-82 用量统计与订阅周期报销仪表盘，契约 v1.21），准备发布 `v0.2.1` |
+| v0.2.1 | 1（收尾） | WP-80 ~ WP-83 | WP-80/81/82 已合入本地 `main`；WP-83（SSH 远程主机支持 Pi Agent，契约 v1.22）进行中，完成后统一发布 `v0.2.1` |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -109,6 +109,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-80 | `d:\proj\Braid-wp80` | `wp/80-right-panel-overflow-and-locale-signpost` |
 | WP-81 | `d:\proj\Braid-wp81` | `wp/81-conversation-scroll-restore` |
 | WP-82 | `d:\proj\Braid-wp82` | `wp/82-usage-analytics-dashboard` |
+| WP-83 | `d:\proj\Braid-wp83` | `wp/83-ssh-remote-pi-agent` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1812,4 +1813,31 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 自动三层采集：层 1 聚合 Braid SQLite 的 turns + events（含 turnCompleted/sessionStarted/modelChanged 精准归因每轮 model）+ tasks + workspaces，口径沿用 input 为含缓存总输入；层 2 在 includeExternalLogs=true 时只读扫描 OpenCode opencode.db（SQLITE_OPEN_READ_ONLY + 75ms timeout）、Codex ~/.codex/sessions/**/*.jsonl 与 Pi ~/.pi/agent/sessions/**/*.jsonl，按 session_id（兼容剥离 desktop: 前缀）与 Braid 库精确去重，缺失或畸形文件静默降级；层 3 复用已有 providerUsage 在仪表盘支持一键同步实时官方配额并内联展示到对应订阅卡。
 - 订阅周期与报销体验：支持按月/季/年/周/自定义天数 + 锚定日、费用与币种、多选 Provider（支持 includeRemote 自动含 ssh:* 同类）、可选模型关键词过滤、Token/轮次额度、以及手动补充网页端百分比/Token/备注；按 query 参考时间点自动算出每个订阅各自对应的当期/上期账单窗口。
 - 仪表盘 UI：左侧图标栏增 BarChart3 入口、左下角额度弹窗加跳转链接、命令面板注册 usage.open；顶部提供本月/上月/近 7 天/近 30 天/自定义日期、含外部日志开关、合并 SSH 开关、同步实时额度、添加订阅、复制报销 Markdown 摘要、导出 CSV 与「报销截图模式」（隐藏编辑删除等杂项、展示带周期与可选本地备注的凭证抬头，纯 SVG 每日堆叠趋势图 + 订阅周期卡 + 模型/项目明细表，深浅双主题高对比度）。
+```
+
+### WP-83 SSH 远程主机支持 Pi Agent（工作区 `d:\proj\Braid-wp83`）
+
+```text
+你负责 Braid 项目的工作包 WP-83（为 SSH 远程主机补齐一等 Pi Agent 支持 ssh:<host>:pi，解决 Ubuntu 等远端开发机检测不到 Pi Agent 的问题）。
+当前工作区是该工作包专用的 git worktree，分支 wp/83-ssh-remote-pi-agent，已基于最新本地 main（含 WP-80/81/82 与 0.2.1），含兼容追加契约 v1.22（SshHostConfig.piCommand 与 SshTestResult.piVersion，零 SQLite 迁移、零新增外部 npm / Cargo 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）与 docs/tasks/WP-83-ssh-remote-pi-agent.md。
+2. 查看关键文件：
+   - 协议与 SSH 传输：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/ipc.rs、crates/braid-git/src/ssh.rs、crates/braid-core/src/{ssh.rs, updater.rs}
+   - Pi 与桌面状态：crates/braid-provider-pi/src/{lib.rs, launch.rs, probe.rs}、crates/braid-provider-codex/src/lib.rs（参考 remote Ssh 模式）、crates/braid-provider-agy/src/launch.rs（参考 safe env export）、apps/desktop/src-tauri/src/state.rs
+   - 前端设置与 Mock：apps/desktop/src/features/settings/{SshHostsSection.tsx, ProvidersSection.tsx, provider-meta.ts, SettingsView.test.tsx}、apps/desktop/src/features/usage/ProviderUsageIndicator.tsx、apps/desktop/src/styles/ui.css、apps/desktop/src/lib/ipc/mock.ts、apps/desktop/src/i18n/{zh-CN.ts, en.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 兼容追加契约 v1.22（新字段均带 #[serde(default, skip_serializing_if = "Option::is_none")] 与 #[ts(optional = nullable)] 并执行 pnpm gen:types），零 SQLite 迁移、零新增 npm / Cargo 依赖；严禁修改 capabilities/main.json、tokens.css 与 docs/STATUS.md。
+- 严禁把远端 POSIX cwd 传给 Windows 本地 Command::current_dir（启动本地 ssh.exe 必须使用本地有效目录，通过 Ssh::agent_argv_with_setup 在远端 shell 执行 cd -P -- <quoted_cwd> || exit 44 及安全环境变量导出）；严禁读取任何凭据文件。
+- Rust 常规测试不得依赖真实外部 SSH 主机（使用本地假 SSH 测试桩验证远程 Pi 的 probe / models / session / prompt / resume 全链路）；严格通过 i18n.test.ts 与 a11y.test.tsx。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-git / braid-core / braid-provider-pi 假 SSH 集成测 / state.rs / SettingsView.test.tsx / mock.test.ts / check:types 及至少 2 张 Edge 验收截图 docs/handoff/assets/wp83-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-83.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- SSH 默认 PATH_SETUP 补充 $HOME/.bun/bin:$HOME/.volta/bin，确保 npm/nvm/bun/volta/local 各种方式安装的 pi 都能自动检测到；Ssh::test() 并行探测 pi --version 写入 pi_version。
+- PiProvider 远程模式：id 为 ssh:<host_id>:pi、display_name 为 "Pi · <host_name>"；远端路径使用 normalize_posix_path，不做本地 canonicalize / Windows shim 解包 / 本地 sessionFile is_file 预检；update_pi 在远程模式下通过 ssh.agent_output_with_setup 执行 pi update --self --no-approve。
+- 前端与 Mock：SshHostsSection 内嵌 ["agy", "codex", "pi"] 三张独立卡片、编辑弹窗加 piCommand、连接结果展示 Pi 版本；provider-meta.ts 的 parseRemoteProviderId 与登录命令支持 pi；ui.css 为 [data-provider$=":agy"]/[data-provider$=":codex"]/[data-provider$=":pi"] 补齐既有 token 圆点色；mock.ts 同步为模拟 SSH 主机注册 ssh:<host>:pi 供新建任务与设置页完整验证。
 ```
