@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.2.1` 全量收口并发布后，正式进入 **`v0.4.0` 移动端与 PC 远控轻服务 + 交互式问卷修复（W1 三路零冲突并行）**：已落盘冻结 `docs/contracts/remote-gateway-v1.md`，并行拆卡 WP-87（Windows 本机 `braid-server`）、WP-89（Ubuntu 远端原生 Android 客户端）与 WP-90（Windows 本机交互式问卷全链路与 `-32602` 防损修复）；待 W1 合入后再于 W2 补齐 WP-88（桌面端内嵌挂接与设置页二维码配对 UI）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.4.0` W1 的 Windows 两路工作包（**WP-87** PC 远控轻服务 `braid-server`、**WP-90** 交互式问卷全链路与 `-32602` 防损修复，契约 `v1.24`）已零冲突合入 `main` 并进入全量回归；Ubuntu 远端同步推进 **WP-89**（原生 Android 客户端）。下一波可立即开启 **WP-88**（桌面端内嵌 `RemoteGateway`、设置页二维码配对 UI、网关问卷端点补齐及工作区 `is_git` 自动复检修复）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -87,10 +87,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-84 | 侧栏项目区与无项目会话专区上下隔离与弹性限高 | v0.2.1 | 已合并 | wp/84-sidebar-scratch-dock | 纯前端、零契约变更：项目列表独立滚动不被挤占，无项目会话贴底停靠、折叠收成单行、展开弹性限高内部独立滚动并支持拖拽/键盘分隔线调节与持久化，3 张 Edge 截图与全量回归通过（48 files / 318 tests） |
 | WP-85 | SSH 远程 OpenCode 与自定义远程 ACP Agent（Hermes / OpenClaw 等） | v0.2.1 | 已合并 | wp/85-ssh-remote-opencode-and-custom-acp | 兼容追加契约 `v1.23`（`SshHostConfig.opencodeCommand`、`SshTestResult.opencodeVersion`、`CustomAcpProviderConfig.sshHostId`，零迁移）：内置 SSH 远程 OpenCode（`ssh:<host>:opencode`）+ 自定义 ACP 支持绑定任意 SSH 主机（`ssh:<host>:acp:<slug>`），4 张 Edge 截图与全量回归通过 |
 | WP-86 | Claude Code Provider（原生 stream-json，官方订阅与 DeepSeek 等网关兼容） | v0.2.1 | 已合并 | wp/86-provider-claude-code | 零契约变更、零迁移、零新增依赖：落地 `crates/braid-provider-claude`，原生双向 `stream-json` 协议，一等支持官方 Claude 订阅并无缝兼容 API Key 与 DeepSeek 等第三方 Anthropic 兼容网关（零凭据探测，本机 `claude 2.1.341` 零 Token 实机冒烟通过） |
-| WP-87 | PC 端远控轻服务 `braid-server`（内嵌库 + 独立无头 CLI） | v0.4.0-W1 | 未开始 | wp/87-remote-gateway-server | 依赖冻结契约 `docs/contracts/remote-gateway-v1.md`，Windows 本机与 WP-89 / WP-90 三路零冲突并行 |
-| WP-88 | 桌面端远控网关内嵌挂接、设置页与二维码配对 UI（含工作区 `is_git` 自动复检修复） | v0.4.0-W2 | 未开始 | wp/88-remote-gateway-desktop-ui | 待 WP-87 与 WP-90 合入 `main` 后开工（接入内嵌 `RemoteGateway`、Tauri IPC、问卷远控端点，并修复先建空目录后克隆仓库导致工作区 `is_git` 停留在 `0` 不显示分支/Worktree 的缺陷） |
-| WP-89 | 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3） | v0.4.0-W1 | 未开始 | wp/89-android-client | 依赖冻结契约 `docs/contracts/remote-gateway-v1.md`，Ubuntu 远端并行推进（含 JDK 17/Android SDK 探测安装、内置 Mock 模式与 Debug APK 构建） |
-| WP-90 | 交互式问卷全链路支持与带附件回复 `-32602` 防损修复 | v0.4.0-W1 | 未开始 | wp/90-interactive-questionnaire | 兼容追加契约 `v1.24`（零迁移、零新增依赖）：支持 `agy` `ask_question`、`codex` `requestUserInput`、`claude` `AskUserQuestion` 与桌面端交互问卷卡片，双保险杜绝待答问卷带图损坏会话 |
+| WP-87 | PC 端远控轻服务 `braid-server`（内嵌库 + 独立无头 CLI） | v0.4.0-W1 | 已合并 | wp/87-remote-gateway-server | 零契约变更、零迁移：落地 `crates/braid-server`（可内嵌 `RemoteGateway` + 独立无头 CLI）、Tailscale 安全绑定与回退、一次性配对码与 SHA-256 哈希落盘、全套 `/api/v1/*` 与 `/ws/v1/events`（撤销即时 `4401` 踢断），13 单测 + 5 E2E 全通过 |
+| WP-88 | 桌面端远控网关内嵌挂接、设置页与二维码配对 UI（含工作区 `is_git` 自动复检修复） | v0.4.0-W2 | 未开始 | wp/88-remote-gateway-desktop-ui | WP-87 与 WP-90 已合入 `main`，已具备开工条件（接入内嵌 `RemoteGateway`、Tauri IPC、问卷远控端点，并修复先建空目录后克隆仓库导致工作区 `is_git` 停留在 `0` 不显示分支/Worktree 的缺陷） |
+| WP-89 | 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3） | v0.4.0-W1 | 进行中 | wp/89-android-client | 依赖冻结契约 `docs/contracts/remote-gateway-v1.md`，Ubuntu 远端并行推进（JDK 21 + Android SDK 35 已就绪） |
+| WP-90 | 交互式问卷全链路支持与带附件回复 `-32602` 防损修复 | v0.4.0-W1 | 已合并 | wp/90-interactive-questionnaire | 兼容追加契约 `v1.24`（零迁移、零新增依赖）：统一支持 `agy` `ask_question`、`codex` `requestUserInput`、`claude` `AskUserQuestion` 与 Mock、桌面端 `QuestionCard` 与去重回退文本，双保险杜绝待答问卷带图损坏会话，3 张 Edge 截图与 49/328 前端测试全绿 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
