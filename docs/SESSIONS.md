@@ -31,7 +31,8 @@
 | v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
-| v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并通过全量回归（WP-78 中英文双语/无障碍/滚动回弹修复；WP-79 产品级双语 README 与 7 张 1440×900 展示截图）；`v0.2.0` 全部工作包就绪待发版 |
+| v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
+| v0.2.1 | 1 | WP-80 | 进行中：右面板标签栏窄宽溢出收拢（方案 A）与双语语言设置标识（纯前端、零契约变更） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -105,6 +106,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-77 | `d:\proj\Braid-wp77` | `wp/77-generic-acp-provider` |
 | WP-78 | `d:\proj\Braid-wp78` | `wp/78-i18n-and-a11y` |
 | WP-79 | `d:\proj\Braid-wp79` | `wp/79-product-readme` |
+| WP-80 | `d:\proj\Braid-wp80` | `wp/80-right-panel-overflow-and-locale-signpost` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1734,4 +1736,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 截图统一规格：在 pnpm dev:web 下使用 Edge / Playwright 以 1440×900 视口全新抓取 7 张高清图到 docs/assets/readme/：hero-workspace-dark.png、hero-workspace-light.png、compare-arena.png、compare-diff.png、board-parallel.png、providers-and-acp.png（先在 mock 中添加 1 个就绪自定义 ACP 示例）、schedules-automations.png；抓取前隐藏多余 toast，逐张打开核验清晰无裁切。
 - 双语产品首页：根目录新增 README.md（简体中文主文档，GitHub 首页直接展示）与 README.en.md（英文对照），顶部用 Official Logo + 徽章 + 简体中文/English 互链，Hero 图用 GitHub 原生 <picture> 按 prefers-color-scheme 自动适配深浅主题。
 - docs/README.md 仅做轻量整理，明确作为内部开发文档索引并链接回 ../README.md，更新开头支持的 Agent 描述。
+```
+
+### WP-80 右面板标签栏窄宽溢出收拢与双语语言设置标识（工作区 `d:\proj\Braid-wp80`）
+
+```text
+你负责 Braid 项目的工作包 WP-80（1. 右侧面板标签栏窄宽自适应溢出收拢方案 A：关闭按钮 × 永不裁切、溢出标签收进 ··· 下拉菜单且激活项保活；2. 设置页界面语言项增加 Globe 地球图标与防误切双语标题）。
+当前工作区是该工作包专用的 git worktree，分支 wp/80-right-panel-overflow-and-locale-signpost，已基于最新 main（v0.2.0 正式版），纯前端改动、零契约变更、零 SQLite 迁移、零新增 npm / Cargo 依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-80-right-panel-overflow-and-locale-signpost.md。
+2. 查看关键文件：apps/desktop/src/app/AppShell.tsx（RightPanel）、apps/desktop/src/styles/shell.css（.right-toolbar / .right-tabs）、apps/desktop/src/features/settings/{GeneralSection.tsx, settings.css, SettingsView.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts, i18n.test.ts}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 纯前端精修，严禁修改任何 Rust 代码、契约文件、capabilities/main.json、tokens.css 与 docs/STATUS.md；颜色与圆角只用 styles/tokens.css 已有 token；零新增 npm / Cargo 依赖。
+- 严格通过 apps/desktop/src/i18n/i18n.test.ts（将 settings.general.locale 登记进 EN_CJK_AUTONYM_WHITELIST 并注明防迷路双语标识原因）与 a11y.test.tsx 全部门禁。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 RightPanelTabs 溢出计算与交互单测、SettingsView 双语标签单测，以及至少 3 张 Edge 验收截图 docs/handoff/assets/wp80-*.png 覆盖窄宽溢出 ··· 菜单、选中 Info 保活与双语语言设置项），运行 pnpm check 全绿，写 docs/handoff/WP-80.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 右面板溢出收拢（方案 A）：.right-toolbar 右侧固定区放 [··· 溢出按钮(有溢出时)] + [× 关闭按钮] 且 flex: none 绝不被挤出；通过不可见同字号测量行 + ResizeObserver 实时测量所有 6 个标签真实宽度，使用纯函数 computeVisibleRightTabs 计算 visibleTabs 与 overflowTabs（拉宽自动恢复全显，jsdom/首帧宽度为 0 时回退全显确保零回归）；当 activeTab 落入溢出区时，将其换入可见区末尾（原末尾非激活标签移入 ··· 菜单），保证当前激活标签清晰可见。
+- 语言防误切标识：zh-CN.ts 将 settings.general.locale 改为 "界面语言 / Language"，en.ts 改为 "Interface Language / 语言"（登记进 i18n.test.ts 的 EN_CJK_AUTONYM_WHITELIST），GeneralSection.tsx 标题前加 14px Globe 图标（aria-hidden="true"），下拉选项继续保持母语自称（简体中文 / English）。
 ```
