@@ -32,7 +32,7 @@
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
-| v0.2.1 | 2（并行） | WP-80 ~ WP-84 | WP-80/81/82 已合入本地 `main`；WP-83（SSH 远程 Pi，契约 v1.22）与 WP-84（侧栏项目区与无项目会话上下隔离，纯前端）并行进行中 |
+| v0.2.1 | 2（并行收尾） | WP-80 ~ WP-86 | WP-80 ~ WP-84 已合入本地 `main`；WP-85（SSH 远程 OpenCode + 自定义远程 ACP，契约 v1.23）与 WP-86（Claude Code Provider，零契约变更）并行进行中，完成后统一发布 `v0.2.1` |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -111,6 +111,8 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-82 | `d:\proj\Braid-wp82` | `wp/82-usage-analytics-dashboard` |
 | WP-83 | `d:\proj\Braid-wp83` | `wp/83-ssh-remote-pi-agent` |
 | WP-84 | `d:\proj\Braid-wp84` | `wp/84-sidebar-scratch-dock` |
+| WP-85 | `d:\proj\Braid-wp85` | `wp/85-ssh-remote-opencode-and-custom-acp` |
+| WP-86 | `d:\proj\Braid-wp86` | `wp/86-provider-claude-code` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1864,4 +1866,56 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 上下双区结构：上半区 .sidebar-projects-scroll（flex: 1; min-height: 0）只含置顶、项目标题栏、筛选条与项目分组并独立滚动；下半区 .sidebar-scratch-dock（flex: none）贴底停靠于项目区下方、.sidebar-batch 上方。
 - 弹性限高与折叠：折叠态仅展示一行紧凑标题栏（约 34px）不留白；展开态标题栏固定在 dock 顶部，条目与「展开更多 / 收起」位于独立内部滚动容器，采用 max-height: min(var(--scratch-pane-max-height, 220px), 48vh) 实现少条不留白、多条不挤占项目区。
 - 分隔拖拽条：仅展开态在 dock 顶部渲染 role="separator" aria-orientation="horizontal" 的细拖拽条，支持指针上下拖拽（[112, 420] 夹紧）、键盘 ArrowUp/ArrowDown（±16px）及双击复位 220px，并持久化为 layout-prefs.ts 的 scratchPaneHeight（兼容旧缓存缺省 220）。
+```
+
+### WP-85 SSH 远程 OpenCode 与自定义远程 ACP Agent（工作区 `d:\proj\Braid-wp85`）
+
+```text
+你负责 Braid 项目的工作包 WP-85（1. 补齐内置 SSH 远程 OpenCode Agent ssh:<host>:opencode；2. 让「自定义 ACP Agent」支持绑定任意 SSH 远程主机注册为 ssh:<host>:acp:<slug>，从而在 Ubuntu 等远端开发机直接接入 Hermes、OpenClaw 或任意 ACP CLI）。
+当前工作区是该工作包专用的 git worktree，分支 wp/85-ssh-remote-opencode-and-custom-acp，已基于最新本地 main（含 WP-83 SSH 远程 Pi 与 WP-84），与 WP-86 并行开发，含兼容追加契约 v1.23（零 SQLite 迁移、零新增外部 npm / Cargo 依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）与 docs/tasks/WP-85-ssh-remote-opencode-and-custom-acp.md。
+2. 查看关键文件：
+   - 协议与 SSH：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/ipc.rs、crates/braid-git/src/ssh.rs、crates/braid-core/src/{ssh.rs, updater.rs}
+   - OpenCode 与自定义 ACP：crates/braid-provider-opencode/src/{lib.rs, launch.rs, probe.rs}、crates/braid-provider-agy/src/launch.rs（参考 ACP 远程模式）、crates/braid-acp/src/generic.rs、crates/braid-acp/tests/generic_acp.rs、apps/desktop/src-tauri/src/state.rs
+   - 前端设置与 Mock：apps/desktop/src/features/settings/{SshHostsSection.tsx, CustomAcpSection.tsx, CustomAcpSection.test.tsx, ProvidersSection.tsx, provider-meta.ts, SettingsView.test.tsx}、apps/desktop/src/features/usage/ProviderUsageIndicator.tsx、apps/desktop/src/features/conversation/ConversationHeader.tsx、apps/desktop/src/styles/ui.css、apps/desktop/src/lib/ipc/mock.ts、apps/desktop/src/i18n/{zh-CN.ts, en.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-86 严格隔离：严禁修改 crates/braid-provider-claude/** 与 state.rs 中本地 claude 相关部分；兼容追加契约 v1.23（SshHostConfig.opencodeCommand、SshTestResult.opencodeVersion、CustomAcpProviderConfig.sshHostId 均带 #[serde(default, skip_serializing_if = "Option::is_none")] 与 #[ts(optional = nullable)] 并执行 pnpm gen:types）。
+- 零 SQLite 迁移、零新增 npm / Cargo 依赖；严禁修改 capabilities/main.json、tokens.css 与 docs/STATUS.md；严禁读取或打印任何凭据/环境变量值。
+- 严禁把 Windows env::temp_dir() 传给远端 SSH session/new 的 cwd（远程 probe/discover_models 必须使用 default_remote_root 或 ssh.canonical_dir(None)）；Rust 常规测试全部用本地假 SSH 桩，不依赖真实外部主机。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 protocol/git/core/opencode/acp/state 单测与假 SSH 集成测、SettingsView & CustomAcpSection & mock & i18n & a11y 测试，以及至少 3 张 Edge 验收截图 docs/handoff/assets/wp85-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-85.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- provider_host(id) 扩展支持 ssh:<host>:opencode 与 ssh:<host>:acp:<slug>（校验 slug 合法），让 ensure_provider_target、远程工作区路由、Compare/Handoff/UsageAnalytics 自动生效。
+- OpenCodeConfig 增加 with_ssh(Ssh)：远程模式跳过 Windows .cmd 解包与本地 opencode.db 临时上下文回退，通过 ssh.agent_argv_with_setup 跑 opencode acp 与 probe/models/update。
+- GenericAcpConfig 增加可选 remote: Option<Ssh>：本地注册为 acp:<slug>，绑定 SSH 主机时注册为 ssh:<host_id>:acp:<slug>；state.rs 同步处理主机启停/编辑/删除与远程自定义 ACP 的联动热重载与活跃任务保护。
+- 前端：SshHostsSection 升至 ["agy", "codex", "opencode", "pi"] 四张内置卡片并加 opencodeCommand 与 OpenCode 版本展示；CustomAcpSection 弹窗新增「运行位置（本机 / 选择 SSH 主机）」并实时预览最终 ID（如 ssh:ubuntu-dev:acp:hermes），卡片带主机徽标；ui.css 补齐 [data-provider$=":opencode"] 与 [data-provider*=":acp:"] 品牌色。
+```
+
+### WP-86 Claude Code Provider（工作区 `d:\proj\Braid-wp86`）
+
+```text
+你负责 Braid 项目的工作包 WP-86（落地 crates/braid-provider-claude 并在桌面端注册一等 Claude Code Provider：采用官方双向 stream-json 协议，一等支持官方 Claude 订阅账号，同时无缝兼容 API Key 与 DeepSeek 等第三方 Anthropic 兼容网关）。
+当前工作区是该工作包专用的 git worktree，分支 wp/86-provider-claude-code，已基于最新本地 main，与 WP-85 严格隔离可并行开发，零契约变更、零 SQLite 迁移、零新增第三方 Cargo / npm 依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md 与 docs/tasks/WP-86-provider-claude-code.md。
+2. 参考同类原生 RPC 适配器 crates/braid-provider-pi/（Cargo.toml 与 src/{lib.rs, launch.rs, probe.rs, transport.rs, mapper.rs, models.rs, types.rs, raw_log.rs} 及 tests/）与 apps/desktop/src-tauri/src/state.rs（pi_provider 的注册方式）、crates/braid-core/src/updater.rs。
+3. 动笔写 types.rs / transport.rs 前，先对本机已安装的 Claude Code（C:\Users\chentao\.local\bin\claude.exe，2.1.341）以只读/零凭据/--no-session-persistence 方式实测一次 `claude auth status` 与 stream-json `initialize` 握手，确认真实 JSON 字段格式后再开始编码，严禁靠猜。
+4. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具调研线格式并连续推进实现。
+
+规则：
+- 与 WP-85 严格保持文件边界隔离：严禁修改 crates/braid-protocol/**、packages/protocol-ts/**、docs/contracts/CHANGELOG.md、crates/braid-git/**、crates/braid-core/src/ssh.rs、crates/braid-acp/**、crates/braid-provider-opencode/**、任何 apps/desktop/src/** 前端文件，以及 state.rs 中 RemoteProviderKind / RemoteProviders / custom_acp_providers 区域！
+- 零契约变更、零 SQLite 迁移、零新增第三方依赖（仅复用根 Cargo.toml 已锁定的 workspace 依赖）；严禁修改 capabilities/main.json、tokens.css 与 docs/STATUS.md。
+- 严格禁止读取任何凭据文件（~/.claude.json、~/.claude/.credentials.json、Keychain 等），严禁日志打印 ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN 值；常规测试必须使用 tests/fake_claude/bin.rs 离线全链路覆盖，真机冒烟测试标 #[ignore]。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 launch/probe/mapper 单测、fake_claude 全链路 offline_integration 测试、updater & state.rs 注册/脱敏测试），运行 pnpm check 全绿，写 docs/handoff/WP-86.md（记录实测 claude 2.1.341 线格式与验收证据），最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 双路径兼容探测：自动发现 PATH 及 ~/.local/bin/claude.exe、%APPDATA%\npm\claude.cmd 等路径（Windows 加 CREATE_NO_WINDOW 防闪窗，剥离 CLAUDECODE 防嵌套冲突）；先跑 `claude auth status` 检查官方订阅登录态，已登录直接 Ready；未登录官方订阅时再经零 Token 的 --no-session-persistence 初始化握手及环境/config.env（ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）判断是否为 DeepSeek 等第三方网关或 API Key 用户，可用则 Ready 并把实际生效模型（如 deepseek-chat / deepseek-reasoner）置顶并入模型列表；均未配置则返回 NotLoggedIn（首条反引号命令保留 `claude auth login` 自动对接复制登录命令按钮）。
+- 完整能力：流式 thinking_delta/text_delta（assistant 汇总帧防重影去重）、工具调用与 TodoWrite → PlanUpdated、can_use_tool 交互式审批往返（Ask/AutoEdit/FullAuto + plan 模式）、--effort 思考档位、--resume 与 --fork-session、TokenUsage 按含缓存总输入统一口径归一化与 ContextUpdated、claude update 自更新；同时在 ClaudeConfig 预留 with_ssh(Ssh) 远程构造与单测，便于后续一步挂载 ssh:<host>:claude。
 ```
