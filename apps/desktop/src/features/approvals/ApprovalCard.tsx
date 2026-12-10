@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { Button, Kbd, ProviderDot } from "../../components/ui";
+import { useT } from "../../i18n";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
@@ -66,6 +67,7 @@ function hasOpenOverlay(): boolean {
 }
 
 function UnifiedDiffPreview({ diff }: { diff: ApprovalDiffInfo }) {
+  const t = useT();
   const lines = useMemo(() => {
     let offset = 0;
     return diff.unified.split(/\r?\n/).map((line) => {
@@ -82,7 +84,10 @@ function UnifiedDiffPreview({ diff }: { diff: ApprovalDiffInfo }) {
     });
   }, [diff.unified]);
   return (
-    <section className="approval-diff-preview" aria-label="Diff 预览">
+    <section
+      className="approval-diff-preview"
+      aria-label={t("approvals.diffPreviewAria")}
+    >
       {lines.map(({ key, line, lineType }) => (
         <div key={key} className="approval-diff-line" data-line={lineType}>
           {line || " "}
@@ -103,6 +108,7 @@ export function ApprovalCard({
   options,
   resolution,
 }: ApprovalCardProps) {
+  const t = useT();
   const cardRef = useRef<HTMLElement>(null);
   const autoFocusedTokenRef = useRef<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
@@ -202,7 +208,9 @@ export function ApprovalCard({
           {statusLabel} · {title}
         </span>
         {resolution.byPolicy && (
-          <span className="approval-policy-tag">由策略自动</span>
+          <span className="approval-policy-tag">
+            {t("approvals.byPolicyTag")}
+          </span>
         )}
       </div>
     );
@@ -229,7 +237,7 @@ export function ApprovalCard({
       tabIndex={-1}
       data-task-id={taskId}
       data-request-id={requestId}
-      aria-label={`需要审批：${title}`}
+      aria-label={t("approvals.cardAria", { title })}
       onKeyDown={handleKeyDown}
     >
       <div className="approval-card-header">
@@ -237,7 +245,7 @@ export function ApprovalCard({
         <ProviderDot provider={provider} />
         <strong className="approval-card-title">{title}</strong>
         <span className="approval-focus-hint" aria-hidden="true">
-          快捷键已就绪
+          {t("approvals.shortcutsReady")}
         </span>
       </div>
 
@@ -267,18 +275,18 @@ export function ApprovalCard({
               onClick={() => setShowDiff((value) => !value)}
             >
               {showDiff ? (
-                <ChevronDown size={12} />
+                <ChevronDown size={12} aria-hidden="true" />
               ) : (
-                <ChevronRight size={12} />
+                <ChevronRight size={12} aria-hidden="true" />
               )}
-              查看 diff
+              {t("approvals.viewDiff")}
             </button>
             {parsed.diff.path && (
               <button
                 type="button"
                 className="approval-diff-open-panel"
-                title="在右侧 Changes 面板查看"
-                aria-label="在右侧 Changes 面板查看"
+                title={t("approvals.openInChanges")}
+                aria-label={t("approvals.openInChanges")}
                 onClick={() => {
                   const path = parsed.diff?.path;
                   if (path) {
@@ -286,7 +294,7 @@ export function ApprovalCard({
                   }
                 }}
               >
-                <ExternalLink size={12} />
+                <ExternalLink size={12} aria-hidden="true" />
               </button>
             )}
           </div>

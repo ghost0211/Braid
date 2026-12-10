@@ -25,6 +25,7 @@ import {
   Select,
   Switch,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -83,6 +84,7 @@ function CompareCandidateRow({
   onChange,
   onRemove,
 }: CandidateRowProps) {
+  const t = useT();
   const { models } = useProviderModels(slot.provider);
 
   const resolvedModel = useMemo(() => {
@@ -106,25 +108,33 @@ function CompareCandidateRow({
 
   const modelOptions = useMemo(() => {
     if (models.length === 0) {
-      return [{ value: DEFAULT_MODEL_VALUE, label: "默认模型" }];
+      return [
+        {
+          value: DEFAULT_MODEL_VALUE,
+          label: t("compare.launcher.defaultModel"),
+        },
+      ];
     }
     return models.map((model) => ({
       value: model.id,
       label: model.displayName,
     }));
-  }, [models]);
+  }, [models, t]);
 
   const effortOptions = useMemo(() => {
     const efforts = resolvedModel?.efforts ?? [];
     if (efforts.length === 0) return [];
     return [
-      { value: DEFAULT_EFFORT_VALUE, label: "默认档位" },
+      {
+        value: DEFAULT_EFFORT_VALUE,
+        label: t("compare.launcher.defaultEffort"),
+      },
       ...efforts.map((effort) => ({
         value: effort,
         label: effortLabels[effort],
       })),
     ];
-  }, [resolvedModel]);
+  }, [resolvedModel, t]);
 
   return (
     <div
@@ -137,7 +147,9 @@ function CompareCandidateRow({
       </div>
 
       <Select
-        label={`候选 ${index + 1} Provider`}
+        label={t("compare.launcher.candidateProviderAria", {
+          index: index + 1,
+        })}
         value={slot.provider}
         disabled={disabled || providerOptions.length === 0}
         options={providerOptions}
@@ -152,7 +164,7 @@ function CompareCandidateRow({
       />
 
       <Select
-        label={`候选 ${index + 1} 模型`}
+        label={t("compare.launcher.candidateModelAria", { index: index + 1 })}
         value={resolvedModel?.id ?? DEFAULT_MODEL_VALUE}
         disabled={disabled || models.length === 0}
         options={modelOptions}
@@ -168,7 +180,9 @@ function CompareCandidateRow({
 
       {effortOptions.length > 0 ? (
         <Select
-          label={`候选 ${index + 1} 思考档位`}
+          label={t("compare.launcher.candidateEffortAria", {
+            index: index + 1,
+          })}
           value={alignedEffort ?? DEFAULT_EFFORT_VALUE}
           disabled={disabled}
           options={effortOptions}
@@ -183,15 +197,17 @@ function CompareCandidateRow({
           }
         />
       ) : (
-        <span className="compare-candidate-effort-empty">无档位</span>
+        <span className="compare-candidate-effort-empty">
+          {t("compare.launcher.noEffort")}
+        </span>
       )}
 
       <IconButton
-        label={`移除候选 ${index + 1}`}
+        label={t("compare.launcher.removeCandidateAria", { index: index + 1 })}
         disabled={disabled || !canRemove}
         onClick={onRemove}
       >
-        <Trash2 size={14} />
+        <Trash2 size={14} aria-hidden="true" />
       </IconButton>
     </div>
   );
@@ -228,6 +244,7 @@ function buildDefaultSlots(
 
 /** Form for launching a new 2..=4 candidate multi-agent comparison. */
 export function CompareLauncher() {
+  const t = useT();
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const activeWorkspaceId = useWorkspacesStore(
     (state) => state.activeWorkspaceId,
@@ -374,7 +391,9 @@ export function CompareLauncher() {
       useDraftsStore.getState().clear(draftId, nextDraft);
       selectComparison(comparison.id);
     } catch (failure) {
-      setError(`无法创建对比：${promptError(failure)}`);
+      setError(
+        t("compare.launcher.createError", { error: promptError(failure) }),
+      );
     } finally {
       creatingRef.current = false;
       setPending(false);
@@ -385,16 +404,17 @@ export function CompareLauncher() {
     <ScrollArea className="compare-launcher-scroll">
       <div className="compare-launcher">
         <header className="compare-launcher-head">
-          <h1 className="compare-launcher-title">新建多 Agent 对比</h1>
+          <h1 className="compare-launcher-title">
+            {t("compare.launcher.title")}
+          </h1>
           <p className="compare-launcher-subtitle">
-            将同一提示词同时发送给 2–4 个候选
-            Agent，实时并排观察输出与代码改动，安全采纳胜出方案。
+            {t("compare.launcher.subtitle")}
           </p>
         </header>
 
         <section
           className="compare-launcher-card"
-          aria-label="工作区与隔离设置"
+          aria-label={t("compare.launcher.workspaceAria")}
         >
           <div className="compare-launcher-row">
             <div className="compare-launcher-controls">
@@ -403,7 +423,7 @@ export function CompareLauncher() {
                   <button
                     type="button"
                     className="ui-button"
-                    aria-label="选择对比项目"
+                    aria-label={t("compare.launcher.selectProject")}
                     disabled={pending}
                   >
                     {sshHostId ? (
@@ -414,7 +434,9 @@ export function CompareLauncher() {
                       <MessageSquare size={14} aria-hidden="true" />
                     )}
                     <span>
-                      {workspace ? workspace.name : "无项目（纯文本对比）"}
+                      {workspace
+                        ? workspace.name
+                        : t("compare.launcher.noProject")}
                     </span>
                   </button>
                 </DropdownMenu.Trigger>
@@ -423,17 +445,21 @@ export function CompareLauncher() {
                     className="ui-menu-item"
                     onSelect={() => handleWorkspaceChange(null)}
                   >
-                    <MessageSquare size={14} />
-                    <span>无项目（纯文本对比）</span>
+                    <MessageSquare size={14} aria-hidden="true" />
+                    <span>{t("compare.launcher.noProject")}</span>
                     {workspace === null && (
-                      <Check size={14} className="prompt-menu-check" />
+                      <Check
+                        size={14}
+                        className="prompt-menu-check"
+                        aria-hidden="true"
+                      />
                     )}
                   </DropdownMenu.Item>
                   {selectableWorkspaces.length > 0 && (
                     <>
                       <DropdownMenu.Separator className="ui-menu-separator" />
                       <DropdownMenu.Label className="ui-menu-label">
-                        项目目录
+                        {t("compare.launcher.projectDirs")}
                       </DropdownMenu.Label>
                       {selectableWorkspaces.map((ws) => (
                         <DropdownMenu.Item
@@ -443,13 +469,17 @@ export function CompareLauncher() {
                           onSelect={() => handleWorkspaceChange(ws.id)}
                         >
                           {ws.sshHostId ? (
-                            <Server size={14} />
+                            <Server size={14} aria-hidden="true" />
                           ) : (
-                            <Folder size={14} />
+                            <Folder size={14} aria-hidden="true" />
                           )}
                           <span>{ws.name}</span>
                           {workspace?.id === ws.id && (
-                            <Check size={14} className="prompt-menu-check" />
+                            <Check
+                              size={14}
+                              className="prompt-menu-check"
+                              aria-hidden="true"
+                            />
                           )}
                         </DropdownMenu.Item>
                       ))}
@@ -462,8 +492,8 @@ export function CompareLauncher() {
                       void addWorkspace().catch(reportError);
                     }}
                   >
-                    <FolderPlus size={14} />
-                    添加项目目录…
+                    <FolderPlus size={14} aria-hidden="true" />
+                    {t("titlebar.file.addProject")}
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
@@ -472,7 +502,7 @@ export function CompareLauncher() {
                 <>
                   <div className="prompt-worktree">
                     <Switch
-                      aria-label="各自独立 worktree 隔离"
+                      aria-label={t("compare.launcher.worktreeAria")}
                       checked={effectiveUseWorktree}
                       disabled={pending}
                       onCheckedChange={(checked) => {
@@ -480,7 +510,7 @@ export function CompareLauncher() {
                         if (!checked) setBaseBranch(null);
                       }}
                     />
-                    <span>独立 Worktree 隔离</span>
+                    <span>{t("compare.launcher.worktreeLabel")}</span>
                   </div>
 
                   {effectiveUseWorktree && (
@@ -502,7 +532,7 @@ export function CompareLauncher() {
                   type="button"
                   className="prompt-ghost-trigger prompt-policy-label"
                   data-policy={approval}
-                  aria-label="对比审批策略"
+                  aria-label={t("compare.launcher.approvalAria")}
                   disabled={pending}
                 >
                   {approval === "fullAuto" && (
@@ -513,7 +543,7 @@ export function CompareLauncher() {
               </DropdownMenu.Trigger>
               <DropdownMenu.Content align="end">
                 <DropdownMenu.Label className="ui-menu-label">
-                  审批策略
+                  {t("compare.launcher.approvalLabel")}
                 </DropdownMenu.Label>
                 {approvalOptions.map((option) => (
                   <DropdownMenu.Item
@@ -524,7 +554,11 @@ export function CompareLauncher() {
                   >
                     <span>{option.label}</span>
                     {option.value === approval && (
-                      <Check size={14} className="prompt-menu-check" />
+                      <Check
+                        size={14}
+                        className="prompt-menu-check"
+                        aria-hidden="true"
+                      />
                     )}
                   </DropdownMenu.Item>
                 ))}
@@ -536,20 +570,25 @@ export function CompareLauncher() {
             <Info size={13} aria-hidden="true" />
             <span>
               {effectiveUseWorktree
-                ? "所有候选将从同一个基线提交各自创建独立 Git Worktree，代码互不污染，采纳时可安全合入源分支。"
-                : "当前为纯文本对比模式（不创建 Git Worktree，适用于方案讨论、代码审阅或非 Git 目录）。"}
+                ? t("compare.launcher.worktreeNote")
+                : t("compare.launcher.textOnlyNote")}
             </span>
           </div>
         </section>
 
-        <section className="compare-launcher-card" aria-label="候选 Agent 列表">
+        <section
+          className="compare-launcher-card"
+          aria-label={t("compare.launcher.candidatesAria")}
+        >
           <div className="compare-launcher-section-head">
             <div>
               <span className="compare-launcher-label">
-                候选方案（{slots.length} / 4）
+                {t("compare.launcher.candidatesHeading", {
+                  count: slots.length,
+                })}
               </span>
               <div className="compare-launcher-hint">
-                支持不同 Provider 对比，或同一 Provider 不同模型与思考档位对比
+                {t("compare.launcher.candidatesHint")}
               </div>
             </div>
             <Button
@@ -560,15 +599,15 @@ export function CompareLauncher() {
               onClick={handleAddCandidate}
             >
               <Plus size={14} aria-hidden="true" />
-              <span>添加候选</span>
+              <span>{t("compare.launcher.addCandidate")}</span>
             </Button>
           </div>
 
           {readyProviders.length === 0 ? (
             <div className="compare-launcher-error" role="status">
               {sshHostId
-                ? "此 SSH 主机暂无可用 Agent，请在设置中检查连接与登录状态。"
-                : "当前工作区没有可用的 Provider，请先在设置中检测并启用 Agent。"}
+                ? t("compare.launcher.noSshAgents")
+                : t("compare.launcher.noProviders")}
             </div>
           ) : (
             <div className="compare-candidates-list">
@@ -598,16 +637,23 @@ export function CompareLauncher() {
           )}
         </section>
 
-        <section className="compare-launcher-prompt" aria-label="对比提示词">
+        <section
+          className="compare-launcher-prompt"
+          aria-label={t("compare.launcher.promptAria")}
+        >
           <PromptEditor
             kind="new"
-            label="输入对比提示词"
+            label={t("compare.launcher.promptLabel")}
             placeholder={
               workspace
-                ? `输入要发给全部 ${slots.length} 个候选的任务描述，@ 引用文件…`
-                : `输入要让 ${slots.length} 个候选并行回答的问题…`
+                ? t("compare.launcher.promptPlaceholderWorkspace", {
+                    count: slots.length,
+                  })
+                : t("compare.launcher.promptPlaceholderScratch", {
+                    count: slots.length,
+                  })
             }
-            submitLabel="开始并排对比"
+            submitLabel={t("compare.launcher.submit")}
             sending={pending}
             workspaceId={workspace?.id ?? null}
             imageSupport={anyImageSupport}

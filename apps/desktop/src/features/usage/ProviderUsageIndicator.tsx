@@ -2,6 +2,14 @@ import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
 import { Gauge, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
+import {
+  formatClockTime,
+  formatNumber,
+  type Locale,
+  t,
+  useI18n,
+  useT,
+} from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useProviderConfigsStore } from "../settings/provider-meta";
@@ -15,22 +23,22 @@ import "./usage.css";
 const LOCAL_TAB_KEY = "local";
 
 const providerStatuses = {
-  ready: "就绪",
-  notInstalled: "未安装",
-  notLoggedIn: "未登录",
-  error: "异常",
-  checking: "检测中",
+  get ready() {
+    return t("status.provider.readyShort");
+  },
+  get notInstalled() {
+    return t("status.provider.notInstalled");
+  },
+  get notLoggedIn() {
+    return t("status.provider.notLoggedIn");
+  },
+  get error() {
+    return t("status.provider.error");
+  },
+  get checking() {
+    return t("status.provider.checking");
+  },
 };
-
-const percentFormat = new Intl.NumberFormat("zh-CN", {
-  maximumFractionDigits: 1,
-});
-
-const timeFormat = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
 
 /** Converts protocol `usedPercent` into remaining available percentage rounded to 0.1%. */
 export function computeAvailablePercent(usedPercent: number): number {
@@ -70,18 +78,19 @@ function stripHostSuffix(provider: ProviderInfo): string {
   return raw || provider.id;
 }
 
-function resetCountdown(resetsAt: number, now: number) {
+function resetCountdown(resetsAt: number, now: number, locale?: Locale) {
   const remainingMinutes = Math.ceil((resetsAt - now) / 60_000);
-  if (remainingMinutes <= 0) return "已到重置时间";
+  if (remainingMinutes <= 0)
+    return t("usage.quota.resetReached", undefined, locale);
   const days = Math.floor(remainingMinutes / 1440);
   const hours = Math.floor(remainingMinutes / 60) % 24;
   const minutes = remainingMinutes % 60;
   const parts = [
-    days && `${days} 天`,
-    hours && `${hours} 小时`,
-    !days && minutes && `${minutes} 分钟`,
+    days && t("time.unit.day", { count: days }, locale),
+    hours && t("time.unit.hour", { count: hours }, locale),
+    !days && minutes && t("time.unit.minute", { count: minutes }, locale),
   ].filter(Boolean);
-  return `${parts.join(" ")}后重置`;
+  return t("usage.quota.resetsIn", { parts: parts.join(" ") }, locale);
 }
 
 function minAvailableQuota(
@@ -134,6 +143,7 @@ function QuotaCard({
   usage: ProviderUsage | null | undefined;
   now: number;
 }) {
+  const { locale, t: tr } = useI18n();
   const items = usage?.items ?? [];
   const isReady = provider.status === "ready";
   const hasSnapshot = usage !== undefined;
@@ -173,7 +183,13 @@ function QuotaCard({
                       className="provider-quota-pct"
                       data-quota-level={level}
                     >
-                      可用 {percentFormat.format(available)}%
+                      {tr("usage.quota.available", {
+                        percent: formatNumber(
+                          available,
+                          { maximumFractionDigits: 1 },
+                          locale,
+                        ),
+                      })}
                     </span>
                   ) : item.detail ? (
                     <span className="provider-quota-value">{item.detail}</span>
@@ -181,7 +197,9 @@ function QuotaCard({
                 </div>
                 {available !== null && (
                   <progress
-                    aria-label={`${item.label}可用额度`}
+                    aria-label={tr("usage.quota.progressAria", {
+                      label: item.label,
+                    })}
                     max={100}
                     value={available}
                     data-quota-level={level}
@@ -189,7 +207,7 @@ function QuotaCard({
                 )}
                 {item.resetsAt !== null && (
                   <div className="provider-quota-reset">
-                    {resetCountdown(item.resetsAt, now)}
+                    {resetCountdown(item.resetsAt, now, locale)}
                   </div>
                 )}
               </div>
@@ -200,13 +218,17 @@ function QuotaCard({
       {isReady &&
         items.length === 0 &&
         (!provider.capabilities.usage || hasSnapshot) && (
-          <div className="provider-usage-detail">当前配置未上报官方额度</div>
+          <div className="provider-usage-detail">
+            {tr("usage.quota.noOfficialQuota")}
+          </div>
         )}
       {isReady &&
         items.length === 0 &&
         provider.capabilities.usage &&
         !hasSnapshot && (
-          <div className="provider-usage-detail">点击刷新以查询最新额度</div>
+          <div className="provider-usage-detail">
+            {tr("usage.quota.clickToRefresh")}
+          </div>
         )}
     </div>
   );
@@ -221,6 +243,7 @@ const OPEN_AUTO_REFRESH_DEBOUNCE_MS = 4_000;
  * and presents remaining available quota percentages.
  */
 export function AccountQuotaRing() {
+  const { locale, t: tr } = useI18n();
   const providers = useProvidersStore((state) => state.providers);
   const sshHosts = useSshHostsStore((state) => state.hosts);
   const configs = useProviderConfigsStore((state) => state.configs);
@@ -293,13 +316,13 @@ export function AccountQuotaRing() {
     return [
       {
         key: LOCAL_TAB_KEY,
-        label: "本机",
+        label: tr("usage.quota.localTab"),
         isRemote: false,
         providers: sortTabProviders(localProviders, usageByProvider),
       },
       ...remoteTabs,
     ];
-  }, [enabledProviders, sshHosts, usageByProvider]);
+  }, [enabledProviders, sshHosts, usageByProvider, tr]);
 
   const activeTab = useMemo(
     () => tabs.find((tab) => tab.key === activeTabKey) ?? tabs[0],
@@ -376,12 +399,12 @@ export function AccountQuotaRing() {
 
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
-      <Tooltip content="账号额度" side="right">
+      <Tooltip content={tr("usage.quota.title")} side="right">
         <Popover.Trigger asChild>
           <button
             type="button"
             className="app-rail-btn"
-            aria-label="账号额度"
+            aria-label={tr("usage.quota.title")}
             data-active={open || undefined}
           >
             <Gauge size={17} strokeWidth={1.75} aria-hidden="true" />
@@ -397,19 +420,23 @@ export function AccountQuotaRing() {
       >
         <div className="account-quota-header">
           <div className="account-quota-heading">
-            <span className="account-quota-title">账号额度</span>
+            <span className="account-quota-title">
+              {tr("usage.quota.title")}
+            </span>
             <span className="account-quota-updated">
               {latestFetchedAt !== null
-                ? `${timeFormat.format(latestFetchedAt)} 更新`
+                ? tr("usage.quota.updatedAt", {
+                    time: formatClockTime(latestFetchedAt, locale),
+                  })
                 : activeRefreshing
-                  ? "刷新中…"
-                  : "点开自动刷新"}
+                  ? tr("common.refreshing")
+                  : tr("usage.quota.openAutoRefresh")}
             </span>
           </div>
           <button
             type="button"
             className="account-quota-refresh"
-            aria-label="刷新账号额度"
+            aria-label={tr("usage.quota.refreshAria")}
             disabled={activeRefreshing || !hasReadyQueryable}
             onClick={handleManualRefresh}
           >
@@ -418,7 +445,11 @@ export function AccountQuotaRing() {
               className={activeRefreshing ? "account-quota-spin" : undefined}
               aria-hidden="true"
             />
-            <span>{activeRefreshing ? "刷新中…" : "刷新"}</span>
+            <span>
+              {activeRefreshing
+                ? tr("common.refreshing")
+                : tr("common.refresh")}
+            </span>
           </button>
         </div>
 
@@ -426,7 +457,7 @@ export function AccountQuotaRing() {
           <div
             className="account-quota-tabs"
             role="tablist"
-            aria-label="主机环境"
+            aria-label={tr("usage.quota.hostsAria")}
           >
             {tabs.map((tab) => (
               <button
@@ -447,16 +478,18 @@ export function AccountQuotaRing() {
         {enabledProviders.length === 0 ? (
           <div className="account-quota-empty">
             {providers.length > 0
-              ? "所有 Provider 均已停用"
-              : "暂无 Provider 状态信息"}
+              ? tr("usage.quota.allDisabled")
+              : tr("usage.quota.noProviders")}
           </div>
         ) : activeTab.providers.length === 0 ? (
           <div className="account-quota-empty">
-            当前环境暂无已启用的 Provider
+            {tr("usage.quota.noEnabledInEnv")}
           </div>
         ) : !hasTabFetched ? (
           <div className="account-quota-empty">
-            {activeRefreshing ? "正在查询最新额度…" : "点击刷新以查看最新额度"}
+            {activeRefreshing
+              ? tr("usage.quota.querying")
+              : tr("usage.quota.clickToView")}
           </div>
         ) : (
           <div className="provider-usage-list">
@@ -484,6 +517,7 @@ export function ProviderUsageIndicator({
 }: {
   provider: ProviderInfo;
 }) {
+  const tr = useT();
   const usage = useProvidersStore((state) => state.usage[provider.id]);
   const [now] = useState(Date.now);
   const minAvailable = minAvailableQuota(usage);
@@ -493,9 +527,9 @@ export function ProviderUsageIndicator({
   const status = providerStatuses[provider.status];
   const warning =
     level === "error"
-      ? " · 可用额度不足 5%"
+      ? tr("usage.quota.lowWarning5")
       : level === "approval"
-        ? " · 可用额度不足 20%"
+        ? tr("usage.quota.lowWarning20")
         : "";
 
   return (

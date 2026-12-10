@@ -1,5 +1,6 @@
 import { ArrowLeft, PanelLeft } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useT } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
 import { AdvancedSection } from "./AdvancedSection";
 import { AppearanceSection } from "./AppearanceSection";
@@ -32,6 +33,7 @@ export function SettingsView({
   initialCategory?: SettingsCategory;
   navHidden?: boolean;
 }) {
+  const t = useT();
   const storeCategory = useUiStore((state) => state.settingsCategory);
   const settingsOpenNonce = useUiStore((state) => state.settingsOpenNonce);
   const openSettings = useUiStore((state) => state.openSettings);
@@ -76,11 +78,11 @@ export function SettingsView({
             <button
               type="button"
               className="settings-compact-action-btn"
-              aria-label="展开设置导航"
+              aria-label={t("settings.nav.expand")}
               onClick={toggleSidebar}
             >
               <PanelLeft size={14} aria-hidden="true" />
-              <span>设置导航</span>
+              <span>{t("settings.nav.aria")}</span>
             </button>
             <button
               type="button"
@@ -88,10 +90,13 @@ export function SettingsView({
               onClick={exitSettingsView}
             >
               <ArrowLeft size={14} aria-hidden="true" />
-              <span>返回</span>
+              <span>{t("common.back")}</span>
             </button>
           </div>
-          <nav className="settings-compact-tabs" aria-label="设置分类快捷切换">
+          <nav
+            className="settings-compact-tabs"
+            aria-label={t("settings.nav.compactTabsAria")}
+          >
             {settingsCategories.map((item) => {
               const Icon = item.icon;
               const active = category === item.id;
@@ -105,7 +110,7 @@ export function SettingsView({
                   onClick={() => openSettings(item.id)}
                 >
                   <Icon size={14} aria-hidden="true" />
-                  <span>{item.label}</span>
+                  <span>{t(item.labelKey)}</span>
                 </button>
               );
             })}

@@ -19,6 +19,7 @@ import {
 import { DropdownMenu, IconButton, toast } from "../components/ui";
 import { openImportSessions } from "../features/import-sessions/import-sessions-state";
 import { useUpdaterStore } from "../features/updater";
+import { type MessageKey, t, useT } from "../i18n";
 import { api, isMockApi } from "../lib/ipc";
 import { useApprovalsStore } from "../stores/approvals";
 import { useSettingsStore } from "../stores/settings";
@@ -37,10 +38,10 @@ interface CapturedEditContext {
   selectedText: string;
 }
 
-const themeOptions: readonly { value: Theme; label: string }[] = [
-  { value: "system", label: "跟随系统" },
-  { value: "light", label: "浅色" },
-  { value: "dark", label: "深色" },
+const themeOptions: readonly { value: Theme; labelKey: MessageKey }[] = [
+  { value: "system", labelKey: "theme.system" },
+  { value: "light", labelKey: "theme.light" },
+  { value: "dark", labelKey: "theme.dark" },
 ];
 
 function subscribeViewport(notify: () => void) {
@@ -216,7 +217,7 @@ async function runEditCommand(command: EditCommand, ctx: CapturedEditContext) {
     }
     const pasted = document.execCommand?.("paste");
     if (!pasted) {
-      toast("请使用 Ctrl+V 粘贴剪贴板内容");
+      toast(t("titlebar.edit.pasteHint"));
     }
   }
 }
@@ -317,6 +318,7 @@ function WindowCloseIcon() {
 }
 
 function WindowControls() {
+  const tr = useT();
   const native = isTauri();
   const [maximized, setMaximized] = useState(false);
 
@@ -370,11 +372,11 @@ function WindowControls() {
   return (
     <fieldset
       className="window-controls"
-      aria-label="窗口控制"
+      aria-label={tr("titlebar.windowControls")}
       data-tauri-drag-region="false"
     >
       <IconButton
-        label="最小化窗口"
+        label={tr("titlebar.minimize")}
         aria-disabled={!native}
         className="window-control-btn"
         data-tauri-drag-region="false"
@@ -383,7 +385,7 @@ function WindowControls() {
         <WindowMinimizeIcon />
       </IconButton>
       <IconButton
-        label={maximized ? "还原窗口" : "最大化窗口"}
+        label={maximized ? tr("titlebar.restore") : tr("titlebar.maximize")}
         aria-disabled={!native}
         className="window-control-btn"
         data-tauri-drag-region="false"
@@ -393,7 +395,7 @@ function WindowControls() {
         {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
       </IconButton>
       <IconButton
-        label="关闭窗口"
+        label={tr("titlebar.close")}
         aria-disabled={!native}
         className="window-control-btn window-close"
         data-tauri-drag-region="false"
@@ -407,6 +409,7 @@ function WindowControls() {
 
 /** Draggable top window bar with navigation controls, native-style menus, status pills, and window buttons. */
 export function Titlebar() {
+  const tr = useT();
   const viewportWidth = useSyncExternalStore(
     subscribeViewport,
     getViewportWidth,
@@ -473,9 +476,9 @@ export function Titlebar() {
       const exportPath = await api.diagnosticsExport();
       const copied = await copyText(exportPath);
       if (copied) {
-        toast(`已导出脱敏诊断报告并复制路径：${exportPath}`);
+        toast(tr("titlebar.diagnosticsExportCopied", { path: exportPath }));
       } else {
-        toast(`已导出脱敏诊断报告：${exportPath}`);
+        toast(tr("titlebar.diagnosticsExported", { path: exportPath }));
       }
     } catch (error) {
       reportError(error);
@@ -486,7 +489,14 @@ export function Titlebar() {
     try {
       await api.diagnosticsOpenDir(target);
       if (isMockApi) {
-        toast(`Mock 模式模拟打开${target === "logs" ? "日志" : "数据"}目录`);
+        toast(
+          tr("titlebar.mockOpenDir", {
+            target:
+              target === "logs"
+                ? tr("titlebar.dir.logs")
+                : tr("titlebar.dir.data"),
+          }),
+        );
       }
     } catch (error) {
       reportError(error);
@@ -498,7 +508,7 @@ export function Titlebar() {
       void api.appExit().catch(reportError);
       return;
     }
-    toast("浏览器预览模式请直接关闭当前标签页");
+    toast(tr("titlebar.browserExitHint"));
   }
 
   function handleToggleRightPanel() {
@@ -522,33 +532,35 @@ export function Titlebar() {
   const fileItems = (
     <>
       <DropdownMenu.Item className="ui-menu-item" onSelect={() => newTask()}>
-        <span>新建聊天</span>
+        <span>{tr("titlebar.file.newChat")}</span>
         <MenuShortcut>Ctrl+N</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void addWorkspace().catch(reportError)}
       >
-        <span>添加项目目录…</span>
+        <span>{tr("titlebar.file.addProject")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Item className="ui-menu-item" onSelect={openImportSessions}>
-        <span>导入历史会话…</span>
+        <span>{tr("titlebar.file.importSessions")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void checkForUpdates({ openDialog: true })}
       >
-        <span>检查更新…</span>
+        <span>{tr("titlebar.file.checkUpdates")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void handleExportDiagnostics()}
       >
-        <span>导出诊断包</span>
+        <span>{tr("titlebar.file.exportDiagnostics")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
-      <DropdownMenu.Item onSelect={handleExit}>退出</DropdownMenu.Item>
+      <DropdownMenu.Item onSelect={handleExit}>
+        {tr("titlebar.file.exit")}
+      </DropdownMenu.Item>
     </>
   );
 
@@ -558,14 +570,14 @@ export function Titlebar() {
         className="ui-menu-item"
         onSelect={() => handleEditSelect("undo")}
       >
-        <span>撤销</span>
+        <span>{tr("titlebar.edit.undo")}</span>
         <MenuShortcut>Ctrl+Z</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => handleEditSelect("redo")}
       >
-        <span>重做</span>
+        <span>{tr("titlebar.edit.redo")}</span>
         <MenuShortcut>Ctrl+Y</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
@@ -573,28 +585,28 @@ export function Titlebar() {
         className="ui-menu-item"
         onSelect={() => handleEditSelect("cut")}
       >
-        <span>剪切</span>
+        <span>{tr("titlebar.edit.cut")}</span>
         <MenuShortcut>Ctrl+X</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => handleEditSelect("copy")}
       >
-        <span>复制</span>
+        <span>{tr("titlebar.edit.copy")}</span>
         <MenuShortcut>Ctrl+C</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => handleEditSelect("paste")}
       >
-        <span>粘贴</span>
+        <span>{tr("titlebar.edit.paste")}</span>
         <MenuShortcut>Ctrl+V</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => handleEditSelect("selectAll")}
       >
-        <span>全选</span>
+        <span>{tr("titlebar.edit.selectAll")}</span>
         <MenuShortcut>Ctrl+A</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
@@ -602,7 +614,7 @@ export function Titlebar() {
         className="ui-menu-item"
         onSelect={() => setPaletteOpen(true)}
       >
-        <span>全局搜索</span>
+        <span>{tr("titlebar.edit.globalSearch")}</span>
         <MenuShortcut>Ctrl+K</MenuShortcut>
       </DropdownMenu.Item>
     </>
@@ -611,7 +623,11 @@ export function Titlebar() {
   const viewItems = (
     <>
       <DropdownMenu.Item className="ui-menu-item" onSelect={toggleSidebar}>
-        <span>{sidebarVisible ? "隐藏任务侧栏" : "显示任务侧栏"}</span>
+        <span>
+          {sidebarVisible
+            ? tr("titlebar.hideSidebar")
+            : tr("titlebar.showSidebar")}
+        </span>
         <MenuShortcut>Ctrl+B</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
@@ -620,7 +636,9 @@ export function Titlebar() {
         onSelect={handleToggleRightPanel}
       >
         <span>
-          {rightPanelVisible ? "隐藏任务详情右面板" : "显示任务详情右面板"}
+          {rightPanelVisible
+            ? tr("titlebar.hideRightPanel")
+            : tr("titlebar.showRightPanel")}
         </span>
         <MenuShortcut>Ctrl+Alt+B</MenuShortcut>
       </DropdownMenu.Item>
@@ -629,7 +647,7 @@ export function Titlebar() {
         className="ui-menu-item"
         onSelect={() => setView("board")}
       >
-        <span>任务看板</span>
+        <span>{tr("titlebar.view.board")}</span>
         <MenuShortcut>Ctrl+Shift+B</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
@@ -639,19 +657,19 @@ export function Titlebar() {
           if (canReview) setView("review");
         }}
       >
-        <span>全屏审阅</span>
+        <span>{tr("titlebar.view.review")}</span>
         <MenuShortcut>Ctrl+Shift+R</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => setPaletteOpen(true)}
       >
-        <span>命令面板</span>
+        <span>{tr("titlebar.view.palette")}</span>
         <MenuShortcut>Ctrl+K</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Label className="ui-menu-label">
-        外观主题
+        {tr("titlebar.view.theme")}
       </DropdownMenu.Label>
       <DropdownMenu.RadioGroup
         value={theme}
@@ -666,9 +684,9 @@ export function Titlebar() {
             className="ui-menu-item ui-menu-check"
           >
             <DropdownMenu.ItemIndicator>
-              <Check size={13} />
+              <Check size={13} aria-hidden="true" />
             </DropdownMenu.ItemIndicator>
-            <span>{option.label}</span>
+            <span>{tr(option.labelKey)}</span>
           </DropdownMenu.RadioItem>
         ))}
       </DropdownMenu.RadioGroup>
@@ -681,30 +699,30 @@ export function Titlebar() {
         className="ui-menu-item"
         onSelect={() => openSettings("shortcuts")}
       >
-        <span>快捷键一览</span>
+        <span>{tr("titlebar.help.shortcuts")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void handleOpenDir("data")}
       >
-        <span>打开数据目录</span>
+        <span>{tr("titlebar.help.openDataDir")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void handleOpenDir("logs")}
       >
-        <span>打开日志目录</span>
+        <span>{tr("titlebar.help.openLogsDir")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
         onSelect={() => void checkForUpdates({ openDialog: true })}
       >
-        <span>检查更新…</span>
+        <span>{tr("titlebar.file.checkUpdates")}</span>
       </DropdownMenu.Item>
       <DropdownMenu.Item className="ui-menu-item" onSelect={openAbout}>
-        <span>关于 Braid</span>
+        <span>{tr("titlebar.help.about")}</span>
       </DropdownMenu.Item>
     </>
   );
@@ -716,57 +734,65 @@ export function Titlebar() {
 
   const updatePillText =
     updaterStatus === "installing"
-      ? "正在安装更新…"
+      ? tr("titlebar.update.installing")
       : updaterStatus === "downloading"
         ? updateProgress?.percent !== null &&
           updateProgress?.percent !== undefined
-          ? `下载更新 ${updateProgress.percent}%`
-          : "正在下载更新…"
-        : `新版本 v${updateInfo?.version ?? ""}`;
+          ? tr("titlebar.update.downloadingPercent", {
+              percent: updateProgress.percent,
+            })
+          : tr("titlebar.update.downloading")
+        : tr("titlebar.update.newVersion", {
+            version: updateInfo?.version ?? "",
+          });
 
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-left" data-tauri-drag-region>
         <div className="titlebar-rail-slot" data-tauri-drag-region>
           <IconButton
-            label={sidebarVisible ? "隐藏任务侧栏" : "显示任务侧栏"}
+            label={
+              sidebarVisible
+                ? tr("titlebar.hideSidebar")
+                : tr("titlebar.showSidebar")
+            }
             className="titlebar-toggle"
             data-active={sidebarVisible || undefined}
             data-tauri-drag-region="false"
             onClick={toggleSidebar}
           >
-            <PanelLeft size={15} />
+            <PanelLeft size={15} aria-hidden="true" />
           </IconButton>
         </div>
 
         <fieldset
           className="titlebar-nav"
-          aria-label="导航历史"
+          aria-label={tr("titlebar.navHistory")}
           data-tauri-drag-region="false"
         >
           <IconButton
-            label="后退"
+            label={tr("titlebar.back")}
             className="titlebar-nav-btn"
             disabled={!canGoBack}
             data-tauri-drag-region="false"
             onClick={goBack}
           >
-            <ChevronLeft size={15} />
+            <ChevronLeft size={15} aria-hidden="true" />
           </IconButton>
           <IconButton
-            label="前进"
+            label={tr("titlebar.forward")}
             className="titlebar-nav-btn"
             disabled={!canGoForward}
             data-tauri-drag-region="false"
             onClick={goForward}
           >
-            <ChevronRight size={15} />
+            <ChevronRight size={15} aria-hidden="true" />
           </IconButton>
         </fieldset>
 
         <nav
           className="titlebar-menus"
-          aria-label="应用菜单"
+          aria-label={tr("titlebar.appMenu")}
           data-tauri-drag-region="false"
         >
           {compactMenus ? (
@@ -777,11 +803,11 @@ export function Titlebar() {
             >
               <DropdownMenu.Trigger asChild>
                 <IconButton
-                  label="打开应用菜单"
+                  label={tr("titlebar.openAppMenu")}
                   className="titlebar-nav-btn"
                   data-tauri-drag-region="false"
                 >
-                  <Menu size={15} />
+                  <Menu size={15} aria-hidden="true" />
                 </IconButton>
               </DropdownMenu.Trigger>
               <DropdownMenu.Content
@@ -796,7 +822,7 @@ export function Titlebar() {
               >
                 <DropdownMenu.Sub>
                   <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>文件</span>
+                    <span>{tr("titlebar.menu.file")}</span>
                     <ChevronRight
                       size={13}
                       className="titlebar-menu-chevron"
@@ -811,7 +837,7 @@ export function Titlebar() {
                 </DropdownMenu.Sub>
                 <DropdownMenu.Sub>
                   <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>编辑</span>
+                    <span>{tr("titlebar.menu.edit")}</span>
                     <ChevronRight
                       size={13}
                       className="titlebar-menu-chevron"
@@ -826,7 +852,7 @@ export function Titlebar() {
                 </DropdownMenu.Sub>
                 <DropdownMenu.Sub>
                   <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>视图</span>
+                    <span>{tr("titlebar.menu.view")}</span>
                     <ChevronRight
                       size={13}
                       className="titlebar-menu-chevron"
@@ -841,7 +867,7 @@ export function Titlebar() {
                 </DropdownMenu.Sub>
                 <DropdownMenu.Sub>
                   <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>帮助</span>
+                    <span>{tr("titlebar.menu.help")}</span>
                     <ChevronRight
                       size={13}
                       className="titlebar-menu-chevron"
@@ -865,7 +891,7 @@ export function Titlebar() {
                     className="titlebar-menu-trigger"
                     data-tauri-drag-region="false"
                   >
-                    文件
+                    {tr("titlebar.menu.file")}
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content
@@ -890,7 +916,7 @@ export function Titlebar() {
                       editContextRef.current = captureEditContext();
                     }}
                   >
-                    编辑
+                    {tr("titlebar.menu.edit")}
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content
@@ -914,7 +940,7 @@ export function Titlebar() {
                     className="titlebar-menu-trigger"
                     data-tauri-drag-region="false"
                   >
-                    视图
+                    {tr("titlebar.menu.view")}
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content
@@ -932,7 +958,7 @@ export function Titlebar() {
                     className="titlebar-menu-trigger"
                     data-tauri-drag-region="false"
                   >
-                    帮助
+                    {tr("titlebar.menu.help")}
                   </button>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content
@@ -954,7 +980,9 @@ export function Titlebar() {
           <button
             type="button"
             className="titlebar-update-pill"
-            aria-label={`${updatePillText}，点击查看更新详情`}
+            aria-label={tr("titlebar.update.pillAria", {
+              text: updatePillText,
+            })}
             title={updatePillText}
             data-tauri-drag-region="false"
             onClick={openUpdateDialog}
@@ -968,13 +996,15 @@ export function Titlebar() {
           <button
             type="button"
             className="titlebar-approval-alert"
-            aria-label={`${pendingCount} 条待审批，点击打开审批收件箱`}
-            title={`${pendingCount} 条待审批`}
+            aria-label={tr("titlebar.approval.pillAria", {
+              count: pendingCount,
+            })}
+            title={tr("titlebar.approval.pill", { count: pendingCount })}
             data-tauri-drag-region="false"
             onClick={() => setInboxOpen(true)}
           >
             <span className="titlebar-approval-dot" aria-hidden="true" />
-            <span>{pendingCount} 待审批</span>
+            <span>{tr("titlebar.approval.pill", { count: pendingCount })}</span>
           </button>
         )}
       </div>

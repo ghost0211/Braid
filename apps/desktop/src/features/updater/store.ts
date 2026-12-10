@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
 import { create } from "zustand";
 import desktopPackage from "../../../package.json";
+import { t } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
 
 export const GITHUB_REPO_URL = "https://github.com/ghost0211/Braid";
@@ -143,7 +144,7 @@ function formatErrorMessage(error: unknown): string {
     return error.message.trim();
   }
   const text = String(error ?? "").trim();
-  return text || "检查更新失败，请稍后重试或前往 GitHub Releases 手动下载。";
+  return text || t("updater.fallbackError");
 }
 
 function releasePendingHandle() {

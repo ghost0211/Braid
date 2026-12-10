@@ -4,20 +4,15 @@ import { reportError } from "../../app/actions";
 import { getCommands, subscribeCommands } from "../../app/commands";
 import { normalizeKeyEventToShortcut } from "../../app/shortcuts";
 import { Button, Input, Kbd } from "../../components/ui";
+import { useI18n } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
 import {
   buildShortcutList,
   filterShortcuts,
   findShortcutConflict,
-  type ShortcutEntry,
+  shortcutGroupLabel,
+  shortcutGroupOrder,
 } from "./shortcuts-data";
-
-const groupOrder: readonly ShortcutEntry["group"][] = [
-  "导航与视图",
-  "任务切换",
-  "会话与审批",
-  "审阅",
-];
 
 const MODIFIER_KEYS = new Set([
   "Control",
@@ -30,6 +25,7 @@ const MODIFIER_KEYS = new Set([
 
 /** Interactive searchable shortcut settings supporting custom recording, conflict detection, and reset. */
 export function ShortcutsSection() {
+  const { locale, t } = useI18n();
   const commands = useSyncExternalStore(subscribeCommands, getCommands);
   const customShortcuts = useSettingsStore(
     (state) => state.settings.customShortcuts,
@@ -44,8 +40,8 @@ export function ShortcutsSection() {
   } | null>(null);
 
   const allShortcuts = useMemo(
-    () => buildShortcutList(commands, customShortcuts),
-    [commands, customShortcuts],
+    () => buildShortcutList(commands, customShortcuts, locale),
+    [commands, customShortcuts, locale],
   );
   const filtered = useMemo(
     () => filterShortcuts(allShortcuts, query),
@@ -54,13 +50,14 @@ export function ShortcutsSection() {
 
   const grouped = useMemo(
     () =>
-      groupOrder
+      shortcutGroupOrder
         .map((group) => ({
           group,
+          label: shortcutGroupLabel(group, locale),
           items: filtered.filter((entry) => entry.group === group),
         }))
         .filter((section) => section.items.length > 0),
-    [filtered],
+    [filtered, locale],
   );
 
   const customCount = Object.keys(customShortcuts).length;
@@ -94,8 +91,7 @@ export function ShortcutsSection() {
       if (!combo) {
         setRowError({
           id: activeRecordingId,
-          message:
-            "快捷键须包含 Ctrl / Alt / Meta 修饰键或使用 F1–F12，不支持单独绑定 Esc / Enter / Tab / Backspace",
+          message: t("settings.shortcuts.invalidCombo"),
         });
         return;
       }
@@ -108,7 +104,10 @@ export function ShortcutsSection() {
       if (conflict) {
         setRowError({
           id: activeRecordingId,
-          message: `快捷键 ${combo} 已被「${conflict.title}」占用`,
+          message: t("settings.shortcuts.conflict", {
+            combo,
+            title: conflict.title,
+          }),
         });
         return;
       }
@@ -135,7 +134,7 @@ export function ShortcutsSection() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
     };
-  }, [recordingId, allShortcuts, customShortcuts, save]);
+  }, [recordingId, allShortcuts, customShortcuts, save, t]);
 
   const handleResetOne = (id: string) => {
     const next = { ...customShortcuts };
@@ -159,38 +158,36 @@ export function ShortcutsSection() {
     >
       <header className="settings-section-header settings-section-header--row">
         <div>
-          <h2 id="settings-shortcuts-h">快捷键</h2>
-          <p>
-            查看与自定义全局快捷键。点击「录制」后按下新组合键即可立即生效，内置上下文快捷键不可修改。
-          </p>
+          <h2 id="settings-shortcuts-h">{t("settings.shortcuts.title")}</h2>
+          <p>{t("settings.shortcuts.subtitle")}</p>
         </div>
         <Button
           disabled={customCount === 0}
           onClick={handleResetAll}
-          aria-label="全部恢复默认"
+          aria-label={t("settings.shortcuts.resetAll")}
         >
           <RotateCcw size={13} aria-hidden="true" />
-          全部恢复默认
+          {t("settings.shortcuts.resetAll")}
         </Button>
       </header>
 
       <div className="settings-search-box">
         <Search size={14} aria-hidden="true" />
         <Input
-          aria-label="搜索快捷键"
-          placeholder="搜索动作、按键组合或分组，例如 Ctrl+K、审批"
+          aria-label={t("settings.shortcuts.searchAria")}
+          placeholder={t("settings.shortcuts.searchPlaceholder")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>
 
       {grouped.length === 0 ? (
-        <p className="settings-empty-note">没有匹配的快捷键</p>
+        <p className="settings-empty-note">{t("settings.shortcuts.empty")}</p>
       ) : (
         <div className="shortcuts-groups">
-          {grouped.map(({ group, items }) => (
+          {grouped.map(({ group, label, items }) => (
             <div key={group} className="settings-group">
-              <div className="shortcuts-group-heading">{group}</div>
+              <div className="shortcuts-group-heading">{label}</div>
               <div className="shortcuts-list">
                 {items.map((item) => {
                   const isRecording = recordingId === item.id;
@@ -211,11 +208,11 @@ export function ShortcutsSection() {
                             <span className="shortcut-title">{item.title}</span>
                             {!item.customizable ? (
                               <span className="shortcut-badge shortcut-badge--builtin">
-                                内置
+                                {t("settings.shortcuts.builtin")}
                               </span>
                             ) : isCustomized ? (
                               <span className="shortcut-badge shortcut-badge--custom">
-                                已自定义
+                                {t("settings.shortcuts.customized")}
                               </span>
                             ) : null}
                           </div>
@@ -230,7 +227,9 @@ export function ShortcutsSection() {
                                 .split(" / ")
                                 .map((combo) => <Kbd key={combo}>{combo}</Kbd>)
                             ) : (
-                              <span className="shortcut-unbound">未绑定</span>
+                              <span className="shortcut-unbound">
+                                {t("settings.shortcuts.unbound")}
+                              </span>
                             )}
                           </div>
                           {item.customizable && (
@@ -244,28 +243,34 @@ export function ShortcutsSection() {
                                     setRowError(null);
                                   }}
                                 >
-                                  按下新快捷键，Esc 取消
+                                  {t("settings.shortcuts.recordingPrompt")}
                                 </Button>
                               ) : (
                                 <Button
                                   className="shortcut-record-btn"
-                                  aria-label={`录制 ${item.title} 快捷键`}
+                                  aria-label={t(
+                                    "settings.shortcuts.recordAria",
+                                    { title: item.title },
+                                  )}
                                   onClick={() => {
                                     setRowError(null);
                                     setRecordingId(item.id);
                                   }}
                                 >
-                                  录制
+                                  {t("settings.shortcuts.record")}
                                 </Button>
                               )}
                               {isCustomized && (
                                 <Button
                                   variant="ghost"
                                   className="shortcut-reset-btn"
-                                  aria-label={`恢复 ${item.title} 默认快捷键`}
+                                  aria-label={t(
+                                    "settings.shortcuts.resetAria",
+                                    { title: item.title },
+                                  )}
                                   onClick={() => handleResetOne(item.id)}
                                 >
-                                  恢复默认
+                                  {t("common.restoreDefault")}
                                 </Button>
                               )}
                             </div>

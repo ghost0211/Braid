@@ -28,6 +28,7 @@ import {
   Tooltip,
   toast,
 } from "../../components/ui";
+import { t, useLocale, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useTranscript } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
@@ -78,7 +79,7 @@ function stepZoom(current: ImageZoom, direction: -1 | 1): number {
 }
 
 function formatZoomLabel(zoom: ImageZoom): string {
-  return zoom === "fit" ? "适应" : `${Math.round(zoom * 100)}%`;
+  return zoom === "fit" ? t("artifacts.zoomFit") : `${Math.round(zoom * 100)}%`;
 }
 
 function resolveImageDataUrl(
@@ -186,6 +187,7 @@ function ArtifactDetailView({
   onBack: () => void;
   onSelectArtifact: (id: string) => void;
 }) {
+  const tr = useT();
   const openRightPanel = useUiStore((state) => state.openRightPanel);
   const [result, setResult] = useState<FileReadResult | null>(null);
   const [loading, setLoading] = useState(!artifact.inlineImage);
@@ -238,13 +240,13 @@ function ArtifactDetailView({
       .writeText(artifact.path)
       .then(() => {
         setCopied(true);
-        toast("已复制路径");
+        toast(tr("artifacts.copiedPath"));
         window.setTimeout(() => setCopied(false), 900);
       })
       .catch(() => {
-        toast("复制失败，请检查剪贴板权限", "error");
+        toast(tr("common.copyFailed"), "error");
       });
-  }, [artifact.path]);
+  }, [artifact.path, tr]);
 
   const handleOpenInFiles = useCallback(() => {
     if (artifact.inlineImage) return;
@@ -287,7 +289,7 @@ function ArtifactDetailView({
   const metaSummary = useMemo(() => {
     const parts: string[] = [];
     if (artifact.inlineImage) {
-      parts.push("对话图片");
+      parts.push(tr("artifacts.source.userImage"));
       parts.push(artifact.inlineImage.mimeType);
       const size = estimateBase64Bytes(artifact.inlineImage.dataBase64);
       if (size > 0) parts.push(formatArtifactBytes(size));
@@ -298,7 +300,7 @@ function ArtifactDetailView({
       parts.push(formatArtifactBytes(result.size));
     }
     return parts.join(" · ");
-  }, [artifact, result]);
+  }, [artifact, result, tr]);
 
   const openLightbox = useCallback(() => {
     setLightboxZoom("fit");
@@ -312,10 +314,10 @@ function ArtifactDetailView({
           variant="ghost"
           className="artifacts-back-btn"
           onClick={onBack}
-          aria-label="返回产物列表"
+          aria-label={tr("artifacts.backToListAria")}
         >
           <ArrowLeft size={13} aria-hidden="true" />
-          返回
+          {tr("common.back")}
         </Button>
         <span className="artifacts-detail-title" title={artifact.path}>
           {artifact.name}
@@ -323,22 +325,31 @@ function ArtifactDetailView({
         <div className="artifacts-detail-actions">
           {!artifact.inlineImage && (
             <>
-              <Tooltip content="复制路径">
-                <IconButton label="复制路径" onClick={handleCopyPath}>
-                  {copied ? <Check size={13} /> : <Copy size={13} />}
-                </IconButton>
-              </Tooltip>
-              <Tooltip content="在 Files 中打开">
-                <IconButton label="在 Files 中打开" onClick={handleOpenInFiles}>
-                  <FileCode2 size={13} />
-                </IconButton>
-              </Tooltip>
+              <IconButton
+                label={tr("common.copyPath")}
+                onClick={handleCopyPath}
+              >
+                {copied ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : (
+                  <Copy size={13} aria-hidden="true" />
+                )}
+              </IconButton>
+              <IconButton
+                label={tr("artifacts.openInFiles")}
+                onClick={handleOpenInFiles}
+              >
+                <FileCode2 size={13} aria-hidden="true" />
+              </IconButton>
             </>
           )}
           {artifact.kind === "image" && imagePreview && (
-            <Tooltip content="全屏灯箱查看">
-              <IconButton label="全屏查看" onClick={openLightbox}>
-                <Maximize2 size={13} />
+            <Tooltip content={tr("artifacts.lightboxTooltip")}>
+              <IconButton
+                label={tr("artifacts.fullscreenView")}
+                onClick={openLightbox}
+              >
+                <Maximize2 size={13} aria-hidden="true" />
               </IconButton>
             </Tooltip>
           )}
@@ -350,20 +361,23 @@ function ArtifactDetailView({
           {metaSummary}
         </span>
         {artifact.kind === "markdown" && (
-          <fieldset className="artifacts-mode-toggle" aria-label="文档预览模式">
+          <fieldset
+            className="artifacts-mode-toggle"
+            aria-label={tr("artifacts.previewModeAria")}
+          >
             <button
               type="button"
               aria-pressed={mdMode === "rendered"}
               onClick={() => setMdMode("rendered")}
             >
-              渲染
+              {tr("artifacts.modeRendered")}
             </button>
             <button
               type="button"
               aria-pressed={mdMode === "source"}
               onClick={() => setMdMode("source")}
             >
-              源码
+              {tr("artifacts.modeSource")}
             </button>
           </fieldset>
         )}
@@ -373,39 +387,35 @@ function ArtifactDetailView({
         <div
           className="artifacts-zoom-bar"
           role="toolbar"
-          aria-label="图片缩放控制"
+          aria-label={tr("artifacts.zoomToolbarAria")}
         >
-          <Tooltip content="缩小">
-            <IconButton
-              label="缩小"
-              disabled={typeof zoom === "number" && zoom <= ZOOM_STEPS[0]}
-              onClick={() => setZoom((prev) => stepZoom(prev, -1))}
-            >
-              <ZoomOut size={13} />
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            label={tr("artifacts.zoomOut")}
+            disabled={typeof zoom === "number" && zoom <= ZOOM_STEPS[0]}
+            onClick={() => setZoom((prev) => stepZoom(prev, -1))}
+          >
+            <ZoomOut size={13} aria-hidden="true" />
+          </IconButton>
           <span className="artifacts-zoom-readout" aria-live="polite">
             {formatZoomLabel(zoom)}
           </span>
-          <Tooltip content="放大">
-            <IconButton
-              label="放大"
-              disabled={
-                typeof zoom === "number" &&
-                zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]
-              }
-              onClick={() => setZoom((prev) => stepZoom(prev, 1))}
-            >
-              <ZoomIn size={13} />
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            label={tr("artifacts.zoomIn")}
+            disabled={
+              typeof zoom === "number" &&
+              zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]
+            }
+            onClick={() => setZoom((prev) => stepZoom(prev, 1))}
+          >
+            <ZoomIn size={13} aria-hidden="true" />
+          </IconButton>
           <button
             type="button"
             className="artifacts-zoom-btn"
             aria-pressed={zoom === "fit"}
             onClick={() => setZoom("fit")}
           >
-            适应
+            {tr("artifacts.zoomFit")}
           </button>
           <button
             type="button"
@@ -421,7 +431,7 @@ function ArtifactDetailView({
             className="artifacts-zoom-btn"
             onClick={openLightbox}
           >
-            全屏灯箱
+            {tr("artifacts.lightboxButton")}
           </button>
         </div>
       )}
@@ -431,7 +441,7 @@ function ArtifactDetailView({
           <div
             className="artifacts-loading"
             role="status"
-            aria-label="加载产物内容"
+            aria-label={tr("artifacts.loadingContent")}
           >
             <Skeleton />
             <Skeleton />
@@ -440,11 +450,11 @@ function ArtifactDetailView({
         ) : error ? (
           <div className="artifacts-degraded">
             <FileWarning size={20} aria-hidden="true" />
-            <span>无法读取产物：{error}</span>
+            <span>{tr("artifacts.readFailed", { error })}</span>
             <code>{artifact.path}</code>
             <Button onClick={() => setReloadTick((tick) => tick + 1)}>
               <RefreshCw size={12} aria-hidden="true" />
-              重试
+              {tr("common.retry")}
             </Button>
           </div>
         ) : artifact.kind === "markdown" ? (
@@ -452,8 +462,9 @@ function ArtifactDetailView({
             <div className="artifacts-degraded">
               <FileWarning size={20} aria-hidden="true" />
               <span>
-                文档超过预览上限或为非文本内容（
-                {formatArtifactBytes(result?.size ?? 0)}）
+                {tr("artifacts.nonTextDoc", {
+                  size: formatArtifactBytes(result?.size ?? 0),
+                })}
               </span>
               <code>{artifact.path}</code>
             </div>
@@ -485,11 +496,12 @@ function ArtifactDetailView({
           <div className="artifacts-degraded">
             <ImageIcon size={22} aria-hidden="true" />
             <span>
-              图片超过 10 MB 内联预览上限（{formatArtifactBytes(result.size)}）
+              {tr("artifacts.oversizedImage", {
+                size: formatArtifactBytes(result.size),
+              })}
             </span>
             <p className="artifacts-degraded-hint">
-              为避免内存占用过高，超过 10 MiB 的图片不加载 Base64
-              预览，请在外部查看器中打开。
+              {tr("artifacts.oversizedImageHint")}
             </p>
             <code>{artifact.path}</code>
           </div>
@@ -497,8 +509,9 @@ function ArtifactDetailView({
           <div className="artifacts-degraded">
             <ImageIcon size={22} aria-hidden="true" />
             <span>
-              暂无法预览此图片
-              {result ? `（${formatArtifactBytes(result.size)}）` : ""}
+              {tr("artifacts.cannotPreviewImage", {
+                size: result ? ` (${formatArtifactBytes(result.size)})` : "",
+              })}
             </span>
             <code>{artifact.path}</code>
           </div>
@@ -514,7 +527,9 @@ function ArtifactDetailView({
                   {artifact.name}
                 </Dialog.Title>
                 <Dialog.Description className="artifacts-lightbox-desc">
-                  {artifact.inlineImage ? "对话图片" : artifact.path}
+                  {artifact.inlineImage
+                    ? tr("artifacts.source.userImage")
+                    : artifact.path}
                   {naturalSize
                     ? ` · ${naturalSize.width} × ${naturalSize.height}`
                     : ""}
@@ -523,27 +538,27 @@ function ArtifactDetailView({
               </div>
               <div className="artifacts-lightbox-controls">
                 <IconButton
-                  label="灯箱缩小"
+                  label={tr("artifacts.lightboxZoomOut")}
                   disabled={
                     typeof lightboxZoom === "number" &&
                     lightboxZoom <= ZOOM_STEPS[0]
                   }
                   onClick={() => setLightboxZoom((prev) => stepZoom(prev, -1))}
                 >
-                  <ZoomOut size={14} />
+                  <ZoomOut size={14} aria-hidden="true" />
                 </IconButton>
                 <span className="artifacts-zoom-readout">
                   {formatZoomLabel(lightboxZoom)}
                 </span>
                 <IconButton
-                  label="灯箱放大"
+                  label={tr("artifacts.lightboxZoomIn")}
                   disabled={
                     typeof lightboxZoom === "number" &&
                     lightboxZoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]
                   }
                   onClick={() => setLightboxZoom((prev) => stepZoom(prev, 1))}
                 >
-                  <ZoomIn size={14} />
+                  <ZoomIn size={14} aria-hidden="true" />
                 </IconButton>
                 <button
                   type="button"
@@ -551,7 +566,7 @@ function ArtifactDetailView({
                   aria-pressed={lightboxZoom === "fit"}
                   onClick={() => setLightboxZoom("fit")}
                 >
-                  适应
+                  {tr("artifacts.zoomFit")}
                 </button>
                 <button
                   type="button"
@@ -562,8 +577,8 @@ function ArtifactDetailView({
                   1:1
                 </button>
                 <Dialog.Close asChild>
-                  <IconButton label="关闭灯箱">
-                    <X size={14} />
+                  <IconButton label={tr("artifacts.closeLightbox")}>
+                    <X size={14} aria-hidden="true" />
                   </IconButton>
                 </Dialog.Close>
               </div>
@@ -584,6 +599,8 @@ function ArtifactDetailView({
 }
 
 function TaskArtifactsPanel({ task }: { task: Task }) {
+  const locale = useLocale();
+  const tr = useT();
   const rightTab = useUiStore((state) => state.rightTab);
   const payload = useUiStore((state) => state.rightPanelPayload);
   const transcript = useTranscript(task.id, task.lastEventSeq);
@@ -672,13 +689,14 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
   }, [task.id, refreshTick]);
 
   const artifacts = useMemo(() => {
+    void locale;
     const collected = collectArtifacts({
       diffs,
       items: transcript?.items ?? [],
       taskCwd: task.cwd,
     });
     return sortArtifacts(collected, sort);
-  }, [diffs, transcript?.items, task.cwd, sort]);
+  }, [diffs, transcript?.items, task.cwd, sort, locale]);
 
   const counts = useMemo(() => {
     let markdown = 0;
@@ -722,7 +740,10 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
 
   if (selectedArtifact) {
     return (
-      <section className="artifacts-panel" aria-label="产物预览">
+      <section
+        className="artifacts-panel"
+        aria-label={tr("artifacts.previewAria")}
+      >
         <ArtifactDetailView
           key={selectedArtifact.id}
           task={task}
@@ -736,16 +757,19 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
   }
 
   return (
-    <section className="artifacts-panel" aria-label="任务产物">
+    <section className="artifacts-panel" aria-label={tr("artifacts.panelAria")}>
       <header className="artifacts-toolbar">
-        <fieldset className="artifacts-filters" aria-label="产物类型筛选">
+        <fieldset
+          className="artifacts-filters"
+          aria-label={tr("artifacts.filterAria")}
+        >
           <button
             type="button"
             className="artifacts-filter-btn"
             aria-pressed={filter === "all"}
             onClick={() => setFilter("all")}
           >
-            <span>全部</span>
+            <span>{tr("common.all")}</span>
             <span className="artifacts-filter-count">{counts.all}</span>
           </button>
           <button
@@ -754,7 +778,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
             aria-pressed={filter === "markdown"}
             onClick={() => setFilter("markdown")}
           >
-            <span>文档</span>
+            <span>{tr("artifacts.filterDocs")}</span>
             <span className="artifacts-filter-count">{counts.markdown}</span>
           </button>
           <button
@@ -763,7 +787,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
             aria-pressed={filter === "image"}
             onClick={() => setFilter("image")}
           >
-            <span>图片</span>
+            <span>{tr("artifacts.filterImages")}</span>
             <span className="artifacts-filter-count">{counts.image}</span>
           </button>
         </fieldset>
@@ -772,33 +796,36 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
           <Tooltip
             content={
               sort === "recent"
-                ? "当前按最近出现排序，点击切换为按路径排序"
-                : "当前按路径排序，点击切换为按最近出现排序"
+                ? tr("artifacts.sortByPathTooltip")
+                : tr("artifacts.sortByRecentTooltip")
             }
           >
             <IconButton
               label={
-                sort === "recent" ? "切换为按路径排序" : "切换为按最近出现排序"
+                sort === "recent"
+                  ? tr("artifacts.sortByPathAria")
+                  : tr("artifacts.sortByRecentAria")
               }
               onClick={() =>
                 setSort((prev) => (prev === "recent" ? "path" : "recent"))
               }
             >
-              <ArrowUpDown size={13} />
+              <ArrowUpDown size={13} aria-hidden="true" />
             </IconButton>
           </Tooltip>
-          <Tooltip content="刷新产物列表">
-            <IconButton label="刷新产物列表" onClick={handleManualRefresh}>
-              <RefreshCw size={13} />
-            </IconButton>
-          </Tooltip>
+          <IconButton
+            label={tr("artifacts.refreshAria")}
+            onClick={handleManualRefresh}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+          </IconButton>
         </div>
       </header>
 
       {diffError && artifacts.length > 0 && (
         <div className="artifacts-error-banner" role="alert">
-          <span>同步改动产物失败：{diffError}</span>
-          <Button onClick={handleManualRefresh}>重试</Button>
+          <span>{tr("artifacts.syncFailed", { error: diffError })}</span>
+          <Button onClick={handleManualRefresh}>{tr("common.retry")}</Button>
         </div>
       )}
 
@@ -806,7 +833,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
         <div
           className="artifacts-loading"
           role="status"
-          aria-label="加载产物列表"
+          aria-label={tr("artifacts.loadingList")}
         >
           <Skeleton />
           <Skeleton />
@@ -815,23 +842,20 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
       ) : diffError && artifacts.length === 0 ? (
         <EmptyState
           icon={<FileWarning size={22} aria-hidden="true" />}
-          title="加载产物失败"
+          title={tr("artifacts.loadFailed")}
         >
           <p className="artifacts-empty-desc">{diffError}</p>
           <Button onClick={handleManualRefresh}>
             <RefreshCw size={12} aria-hidden="true" />
-            重试
+            {tr("common.retry")}
           </Button>
         </EmptyState>
       ) : artifacts.length === 0 ? (
         <EmptyState
           icon={<Layers size={22} aria-hidden="true" />}
-          title="本任务暂无文档或图片产物"
+          title={tr("artifacts.emptyTitle")}
         >
-          <p className="artifacts-empty-desc">
-            任务新增或修改的 Markdown
-            文档、图片，以及对话中引用或附带的图片会自动汇总于此。
-          </p>
+          <p className="artifacts-empty-desc">{tr("artifacts.emptyDesc")}</p>
         </EmptyState>
       ) : visibleArtifacts.length === 0 ? (
         <EmptyState
@@ -844,15 +868,17 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
           }
           title={
             filter === "image"
-              ? "当前任务暂无图片产物"
-              : "当前任务暂无 Markdown 文档产物"
+              ? tr("artifacts.emptyImages")
+              : tr("artifacts.emptyDocs")
           }
         >
-          <Button onClick={() => setFilter("all")}>查看全部产物</Button>
+          <Button onClick={() => setFilter("all")}>
+            {tr("artifacts.viewAll")}
+          </Button>
         </EmptyState>
       ) : (
         <ScrollArea className="artifacts-scroll">
-          <ul className="artifacts-list" aria-label="产物列表">
+          <ul className="artifacts-list" aria-label={tr("artifacts.listAria")}>
             {visibleArtifacts.map((item) => {
               const changeBadge = item.change
                 ? formatArtifactChangeKind(item.change)
@@ -899,7 +925,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
                         <span className="artifacts-item-dir">
                           {item.inlineImage
                             ? item.inlineImage.mimeType
-                            : item.directory || "工作区根目录"}
+                            : item.directory || tr("artifacts.workspaceRoot")}
                         </span>
                         <span className="artifacts-source-badge">
                           {ARTIFACT_SOURCE_LABELS[item.source]}
@@ -924,13 +950,14 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
 
 /** Right-panel Artifacts tab: aggregates Markdown documents and images with inline preview and lightbox. */
 export function ArtifactsPanel() {
+  const tr = useT();
   const task = useSelectedTask();
   if (!task) {
     return (
       <div className="artifacts-panel">
         <EmptyState
           icon={<Layers size={22} aria-hidden="true" />}
-          title="未选择任务"
+          title={tr("common.noTaskSelected")}
         />
       </div>
     );

@@ -17,6 +17,7 @@ import type {
 } from "@braid/protocol-ts";
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
+import { t } from "../i18n";
 import { api } from "../lib/ipc";
 
 interface TranscriptItemBase {
@@ -256,7 +257,7 @@ function contentText(content: ContentBlock[]): string {
     .map((block) => {
       if ("text" in block) return block.text.text;
       if ("fileRef" in block) return `@${block.fileRef.path}`;
-      return "[图片]";
+      return t("transcript.imagePlaceholder");
     })
     .join(" ");
 }
@@ -357,7 +358,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         durationMs: null,
       });
       state.lastActivityText = compactActivity(
-        `你：${contentText(event.content)}`,
+        t("transcript.youPrefix", { text: contentText(event.content) }),
       );
       break;
     }
@@ -405,10 +406,10 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       }
       const turnLabel =
         event.stopReason === "cancelled"
-          ? "本轮已取消"
+          ? t("transcript.turnCancelled")
           : event.stopReason === "error"
-            ? "本轮出错"
-            : "本轮完成";
+            ? t("transcript.turnError")
+            : t("transcript.turnCompleted");
       state.lastActivityText = compactActivity(
         `${turnLabel} · ${formatDuration(event.durationMs)}`,
       );
@@ -466,7 +467,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         durationMs: null,
       };
       appendOrReplace(state, id, item);
-      state.lastActivityText = "正在思考…";
+      state.lastActivityText = t("transcript.thinking");
       break;
     }
     case "reasoningDone": {
@@ -539,7 +540,9 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         unifiedDiff: event.unifiedDiff,
       };
       appendOrReplace(state, id, item);
-      state.lastActivityText = compactActivity(`改动 ${event.path}`);
+      state.lastActivityText = compactActivity(
+        t("transcript.fileChanged", { path: event.path }),
+      );
       break;
     }
     case "planUpdated": {
@@ -556,7 +559,9 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       const active = event.entries.find(
         (entry) => entry.status === "inProgress",
       );
-      state.lastActivityText = compactActivity(active?.content ?? "计划已更新");
+      state.lastActivityText = compactActivity(
+        active?.content ?? t("transcript.planUpdated"),
+      );
       break;
     }
     case "permissionRequested": {
@@ -580,7 +585,9 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         ),
         ...(pending ? [pending] : []),
       ];
-      state.lastActivityText = compactActivity(`等待审批：${event.title}`);
+      state.lastActivityText = compactActivity(
+        t("transcript.awaitingApproval", { title: event.title }),
+      );
       break;
     }
     case "permissionResolved": {
@@ -602,8 +609,8 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         (permission) => permission.requestId !== event.requestId,
       );
       state.lastActivityText = event.byPolicy
-        ? "已按审批策略自动允许"
-        : "审批已处理";
+        ? t("transcript.autoAllowed")
+        : t("transcript.approvalResolved");
       break;
     }
     case "modelChanged": {
@@ -679,13 +686,13 @@ function formatDuration(durationMs: number): string {
 function toolActivity(item: TranscriptToolItem): string {
   switch (item.status) {
     case "pending":
-      return `${item.title} · 等待中`;
+      return t("transcript.tool.pending", { title: item.title });
     case "inProgress":
-      return `${item.title} · 进行中`;
+      return t("transcript.tool.inProgress", { title: item.title });
     case "completed":
-      return `${item.title} · 已完成`;
+      return t("transcript.tool.completed", { title: item.title });
     case "failed":
-      return `${item.title} · 失败`;
+      return t("transcript.tool.failed", { title: item.title });
   }
 }
 

@@ -14,6 +14,7 @@ import {
   Tooltip,
   toast,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -72,7 +73,11 @@ export function parseMergeConflictFiles(error: unknown): string[] {
   let inConflictList = false;
   for (const line of text.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed.includes("冲突文件：") || trimmed.includes("冲突文件:")) {
+    // Matches backend conflict-list heading (protocol text from Rust core).
+    if (
+      trimmed.includes("\u51b2\u7a81\u6587\u4ef6\uff1a") ||
+      trimmed.includes("\u51b2\u7a81\u6587\u4ef6:")
+    ) {
       inConflictList = true;
       continue;
     }
@@ -96,13 +101,12 @@ export function isMergeConflictError(error: unknown): boolean {
   const text = errorMessage(error);
   const code = errorCode(error);
   if (parseMergeConflictFiles(error).length > 0) return true;
-  if (
-    code === "conflict" &&
-    (text.includes("合并存在冲突") || /merge conflict/i.test(text))
-  ) {
+  // Matches backend conflict error message (protocol text from Rust core).
+  const hasZhConflict = text.includes("\u5408\u5e76\u5b58\u5728\u51b2\u7a81");
+  if (code === "conflict" && (hasZhConflict || /merge conflict/i.test(text))) {
     return true;
   }
-  return text.includes("合并存在冲突") || /merge conflict/i.test(text);
+  return hasZhConflict || /merge conflict/i.test(text);
 }
 
 async function refreshTaskInStore(taskId: string): Promise<void> {
@@ -116,6 +120,7 @@ async function refreshTaskInStore(taskId: string): Promise<void> {
 
 /** Bottom action bar for isolated Git worktree tasks (merge, commit, discard). */
 export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
+  const t = useT();
   const worktree = task.worktree;
   const [mergeOpen, setMergeOpen] = useState(false);
   const [strategy, setStrategy] = useState<MergeStrategy>(
@@ -141,9 +146,7 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
     task.status === "starting" ||
     task.status === "running" ||
     task.status === "awaitingApproval";
-  const disabledHint = isActive
-    ? "任务运行中，请先停止或等待本轮结束后再操作 worktree"
-    : undefined;
+  const disabledHint = isActive ? t("worktree.activeDisabled") : undefined;
   const anyBusy = mergeBusy || commitBusy || discardBusy;
 
   const openMergeDialog = () => {
@@ -173,7 +176,12 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
       await api.worktreeMerge(task.id, strategy);
       await refreshTaskInStore(task.id);
       setMergeOpen(false);
-      toast(`已合并 ${worktree.branch} 到 ${worktree.baseBranch}`);
+      toast(
+        t("worktree.mergedToast", {
+          branch: worktree.branch,
+          base: worktree.baseBranch,
+        }),
+      );
       onAfterAction?.();
     } catch (error) {
       if (isMergeConflictError(error)) {
@@ -192,9 +200,14 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
   const handleOpenEditor = async () => {
     try {
       await api.workspaceOpenExternal(task.workspaceId, "editor");
-      toast("已在外部编辑器中打开源工作区");
+      toast(t("worktree.openedEditorToast"));
     } catch (error) {
-      toast(`无法打开编辑器：${errorMessage(error)}`, "error");
+      toast(
+        t("conversation.header.openEditorFailed", {
+          error: errorMessage(error),
+        }),
+        "error",
+      );
     }
   };
 
@@ -207,7 +220,7 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
       await api.worktreeCommit(task.id, trimmed);
       await refreshTaskInStore(task.id);
       setCommitOpen(false);
-      toast(`已在 ${worktree.branch} 提交改动`);
+      toast(t("worktree.committedToast", { branch: worktree.branch }));
       onAfterAction?.();
     } catch (error) {
       setCommitError(errorMessage(error));
@@ -225,8 +238,8 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
       setDiscardOpen(false);
       toast(
         deleteBranch
-          ? `已丢弃 worktree 并删除分支 ${worktree.branch}`
-          : `已丢弃 worktree（保留分支 ${worktree.branch}）`,
+          ? t("worktree.discardedWithBranch", { branch: worktree.branch })
+          : t("worktree.discardedKeepBranch", { branch: worktree.branch }),
       );
       onAfterAction?.();
     } catch (error) {
@@ -240,7 +253,12 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
     <>
       <footer className="changes-worktree-bar worktree-bar">
         <Tooltip
-          content={`分支 ${worktree.branch} ← ${worktree.baseBranch} (${worktree.baseCommit.slice(0, 8)})\n${worktree.path}`}
+          content={t("worktree.metaTooltip", {
+            branch: worktree.branch,
+            base: worktree.baseBranch,
+            sha: worktree.baseCommit.slice(0, 8),
+            path: worktree.path,
+          })}
         >
           <span className="worktree-bar-meta" title={worktree.path}>
             <GitBranch size={12} aria-hidden="true" />
@@ -256,26 +274,32 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
             disabled={isActive || anyBusy}
             title={
               disabledHint ??
-              `将 ${worktree.branch} 合并回 ${worktree.baseBranch}`
+              t("worktree.mergeTooltip", {
+                branch: worktree.branch,
+                base: worktree.baseBranch,
+              })
             }
             onClick={openMergeDialog}
           >
-            合并到 {worktree.baseBranch}
+            {t("worktree.mergeTo", { branch: worktree.baseBranch })}
           </Button>
           <Button
             disabled={isActive || anyBusy}
-            title={disabledHint ?? `在 ${worktree.branch} 上提交当前改动`}
+            title={
+              disabledHint ??
+              t("worktree.commitTooltip", { branch: worktree.branch })
+            }
             onClick={openCommitDialog}
           >
-            提交
+            {t("worktree.commit")}
           </Button>
           <Button
             variant="danger"
             disabled={isActive || anyBusy}
-            title={disabledHint ?? "删除此 worktree 目录并可选删除分支"}
+            title={disabledHint ?? t("worktree.discardTooltip")}
             onClick={openDiscardDialog}
           >
-            丢弃
+            {t("worktree.discard")}
           </Button>
         </div>
       </footer>
@@ -288,22 +312,22 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
         }}
       >
         <Dialog.Content>
-          <Dialog.Title>合并到 {worktree.baseBranch}？</Dialog.Title>
-          <Dialog.Description>
-            将隔离分支的改动合并回源工作区。如有冲突将自动停止，不会破坏源工作区。
-          </Dialog.Description>
+          <Dialog.Title>
+            {t("worktree.mergeTitle", { branch: worktree.baseBranch })}
+          </Dialog.Title>
+          <Dialog.Description>{t("worktree.mergeDesc")}</Dialog.Description>
 
           <div className="worktree-dialog-meta">
             <div className="worktree-dialog-meta-row">
-              <span>来源分支</span>
+              <span>{t("worktree.sourceBranch")}</span>
               <code>{worktree.branch}</code>
             </div>
             <div className="worktree-dialog-meta-row">
-              <span>目标分支</span>
+              <span>{t("worktree.targetBranch")}</span>
               <code>{worktree.baseBranch}</code>
             </div>
             <div className="worktree-dialog-meta-row">
-              <span>Worktree 目录</span>
+              <span>{t("worktree.worktreeDir")}</span>
               <code>{worktree.path}</code>
             </div>
           </div>
@@ -312,9 +336,9 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
             <>
               <fieldset
                 className="worktree-strategy-group"
-                aria-label="合并策略"
+                aria-label={t("compare.adopt.mergeStrategy")}
               >
-                <legend>合并策略</legend>
+                <legend>{t("compare.adopt.mergeStrategy")}</legend>
                 <label
                   className="worktree-strategy-option"
                   data-checked={strategy === "noFf" ? "true" : "false"}
@@ -328,10 +352,8 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
                     onChange={() => setStrategy("noFf")}
                   />
                   <span>
-                    <strong>保留提交历史（--no-ff）</strong>
-                    <small>
-                      在目标分支创建合并提交，保留 worktree 分支记录
-                    </small>
+                    <strong>{t("worktree.strategyNoFfTitle")}</strong>
+                    <small>{t("worktree.strategyNoFfDesc")}</small>
                   </span>
                 </label>
                 <label
@@ -347,15 +369,16 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
                     onChange={() => setStrategy("squash")}
                   />
                   <span>
-                    <strong>压缩为单个提交（--squash）</strong>
-                    <small>将分支全部改动压缩为目标分支上的一条干净提交</small>
+                    <strong>{t("worktree.strategySquashTitle")}</strong>
+                    <small>{t("worktree.strategySquashDesc")}</small>
                   </span>
                 </label>
               </fieldset>
 
               <p className="worktree-hint">
-                若 worktree 中存在未提交改动，合并前会自动提交到分支{" "}
-                <code>{worktree.branch}</code>。
+                {t("worktree.autoCommitHintBefore")}
+                <code>{worktree.branch}</code>
+                {t("worktree.autoCommitHintAfter")}
               </p>
 
               {mergeError && (
@@ -369,15 +392,21 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
                   disabled={mergeBusy}
                   onClick={() => setMergeOpen(false)}
                 >
-                  取消
+                  {t("common.cancel")}
                 </Button>
                 <Button
                   variant="primary"
                   disabled={mergeBusy}
                   onClick={() => void handleMerge()}
                 >
-                  {mergeBusy && <LoaderCircle size={13} className="spin" />}
-                  确认合并
+                  {mergeBusy && (
+                    <LoaderCircle
+                      size={13}
+                      className="spin"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {t("worktree.confirmMerge")}
                 </Button>
               </div>
             </>
@@ -386,12 +415,12 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
               <div className="worktree-conflict-box" role="alert">
                 <div className="worktree-conflict-head">
                   <AlertTriangle size={14} aria-hidden="true" />
-                  <span>合并存在冲突，已安全停止（源工作区未被破坏）</span>
+                  <span>{t("worktree.conflictHead")}</span>
                 </div>
                 {conflict.files.length > 0 ? (
                   <ul
                     className="worktree-conflict-list"
-                    aria-label="冲突文件列表"
+                    aria-label={t("worktree.conflictListAria")}
                   >
                     {conflict.files.map((file) => (
                       <li key={file}>{file}</li>
@@ -401,18 +430,20 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
                   <p className="worktree-hint">{conflict.message}</p>
                 )}
                 <p className="worktree-hint">
-                  请在外部编辑器中打开源工作区处理冲突后再重新合并。
+                  {t("worktree.conflictResolveHint")}
                 </p>
               </div>
 
               <div className="dialog-actions">
-                <Button onClick={() => setMergeOpen(false)}>关闭</Button>
+                <Button onClick={() => setMergeOpen(false)}>
+                  {t("common.close")}
+                </Button>
                 <Button
                   variant="primary"
                   onClick={() => void handleOpenEditor()}
                 >
                   <ExternalLink size={13} aria-hidden="true" />
-                  在编辑器中处理
+                  {t("worktree.resolveInEditor")}
                 </Button>
               </div>
             </>
@@ -428,18 +459,20 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
         }}
       >
         <Dialog.Content>
-          <Dialog.Title>提交 worktree 改动</Dialog.Title>
+          <Dialog.Title>{t("worktree.commitTitle")}</Dialog.Title>
           <Dialog.Description>
-            将分支 {worktree.branch} 中的全部改动暂存并提交，不会影响源工作区。
+            {t("worktree.commitDesc", { branch: worktree.branch })}
           </Dialog.Description>
 
           <div className="worktree-field">
-            <label htmlFor={`wt-commit-msg-${task.id}`}>提交信息</label>
+            <label htmlFor={`wt-commit-msg-${task.id}`}>
+              {t("worktree.commitMessage")}
+            </label>
             <Textarea
               id={`wt-commit-msg-${task.id}`}
-              aria-label="提交信息"
+              aria-label={t("worktree.commitMessage")}
               className="worktree-commit-input"
-              placeholder="输入提交信息，例如 feat: 实现登录校验"
+              placeholder={t("worktree.commitPlaceholder")}
               value={commitMessage}
               disabled={commitBusy}
               onChange={(event) => setCommitMessage(event.target.value)}
@@ -454,15 +487,17 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
 
           <div className="dialog-actions">
             <Button disabled={commitBusy} onClick={() => setCommitOpen(false)}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               variant="primary"
               disabled={commitBusy || !commitMessage.trim()}
               onClick={() => void handleCommit()}
             >
-              {commitBusy && <LoaderCircle size={13} className="spin" />}
-              确认提交
+              {commitBusy && (
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              )}
+              {t("worktree.confirmCommit")}
             </Button>
           </div>
         </Dialog.Content>
@@ -476,31 +511,30 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
         }}
       >
         <Dialog.Content>
-          <Dialog.Title>丢弃 worktree？</Dialog.Title>
-          <Dialog.Description>
-            将删除 worktree 目录中的隔离副本，未合并的改动会永久丢失且不可撤销。
-          </Dialog.Description>
+          <Dialog.Title>{t("worktree.discardTitle")}</Dialog.Title>
+          <Dialog.Description>{t("worktree.discardDesc")}</Dialog.Description>
 
           <div className="worktree-dialog-meta">
             <div className="worktree-dialog-meta-row">
-              <span>分支</span>
+              <span>{t("conversation.header.branch")}</span>
               <code>{worktree.branch}</code>
             </div>
             <div className="worktree-dialog-meta-row">
-              <span>目录</span>
+              <span>{t("worktree.dirLabel")}</span>
               <code>{worktree.path}</code>
             </div>
           </div>
 
           <div className="worktree-toggle-row">
             <Switch
-              aria-label="同时删除分支"
+              aria-label={t("worktree.deleteBranchAria")}
               checked={deleteBranch}
               disabled={discardBusy}
               onCheckedChange={setDeleteBranch}
             />
             <span>
-              同时删除分支 <code>{worktree.branch}</code>
+              {t("worktree.deleteBranchPrefix")}
+              <code>{worktree.branch}</code>
             </span>
           </div>
 
@@ -515,15 +549,17 @@ export function WorktreeBar({ task, onAfterAction }: WorktreeBarProps) {
               disabled={discardBusy}
               onClick={() => setDiscardOpen(false)}
             >
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
               disabled={discardBusy}
               onClick={() => void handleDiscard()}
             >
-              {discardBusy && <LoaderCircle size={13} className="spin" />}
-              确认丢弃
+              {discardBusy && (
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              )}
+              {t("worktree.confirmDiscard")}
             </Button>
           </div>
         </Dialog.Content>

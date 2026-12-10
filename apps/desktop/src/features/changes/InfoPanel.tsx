@@ -10,6 +10,7 @@ import {
   ScrollArea,
   toast,
 } from "../../components/ui";
+import { t, useI18n } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSelectedTask } from "../../stores/ui";
@@ -41,9 +42,15 @@ interface TokenMetricsState {
 }
 
 const approvalLabels: Record<string, string> = {
-  ask: "询问",
-  autoEdit: "自动编辑",
-  fullAuto: "全自动",
+  get ask() {
+    return t("approval.policy.askTag");
+  },
+  get autoEdit() {
+    return t("approval.policy.autoEditShort");
+  },
+  get fullAuto() {
+    return t("approval.policy.fullAuto");
+  },
 };
 
 const EVENT_PAGE_SIZE = 1000;
@@ -149,16 +156,17 @@ async function copyToClipboard(text: string, label: string) {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
     } else {
-      throw new Error("当前环境不支持剪贴板写入");
+      throw new Error(t("info.clipboardUnsupported"));
     }
-    toast(`已复制${label}`);
+    toast(t("info.copiedItem", { label }));
   } catch (err) {
-    toast(`复制失败：${errorMessage(err)}`, "error");
+    toast(t("info.copyFailedDetail", { error: errorMessage(err) }), "error");
   }
 }
 
 /** Right-panel Info tab: task metadata, live context & token totals, and raw log access. */
 export function InfoPanel() {
+  const { locale, t: tr } = useI18n();
   const task = useSelectedTask();
   const providers = useProvidersStore((s) => s.providers);
   const [rawLogPath, setRawLogPath] = useState<string | null>(null);
@@ -251,7 +259,7 @@ export function InfoPanel() {
   if (!task) {
     return (
       <div className="info-panel">
-        <EmptyState title="未选择任务" />
+        <EmptyState title={tr("common.noTaskSelected")} />
       </div>
     );
   }
@@ -287,14 +295,14 @@ export function InfoPanel() {
   const displayReasoning =
     metrics.completedReasoning + (metrics.liveUsage?.reasoning ?? 0);
   const totalTokens = displayInput + displayOutput;
-  const createdText = new Date(task.createdAt).toLocaleString("zh-CN");
+  const createdText = new Date(task.createdAt).toLocaleString(locale);
 
   const revealLogInExplorer = async () => {
     if (!rawLogPath) return;
     try {
       await api.diagnosticsOpenDir("logs");
       if (isMockApi) {
-        toast(`模拟环境已定位到日志目录：${rawLogPath}`);
+        toast(tr("info.mockOpenLog", { path: rawLogPath }));
       }
     } catch (err) {
       toast(errorMessage(err), "error");
@@ -302,7 +310,7 @@ export function InfoPanel() {
   };
 
   return (
-    <section className="info-panel" aria-label="任务信息">
+    <section className="info-panel" aria-label={tr("info.panelAria")}>
       <ScrollArea className="info-panel-scroll">
         <dl className="info-list">
           <TaskLineage task={task} inInfo />
@@ -312,58 +320,62 @@ export function InfoPanel() {
               <ProviderDot provider={task.provider} />
               <span>{providerInfo?.displayName ?? task.provider}</span>
               <Chip>
-                {task.mode ?? "默认"} ·{" "}
+                {task.mode ?? tr("common.default")} ·{" "}
                 {approvalLabels[task.approvalPolicy] ?? task.approvalPolicy}
               </Chip>
               {task.approvalPolicy === "fullAuto" && (
-                <Chip className="info-badge-danger">全自动</Chip>
+                <Chip className="info-badge-danger">
+                  {tr("approval.policy.fullAuto")}
+                </Chip>
               )}
             </dd>
           </div>
 
           <div className="info-row">
-            <dt className="info-label">模型</dt>
+            <dt className="info-label">{tr("info.model")}</dt>
             <dd className="info-value">
-              <code>{task.model ?? "默认"}</code>
+              <code>{task.model ?? tr("common.default")}</code>
             </dd>
           </div>
 
           <div className="info-row">
-            <dt className="info-label">会话 ID</dt>
+            <dt className="info-label">{tr("info.sessionId")}</dt>
             <dd className="info-value">
-              <code>{task.providerSessionId ?? "尚未建立"}</code>
+              <code>{task.providerSessionId ?? tr("info.notEstablished")}</code>
               {task.providerSessionId && (
                 <IconButton
-                  label="复制会话 ID"
+                  label={tr("info.copySessionId")}
                   onClick={() =>
                     void copyToClipboard(
                       task.providerSessionId ?? "",
-                      "会话 ID",
+                      tr("info.sessionId"),
                     )
                   }
                 >
-                  <Copy size={12} />
+                  <Copy size={12} aria-hidden="true" />
                 </IconButton>
               )}
             </dd>
           </div>
 
           <div className="info-row">
-            <dt className="info-label">工作目录 (cwd)</dt>
+            <dt className="info-label">{tr("info.cwd")}</dt>
             <dd className="info-value">
               <code>{task.cwd}</code>
               <IconButton
-                label="复制工作目录"
-                onClick={() => void copyToClipboard(task.cwd, "工作目录")}
+                label={tr("info.copyCwd")}
+                onClick={() =>
+                  void copyToClipboard(task.cwd, tr("info.cwdShort"))
+                }
               >
-                <Copy size={12} />
+                <Copy size={12} aria-hidden="true" />
               </IconButton>
             </dd>
           </div>
 
           {task.worktree && (
             <div className="info-row">
-              <dt className="info-label">Worktree 分支</dt>
+              <dt className="info-label">{tr("info.worktreeBranch")}</dt>
               <dd className="info-value">
                 <code>{task.worktree.branch}</code>
                 <span>← {task.worktree.baseBranch}</span>
@@ -372,13 +384,13 @@ export function InfoPanel() {
           )}
 
           <div className="info-row">
-            <dt className="info-label">创建时间</dt>
+            <dt className="info-label">{tr("info.createdAt")}</dt>
             <dd className="info-value">{createdText}</dd>
           </div>
 
           {hasContext && (
             <div className="info-row">
-              <dt className="info-label">当前上下文</dt>
+              <dt className="info-label">{tr("info.currentContext")}</dt>
               <dd className="info-context-box">
                 <div className="info-context-summary">
                   <span className="info-context-tokens">
@@ -395,7 +407,7 @@ export function InfoPanel() {
                 <div
                   className="info-context-bar"
                   role="progressbar"
-                  aria-label="当前上下文占用"
+                  aria-label={tr("info.contextProgressAria")}
                   aria-valuemin={0}
                   aria-valuemax={100}
                   aria-valuenow={Math.round(contextPct ?? 0)}
@@ -412,55 +424,59 @@ export function InfoPanel() {
 
           <div className="info-row">
             <dt className="info-label info-label-row">
-              <span>累计 Token</span>
-              {hasLiveTokens && <span className="info-live-badge">实时</span>}
+              <span>{tr("info.totalTokens")}</span>
+              {hasLiveTokens && (
+                <span className="info-live-badge">{tr("info.liveBadge")}</span>
+              )}
             </dt>
             <dd className="info-token-grid">
               <div>
-                <span>{liveOnlyContext ? "输入 (上下文)" : "输入"}</span>
+                <span>
+                  {liveOnlyContext ? tr("info.inputContext") : tr("info.input")}
+                </span>
                 <strong>{displayInput.toLocaleString()}</strong>
               </div>
               <div>
-                <span>输出</span>
+                <span>{tr("info.output")}</span>
                 <strong>{displayOutput.toLocaleString()}</strong>
               </div>
               <div>
-                <span>缓存</span>
+                <span>{tr("info.cached")}</span>
                 <strong>{displayCached.toLocaleString()}</strong>
               </div>
               <div>
-                <span>推理</span>
+                <span>{tr("info.reasoning")}</span>
                 <strong>{displayReasoning.toLocaleString()}</strong>
               </div>
               <div>
-                <span>合计</span>
+                <span>{tr("info.total")}</span>
                 <strong>{totalTokens.toLocaleString()}</strong>
               </div>
               <div>
-                <span>完成轮次</span>
+                <span>{tr("info.completedTurns")}</span>
                 <strong>{metrics.completedTurns}</strong>
               </div>
             </dd>
           </div>
 
           <div className="info-row">
-            <dt className="info-label">原始日志路径</dt>
+            <dt className="info-label">{tr("info.rawLogPath")}</dt>
             <dd className="info-value">
-              <code>{rawLogPath ?? "加载中…"}</code>
+              <code>{rawLogPath ?? tr("common.loadingEllipsis")}</code>
             </dd>
             {rawLogPath && (
               <div className="info-actions">
                 <Button
                   onClick={() =>
-                    void copyToClipboard(rawLogPath, "原始日志路径")
+                    void copyToClipboard(rawLogPath, tr("info.rawLogPath"))
                   }
                 >
                   <Copy size={12} aria-hidden="true" />
-                  复制路径
+                  {tr("common.copyPath")}
                 </Button>
                 <Button onClick={() => void revealLogInExplorer()}>
                   <FolderSearch size={12} aria-hidden="true" />
-                  在资源管理器中定位
+                  {tr("info.locateInExplorer")}
                 </Button>
               </div>
             )}

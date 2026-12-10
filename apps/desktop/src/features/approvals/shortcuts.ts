@@ -1,4 +1,5 @@
 import type { PermissionKind, PermissionOption } from "@braid/protocol-ts";
+import { t } from "../../i18n";
 
 export type ApprovalShortcutKey = "Y" | "A" | "N";
 
@@ -94,13 +95,13 @@ export function matchApprovalShortcutEvent(
 export function fallbackOptionLabel(kind: PermissionKind): string {
   switch (kind) {
     case "allowOnce":
-      return "允许一次";
+      return t("approvals.option.allowOnce");
     case "allowAlways":
-      return "总是允许";
+      return t("approvals.option.allowAlways");
     case "rejectOnce":
-      return "拒绝";
+      return t("approvals.option.rejectOnce");
     case "rejectAlways":
-      return "总是拒绝";
+      return t("approvals.option.rejectAlways");
   }
 }
 
@@ -112,13 +113,13 @@ export function formatResolutionLabel(
   const option = options.find((candidate) => candidate.id === optionId);
   switch (option?.kind) {
     case "allowOnce":
-      return "已允许";
+      return t("approvals.resolved.allowOnce");
     case "allowAlways":
-      return "已允许（总是）";
+      return t("approvals.resolved.allowAlways");
     case "rejectOnce":
-      return "已拒绝";
+      return t("approvals.resolved.rejectOnce");
     case "rejectAlways":
-      return "已拒绝（总是）";
+      return t("approvals.resolved.rejectAlways");
     default:
       return option?.label || optionId;
   }

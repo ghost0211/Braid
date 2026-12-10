@@ -7,6 +7,7 @@ import type {
   ProviderUsage,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
+import { t } from "../i18n";
 import { api } from "../lib/ipc";
 
 interface ProvidersState {
@@ -133,7 +134,7 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
             error:
               error && typeof error === "object" && "message" in error
                 ? String(error.message)
-                : "检查更新失败，请稍后重试。",
+                : t("store.provider.checkUpdateFailed"),
             checkedAt: Date.now(),
           }),
         )
@@ -161,7 +162,7 @@ export const useProvidersStore = create<ProvidersState>((set, get) => {
     },
     updateProvider: async (id) => {
       if (get().updatingProviders[id]) {
-        throw new Error("正在更新中，请稍候。");
+        throw new Error(t("store.provider.updatingInProgress"));
       }
       set((state) => ({
         updatingProviders: { ...state.updatingProviders, [id]: true },

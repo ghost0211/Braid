@@ -5,6 +5,7 @@ import type {
   Theme,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
+import { type Locale, normalizeLocale } from "../i18n/types";
 import { api, isMockApi } from "../lib/ipc";
 
 const appearanceKey = "braid-appearance";
@@ -39,6 +40,7 @@ type PersistedMockSettings = Pick<
   | "theme"
   | "density"
   | "fontSize"
+  | "locale"
   | "conversationDensity"
   | "defaultBoardView"
   | "defaultDiffMode"
@@ -61,6 +63,7 @@ function storedMockSettings(): Partial<PersistedMockSettings> {
       theme,
       density,
       fontSize,
+      locale,
       conversationDensity,
       defaultBoardView,
       defaultDiffMode,
@@ -93,6 +96,8 @@ function storedMockSettings(): Partial<PersistedMockSettings> {
       ...((density === "compact" || density === "comfortable") && { density }),
       ...(typeof fontSize === "number" &&
         Number.isFinite(fontSize) && { fontSize }),
+      ...(typeof locale === "string" &&
+        locale.trim().length > 0 && { locale: normalizeLocale(locale) }),
       ...((conversationDensity === "compact" ||
         conversationDensity === "balanced" ||
         conversationDensity === "detailed") && { conversationDensity }),
@@ -134,9 +139,16 @@ interface SettingsState {
   save: (patch: Partial<Settings>) => Promise<Settings>;
   setTheme: (theme: Theme) => Promise<Settings>;
   setDensity: (density: Density) => Promise<Settings>;
+  setLocale: (locale: Locale) => Promise<Settings>;
   setConversationDensity: (
     conversationDensity: ConversationDensity,
   ) => Promise<Settings>;
+}
+
+function applyDocumentLang(locale: string | null | undefined) {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = normalizeLocale(locale);
+  }
 }
 
 /** Settings from IPC, with browser persistence for appearance and defaults in mock mode. */
@@ -147,28 +159,39 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
     pending = next;
     return next;
   };
+  const initialSettings = { ...defaultSettings, ...storedMockSettings() };
+  applyDocumentLang(initialSettings.locale);
   return {
-    settings: { ...defaultSettings, ...storedMockSettings() },
+    settings: initialSettings,
     load: () =>
       serialize(async () => {
         const settings = await api.settingsGet();
-        set({
-          settings: {
-            ...defaultSettings,
-            ...settings,
-            ...storedMockSettings(),
-          },
-        });
+        const merged = {
+          ...defaultSettings,
+          ...settings,
+          ...storedMockSettings(),
+        };
+        applyDocumentLang(merged.locale);
+        set({ settings: merged });
       }),
     save: (patch) =>
       serialize(async () => {
-        const settings = await api.settingsSet({ ...get().settings, ...patch });
+        const nextPatch =
+          patch.locale !== undefined
+            ? { ...patch, locale: normalizeLocale(patch.locale) }
+            : patch;
+        const settings = await api.settingsSet({
+          ...get().settings,
+          ...nextPatch,
+        });
+        applyDocumentLang(settings.locale);
         set({ settings });
         if (isMockApi) {
           const {
             theme,
             density,
             fontSize,
+            locale,
             conversationDensity,
             defaultBoardView,
             defaultDiffMode,
@@ -188,6 +211,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
                 theme,
                 density,
                 fontSize,
+                locale: normalizeLocale(locale),
                 conversationDensity,
                 defaultBoardView,
                 defaultDiffMode,
@@ -209,6 +233,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => {
       }),
     setTheme: (theme) => get().save({ theme }),
     setDensity: (density) => get().save({ density }),
+    setLocale: (locale) => get().save({ locale: normalizeLocale(locale) }),
     setConversationDensity: (conversationDensity) =>
       get().save({ conversationDensity }),
   };
@@ -233,10 +258,12 @@ export function subscribeSystemTheme(onChange: () => void) {
 /** Binds application appearance to document tokens and OS theme changes. */
 export function bindAppearance() {
   const apply = () => {
-    const { theme, density, fontSize } = useSettingsStore.getState().settings;
+    const { theme, density, fontSize, locale } =
+      useSettingsStore.getState().settings;
     const root = document.documentElement;
     root.dataset.theme = theme === "system" ? systemTheme() : theme;
     root.dataset.density = density;
+    root.lang = normalizeLocale(locale);
     root.style.setProperty("--font-size", `${fontSize}px`);
   };
   apply();

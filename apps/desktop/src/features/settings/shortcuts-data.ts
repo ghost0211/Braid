@@ -1,5 +1,33 @@
-import type { Command } from "../../app/commands";
+import {
+  type Command,
+  commandSearchFields,
+  resolveCommandTitle,
+} from "../../app/commands";
 import { effectiveShortcut } from "../../app/shortcuts";
+import { bilingualTerms, type Locale, type MessageKey, t } from "../../i18n";
+
+export type ShortcutGroupId = "navigation" | "switching" | "session" | "review";
+
+export const shortcutGroupOrder: readonly ShortcutGroupId[] = [
+  "navigation",
+  "switching",
+  "session",
+  "review",
+];
+
+const groupLabelKeys: Record<ShortcutGroupId, MessageKey> = {
+  navigation: "settings.shortcuts.group.navigation",
+  switching: "settings.shortcuts.group.switching",
+  session: "settings.shortcuts.group.session",
+  review: "settings.shortcuts.group.review",
+};
+
+export function shortcutGroupLabel(
+  group: ShortcutGroupId,
+  locale?: Locale,
+): string {
+  return t(groupLabelKeys[group], undefined, locale);
+}
 
 export interface ShortcutEntry {
   id: string;
@@ -13,7 +41,18 @@ export interface ShortcutEntry {
   reservedCombos?: readonly string[];
   title: string;
   description: string;
-  group: "导航与视图" | "任务切换" | "会话与审批" | "审阅";
+  group: ShortcutGroupId;
+  keywords: readonly string[];
+}
+
+interface BuiltinShortcutSpec {
+  id: string;
+  defaultShortcut: string;
+  customizable: boolean;
+  reservedCombos?: readonly string[];
+  titleKey: MessageKey;
+  descKey: MessageKey;
+  group: ShortcutGroupId;
   keywords: readonly string[];
 }
 
@@ -21,90 +60,81 @@ export interface ShortcutEntry {
  * Built-in shortcut reference matching docs/03-ui-design.md Section 6.
  * Merged with dynamically registered commands and user custom overrides.
  */
-const builtinShortcuts: readonly ShortcutEntry[] = [
+const builtinShortcuts: readonly BuiltinShortcutSpec[] = [
   {
     id: "shell.palette",
-    shortcut: "Ctrl+K",
     defaultShortcut: "Ctrl+K",
     customizable: true,
-    title: "命令面板",
-    description: "搜索最近任务、工作区或执行命令",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.palette.title",
+    descKey: "settings.shortcuts.item.palette.desc",
+    group: "navigation",
     keywords: ["palette", "search", "command"],
   },
   {
     id: "shell.new-task",
-    shortcut: "Ctrl+N",
     defaultShortcut: "Ctrl+N",
     customizable: true,
-    title: "新建任务",
-    description: "打开新建任务首页",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.newTask.title",
+    descKey: "settings.shortcuts.item.newTask.desc",
+    group: "navigation",
     keywords: ["new", "task"],
   },
   {
     id: "shell.sidebar",
-    shortcut: "Ctrl+B",
     defaultShortcut: "Ctrl+B",
     customizable: true,
-    title: "折叠侧栏",
-    description: "展开或收起左侧任务栏",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.sidebar.title",
+    descKey: "settings.shortcuts.item.sidebar.desc",
+    group: "navigation",
     keywords: ["sidebar", "rail"],
   },
   {
     id: "shell.right-panel",
-    shortcut: "Ctrl+Alt+B",
     defaultShortcut: "Ctrl+Alt+B",
     customizable: true,
-    title: "折叠右面板",
-    description: "展开或收起右侧 Changes / Plan / Files / Info 面板",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.rightPanel.title",
+    descKey: "settings.shortcuts.item.rightPanel.desc",
+    group: "navigation",
     keywords: ["right", "panel", "drawer"],
   },
   {
     id: "shell.board",
-    shortcut: "Ctrl+Shift+B",
     defaultShortcut: "Ctrl+Shift+B",
     customizable: true,
-    title: "打开看板",
-    description: "切换到并行任务看板视图",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.board.title",
+    descKey: "settings.shortcuts.item.board.desc",
+    group: "navigation",
     keywords: ["board", "kanban"],
   },
   {
     id: "shell.settings",
-    shortcut: "Ctrl+,",
     defaultShortcut: "Ctrl+,",
     customizable: true,
-    title: "打开设置",
-    description: "进入通用、外观、Provider 与高级设置",
-    group: "导航与视图",
+    titleKey: "settings.shortcuts.item.settings.title",
+    descKey: "settings.shortcuts.item.settings.desc",
+    group: "navigation",
     keywords: ["settings", "preferences"],
   },
   {
     id: "compare.open",
-    shortcut: "",
     defaultShortcut: "",
     customizable: true,
-    title: "打开多 Agent 对比",
-    description: "进入多 Agent 并排对比视图",
-    group: "导航与视图",
-    keywords: ["compare", "arena", "对比"],
+    titleKey: "settings.shortcuts.item.compareOpen.title",
+    descKey: "settings.shortcuts.item.compareOpen.desc",
+    group: "navigation",
+    keywords: ["compare", "arena"],
   },
   {
     id: "compare.new",
-    shortcut: "",
     defaultShortcut: "",
     customizable: true,
-    title: "新建多 Agent 对比",
-    description: "发起新的多 Agent 并排对比任务",
-    group: "导航与视图",
-    keywords: ["compare", "new", "arena", "新建对比"],
+    titleKey: "settings.shortcuts.item.compareNew.title",
+    descKey: "settings.shortcuts.item.compareNew.desc",
+    group: "navigation",
+    keywords: ["compare", "new", "arena"],
   },
   {
     id: "nav.task-index",
-    shortcut: "Ctrl+1…9",
     defaultShortcut: "Ctrl+1…9",
     customizable: false,
     reservedCombos: [
@@ -118,94 +148,86 @@ const builtinShortcuts: readonly ShortcutEntry[] = [
       "Ctrl+8",
       "Ctrl+9",
     ],
-    title: "切换到第 N 个任务",
-    description: "按侧栏顺序快速切换到前 9 个可见任务",
-    group: "任务切换",
+    titleKey: "settings.shortcuts.item.taskIndex.title",
+    descKey: "settings.shortcuts.item.taskIndex.desc",
+    group: "switching",
     keywords: ["switch", "index", "number"],
   },
   {
     id: "nav.recent-cycle",
-    shortcut: "Ctrl+Tab / Ctrl+Shift+Tab",
     defaultShortcut: "Ctrl+Tab / Ctrl+Shift+Tab",
     customizable: false,
     reservedCombos: ["Ctrl+Tab", "Ctrl+Shift+Tab"],
-    title: "最近任务前后切换",
-    description: "在最近访问的任务之间来回切换",
-    group: "任务切换",
+    titleKey: "settings.shortcuts.item.recentCycle.title",
+    descKey: "settings.shortcuts.item.recentCycle.desc",
+    group: "switching",
     keywords: ["recent", "tab", "cycle"],
   },
   {
     id: "nav.task-adjacent",
-    shortcut: "Alt+↑ / Alt+↓",
     defaultShortcut: "Alt+↑ / Alt+↓",
     customizable: false,
     reservedCombos: ["Alt+ArrowUp", "Alt+ArrowDown"],
-    title: "上一个 / 下一个任务",
-    description: "按侧栏列表顺序移动到相邻任务",
-    group: "任务切换",
+    titleKey: "settings.shortcuts.item.taskAdjacent.title",
+    descKey: "settings.shortcuts.item.taskAdjacent.desc",
+    group: "switching",
     keywords: ["prev", "next", "arrow"],
   },
   {
     id: "shell.composer",
-    shortcut: "Ctrl+L",
     defaultShortcut: "Ctrl+L",
     customizable: true,
-    title: "聚焦输入框",
-    description: "将焦点快速移至当前会话输入框",
-    group: "会话与审批",
+    titleKey: "settings.shortcuts.item.composer.title",
+    descKey: "settings.shortcuts.item.composer.desc",
+    group: "session",
     keywords: ["composer", "input", "focus"],
   },
   {
     id: "approvals.inbox",
-    shortcut: "",
     defaultShortcut: "",
     customizable: true,
-    title: "打开审批收件箱",
-    description: "打开所有待审批请求的集中处理浮层",
-    group: "会话与审批",
-    keywords: ["approval", "inbox", "permission", "审批"],
+    titleKey: "settings.shortcuts.item.approvalsInbox.title",
+    descKey: "settings.shortcuts.item.approvalsInbox.desc",
+    group: "session",
+    keywords: ["approval", "inbox", "permission"],
   },
   {
     id: "session.escape",
-    shortcut: "Esc",
     defaultShortcut: "Esc",
     customizable: false,
     reservedCombos: ["Escape"],
-    title: "停止任务或关闭浮层",
-    description: "运行中首次聚焦停止按钮、连按两次停止；浮层打开时关闭",
-    group: "会话与审批",
+    titleKey: "settings.shortcuts.item.escape.title",
+    descKey: "settings.shortcuts.item.escape.desc",
+    group: "session",
     keywords: ["cancel", "stop", "close", "escape"],
   },
   {
     id: "approval.quick",
-    shortcut: "Y / A / N",
     defaultShortcut: "Y / A / N",
     customizable: false,
     reservedCombos: ["Y", "A", "N"],
-    title: "快速审批",
-    description: "审批卡片或收件箱聚焦时：Y 允许、A 总是允许、N 拒绝",
-    group: "会话与审批",
+    titleKey: "settings.shortcuts.item.approvalQuick.title",
+    descKey: "settings.shortcuts.item.approvalQuick.desc",
+    group: "session",
     keywords: ["approval", "permission", "allow", "reject"],
   },
   {
     id: "shell.review",
-    shortcut: "Ctrl+Shift+R",
     defaultShortcut: "Ctrl+Shift+R",
     customizable: true,
-    title: "全屏审阅",
-    description: "打开全屏改动审阅视图",
-    group: "审阅",
+    titleKey: "settings.shortcuts.item.review.title",
+    descKey: "settings.shortcuts.item.review.desc",
+    group: "review",
     keywords: ["review", "diff"],
   },
   {
     id: "review.file-nav",
-    shortcut: "J / K",
     defaultShortcut: "J / K",
     customizable: false,
     reservedCombos: ["J", "K"],
-    title: "切换审阅文件",
-    description: "在全屏审阅视图中切换下一个或上一个改动文件",
-    group: "审阅",
+    titleKey: "settings.shortcuts.item.reviewFileNav.title",
+    descKey: "settings.shortcuts.item.reviewFileNav.desc",
+    group: "review",
     keywords: ["diff", "file", "next", "prev"],
   },
 ];
@@ -214,17 +236,35 @@ const builtinShortcuts: readonly ShortcutEntry[] = [
 export function buildShortcutList(
   commands: readonly Command[],
   customShortcuts: Readonly<Record<string, string>> = {},
+  locale?: Locale,
 ): ShortcutEntry[] {
   const byId = new Map<string, ShortcutEntry>();
-  for (const entry of builtinShortcuts) {
-    const active = entry.customizable
+  for (const spec of builtinShortcuts) {
+    const active = spec.customizable
       ? (effectiveShortcut(
-          entry.id,
-          entry.defaultShortcut || undefined,
+          spec.id,
+          spec.defaultShortcut || undefined,
           customShortcuts,
         ) ?? "")
-      : entry.shortcut;
-    byId.set(entry.id, { ...entry, shortcut: active });
+      : spec.defaultShortcut;
+    byId.set(spec.id, {
+      id: spec.id,
+      shortcut: active,
+      defaultShortcut: spec.defaultShortcut,
+      customizable: spec.customizable,
+      reservedCombos: spec.reservedCombos,
+      title: t(spec.titleKey, undefined, locale),
+      description: t(spec.descKey, undefined, locale),
+      group: spec.group,
+      keywords: [
+        ...bilingualTerms(
+          spec.titleKey,
+          spec.descKey,
+          groupLabelKeys[spec.group],
+        ),
+        ...spec.keywords,
+      ],
+    });
   }
   for (const command of commands) {
     const existing = byId.get(command.id);
@@ -241,7 +281,7 @@ export function buildShortcutList(
         ...existing,
         defaultShortcut: nextDefault,
         shortcut: active,
-        keywords: [...existing.keywords, ...(command.keywords ?? [])],
+        keywords: [...existing.keywords, ...commandSearchFields(command)],
       });
       continue;
     }
@@ -254,15 +294,20 @@ export function buildShortcutList(
         defaultShortcut || undefined,
         customShortcuts,
       ) ?? "";
+    const resolvedTitle = resolveCommandTitle(command, locale);
     byId.set(command.id, {
       id: command.id,
       shortcut: active,
       defaultShortcut,
       customizable: true,
-      title: command.title,
-      description: `命令：${command.title}`,
-      group: "导航与视图",
-      keywords: command.keywords ?? [],
+      title: resolvedTitle,
+      description: t(
+        "settings.shortcuts.commandDesc",
+        { title: resolvedTitle },
+        locale,
+      ),
+      group: "navigation",
+      keywords: commandSearchFields(command),
     });
   }
   return [...byId.values()];
@@ -293,7 +338,7 @@ export function findShortcutConflict(
   return null;
 }
 
-/** Filters shortcut entries by title, description, shortcut keys, group, or keywords. */
+/** Filters shortcut entries by bilingual title, description, shortcut keys, group, or keywords. */
 export function filterShortcuts(
   entries: readonly ShortcutEntry[],
   query: string,
@@ -306,8 +351,10 @@ export function filterShortcuts(
       entry.description,
       entry.shortcut,
       entry.defaultShortcut,
-      entry.group,
-      entry.customizable ? "可自定义" : "内置",
+      ...bilingualTerms(groupLabelKeys[entry.group]),
+      ...(entry.customizable
+        ? bilingualTerms("settings.shortcuts.customizable")
+        : bilingualTerms("settings.shortcuts.builtin")),
       ...entry.keywords,
     ]
       .join(" ")

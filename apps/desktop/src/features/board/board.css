@@ -74,6 +74,7 @@
 
 .board-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   padding: 10px;
   margin-bottom: 8px;
@@ -172,6 +173,10 @@
 
 .board-card[data-column="failed"] .board-progress {
   color: var(--status-error);
+}
+
+.board-approval {
+  min-width: 0;
 }
 
 .board-approval .approval-card {

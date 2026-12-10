@@ -21,6 +21,11 @@
   border-color: var(--border-strong);
 }
 
+.prompt-editor:has(.prompt-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .prompt-editor .prompt-input {
   display: block;
   field-sizing: content;
@@ -230,6 +235,11 @@
   outline: none;
 }
 
+.branch-picker-search-row:has(.branch-picker-search-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .branch-picker-spinner {
   flex: none;
   color: var(--text-tertiary);
@@ -411,6 +421,11 @@
 .branch-picker-create-input:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.branch-picker-create-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .branch-picker-create-actions {

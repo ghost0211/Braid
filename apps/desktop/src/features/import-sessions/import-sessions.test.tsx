@@ -21,7 +21,7 @@ import {
 
 vi.mock("../../lib/ipc", async () => {
   const { createMockApi } = await import("../../lib/ipc/mock");
-  return { api: createMockApi() };
+  return { api: createMockApi(), isMockApi: true };
 });
 
 async function showDialog(viaPalette = false) {

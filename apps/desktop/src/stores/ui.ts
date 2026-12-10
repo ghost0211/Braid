@@ -8,6 +8,7 @@ import type {
 } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { toast } from "../components/ui";
+import { t } from "../i18n";
 import { loadLayoutPrefs, saveLayoutPrefs } from "./layout-prefs";
 import { useTasksStore } from "./tasks";
 import { isScratchWorkspace, useWorkspacesStore } from "./workspaces";
@@ -358,7 +359,7 @@ export const useUiStore = create<UiState>((set, get) => {
         void useTasksStore
           .getState()
           .update(id, { unread: false })
-          .catch(() => toast("无法标记任务为已读", "error"));
+          .catch(() => toast(t("store.ui.markReadFailed"), "error"));
     },
     selectTaskAtSeq: (taskId, seq) => {
       get().selectTask(taskId);

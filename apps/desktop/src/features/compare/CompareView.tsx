@@ -10,6 +10,7 @@ import {
 import { type CSSProperties, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Dialog, toast } from "../../components/ui";
+import { useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useCompareStore } from "../../stores/compare";
 import { useTasksStore } from "../../stores/tasks";
@@ -26,6 +27,7 @@ import "./compare.css";
 
 /** Main multi-agent side-by-side comparison workspace (or launcher when none selected). */
 export function CompareView() {
+  const { locale, t } = useI18n();
   const comparisons = useCompareStore((state) => state.comparisons);
   const discardComparison = useCompareStore((state) => state.discard);
   const selectedComparisonId = useUiStore(
@@ -64,7 +66,7 @@ export function CompareView() {
 
   const workspace = workspaces.find((ws) => ws.id === comparison.workspaceId);
   const workspaceName = isScratchWorkspace(comparison.workspaceId)
-    ? "纯文本对比"
+    ? t("compare.view.textOnly")
     : (workspace?.name ?? comparison.workspaceId);
   const badge = comparisonBadgeState(comparison, tasksById);
 
@@ -98,7 +100,7 @@ export function CompareView() {
     const text = followUpText.trim();
     if (!text) return;
     if (activeTargets.length === 0) {
-      toast("没有可追问的未归档候选会话", "info");
+      toast(t("compare.view.noFollowUpTargets"), "info");
       return;
     }
     setSendingFollowUp(true);
@@ -114,14 +116,14 @@ export function CompareView() {
         setFollowUpText("");
       }
       if (failed === 0) {
-        toast(`已向全部 ${succeeded} 个候选同步发送追问`);
+        toast(t("compare.view.followUpAllSent", { count: succeeded }));
       } else if (succeeded > 0) {
         toast(
-          `已向 ${succeeded} 个候选发送追问，${failed} 个发送失败（可能正在运行中）`,
+          t("compare.view.followUpPartial", { ok: succeeded, failed }),
           "info",
         );
       } else {
-        toast("同步追问失败，请确认候选会话状态后重试", "error");
+        toast(t("compare.view.followUpAllFailed"), "error");
       }
     } finally {
       setSendingFollowUp(false);
@@ -136,9 +138,14 @@ export function CompareView() {
         comparisonId: comparison.id,
         archiveTasks: archiveOnDiscard,
       });
-      toast("已丢弃全部候选方案");
+      toast(t("compare.view.discardedAllToast"));
       if (result.warnings.length > 0) {
-        toast(`清理提示：${result.warnings.join("；")}`, "info");
+        toast(
+          t("compare.view.cleanupWarnings", {
+            warnings: result.warnings.join(locale === "zh-CN" ? "；" : "; "),
+          }),
+          "info",
+        );
       }
       setDiscardOpen(false);
     } catch (error) {
@@ -179,7 +186,10 @@ export function CompareView() {
           </div>
 
           <div className="compare-header-actions">
-            <fieldset className="compare-segmented" aria-label="全局列视图切换">
+            <fieldset
+              className="compare-segmented"
+              aria-label={t("compare.view.globalSwitchAria")}
+            >
               <button
                 type="button"
                 className="compare-segmented-btn"
@@ -187,7 +197,7 @@ export function CompareView() {
                 onClick={() => setAllColumnTabs("chat")}
               >
                 <MessageSquare size={12} aria-hidden="true" />
-                <span>全部看对话</span>
+                <span>{t("compare.view.allChat")}</span>
               </button>
               <button
                 type="button"
@@ -196,7 +206,7 @@ export function CompareView() {
                 onClick={() => setAllColumnTabs("diff")}
               >
                 <FileDiff size={12} aria-hidden="true" />
-                <span>全部看改动</span>
+                <span>{t("compare.view.allDiff")}</span>
               </button>
             </fieldset>
 
@@ -209,7 +219,7 @@ export function CompareView() {
                 }}
               >
                 <Trash2 size={13} aria-hidden="true" />
-                <span>丢弃全部</span>
+                <span>{t("compare.view.discardAll")}</span>
               </Button>
             )}
           </div>
@@ -228,7 +238,9 @@ export function CompareView() {
               className="compare-prompt-toggle"
               onClick={() => setPromptExpanded((prev) => !prev)}
             >
-              {promptExpanded ? "收起" : "展开提示词"}
+              {promptExpanded
+                ? t("common.collapse")
+                : t("compare.view.expandPrompt")}
             </button>
           )}
         </div>
@@ -267,9 +279,11 @@ export function CompareView() {
           <div className="compare-followup-box">
             <textarea
               className="compare-followup-input"
-              aria-label="同步追问"
+              aria-label={t("compare.view.followUpAria")}
               rows={1}
-              placeholder={`向全部 ${activeTargets.length} 个候选同步追问（Enter 发送，Shift+Enter 换行）…`}
+              placeholder={t("compare.view.followUpPlaceholder", {
+                count: activeTargets.length,
+              })}
               value={followUpText}
               disabled={sendingFollowUp}
               onChange={(event) => setFollowUpText(event.target.value)}
@@ -294,7 +308,11 @@ export function CompareView() {
               }
             >
               <SendHorizontal size={14} aria-hidden="true" />
-              <span>{sendingFollowUp ? "发送中…" : "同步追问"}</span>
+              <span>
+                {sendingFollowUp
+                  ? t("compare.view.followUpSending")
+                  : t("compare.view.followUpSend")}
+              </span>
             </Button>
           </div>
         </form>
@@ -317,10 +335,11 @@ export function CompareView() {
         }}
       >
         <Dialog.Content className="compare-dialog">
-          <Dialog.Title className="ui-dialog-title">丢弃全部候选</Dialog.Title>
+          <Dialog.Title className="ui-dialog-title">
+            {t("compare.view.discardAllTitle")}
+          </Dialog.Title>
           <Dialog.Description className="ui-dialog-description">
-            将停止所有运行中的候选会话并清理全部关联 Worktree
-            与分支，不会合入任何代码改动。
+            {t("compare.view.discardAllDesc")}
           </Dialog.Description>
           <div className="compare-dialog-checks">
             <label className="compare-dialog-check">
@@ -330,7 +349,11 @@ export function CompareView() {
                 disabled={discarding}
                 onChange={(event) => setArchiveOnDiscard(event.target.checked)}
               />
-              <span>同时归档全部 {comparison.entries.length} 个候选会话</span>
+              <span>
+                {t("compare.view.archiveAllCandidates", {
+                  count: comparison.entries.length,
+                })}
+              </span>
             </label>
           </div>
           <div className="compare-dialog-actions">
@@ -339,14 +362,16 @@ export function CompareView() {
               disabled={discarding}
               onClick={() => setDiscardOpen(false)}
             >
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               variant="danger"
               disabled={discarding}
               onClick={() => void handleConfirmDiscard()}
             >
-              {discarding ? "正在清理…" : "确认丢弃全部"}
+              {discarding
+                ? t("compare.view.discarding")
+                : t("compare.view.confirmDiscardAll")}
             </Button>
           </div>
         </Dialog.Content>

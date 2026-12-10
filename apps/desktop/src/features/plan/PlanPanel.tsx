@@ -2,14 +2,15 @@ import type { PlanStatus } from "@braid/protocol-ts";
 import { CheckCircle2, Circle, CircleDot, ListTodo } from "lucide-react";
 import { useMemo } from "react";
 import { EmptyState, ScrollArea } from "../../components/ui";
+import { type MessageKey, useT } from "../../i18n";
 import { useLatestPlan } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
 import "./plan.css";
 
-const priorityLabels: Record<string, string> = {
-  high: "高",
-  medium: "中",
-  low: "低",
+const priorityLabelKeys: Record<string, MessageKey> = {
+  high: "plan.priority.high",
+  medium: "plan.priority.medium",
+  low: "plan.priority.low",
 };
 
 function PlanStatusIcon({ status }: { status: PlanStatus }) {
@@ -28,6 +29,7 @@ function PlanStatusIcon({ status }: { status: PlanStatus }) {
 
 /** Displays the latest checklist reported by the agent for the active task. */
 export function PlanPanel() {
+  const t = useT();
   const task = useSelectedTask();
   const entries = useLatestPlan(task?.id);
 
@@ -48,7 +50,7 @@ export function PlanPanel() {
       <div className="plan-panel">
         <EmptyState
           icon={<ListTodo size={22} aria-hidden="true" />}
-          title="本任务还没有计划"
+          title={t("plan.empty")}
         />
       </div>
     );
@@ -59,11 +61,14 @@ export function PlanPanel() {
   ).length;
 
   return (
-    <section className="plan-panel" aria-label="任务计划">
+    <section className="plan-panel" aria-label={t("plan.panelAria")}>
       <header className="plan-header">
-        <span>当前计划</span>
+        <span>{t("plan.heading")}</span>
         <span>
-          已完成 {completedCount} / {entries.length}
+          {t("plan.completedRatio", {
+            done: completedCount,
+            total: entries.length,
+          })}
         </span>
       </header>
       <ScrollArea className="plan-scroll">
@@ -74,7 +79,9 @@ export function PlanPanel() {
               <span className="plan-item-text">{entry.content}</span>
               {entry.priority && (
                 <span className="plan-item-priority">
-                  {priorityLabels[entry.priority] ?? entry.priority}
+                  {priorityLabelKeys[entry.priority]
+                    ? t(priorityLabelKeys[entry.priority])
+                    : entry.priority}
                 </span>
               )}
             </li>

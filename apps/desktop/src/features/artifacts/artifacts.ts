@@ -1,4 +1,5 @@
 import type { FileChangeKind, FileDiffSummary } from "@braid/protocol-ts";
+import { t } from "../../i18n";
 import type { TranscriptItem } from "../../stores/transcript";
 
 export type ArtifactKind = "markdown" | "image";
@@ -43,11 +44,21 @@ export interface CollectArtifactsInput {
 export const MAX_IMAGE_PREVIEW_BYTES = 10 * 1024 * 1024;
 
 export const ARTIFACT_SOURCE_LABELS: Record<ArtifactSource, string> = {
-  diff: "任务改动",
-  tool: "工具引用",
-  message: "消息引用",
-  userRef: "用户引用",
-  userImage: "对话图片",
+  get diff() {
+    return t("artifacts.source.diff");
+  },
+  get tool() {
+    return t("artifacts.source.tool");
+  },
+  get message() {
+    return t("artifacts.source.message");
+  },
+  get userRef() {
+    return t("artifacts.source.userRef");
+  },
+  get userImage() {
+    return t("artifacts.source.userImage");
+  },
 };
 
 const SOURCE_PRIORITY: Record<ArtifactSource, number> = {
@@ -356,10 +367,13 @@ export function formatArtifactChangeKind(change: FileChangeKind): {
   letter: "A" | "M" | "D" | "R";
   label: string;
 } {
-  if (change === "added") return { letter: "A", label: "新增" };
-  if (change === "modified") return { letter: "M", label: "修改" };
-  if (change === "deleted") return { letter: "D", label: "删除" };
-  return { letter: "R", label: "重命名" };
+  if (change === "added")
+    return { letter: "A", label: t("changes.kind.added") };
+  if (change === "modified")
+    return { letter: "M", label: t("changes.kind.modified") };
+  if (change === "deleted")
+    return { letter: "D", label: t("changes.kind.deleted") };
+  return { letter: "R", label: t("changes.kind.renamed") };
 }
 
 function dedupKeyForPath(
@@ -551,7 +565,10 @@ export function collectArtifacts({
             }
             inlineCounter += 1;
             const ext = inferInlineImageExt(mimeType);
-            const name = `对话图片 #${inlineCounter}.${ext}`;
+            const name = t("artifacts.inlineImageName", {
+              index: inlineCounter,
+              ext,
+            });
             byKey.set(key, {
               id: key,
               kind: "image",

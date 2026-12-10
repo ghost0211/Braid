@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { registerCommand } from "../../app/commands";
+import { zhCN } from "../../i18n";
+import { commandSearchSynonyms } from "../../i18n/search-keywords";
 import { useSettingsStore } from "../../stores/settings";
 import { AboutDialog } from "./AboutDialog";
 import {
@@ -19,15 +21,17 @@ export function UpdaterHost() {
     );
     const unregisterCheck = registerCommand({
       id: "app.check-updates",
-      title: "检查更新",
-      keywords: ["update", "upgrade", "version", "更新", "升级"],
+      title: zhCN["command.checkUpdates"],
+      titleKey: "command.checkUpdates",
+      keywords: commandSearchSynonyms.checkUpdates,
       run: () =>
         useUpdaterStore.getState().checkForUpdates({ openDialog: true }),
     });
     const unregisterAbout = registerCommand({
       id: "app.about",
-      title: "关于 Braid",
-      keywords: ["about", "version", "关于", "版本"],
+      title: zhCN["command.about"],
+      titleKey: "command.about",
+      keywords: commandSearchSynonyms.about,
       run: () => useUpdaterStore.getState().openAbout(),
     });
     return () => {

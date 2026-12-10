@@ -14,6 +14,7 @@ import {
   Tooltip,
   toast,
 } from "../../components/ui";
+import { useI18n, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -50,14 +51,15 @@ interface QueueEditorProps {
 }
 
 function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
+  const t = useT();
   const [draft, setDraft] = useState(item.draft);
   const workspaceId = isScratchWorkspace(task.workspaceId)
     ? null
     : task.workspaceId;
   return (
     <PromptEditor
-      label="编辑排队消息"
-      submitLabel="保存排队消息"
+      label={t("composer.task.editQueued")}
+      submitLabel={t("composer.task.saveQueued")}
       kind="edit"
       workspaceId={workspaceId}
       cwd={task.cwd}
@@ -70,7 +72,7 @@ function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
           variant="ghost"
           onClick={() => useQueueStore.getState().endEdit(task.id)}
         >
-          取消编辑
+          {t("composer.task.cancelEdit")}
         </Button>
       }
       onSubmit={(next) => useQueueStore.getState().endEdit(task.id, next)}
@@ -79,6 +81,7 @@ function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
 }
 
 function TaskComposer({ task }: { task: Task }) {
+  const { locale, t } = useI18n();
   const provider = useProvidersStore((state) =>
     state.providers.find(({ id }) => id === task.provider),
   );
@@ -161,7 +164,9 @@ function TaskComposer({ task }: { task: Task }) {
       await api.taskSetEffort(task.id, nextEffort);
       useTasksStore.getState().upsert({ ...task, effort: nextEffort });
     } catch (failure) {
-      const message = `无法切换思考档位。${promptError(failure)}`;
+      const message = t("composer.task.switchEffortFailed", {
+        error: promptError(failure),
+      });
       toast(message, "error");
     } finally {
       setPendingEffort(null);
@@ -191,7 +196,9 @@ function TaskComposer({ task }: { task: Task }) {
         });
       }
     } catch (failure) {
-      const message = `无法切换模型。${promptError(failure)}`;
+      const message = t("composer.task.switchModelFailed", {
+        error: promptError(failure),
+      });
       setError(message);
       toast(message, "error");
     } finally {
@@ -208,7 +215,10 @@ function TaskComposer({ task }: { task: Task }) {
         .getState()
         .update(task.id, { approvalPolicy: policy });
     } catch (failure) {
-      toast(`无法切换权限策略。${promptError(failure)}`, "error");
+      toast(
+        t("composer.task.switchPolicyFailed", { error: promptError(failure) }),
+        "error",
+      );
     } finally {
       setChangingPolicy(false);
     }
@@ -228,18 +238,24 @@ function TaskComposer({ task }: { task: Task }) {
           : store.enqueue(task.id, next);
       if (accepted) useDraftsStore.getState().clear(task.id, next);
     } catch (failure) {
-      setError(`无法发送消息。${promptError(failure)}`);
+      setError(
+        t("composer.task.sendMessageFailed", { error: promptError(failure) }),
+      );
     }
   }
 
   const policyLabel = approvalLabels[task.approvalPolicy];
 
   return (
-    <section className="task-composer" aria-label="任务输入">
+    <section className="task-composer" aria-label={t("composer.task.aria")}>
       {queue && (
-        <section className="prompt-queue" aria-label="发送队列">
+        <section
+          className="prompt-queue"
+          aria-label={t("composer.task.queueAria")}
+        >
           <div className="prompt-queue-heading">
-            <Clock3 size={14} /> 排队中 ({queue.items.length})
+            <Clock3 size={14} aria-hidden="true" />{" "}
+            {t("composer.task.queuedHeading", { count: queue.items.length })}
           </div>
           <ul>
             {queue.items.map((item, index) => (
@@ -251,28 +267,32 @@ function TaskComposer({ task }: { task: Task }) {
                   {item.draft.text.trim() ||
                     [...item.draft.images, ...(item.draft.files ?? [])]
                       .map(({ name }) => name)
-                      .join("、")}
+                      .join(locale === "zh-CN" ? "、" : ", ")}
                 </span>
                 {queue.sendingId === item.id ? (
-                  <span>发送中…</span>
+                  <span>{t("composer.task.sending")}</span>
                 ) : (
                   <>
                     <IconButton
-                      label={`编辑第 ${index + 1} 条排队消息`}
+                      label={t("composer.task.editQueuedAria", {
+                        index: index + 1,
+                      })}
                       disabled={Boolean(editing)}
                       onClick={() =>
                         useQueueStore.getState().beginEdit(task.id, item.id)
                       }
                     >
-                      <Pencil size={13} />
+                      <Pencil size={13} aria-hidden="true" />
                     </IconButton>
                     <IconButton
-                      label={`删除第 ${index + 1} 条排队消息`}
+                      label={t("composer.task.removeQueuedAria", {
+                        index: index + 1,
+                      })}
                       onClick={() =>
                         useQueueStore.getState().remove(task.id, item.id)
                       }
                     >
-                      <X size={14} />
+                      <X size={14} aria-hidden="true" />
                     </IconButton>
                   </>
                 )}
@@ -281,12 +301,14 @@ function TaskComposer({ task }: { task: Task }) {
           </ul>
           {queue.error && (
             <div className="prompt-queue-error" role="status">
-              <span>发送失败。{queue.error}</span>
+              <span>
+                {t("composer.task.sendFailed", { error: queue.error })}
+              </span>
               <Button
                 disabled={!canSend || task.archived || Boolean(editing)}
                 onClick={() => useQueueStore.getState().retry(task.id)}
               >
-                重试发送
+                {t("composer.task.retrySend")}
               </Button>
             </div>
           )}
@@ -302,21 +324,25 @@ function TaskComposer({ task }: { task: Task }) {
         </section>
       )}
       {task.status === "disconnected" && (
-        <div className="prompt-note">会话已休眠，发送消息将自动恢复。</div>
+        <div className="prompt-note">{t("composer.task.hibernated")}</div>
       )}
       {(error || modelListFailed) && (
         <div className="prompt-feedback" role="status">
-          {error || "无法加载模型列表"}
+          {error || t("composer.task.modelsLoadFailed")}
         </div>
       )}
       <PromptEditor
-        label="继续输入"
+        label={t("composer.task.inputLabel")}
         placeholder={
           isScratch
-            ? "继续对话，/ 使用命令"
-            : "继续输入，@ 引用文件，/ 使用命令"
+            ? t("composer.task.placeholderScratch")
+            : t("composer.task.placeholderWorkspace")
         }
-        submitLabel={sendingDirect ? "发送中…" : "发送消息"}
+        submitLabel={
+          sendingDirect
+            ? t("composer.task.sending")
+            : t("composer.task.sendMessage")
+        }
         sending={sendingDirect}
         kind="task"
         draft={draft}
@@ -338,7 +364,11 @@ function TaskComposer({ task }: { task: Task }) {
                   .getState()
                   .cancel(task.id)
                   .catch((failure) =>
-                    setError(`无法停止任务。${promptError(failure)}`),
+                    setError(
+                      t("composer.task.stopFailed", {
+                        error: promptError(failure),
+                      }),
+                    ),
                   );
               }
             : undefined
@@ -348,12 +378,14 @@ function TaskComposer({ task }: { task: Task }) {
             <Tooltip
               content={
                 task.archived
-                  ? "归档会话无法切换审批策略"
+                  ? t("composer.task.policyArchived")
                   : !canSend || queue?.sendingId
-                    ? "等待当前轮次结束或停止后可切换审批策略"
+                    ? t("composer.task.policyWaitTurn")
                     : task.approvalPolicy === "fullAuto"
-                      ? "全自动模式：所有操作将自动执行"
-                      : `审批策略：${policyLabel}`
+                      ? t("composer.task.policyFullAutoTooltip")
+                      : t("composer.task.policyTooltip", {
+                          policy: policyLabel,
+                        })
               }
               side="top"
             >
@@ -363,7 +395,7 @@ function TaskComposer({ task }: { task: Task }) {
                     type="button"
                     className="prompt-ghost-trigger prompt-policy-trigger"
                     data-policy={task.approvalPolicy}
-                    aria-label="审批策略"
+                    aria-label={t("compare.launcher.approvalLabel")}
                     disabled={!canSwitchPolicy}
                   >
                     {task.approvalPolicy === "fullAuto" && (
@@ -376,7 +408,7 @@ function TaskComposer({ task }: { task: Task }) {
             </Tooltip>
             <DropdownMenu.Content align="start" side="top" sideOffset={8}>
               <DropdownMenu.Label className="ui-menu-label">
-                审批策略
+                {t("compare.launcher.approvalLabel")}
               </DropdownMenu.Label>
               {approvalOptions.map((option) => (
                 <DropdownMenu.Item
@@ -409,7 +441,7 @@ function TaskComposer({ task }: { task: Task }) {
               disabled={pickerDisabled}
               allowProviderSwitch={false}
               canSwitchModel={canSwitchModel}
-              triggerAriaLabel="切换模型与思考档位"
+              triggerAriaLabel={t("composer.task.pickerAria")}
               onSelectModel={(nextModel) => void handleSelectModel(nextModel)}
               onSelectEffort={(nextEffort) =>
                 void handleSelectEffort(nextEffort)

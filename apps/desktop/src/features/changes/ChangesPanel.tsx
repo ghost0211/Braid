@@ -25,6 +25,7 @@ import {
   Skeleton,
   toast,
 } from "../../components/ui";
+import { t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTranscriptItems, useTurns } from "../../stores/transcript";
@@ -56,10 +57,17 @@ function formatChangeKind(change: FileChangeKind): {
   label: string;
   from?: string;
 } {
-  if (change === "added") return { letter: "A", label: "新增" };
-  if (change === "modified") return { letter: "M", label: "修改" };
-  if (change === "deleted") return { letter: "D", label: "删除" };
-  return { letter: "R", label: "重命名", from: change.renamed.from };
+  if (change === "added")
+    return { letter: "A", label: t("changes.kind.added") };
+  if (change === "modified")
+    return { letter: "M", label: t("changes.kind.modified") };
+  if (change === "deleted")
+    return { letter: "D", label: t("changes.kind.deleted") };
+  return {
+    letter: "R",
+    label: t("changes.kind.renamed"),
+    from: change.renamed.from,
+  };
 }
 
 function countLines(text: string | null): number {
@@ -103,12 +111,16 @@ function classifyUnifiedLine(
 }
 
 function UnifiedDiffPreview({ unified }: { unified: string }) {
+  const tr = useT();
   const lines = useMemo(
     () => unified.replace(/\r\n/g, "\n").split("\n"),
     [unified],
   );
   return (
-    <section className="changes-unified-preview" aria-label="Unified Diff 预览">
+    <section
+      className="changes-unified-preview"
+      aria-label={tr("changes.unifiedPreviewAria")}
+    >
       <pre className="changes-unified-pre">
         {lines.map((line, idx) => (
           <div
@@ -126,6 +138,7 @@ function UnifiedDiffPreview({ unified }: { unified: string }) {
 }
 
 function TaskChangesPanel({ task }: { task: Task }) {
+  const tr = useT();
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
   const setView = useUiStore((s) => s.setView);
@@ -330,13 +343,13 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
   const scopeOptions = useMemo(
     () => [
-      { value: "task", label: "整个任务" },
+      { value: "task", label: tr("changes.scopeAll") },
       ...turns.map((turn, index) => ({
         value: turn.id,
-        label: `第 ${index + 1} 轮`,
+        label: tr("changes.scopeTurn", { index: index + 1 }),
       })),
     ],
-    [turns],
+    [turns, tr],
   );
 
   const activeScopeValue = scopeOptions.some((opt) => opt.value === scope)
@@ -364,7 +377,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
   const revertBlocked = isNonGit || isTaskActiveForRevert(task.status);
   const revertDisabledTooltip = isNonGit
-    ? "非 Git 目录不支持按文件回滚"
+    ? tr("changes.nonGitRevertDisabled")
     : revertDisabledReason(task.status);
 
   const handleReverted = useCallback(
@@ -416,16 +429,16 @@ function TaskChangesPanel({ task }: { task: Task }) {
     fileDiff.unified.trim().length === 0;
 
   return (
-    <section className="changes-panel" aria-label="文件改动">
+    <section className="changes-panel" aria-label={tr("changes.panelAria")}>
       <div className="changes-toolbar">
         <Select
-          label="改动范围"
+          label={tr("changes.scopeAria")}
           value={activeScopeValue}
           options={scopeOptions}
           onValueChange={setScope}
         />
         <span className="changes-summary-counts">
-          <span>{totals.files} 个文件</span>
+          <span>{tr("changes.filesCount", { count: totals.files })}</span>
           <span className="diff-add">+{totals.additions}</span>
           <span className="diff-del">−{totals.deletions}</span>
         </span>
@@ -441,16 +454,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
           }}
         >
           <Maximize2 size={12} aria-hidden="true" />
-          全屏审阅
+          {tr("changes.fullReview")}
         </Button>
       </div>
 
       {isNonGit && (
         <div className="changes-nongit-banner" role="note">
           <Info size={13} aria-hidden="true" />
-          <span>
-            非 Git 目录 · 仅展示 Agent 上报的文件改动（不支持按文件回滚）
-          </span>
+          <span>{tr("changes.nonGitBanner")}</span>
         </div>
       )}
 
@@ -458,25 +469,28 @@ function TaskChangesPanel({ task }: { task: Task }) {
         <div
           className="changes-loading"
           role="status"
-          aria-label="加载改动列表"
+          aria-label={tr("changes.loadingList")}
         >
           <Skeleton />
           <Skeleton />
           <Skeleton />
         </div>
       ) : listError ? (
-        <EmptyState title="加载改动失败">
+        <EmptyState title={tr("changes.loadFailed")}>
           <p>{listError}</p>
           <Button onClick={() => setRefreshTick((tick) => tick + 1)}>
             <RefreshCw size={12} aria-hidden="true" />
-            重试
+            {tr("common.retry")}
           </Button>
         </EmptyState>
       ) : summaries.length === 0 ? (
-        <EmptyState title="暂无文件改动" />
+        <EmptyState title={tr("changes.empty")} />
       ) : (
         <>
-          <ul className="changes-file-list" aria-label="改动文件列表">
+          <ul
+            className="changes-file-list"
+            aria-label={tr("changes.fileListAria")}
+          >
             {summaries.map((item) => {
               const kind = formatChangeKind(item.change);
               const isSelected =
@@ -509,7 +523,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
                     <span className="changes-file-path">{item.path}</span>
                     <span className="changes-file-stats">
                       {item.binary ? (
-                        <span>二进制</span>
+                        <span>{tr("common.binary")}</span>
                       ) : (
                         <>
                           {item.additions > 0 && (
@@ -524,31 +538,33 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   </button>
                   <div className="changes-file-hover">
                     <IconButton
-                      label="在资源管理器中打开"
+                      label={tr("common.openInExplorer")}
                       onClick={() => openFile(item.path, "explorer")}
                     >
-                      <FolderSearch size={13} />
+                      <FolderSearch size={13} aria-hidden="true" />
                     </IconButton>
                     <IconButton
-                      label="在编辑器打开"
+                      label={tr("common.openInEditor")}
                       onClick={() => openFile(item.path, "editor")}
                     >
-                      <ArrowUpRight size={13} />
+                      <ArrowUpRight size={13} aria-hidden="true" />
                     </IconButton>
                     <IconButton
                       label={
                         revertDisabledTooltip
-                          ? `回滚此文件（${revertDisabledTooltip}）`
-                          : "回滚此文件"
+                          ? tr("changes.revertFileDisabled", {
+                              reason: revertDisabledTooltip,
+                            })
+                          : tr("changes.revertFile")
                       }
-                      title={revertDisabledTooltip ?? "回滚此文件"}
+                      title={revertDisabledTooltip ?? tr("changes.revertFile")}
                       disabled={revertBlocked}
                       onClick={(event) => {
                         event.stopPropagation();
                         setRevertTarget(item);
                       }}
                     >
-                      <RotateCcw size={13} />
+                      <RotateCcw size={13} aria-hidden="true" />
                     </IconButton>
                   </div>
                 </li>
@@ -565,21 +581,21 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   !hasNoDiffContent && (
                     <fieldset
                       className="changes-mode-toggle"
-                      aria-label="Diff 视图模式"
+                      aria-label={tr("changes.diffModeAria")}
                     >
                       <button
                         type="button"
                         aria-pressed={diffMode === "unified"}
                         onClick={() => handleDiffModeChange("unified")}
                       >
-                        统一
+                        {tr("changes.modeUnified")}
                       </button>
                       <button
                         type="button"
                         aria-pressed={diffMode === "split"}
                         onClick={() => handleDiffModeChange("split")}
                       >
-                        并排
+                        {tr("changes.modeSplit")}
                       </button>
                     </fieldset>
                   )}
@@ -590,7 +606,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
                 <div
                   className="changes-loading"
                   role="status"
-                  aria-label="加载差异"
+                  aria-label={tr("changes.loadingDiff")}
                 >
                   <Skeleton />
                   <Skeleton />
@@ -598,22 +614,22 @@ function TaskChangesPanel({ task }: { task: Task }) {
               ) : diffError ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
-                  <span>无法加载差异：{diffError}</span>
+                  <span>{tr("changes.diffError", { error: diffError })}</span>
                 </div>
               ) : fileDiff?.binary || selectedSummary?.binary ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
-                  <span>二进制文件，暂不支持文本 Diff 预览</span>
+                  <span>{tr("changes.binaryPreview")}</span>
                   <code>{selectedPath}</code>
                 </div>
               ) : hasNoDiffContent ? (
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
-                  <span>Agent 未上报逐行差异，可点击在外部编辑器中查看</span>
+                  <span>{tr("changes.noLineDiff")}</span>
                   {selectedPath && (
                     <Button onClick={() => openFile(selectedPath, "editor")}>
                       <ArrowUpRight size={13} aria-hidden="true" />
-                      在外部编辑器中查看
+                      {tr("changes.viewInEditor")}
                     </Button>
                   )}
                 </div>
@@ -622,8 +638,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
               ) : hasReadOnlyNewTextOnly && fileDiff ? (
                 <>
                   <div className="changes-readonly-note">
-                    Agent
-                    未上报逐行差异，以下为当前文件只读预览（可点击在外部编辑器中查看）。
+                    {tr("changes.readOnlyNote")}
                   </div>
                   <CodeViewer
                     text={fileDiff.newText ?? ""}
@@ -634,15 +649,15 @@ function TaskChangesPanel({ task }: { task: Task }) {
                 <div className="changes-degraded">
                   <FileWarning size={20} aria-hidden="true" />
                   <span>
-                    文件差异较大（共{" "}
-                    {Math.max(
-                      countLines(fileDiff.oldText),
-                      countLines(fileDiff.newText),
-                    )}{" "}
-                    行），已自动折叠以免卡顿
+                    {tr("changes.oversizedDiff", {
+                      lines: Math.max(
+                        countLines(fileDiff.oldText),
+                        countLines(fileDiff.newText),
+                      ),
+                    })}
                   </span>
                   <Button onClick={() => setForceLargeDiff(true)}>
-                    仍然展开预览
+                    {tr("changes.expandAnyway")}
                   </Button>
                 </div>
               ) : fileDiff ? (
@@ -675,11 +690,12 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
 /** Right-panel Changes tab: turn/task diff scope, file list, and CodeMirror diff viewer. */
 export function ChangesPanel() {
+  const tr = useT();
   const task = useSelectedTask();
   if (!task) {
     return (
       <div className="changes-panel">
-        <EmptyState title="未选择任务" />
+        <EmptyState title={tr("common.noTaskSelected")} />
       </div>
     );
   }

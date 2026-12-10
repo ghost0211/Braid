@@ -2,6 +2,7 @@ import type { FileDiffSummary } from "@braid/protocol-ts";
 import { ChevronRight, Folder, FolderOpen, RotateCcw } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { IconButton } from "../../../components/ui";
+import { useT } from "../../../i18n";
 import type { ReviewDirNode, ReviewFileNode, ReviewTreeNode } from "./fileTree";
 import { formatChangeKind, normalizePath } from "./utils";
 
@@ -120,13 +121,14 @@ function FileLeaf({
   onSelectFile: (path: string) => void;
   onRequestRevert: (summary: FileDiffSummary) => void;
 }) {
+  const t = useT();
   const rowRef = useRef<HTMLLIElement>(null);
   const kind = formatChangeKind(node.summary.change);
   const indent = 10 + node.depth * 14 + (node.depth > 0 ? 14 : 0);
   const pathTitle = kind.from ? `${kind.from} → ${node.path}` : node.path;
   const revertLabel = revertDisabledReason
-    ? `回滚文件（${revertDisabledReason}）`
-    : "回滚文件";
+    ? t("review.revertFileShortDisabled", { reason: revertDisabledReason })
+    : t("review.revertFileShort");
 
   useEffect(() => {
     if (selected && rowRef.current?.scrollIntoView) {
@@ -159,7 +161,7 @@ function FileLeaf({
         <span className="review-tree-file-name">{node.name}</span>
         <span className="changes-file-stats">
           {node.summary.binary ? (
-            <span>二进制</span>
+            <span>{t("common.binary")}</span>
           ) : (
             <>
               {node.summary.additions > 0 && (
@@ -175,14 +177,17 @@ function FileLeaf({
       <div className="review-tree-file-hover">
         <IconButton
           label={revertLabel}
-          title={revertDisabledReason ?? `回滚 ${node.path}`}
+          title={
+            revertDisabledReason ??
+            t("review.revertPathTooltip", { path: node.path })
+          }
           disabled={revertDisabled}
           onClick={(event) => {
             event.stopPropagation();
             onRequestRevert(node.summary);
           }}
         >
-          <RotateCcw size={12} />
+          <RotateCcw size={12} aria-hidden="true" />
         </IconButton>
       </div>
     </li>
@@ -200,8 +205,9 @@ export function ReviewFileTree({
   onSelectFile,
   onRequestRevert,
 }: ReviewFileTreeProps) {
+  const t = useT();
   return (
-    <ul className="review-tree" aria-label="改动文件树">
+    <ul className="review-tree" aria-label={t("review.fileTreeListAria")}>
       {nodes.map((node) =>
         node.kind === "dir" ? (
           <DirBranch

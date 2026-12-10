@@ -13,6 +13,7 @@ import {
   Select,
   toast,
 } from "../../components/ui";
+import { type MessageKey, useI18n } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useSettingsStore } from "../../stores/settings";
 import {
@@ -42,11 +43,13 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
-const mergeStrategyOptions: readonly { value: MergeStrategy; label: string }[] =
-  [
-    { value: "noFf", label: "保留合并提交（no-ff）" },
-    { value: "squash", label: "压缩为单个提交（squash）" },
-  ];
+const mergeStrategyOptions: readonly {
+  value: MergeStrategy;
+  labelKey: MessageKey;
+}[] = [
+  { value: "noFf", labelKey: "compare.adopt.strategyNoFf" },
+  { value: "squash", labelKey: "compare.adopt.strategySquash" },
+];
 
 /** Confirmation dialog for safely merging and adopting a winning comparison candidate. */
 export function AdoptWinnerDialog({
@@ -56,6 +59,7 @@ export function AdoptWinnerDialog({
   winnerEntry,
   winnerTask,
 }: AdoptWinnerDialogProps) {
+  const { locale, t } = useI18n();
   const defaultMergeStrategy = useSettingsStore(
     (state) => state.settings.defaultMergeStrategy,
   );
@@ -99,9 +103,14 @@ export function AdoptWinnerDialog({
         discardLosers: hasWorktree ? discardLosers : false,
         archiveLosers,
       });
-      toast(`已采纳「${winnerEntry.label}」作为胜出方案`);
+      toast(t("compare.adopt.adoptedToast", { label: winnerEntry.label }));
       if (result.warnings.length > 0) {
-        toast(`部分清理提示：${result.warnings.join("；")}`, "info");
+        toast(
+          t("compare.adopt.partialWarnings", {
+            warnings: result.warnings.join(locale === "zh-CN" ? "；" : "; "),
+          }),
+          "info",
+        );
       }
       onOpenChange(false);
     } catch (error) {
@@ -124,11 +133,13 @@ export function AdoptWinnerDialog({
       }}
     >
       <Dialog.Content className="compare-dialog">
-        <Dialog.Title className="ui-dialog-title">采纳此方案</Dialog.Title>
+        <Dialog.Title className="ui-dialog-title">
+          {t("compare.adopt.title")}
+        </Dialog.Title>
         <Dialog.Description className="ui-dialog-description">
           {hasWorktree
-            ? "将先安全合并胜出分支回源分支；若合并发生冲突，会立刻中止且保留所有候选分支完好无损。"
-            : "纯文本对比模式无需 Git 合并，确认后将标记此方案为胜出方案。"}
+            ? t("compare.adopt.descWorktree")
+            : t("compare.adopt.descTextOnly")}
         </Dialog.Description>
 
         <div className="compare-dialog-summary">
@@ -147,7 +158,9 @@ export function AdoptWinnerDialog({
               </span>
             )}
             <span className="compare-column-stats">
-              <span>{winnerTask.diffStats.files} 文件</span>
+              <span>
+                {t("board.filesCount", { count: winnerTask.diffStats.files })}
+              </span>
               <span className="compare-stat-add">
                 +{winnerTask.diffStats.additions}
               </span>
@@ -160,14 +173,19 @@ export function AdoptWinnerDialog({
 
         {hasWorktree && (
           <div className="compare-dialog-field">
-            <span className="compare-dialog-field-label">合并策略</span>
+            <span className="compare-dialog-field-label">
+              {t("compare.adopt.mergeStrategy")}
+            </span>
             <Select
-              label="选择合并策略"
+              label={t("compare.adopt.mergeStrategyAria")}
               value={mergeStrategy}
               onValueChange={(value) =>
                 setMergeStrategy(value as MergeStrategy)
               }
-              options={mergeStrategyOptions}
+              options={mergeStrategyOptions.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
               disabled={submitting}
             />
           </div>
@@ -185,7 +203,7 @@ export function AdoptWinnerDialog({
                     setCleanupWinnerWorktree(event.target.checked)
                   }
                 />
-                <span>合并后清理胜出者 worktree</span>
+                <span>{t("compare.adopt.cleanupWinner")}</span>
               </label>
 
               {loserCount > 0 && (
@@ -197,7 +215,7 @@ export function AdoptWinnerDialog({
                     onChange={(event) => setDiscardLosers(event.target.checked)}
                   />
                   <span>
-                    自动停止并丢弃其余 {loserCount} 个候选的 worktree 与分支
+                    {t("compare.adopt.discardLosers", { count: loserCount })}
                   </span>
                 </label>
               )}
@@ -212,7 +230,9 @@ export function AdoptWinnerDialog({
                 disabled={submitting}
                 onChange={(event) => setArchiveLosers(event.target.checked)}
               />
-              <span>归档其余 {loserCount} 个候选会话</span>
+              <span>
+                {t("compare.adopt.archiveLosers", { count: loserCount })}
+              </span>
             </label>
           )}
         </div>
@@ -223,8 +243,8 @@ export function AdoptWinnerDialog({
               <AlertTriangle size={14} aria-hidden="true" />
               <span>
                 {conflictFiles.length > 0
-                  ? "合并冲突，已中止采纳（所有候选分支均已保留）"
-                  : "采纳失败（对比状态保持未变更）"}
+                  ? t("compare.adopt.conflictHead")
+                  : t("compare.adopt.failedHead")}
               </span>
             </div>
             <div>{errorText}</div>
@@ -244,7 +264,7 @@ export function AdoptWinnerDialog({
             disabled={submitting}
             onClick={() => onOpenChange(false)}
           >
-            取消
+            {t("common.cancel")}
           </Button>
           <Button
             variant="primary"
@@ -258,10 +278,10 @@ export function AdoptWinnerDialog({
             )}
             <span>
               {submitting
-                ? "正在采纳…"
+                ? t("compare.adopt.adopting")
                 : hasWorktree
-                  ? "确认合并并采纳"
-                  : "确认采纳"}
+                  ? t("compare.adopt.confirmMerge")
+                  : t("compare.adopt.confirm")}
             </span>
           </Button>
         </div>

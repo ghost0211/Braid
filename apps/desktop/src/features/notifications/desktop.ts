@@ -1,6 +1,7 @@
 import { addPluginListener, invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { reportError } from "../../app/actions";
+import { t } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -76,9 +77,11 @@ export function bindDesktopNotifications() {
     const task = useTasksStore
       .getState()
       .tasks.find((candidate) => candidate.id === taskId);
-    void notify("completed", taskId, task?.title ?? "打开任务查看结果").catch(
-      reportError,
-    );
+    void notify(
+      "completed",
+      taskId,
+      task?.title ?? t("notifications.openTaskBody"),
+    ).catch(reportError);
   });
   const stopTasks = useTasksStore.subscribe((state, previous) => {
     if (!previous.ready || state.tasks === previous.tasks) return;

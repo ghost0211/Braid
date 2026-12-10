@@ -8,6 +8,7 @@ import type {
 import { ArrowRight, RefreshCw } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
@@ -46,6 +47,7 @@ export function HandoffDialog({
   task: Task;
   onClose: () => void;
 }) {
+  const t = useT();
   const providers = useProvidersStore((state) => state.providers);
   const configs = useProviderConfigsStore((state) => state.configs);
   const workspace = useWorkspacesStore((state) =>
@@ -157,13 +159,15 @@ export function HandoffDialog({
       }}
     >
       <Dialog.Content className="handoff-dialog">
-        <Dialog.Title>转交给…</Dialog.Title>
-        <Dialog.Description>从「{task.title}」创建接续任务</Dialog.Description>
+        <Dialog.Title>{t("handoff.title")}</Dialog.Title>
+        <Dialog.Description>
+          {t("handoff.desc", { title: task.title })}
+        </Dialog.Description>
 
         <form className="handoff-form" onSubmit={(event) => void submit(event)}>
           <div className="handoff-options">
             <label>
-              <span>目标 Provider</span>
+              <span>{t("handoff.targetProvider")}</span>
               <select
                 value={provider?.id ?? ""}
                 disabled={pending}
@@ -173,7 +177,9 @@ export function HandoffDialog({
                   setEffort(null);
                 }}
               >
-                {!provider && <option value="">无可用 Provider</option>}
+                {!provider && (
+                  <option value="">{t("handoff.noAvailableProvider")}</option>
+                )}
                 {candidates.map((item) => (
                   <option
                     key={item.id}
@@ -189,7 +195,7 @@ export function HandoffDialog({
               </select>
             </label>
             <label>
-              <span>模型</span>
+              <span>{t("composer.modelPicker.model")}</span>
               <select
                 value={model?.id ?? ""}
                 disabled={pending || models.length === 0}
@@ -203,7 +209,9 @@ export function HandoffDialog({
               >
                 {!model && (
                   <option value="">
-                    {allModelsDisabled ? "已停用全部模型" : "Provider 默认模型"}
+                    {allModelsDisabled
+                      ? t("composer.modelPicker.allDisabled")
+                      : t("handoff.providerDefaultModel")}
                   </option>
                 )}
                 {models.map(({ id, displayName }) => (
@@ -214,7 +222,7 @@ export function HandoffDialog({
               </select>
             </label>
             <label>
-              <span>思考档位</span>
+              <span>{t("composer.modelPicker.effortAria")}</span>
               <select
                 value={activeEffort ?? ""}
                 disabled={pending || !model?.efforts.length}
@@ -222,7 +230,7 @@ export function HandoffDialog({
                   setEffort((event.target.value as Effort) || null)
                 }
               >
-                <option value="">默认</option>
+                <option value="">{t("common.default")}</option>
                 {model?.efforts.map((value) => (
                   <option key={value} value={value}>
                     {effortLabels[value]}
@@ -231,7 +239,7 @@ export function HandoffDialog({
               </select>
             </label>
             <label>
-              <span>权限策略</span>
+              <span>{t("handoff.approvalPolicy")}</span>
               <select
                 value={policy}
                 disabled={pending}
@@ -248,19 +256,15 @@ export function HandoffDialog({
             </label>
           </div>
           {failed && (
-            <p className="handoff-hint">
-              模型列表暂不可用，将使用 Provider 默认模型。
-            </p>
+            <p className="handoff-hint">{t("handoff.modelsUnavailable")}</p>
           )}
           {allModelsDisabled && (
-            <p className="handoff-hint">
-              请在设置中启用模型，或切换目标 Provider。
-            </p>
+            <p className="handoff-hint">{t("handoff.allModelsDisabled")}</p>
           )}
 
           <div className="handoff-options handoff-options-wide">
             <label>
-              <span>新任务标题</span>
+              <span>{t("handoff.newTaskTitle")}</span>
               <input
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
@@ -269,7 +273,7 @@ export function HandoffDialog({
             </label>
             {!isScratchWorkspace(task.workspaceId) && preview && (
               <label>
-                <span>工作目录</span>
+                <span>{t("conversation.header.workingDir")}</span>
                 <select
                   value={worktreeMode}
                   disabled={pending || !preview.canCreateWorktree}
@@ -278,23 +282,25 @@ export function HandoffDialog({
                   }
                 >
                   <option value="reuse">
-                    {preview.hasWorktree ? "复用当前 Worktree" : "复用当前目录"}
+                    {preview.hasWorktree
+                      ? t("handoff.worktreeReuse")
+                      : t("handoff.dirReuse")}
                   </option>
                   {preview.canCreateWorktree && (
-                    <option value="newWorktree">新建独立 Worktree</option>
+                    <option value="newWorktree">
+                      {t("handoff.newWorktree")}
+                    </option>
                   )}
                 </select>
               </label>
             )}
           </div>
           {worktreeMode === "newWorktree" && (
-            <p className="handoff-hint">
-              从当前提交创建分支，并复制 Git 可见的改动。
-            </p>
+            <p className="handoff-hint">{t("handoff.newWorktreeHint")}</p>
           )}
 
           <div className="handoff-summary-label">
-            <label htmlFor="handoff-summary">交接说明</label>
+            <label htmlFor="handoff-summary">{t("handoff.summaryLabel")}</label>
             <Button
               type="button"
               disabled={busy}
@@ -305,7 +311,7 @@ export function HandoffDialog({
               }}
             >
               <RefreshCw size={13} aria-hidden="true" />
-              重新生成
+              {t("handoff.regenerate")}
             </Button>
           </div>
           <textarea
@@ -314,18 +320,20 @@ export function HandoffDialog({
             disabled={busy}
             onChange={(event) => setSummary(event.target.value)}
             placeholder={
-              loading ? "正在生成交接说明…" : "填写给接续任务的首条消息"
+              loading
+                ? t("handoff.generating")
+                : t("handoff.summaryPlaceholder")
             }
             rows={11}
           />
           {loading && (
             <div role="status" className="handoff-hint">
-              正在生成交接说明…
+              {t("handoff.generating")}
             </div>
           )}
           {blocked && (
             <div role="status" className="handoff-hint">
-              请先停止当前轮次或等待其结束，再转交任务。
+              {t("handoff.stopFirst")}
             </div>
           )}
           {error && (
@@ -335,10 +343,10 @@ export function HandoffDialog({
           )}
           <div className="dialog-actions">
             <Button type="button" disabled={pending} onClick={onClose}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button type="submit" variant="primary" disabled={!canSubmit}>
-              {pending ? "正在转交…" : "转交并打开"}
+              {pending ? t("handoff.submitting") : t("handoff.submit")}
               <ArrowRight size={14} aria-hidden="true" />
             </Button>
           </div>

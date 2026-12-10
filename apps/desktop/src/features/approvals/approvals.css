@@ -296,6 +296,11 @@
   outline: none;
 }
 
+.approval-inbox:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .approval-inbox-header {
   display: flex;
   flex: none;

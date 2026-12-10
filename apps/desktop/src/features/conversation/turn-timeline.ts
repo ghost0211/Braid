@@ -1,4 +1,5 @@
 import type { ContentBlock } from "@braid/protocol-ts";
+import { formatClockTime, getLocale, type Locale, t } from "../../i18n";
 import type { ConversationRow } from "./rows";
 
 export interface TurnAnchor {
@@ -22,15 +23,9 @@ export type TurnTimelineNode =
   | ({ kind: "dayPill" } & TurnTimelineGroup);
 
 const MAX_GROUP_TURNS = 20;
-const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-});
-const weekdayFormatter = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 
-export function formatTurnTime(ts: number): string {
-  return timeFormatter.format(ts);
+export function formatTurnTime(ts: number, locale?: Locale): string {
+  return formatClockTime(ts, locale);
 }
 
 export function userMessageText(content: readonly ContentBlock[]): string {
@@ -53,6 +48,7 @@ function plainPreview(markdown: string): string {
 /** Locates each prompt using the current virtual row layout. */
 export function extractTurnAnchors(
   rows: readonly ConversationRow[],
+  locale?: Locale,
 ): TurnAnchor[] {
   const turns: TurnAnchor[] = [];
   for (const [rowIndex, row] of rows.entries()) {
@@ -64,7 +60,7 @@ export function extractTurnAnchors(
         "fileRef" in block
           ? [block.fileRef.path]
           : "image" in block
-            ? ["图片"]
+            ? [t("conversation.timeline.image", undefined, locale)]
             : [],
       );
       turns.push({
@@ -72,7 +68,9 @@ export function extractTurnAnchors(
         rowIndex,
         itemId: item.id,
         ts: item.ts,
-        userText: [text, ...attachments].filter(Boolean).join(" ") || "空消息",
+        userText:
+          [text, ...attachments].filter(Boolean).join(" ") ||
+          t("conversation.timeline.emptyMessage", undefined, locale),
         agentPreview: "",
       });
     } else if (item?.kind === "agent") {
@@ -91,23 +89,38 @@ function localDayKey(date: Date): string {
 }
 
 /**
- * Formats a turn timestamp as `HH:mm` on the local day of `nowMs`, and as
- * `YYYY年M月D日 HH:mm` for earlier days so old conversations keep their date.
+ * Formats a turn timestamp as `HH:mm` on the local day of `nowMs`, and includes
+ * the localized date for earlier days so old conversations keep their date.
  */
-export function formatTurnDateTime(ts: number, nowMs = Date.now()): string {
+export function formatTurnDateTime(
+  ts: number,
+  nowMs = Date.now(),
+  localeOverride?: Locale,
+): string {
+  const locale = localeOverride ?? getLocale();
   const date = new Date(ts);
   if (localDayKey(date) === localDayKey(new Date(nowMs))) {
-    return formatTurnTime(ts);
+    return formatTurnTime(ts, locale);
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${formatTurnTime(ts)}`;
+  if (locale === "zh-CN") {
+    return `${date.getFullYear()}\u5e74${date.getMonth() + 1}\u6708${date.getDate()}\u65e5 ${formatTurnTime(ts, locale)}`;
+  }
+  const datePart = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  }).format(date);
+  return `${datePart}, ${formatTurnTime(ts, locale)}`;
 }
 
 /** Sorts turns into local calendar days and splits long days into groups. */
 export function buildTurnTimelineGroups(
   turns: readonly TurnAnchor[],
   nowMs = Date.now(),
+  localeOverride?: Locale,
 ): TurnTimelineGroup[] {
   if (turns.length < 2) return [];
+  const locale = localeOverride ?? getLocale();
   const now = new Date(nowMs);
   const today = localDayKey(now);
   const previousDay = new Date(nowMs);
@@ -123,22 +136,38 @@ export function buildTurnTimelineGroups(
     else days.set(key, [turn]);
   }
 
+  const weekdayFormatter = new Intl.DateTimeFormat(locale, {
+    weekday: "short",
+  });
   const groups: TurnTimelineGroup[] = [];
   for (const [key, day] of days) {
     const date = new Date(day[0].ts);
-    const year =
-      date.getFullYear() === now.getFullYear() ? "" : `${date.getFullYear()}年`;
-    const dateTitle = `${year}${date.getMonth() + 1}月${date.getDate()}日${weekdayFormatter.format(date)}`;
+    const sameYear = date.getFullYear() === now.getFullYear();
+    const dateTitle =
+      locale === "zh-CN"
+        ? `${sameYear ? "" : `${date.getFullYear()}\u5e74`}${date.getMonth() + 1}\u6708${date.getDate()}\u65e5${weekdayFormatter.format(date)}`
+        : new Intl.DateTimeFormat("en-US", {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+            ...(sameYear ? {} : { year: "numeric" }),
+          }).format(date);
     const title =
-      key === today ? "今天" : key === yesterday ? "昨天" : dateTitle;
+      key === today
+        ? t("time.today", undefined, locale)
+        : key === yesterday
+          ? t("time.yesterday", undefined, locale)
+          : dateTitle;
     for (let start = 0; start < day.length; start += MAX_GROUP_TURNS) {
       const end = Math.min(start + MAX_GROUP_TURNS, day.length);
       const range = end === start + 1 ? `${end}` : `${start + 1}–${end}`;
       groups.push({
         key: `${key}#${start / MAX_GROUP_TURNS}`,
         title:
-          day.length > MAX_GROUP_TURNS ? `${title} · 第 ${range} 轮` : title,
-        timeRange: `${formatTurnTime(day[start].ts)} – ${formatTurnTime(day[end - 1].ts)}`,
+          day.length > MAX_GROUP_TURNS
+            ? t("conversation.timeline.splitTitle", { title, range }, locale)
+            : title,
+        timeRange: `${formatTurnTime(day[start].ts, locale)} – ${formatTurnTime(day[end - 1].ts, locale)}`,
         turns: day.slice(start, end),
       });
     }

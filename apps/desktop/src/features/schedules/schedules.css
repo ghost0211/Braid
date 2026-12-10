@@ -85,6 +85,11 @@
   border-color: var(--accent);
 }
 
+.schedule-sidebar-search:has(.schedule-sidebar-search-input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .schedule-sidebar-search-input {
   flex: 1;
   min-width: 0;
@@ -216,23 +221,36 @@
 
 .schedule-status-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
-  margin-top: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
+  display: inline-grid;
+  place-items: center;
+  width: 11px;
+  height: 11px;
+  margin-top: 4px;
+  color: var(--text-tertiary);
 }
 
-.schedule-status-dot[data-state="enabled"] {
+.schedule-status-dot[data-state="enabled"] > span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--status-done);
 }
 
-.schedule-status-dot[data-state="running"] {
-  background: var(--status-running);
+.schedule-status-dot[data-state="running"] > span {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--status-running) 28%, transparent);
+  border-top-color: var(--status-running);
+  animation: ui-spin 0.9s linear infinite;
 }
 
 .schedule-status-dot[data-state="failed"] {
-  background: var(--status-error);
+  color: var(--status-error);
+}
+
+.schedule-status-dot[data-state="paused"] {
+  color: var(--text-tertiary);
 }
 
 .schedule-sidebar-item-body {

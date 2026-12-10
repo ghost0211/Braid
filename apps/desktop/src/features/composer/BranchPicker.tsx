@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Popover, Tooltip, toast } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { promptError } from "./prompt";
 
@@ -31,6 +32,7 @@ export function BranchPicker({
   onBaseBranchChange,
   disabled = false,
 }: BranchPickerProps) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"list" | "create">("list");
   const [branchList, setBranchList] = useState<GitBranchList | null>(null);
@@ -117,7 +119,7 @@ export function BranchPicker({
     if (worktree) {
       onBaseBranchChange(branch);
       setOpen(false);
-      toast(`Worktree 将基于分支 ${branch} 创建`, "info");
+      toast(t("composer.branch.worktreeBaseToast", { branch }), "info");
       return;
     }
 
@@ -136,12 +138,12 @@ export function BranchPicker({
       if (latestWorkspaceIdRef.current !== workspace.id) return;
       setBranchList(updated);
       setOpen(false);
-      toast(`已切换到分支 ${branch}`);
+      toast(t("composer.branch.switchedToast", { branch }));
     } catch (failure) {
       if (latestWorkspaceIdRef.current !== workspace.id) return;
       const msg = promptError(failure);
       setError(msg);
-      toast(`切换分支失败：${msg}`, "error");
+      toast(t("composer.branch.switchFailed", { error: msg }), "error");
     } finally {
       setSubmitting(false);
     }
@@ -168,8 +170,8 @@ export function BranchPicker({
       setOpen(false);
       toast(
         worktree
-          ? `已创建并检出分支 ${trimmed}（设为 Worktree 基线）`
-          : `已创建并检出分支 ${trimmed}`,
+          ? t("composer.branch.createdWorktreeToast", { branch: trimmed })
+          : t("composer.branch.createdToast", { branch: trimmed }),
       );
     } catch (failure) {
       if (latestWorkspaceIdRef.current !== workspace.id) return;
@@ -181,10 +183,10 @@ export function BranchPicker({
   }
 
   const tooltipContent = worktree
-    ? `Worktree 将基于 ${displayLabel} 创建（点击选择基线分支或新建分支）`
+    ? t("composer.branch.tooltipWorktree", { branch: displayLabel })
     : branchList?.isDirty
-      ? `当前分支 ${displayLabel}（工作区有未提交改动）`
-      : `当前分支 ${displayLabel}（点击切换或新建分支）`;
+      ? t("composer.branch.tooltipDirty", { branch: displayLabel })
+      : t("composer.branch.tooltipClean", { branch: displayLabel });
 
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
@@ -196,14 +198,16 @@ export function BranchPicker({
             data-worktree-base={worktree ? "true" : undefined}
             aria-label={
               worktree
-                ? `选择 Worktree 基线分支，基于 ${displayLabel}`
-                : `选择分支，当前 ${displayLabel}`
+                ? t("composer.branch.ariaWorktree", { branch: displayLabel })
+                : t("composer.branch.ariaCurrent", { branch: displayLabel })
             }
             disabled={disabled}
           >
             <GitBranch size={13} aria-hidden="true" />
             <span className="prompt-branch-label">
-              {worktree ? `基于 ${displayLabel}` : displayLabel}
+              {worktree
+                ? t("composer.branch.basePrefix", { branch: displayLabel })
+                : displayLabel}
             </span>
             {branchList?.isDirty && !worktree && (
               <span className="prompt-branch-dirty-dot" aria-hidden="true" />
@@ -229,8 +233,9 @@ export function BranchPicker({
           <div className="branch-picker-panel">
             {worktree && (
               <div className="branch-picker-worktree-hint" role="status">
-                将基于 <code>{displayLabel}</code> 创建独立
-                Worktree，原目录保持在当前分支。
+                {t("composer.branch.worktreeHintBefore")}
+                <code>{displayLabel}</code>
+                {t("composer.branch.worktreeHintAfter")}
               </div>
             )}
 
@@ -244,8 +249,12 @@ export function BranchPicker({
                 ref={searchInputRef}
                 type="text"
                 className="branch-picker-search-input"
-                placeholder={`搜索 ${workspace.name} 分支`}
-                aria-label={`搜索 ${workspace.name} 分支`}
+                placeholder={t("composer.branch.searchPlaceholder", {
+                  name: workspace.name,
+                })}
+                aria-label={t("composer.branch.searchPlaceholder", {
+                  name: workspace.name,
+                })}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 disabled={submitting}
@@ -260,13 +269,15 @@ export function BranchPicker({
             </div>
 
             <div className="branch-picker-section-title">
-              {worktree ? "选择基线分支" : "分支"}
+              {worktree
+                ? t("composer.branch.sectionBase")
+                : t("composer.branch.sectionBranch")}
             </div>
 
             <div
               className="branch-picker-list"
               role="listbox"
-              aria-label="本地分支"
+              aria-label={t("composer.branch.localBranchesAria")}
             >
               {filteredBranches.length > 0 ? (
                 filteredBranches.map((branch) => {
@@ -293,7 +304,9 @@ export function BranchPicker({
                         {branch}
                       </span>
                       {worktree && branch === currentBranch && !isActive && (
-                        <span className="branch-picker-option-tag">当前</span>
+                        <span className="branch-picker-option-tag">
+                          {t("composer.branch.currentTag")}
+                        </span>
                       )}
                       {isActive && (
                         <Check
@@ -307,7 +320,9 @@ export function BranchPicker({
                 })
               ) : (
                 <div className="branch-picker-empty" role="status">
-                  {loading ? "正在加载分支…" : "没有匹配的本地分支"}
+                  {loading
+                    ? t("composer.branch.loading")
+                    : t("composer.branch.empty")}
                 </div>
               )}
             </div>
@@ -329,7 +344,7 @@ export function BranchPicker({
                 }}
               >
                 <Plus size={14} aria-hidden="true" />
-                <span>创建并检出新分支…</span>
+                <span>{t("composer.branch.createTrigger")}</span>
               </button>
             </div>
           </div>
@@ -346,10 +361,10 @@ export function BranchPicker({
                 }}
               >
                 <ChevronLeft size={14} aria-hidden="true" />
-                <span>返回</span>
+                <span>{t("common.back")}</span>
               </button>
               <span className="branch-picker-create-title">
-                创建并检出新分支
+                {t("composer.branch.createTitle")}
               </span>
             </div>
 
@@ -358,8 +373,8 @@ export function BranchPicker({
                 ref={createInputRef}
                 type="text"
                 className="branch-picker-create-input"
-                placeholder="输入新分支名，如 feat/login"
-                aria-label="新分支名称"
+                placeholder={t("composer.branch.createPlaceholder")}
+                aria-label={t("composer.branch.newBranchAria")}
                 value={newBranch}
                 disabled={submitting}
                 onChange={(event) => {
@@ -392,14 +407,16 @@ export function BranchPicker({
                     setError("");
                   }}
                 >
-                  取消
+                  {t("common.cancel")}
                 </Button>
                 <Button
                   variant="primary"
                   disabled={!newBranch.trim() || submitting}
                   onClick={() => void handleCreateBranch()}
                 >
-                  {submitting ? "创建中…" : "创建并检出"}
+                  {submitting
+                    ? t("composer.branch.creating")
+                    : t("composer.branch.createAndCheckout")}
                 </Button>
               </div>
             </div>

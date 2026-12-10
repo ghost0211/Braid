@@ -31,6 +31,7 @@ import {
   Input,
   toast,
 } from "../../components/ui";
+import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
@@ -50,11 +51,11 @@ const allEfforts = Object.keys(effortLabels) as Effort[];
 
 const workspaceApprovalOptions: readonly {
   value: ApprovalPolicy;
-  label: string;
+  labelKey: MessageKey;
 }[] = [
-  { value: "ask", label: "每次询问" },
-  { value: "autoEdit", label: "自动接受编辑" },
-  { value: "fullAuto", label: "全自动" },
+  { value: "ask", labelKey: "approval.policy.ask" },
+  { value: "autoEdit", labelKey: "approval.policy.autoEdit" },
+  { value: "fullAuto", labelKey: "approval.policy.fullAuto" },
 ];
 
 interface WorkspaceRowMenuProps {
@@ -105,6 +106,7 @@ export function WorkspaceRowMenu({
   onToggle,
   bulkActions,
 }: WorkspaceRowMenuProps) {
+  const t = useT();
   const [dialog, setDialog] = useState<"edit" | "remove" | null>(null);
   const [name, setName] = useState(workspace.name);
   const [defaultProvider, setDefaultProvider] = useState(
@@ -215,7 +217,7 @@ export function WorkspaceRowMenu({
   async function copyRemotePath() {
     try {
       await navigator.clipboard.writeText(workspace.path);
-      toast("已复制远端路径");
+      toast(t("sidebar.workspace.copiedRemotePath"));
     } catch (error) {
       reportError(error);
     }
@@ -224,13 +226,13 @@ export function WorkspaceRowMenu({
   const menuActions: MenuAction[] = [
     {
       kind: "item",
-      label: "新建任务",
+      label: t("command.newTask"),
       icon: Plus,
       run: () => newTask(workspace.id),
     },
     {
       kind: "item",
-      label: workspace.pinned ? "取消置顶" : "置顶项目",
+      label: workspace.pinned ? t("common.unpin") : t("sidebar.workspace.pin"),
       icon: workspace.pinned ? PinOff : Pin,
       run: () => {
         void updateWorkspace(workspace.id, { pinned: !workspace.pinned }).catch(
@@ -240,7 +242,7 @@ export function WorkspaceRowMenu({
     },
     {
       kind: "item",
-      label: "编辑项目…",
+      label: t("sidebar.workspace.editMenu"),
       icon: Pencil,
       run: openEditDialog,
     },
@@ -249,7 +251,7 @@ export function WorkspaceRowMenu({
       ? [
           {
             kind: "item" as const,
-            label: "复制远端路径",
+            label: t("sidebar.workspace.copyRemotePath"),
             icon: Copy,
             run: () => {
               void copyRemotePath();
@@ -259,7 +261,7 @@ export function WorkspaceRowMenu({
       : [
           {
             kind: "item" as const,
-            label: "在资源管理器中打开",
+            label: t("sidebar.workspace.openExplorer"),
             icon: FolderOpen,
             run: () => {
               void api
@@ -269,7 +271,7 @@ export function WorkspaceRowMenu({
           },
           {
             kind: "item" as const,
-            label: "在外部编辑器中打开",
+            label: t("sidebar.workspace.openEditor"),
             icon: ExternalLink,
             run: () => {
               void api
@@ -279,7 +281,7 @@ export function WorkspaceRowMenu({
           },
           {
             kind: "item" as const,
-            label: "在终端中打开",
+            label: t("sidebar.workspace.openTerminal"),
             icon: Terminal,
             run: () => {
               void api
@@ -291,7 +293,9 @@ export function WorkspaceRowMenu({
     { kind: "separator", key: "sep-archive" },
     {
       kind: "item",
-      label: workspace.archived ? "取消归档" : "归档项目",
+      label: workspace.archived
+        ? t("common.unarchive")
+        : t("sidebar.workspace.archive"),
       icon: workspace.archived ? ArchiveRestore : Archive,
       run: () => {
         void updateWorkspace(workspace.id, {
@@ -302,7 +306,7 @@ export function WorkspaceRowMenu({
     { kind: "separator", key: "sep-remove" },
     {
       kind: "item",
-      label: "移除项目",
+      label: t("sidebar.workspace.remove"),
       icon: Trash2,
       danger: true,
       run: () => setDialog("remove"),
@@ -417,7 +421,7 @@ export function WorkspaceRowMenu({
                   size={11}
                   className="sidebar-pin-icon"
                   role="img"
-                  aria-label="已置顶"
+                  aria-label={t("common.pinned")}
                 />
               )}
               {workspace.sshHostId && (
@@ -429,17 +433,21 @@ export function WorkspaceRowMenu({
                 />
               )}
               {workspace.archived && (
-                <span className="sidebar-archived-tag">已归档</span>
+                <span className="sidebar-archived-tag">
+                  {t("common.archived")}
+                </span>
               )}
             </button>
             <div className="sidebar-project-actions">
               <DropdownMenu.Root modal={false}>
                 <DropdownMenu.Trigger asChild>
                   <IconButton
-                    label={`${workspace.name} 更多操作`}
+                    label={t("sidebar.workspace.moreActions", {
+                      name: workspace.name,
+                    })}
                     className="sidebar-project-action"
                   >
-                    <Ellipsis size={14} />
+                    <Ellipsis size={14} aria-hidden="true" />
                   </IconButton>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
@@ -447,11 +455,13 @@ export function WorkspaceRowMenu({
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
               <IconButton
-                label={`在 ${workspace.name} 新建任务`}
+                label={t("sidebar.workspace.newTaskIn", {
+                  name: workspace.name,
+                })}
                 className="sidebar-project-action sidebar-project-add"
                 onClick={() => newTask(workspace.id)}
               >
-                <Plus size={13} />
+                <Plus size={13} aria-hidden="true" />
               </IconButton>
             </div>
           </div>
@@ -472,10 +482,9 @@ export function WorkspaceRowMenu({
         }}
       >
         <Dialog.Content className="workspace-dialog">
-          <Dialog.Title>编辑项目</Dialog.Title>
+          <Dialog.Title>{t("sidebar.workspace.editTitle")}</Dialog.Title>
           <Dialog.Description>
-            修改项目名称与新建会话时的默认 Agent、模型、思考档位、审批策略及
-            Worktree 偏好（未指定项自动跟随全局默认）。
+            {t("sidebar.workspace.editDesc")}
           </Dialog.Description>
           <div className="workspace-dialog-path" title={workspace.path}>
             {workspace.sshHostId
@@ -493,10 +502,10 @@ export function WorkspaceRowMenu({
               className="workspace-edit-field"
               htmlFor={`workspace-name-${workspace.id}`}
             >
-              <span>项目名称</span>
+              <span>{t("sidebar.workspace.name")}</span>
               <Input
                 id={`workspace-name-${workspace.id}`}
-                aria-label="项目名称"
+                aria-label={t("sidebar.workspace.name")}
                 value={name}
                 disabled={busy}
                 required
@@ -507,16 +516,16 @@ export function WorkspaceRowMenu({
               className="workspace-edit-field"
               htmlFor={`workspace-provider-${workspace.id}`}
             >
-              <span>默认 Provider</span>
+              <span>{t("sidebar.workspace.defaultProvider")}</span>
               <select
                 id={`workspace-provider-${workspace.id}`}
-                aria-label="默认 Provider"
+                aria-label={t("sidebar.workspace.defaultProvider")}
                 className="workspace-edit-select"
                 value={defaultProvider}
                 disabled={busy}
                 onChange={(event) => handleProviderChange(event.target.value)}
               >
-                <option value="">跟随全局默认</option>
+                <option value="">{t("sidebar.workspace.followGlobal")}</option>
                 {eligibleProviders.map((provider) => (
                   <option key={provider.id} value={provider.id}>
                     {provider.displayName || provider.id}
@@ -532,16 +541,18 @@ export function WorkspaceRowMenu({
               className="workspace-edit-field"
               htmlFor={`workspace-model-${workspace.id}`}
             >
-              <span>默认模型</span>
+              <span>{t("settings.general.defaultModel")}</span>
               <select
                 id={`workspace-model-${workspace.id}`}
-                aria-label="默认模型"
+                aria-label={t("settings.general.defaultModel")}
                 className="workspace-edit-select"
                 value={effectiveProviderId ? defaultModel : ""}
                 disabled={busy || !effectiveProviderId}
                 onChange={(event) => handleModelChange(event.target.value)}
               >
-                <option value="">跟随全局/Agent 默认</option>
+                <option value="">
+                  {t("sidebar.workspace.followGlobalAgent")}
+                </option>
                 {models.map((model) => (
                   <option key={model.id} value={model.id}>
                     {model.displayName}
@@ -549,14 +560,15 @@ export function WorkspaceRowMenu({
                 ))}
                 {effectiveProviderId && !hasSavedModelOption && (
                   <option value={defaultModel}>
-                    {defaultModel}（当前不可用）
+                    {t("settings.general.modelUnavailable", {
+                      id: defaultModel,
+                    })}
                   </option>
                 )}
               </select>
               {!effectiveProviderId && (
                 <span className="workspace-edit-hint">
-                  选择具体默认 Agent（或在全局通用设置中指定默认
-                  Agent）后可配置项目默认模型。
+                  {t("sidebar.workspace.defaultModelHint")}
                 </span>
               )}
             </label>
@@ -565,10 +577,10 @@ export function WorkspaceRowMenu({
               className="workspace-edit-field"
               htmlFor={`workspace-effort-${workspace.id}`}
             >
-              <span>默认思考档位</span>
+              <span>{t("settings.general.defaultEffort")}</span>
               <select
                 id={`workspace-effort-${workspace.id}`}
-                aria-label="默认思考档位"
+                aria-label={t("settings.general.defaultEffort")}
                 className="workspace-edit-select"
                 value={effectiveEffortValue}
                 disabled={busy || effortDisabled}
@@ -576,7 +588,9 @@ export function WorkspaceRowMenu({
                   setDefaultEffort(event.target.value as Effort | "")
                 }
               >
-                <option value="">跟随全局/模型默认</option>
+                <option value="">
+                  {t("sidebar.workspace.followGlobalModel")}
+                </option>
                 {availableEfforts.map((effort) => (
                   <option key={effort} value={effort}>
                     {effortLabels[effort]}
@@ -585,7 +599,7 @@ export function WorkspaceRowMenu({
               </select>
               {effortDisabled && (
                 <span className="workspace-edit-hint">
-                  当前所选模型不支持调节思考档位。
+                  {t("sidebar.workspace.defaultEffortHint")}
                 </span>
               )}
             </label>
@@ -594,10 +608,10 @@ export function WorkspaceRowMenu({
               className="workspace-edit-field"
               htmlFor={`workspace-approval-${workspace.id}`}
             >
-              <span>默认审批策略</span>
+              <span>{t("settings.general.defaultApproval")}</span>
               <select
                 id={`workspace-approval-${workspace.id}`}
-                aria-label="默认审批策略"
+                aria-label={t("settings.general.defaultApproval")}
                 className="workspace-edit-select"
                 value={defaultApprovalPolicy}
                 disabled={busy}
@@ -607,10 +621,10 @@ export function WorkspaceRowMenu({
                   )
                 }
               >
-                <option value="">跟随全局默认</option>
+                <option value="">{t("sidebar.workspace.followGlobal")}</option>
                 {workspaceApprovalOptions.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label}
+                    {t(opt.labelKey)}
                   </option>
                 ))}
               </select>
@@ -621,10 +635,10 @@ export function WorkspaceRowMenu({
                 className="workspace-edit-field"
                 htmlFor={`workspace-worktree-${workspace.id}`}
               >
-                <span>默认使用独立 Worktree</span>
+                <span>{t("sidebar.workspace.defaultWorktree")}</span>
                 <select
                   id={`workspace-worktree-${workspace.id}`}
-                  aria-label="默认使用独立 Worktree"
+                  aria-label={t("sidebar.workspace.defaultWorktree")}
                   className="workspace-edit-select"
                   value={defaultUseWorktree}
                   disabled={busy}
@@ -634,22 +648,28 @@ export function WorkspaceRowMenu({
                     )
                   }
                 >
-                  <option value="">跟随全局默认</option>
-                  <option value="true">默认开启</option>
-                  <option value="false">默认关闭</option>
+                  <option value="">
+                    {t("sidebar.workspace.followGlobal")}
+                  </option>
+                  <option value="true">
+                    {t("sidebar.workspace.defaultOn")}
+                  </option>
+                  <option value="false">
+                    {t("sidebar.workspace.defaultOff")}
+                  </option>
                 </select>
               </label>
             )}
             <div className="dialog-actions">
               <Dialog.Close asChild>
-                <Button disabled={busy}>取消</Button>
+                <Button disabled={busy}>{t("common.cancel")}</Button>
               </Dialog.Close>
               <Button
                 type="submit"
                 variant="primary"
                 disabled={busy || !name.trim()}
               >
-                保存
+                {t("common.save")}
               </Button>
             </div>
           </form>
@@ -663,16 +683,15 @@ export function WorkspaceRowMenu({
         }}
       >
         <Dialog.Content className="workspace-dialog">
-          <Dialog.Title>移除项目</Dialog.Title>
+          <Dialog.Title>{t("sidebar.workspace.remove")}</Dialog.Title>
           <Dialog.Description>
-            确定移除“{workspace.name}
-            ”？仅从 Braid
-            侧栏移除项目记录，不会删除硬盘上的代码文件；该项目下若仍有运行中任务请先停止。
+            {t("sidebar.workspace.removeDesc", { name: workspace.name })}
           </Dialog.Description>
           {activeTaskCount > 0 && (
             <p className="workspace-remove-warning" role="alert">
-              当前有 {activeTaskCount}{" "}
-              个运行中任务，继续移除将终止并清理这些任务记录。
+              {t("sidebar.workspace.removeActiveWarn", {
+                count: activeTaskCount,
+              })}
             </p>
           )}
           <form
@@ -683,10 +702,10 @@ export function WorkspaceRowMenu({
           >
             <div className="dialog-actions">
               <Dialog.Close asChild>
-                <Button disabled={busy}>取消</Button>
+                <Button disabled={busy}>{t("common.cancel")}</Button>
               </Dialog.Close>
               <Button type="submit" variant="danger" disabled={busy}>
-                移除项目
+                {t("sidebar.workspace.remove")}
               </Button>
             </div>
           </form>

@@ -1,10 +1,17 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { t } from "../../i18n";
 
 export const notificationLabels = {
-  completed: "任务完成",
-  approval: "需要审批",
-  failed: "任务失败",
+  get completed() {
+    return t("notifications.completed");
+  },
+  get approval() {
+    return t("notifications.approval");
+  },
+  get failed() {
+    return t("notifications.failed");
+  },
 };
 
 export type NotificationKind = keyof typeof notificationLabels;

@@ -10,6 +10,7 @@ import {
   ScrollArea,
   toast,
 } from "../../components/ui";
+import { t, useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -27,29 +28,30 @@ export function comparisonBadgeState(
   label: string;
 } {
   if (comparison.status === "adopted") {
-    return { state: "adopted", label: "已采纳" };
+    return { state: "adopted", label: t("compare.badge.adopted") };
   }
   if (comparison.status === "discarded") {
-    return { state: "discarded", label: "已丢弃" };
+    return { state: "discarded", label: t("compare.badge.discarded") };
   }
   const tasks = comparison.entries
     .map((entry) => tasksById.get(entry.taskId))
     .filter((task): task is Task => Boolean(task));
   if (tasks.some((task) => task.status === "awaitingApproval")) {
-    return { state: "approval", label: "待审批" };
+    return { state: "approval", label: t("compare.badge.approval") };
   }
   if (
     tasks.some(
       (task) => task.status === "running" || task.status === "starting",
     )
   ) {
-    return { state: "running", label: "进行中" };
+    return { state: "running", label: t("compare.badge.running") };
   }
-  return { state: "deciding", label: "待抉择" };
+  return { state: "deciding", label: t("compare.badge.deciding") };
 }
 
 /** Left sidebar rendered when `view === "compare"`, mirroring ScheduleSidebar layout. */
 export function CompareSidebar() {
+  const tr = useT();
   const comparisons = useCompareStore((state) => state.comparisons);
   const removeComparison = useCompareStore((state) => state.remove);
   const tasks = useTasksStore((state) => state.tasks);
@@ -92,7 +94,7 @@ export function CompareSidebar() {
     setDeleting(true);
     try {
       await removeComparison(deleteTarget.id, deleteTasks);
-      toast("已删除对比记录");
+      toast(tr("compare.deletedToast"));
       setDeleteTarget(null);
       setDeleteTasks(false);
     } catch (error) {
@@ -106,7 +108,7 @@ export function CompareSidebar() {
     <aside
       id="braid-compare-sidebar"
       className="sidebar compare-sidebar"
-      aria-label="多 Agent 对比侧栏"
+      aria-label={tr("compare.sidebarAria")}
     >
       <div className="compare-sidebar-head">
         <button
@@ -114,10 +116,10 @@ export function CompareSidebar() {
           className="compare-sidebar-title"
           onClick={() => openNewCompare()}
         >
-          多 Agent 对比
+          {tr("compare.title")}
         </button>
         <IconButton
-          label="搜索对比记录"
+          label={tr("compare.searchAria")}
           className="compare-sidebar-icon-btn"
           data-active={searchOpen || Boolean(query) || undefined}
           onClick={() => {
@@ -132,7 +134,7 @@ export function CompareSidebar() {
             });
           }}
         >
-          <Search size={14} />
+          <Search size={14} aria-hidden="true" />
         </IconButton>
       </div>
 
@@ -144,8 +146,8 @@ export function CompareSidebar() {
               ref={searchRef}
               type="search"
               className="compare-sidebar-search-input"
-              aria-label="搜索对比记录"
-              placeholder="搜索标题或提示词…"
+              aria-label={tr("compare.searchAria")}
+              placeholder={tr("compare.searchPlaceholder")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -159,7 +161,8 @@ export function CompareSidebar() {
               <button
                 type="button"
                 className="compare-sidebar-search-clear"
-                aria-label="清空搜索"
+                aria-label={tr("common.clearSearch")}
+                title={tr("common.clearSearch")}
                 onClick={() => {
                   setQuery("");
                   searchRef.current?.focus();
@@ -178,7 +181,7 @@ export function CompareSidebar() {
         onClick={() => openNewCompare()}
       >
         <Plus size={15} aria-hidden="true" />
-        <span>新建对比</span>
+        <span>{tr("compare.new")}</span>
       </button>
 
       <ScrollArea className="compare-sidebar-list">
@@ -186,16 +189,17 @@ export function CompareSidebar() {
           {filtered.length === 0 ? (
             <p className="compare-sidebar-empty">
               {comparisons.length === 0
-                ? "暂无对比记录，点击上方「新建对比」同时对比 2–4 个 Agent。"
-                : "没有匹配的对比记录"}
+                ? tr("compare.empty")
+                : tr("compare.emptyFiltered")}
             </p>
           ) : (
             filtered.map((item) => {
               const selected = item.id === selectedComparisonId;
               const badge = comparisonBadgeState(item, tasksById);
               const workspaceName = isScratchWorkspace(item.workspaceId)
-                ? "纯文本"
-                : (workspacesById.get(item.workspaceId)?.name ?? "项目");
+                ? tr("compare.textOnlyShort")
+                : (workspacesById.get(item.workspaceId)?.name ??
+                  tr("compare.projectFallback"));
               return (
                 <div
                   key={item.id}
@@ -228,7 +232,9 @@ export function CompareSidebar() {
                       </span>
                       <span
                         className="compare-sidebar-dots"
-                        title={`${item.entries.length} 个候选`}
+                        title={tr("compare.candidatesCount", {
+                          count: item.entries.length,
+                        })}
                       >
                         {item.entries.map((entry) => {
                           const task = tasksById.get(entry.taskId);
@@ -244,14 +250,14 @@ export function CompareSidebar() {
                   </button>
 
                   <IconButton
-                    label={`删除对比 ${item.title}`}
+                    label={tr("compare.deleteAria", { title: item.title })}
                     className="compare-sidebar-delete"
                     onClick={() => {
                       setDeleteTasks(false);
                       setDeleteTarget(item);
                     }}
                   >
-                    <Trash2 size={13} />
+                    <Trash2 size={13} aria-hidden="true" />
                   </IconButton>
                 </div>
               );
@@ -270,9 +276,11 @@ export function CompareSidebar() {
         }}
       >
         <Dialog.Content className="compare-dialog">
-          <Dialog.Title className="ui-dialog-title">删除对比记录</Dialog.Title>
+          <Dialog.Title className="ui-dialog-title">
+            {tr("compare.deleteTitle")}
+          </Dialog.Title>
           <Dialog.Description className="ui-dialog-description">
-            确认删除「{deleteTarget?.title}」？此操作不可撤销。
+            {tr("compare.deleteDesc", { title: deleteTarget?.title ?? "" })}
           </Dialog.Description>
 
           {deleteTarget && deleteTarget.entries.length > 0 && (
@@ -285,7 +293,9 @@ export function CompareSidebar() {
                   onChange={(event) => setDeleteTasks(event.target.checked)}
                 />
                 <span>
-                  同时删除关联的 {deleteTarget.entries.length} 个会话与 worktree
+                  {tr("compare.deleteWithTasks", {
+                    count: deleteTarget.entries.length,
+                  })}
                 </span>
               </label>
             </div>
@@ -297,14 +307,14 @@ export function CompareSidebar() {
               disabled={deleting}
               onClick={() => setDeleteTarget(null)}
             >
-              取消
+              {tr("common.cancel")}
             </Button>
             <Button
               variant="danger"
               disabled={deleting}
               onClick={() => void handleConfirmDelete()}
             >
-              {deleting ? "正在删除…" : "确认删除"}
+              {deleting ? tr("compare.deleting") : tr("common.confirmDelete")}
             </Button>
           </div>
         </Dialog.Content>

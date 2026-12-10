@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useI18n } from "../../i18n";
 import {
   buildTurnTimelineGroups,
   flattenTurnTimeline,
@@ -28,10 +29,11 @@ export function TurnTimelineRail({
   activeTurnNumber: number | undefined;
   onJump: (turn: TurnAnchor) => void;
 }) {
+  const { locale, t } = useI18n();
   const [now, setNow] = useState(Date.now);
   const groups = useMemo(
-    () => buildTurnTimelineGroups(turns, now),
-    [turns, now],
+    () => buildTurnTimelineGroups(turns, now, locale),
+    [turns, now, locale],
   );
   const [selection, setSelection] = useState<{
     turnNumber: number;
@@ -178,7 +180,7 @@ export function TurnTimelineRail({
     <nav
       ref={rail}
       className="turn-timeline-rail"
-      aria-label="对话轮次快速跳转"
+      aria-label={t("conversation.timeline.aria")}
       onMouseLeave={() => {
         jumpPointer.current = null;
       }}
@@ -221,8 +223,13 @@ export function TurnTimelineRail({
             }
             aria-label={
               node.kind === "dot"
-                ? `跳转到第 ${node.turn.turnNumber} 轮`
-                : `${node.title} · ${node.turns.length} 轮`
+                ? t("conversation.timeline.jumpToTurn", {
+                    turn: node.turn.turnNumber,
+                  })
+                : t("conversation.timeline.dayTurns", {
+                    title: node.title,
+                    count: node.turns.length,
+                  })
             }
             onMouseEnter={(event) => hover(event, node.key)}
             onMouseLeave={scheduleClose}
@@ -258,8 +265,10 @@ export function TurnTimelineRail({
           className="turn-timeline-panel"
           aria-label={
             openNode.kind === "dayPill"
-              ? `${openNode.title}的对话轮次`
-              : "轮次预览"
+              ? t("conversation.timeline.dayRegionAria", {
+                  title: openNode.title,
+                })
+              : t("conversation.timeline.previewAria")
           }
           data-kind={openNode.kind}
           onMouseEnter={cancelClose}
@@ -277,9 +286,12 @@ export function TurnTimelineRail({
               )}
               <div className="turn-timeline-meta">
                 <span>
-                  第 {openNode.turn.turnNumber} / {turns.length} 轮
+                  {t("conversation.timeline.turnOf", {
+                    current: openNode.turn.turnNumber,
+                    total: turns.length,
+                  })}
                 </span>
-                <span>{formatTurnDateTime(openNode.turn.ts, now)}</span>
+                <span>{formatTurnDateTime(openNode.turn.ts, now, locale)}</span>
               </div>
             </div>
           ) : (
@@ -287,7 +299,10 @@ export function TurnTimelineRail({
               <div className="turn-timeline-day-heading">
                 <strong>{openNode.title}</strong>
                 <span>
-                  {openNode.timeRange} · {openNode.turns.length} 轮
+                  {t("conversation.timeline.rangeTurns", {
+                    range: openNode.timeRange,
+                    count: openNode.turns.length,
+                  })}
                 </span>
               </div>
               <div className="turn-timeline-day-list">
@@ -295,10 +310,10 @@ export function TurnTimelineRail({
                   <button
                     key={turn.itemId}
                     type="button"
-                    aria-label={`${formatTurnTime(turn.ts)} ${turn.userText}`}
+                    aria-label={`${formatTurnTime(turn.ts, locale)} ${turn.userText}`}
                     onClick={(event) => jump(turn, event, true)}
                   >
-                    <span>{formatTurnTime(turn.ts)}</span>
+                    <span>{formatTurnTime(turn.ts, locale)}</span>
                     <span title={turn.userText}>{turn.userText}</span>
                   </button>
                 ))}

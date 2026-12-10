@@ -1,6 +1,7 @@
 import type { Task } from "@braid/protocol-ts";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "../components/ui";
+import { t } from "../i18n";
 import { api, isMockApi } from "../lib/ipc";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
@@ -39,12 +40,12 @@ export function selectWorkspace(id: string) {
 /** Prompts for a folder using the current host's native picker or web prompt. */
 export async function addWorkspace() {
   const path = isMockApi
-    ? window.prompt("输入工作区文件夹路径")
+    ? window.prompt(t("actions.promptWorkspacePath"))
     : await invoke<string | null>("plugin:dialog|open", {
         options: {
           directory: true,
           multiple: false,
-          title: "添加工作区文件夹",
+          title: t("actions.addWorkspaceTitle"),
         },
       });
   if (!path?.trim()) return;

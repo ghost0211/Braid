@@ -21,6 +21,7 @@ import {
   Skeleton,
   toast,
 } from "../../components/ui";
+import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
@@ -42,6 +43,7 @@ function errorMessage(err: unknown): string {
 }
 
 function TaskFilesPanel({ task }: { task: Task }) {
+  const t = useT();
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
 
@@ -161,16 +163,16 @@ function TaskFilesPanel({ task }: { task: Task }) {
     !forceLarge;
 
   return (
-    <section className="files-panel" aria-label="文件预览">
+    <section className="files-panel" aria-label={t("files.panelAria")}>
       <span className="sr-only">FilesPanel</span>
       <header className="files-toolbar">
         <nav
           className="files-breadcrumb"
-          aria-label="文件路径面包屑"
+          aria-label={t("files.breadcrumbAria")}
           title={activePath ?? undefined}
         >
           {segments.length === 0 ? (
-            <span>工作区文件</span>
+            <span>{t("files.workspaceFiles")}</span>
           ) : (
             segments.flatMap((segment, idx) => {
               const part = (
@@ -202,7 +204,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
         </nav>
         {(sshHostId || workspaceFiles.length > 0) && (
           <IconButton
-            label={showPicker ? "返回预览" : "浏览"}
+            label={showPicker ? t("files.backToPreview") : t("files.browse")}
             onClick={() => setShowPicker((prev) => !prev)}
           >
             <FolderOpen size={12} aria-hidden="true" />
@@ -211,12 +213,15 @@ function TaskFilesPanel({ task }: { task: Task }) {
         {!sshHostId && (
           <>
             <IconButton
-              label="在资源管理器中打开"
+              label={t("common.openInExplorer")}
               onClick={() => openFile("explorer")}
             >
               <FolderSearch size={13} aria-hidden="true" />
             </IconButton>
-            <IconButton label="在编辑器打开" onClick={() => openFile("editor")}>
+            <IconButton
+              label={t("common.openInEditor")}
+              onClick={() => openFile("editor")}
+            >
               <ArrowUpRight size={13} aria-hidden="true" />
             </IconButton>
           </>
@@ -226,7 +231,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
       {showPicker || !activePath ? (
         <div className="files-picker">
           {sshHostId ? (
-            <ul className="files-picker-list" aria-label="远端工作区文件列表">
+            <ul
+              className="files-picker-list"
+              aria-label={t("files.remoteListAria")}
+            >
               {browseError && <li role="alert">{browseError}</li>}
               {directory !== task.cwd && (
                 <li>
@@ -240,7 +248,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
                     }
                   >
                     <ArrowUp size={13} aria-hidden="true" />
-                    <span>上级目录</span>
+                    <span>{t("sidebar.remote.parentDir")}</span>
                   </button>
                 </li>
               )}
@@ -274,7 +282,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
               ))}
             </ul>
           ) : workspaceFiles.length > 0 ? (
-            <ul className="files-picker-list" aria-label="工作区文件列表">
+            <ul
+              className="files-picker-list"
+              aria-label={t("files.localListAria")}
+            >
               {workspaceFiles.map((filePath) => (
                 <li key={filePath}>
                   <button
@@ -294,7 +305,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
           ) : (
             <EmptyState
               icon={<FileCode2 size={22} aria-hidden="true" />}
-              title="从会话中点击文件路径即可在此预览"
+              title={t("files.emptyTitle")}
             />
           )}
         </div>
@@ -304,7 +315,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
             <div
               className="changes-loading"
               role="status"
-              aria-label="读取文件"
+              aria-label={t("files.loading")}
             >
               <Skeleton />
               <Skeleton />
@@ -313,29 +324,33 @@ function TaskFilesPanel({ task }: { task: Task }) {
           ) : error ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
-              <span>无法读取文件：{error}</span>
+              <span>{t("files.readError", { error })}</span>
               <code>{activePath}</code>
             </div>
           ) : result?.binary ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
               <span>
-                二进制文件（{formatBytes(result.size)}），不支持文本预览
+                {t("files.binaryError", { size: formatBytes(result.size) })}
               </span>
               <code>{activePath}</code>
             </div>
           ) : result && result.text == null ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
-              <span>文件超过预览上限（{formatBytes(result.size)}）</span>
+              <span>
+                {t("files.oversizedLimit", { size: formatBytes(result.size) })}
+              </span>
             </div>
           ) : oversized && result ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
               <span>
-                文件较大（{formatBytes(result.size)}），已延迟渲染以免卡顿
+                {t("files.oversizedDelay", { size: formatBytes(result.size) })}
               </span>
-              <Button onClick={() => setForceLarge(true)}>仍然加载</Button>
+              <Button onClick={() => setForceLarge(true)}>
+                {t("files.loadAnyway")}
+              </Button>
             </div>
           ) : result ? (
             <CodeViewer path={activePath} text={result.text ?? ""} />
@@ -348,12 +363,13 @@ function TaskFilesPanel({ task }: { task: Task }) {
 
 /** Right-panel Files tab: read-only CodeMirror preview with breadcrumb and editor launch. */
 export function FilesPanel() {
+  const t = useT();
   const task = useSelectedTask();
   if (!task) {
     return (
       <div className="files-panel">
         <span className="sr-only">FilesPanel</span>
-        <EmptyState title="未选择任务" />
+        <EmptyState title={t("common.noTaskSelected")} />
       </div>
     );
   }

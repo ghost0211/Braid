@@ -2,6 +2,7 @@ import type { WorkspaceId } from "@braid/protocol-ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ulid } from "ulid";
+import { t } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import {
   type FileAttachment,
@@ -62,7 +63,9 @@ export function listenForNativeDrop(
       if (disposed) cleanup();
       else unlisten = cleanup;
     })
-    .catch((error: unknown) => console.warn("无法监听本地文件拖放", error));
+    .catch((error: unknown) =>
+      console.warn(t("composer.attachments.nativeDropWarn"), error),
+    );
   return () => {
     disposed = true;
     unlisten?.();
@@ -80,7 +83,8 @@ export async function readNativeAttachment(
 > {
   if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(path))
     return { file: fileAttachment(path, cwd) };
-  if (!imageSupport) throw new Error("当前 Provider 不支持图片附件。");
+  if (!imageSupport)
+    throw new Error(t("composer.editor.imagesUnsupportedShort"));
   return { image: { id: ulid(), ...(await api.attachmentReadImage(path)) } };
 }
 
@@ -88,11 +92,15 @@ export async function readNativeAttachment(
 export async function pickFilePaths(): Promise<string[]> {
   if (!isMockApi && isTauri()) {
     const paths = await invoke<string | string[] | null>("plugin:dialog|open", {
-      options: { directory: false, multiple: true, title: "添加文件附件" },
+      options: {
+        directory: false,
+        multiple: true,
+        title: t("composer.editor.addFile"),
+      },
     });
     return typeof paths === "string" ? [paths] : (paths ?? []);
   }
-  const path = window.prompt("输入文件路径")?.trim();
+  const path = window.prompt(t("composer.attachments.promptPath"))?.trim();
   return path ? [path] : [];
 }
 
@@ -103,12 +111,17 @@ export function readImage(file: File): Promise<ImageAttachment> {
       const data = String(reader.result);
       resolve({
         id: ulid(),
-        name: file.name || "剪贴板图片",
+        name: file.name || t("composer.attachments.clipboardImage"),
         mimeType: file.type,
         dataBase64: data.slice(data.indexOf(",") + 1),
       });
     };
-    reader.onerror = () => reject(new Error(`无法读取图片 ${file.name}`));
+    reader.onerror = () =>
+      reject(
+        new Error(
+          t("composer.attachments.readImageFailed", { name: file.name }),
+        ),
+      );
     reader.readAsDataURL(file);
   });
 }
@@ -127,5 +140,5 @@ export async function droppedFilePath(workspaceId: WorkspaceId, file: File) {
       : normalized.split("/").at(-1) === file.name;
   });
   if (exact.length === 1 && paths.length < 100) return exact[0];
-  throw new Error(`无法唯一定位 ${file.name}，请用 @ 选择工作区文件`);
+  throw new Error(t("composer.attachments.ambiguousDrop", { name: file.name }));
 }

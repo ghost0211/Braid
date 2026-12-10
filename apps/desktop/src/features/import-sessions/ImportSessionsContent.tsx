@@ -2,6 +2,14 @@ import type { ExternalSessionInfo, Task } from "@braid/protocol-ts";
 import { ArrowUpRight, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Dialog, IconButton } from "../../components/ui";
+import {
+  formatDateTime,
+  formatRelativeTime,
+  type Locale,
+  type MessageKey,
+  t,
+  useI18n,
+} from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -22,13 +30,14 @@ type SourceFilter =
 
 const sourceFilters: readonly {
   id: SourceFilter;
-  name: string;
+  nameKey?: MessageKey;
+  name?: string;
   providerId: string | null;
 }[] = [
-  { id: "all", name: "全部", providerId: null },
+  { id: "all", nameKey: "common.all", providerId: null },
   {
     id: "antigravity-desktop",
-    name: "Antigravity 桌面版",
+    nameKey: "importSessions.source.antigravityDesktop",
     providerId: "agy",
   },
   { id: "antigravity-cli", name: "Antigravity CLI", providerId: "agy" },
@@ -46,11 +55,14 @@ function resolveSessionSource(session: ExternalSessionInfo): string {
   return session.provider;
 }
 
-function sourceDisplayName(session: ExternalSessionInfo): string {
+function sourceDisplayName(
+  session: ExternalSessionInfo,
+  locale?: Locale,
+): string {
   const source = resolveSessionSource(session);
   switch (source) {
     case "antigravity-desktop":
-      return "Antigravity 桌面版";
+      return t("importSessions.source.antigravityDesktop", undefined, locale);
     case "antigravity-cli":
       return "Antigravity CLI";
     case "codex":
@@ -60,18 +72,6 @@ function sourceDisplayName(session: ExternalSessionInfo): string {
     default:
       return session.provider;
   }
-}
-
-const relativeTime = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
-
-function formatTime(timestamp: number | null) {
-  if (timestamp === null) return "时间未知";
-  const minutes = Math.trunc((timestamp - Date.now()) / 60_000);
-  if (Math.abs(minutes) < 1) return "刚刚";
-  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, "minute");
-  const hours = Math.trunc(minutes / 60);
-  if (Math.abs(hours) < 24) return relativeTime.format(hours, "hour");
-  return relativeTime.format(Math.trunc(hours / 24), "day");
 }
 
 function sessionKey(session: ExternalSessionInfo) {
@@ -86,6 +86,7 @@ function errorMessage(error: unknown) {
 }
 
 export default function ImportSessionsContent() {
+  const { locale, t: tr } = useI18n();
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const activeWorkspaceId = useWorkspacesStore(
     (state) => state.activeWorkspaceId,
@@ -141,9 +142,11 @@ export default function ImportSessionsContent() {
       return false;
     }
     if (!needle) return true;
-    return [session.title, session.cwd, sourceDisplayName(session)].some(
-      (text) => text?.toLocaleLowerCase().includes(needle),
-    );
+    return [
+      session.title,
+      session.cwd,
+      sourceDisplayName(session, locale),
+    ].some((text) => text?.toLocaleLowerCase().includes(needle));
   });
   const chosen = visible.filter(
     (session) =>
@@ -206,7 +209,7 @@ export default function ImportSessionsContent() {
         useTasksStore.getState().load(),
       ]);
       if (refreshed.some(({ status }) => status === "rejected")) {
-        failures.push("刷新项目或任务列表失败");
+        failures.push(tr("importSessions.refreshFailed"));
       }
     }
     setPending(new Set());
@@ -217,9 +220,10 @@ export default function ImportSessionsContent() {
     if (first && openWhenDone && failures.length === 0) {
       openTask(first.id);
     } else if (first) {
-      setResult(`已导入 ${completed.size} 个会话`);
+      setResult(tr("importSessions.importedCount", { count: completed.size }));
     }
-    if (failures.length > 0) setImportError(failures.join("；"));
+    if (failures.length > 0)
+      setImportError(failures.join(locale === "zh-CN" ? "；" : "; "));
   }
 
   return (
@@ -232,19 +236,23 @@ export default function ImportSessionsContent() {
       <Dialog.Content className="import-sessions">
         <header className="import-sessions-header">
           <div>
-            <Dialog.Title>导入历史会话</Dialog.Title>
-            <Dialog.Description>
-              从本机导入 Antigravity 桌面版、Antigravity CLI、Codex 或 OpenCode
-              的对话，在 Braid 中继续。
-            </Dialog.Description>
+            <Dialog.Title>{tr("importSessions.title")}</Dialog.Title>
+            <Dialog.Description>{tr("importSessions.desc")}</Dialog.Description>
           </div>
-          <IconButton label="关闭导入弹窗" onClick={close} disabled={busy}>
-            <X size={17} />
+          <IconButton
+            label={tr("importSessions.closeAria")}
+            onClick={close}
+            disabled={busy}
+          >
+            <X size={17} aria-hidden="true" />
           </IconButton>
         </header>
         <div className="import-sessions-filters">
-          <fieldset className="import-sessions-providers" aria-label="来源筛选">
-            {sourceFilters.map(({ id, name }) => (
+          <fieldset
+            className="import-sessions-providers"
+            aria-label={tr("importSessions.sourceFilterAria")}
+          >
+            {sourceFilters.map(({ id, nameKey, name }) => (
               <button
                 key={id}
                 type="button"
@@ -255,7 +263,7 @@ export default function ImportSessionsContent() {
                 }}
                 disabled={busy}
               >
-                {name}
+                {nameKey ? tr(nameKey) : name}
               </button>
             ))}
           </fieldset>
@@ -269,46 +277,50 @@ export default function ImportSessionsContent() {
               }}
               disabled={busy || !current}
             />
-            仅当前项目
+            {tr("importSessions.currentProjectOnly")}
           </label>
           <label className="import-sessions-search">
             <Search size={15} aria-hidden="true" />
             <input
               type="search"
-              aria-label="搜索历史会话"
-              placeholder="搜索标题或目录"
+              aria-label={tr("importSessions.searchAria")}
+              placeholder={tr("importSessions.searchPlaceholder")}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               disabled={busy}
             />
           </label>
           <IconButton
-            label="刷新列表"
+            label={tr("importSessions.refreshAria")}
             onClick={() => setRevision((value) => value + 1)}
             disabled={loading || busy}
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} aria-hidden="true" />
           </IconButton>
         </div>
 
         <div className="import-sessions-list" aria-busy={loading || busy}>
           {loading ? (
             <div className="import-sessions-empty" role="status">
-              <LoaderCircle size={16} className="import-sessions-spin" />{" "}
-              正在扫描本机会话…
+              <LoaderCircle
+                size={16}
+                className="import-sessions-spin"
+                aria-hidden="true"
+              />{" "}
+              {tr("importSessions.scanning")}
             </div>
           ) : scanError ? (
             <div className="import-sessions-empty" role="alert">
-              扫描失败 · {scanError}
+              {tr("importSessions.scanFailed", { error: scanError })}
             </div>
           ) : visible.length === 0 ? (
             <div className="import-sessions-empty" role="status">
               {sessions.length
-                ? "没有符合筛选条件的会话"
-                : "未找到可导入的本机会话"}
+                ? tr("importSessions.emptyFiltered")
+                : tr("importSessions.emptyNone")}
             </div>
           ) : (
-            <ul aria-label="历史会话">
+            <ul aria-label={tr("importSessions.listAria")}>
               {visible.map((session) => {
                 const key = sessionKey(session);
                 const source = resolveSessionSource(session);
@@ -323,7 +335,9 @@ export default function ImportSessionsContent() {
                       {!importedId && (
                         <input
                           type="checkbox"
-                          aria-label={`选择 ${session.title}`}
+                          aria-label={tr("importSessions.selectAria", {
+                            title: session.title,
+                          })}
                           checked={selected.has(key)}
                           disabled={busy}
                           onChange={(event) => {
@@ -365,13 +379,13 @@ export default function ImportSessionsContent() {
                             data-provider={session.provider}
                             data-source={source}
                           />
-                          {sourceDisplayName(session)}
+                          {sourceDisplayName(session, locale)}
                         </span>
                         <span className="import-sessions-project">
                           {workspace?.name ??
                             (!importedId && session.cwd && autoAdd
-                              ? "将尝试添加项目"
-                              : "自由会话")}
+                              ? tr("importSessions.willAddProject")
+                              : tr("importSessions.freeChat"))}
                         </span>
                         {session.cwd && (
                           <span
@@ -388,10 +402,24 @@ export default function ImportSessionsContent() {
                       title={
                         session.updatedAt === null
                           ? undefined
-                          : new Date(session.updatedAt).toLocaleString()
+                          : formatDateTime(
+                              session.updatedAt,
+                              {
+                                year: "numeric",
+                                month: "2-digit",
+                                day: "2-digit",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              },
+                              locale,
+                            )
                       }
                     >
-                      {formatTime(session.updatedAt)}
+                      {formatRelativeTime(
+                        session.updatedAt,
+                        Date.now(),
+                        locale,
+                      )}
                     </span>
                     {importedId ? (
                       <Button
@@ -399,22 +427,27 @@ export default function ImportSessionsContent() {
                         onClick={() => openTask(importedId)}
                         disabled={busy}
                       >
-                        已导入 · 打开{" "}
+                        {tr("importSessions.importedOpen")}{" "}
                         <ArrowUpRight size={13} aria-hidden="true" />
                       </Button>
                     ) : (
                       <Button
                         disabled={busy}
-                        aria-label={`导入 ${session.title}`}
+                        aria-label={tr("importSessions.importAria", {
+                          title: session.title,
+                        })}
                         onClick={() => void importSessions([session], true)}
                       >
                         {inProgress && (
                           <LoaderCircle
                             size={13}
                             className="import-sessions-spin"
+                            aria-hidden="true"
                           />
                         )}
-                        {inProgress ? "导入中" : "导入"}
+                        {inProgress
+                          ? tr("importSessions.importing")
+                          : tr("importSessions.import")}
                       </Button>
                     )}
                   </li>
@@ -437,12 +470,16 @@ export default function ImportSessionsContent() {
               disabled={busy}
               onChange={(event) => setAutoAdd(event.target.checked)}
             />
-            自动添加未注册的项目
+            {tr("importSessions.autoAddProjects")}
           </label>
           <div className="import-sessions-actions">
             <span role="status">
               {result ||
-                (!loading && !scanError ? `${visible.length} 个会话` : "")}
+                (!loading && !scanError
+                  ? tr("importSessions.sessionsCount", {
+                      count: visible.length,
+                    })
+                  : "")}
             </span>
             <Button
               variant="primary"
@@ -450,9 +487,17 @@ export default function ImportSessionsContent() {
               onClick={() => void importSessions(chosen, false)}
             >
               {busy && (
-                <LoaderCircle size={14} className="import-sessions-spin" />
+                <LoaderCircle
+                  size={14}
+                  className="import-sessions-spin"
+                  aria-hidden="true"
+                />
               )}
-              导入所选{chosen.length > 0 ? `（${chosen.length}）` : ""}
+              {chosen.length > 0
+                ? tr("importSessions.importSelectedCount", {
+                    count: chosen.length,
+                  })
+                : tr("importSessions.importSelected")}
             </Button>
           </div>
         </footer>

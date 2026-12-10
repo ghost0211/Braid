@@ -1,4 +1,5 @@
 import type { Task, Workspace } from "@braid/protocol-ts";
+import { type Locale, t } from "../../i18n";
 import type { SidebarFilters } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 
@@ -21,6 +22,7 @@ export function groupTasks(
   tasks: Task[],
   workspaces: Workspace[],
   filters: SidebarFilters,
+  locale?: Locale,
 ): TaskGroup[] {
   const query = filters.query.trim().toLocaleLowerCase();
   const matches = tasks.filter(
@@ -33,19 +35,19 @@ export function groupTasks(
 
   const pinned: TaskGroup = {
     id: pinnedGroupId,
-    label: "置顶",
+    label: t("sidebar.pinned", undefined, locale),
     kind: "pinned",
     tasks: [],
   };
   const scratch: TaskGroup = {
     id: scratchGroupId,
-    label: "无项目会话",
+    label: t("sidebar.scratchLabel", undefined, locale),
     kind: "scratch",
     tasks: [],
   };
   const unassigned: TaskGroup = {
     id: orphanGroupId,
-    label: "其他任务",
+    label: t("sidebar.otherTasksLabel", undefined, locale),
     kind: "other",
     tasks: [],
   };
