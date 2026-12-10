@@ -31,7 +31,7 @@
 | v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
-| v0.2.0-W3 | 1 | WP-78 | 就绪待启动：中英文双语界面（FR-SET-07）与无障碍完善（03-ui-design §9），零契约变更、零迁移、零新增依赖 |
+| v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 进行中：WP-78（中英文双语界面与无障碍完善，纯前端）；WP-79（产品级中英文 README 与 7 张统一规格展示截图，纯文档与配图），两路 100% 零文件冲突 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -104,6 +104,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-76 | `d:\proj\Braid-wp76` | `wp/76-workflow-efficiency-and-pi-plan` |
 | WP-77 | `d:\proj\Braid-wp77` | `wp/77-generic-acp-provider` |
 | WP-78 | `d:\proj\Braid-wp78` | `wp/78-i18n-and-a11y` |
+| WP-79 | `d:\proj\Braid-wp79` | `wp/79-product-readme` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1710,4 +1711,27 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 语言切换入口：将 GeneralSection.tsx 中原静态占位的「界面语言」改为可交互的「简体中文 / English」切换，实时生效无需重启；SettingsNav 与 CommandPalette 支持中英文双语搜索关键词；日期与相对时间（turn-timeline.ts、TaskRow.tsx、schedules/templates.ts、ProviderUsageIndicator.tsx）按 locale 格式化。
 - 零遗漏静态门禁（i18n.test.ts）：验证 zh-CN/en 键集和 {var} 占位符完全一致、en 无误留中文，并扫描 apps/desktop/src/{app,components,features,stores} 全部非测试源码确保无遗漏硬编码中文 UI 文案（白名单如语言自称 "简体中文" 须显式集中声明）。
 - 无障碍达标：排查全部纯图标按钮补齐随语言切换的 aria-label 与 Tooltip、装饰图标加 aria-hidden="true"、核验 :focus-visible 为 2px solid var(--accent) 外描边、核验状态不只用颜色区分，并输出 tokens.css 深浅双主题正文对比度实测表（仅当某项正文实测 < 4.5:1 时微调该正文色值并记录前后数值）。
+```
+
+### WP-79 产品级 GitHub README 与真实界面展示配图（工作区 `d:\proj\Braid-wp79`）
+
+```text
+你负责 Braid 项目的工作包 WP-79（产品级 GitHub 首页 README.md / README.en.md 编写与真实高清界面截图配图）。
+当前工作区是该工作包专用的 git worktree，分支 wp/79-product-readme，已基于最新 main（含 WP-75、WP-76、WP-77），与 WP-78 100% 零文件冲突（纯文档与配图资产，零业务代码改动、零新增依赖）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/README.md、docs/STATUS.md（仅核实已上线功能，勿修改）与 docs/tasks/WP-79-product-readme-and-screenshots.md。
+2. 核实仓库图标路径（apps/desktop/src-tauri/icons/128x128@2x.png）及当前已落地的功能矩阵（Antigravity agy、OpenAI Codex、OpenCode、Pi Agent、通用自定义 ACP Agent、SSH 远程 Agent、多 Agent 并排对比、Worktree 隔离、看板与审批收件箱、定时任务、非 Git 改动降级、快捷键自定义等）。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具启动 pnpm dev:web 抓取截图并撰写文档连续推进。
+
+规则：
+- 严禁修改任何业务代码与配置文件（apps/**、crates/**、packages/**、e2e/**、Cargo.*、package.json、pnpm-lock.yaml、docs/STATUS.md）；只修改/新增 README.md、README.en.md、docs/assets/readme/*.png、docs/README.md 与 docs/handoff/WP-79.md。
+- 所有功能与平台描述必须严格忠于当前 main 已实现事实（例如明确 Windows 10/11 已提供 NSIS 安装包与便携 ZIP，macOS 计划后续支持；不虚构未上线特性）；截图严禁包含隐私路径、报错提示或残留调试 Toast。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐张核验 7 张新截图与所有文档链接，运行 pnpm lint 确认门禁无回归，写 docs/handoff/WP-79.md，最后告诉我分支名、截图与文档摘要和遗留问题。
+
+补充说明：
+- 截图统一规格：在 pnpm dev:web 下使用 Edge / Playwright 以 1440×900 视口全新抓取 7 张高清图到 docs/assets/readme/：hero-workspace-dark.png、hero-workspace-light.png、compare-arena.png、compare-diff.png、board-parallel.png、providers-and-acp.png（先在 mock 中添加 1 个就绪自定义 ACP 示例）、schedules-automations.png；抓取前隐藏多余 toast，逐张打开核验清晰无裁切。
+- 双语产品首页：根目录新增 README.md（简体中文主文档，GitHub 首页直接展示）与 README.en.md（英文对照），顶部用 Official Logo + 徽章 + 简体中文/English 互链，Hero 图用 GitHub 原生 <picture> 按 prefers-color-scheme 自动适配深浅主题。
+- docs/README.md 仅做轻量整理，明确作为内部开发文档索引并链接回 ../README.md，更新开头支持的 Agent 描述。
 ```
