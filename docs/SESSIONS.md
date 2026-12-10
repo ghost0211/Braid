@@ -33,7 +33,8 @@
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
-| v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | 冻结 `docs/contracts/remote-gateway-v1.md` 后三路并行：Windows 本机推进 `braid-server`（WP-87）与交互式问卷全链路/防损修复（WP-90），Ubuntu 远端同步推进原生 Android 客户端（WP-89）；W1 合入后再开 W2 桌面远控设置页与二维码配对（WP-88） |
+| v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | WP-87（`braid-server`）与 WP-90（交互式问卷与 `-32602` 防损，契约 `v1.24`）已零冲突合入 `main`；Ubuntu 远端 WP-89（原生 Android）继续推进 |
+| v0.4.0-W2 | 1（与 WP-89 并行） | WP-88 | 基于已合入 WP-87 / WP-90 的 `main` 启动桌面端内嵌挂接、设置页二维码配对 UI、网关问卷端点补齐及工作区 `is_git` 自动复检修复（契约 `v1.25`），与 Ubuntu 端 WP-89 零文件冲突 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -115,6 +116,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-85 | `d:\proj\Braid-wp85` | `wp/85-ssh-remote-opencode-and-custom-acp` |
 | WP-86 | `d:\proj\Braid-wp86` | `wp/86-provider-claude-code` |
 | WP-87 | `d:\proj\Braid-wp87` | `wp/87-remote-gateway-server` |
+| WP-88 | `d:\proj\Braid-wp88` | `wp/88-remote-gateway-desktop-ui` |
 | WP-89 | Ubuntu 远端 `../Braid-wp89` | `wp/89-android-client` |
 | WP-90 | `d:\proj\Braid-wp90` | `wp/90-interactive-questionnaire` |
 
@@ -1995,4 +1997,30 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 补充说明：
 - 双模式问卷：BlockingRpc（Codex item/tool/requestUserInput、Claude AskUserQuestion）沿用 TaskStatus::AwaitingApproval 联动侧栏/看板/审批收件箱并通过 ProviderSession::respond_question 直接回包；PromptReply（Antigravity ask_question，实测 wire 为 tool_call name="ask_question" + rawInput.questions，随后 tool_call_update status="pending" + 文本回退 + end_turn）在 TurnCompleted 后保持待答态，点击提交后格式化为无歧义纯文本发出续聊，并自动抑制同一轮重复的 agy 纯文本回退列表。
 - 双保险根治 -32602 会话损坏：第一层在 Composer 提示并拦截待答 PromptReply 问卷时的图片发送，同时 SessionManager::prompt_locked 在写入 TurnStarted 前前置拒绝含 Image 的回复（保持 Idle 与活会话不断开）；第二层在 braid-acp / event_bus 中对 JSON-RPC -32602 pending question 拒绝做可恢复兜底，绝不销毁活会话或让任务卡死。
+```
+
+---
+
+## v0.4.0-W2 桌面端远控闭环与工作区 Git 自动复检（WP-88）
+
+### WP-88 桌面端远控网关内嵌、二维码配对 UI 与工作区 `is_git` 自动复检（工作区 `d:\proj\Braid-wp88`）
+
+```text
+你负责 Braid 项目的工作包 WP-88（1. 补齐 crates/braid-server 的问卷端点并内置标准 QR SVG 生成；2. 在 Tauri 桌面端内嵌挂载 RemoteGateway 生命周期与兼容契约 v1.25 IPC；3. 在设置页新增「远控与移动端」与白底高对比度二维码配对/设备管理 UI；4. 修复本地/SSH 空目录后续克隆或初始化 Git 仓库后 workspace.is_git 不自动刷新导致分支选择器和 Worktree 隐藏的缺陷）。
+当前工作区是该工作包专用的 git worktree，分支 wp/88-remote-gateway-desktop-ui，已基于最新 main（含 WP-87 与 WP-90），与 Ubuntu 侧 WP-89（apps/android/**）100% 零文件冲突并行开发。
+
+开工前：
+1. 阅读 AGENTS.md、docs/contracts/remote-gateway-v1.md、docs/handoff/WP-87.md、docs/handoff/WP-90.md 与 docs/tasks/WP-88-remote-gateway-desktop-ui.md。
+2. 查看关键文件：
+   - 网关与协议：crates/braid-server/src/{lib.rs, config.rs, pairing.rs, http.rs, runtime.rs}、crates/braid-server/tests/gateway_e2e.rs、crates/braid-protocol/src/{ipc.rs, bin/export-types.rs}、docs/contracts/CHANGELOG.md
+   - 工作区 Git 复检：crates/braid-store/src/workspaces.rs、crates/braid-core/src/{workspace.rs, core.rs}、apps/desktop/src/stores/workspaces.ts、apps/desktop/src/features/composer/NewTaskView.tsx
+   - 桌面宿主与设置页：apps/desktop/src-tauri/Cargo.toml、apps/desktop/src-tauri/src/{state.rs, commands/mod.rs, commands/workspace.rs}、apps/desktop/src/stores/ui.ts、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/settings/{SettingsNav.tsx, SettingsView.tsx, settings.css, SettingsView.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-89 严格隔离：严禁修改 apps/android/**、capabilities/main.json、apps/desktop/src/styles/tokens.css、docs/STATUS.md、crates/braid-acp/** 与 crates/braid-provider-*/**。
+- 兼容追加契约 v1.25（执行 pnpm gen:types 同步 packages/protocol-ts 并登记 CHANGELOG.md），零 SQLite 表结构迁移、零新增 npm 依赖；允许在根 Cargo.toml 锁定引入 qrcode（default-features = false）生成标准 ISO 18004 二维码 SVG，并在 handoff 中列出。
+- 安全红线：前端渲染二维码使用 data:image/svg+xml <img> 或安全元素，严禁 dangerouslySetInnerHTML 注入未消毒 HTML；diagnostics_export、日志与设备列表严禁泄露 accessToken、tokenHash 或配对码历史；Rust 常规测试不得依赖真实 Tailscale 网卡或外部 SSH 主机。
+- 严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-server 问卷 E2E + QR 单测、braid-core workspace_refresh_git 单测、state.rs 挂载与脱敏测试、RemoteGatewaySection.test.tsx、composer.test.tsx 自动刷新 isGit 出现 BranchPicker/Worktree、以及至少 3 张 Edge 验收截图 docs/handoff/assets/wp88-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-88.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```
