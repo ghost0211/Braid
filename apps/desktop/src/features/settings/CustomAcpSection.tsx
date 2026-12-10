@@ -210,9 +210,6 @@ function CustomAcpDialog({
                     : "custom-acp-id"
                 }
               />
-              <span className="custom-acp-id" id="custom-acp-id">
-                {tr("settings.customAcp.registeredId")} <code>{previewId}</code>
-              </span>
               {submitted && slugInvalid && (
                 <span
                   className="provider-field-error"
@@ -251,6 +248,9 @@ function CustomAcpDialog({
                 ))}
               </select>
             </label>
+            <div className="custom-acp-id custom-acp-wide" id="custom-acp-id">
+              {tr("settings.customAcp.registeredId")} <code>{previewId}</code>
+            </div>
             <label
               className="provider-field custom-acp-wide"
               htmlFor="custom-acp-command"
@@ -512,6 +512,7 @@ export function CustomAcpSection({
   const modelsFailed = useProvidersStore((state) => state.modelsFailed);
   const loadModels = useProvidersStore((state) => state.loadModels);
   const configs = useProviderConfigsStore((state) => state.configs);
+  const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
 
   useEffect(() => {
@@ -520,6 +521,39 @@ export function CustomAcpSection({
       void loadSshHosts().catch(reportError);
     }
   }, [load, loadSshHosts]);
+
+  useEffect(() => {
+    for (const item of items) {
+      if (!item.sshHostId) continue;
+      const host = sshHosts.find(
+        (candidate) => candidate.id === item.sshHostId,
+      );
+      if (!host?.enabled) continue;
+      const id = customAcpProviderId(item.id, item.sshHostId);
+      const provider = providers.find((candidate) => candidate.id === id);
+      if (
+        provider?.status !== "ready" ||
+        !loadedConfigs[id] ||
+        !configs[id]?.enabled ||
+        modelsByProvider[id] !== undefined ||
+        loadingModels[id] ||
+        modelsFailed[id]
+      ) {
+        continue;
+      }
+      void loadModels(id).catch(() => undefined);
+    }
+  }, [
+    configs,
+    items,
+    loadModels,
+    loadedConfigs,
+    loadingModels,
+    modelsByProvider,
+    modelsFailed,
+    providers,
+    sshHosts,
+  ]);
 
   return (
     <section
