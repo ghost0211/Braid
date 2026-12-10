@@ -22,12 +22,15 @@ import type {
   MergeStrategy,
   Notification,
   PendingApproval,
+  PendingQuestion,
   PermissionOption,
   ProviderConfig,
   ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
   ProviderUpdateInfo,
+  QuestionAnswer,
+  QuestionItem,
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
@@ -72,6 +75,14 @@ interface ActiveTurnControl {
   cancelWaiters: Set<() => void>;
   pendingPermissions: Map<string, (optionId: string) => void>;
   earlyPermissions: Map<string, string>;
+  pendingQuestions: Map<
+    string,
+    (response: { answers: QuestionAnswer[]; dismissed: boolean }) => void
+  >;
+  earlyQuestions: Map<
+    string,
+    { answers: QuestionAnswer[]; dismissed: boolean }
+  >;
 }
 
 interface MockTerminal {
@@ -738,6 +749,11 @@ function rewriteFixtureEvent(
         ...structuredClone(event),
         itemId: event.itemId === null ? null : mapItemId(event.itemId),
       };
+    case "questionRequested":
+      return {
+        ...structuredClone(event),
+        itemId: event.itemId === null ? null : mapItemId(event.itemId),
+      };
     default:
       return structuredClone(event);
   }
@@ -927,6 +943,12 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       item,
     ]),
   );
+  const pendingQuestions = new Map<string, PendingQuestion>(
+    seed.pendingQuestions.map((item) => [
+      `${item.taskId}:${item.requestId}`,
+      structuredClone(item),
+    ]),
+  );
   const rotationByTask = new Map<TaskId, number>();
   const turnCountByTask = new Map<TaskId, number>();
   const usedItemIdsByTask = new Map<TaskId, Set<string>>();
@@ -1090,6 +1112,98 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         pendingApprovals.delete(key);
       }
     }
+    for (const [key, item] of pendingQuestions.entries()) {
+      if (item.taskId === taskId && item.mode === "blockingRpc") {
+        pendingQuestions.delete(key);
+      }
+    }
+  }
+
+  function clearAllPendingQuestionsForTask(taskId: TaskId): void {
+    for (const [key, item] of pendingQuestions.entries()) {
+      if (item.taskId === taskId) {
+        pendingQuestions.delete(key);
+      }
+    }
+  }
+
+  function formatMockPromptReply(
+    questions: readonly QuestionItem[],
+    answers: readonly QuestionAnswer[],
+  ): string {
+    const entries: Array<{ num: number; prompt: string; value: string }> = [];
+    const formatOne = (
+      q: QuestionItem | undefined,
+      ans: QuestionAnswer,
+    ): string => {
+      const parts: string[] = [];
+      if (q) {
+        for (const optId of ans.selectedOptionIds) {
+          const idx = q.options.findIndex((o) => o.id === optId);
+          if (idx >= 0) parts.push(`[${idx + 1}] ${q.options[idx].label}`);
+        }
+        if (parts.length === 0) {
+          for (const label of ans.selectedLabels) {
+            const idx = q.options.findIndex((o) => o.label === label);
+            if (idx >= 0) parts.push(`[${idx + 1}] ${q.options[idx].label}`);
+            else if (label.trim()) parts.push(label.trim());
+          }
+        }
+      } else {
+        for (const label of ans.selectedLabels) {
+          if (label.trim()) parts.push(label.trim());
+        }
+      }
+      const custom = ans.customText?.trim();
+      if (custom) {
+        parts.push(parts.length === 0 ? custom : `其他：${custom}`);
+      }
+      return parts.join("；");
+    };
+    questions.forEach((q, idx) => {
+      const ans =
+        answers.find((a) => a.questionId === q.id) ??
+        (questions.length === 1 && answers.length === 1
+          ? answers[0]
+          : undefined);
+      if (!ans) return;
+      const value = formatOne(q, ans);
+      if (value) entries.push({ num: idx + 1, prompt: q.prompt.trim(), value });
+    });
+    if (entries.length === 0) {
+      throw makeError("invalid_input", "请至少选择一个选项或填写自定义回答。");
+    }
+    if (questions.length <= 1 && entries.length === 1) {
+      return entries[0].value;
+    }
+    return entries
+      .map((e) => `${e.num}. ${e.prompt}\n-> ${e.value}`)
+      .join("\n\n");
+  }
+
+  function normalizeMockAnswers(
+    questions: readonly QuestionItem[],
+    answers: readonly QuestionAnswer[],
+  ): QuestionAnswer[] {
+    return answers.map((ans) => {
+      const q = questions.find((item) => item.id === ans.questionId);
+      const selectedOptionIds = [...ans.selectedOptionIds];
+      const selectedLabels =
+        ans.selectedLabels.length > 0
+          ? [...ans.selectedLabels]
+          : q
+            ? selectedOptionIds
+                .map((id) => q.options.find((opt) => opt.id === id)?.label)
+                .filter((label): label is string => Boolean(label))
+            : [];
+      const trimmedCustom = ans.customText?.trim();
+      return {
+        questionId: ans.questionId,
+        selectedOptionIds,
+        selectedLabels,
+        ...(trimmedCustom ? { customText: trimmedCustom } : {}),
+      };
+    });
   }
 
   function recordFileChange(
@@ -1489,6 +1603,163 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     }
   }
 
+  async function runMockQuestionnaireTurn(
+    task: Task,
+    turnId: TurnId,
+    callerContent: ContentBlock[],
+    blocking: boolean,
+    control: ActiveTurnControl,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const nextTurnNumber = (turnCountByTask.get(task.id) ?? 0) + 1;
+    turnCountByTask.set(task.id, nextTurnNumber);
+    const requestId = `mock-q-${blocking ? "rpc" : "prompt"}-${nextTurnNumber}`;
+    const itemId = `mock-q-item-${nextTurnNumber}`;
+    const questions: QuestionItem[] = [
+      {
+        id: "q1",
+        header: "目标环境",
+        prompt: "本次部署优先发布到哪个环境？",
+        options: [
+          {
+            id: "opt_1",
+            label: "Staging 预发环境",
+            description: "先完整跑通回归验证与灰度监控",
+            recommended: true,
+          },
+          {
+            id: "opt_2",
+            label: "Production 生产环境",
+            description: "直接全量发布到正式集群",
+            recommended: false,
+          },
+        ],
+        multiSelect: false,
+        allowOther: true,
+        isSecret: false,
+      },
+      {
+        id: "q2",
+        header: "验证范围",
+        prompt: "上线前需要附带执行哪些检查？",
+        options: [
+          {
+            id: "opt_1",
+            label: "Rust 离线单测",
+            description: "覆盖协议、Core 与多 Provider",
+            recommended: true,
+          },
+          {
+            id: "opt_2",
+            label: "前端 Vitest 门禁",
+            description: "包含 i18n 与无障碍测试",
+            recommended: false,
+          },
+        ],
+        multiSelect: true,
+        allowOther: true,
+        isSecret: false,
+      },
+    ];
+
+    try {
+      emitTaskEvent(task, turnId, {
+        type: "turnStarted",
+        turnId,
+        content: structuredClone(callerContent),
+      });
+      const mode = blocking ? "blockingRpc" : "promptReply";
+      const title = blocking ? "确认部署参数（阻塞模式）" : "确认部署参数";
+      emitTaskEvent(task, turnId, {
+        type: "questionRequested",
+        requestId,
+        itemId,
+        title,
+        mode,
+        questions,
+      });
+      pendingQuestions.set(`${task.id}:${requestId}`, {
+        taskId: task.id,
+        taskTitle: task.title,
+        provider: task.provider,
+        requestId,
+        itemId,
+        title,
+        mode,
+        questions: structuredClone(questions),
+        requestedAt: Date.now(),
+      });
+      if (blocking) {
+        task.status = "awaitingApproval";
+        emitTaskUpdated(task);
+        emitNotification({
+          kind: "approval",
+          taskId: task.id,
+          message: title,
+        });
+        const early = control.earlyQuestions.get(requestId);
+        let response = early;
+        if (early) {
+          control.earlyQuestions.delete(requestId);
+        } else {
+          response = await new Promise<
+            { answers: QuestionAnswer[]; dismissed: boolean } | undefined
+          >((resolve) => {
+            const onCancel = () => {
+              control.pendingQuestions.delete(requestId);
+              resolve(undefined);
+            };
+            control.cancelWaiters.add(onCancel);
+            control.pendingQuestions.set(requestId, (ans) => {
+              control.cancelWaiters.delete(onCancel);
+              resolve(ans);
+            });
+          });
+        }
+        if (control.aborted) return;
+        if (control.cancelled || !response) {
+          clearPendingApprovalsForTask(task.id);
+          emitTaskEvent(task, turnId, {
+            type: "turnCompleted",
+            turnId,
+            stopReason: "cancelled",
+            usage: null,
+            durationMs: Math.max(0, Date.now() - startedAt),
+          });
+          task.status = "cancelled";
+          task.unread = true;
+          emitTaskUpdated(task);
+          return;
+        }
+        const msgId = `mock-q-reply-${nextTurnNumber}`;
+        const replyText = response.dismissed
+          ? "已跳过问卷，继续按默认配置推进。"
+          : `已收到你的确认：\n${formatMockPromptReply(questions, response.answers)}`;
+        emitTaskEvent(task, turnId, {
+          type: "messageDelta",
+          itemId: msgId,
+          text: replyText,
+        });
+        emitTaskEvent(task, turnId, { type: "messageDone", itemId: msgId });
+      }
+      clearPendingApprovalsForTask(task.id);
+      emitTaskEvent(task, turnId, {
+        type: "turnCompleted",
+        turnId,
+        stopReason: "endTurn",
+        usage: { input: 1200, output: 180, cached: 600, reasoning: 40 },
+        durationMs: Math.max(20, Date.now() - startedAt),
+      });
+      task.status = "idle";
+      task.unread = true;
+      emitTaskUpdated(task);
+    } finally {
+      if (activeTurns.get(task.id) === control) {
+        activeTurns.delete(task.id);
+      }
+    }
+  }
+
   async function startPromptOnTask(
     task: Task,
     content: ContentBlock[],
@@ -1499,12 +1770,50 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         `Task '${task.id}' already has a turn in progress`,
       );
     }
+    const pendingPromptQs = [...pendingQuestions.values()].filter(
+      (q) => q.taskId === task.id && q.mode === "promptReply",
+    );
+    const hasImage = content.some((block) => "image" in block);
+    if (pendingPromptQs.length > 0) {
+      if (hasImage) {
+        throw makeError(
+          "invalid_input",
+          "当前有待回答问卷，暂不支持附带图片回复。请先移除图片附件，或直接通过上方问卷卡片提交。",
+        );
+      }
+      const plainText = content
+        .flatMap((block) => ("text" in block ? [block.text.text.trim()] : []))
+        .filter(Boolean)
+        .join("\n");
+      for (const q of pendingPromptQs) {
+        pendingQuestions.delete(`${task.id}:${q.requestId}`);
+        emitTaskEvent(task, null, {
+          type: "questionResolved",
+          requestId: q.requestId,
+          answers:
+            plainText && q.questions[0]
+              ? [
+                  {
+                    questionId: q.questions[0].id,
+                    selectedOptionIds: [],
+                    selectedLabels: [],
+                    customText: plainText,
+                  },
+                ]
+              : [],
+          dismissed: false,
+        });
+      }
+    }
+
     const currentRotation = rotationByTask.get(task.id) ?? 0;
     const { scenario, nextRotationIndex } = resolveScenarioName(
       content,
       currentRotation,
     );
-    const steps = await loadScenarioSteps(scenario);
+    const isBuiltinQuestion =
+      scenario === "questionnaire" || scenario === "questionnaire-blocking";
+    const steps = isBuiltinQuestion ? [] : await loadScenarioSteps(scenario);
     rotationByTask.set(task.id, nextRotationIndex);
 
     if (task.status === "disconnected" || task.status === "failed") {
@@ -1521,6 +1830,8 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       cancelWaiters: new Set(),
       pendingPermissions: new Map(),
       earlyPermissions: new Map(),
+      pendingQuestions: new Map(),
+      earlyQuestions: new Map(),
     };
     activeTurns.set(task.id, control);
 
@@ -1529,7 +1840,17 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     task.updatedAt = Date.now();
     emitTaskUpdated(task);
 
-    void runFixtureTurn(task, turnId, scenario, steps, content, control);
+    if (isBuiltinQuestion) {
+      void runMockQuestionnaireTurn(
+        task,
+        turnId,
+        content,
+        scenario === "questionnaire-blocking",
+        control,
+      );
+    } else {
+      void runFixtureTurn(task, turnId, scenario, steps, content, control);
+    }
     return turnId;
   }
 
@@ -3239,6 +3560,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         activeTurns.delete(taskId);
       }
       clearPendingApprovalsForTask(taskId);
+      clearAllPendingQuestionsForTask(taskId);
       tasks.delete(taskId);
       eventsByTask.delete(taskId);
       diffsByTask.delete(taskId);
@@ -3290,9 +3612,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         byPolicy: false,
       });
 
-      const hasOtherPending = [...pendingApprovals.values()].some(
-        (item) => item.taskId === taskId,
-      );
+      const hasOtherPending =
+        [...pendingApprovals.values()].some((item) => item.taskId === taskId) ||
+        [...pendingQuestions.values()].some(
+          (item) => item.taskId === taskId && item.mode === "blockingRpc",
+        );
       if (!hasOtherPending && task.status === "awaitingApproval") {
         task.status = "running";
         emitTaskUpdated(task);
@@ -3313,6 +3637,84 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     approvalListPending: async () =>
       [...pendingApprovals.values()].map((item) => structuredClone(item)),
+
+    questionListPending: async () =>
+      [...pendingQuestions.values()]
+        .sort((a, b) => a.requestedAt - b.requestedAt)
+        .map((item) => structuredClone(item)),
+
+    questionRespond: async (taskId, requestId, answers, dismissed = false) => {
+      const task = requireTask(taskId);
+      const key = `${taskId}:${requestId}`;
+      const pending = pendingQuestions.get(key);
+      if (!pending) {
+        throw makeError(
+          "not_found",
+          `Pending question '${requestId}' not found for task '${taskId}'`,
+        );
+      }
+
+      const normalized = dismissed
+        ? []
+        : normalizeMockAnswers(pending.questions, answers);
+
+      if (pending.mode === "blockingRpc") {
+        pendingQuestions.delete(key);
+        const control = activeTurns.get(taskId);
+        emitTaskEvent(task, control?.turnId ?? null, {
+          type: "questionResolved",
+          requestId,
+          answers: normalized,
+          dismissed,
+        });
+        const hasOtherPending =
+          [...pendingApprovals.values()].some(
+            (item) => item.taskId === taskId,
+          ) ||
+          [...pendingQuestions.values()].some(
+            (item) => item.taskId === taskId && item.mode === "blockingRpc",
+          );
+        if (!hasOtherPending && task.status === "awaitingApproval") {
+          task.status = "running";
+          emitTaskUpdated(task);
+        }
+        if (control) {
+          const waiter = control.pendingQuestions.get(requestId);
+          if (waiter) {
+            control.pendingQuestions.delete(requestId);
+            waiter({ answers: normalized, dismissed });
+          } else {
+            control.earlyQuestions.set(requestId, {
+              answers: normalized,
+              dismissed,
+            });
+          }
+        }
+        return;
+      }
+
+      // PromptReply path
+      if (dismissed) {
+        pendingQuestions.delete(key);
+        emitTaskEvent(task, null, {
+          type: "questionResolved",
+          requestId,
+          answers: [],
+          dismissed: true,
+        });
+        return;
+      }
+
+      const replyText = formatMockPromptReply(pending.questions, normalized);
+      pendingQuestions.delete(key);
+      emitTaskEvent(task, null, {
+        type: "questionResolved",
+        requestId,
+        answers: normalized,
+        dismissed: false,
+      });
+      await startPromptOnTask(task, [{ text: { text: replyText } }]);
+    },
 
     gitStatus: async (taskId): Promise<GitStatus> => {
       const task = requireTask(taskId);

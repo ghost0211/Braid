@@ -5,7 +5,14 @@ import type {
   SlashCommand,
   Task,
 } from "@braid/protocol-ts";
-import { Check, Clock3, Pencil, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Clock3,
+  HelpCircle,
+  Pencil,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
@@ -26,6 +33,7 @@ import {
 import { useTasksStore } from "../../stores/tasks";
 import {
   useAvailableCommands,
+  usePendingQuestions,
   useTranscriptItems,
 } from "../../stores/transcript";
 import { useSelectedTask } from "../../stores/ui";
@@ -93,6 +101,12 @@ function TaskComposer({ task }: { task: Task }) {
   const imageSupport = provider?.capabilities.images === true;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const transcriptItems = useTranscriptItems(task.id);
+  const pendingQuestions = usePendingQuestions(task.id);
+  const hasPendingPromptQuestion = pendingQuestions.some(
+    (item) => item.mode === "promptReply",
+  );
+  const imageBlockedByQuestion =
+    hasPendingPromptQuestion && draft.images.length > 0;
   const promptHistory = useMemo(() => {
     const entries: string[] = [];
     for (const item of transcriptItems) {
@@ -225,6 +239,10 @@ function TaskComposer({ task }: { task: Task }) {
   }
 
   async function submit(next: PromptDraft) {
+    if (hasPendingPromptQuestion && next.images.length > 0) {
+      setError(t("composer.question.imageBlocked"));
+      return;
+    }
     const store = useQueueStore.getState();
     const latest = useTasksStore
       .getState()
@@ -326,6 +344,42 @@ function TaskComposer({ task }: { task: Task }) {
       {task.status === "disconnected" && (
         <div className="prompt-note">{t("composer.task.hibernated")}</div>
       )}
+      {hasPendingPromptQuestion && (
+        <div
+          className={
+            imageBlockedByQuestion
+              ? "prompt-question-banner prompt-question-banner--blocked"
+              : "prompt-question-banner"
+          }
+          role={imageBlockedByQuestion ? "alert" : "status"}
+        >
+          {imageBlockedByQuestion ? (
+            <AlertTriangle size={14} aria-hidden="true" />
+          ) : (
+            <HelpCircle size={14} aria-hidden="true" />
+          )}
+          <span className="prompt-question-banner-text">
+            {imageBlockedByQuestion
+              ? t("composer.question.imageBlocked")
+              : t("composer.question.bannerHint")}
+          </span>
+          {imageBlockedByQuestion && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="prompt-question-banner-action"
+              onClick={() => {
+                setError("");
+                useDraftsStore
+                  .getState()
+                  .update(task.id, (current) => ({ ...current, images: [] }));
+              }}
+            >
+              {t("composer.question.removeImages")}
+            </Button>
+          )}
+        </div>
+      )}
       {(error || modelListFailed) && (
         <div className="prompt-feedback" role="status">
           {error || t("composer.task.modelsLoadFailed")}
@@ -349,7 +403,7 @@ function TaskComposer({ task }: { task: Task }) {
         update={(change) => useDraftsStore.getState().update(task.id, change)}
         workspaceId={isScratch ? null : task.workspaceId}
         cwd={task.cwd}
-        imageSupport={imageSupport}
+        imageSupport={imageSupport && !hasPendingPromptQuestion}
         commands={commands}
         commandsPending={commandsPending}
         history={promptHistory}

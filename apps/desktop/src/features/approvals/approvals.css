@@ -450,3 +450,12 @@
   align-items: center;
   gap: 3px;
 }
+
+.approval-inbox-item--question {
+  border-left-color: var(--accent);
+}
+
+.approval-inbox-question-icon {
+  flex: none;
+  color: var(--accent);
+}

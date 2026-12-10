@@ -961,3 +961,47 @@
     max-width: 180px;
   }
 }
+
+.prompt-question-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--accent) 9%, var(--bg-elevated));
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.prompt-question-banner > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.prompt-question-banner--blocked {
+  border-color: color-mix(in srgb, var(--status-approval) 55%, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--status-approval) 12%,
+    var(--bg-elevated)
+  );
+}
+
+.prompt-question-banner--blocked > svg {
+  color: var(--status-approval);
+}
+
+.prompt-question-banner-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.prompt-question-banner-action {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+}

@@ -1,9 +1,10 @@
-import type { PendingApproval } from "@braid/protocol-ts";
+import type { PendingApproval, PendingQuestion } from "@braid/protocol-ts";
 import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   FileDiff,
+  HelpCircle,
   LoaderCircle,
   X,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import {
 import { Button, IconButton, Kbd, ProviderDot } from "../../components/ui";
 import { formatClockTime, useI18n, useT } from "../../i18n";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
+import { questionKey, useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { parseApprovalDetail } from "./detail";
@@ -183,6 +185,85 @@ function InboxItemRow({
   );
 }
 
+function BlockingQuestionInboxRow({
+  item,
+  taskTitle,
+  provider,
+  submitting,
+  onOpenTask,
+  onSkip,
+}: {
+  item: PendingQuestion;
+  taskTitle: string;
+  provider: string;
+  submitting: boolean;
+  onOpenTask: () => void;
+  onSkip: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const summaryTitle =
+    item.title?.trim() ||
+    item.questions[0]?.prompt?.trim() ||
+    t("question.card.defaultTitle");
+  const countLabel =
+    item.questions.length === 1
+      ? t("question.card.singleQuestionCount")
+      : t("question.card.countBadge", { count: item.questions.length });
+
+  return (
+    <li className="approval-inbox-item approval-inbox-item--question">
+      <div className="approval-inbox-meta">
+        <HelpCircle
+          size={12}
+          className="approval-inbox-question-icon"
+          aria-hidden="true"
+        />
+        <ProviderDot provider={provider} />
+        <span className="approval-inbox-provider">{provider}</span>
+        <button
+          type="button"
+          className="approval-inbox-task"
+          title={t("approvals.switchTaskTitle", { title: taskTitle })}
+          onClick={onOpenTask}
+        >
+          {taskTitle}
+        </button>
+        <time className="approval-inbox-time">
+          {formatClockTime(item.requestedAt, locale)}
+        </time>
+      </div>
+      <div className="approval-inbox-title">
+        {summaryTitle} · {countLabel}
+      </div>
+      <div className="approval-actions">
+        <Button
+          variant="primary"
+          className="approval-option-button"
+          disabled={submitting}
+          onClick={onOpenTask}
+        >
+          {t("question.inbox.openAction")}
+        </Button>
+        <Button
+          variant="default"
+          className="approval-option-button"
+          disabled={submitting}
+          onClick={onSkip}
+        >
+          {submitting && (
+            <LoaderCircle
+              size={12}
+              className="approval-spin"
+              aria-hidden="true"
+            />
+          )}
+          {t("question.inbox.skipAction")}
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 /** Global approval inbox listing pending requests across all tasks. */
 export function ApprovalInbox({
   onClose,
@@ -192,6 +273,14 @@ export function ApprovalInbox({
   const pending = useApprovalsStore((state) => state.pending);
   const responding = useApprovalsStore((state) => state.responding);
   const respond = useApprovalsStore((state) => state.respond);
+  const allPendingQuestions = useQuestionsStore((state) => state.pending);
+  const submittingQuestions = useQuestionsStore((state) => state.submitting);
+  const respondQuestion = useQuestionsStore((state) => state.respond);
+  const blockingQuestions = useMemo(
+    () => allPendingQuestions.filter((item) => item.mode === "blockingRpc"),
+    [allPendingQuestions],
+  );
+  const totalCount = pending.length + blockingQuestions.length;
   const tasks = useTasksStore((state) => state.tasks);
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -283,7 +372,7 @@ export function ApprovalInbox({
       <div className="approval-inbox-header">
         <div className="approval-inbox-heading">
           <h2>{t("approvals.inboxTitle")}</h2>
-          <span className="approval-inbox-count">{pending.length}</span>
+          <span className="approval-inbox-count">{totalCount}</span>
         </div>
         {onClose && (
           <IconButton label={t("approvals.closeInbox")} onClick={onClose}>
@@ -292,7 +381,7 @@ export function ApprovalInbox({
         )}
       </div>
 
-      {pending.length === 0 ? (
+      {totalCount === 0 ? (
         <div className="approval-inbox-empty" role="status">
           <CheckCircle2
             size={20}
@@ -332,6 +421,33 @@ export function ApprovalInbox({
                 registerRef={(node) => {
                   if (node) itemRefs.current.set(key, node);
                   else itemRefs.current.delete(key);
+                }}
+              />
+            );
+          })}
+          {blockingQuestions.map((item) => {
+            const key = questionKey(item.taskId, item.requestId);
+            const task = tasksById.get(item.taskId);
+            const taskTitle = task?.title ?? item.taskTitle;
+            const provider = task?.provider ?? item.provider;
+            return (
+              <BlockingQuestionInboxRow
+                key={`q:${key}`}
+                item={item}
+                taskTitle={taskTitle}
+                provider={provider}
+                submitting={Boolean(submittingQuestions[key])}
+                onOpenTask={() => {
+                  useUiStore.getState().selectTask(item.taskId);
+                  onClose?.();
+                }}
+                onSkip={() => {
+                  void respondQuestion(
+                    item.taskId,
+                    item.requestId,
+                    [],
+                    true,
+                  ).catch(() => undefined);
                 }}
               />
             );

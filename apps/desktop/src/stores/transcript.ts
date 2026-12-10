@@ -7,6 +7,9 @@ import type {
   NoticeLevel,
   PermissionOption,
   PlanEntry,
+  QuestionAnswer,
+  QuestionItem,
+  QuestionReplyMode,
   SlashCommand,
   StopReason,
   TaskEventEnvelope,
@@ -95,6 +98,26 @@ export type PendingPermissionItem = TranscriptPermissionItem & {
   resolution: null;
 };
 
+export interface QuestionResolution {
+  answers: QuestionAnswer[];
+  dismissed: boolean;
+  implicit?: boolean;
+}
+
+export interface TranscriptQuestionItem extends TranscriptItemBase {
+  kind: "question";
+  requestId: string;
+  itemId: string | null;
+  title: string | null;
+  mode: QuestionReplyMode;
+  questions: QuestionItem[];
+  resolution: QuestionResolution | null;
+}
+
+export type PendingQuestionItem = TranscriptQuestionItem & {
+  resolution: null;
+};
+
 export interface TranscriptErrorItem extends TranscriptItemBase {
   kind: "error";
   message: string;
@@ -124,6 +147,7 @@ export type TranscriptItem =
   | TranscriptFileItem
   | TranscriptPlanItem
   | TranscriptPermissionItem
+  | TranscriptQuestionItem
   | TranscriptErrorItem
   | TranscriptNoticeItem
   | TranscriptTurnSeparatorItem;
@@ -176,6 +200,7 @@ export interface TranscriptState {
   availableCommands: SlashCommand[];
   latestPlan: PlanEntry[];
   pendingPermissions: PendingPermissionItem[];
+  pendingQuestions: PendingQuestionItem[];
   session: TranscriptSession;
   contextWindow: ContextWindowSnapshot | null;
   tokenTotals: SessionTokenTotals;
@@ -190,6 +215,7 @@ const EMPTY_PLAN: PlanEntry[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
 const EMPTY_TURNS: TranscriptTurn[] = [];
 const EMPTY_PERMISSIONS: PendingPermissionItem[] = [];
+const EMPTY_QUESTIONS: PendingQuestionItem[] = [];
 
 const EMPTY_SESSION: TranscriptSession = {
   providerSessionId: null,
@@ -216,6 +242,7 @@ function emptyState(taskId: string): TranscriptState {
     availableCommands: [],
     latestPlan: [],
     pendingPermissions: [],
+    pendingQuestions: [],
     session: EMPTY_SESSION,
     contextWindow: null,
     tokenTotals: EMPTY_TOKEN_TOTALS,
@@ -240,6 +267,7 @@ function cloneForFold(state: TranscriptState): TranscriptState {
     availableCommands: [...state.availableCommands],
     latestPlan: [...state.latestPlan],
     pendingPermissions: [...state.pendingPermissions],
+    pendingQuestions: [...state.pendingQuestions],
     session: { ...state.session },
     contextWindow: state.contextWindow ? { ...state.contextWindow } : null,
     tokenTotals: { ...state.tokenTotals },
@@ -301,6 +329,55 @@ function toPending(
   return item.resolution === null ? (item as PendingPermissionItem) : null;
 }
 
+function toPendingQuestion(
+  item: TranscriptQuestionItem,
+): PendingQuestionItem | null {
+  return item.resolution === null ? (item as PendingQuestionItem) : null;
+}
+
+function resolvePendingQuestionsByMode(
+  state: TranscriptState,
+  mode: QuestionReplyMode,
+  resolutionFactory: (item: TranscriptQuestionItem) => QuestionResolution,
+): void {
+  if (!state.pendingQuestions.some((q) => q.mode === mode)) return;
+  for (let i = 0; i < state.items.length; i += 1) {
+    const item = state.items[i];
+    if (
+      item.kind === "question" &&
+      item.resolution === null &&
+      item.mode === mode
+    ) {
+      state.items[i] = {
+        ...item,
+        resolution: resolutionFactory(item),
+      };
+    }
+  }
+  state.pendingQuestions = state.pendingQuestions.filter(
+    (q) => q.mode !== mode,
+  );
+}
+
+function implicitPromptReplyAnswers(
+  questions: readonly QuestionItem[],
+  content: readonly ContentBlock[],
+): QuestionAnswer[] {
+  const plainText = content
+    .flatMap((block) => ("text" in block ? [block.text.text.trim()] : []))
+    .filter(Boolean)
+    .join("\n");
+  if (!plainText || questions.length === 0) return [];
+  return [
+    {
+      questionId: questions[0].id,
+      selectedOptionIds: [],
+      selectedLabels: [],
+      customText: plainText,
+    },
+  ];
+}
+
 function finalizeStreaming(
   state: TranscriptState,
   settleToolsStatus: "failed" | "completed",
@@ -342,6 +419,12 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "turnStarted": {
+      // A subsequent user turn implicitly settles any still-pending PromptReply questionnaires.
+      resolvePendingQuestionsByMode(state, "promptReply", (q) => ({
+        answers: implicitPromptReplyAnswers(q.questions, event.content),
+        dismissed: false,
+        implicit: true,
+      }));
       const id = `user:${event.turnId}`;
       appendOrReplace(state, id, {
         ...base,
@@ -369,6 +452,13 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
           ? "failed"
           : "completed",
       );
+      // Only BlockingRpc questions end with a turn; PromptReply questions remain
+      // pending across endTurn until the user submits or sends a text reply.
+      resolvePendingQuestionsByMode(state, "blockingRpc", () => ({
+        answers: [],
+        dismissed: true,
+        implicit: true,
+      }));
       const existing = state.turns.find((turn) => turn.id === event.turnId);
       state.turns = updateTurn(state, {
         id: event.turnId,
@@ -613,6 +703,59 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         : t("transcript.approvalResolved");
       break;
     }
+    case "questionRequested": {
+      const id = `question:${event.requestId}`;
+      const item: TranscriptQuestionItem = {
+        ...base,
+        id,
+        kind: "question",
+        requestId: event.requestId,
+        itemId: event.itemId,
+        title: event.title ?? null,
+        mode: event.mode,
+        questions: event.questions,
+        resolution: null,
+      };
+      appendOrReplace(state, id, item);
+      const pending = toPendingQuestion(item);
+      state.pendingQuestions = [
+        ...state.pendingQuestions.filter(
+          (question) => question.requestId !== event.requestId,
+        ),
+        ...(pending ? [pending] : []),
+      ];
+      const summary =
+        event.title?.trim() ||
+        event.questions[0]?.prompt?.trim() ||
+        t("transcript.questionDefaultTitle");
+      state.lastActivityText = compactActivity(
+        t("transcript.awaitingQuestion", { title: summary }),
+      );
+      break;
+    }
+    case "questionResolved": {
+      const id = `question:${event.requestId}`;
+      const itemIndex = state.index[id];
+      const item = itemIndex === undefined ? undefined : state.items[itemIndex];
+      if (item?.kind === "question") {
+        state.items[itemIndex] = {
+          ...item,
+          ...base,
+          firstSeq: item.firstSeq ?? item.seq,
+          resolution: {
+            answers: event.answers,
+            dismissed: event.dismissed,
+          },
+        };
+      }
+      state.pendingQuestions = state.pendingQuestions.filter(
+        (question) => question.requestId !== event.requestId,
+      );
+      state.lastActivityText = event.dismissed
+        ? t("transcript.questionDismissed")
+        : t("transcript.questionAnswered");
+      break;
+    }
     case "modelChanged": {
       state.session = {
         ...state.session,
@@ -648,6 +791,11 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
     }
     case "error": {
       finalizeStreaming(state, "failed");
+      resolvePendingQuestionsByMode(state, "blockingRpc", () => ({
+        answers: [],
+        dismissed: true,
+        implicit: true,
+      }));
       const id = `error:${envelope.seq}`;
       appendOrReplace(state, id, {
         ...base,
@@ -1096,6 +1244,18 @@ export function usePendingPermissions(
     taskId
       ? (store.tasks[taskId]?.pendingPermissions ?? EMPTY_PERMISSIONS)
       : EMPTY_PERMISSIONS,
+  );
+}
+
+/** Unresolved interactive questionnaire items, in request order. */
+export function usePendingQuestions(
+  taskId: string | null | undefined,
+): PendingQuestionItem[] {
+  useTranscriptState(taskId);
+  return useTranscriptStore((store) =>
+    taskId
+      ? (store.tasks[taskId]?.pendingQuestions ?? EMPTY_QUESTIONS)
+      : EMPTY_QUESTIONS,
   );
 }
 
