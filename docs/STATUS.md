@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-当前推进 `v0.2.1` 收口：WP-80、WP-81、WP-82 已合入本地 `main`，发版前紧急追加 **WP-83（SSH 远程主机支持 Pi Agent `ssh:<host>:pi`，进行中）**以解锁 Ubuntu 远程 Pi 开发流；后续 `v0.3.0` – `v0.5.0` 演进规划已归档于 `docs/05-roadmap.md`（已定稿移动端先推进桌面远控网关 `braid-server` + 原生 Android Kotlin / Jetpack Compose）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+当前推进 `v0.2.1` 收口：WP-80、WP-81、WP-82 已合入本地 `main`，发版前并行推进 **WP-83（SSH 远程主机支持 Pi Agent `ssh:<host>:pi`，进行中）**与 **WP-84（侧栏项目区与无项目会话专区上下隔离与弹性限高，进行中）**，WP-83 合入后接续 WP-85（SSH 远程 OpenCode 与自定义远程 ACP）；后续 `v0.3.0` – `v0.5.0` 演进规划已归档于 `docs/05-roadmap.md`（已定稿移动端先推进桌面远控网关 `braid-server` + 原生 Android Kotlin / Jetpack Compose）；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -84,6 +84,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-81 | 会话切换滚动落位根治与 SSH 远程项目新建目录 | v0.2.1 | 已合并 | wp/81-conversation-scroll-restore | 兼容追加契约 `v1.20`（`ssh_create_dir`，零迁移）：修复恢复帧提前清空、`handleScroll` 切任务与内容增长误退出跟随、长会话两帧沉底、禁用跟随态测量回拉及 `resetTask` 原子离屏重载；「添加 SSH 远程项目」弹窗支持新建远端目录并自动切入，3 张 Edge 截图与全量检查通过 |
 | WP-82 | 用量统计与订阅周期报销仪表盘 | v0.2.1 | 已合并 | wp/82-usage-analytics-dashboard | 兼容追加契约 `v1.21`（零迁移、零新增依赖）：Braid SQLite 全量轮次聚合 + OpenCode/Codex/Pi 本机日志只读去重扫描 + 官方实时额度联动 + 自定义订阅计费周期/费用/额度/手动补充 + 每日堆叠 SVG 趋势图 + 报销截图模式与 Markdown/CSV 导出，5 张 Edge 截图与全量检查通过 |
 | WP-83 | SSH 远程主机支持 Pi Agent（`ssh:<host>:pi`） | v0.2.1 | 进行中 | wp/83-ssh-remote-pi-agent | 兼容追加契约 `v1.22`（`SshHostConfig.piCommand`、`SshTestResult.piVersion`，零迁移）：为 SSH 远端主机补齐一等 Pi Agent 探测、模型/命令/会话/续聊/分支/升级与独立设置卡片，并扩充 SSH `PATH_SETUP` 支持 `.bun/bin` 与 `.volta/bin` |
+| WP-84 | 侧栏项目区与无项目会话专区上下隔离与弹性限高 | v0.2.1 | 进行中 | wp/84-sidebar-scratch-dock | 纯前端、零契约变更、与 WP-83 零冲突并行：项目列表独立滚动不被挤占，无项目会话贴底停靠、折叠收成单行、展开弹性限高内部独立滚动并支持拖拽分隔线调节与持久化 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog

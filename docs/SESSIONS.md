@@ -32,7 +32,7 @@
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
 | v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
-| v0.2.1 | 1（收尾） | WP-80 ~ WP-83 | WP-80/81/82 已合入本地 `main`；WP-83（SSH 远程主机支持 Pi Agent，契约 v1.22）进行中，完成后统一发布 `v0.2.1` |
+| v0.2.1 | 2（并行） | WP-80 ~ WP-84 | WP-80/81/82 已合入本地 `main`；WP-83（SSH 远程 Pi，契约 v1.22）与 WP-84（侧栏项目区与无项目会话上下隔离，纯前端）并行进行中 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -110,6 +110,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-81 | `d:\proj\Braid-wp81` | `wp/81-conversation-scroll-restore` |
 | WP-82 | `d:\proj\Braid-wp82` | `wp/82-usage-analytics-dashboard` |
 | WP-83 | `d:\proj\Braid-wp83` | `wp/83-ssh-remote-pi-agent` |
+| WP-84 | `d:\proj\Braid-wp84` | `wp/84-sidebar-scratch-dock` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1840,4 +1841,27 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - SSH 默认 PATH_SETUP 补充 $HOME/.bun/bin:$HOME/.volta/bin，确保 npm/nvm/bun/volta/local 各种方式安装的 pi 都能自动检测到；Ssh::test() 并行探测 pi --version 写入 pi_version。
 - PiProvider 远程模式：id 为 ssh:<host_id>:pi、display_name 为 "Pi · <host_name>"；远端路径使用 normalize_posix_path，不做本地 canonicalize / Windows shim 解包 / 本地 sessionFile is_file 预检；update_pi 在远程模式下通过 ssh.agent_output_with_setup 执行 pi update --self --no-approve。
 - 前端与 Mock：SshHostsSection 内嵌 ["agy", "codex", "pi"] 三张独立卡片、编辑弹窗加 piCommand、连接结果展示 Pi 版本；provider-meta.ts 的 parseRemoteProviderId 与登录命令支持 pi；ui.css 为 [data-provider$=":agy"]/[data-provider$=":codex"]/[data-provider$=":pi"] 补齐既有 token 圆点色；mock.ts 同步为模拟 SSH 主机注册 ssh:<host>:pi 供新建任务与设置页完整验证。
+```
+
+### WP-84 侧栏项目区与无项目会话专区上下隔离与弹性限高（工作区 `d:\proj\Braid-wp84`）
+
+```text
+你负责 Braid 项目的工作包 WP-84（侧栏项目列表区与「无项目会话」专区上下隔离：上半区项目独立滚动、下半区无项目会话贴底停靠、折叠收成单行、展开弹性限高内部独立滚动并支持拖拽分隔线调节与持久化）。
+当前工作区是该工作包专用的 git worktree，分支 wp/84-sidebar-scratch-dock，已基于最新本地 main，与 WP-83 完全文件隔离可并行开发，纯前端改动、零契约变更、零 SQLite 迁移、零新增 npm / Cargo 依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-84-sidebar-scratch-dock.md。
+2. 查看关键文件：apps/desktop/src/features/sidebar/Sidebar.tsx、apps/desktop/src/styles/shell.css（.sidebar* 与 .sidebar-scratch-*）、apps/desktop/src/stores/layout-prefs.ts、apps/desktop/src/features/sidebar/SidebarMultiSelect.test.tsx、apps/desktop/src/i18n/{zh-CN.ts, en.ts}。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-83 严格保持文件边界隔离：严禁修改任何 Rust 代码、契约文件、SshHostsSection.tsx、ProvidersSection.tsx、provider-meta.ts、ui.css、mock.ts、capabilities/main.json、tokens.css 与 docs/STATUS.md；在 zh-CN.ts / en.ts 仅在末尾追加新词条。
+- 零新增 npm / Cargo 依赖；样式颜色与圆角仅使用 styles/tokens.css 已有 token；严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 layout-prefs 校验单测、侧栏上下独立滚动与拖拽/键盘调高持久化单测、SidebarMultiSelect 零回归，以及至少 2 张 Edge 实测截图 docs/handoff/assets/wp84-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-84.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 上下双区结构：上半区 .sidebar-projects-scroll（flex: 1; min-height: 0）只含置顶、项目标题栏、筛选条与项目分组并独立滚动；下半区 .sidebar-scratch-dock（flex: none）贴底停靠于项目区下方、.sidebar-batch 上方。
+- 弹性限高与折叠：折叠态仅展示一行紧凑标题栏（约 34px）不留白；展开态标题栏固定在 dock 顶部，条目与「展开更多 / 收起」位于独立内部滚动容器，采用 max-height: min(var(--scratch-pane-max-height, 220px), 48vh) 实现少条不留白、多条不挤占项目区。
+- 分隔拖拽条：仅展开态在 dock 顶部渲染 role="separator" aria-orientation="horizontal" 的细拖拽条，支持指针上下拖拽（[112, 420] 夹紧）、键盘 ArrowUp/ArrowDown（±16px）及双击复位 220px，并持久化为 layout-prefs.ts 的 scratchPaneHeight（兼容旧缓存缺省 220）。
 ```
