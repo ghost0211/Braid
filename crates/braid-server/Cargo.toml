@@ -1,0 +1,46 @@
+[package]
+name = "braid-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "braid_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "braid-server"
+path = "src/bin/braid-server.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64.workspace = true
+futures-util.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+ulid.workspace = true
+
+braid-acp = { path = "../braid-acp" }
+braid-core = { path = "../braid-core" }
+braid-git = { path = "../braid-git" }
+braid-protocol = { path = "../braid-protocol" }
+braid-provider-agy = { path = "../braid-provider-agy" }
+braid-provider-claude = { path = "../braid-provider-claude" }
+braid-provider-codex = { path = "../braid-provider-codex" }
+braid-provider-mock = { path = "../braid-provider-mock" }
+braid-provider-opencode = { path = "../braid-provider-opencode" }
+braid-provider-pi = { path = "../braid-provider-pi" }
+braid-store = { path = "../braid-store" }
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true

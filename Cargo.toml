@@ -13,6 +13,7 @@ members = [
     "crates/braid-provider-pi",
     "crates/braid-git",
     "crates/braid-pty",
+    "crates/braid-server",
 ]
 resolver = "3"
 
@@ -48,3 +49,9 @@ tauri-plugin-opener = "=2.7.3"
 tauri-plugin-process = "=2.4.0"
 tauri-plugin-updater = "=2.14.1"
 tauri-plugin-window-state = "=2.5.1"
+axum = { version = "=0.8.9", features = ["json", "ws"] }
+base64 = "=0.23.1"
+sha2 = "=0.11.3"
+rand = "=0.10.4"
+futures-util = "=0.3.34"
+tokio-tungstenite = "=0.29.0"
