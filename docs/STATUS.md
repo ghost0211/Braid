@@ -76,6 +76,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-73 | 消除 agy 自动更新闪窗与 Providers Agent 更新管理 | v0.1.3 | 已合并 | wp/73-provider-update-and-no-flash | 兼容契约 v1.15、`AGY_CLI_DISABLE_AUTO_UPDATE=true` 根治闪窗（已实机冷却期后实测 0 闪窗）+ 进入 Providers 自动检测全部本地/SSH Agent 版本并支持安全一键更新 |
 | WP-74 | 侧栏无项目会话专区、快捷主题切换与新建会话默认配置 | v0.1.3 | 已合并 | wp/74-sidebar-scratch-section | 兼容契约 v1.16（零迁移）：无项目会话下沉折叠/默认5条展开 + 图标栏账号额度上方快捷主题切换 + 设置页新建会话默认 Agent/模型/思考档位，4 张 Edge 截图与全量检查通过 |
 | WP-75 | 多 Agent 并排对比模式（Arena / Compare） | v0.2.0-W1 | 进行中 | wp/75-multi-agent-compare | 对应 PRD FR-HND-02，兼容契约 v1.17 + 迁移 0008：2~4 候选同基线独立 worktree 并行对比、多列实时对话/Diff 切换、同步追问与安全采纳合并/落选清理 |
+| WP-76 | 高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动 | v0.2.0-W2 | 未开始 | | 待 WP-75 合并后开工：项目级默认模型/思考档位/审批策略（FR-WS-04）、输入框上下键历史（FR-CMP-07）、快捷键自定义录制（FR-SET-03）、非 Git 目录改动降级（FR-DIF-06）、自定义 worktree 根目录持久化、Pi 扩展 todolist/计划类工具自动映射为 PlanUpdated |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
