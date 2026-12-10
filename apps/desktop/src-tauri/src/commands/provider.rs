@@ -95,3 +95,26 @@ pub(super) async fn provider_config_set(
 ) -> Result<ProviderConfig> {
     state.provider_config_set(&provider_id, config).await
 }
+
+#[tauri::command]
+pub(super) async fn custom_acp_provider_list(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<braid_protocol::CustomAcpProviderConfig>> {
+    state.custom_acp_provider_list().await
+}
+
+#[tauri::command]
+pub(super) async fn custom_acp_provider_save(
+    state: State<'_, Arc<AppState>>,
+    config: braid_protocol::CustomAcpProviderConfig,
+) -> Result<braid_protocol::CustomAcpProviderConfig> {
+    state.custom_acp_provider_save(config).await
+}
+
+#[tauri::command]
+pub(super) async fn custom_acp_provider_delete(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<()> {
+    state.custom_acp_provider_delete(&id).await
+}

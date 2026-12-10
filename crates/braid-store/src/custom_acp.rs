@@ -24,9 +24,21 @@ impl CustomAcpProviders<'_> {
             .find(|config| config.id == id))
     }
 
-    /// Inserts a definition or updates it in place. When supplied, the corresponding
-    /// provider settings are written in the same transaction.
-    pub async fn upsert(
+    /// Inserts a definition or updates it in place.
+    pub async fn upsert(&self, config: &CustomAcpProviderConfig) -> Result<()> {
+        self.write(config, None).await
+    }
+
+    /// Saves a definition and its provider settings in the same transaction.
+    pub async fn upsert_with_provider_settings(
+        &self,
+        config: &CustomAcpProviderConfig,
+        provider_settings: &Value,
+    ) -> Result<()> {
+        self.write(config, Some(provider_settings)).await
+    }
+
+    async fn write(
         &self,
         config: &CustomAcpProviderConfig,
         provider_settings: Option<&Value>,
@@ -140,11 +152,12 @@ mod tests {
         let repo = store.custom_acp_providers();
         let mut first = config("first");
         let second = config("second");
-        repo.upsert(&first, None).await?;
-        repo.upsert(&second, None).await?;
+        repo.upsert(&first).await?;
+        repo.upsert(&second).await?;
         first.enabled = false;
         let overrides = serde_json::json!({"enabled": false, "disabledModels": ["example"]});
-        repo.upsert(&first, Some(&overrides)).await?;
+        repo.upsert_with_provider_settings(&first, &overrides)
+            .await?;
         store.settings().set(&preferences).await?;
         drop(store);
 

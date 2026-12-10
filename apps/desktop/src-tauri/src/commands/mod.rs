@@ -102,5 +102,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         compare::compare_adopt,
         compare::compare_discard,
         compare::compare_delete,
+        provider::custom_acp_provider_list,
+        provider::custom_acp_provider_save,
+        provider::custom_acp_provider_delete,
     ])
 }

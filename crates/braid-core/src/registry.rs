@@ -170,23 +170,25 @@ impl ProviderRegistry {
         let snapshot = self.providers.read().clone();
         let futures = snapshot.into_iter().map(|(id, provider)| async move {
             if let Some(cached) = self.fresh_probe(&id) {
-                return cached;
+                return Some(cached);
             }
             let Ok(_activity) = self.try_activity(&id) else {
-                return self
-                    .probe_cache
-                    .read()
-                    .get(&id)
-                    .map(|entry| entry.value.clone())
-                    .unwrap_or_else(|| ProviderInfo {
-                        status: ProviderStatus::Checking,
-                        status_detail: None,
-                        ..disabled_info(&id, provider.as_ref())
-                    });
+                return Some(
+                    self.probe_cache
+                        .read()
+                        .get(&id)
+                        .map(|entry| entry.value.clone())
+                        .unwrap_or_else(|| ProviderInfo {
+                            status: ProviderStatus::Checking,
+                            status_detail: None,
+                            ..disabled_info(&id, provider.as_ref())
+                        }),
+                );
             };
-            self.probe_provider(&id, provider, false).await
+            let provider = self.get_registered(&id).ok()?;
+            Some(self.probe_provider(&id, provider, false).await)
         });
-        join_all(futures).await
+        join_all(futures).await.into_iter().flatten().collect()
     }
 
     /// Selects registered local adapters that implement the import protocol.
@@ -202,8 +204,8 @@ impl ProviderRegistry {
     /// Forces a fresh probe of the given provider and broadcasts [`CoreEvent::ProviderUpdated`]
     /// if the provider state changed.
     pub async fn probe(&self, provider_id: &str) -> Result<ProviderInfo> {
-        let provider = self.get_registered(provider_id)?;
         let _activity = self.try_activity(provider_id)?;
+        let provider = self.get_registered(provider_id)?;
         Ok(self.probe_provider(provider_id, provider, false).await)
     }
 
@@ -239,8 +241,8 @@ impl ProviderRegistry {
 
     /// Returns available models for the provider, using the 10-minute cache unless `refresh` is set.
     pub async fn list_models(&self, provider_id: &str, refresh: bool) -> Result<Vec<ModelInfo>> {
-        let provider = self.get_registered(provider_id)?;
         let _activity = self.try_activity(provider_id)?;
+        let provider = self.get_registered(provider_id)?;
         let Some(generation) = self.enabled_generation(provider_id) else {
             return Ok(Vec::new());
         };
@@ -307,8 +309,8 @@ impl ProviderRegistry {
         provider_id: &str,
         cwd: Option<&Path>,
     ) -> Result<Vec<SlashCommand>> {
-        let provider = self.get_registered(provider_id)?;
         let _activity = self.try_activity(provider_id)?;
+        let provider = self.get_registered(provider_id)?;
         let Some(generation) = self.enabled_generation(provider_id) else {
             return Ok(Vec::new());
         };

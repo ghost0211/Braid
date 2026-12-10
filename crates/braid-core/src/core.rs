@@ -423,6 +423,14 @@ impl BraidCore {
         self.registry.try_activity(provider_id)
     }
 
+    /// Serializes provider replacement with task starts and metadata requests.
+    pub async fn lock_provider_for_replacement(
+        &self,
+        provider_id: &str,
+    ) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        self.registry.activity_lock(provider_id).write_owned().await
+    }
+
     /// Subscribes to [`CoreEvent`] broadcasts (`TaskEvent`, `TaskUpdated`, `ProviderUpdated`, `Notification`).
     pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
         self.event_bus.subscribe()
