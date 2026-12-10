@@ -14,6 +14,7 @@ mod settings;
 mod ssh;
 mod task;
 mod terminal;
+mod usage;
 mod workspace;
 mod worktree;
 
@@ -105,5 +106,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         provider::custom_acp_provider_list,
         provider::custom_acp_provider_save,
         provider::custom_acp_provider_delete,
+        usage::usage_analytics,
+        usage::usage_subscription_list,
+        usage::usage_subscription_save,
+        usage::usage_subscription_delete,
     ])
 }

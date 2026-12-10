@@ -1273,6 +1273,36 @@ impl BraidCore {
     ) -> Result<()> {
         self.comparisons.delete(comparison_id, delete_tasks).await
     }
+
+    // -------------------------------------------------------------------------
+    // Usage Analytics & Subscriptions (IPC v1.21 — WP-82)
+    // -------------------------------------------------------------------------
+
+    /// Aggregates Braid SQLite turns and optional read-only external logs into a usage report.
+    pub async fn usage_analytics(
+        &self,
+        query: braid_protocol::UsageAnalyticsQuery,
+    ) -> Result<braid_protocol::UsageAnalyticsReport> {
+        crate::usage_analytics::generate_usage_analytics(&self.store, query).await
+    }
+
+    /// Lists all configured subscription plans.
+    pub async fn usage_subscription_list(&self) -> Result<Vec<braid_protocol::UsageSubscription>> {
+        crate::usage_analytics::list_subscriptions(&self.store).await
+    }
+
+    /// Validates and saves a subscription plan.
+    pub async fn usage_subscription_save(
+        &self,
+        subscription: braid_protocol::UsageSubscription,
+    ) -> Result<braid_protocol::UsageSubscription> {
+        crate::usage_analytics::save_subscription(&self.store, subscription).await
+    }
+
+    /// Deletes a configured subscription plan by ID.
+    pub async fn usage_subscription_delete(&self, id: &str) -> Result<()> {
+        crate::usage_analytics::delete_subscription(&self.store, id).await
+    }
 }
 
 #[cfg(test)]
