@@ -30,7 +30,8 @@
 | v0.1.2 | 2（串行） | WP-71、WP-72 | 已合入 `main` 并发布正式版 `v0.1.2`（2026-12-09） |
 | v0.1.3 | 2（串行） | WP-73、WP-74 | 已合入 `main` 并发布正式版 `v0.1.3`（2026-12-09） |
 | v0.2.0-W1 | 1 | WP-75 | 已合入 `main`（多 Agent 并排对比模式 FR-HND-02，契约 v1.17 + 迁移 0008） |
-| v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 进行中：WP-76（高频工作流收口与 Pi todolist 计划联动，契约 v1.18）；WP-77（通用自定义 ACP Provider，契约 v1.19）；两路业务与 UI 文件完全隔离、均零迁移，合并后单路收口 WP-78（i18n/a11y） |
+| v0.2.0-W2 | 2（并行） | WP-76、WP-77 | 已合入 `main` 并通过全量回归（WP-76 契约 v1.18，WP-77 契约 v1.19，仅 1 处 CHANGELOG 冲突） |
+| v0.2.0-W3 | 1 | WP-78 | 就绪待启动：中英文双语界面（FR-SET-07）与无障碍完善（03-ui-design §9），零契约变更、零迁移、零新增依赖 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -102,6 +103,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-75 | `d:\proj\Braid-wp75` | `wp/75-multi-agent-compare` |
 | WP-76 | `d:\proj\Braid-wp76` | `wp/76-workflow-efficiency-and-pi-plan` |
 | WP-77 | `d:\proj\Braid-wp77` | `wp/77-generic-acp-provider` |
+| WP-78 | `d:\proj\Braid-wp78` | `wp/78-i18n-and-a11y` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -1684,4 +1686,28 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - GenericAcpFlavor（crates/braid-acp/src/generic.rs）：注册 ID 统一为 acp:<slug>（slug 严格校验 [a-z0-9][a-z0-9_-]{0,39}）；probe 找不到可执行文件返回 NotInstalled，找到则跑 12 秒超时的短生命周期 initialize 握手推断 Ready/NotLoggedIn/Error 与动态能力；list_models 尝试通过池内短会话提取模型并在 Agent 未提供模型时优雅返回空数组；configure_session 宽容忽略 METHOD_NOT_FOUND。
 - AppState 动态生命周期（apps/desktop/src-tauri/src/state.rs）：启动自动加载全部自定义 ACP 配置；save 校验落盘后关闭旧池、热注册新实例并即时 probe 广播；delete 前检查存在 Starting/Running/AwaitingApproval 任务时返回 CONFLICT 拒绝，否则关池并从 registry 卸载（保留历史任务）；支持 set_provider_config("acp:*") 同步模型开关与启停状态；app 退出时统一 shutdown_pool。
 - 前端体验：新增 CustomAcpSection.tsx 挂在 ProvidersSection 的内置本地 Agent 下方与 SSH 主机上方（内置列表过滤掉 acp:* 防重复）；弹窗支持自动生成/校验 slug、实时预览 acp:<slug>、多行参数、KV 环境变量（提示勿填凭据）与进程模式；mock.ts 完整模拟增删改查并即时反映到新建会话与对比页 Provider 下拉框；ui.css 为 [data-provider^="acp:"] 补既有 token 圆点色；顺手在 apps/desktop/src/app/Titlebar.tsx 中移除「文件」菜单里冗余的「设置」项并在 Titlebar.test.tsx 补断言（保留左侧图标栏设置入口与 Ctrl+, 快捷键）。
+```
+
+### WP-78 中英文双语界面（i18n）与无障碍完善（a11y）（工作区 `d:\proj\Braid-wp78`）
+
+```text
+你负责 Braid 项目的工作包 WP-78（中英文双语界面 FR-SET-07 与无障碍完善 03-ui-design 第 9 节，对应 WP-52 非 macOS 收口）。
+当前工作区是该工作包专用的 git worktree，分支 wp/78-i18n-and-a11y，已基于最新 main（含 WP-75、WP-76、WP-77），纯前端改动、零契约变更、零 SQLite 迁移、零新增 npm / Cargo 依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md（重点第 9 节无障碍）与 docs/tasks/WP-78-i18n-and-a11y.md。
+2. 查看关键文件：apps/desktop/src/stores/settings.ts、apps/desktop/src/features/settings/{GeneralSection.tsx, SettingsNav.tsx}、apps/desktop/src/styles/{tokens.css, ui.css, shell.css}、apps/desktop/src/app/{AppShell.tsx, Titlebar.tsx, actions.ts, shortcuts.ts} 及各 features 目录。
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始设计字典结构并连续推进实现。
+
+规则：
+- 严禁修改任何 Rust 后端代码、契约文件（crates/braid-protocol、packages/protocol-ts、apps/desktop/src/lib/ipc/types.ts）、capabilities/main.json 与 docs/STATUS.md；零新增 npm / Cargo 依赖；不涉及任何 macOS 适配。
+- 保持默认语言为 zh-CN，确保所有既有 Vitest 用例零回归；在 docs/handoff/WP-78.md 完整列出跨目录修改文件清单与深浅双主题 WCAG AA 正文对比度实测表（≥ 4.5:1）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 i18n 键名/插值一致性测试、非测试 UI 源码零遗漏中文硬编码扫描测试、a11y.test.tsx 无障碍断言、以及至少 4 张 English 英文态 Edge 深浅主题验收截图 docs/handoff/assets/wp78-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-78.md，最后告诉我分支名、验收结果摘要和遗留问题。
+
+补充说明：
+- 零依赖类型安全 i18n（apps/desktop/src/i18n/）：zh-CN.ts 定义全量词典（as const），en.ts 以 Record<MessageKey, string> 强校验 100% 键一致；t(key, params?) 支持 {var} 插值；useT()/useLocale() 订阅 useSettingsStore 的 settings.locale 并同步更新 document.documentElement.lang；浏览器 Mock 模式持久化 locale。
+- 语言切换入口：将 GeneralSection.tsx 中原静态占位的「界面语言」改为可交互的「简体中文 / English」切换，实时生效无需重启；SettingsNav 与 CommandPalette 支持中英文双语搜索关键词；日期与相对时间（turn-timeline.ts、TaskRow.tsx、schedules/templates.ts、ProviderUsageIndicator.tsx）按 locale 格式化。
+- 零遗漏静态门禁（i18n.test.ts）：验证 zh-CN/en 键集和 {var} 占位符完全一致、en 无误留中文，并扫描 apps/desktop/src/{app,components,features,stores} 全部非测试源码确保无遗漏硬编码中文 UI 文案（白名单如语言自称 "简体中文" 须显式集中声明）。
+- 无障碍达标：排查全部纯图标按钮补齐随语言切换的 aria-label 与 Tooltip、装饰图标加 aria-hidden="true"、核验 :focus-visible 为 2px solid var(--accent) 外描边、核验状态不只用颜色区分，并输出 tokens.css 深浅双主题正文对比度实测表（仅当某项正文实测 < 4.5:1 时微调该正文色值并记录前后数值）。
 ```
