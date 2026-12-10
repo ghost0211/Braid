@@ -1255,3 +1255,242 @@ mod custom_acp_tests {
         );
     }
 }
+
+/// Billing cycle granularity for a user-configured AI coding subscription.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SubscriptionBillingCycle {
+    #[default]
+    Monthly,
+    Quarterly,
+    Yearly,
+    Weekly,
+    CustomDays,
+}
+
+const fn default_cycle_anchor_day() -> u32 {
+    1
+}
+
+fn default_subscription_currency() -> String {
+    "USD".into()
+}
+
+/// User-defined subscription plan tracked for billing-cycle usage and reimbursement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSubscription {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub providers: Vec<String>,
+    #[serde(default = "default_true")]
+    pub include_remote: bool,
+    #[serde(default)]
+    pub model_patterns: Vec<String>,
+    #[serde(default)]
+    pub billing_cycle: SubscriptionBillingCycle,
+    #[serde(default = "default_cycle_anchor_day")]
+    pub cycle_anchor_day: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub custom_cycle_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub cycle_anchor_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub fee_amount: Option<f64>,
+    #[serde(default = "default_subscription_currency")]
+    pub currency: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub token_quota: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub turn_quota: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manual_used_percent: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manual_used_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manual_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub manual_updated_at: Option<i64>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Filter parameters for generating a [`UsageAnalyticsReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAnalyticsQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub from_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub to_ms: Option<i64>,
+    #[serde(default)]
+    pub tz_offset_minutes: i32,
+    #[serde(default = "default_true")]
+    pub include_external_logs: bool,
+    #[serde(default = "default_true")]
+    pub merge_remote_providers: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub provider_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub workspace_id: Option<WorkspaceId>,
+}
+
+/// Aggregated token, turn, task, active-day, and duration counters.
+///
+/// Follows Braid's canonical convention where `input_tokens` includes `cached_tokens`
+/// and `total_tokens = input_tokens + output_tokens`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+    pub turn_count: u64,
+    pub task_count: u64,
+    pub active_days: u32,
+    pub total_duration_ms: u64,
+}
+
+/// Provenance breakdown showing turns, sessions, and deduplication counts per data source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageSourceSummary {
+    pub source: String,
+    pub turn_count: u64,
+    pub session_count: u64,
+    pub total_tokens: u64,
+    pub deduplicated_sessions: u64,
+}
+
+/// Aggregated usage totals for a single provider (merged or raw).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProviderBreakdown {
+    pub provider: String,
+    pub totals: UsageTotals,
+    pub models: Vec<String>,
+}
+
+/// Aggregated usage totals for a single `(provider, model)` pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageModelBreakdown {
+    pub model: String,
+    pub provider: String,
+    pub totals: UsageTotals,
+}
+
+/// Aggregated usage totals for a single workspace/project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWorkspaceBreakdown {
+    pub workspace_id: WorkspaceId,
+    pub workspace_name: String,
+    pub totals: UsageTotals,
+}
+
+/// Daily token and turn totals in the caller's local calendar timezone (`YYYY-MM-DD`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageDailyPoint {
+    pub date: String,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub total_tokens: u64,
+    pub turn_count: u64,
+    pub by_provider: std::collections::BTreeMap<String, u64>,
+}
+
+/// Usage summary computed against one subscription's own billing-cycle window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionUsageSummary {
+    pub subscription: UsageSubscription,
+    pub cycle_start_ms: i64,
+    pub cycle_end_ms: i64,
+    pub cycle_start_date: String,
+    pub cycle_end_date: String,
+    pub auto_totals: UsageTotals,
+    pub effective_total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub quota_used_percent: Option<f32>,
+    pub matched_models: Vec<String>,
+}
+
+/// Complete usage analytics and subscription billing-cycle report returned by `usage_analytics`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAnalyticsReport {
+    pub generated_at: i64,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    pub tz_offset_minutes: i32,
+    pub include_external_logs: bool,
+    pub merge_remote_providers: bool,
+    pub totals: UsageTotals,
+    pub by_provider: Vec<UsageProviderBreakdown>,
+    pub by_model: Vec<UsageModelBreakdown>,
+    pub by_workspace: Vec<UsageWorkspaceBreakdown>,
+    pub daily: Vec<UsageDailyPoint>,
+    pub subscriptions: Vec<SubscriptionUsageSummary>,
+    pub sources: Vec<UsageSourceSummary>,
+}
+
+#[cfg(test)]
+mod usage_analytics_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn usage_subscription_and_query_respect_defaults_and_camel_case_wire() {
+        let sub: UsageSubscription = serde_json::from_value(json!({
+            "id": "sub-1",
+            "name": "ChatGPT Plus"
+        }))
+        .unwrap();
+        assert!(sub.include_remote);
+        assert!(sub.enabled);
+        assert_eq!(sub.billing_cycle, SubscriptionBillingCycle::Monthly);
+        assert_eq!(sub.cycle_anchor_day, 1);
+        assert_eq!(sub.currency, "USD");
+        assert!(sub.providers.is_empty());
+        assert!(sub.model_patterns.is_empty());
+
+        let wire = serde_json::to_value(&sub).unwrap();
+        assert_eq!(wire["includeRemote"], true);
+        assert_eq!(wire["billingCycle"], "monthly");
+        assert_eq!(wire["cycleAnchorDay"], 1);
+        assert_eq!(wire["currency"], "USD");
+        assert!(wire.get("feeAmount").is_none());
+        assert_eq!(
+            serde_json::from_value::<UsageSubscription>(wire).unwrap(),
+            sub
+        );
+
+        let query: UsageAnalyticsQuery = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(query.tz_offset_minutes, 0);
+        assert!(query.include_external_logs);
+        assert!(query.merge_remote_providers);
+        assert_eq!(query.from_ms, None);
+        assert_eq!(query.to_ms, None);
+    }
+}

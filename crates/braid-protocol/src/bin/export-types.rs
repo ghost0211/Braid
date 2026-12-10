@@ -159,6 +159,17 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         WorktreeInfo,
         WorktreePruneResult,
         braid_protocol::CustomAcpProviderConfig,
+        braid_protocol::SubscriptionBillingCycle,
+        braid_protocol::UsageSubscription,
+        braid_protocol::UsageAnalyticsQuery,
+        braid_protocol::UsageTotals,
+        braid_protocol::UsageSourceSummary,
+        braid_protocol::UsageProviderBreakdown,
+        braid_protocol::UsageModelBreakdown,
+        braid_protocol::UsageWorkspaceBreakdown,
+        braid_protocol::UsageDailyPoint,
+        braid_protocol::SubscriptionUsageSummary,
+        braid_protocol::UsageAnalyticsReport,
     );
 
     let mut index = String::from(GENERATED_HEADER);

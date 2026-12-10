@@ -4075,7 +4075,69 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       savePersistedProviderConfigs(providerConfigs);
       persistCustomAcp();
     },
+    usageAnalytics: async (query) =>
+      buildMockUsageAnalyticsReport(
+        query,
+        [...usageSubscriptions.values()],
+        [...workspaces.values()],
+      ),
+    usageSubscriptionList: async () =>
+      structuredClone([...usageSubscriptions.values()]),
+    usageSubscriptionSave: async (input) => {
+      const normalized = normalizeMockUsageSubscription(input);
+      usageSubscriptions.set(normalized.id, normalized);
+      persistUsageSubscriptions();
+      return structuredClone(normalized);
+    },
+    usageSubscriptionDelete: async (id) => {
+      const key = id.trim();
+      if (!usageSubscriptions.delete(key)) {
+        throw makeError("not_found", `Usage subscription '${key}' not found`);
+      }
+      persistUsageSubscriptions();
+    },
   };
+
+  const usageSubscriptions = new Map<string, MockUsageSubscription>();
+  const usageSubStorageKey = "braid:mock:usage-subscriptions";
+  const persistUsageSubs =
+    import.meta.env?.MODE === "mock" && typeof localStorage !== "undefined";
+
+  function persistUsageSubscriptions() {
+    if (!persistUsageSubs) return;
+    try {
+      localStorage.setItem(
+        usageSubStorageKey,
+        JSON.stringify([...usageSubscriptions.values()]),
+      );
+    } catch {
+      // Ignore storage errors in private browsing mode.
+    }
+  }
+
+  let loadedUsageSubs = false;
+  if (persistUsageSubs) {
+    try {
+      const rawText = localStorage.getItem(usageSubStorageKey);
+      if (rawText !== null) {
+        const parsed = JSON.parse(rawText);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            const norm = normalizeMockUsageSubscription(item);
+            usageSubscriptions.set(norm.id, norm);
+          }
+          loadedUsageSubs = true;
+        }
+      }
+    } catch {
+      // Ignore invalid browser preview state.
+    }
+  }
+  if (!loadedUsageSubs) {
+    for (const sub of createDefaultMockUsageSubscriptions()) {
+      usageSubscriptions.set(sub.id, sub);
+    }
+  }
 
   const customAcp = new Map<string, CustomAcpDefinition>();
   const storageKey = "braid:mock:custom-acp-providers";
@@ -4234,5 +4296,819 @@ function normalizeCustomAcp(config: CustomAcpDefinition): CustomAcpDefinition {
       .filter(({ key }) => key),
     processMode: config.processMode ?? "shared",
     enabled: config.enabled ?? true,
+  };
+}
+
+type MockUsageSubscription = import("@braid/protocol-ts").UsageSubscription;
+type MockUsageAnalyticsQuery = import("@braid/protocol-ts").UsageAnalyticsQuery;
+type MockUsageAnalyticsReport =
+  import("@braid/protocol-ts").UsageAnalyticsReport;
+type MockUsageTotals = import("@braid/protocol-ts").UsageTotals;
+type MockUsageDailyPoint = import("@braid/protocol-ts").UsageDailyPoint;
+type MockSubscriptionUsageSummary =
+  import("@braid/protocol-ts").SubscriptionUsageSummary;
+
+interface MockTurnMetric {
+  source: "braid" | "external:opencode" | "external:codex" | "external:pi";
+  provider: string;
+  model: string;
+  workspaceId: string;
+  workspaceName: string;
+  taskKey: string;
+  timestampMs: number;
+  durationMs: number;
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+}
+
+const MOCK_MS_PER_DAY = 86_400_000;
+
+function createDefaultMockUsageSubscriptions(): MockUsageSubscription[] {
+  return [
+    {
+      id: "sub-agy-ultra",
+      name: "Google AI Ultra (Antigravity)",
+      providers: ["agy"],
+      includeRemote: true,
+      modelPatterns: [],
+      billingCycle: "monthly",
+      cycleAnchorDay: 1,
+      feeAmount: 249.99,
+      currency: "USD",
+      tokenQuota: 80_000_000,
+      enabled: true,
+    },
+    {
+      id: "sub-codex-pro",
+      name: "ChatGPT Pro / Codex",
+      providers: ["codex"],
+      includeRemote: true,
+      modelPatterns: ["gpt-5"],
+      billingCycle: "monthly",
+      cycleAnchorDay: 15,
+      feeAmount: 200,
+      currency: "USD",
+      tokenQuota: 50_000_000,
+      manualUsedTokens: 2_850_000,
+      manualNote: "Web chat + CLI code review",
+      manualUpdatedAt: Date.now() - 3 * 3_600_000,
+      enabled: true,
+    },
+    {
+      id: "sub-opencode-api",
+      name: "OpenCode & Pi Coding Plan",
+      providers: ["opencode", "pi"],
+      includeRemote: true,
+      modelPatterns: [],
+      billingCycle: "monthly",
+      cycleAnchorDay: 5,
+      feeAmount: 380,
+      currency: "CNY",
+      turnQuota: 260,
+      enabled: true,
+    },
+  ];
+}
+
+function normalizeMockUsageSubscription(
+  input: MockUsageSubscription,
+): MockUsageSubscription {
+  const name = (input.name ?? "").trim();
+  if (!name) {
+    throw makeError("conflict", "Subscription name is required.");
+  }
+  const billingCycle = input.billingCycle ?? "monthly";
+  const anchorDay = Number.isFinite(input.cycleAnchorDay)
+    ? Math.trunc(input.cycleAnchorDay)
+    : 1;
+  if (billingCycle === "weekly") {
+    if (anchorDay < 1 || anchorDay > 7) {
+      throw makeError("conflict", "Weekly anchor day must be 1..7.");
+    }
+  } else if (billingCycle !== "customDays") {
+    if (anchorDay < 1 || anchorDay > 31) {
+      throw makeError("conflict", "Billing anchor day must be 1..31.");
+    }
+  }
+  if (
+    billingCycle === "customDays" &&
+    (!input.customCycleDays || input.customCycleDays < 1)
+  ) {
+    throw makeError("conflict", "Custom cycle days must be >= 1.");
+  }
+  if (
+    input.feeAmount !== undefined &&
+    input.feeAmount !== null &&
+    (!Number.isFinite(input.feeAmount) || input.feeAmount < 0)
+  ) {
+    throw makeError("conflict", "Subscription fee must be non-negative.");
+  }
+  if (
+    input.manualUsedPercent !== undefined &&
+    input.manualUsedPercent !== null &&
+    (!Number.isFinite(input.manualUsedPercent) ||
+      input.manualUsedPercent < 0 ||
+      input.manualUsedPercent > 100)
+  ) {
+    throw makeError("conflict", "Manual used percent must be 0..100.");
+  }
+  const id = (input.id ?? "").trim() || ulid();
+  const currency = (input.currency ?? "USD").trim().toUpperCase() || "USD";
+  const manualNote = (input.manualNote ?? "").trim() || undefined;
+  const cycleAnchorDate = (input.cycleAnchorDate ?? "").trim() || undefined;
+  return {
+    id,
+    name,
+    providers: [
+      ...new Set((input.providers ?? []).map((p) => p.trim()).filter(Boolean)),
+    ],
+    includeRemote: input.includeRemote ?? true,
+    modelPatterns: [
+      ...new Set(
+        (input.modelPatterns ?? []).map((p) => p.trim()).filter(Boolean),
+      ),
+    ],
+    billingCycle,
+    cycleAnchorDay: Math.max(1, anchorDay),
+    customCycleDays: input.customCycleDays ?? undefined,
+    cycleAnchorDate,
+    feeAmount: input.feeAmount ?? undefined,
+    currency,
+    tokenQuota: input.tokenQuota ?? undefined,
+    turnQuota: input.turnQuota ?? undefined,
+    manualUsedPercent: input.manualUsedPercent ?? undefined,
+    manualUsedTokens: input.manualUsedTokens ?? undefined,
+    manualNote,
+    manualUpdatedAt: input.manualUpdatedAt ?? undefined,
+    enabled: input.enabled ?? true,
+  };
+}
+
+function mockCanonicalProvider(provider: string): string {
+  const trimmed = provider.trim();
+  if (trimmed.startsWith("ssh:")) {
+    const rest = trimmed.slice(4);
+    const sep = rest.indexOf(":");
+    if (sep > 0 && sep + 1 < rest.length) {
+      return rest.slice(sep + 1);
+    }
+  }
+  return trimmed;
+}
+
+function mockLocalDateParts(
+  utcMs: number,
+  offsetMinutes: number,
+): { year: number; month: number; day: number; dayNum: number } {
+  const offsetMs = Math.max(-840, Math.min(840, offsetMinutes)) * 60_000;
+  const shifted = new Date(utcMs + offsetMs);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const dayNum = Math.floor(Date.UTC(year, month - 1, day) / MOCK_MS_PER_DAY);
+  return { year, month, day, dayNum };
+}
+
+function mockDayStartUtc(dayNum: number, offsetMinutes: number): number {
+  const offsetMs = Math.max(-840, Math.min(840, offsetMinutes)) * 60_000;
+  return dayNum * MOCK_MS_PER_DAY - offsetMs;
+}
+
+function mockDayEndUtc(dayNum: number, offsetMinutes: number): number {
+  const offsetMs = Math.max(-840, Math.min(840, offsetMinutes)) * 60_000;
+  return (dayNum + 1) * MOCK_MS_PER_DAY - 1 - offsetMs;
+}
+
+function mockFormatDate(year: number, month: number, day: number): string {
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function mockFormatDayNum(dayNum: number): string {
+  const d = new Date(dayNum * MOCK_MS_PER_DAY);
+  return mockFormatDate(
+    d.getUTCFullYear(),
+    d.getUTCMonth() + 1,
+    d.getUTCDate(),
+  );
+}
+
+function mockDaysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function mockClampedMonthDay(
+  year: number,
+  month: number,
+  anchorDay: number,
+): number {
+  const d = Math.max(1, Math.min(anchorDay, mockDaysInMonth(year, month)));
+  return Math.floor(Date.UTC(year, month - 1, d) / MOCK_MS_PER_DAY);
+}
+
+function mockAddMonths(
+  year: number,
+  month: number,
+  delta: number,
+): { year: number; month: number } {
+  const total = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = (((total % 12) + 12) % 12) + 1;
+  return { year: nextYear, month: nextMonth };
+}
+
+function mockParseIsoDate(
+  raw?: string | null,
+): { year: number; month: number; day: number } | null {
+  if (!raw) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > mockDaysInMonth(year, month))
+    return null;
+  return { year, month, day };
+}
+
+function mockComputeBillingCycle(
+  sub: MockUsageSubscription,
+  refMs: number,
+  offsetMinutes: number,
+) {
+  const {
+    year: refY,
+    month: refM,
+    dayNum: refDay,
+  } = mockLocalDateParts(refMs, offsetMinutes);
+  let startDay = refDay;
+  let endDay = refDay;
+
+  if (sub.billingCycle === "monthly") {
+    const anchor = Math.max(1, Math.min(31, sub.cycleAnchorDay || 1));
+    const thisStart = mockClampedMonthDay(refY, refM, anchor);
+    if (refDay >= thisStart) {
+      const next = mockAddMonths(refY, refM, 1);
+      startDay = thisStart;
+      endDay = mockClampedMonthDay(next.year, next.month, anchor) - 1;
+    } else {
+      const prev = mockAddMonths(refY, refM, -1);
+      startDay = mockClampedMonthDay(prev.year, prev.month, anchor);
+      endDay = thisStart - 1;
+    }
+  } else if (sub.billingCycle === "quarterly") {
+    const parsed = mockParseIsoDate(sub.cycleAnchorDate);
+    const baseM0 = parsed ? parsed.month - 1 : 0;
+    const anchor = Math.max(1, Math.min(31, sub.cycleAnchorDay || 1));
+    const refMonths = refY * 12 + (refM - 1);
+    const k = Math.floor((refMonths - baseM0) / 3);
+    const qMonths = baseM0 + k * 3;
+    const qY = Math.floor(qMonths / 12);
+    const qM = (((qMonths % 12) + 12) % 12) + 1;
+    const cand = mockClampedMonthDay(qY, qM, anchor);
+    if (refDay >= cand) {
+      const next = mockAddMonths(qY, qM, 3);
+      startDay = cand;
+      endDay = mockClampedMonthDay(next.year, next.month, anchor) - 1;
+    } else {
+      const prev = mockAddMonths(qY, qM, -3);
+      startDay = mockClampedMonthDay(prev.year, prev.month, anchor);
+      endDay = cand - 1;
+    }
+  } else if (sub.billingCycle === "yearly") {
+    const parsed = mockParseIsoDate(sub.cycleAnchorDate);
+    const anchorM = parsed ? parsed.month : 1;
+    const anchorD = Math.max(1, Math.min(31, sub.cycleAnchorDay || 1));
+    const thisStart = mockClampedMonthDay(refY, anchorM, anchorD);
+    if (refDay >= thisStart) {
+      startDay = thisStart;
+      endDay = mockClampedMonthDay(refY + 1, anchorM, anchorD) - 1;
+    } else {
+      startDay = mockClampedMonthDay(refY - 1, anchorM, anchorD);
+      endDay = thisStart - 1;
+    }
+  } else if (sub.billingCycle === "weekly") {
+    const anchorWd = Math.max(1, Math.min(7, sub.cycleAnchorDay || 1));
+    const refWd = ((((refDay + 3) % 7) + 7) % 7) + 1;
+    const delta = (((refWd - anchorWd) % 7) + 7) % 7;
+    startDay = refDay - delta;
+    endDay = startDay + 6;
+  } else {
+    const period = Math.max(1, sub.customCycleDays ?? 30);
+    const parsed = mockParseIsoDate(sub.cycleAnchorDate);
+    const anchorDayNum = parsed
+      ? Math.floor(
+          Date.UTC(parsed.year, parsed.month - 1, parsed.day) / MOCK_MS_PER_DAY,
+        )
+      : mockClampedMonthDay(refY, refM, sub.cycleAnchorDay || 1);
+    const k = Math.floor((refDay - anchorDayNum) / period);
+    startDay = anchorDayNum + k * period;
+    endDay = startDay + period - 1;
+  }
+
+  return {
+    cycleStartMs: mockDayStartUtc(startDay, offsetMinutes),
+    cycleEndMs: mockDayEndUtc(endDay, offsetMinutes),
+    cycleStartDate: mockFormatDayNum(startDay),
+    cycleEndDate: mockFormatDayNum(endDay),
+  };
+}
+
+function generateMockTurnMetrics(
+  nowMs: number,
+  offsetMinutes: number,
+  workspaces: readonly Workspace[],
+): MockTurnMetric[] {
+  const wsPrimary = workspaces[0] ?? { id: "ws-braid", name: "Braid" };
+  const wsSecondary = workspaces[1] ?? {
+    id: "ws-erow",
+    name: "erow-api",
+  };
+  const { dayNum: today } = mockLocalDateParts(nowMs, offsetMinutes);
+  const records: MockTurnMetric[] = [];
+
+  for (let offset = 74; offset >= 0; offset -= 1) {
+    const dayNum = today - offset;
+    const weekday = ((((dayNum + 3) % 7) + 7) % 7) + 1;
+    const wave = ((offset * 7 + 3) % 5) + 1;
+    const weekendFactor = weekday >= 6 ? 0.45 : 1.0;
+    const noonUtc = mockDayStartUtc(dayNum, offsetMinutes) + 11 * 3_600_000;
+
+    // 1. Braid local agy (Gemini 4 Neon)
+    if (offset % 6 !== 4) {
+      const turns = Math.max(1, Math.round((2 + (wave % 3)) * weekendFactor));
+      for (let i = 0; i < turns; i += 1) {
+        const input = Math.round(
+          (285_000 + wave * 64_000 + i * 42_000) * weekendFactor,
+        );
+        const cached = Math.round(input * 0.68);
+        const output = Math.round((24_000 + wave * 5_200) * weekendFactor);
+        records.push({
+          source: "braid",
+          provider: "agy",
+          model: i % 3 === 2 ? "claude-sonnet-4-6" : "gemini-4-neon",
+          workspaceId: wsPrimary.id,
+          workspaceName: wsPrimary.name,
+          taskKey: `braid:task-agy-${dayNum}-${i % 2}`,
+          timestampMs: noonUtc + i * 1_800_000,
+          durationMs: 28_000 + i * 9_000,
+          inputTokens: input,
+          cachedTokens: cached,
+          outputTokens: output,
+          reasoningTokens: Math.round(output * 0.22),
+        });
+      }
+    }
+
+    // 2. Braid SSH remote agy (merged into agy when mergeRemoteProviders=true)
+    if (offset % 3 === 0) {
+      const input = 310_000 + wave * 48_000;
+      const cached = Math.round(input * 0.62);
+      const output = 29_000 + wave * 3_100;
+      records.push({
+        source: "braid",
+        provider: "ssh:ubuntu-dev:agy",
+        model: "gemini-4-neon",
+        workspaceId: wsSecondary.id,
+        workspaceName: wsSecondary.name,
+        taskKey: `braid:task-ssh-agy-${dayNum}`,
+        timestampMs: noonUtc + 5_400_000,
+        durationMs: 41_000,
+        inputTokens: input,
+        cachedTokens: cached,
+        outputTokens: output,
+        reasoningTokens: 5_200,
+      });
+    }
+
+    // 3. Braid Codex (local + ssh remote)
+    if (offset % 2 === 0 || weekday <= 5) {
+      const isRemote = offset % 5 === 1;
+      const input = Math.round((240_000 + wave * 55_000) * weekendFactor);
+      const cached = Math.round(input * 0.72);
+      const output = Math.round((21_000 + wave * 4_600) * weekendFactor);
+      records.push({
+        source: "braid",
+        provider: isRemote ? "ssh:ubuntu-dev:codex" : "codex",
+        model: offset % 4 === 0 ? "gpt-5.2-codex" : "gpt-5.3-codex",
+        workspaceId: offset % 3 === 1 ? wsSecondary.id : wsPrimary.id,
+        workspaceName: offset % 3 === 1 ? wsSecondary.name : wsPrimary.name,
+        taskKey: `braid:task-codex-${dayNum}`,
+        timestampMs: noonUtc + 7_200_000,
+        durationMs: 36_000,
+        inputTokens: input,
+        cachedTokens: cached,
+        outputTokens: output,
+        reasoningTokens: Math.round(output * 0.3),
+      });
+    }
+
+    // 4. Braid OpenCode & Pi
+    if (offset % 3 === 1) {
+      const input = 165_000 + wave * 28_000;
+      const cached = Math.round(input * 0.54);
+      const output = 18_500 + wave * 2_400;
+      records.push({
+        source: "braid",
+        provider: "opencode",
+        model: "deepseek-r1",
+        workspaceId: wsSecondary.id,
+        workspaceName: wsSecondary.name,
+        taskKey: `braid:task-oc-${dayNum}`,
+        timestampMs: noonUtc + 9_000_000,
+        durationMs: 24_000,
+        inputTokens: input,
+        cachedTokens: cached,
+        outputTokens: output,
+        reasoningTokens: 4_800,
+      });
+    }
+    if (offset % 4 === 2) {
+      const input = 148_000 + wave * 22_000;
+      const cached = Math.round(input * 0.61);
+      const output = 16_200 + wave * 2_100;
+      records.push({
+        source: "braid",
+        provider: "pi",
+        model: "claude-opus-4-6",
+        workspaceId: wsPrimary.id,
+        workspaceName: wsPrimary.name,
+        taskKey: `braid:task-pi-${dayNum}`,
+        timestampMs: noonUtc + 10_800_000,
+        durationMs: 29_000,
+        inputTokens: input,
+        cachedTokens: cached,
+        outputTokens: output,
+        reasoningTokens: 3_900,
+      });
+    }
+
+    // 5. External read-only CLI logs (Codex / OpenCode / Pi)
+    if (offset % 3 === 0) {
+      records.push({
+        source: "external:codex",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        workspaceId: "external:codex:cli-scripts",
+        workspaceName: "cli-scripts",
+        taskKey: `ext:codex:sess-${dayNum}`,
+        timestampMs: noonUtc + 14_400_000,
+        durationMs: 0,
+        inputTokens: 175_000 + wave * 24_000,
+        cachedTokens: 112_000 + wave * 12_000,
+        outputTokens: 15_400 + wave * 1_800,
+        reasoningTokens: 3_200,
+      });
+    }
+    if (offset % 4 === 1) {
+      records.push({
+        source: "external:opencode",
+        provider: "opencode",
+        model: "claude-sonnet-4-5",
+        workspaceId: "external:opencode:infra-tools",
+        workspaceName: "infra-tools",
+        taskKey: `ext:opencode:sess-${dayNum}`,
+        timestampMs: noonUtc + 16_200_000,
+        durationMs: 18_500,
+        inputTokens: 132_000 + wave * 19_000,
+        cachedTokens: 74_000 + wave * 8_000,
+        outputTokens: 12_800 + wave * 1_400,
+        reasoningTokens: 1_900,
+      });
+    }
+    if (offset % 5 === 2) {
+      records.push({
+        source: "external:pi",
+        provider: "pi",
+        model: "claude-opus-4-6",
+        workspaceId: "external:pi:research-notes",
+        workspaceName: "research-notes",
+        taskKey: `ext:pi:sess-${dayNum}`,
+        timestampMs: noonUtc + 18_000_000,
+        durationMs: 0,
+        inputTokens: 118_000 + wave * 16_000,
+        cachedTokens: 69_000 + wave * 9_000,
+        outputTokens: 11_200 + wave * 1_200,
+        reasoningTokens: 2_100,
+      });
+    }
+  }
+
+  return records;
+}
+
+function mockAggregateTotals(
+  records: readonly MockTurnMetric[],
+  offsetMinutes: number,
+): MockUsageTotals {
+  let inputTokens = 0;
+  let cachedTokens = 0;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let totalDurationMs = 0;
+  const taskSet = new Set<string>();
+  const daySet = new Set<number>();
+
+  for (const r of records) {
+    inputTokens += r.inputTokens;
+    cachedTokens += r.cachedTokens;
+    outputTokens += r.outputTokens;
+    reasoningTokens += r.reasoningTokens;
+    totalDurationMs += r.durationMs;
+    taskSet.add(r.taskKey);
+    daySet.add(mockLocalDateParts(r.timestampMs, offsetMinutes).dayNum);
+  }
+
+  return {
+    inputTokens,
+    cachedTokens,
+    outputTokens,
+    reasoningTokens,
+    totalTokens: inputTokens + outputTokens,
+    turnCount: records.length,
+    taskCount: taskSet.size,
+    activeDays: daySet.size,
+    totalDurationMs,
+  };
+}
+
+function mockTopModels(records: readonly MockTurnMetric[]): string[] {
+  const byModel = new Map<string, number>();
+  for (const r of records) {
+    byModel.set(
+      r.model,
+      (byModel.get(r.model) ?? 0) + r.inputTokens + r.outputTokens,
+    );
+  }
+  return [...byModel.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([m]) => m);
+}
+
+function buildMockUsageAnalyticsReport(
+  query: MockUsageAnalyticsQuery,
+  subscriptions: readonly MockUsageSubscription[],
+  workspaces: readonly Workspace[],
+): MockUsageAnalyticsReport {
+  const nowMs = Date.now();
+  const offsetMinutes = query.tzOffsetMinutes ?? 0;
+  const includeExternalLogs = query.includeExternalLogs ?? true;
+  const mergeRemoteProviders = query.mergeRemoteProviders ?? true;
+
+  const today = mockLocalDateParts(nowMs, offsetMinutes);
+  const monthStartDay = mockClampedMonthDay(today.year, today.month, 1);
+  const defaultFrom = mockDayStartUtc(monthStartDay, offsetMinutes);
+  const defaultTo = mockDayEndUtc(today.dayNum, offsetMinutes);
+  const rawFrom = query.fromMs ?? defaultFrom;
+  const rawTo = query.toMs ?? defaultTo;
+  const fromMs = Math.min(rawFrom, rawTo);
+  const toMs = Math.max(rawFrom, rawTo);
+
+  const allMetrics = generateMockTurnMetrics(
+    nowMs,
+    offsetMinutes,
+    workspaces,
+  ).filter((r) => includeExternalLogs || r.source === "braid");
+
+  const displayProv = (provider: string) =>
+    mergeRemoteProviders ? mockCanonicalProvider(provider) : provider;
+
+  const filtered = allMetrics.filter((r) => {
+    if (r.timestampMs < fromMs || r.timestampMs > toMs) return false;
+    if (query.providerFilter) {
+      if (
+        r.provider !== query.providerFilter &&
+        displayProv(r.provider) !== query.providerFilter
+      ) {
+        return false;
+      }
+    }
+    if (query.workspaceId && r.workspaceId !== query.workspaceId) return false;
+    return true;
+  });
+
+  const totals = mockAggregateTotals(filtered, offsetMinutes);
+
+  // byProvider
+  const provMap = new Map<string, MockTurnMetric[]>();
+  for (const r of filtered) {
+    const key = displayProv(r.provider);
+    const list = provMap.get(key) ?? [];
+    list.push(r);
+    provMap.set(key, list);
+  }
+  const byProvider = [...provMap.entries()]
+    .map(([provider, list]) => ({
+      provider,
+      totals: mockAggregateTotals(list, offsetMinutes),
+      models: mockTopModels(list),
+    }))
+    .sort(
+      (a, b) =>
+        b.totals.totalTokens - a.totals.totalTokens ||
+        a.provider.localeCompare(b.provider),
+    );
+
+  // byModel
+  const modelMap = new Map<
+    string,
+    { provider: string; model: string; list: MockTurnMetric[] }
+  >();
+  for (const r of filtered) {
+    const prov = displayProv(r.provider);
+    const key = `${prov}\0${r.model}`;
+    const entry = modelMap.get(key) ?? {
+      provider: prov,
+      model: r.model,
+      list: [],
+    };
+    entry.list.push(r);
+    modelMap.set(key, entry);
+  }
+  const byModel = [...modelMap.values()]
+    .map(({ provider, model, list }) => ({
+      model,
+      provider,
+      totals: mockAggregateTotals(list, offsetMinutes),
+    }))
+    .sort(
+      (a, b) =>
+        b.totals.totalTokens - a.totals.totalTokens ||
+        a.model.localeCompare(b.model),
+    );
+
+  // byWorkspace
+  const wsMap = new Map<
+    string,
+    { workspaceName: string; list: MockTurnMetric[] }
+  >();
+  for (const r of filtered) {
+    const entry = wsMap.get(r.workspaceId) ?? {
+      workspaceName: r.workspaceName,
+      list: [],
+    };
+    entry.list.push(r);
+    wsMap.set(r.workspaceId, entry);
+  }
+  const byWorkspace = [...wsMap.entries()]
+    .map(([workspaceId, { workspaceName, list }]) => ({
+      workspaceId,
+      workspaceName,
+      totals: mockAggregateTotals(list, offsetMinutes),
+    }))
+    .sort(
+      (a, b) =>
+        b.totals.totalTokens - a.totals.totalTokens ||
+        a.workspaceName.localeCompare(b.workspaceName),
+    );
+
+  // daily
+  const startDayNum = mockLocalDateParts(fromMs, offsetMinutes).dayNum;
+  const endDayNum = mockLocalDateParts(toMs, offsetMinutes).dayNum;
+  const dailyMap = new Map<number, MockUsageDailyPoint>();
+  if (endDayNum >= startDayNum && endDayNum - startDayNum <= 366) {
+    for (let d = startDayNum; d <= endDayNum; d += 1) {
+      dailyMap.set(d, {
+        date: mockFormatDayNum(d),
+        inputTokens: 0,
+        cachedTokens: 0,
+        outputTokens: 0,
+        reasoningTokens: 0,
+        totalTokens: 0,
+        turnCount: 0,
+        byProvider: {},
+      });
+    }
+  }
+  for (const r of filtered) {
+    const d = mockLocalDateParts(r.timestampMs, offsetMinutes).dayNum;
+    const pt = dailyMap.get(d) ?? {
+      date: mockFormatDayNum(d),
+      inputTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      turnCount: 0,
+      byProvider: {},
+    };
+    const tok = r.inputTokens + r.outputTokens;
+    pt.inputTokens += r.inputTokens;
+    pt.cachedTokens += r.cachedTokens;
+    pt.outputTokens += r.outputTokens;
+    pt.reasoningTokens += r.reasoningTokens;
+    pt.totalTokens += tok;
+    pt.turnCount += 1;
+    const pKey = displayProv(r.provider);
+    pt.byProvider[pKey] = (pt.byProvider[pKey] ?? 0) + tok;
+    dailyMap.set(d, pt);
+  }
+  const daily = [...dailyMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, pt]) => pt);
+
+  // sources
+  const dedupCounts: Record<string, number> = {
+    braid: 0,
+    "external:opencode": 3,
+    "external:codex": 5,
+    "external:pi": 2,
+  };
+  const sourceOrder = includeExternalLogs
+    ? (["braid", "external:codex", "external:opencode", "external:pi"] as const)
+    : (["braid"] as const);
+  const sources = sourceOrder
+    .map((source) => {
+      const list = filtered.filter((r) => r.source === source);
+      const sess = new Set(list.map((r) => r.taskKey));
+      return {
+        source,
+        turnCount: list.length,
+        sessionCount: sess.size,
+        totalTokens: list.reduce(
+          (sum, r) => sum + r.inputTokens + r.outputTokens,
+          0,
+        ),
+        deduplicatedSessions: dedupCounts[source] ?? 0,
+      };
+    })
+    .filter(
+      (s) =>
+        s.source === "braid" || s.turnCount > 0 || s.deduplicatedSessions > 0,
+    );
+
+  // per-subscription billing-cycle summaries
+  const refMs =
+    query.toMs !== undefined && query.toMs !== null ? query.toMs - 1 : nowMs;
+  const subSummaries: MockSubscriptionUsageSummary[] = subscriptions.map(
+    (sub) => {
+      const win = mockComputeBillingCycle(sub, refMs, offsetMinutes);
+      const matched = allMetrics.filter((r) => {
+        if (r.timestampMs < win.cycleStartMs || r.timestampMs > win.cycleEndMs)
+          return false;
+        if (sub.providers.length > 0) {
+          const recCanon = mockCanonicalProvider(r.provider);
+          const ok = sub.providers.some(
+            (p) =>
+              p === r.provider ||
+              (sub.includeRemote && recCanon === mockCanonicalProvider(p)),
+          );
+          if (!ok) return false;
+        }
+        if (sub.modelPatterns.length > 0) {
+          const lower = r.model.toLowerCase();
+          const ok = sub.modelPatterns.some((pat) =>
+            lower.includes(pat.toLowerCase()),
+          );
+          if (!ok) return false;
+        }
+        return true;
+      });
+      const autoTotals = mockAggregateTotals(matched, offsetMinutes);
+      const effectiveTotalTokens =
+        autoTotals.totalTokens + (sub.manualUsedTokens ?? 0);
+      let quotaUsedPercent: number | null = null;
+      if (sub.tokenQuota && sub.tokenQuota > 0) {
+        quotaUsedPercent =
+          Math.round(
+            Math.min(999.9, (effectiveTotalTokens / sub.tokenQuota) * 100) * 10,
+          ) / 10;
+      } else if (sub.turnQuota && sub.turnQuota > 0) {
+        quotaUsedPercent =
+          Math.round(
+            Math.min(999.9, (autoTotals.turnCount / sub.turnQuota) * 100) * 10,
+          ) / 10;
+      } else if (
+        sub.manualUsedPercent !== undefined &&
+        sub.manualUsedPercent !== null
+      ) {
+        quotaUsedPercent = sub.manualUsedPercent;
+      }
+      return {
+        subscription: structuredClone(sub),
+        ...win,
+        autoTotals,
+        effectiveTotalTokens,
+        quotaUsedPercent,
+        matchedModels: mockTopModels(matched),
+      };
+    },
+  );
+
+  return {
+    generatedAt: nowMs,
+    fromMs,
+    toMs,
+    tzOffsetMinutes: offsetMinutes,
+    includeExternalLogs,
+    mergeRemoteProviders,
+    totals,
+    byProvider,
+    byModel,
+    byWorkspace,
+    daily,
+    subscriptions: subSummaries,
+    sources,
   };
 }

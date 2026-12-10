@@ -35,3 +35,4 @@ pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
 
 pub mod ssh;
+pub mod usage_analytics;

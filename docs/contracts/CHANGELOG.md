@@ -224,3 +224,19 @@
 - **新增 IPC Command**：
   - `ssh_create_dir(sshHostId: string, remotePath: string) -> string`（TS 方法名 `sshCreateDir`，返回创建并规范化后的远端 POSIX 绝对路径）。
 - **影响范围**：`braid-git`（`Ssh::create_dir`）、`braid-core`（`BraidCore::ssh_create_dir`）、桌面 Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `RemoteWorkspaceDialog`。均为向后兼容追加。
+
+## v1.21 · 2026-12-10 · WP-82（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加用量统计与订阅周期报销仪表盘（Usage Analytics & Reimbursement Dashboard）DTO 与 4 个 IPC 命令，零 SQLite 表结构迁移，不修改任何既有类型、字段或命令语义。
+
+- **动机**：自动聚合 Braid SQLite 轮次用量与本机外部 Agent（OpenCode / Codex / Pi）只读历史日志并按会话 ID 精确去重；支持自定义配置各订阅计费周期、费用、额度及手动补充用量，为公司报销提供清晰可信的周期统计、截图模式与 Markdown/CSV 导出。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `SubscriptionBillingCycle`（`"monthly" | "quarterly" | "yearly" | "weekly" | "customDays"`）
+  - `UsageSubscription`（自定义订阅方案，持久化于既有 `settings` 表独立 key `"usage_subscriptions"`）
+  - `UsageAnalyticsQuery`、`UsageTotals`、`UsageSourceSummary`、`UsageProviderBreakdown`、`UsageModelBreakdown`、`UsageWorkspaceBreakdown`、`UsageDailyPoint`、`SubscriptionUsageSummary`、`UsageAnalyticsReport`
+- **新增 IPC Commands**：
+  - `usage_analytics(query: UsageAnalyticsQuery) -> UsageAnalyticsReport`（TS：`usageAnalytics`）
+  - `usage_subscription_list() -> UsageSubscription[]`（TS：`usageSubscriptionList`）
+  - `usage_subscription_save(subscription: UsageSubscription) -> UsageSubscription`（TS：`usageSubscriptionSave`）
+  - `usage_subscription_delete(id: string) -> ()`（TS：`usageSubscriptionDelete`）
+- **影响的工作包**：WP-82、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `features/usage`。均为向后兼容追加。

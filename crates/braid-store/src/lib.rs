@@ -1,5 +1,6 @@
 //! Async repositories for Braid's local SQLite database.
 
+mod analytics;
 mod comparisons;
 mod custom_acp;
 mod db;
@@ -9,6 +10,7 @@ mod schedules;
 mod search;
 mod settings;
 mod ssh_hosts;
+mod subscriptions;
 mod tasks;
 mod turns;
 mod workspaces;
@@ -21,6 +23,10 @@ use rusqlite::{Row, types::Type};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+pub use analytics::{
+    Analytics, ExternalOpenCodeRecord, StoredTurnUsage, StoredUsageSnapshot, default_user_home_dir,
+    read_opencode_db_readonly,
+};
 pub use comparisons::Comparisons;
 pub use custom_acp::CustomAcpProviders;
 use db::Database;
@@ -29,6 +35,7 @@ pub use paths::DataPaths;
 pub use schedules::Schedules;
 pub use settings::{ProviderConfigs, SettingsRepository};
 pub use ssh_hosts::SshHosts;
+pub use subscriptions::UsageSubscriptions;
 pub use tasks::{TaskRuntimePatch, Tasks};
 pub use turns::{Turn, Turns};
 pub use workspaces::Workspaces;
@@ -60,6 +67,8 @@ pub enum StoreError {
     InvalidInitialSequence,
     #[error("event sequence for task {0} exceeds the maximum JavaScript-safe integer")]
     SequenceExhausted(String),
+    #[error("{0}")]
+    InvalidInput(String),
 }
 
 /// Result returned by store operations.
@@ -151,6 +160,16 @@ impl Store {
     /// Accesses user-configured ACP providers.
     pub fn custom_acp_providers(&self) -> CustomAcpProviders<'_> {
         CustomAcpProviders(&self.db)
+    }
+
+    /// Accesses read-only usage analytics queries.
+    pub fn analytics(&self) -> Analytics<'_> {
+        Analytics(&self.db)
+    }
+
+    /// Accesses user-configured subscription billing plans.
+    pub fn usage_subscriptions(&self) -> UsageSubscriptions<'_> {
+        UsageSubscriptions(&self.db)
     }
 }
 

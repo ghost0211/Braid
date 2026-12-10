@@ -1,6 +1,7 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  BarChart3,
   CalendarClock,
   Columns2,
   Home,
@@ -123,6 +124,11 @@ const TerminalPanel = lazy(() =>
     default: m.TerminalPanel,
   })),
 );
+const UsageDashboardView = lazy(() =>
+  import("../features/usage/UsageDashboardView").then((m) => ({
+    default: m.UsageDashboardView,
+  })),
+);
 
 function FeatureLoading() {
   const t = useT();
@@ -147,6 +153,7 @@ const rightContent = {
 };
 const pageViews = {
   board: BoardView,
+  usage: UsageDashboardView,
   review: ReviewView,
   onboarding: OnboardingView,
 };
@@ -244,7 +251,15 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
       keywords: commandSearchSynonyms.compareNew,
       run: () => useUiStore.getState().openNewCompare(),
     });
+    const unregisterUsageOpen = registerCommand({
+      id: "usage.open",
+      title: zhCN["command.usageOpen"],
+      titleKey: "command.usageOpen",
+      keywords: commandSearchSynonyms.usageOpen,
+      run: () => useUiStore.getState().openUsage(),
+    });
     return () => {
+      unregisterUsageOpen();
       unregisterCompareNew();
       unregisterCompareOpen();
       unregisterInbox();
@@ -393,6 +408,23 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             <CalendarClock
               size={17}
               strokeWidth={view === "schedules" ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
+          </button>
+        </Tooltip>
+
+        <Tooltip content={t("nav.usage")} side="right">
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label={t("nav.usage")}
+            aria-current={view === "usage" ? "page" : undefined}
+            data-active={view === "usage" || undefined}
+            onClick={() => setView("usage")}
+          >
+            <BarChart3
+              size={17}
+              strokeWidth={view === "usage" ? 2.1 : 1.75}
               aria-hidden="true"
             />
           </button>

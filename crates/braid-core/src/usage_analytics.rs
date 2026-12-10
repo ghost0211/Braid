@@ -1,0 +1,1954 @@
+//! Usage analytics aggregation, billing-cycle calculation, and read-only external agent log scanning.
+//!
+//! Security boundary: external log scanners strictly read session/message logs only and NEVER open
+//! credential files (`auth.json`, `oauth_creds.json`, `.env`, `.ssh/*`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+
+use braid_protocol::{
+    SubscriptionBillingCycle, SubscriptionUsageSummary, TokenUsage, UsageAnalyticsQuery,
+    UsageAnalyticsReport, UsageDailyPoint, UsageModelBreakdown, UsageProviderBreakdown,
+    UsageSourceSummary, UsageSubscription, UsageTotals, UsageWorkspaceBreakdown,
+};
+use braid_store::{Store, StoreError, default_user_home_dir, read_opencode_db_readonly};
+use serde_json::Value;
+
+use crate::error::{BraidError, Result};
+use crate::schedules::{civil_from_days, days_from_civil, weekday_from_days};
+use crate::support::{map_store_error, now_ms};
+
+const MS_PER_MINUTE: i64 = 60_000;
+const MS_PER_DAY: i64 = 86_400_000;
+const MAX_ZERO_FILLED_DAILY_SPAN: i64 = 366;
+
+/// Explicit filesystem roots for optional read-only external agent session logs.
+///
+/// Unit tests inject temporary directories via this struct so tests never touch the developer's
+/// real home directory.
+#[derive(Debug, Clone, Default)]
+pub struct ExternalLogRoots {
+    pub opencode_db: Option<PathBuf>,
+    pub codex_sessions_dir: Option<PathBuf>,
+    pub pi_sessions_dir: Option<PathBuf>,
+}
+
+impl ExternalLogRoots {
+    /// Resolves default local paths for OpenCode, Codex, and Pi session logs without touching
+    /// any credential files.
+    pub fn discover() -> Self {
+        let home = default_user_home_dir();
+
+        let opencode_db = env_abs_path("XDG_DATA_HOME")
+            .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")))
+            .map(|root| root.join("opencode").join("opencode.db"));
+
+        let codex_sessions_dir = env_abs_path("CODEX_HOME")
+            .or_else(|| home.as_ref().map(|h| h.join(".codex")))
+            .map(|root| root.join("sessions"));
+
+        let pi_sessions_dir = env_abs_path("PI_CODING_AGENT_DIR")
+            .or_else(|| home.as_ref().map(|h| h.join(".pi").join("agent")))
+            .map(|root| root.join("sessions"));
+
+        Self {
+            opencode_db,
+            codex_sessions_dir,
+            pi_sessions_dir,
+        }
+    }
+}
+
+fn env_abs_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// Computed local calendar billing cycle window for one subscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BillingCycleWindow {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Debug, Clone)]
+struct NormalizedRecord {
+    source: &'static str,
+    provider: String,
+    model: String,
+    workspace_id: String,
+    workspace_name: String,
+    task_key: String,
+    timestamp_ms: i64,
+    duration_ms: u64,
+    input_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+    reasoning_tokens: u64,
+}
+
+impl NormalizedRecord {
+    fn total_tokens(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+}
+
+#[derive(Debug, Default)]
+struct ExternalScanResult {
+    records: Vec<NormalizedRecord>,
+    sessions_included: u64,
+    deduplicated_sessions: u64,
+}
+
+/// Normalizes a provider ID by stripping an `ssh:<host>:` prefix when present.
+pub fn canonical_provider(provider: &str) -> String {
+    let trimmed = provider.trim();
+    if let Some(rest) = trimmed.strip_prefix("ssh:")
+        && let Some((_, inner)) = rest.split_once(':')
+        && !inner.is_empty()
+    {
+        return inner.to_owned();
+    }
+    trimmed.to_owned()
+}
+
+/// Normalizes a provider session ID for cross-source deduplication (strips `desktop:` prefix).
+pub fn normalize_session_id(session_id: &str) -> String {
+    let trimmed = session_id.trim();
+    trimmed
+        .strip_prefix("desktop:")
+        .unwrap_or(trimmed)
+        .trim()
+        .to_owned()
+}
+
+/// Computes the billing-cycle window `[start_ms, end_ms]` containing `ref_ms` in the caller's
+/// timezone (`tz_offset_minutes`, e.g. `+480` for UTC+8).
+pub fn compute_billing_cycle_window(
+    sub: &UsageSubscription,
+    ref_ms: i64,
+    tz_offset_minutes: i32,
+) -> BillingCycleWindow {
+    let offset_ms = clamp_tz_offset_ms(tz_offset_minutes);
+    let ref_day = local_day_from_utc_ms(ref_ms, offset_ms);
+    let (ref_y, ref_m, _) = civil_from_days(ref_day);
+
+    let (start_day, end_day) = match sub.billing_cycle {
+        SubscriptionBillingCycle::Monthly => {
+            let anchor_day = sub.cycle_anchor_day.clamp(1, 31);
+            let this_start = clamped_month_day(ref_y, ref_m, anchor_day);
+            if ref_day >= this_start {
+                let (ny, nm) = add_months(ref_y, ref_m, 1);
+                let next_start = clamped_month_day(ny, nm, anchor_day);
+                (this_start, next_start - 1)
+            } else {
+                let (py, pm) = add_months(ref_y, ref_m, -1);
+                let prev_start = clamped_month_day(py, pm, anchor_day);
+                (prev_start, this_start - 1)
+            }
+        }
+        SubscriptionBillingCycle::Quarterly => {
+            let anchor_date = sub.cycle_anchor_date.as_deref().and_then(parse_iso_date);
+            let base_m0 = anchor_date.map(|(_, m, _)| i64::from(m) - 1).unwrap_or(0);
+            let anchor_day = sub.cycle_anchor_day.clamp(1, 31);
+            let ref_months = ref_y * 12 + (i64::from(ref_m) - 1);
+            let k = (ref_months - base_m0).div_euclid(3);
+            let q_months = base_m0 + k * 3;
+            let qy = q_months.div_euclid(12);
+            let qm = (q_months.rem_euclid(12) + 1) as u32;
+            let cand_start = clamped_month_day(qy, qm, anchor_day);
+            if ref_day >= cand_start {
+                let (ny, nm) = add_months(qy, qm, 3);
+                let next_start = clamped_month_day(ny, nm, anchor_day);
+                (cand_start, next_start - 1)
+            } else {
+                let (py, pm) = add_months(qy, qm, -3);
+                let prev_start = clamped_month_day(py, pm, anchor_day);
+                (prev_start, cand_start - 1)
+            }
+        }
+        SubscriptionBillingCycle::Yearly => {
+            let anchor_date = sub.cycle_anchor_date.as_deref().and_then(parse_iso_date);
+            let anchor_month = anchor_date.map(|(_, m, _)| m).unwrap_or(1);
+            let anchor_day = sub.cycle_anchor_day.clamp(1, 31);
+            let this_start = clamped_month_day(ref_y, anchor_month, anchor_day);
+            if ref_day >= this_start {
+                let next_start = clamped_month_day(ref_y + 1, anchor_month, anchor_day);
+                (this_start, next_start - 1)
+            } else {
+                let prev_start = clamped_month_day(ref_y - 1, anchor_month, anchor_day);
+                (prev_start, this_start - 1)
+            }
+        }
+        SubscriptionBillingCycle::Weekly => {
+            let anchor_wd = i64::from(sub.cycle_anchor_day.clamp(1, 7));
+            let ref_wd = i64::from(weekday_from_days(ref_day));
+            let delta = (ref_wd - anchor_wd).rem_euclid(7);
+            let start = ref_day - delta;
+            (start, start + 6)
+        }
+        SubscriptionBillingCycle::CustomDays => {
+            let period = i64::from(sub.custom_cycle_days.unwrap_or(30).max(1));
+            let anchor_day_num = sub
+                .cycle_anchor_date
+                .as_deref()
+                .and_then(parse_iso_date)
+                .map(|(y, m, d)| days_from_civil(y, m, d))
+                .unwrap_or_else(|| {
+                    clamped_month_day(ref_y, ref_m, sub.cycle_anchor_day.clamp(1, 31))
+                });
+            let k = (ref_day - anchor_day_num).div_euclid(period);
+            let start = anchor_day_num + k * period;
+            (start, start + period - 1)
+        }
+    };
+
+    BillingCycleWindow {
+        start_ms: day_start_utc_ms(start_day, offset_ms),
+        end_ms: day_end_utc_ms(end_day, offset_ms),
+        start_date: format_iso_date(civil_from_days(start_day)),
+        end_date: format_iso_date(civil_from_days(end_day)),
+    }
+}
+
+/// Lists all persisted subscriptions.
+pub async fn list_subscriptions(store: &Store) -> Result<Vec<UsageSubscription>> {
+    store
+        .usage_subscriptions()
+        .list()
+        .await
+        .map_err(map_analytics_store_error)
+}
+
+/// Validates and persists a subscription plan.
+pub async fn save_subscription(
+    store: &Store,
+    subscription: UsageSubscription,
+) -> Result<UsageSubscription> {
+    store
+        .usage_subscriptions()
+        .save(subscription)
+        .await
+        .map_err(map_analytics_store_error)
+}
+
+/// Deletes a persisted subscription plan by ID.
+pub async fn delete_subscription(store: &Store, id: &str) -> Result<()> {
+    let removed = store
+        .usage_subscriptions()
+        .delete(id)
+        .await
+        .map_err(map_analytics_store_error)?;
+    if !removed {
+        return Err(BraidError::new(
+            BraidError::NOT_FOUND,
+            format!("Usage subscription '{id}' not found"),
+        ));
+    }
+    Ok(())
+}
+
+/// Builds a complete usage analytics and subscription billing-cycle report using default host paths.
+pub async fn generate_usage_analytics(
+    store: &Store,
+    query: UsageAnalyticsQuery,
+) -> Result<UsageAnalyticsReport> {
+    let roots = if query.include_external_logs {
+        ExternalLogRoots::discover()
+    } else {
+        ExternalLogRoots::default()
+    };
+    generate_usage_analytics_with_roots(store, query, roots, now_ms()).await
+}
+
+/// Builds a deterministic usage analytics report with explicit external log roots and clock.
+pub async fn generate_usage_analytics_with_roots(
+    store: &Store,
+    query: UsageAnalyticsQuery,
+    external_roots: ExternalLogRoots,
+    current_ms: i64,
+) -> Result<UsageAnalyticsReport> {
+    let snapshot = store
+        .analytics()
+        .collect_usage()
+        .await
+        .map_err(map_analytics_store_error)?;
+    let subscriptions = store
+        .usage_subscriptions()
+        .list()
+        .await
+        .map_err(map_analytics_store_error)?;
+
+    let offset_ms = clamp_tz_offset_ms(query.tz_offset_minutes);
+    let (from_ms, to_ms) = resolve_query_range(&query, current_ms, offset_ms);
+
+    // Build known session sets for cross-source deduplication.
+    let mut known_by_provider: HashSet<(String, String)> = HashSet::new();
+    for (provider, raw_sid) in &snapshot.known_sessions {
+        let norm_sid = normalize_session_id(raw_sid);
+        if norm_sid.is_empty() {
+            continue;
+        }
+        known_by_provider.insert((canonical_provider(provider), norm_sid));
+    }
+
+    let mut all_records: Vec<NormalizedRecord> = Vec::with_capacity(snapshot.turns.len());
+    for turn in snapshot.turns {
+        let timestamp_ms = turn.ended_at.unwrap_or(turn.started_at);
+        let usage = turn.usage.unwrap_or(TokenUsage {
+            input: 0,
+            output: 0,
+            cached: None,
+            reasoning: None,
+        });
+        let cached_tokens = usage.cached.unwrap_or(0);
+        let input_tokens = usage.input.max(cached_tokens);
+        all_records.push(NormalizedRecord {
+            source: "braid",
+            provider: turn.provider,
+            model: turn.model,
+            workspace_id: turn.workspace_id,
+            workspace_name: turn.workspace_name,
+            task_key: format!("braid:{}", turn.task_id),
+            timestamp_ms,
+            duration_ms: turn.duration_ms,
+            input_tokens,
+            cached_tokens,
+            output_tokens: usage.output,
+            reasoning_tokens: usage.reasoning.unwrap_or(0),
+        });
+    }
+
+    let mut external_dedup_by_source: BTreeMap<&'static str, u64> = BTreeMap::new();
+    if query.include_external_logs {
+        let known_clone = known_by_provider.clone();
+        let scan_output = tokio::task::spawn_blocking(move || {
+            let opencode =
+                scan_opencode_external(external_roots.opencode_db.as_deref(), &known_clone);
+            let codex =
+                scan_codex_external(external_roots.codex_sessions_dir.as_deref(), &known_clone);
+            let pi = scan_pi_external(external_roots.pi_sessions_dir.as_deref(), &known_clone);
+            (opencode, codex, pi)
+        })
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+
+        let (opencode, codex, pi) = scan_output;
+        for (source_key, res) in [
+            ("external:opencode", opencode),
+            ("external:codex", codex),
+            ("external:pi", pi),
+        ] {
+            external_dedup_by_source.insert(source_key, res.deduplicated_sessions);
+            all_records.extend(res.records);
+        }
+    }
+
+    // Filter records for the requested report range and optional provider/workspace filters.
+    let provider_filter = query
+        .provider_filter
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let workspace_filter = query
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let filtered: Vec<&NormalizedRecord> = all_records
+        .iter()
+        .filter(|rec| rec.timestamp_ms >= from_ms && rec.timestamp_ms <= to_ms)
+        .filter(|rec| {
+            provider_filter.is_none_or(|filter| {
+                let display = display_provider(&rec.provider, query.merge_remote_providers);
+                rec.provider == filter || display == filter
+            })
+        })
+        .filter(|rec| workspace_filter.is_none_or(|ws| rec.workspace_id == ws))
+        .collect();
+
+    let totals = aggregate_totals(filtered.iter().copied(), offset_ms);
+
+    // Provider breakdown
+    let mut by_provider_groups: BTreeMap<String, Vec<&NormalizedRecord>> = BTreeMap::new();
+    for rec in &filtered {
+        let key = display_provider(&rec.provider, query.merge_remote_providers);
+        by_provider_groups.entry(key).or_default().push(*rec);
+    }
+    let mut by_provider: Vec<UsageProviderBreakdown> = by_provider_groups
+        .into_iter()
+        .map(|(provider, group)| {
+            let group_totals = aggregate_totals(group.iter().copied(), offset_ms);
+            let models = top_models_for_records(&group);
+            UsageProviderBreakdown {
+                provider,
+                totals: group_totals,
+                models,
+            }
+        })
+        .collect();
+    by_provider.sort_by(|a, b| {
+        b.totals
+            .total_tokens
+            .cmp(&a.totals.total_tokens)
+            .then_with(|| b.totals.turn_count.cmp(&a.totals.turn_count))
+            .then_with(|| a.provider.cmp(&b.provider))
+    });
+
+    // Model breakdown
+    let mut by_model_groups: BTreeMap<(String, String), Vec<&NormalizedRecord>> = BTreeMap::new();
+    for rec in &filtered {
+        let provider_key = display_provider(&rec.provider, query.merge_remote_providers);
+        by_model_groups
+            .entry((provider_key, rec.model.clone()))
+            .or_default()
+            .push(*rec);
+    }
+    let mut by_model: Vec<UsageModelBreakdown> = by_model_groups
+        .into_iter()
+        .map(|((provider, model), group)| UsageModelBreakdown {
+            model,
+            provider,
+            totals: aggregate_totals(group.iter().copied(), offset_ms),
+        })
+        .collect();
+    by_model.sort_by(|a, b| {
+        b.totals
+            .total_tokens
+            .cmp(&a.totals.total_tokens)
+            .then_with(|| b.totals.turn_count.cmp(&a.totals.turn_count))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+
+    // Workspace breakdown
+    let mut by_workspace_groups: BTreeMap<String, (String, Vec<&NormalizedRecord>)> =
+        BTreeMap::new();
+    for rec in &filtered {
+        let entry = by_workspace_groups
+            .entry(rec.workspace_id.clone())
+            .or_insert_with(|| (rec.workspace_name.clone(), Vec::new()));
+        entry.1.push(*rec);
+    }
+    let mut by_workspace: Vec<UsageWorkspaceBreakdown> = by_workspace_groups
+        .into_iter()
+        .map(
+            |(workspace_id, (workspace_name, group))| UsageWorkspaceBreakdown {
+                workspace_id,
+                workspace_name,
+                totals: aggregate_totals(group.iter().copied(), offset_ms),
+            },
+        )
+        .collect();
+    by_workspace.sort_by(|a, b| {
+        b.totals
+            .total_tokens
+            .cmp(&a.totals.total_tokens)
+            .then_with(|| b.totals.turn_count.cmp(&a.totals.turn_count))
+            .then_with(|| a.workspace_name.cmp(&b.workspace_name))
+    });
+
+    // Daily time series in caller's local timezone
+    let daily = build_daily_series(
+        &filtered,
+        from_ms,
+        to_ms,
+        offset_ms,
+        query.merge_remote_providers,
+    );
+
+    // Data source summary
+    let sources = build_source_summaries(
+        &filtered,
+        query.include_external_logs,
+        &external_dedup_by_source,
+    );
+
+    // Per-subscription independent billing-cycle summaries
+    let ref_ms = query
+        .to_ms
+        .map(|end| end.saturating_sub(1))
+        .unwrap_or(current_ms);
+    let subscription_summaries: Vec<SubscriptionUsageSummary> = subscriptions
+        .into_iter()
+        .map(|sub| {
+            let window = compute_billing_cycle_window(&sub, ref_ms, query.tz_offset_minutes);
+            let matched: Vec<&NormalizedRecord> = all_records
+                .iter()
+                .filter(|rec| {
+                    rec.timestamp_ms >= window.start_ms && rec.timestamp_ms <= window.end_ms
+                })
+                .filter(|rec| subscription_matches_record(&sub, rec))
+                .collect();
+            let auto_totals = aggregate_totals(matched.iter().copied(), offset_ms);
+            let effective_total_tokens = auto_totals
+                .total_tokens
+                .saturating_add(sub.manual_used_tokens.unwrap_or(0));
+            let quota_used_percent =
+                compute_quota_used_percent(&sub, effective_total_tokens, auto_totals.turn_count);
+            let matched_models = top_models_for_records(&matched);
+
+            SubscriptionUsageSummary {
+                subscription: sub,
+                cycle_start_ms: window.start_ms,
+                cycle_end_ms: window.end_ms,
+                cycle_start_date: window.start_date,
+                cycle_end_date: window.end_date,
+                auto_totals,
+                effective_total_tokens,
+                quota_used_percent,
+                matched_models,
+            }
+        })
+        .collect();
+
+    Ok(UsageAnalyticsReport {
+        generated_at: current_ms,
+        from_ms,
+        to_ms,
+        tz_offset_minutes: query.tz_offset_minutes,
+        include_external_logs: query.include_external_logs,
+        merge_remote_providers: query.merge_remote_providers,
+        totals,
+        by_provider,
+        by_model,
+        by_workspace,
+        daily,
+        subscriptions: subscription_summaries,
+        sources,
+    })
+}
+
+fn map_analytics_store_error(err: StoreError) -> BraidError {
+    match err {
+        StoreError::InvalidInput(msg) => BraidError::new(BraidError::CONFLICT, msg),
+        other => map_store_error(other),
+    }
+}
+
+fn display_provider(provider: &str, merge_remote: bool) -> String {
+    if merge_remote {
+        canonical_provider(provider)
+    } else {
+        provider.to_owned()
+    }
+}
+
+fn subscription_matches_record(sub: &UsageSubscription, rec: &NormalizedRecord) -> bool {
+    let provider_ok = if sub.providers.is_empty() {
+        true
+    } else {
+        let rec_canon = canonical_provider(&rec.provider);
+        sub.providers.iter().any(|p| {
+            let p_trimmed = p.trim();
+            if p_trimmed.is_empty() {
+                return false;
+            }
+            if rec.provider == p_trimmed {
+                return true;
+            }
+            sub.include_remote && rec_canon == canonical_provider(p_trimmed)
+        })
+    };
+    if !provider_ok {
+        return false;
+    }
+
+    if sub.model_patterns.is_empty() {
+        return true;
+    }
+    let model_lower = rec.model.to_ascii_lowercase();
+    sub.model_patterns.iter().any(|pat| {
+        let needle = pat.trim().to_ascii_lowercase();
+        !needle.is_empty() && model_lower.contains(&needle)
+    })
+}
+
+fn compute_quota_used_percent(
+    sub: &UsageSubscription,
+    effective_total_tokens: u64,
+    turn_count: u64,
+) -> Option<f32> {
+    if let Some(token_quota) = sub.token_quota.filter(|&q| q > 0) {
+        let pct = (effective_total_tokens as f64 / token_quota as f64) * 100.0;
+        return Some((pct.min(999.9) * 10.0).round() as f32 / 10.0);
+    }
+    if let Some(turn_quota) = sub.turn_quota.filter(|&q| q > 0) {
+        let pct = (turn_count as f64 / turn_quota as f64) * 100.0;
+        return Some((pct.min(999.9) * 10.0).round() as f32 / 10.0);
+    }
+    sub.manual_used_percent
+}
+
+fn resolve_query_range(query: &UsageAnalyticsQuery, now_ms: i64, offset_ms: i64) -> (i64, i64) {
+    let today_day = local_day_from_utc_ms(now_ms, offset_ms);
+    let (y, m, _) = civil_from_days(today_day);
+    let default_from = day_start_utc_ms(days_from_civil(y, m, 1), offset_ms);
+    let default_to = day_end_utc_ms(today_day, offset_ms);
+
+    let from_ms = query.from_ms.unwrap_or(default_from);
+    let to_ms = query.to_ms.unwrap_or(default_to);
+    if from_ms <= to_ms {
+        (from_ms, to_ms)
+    } else {
+        (to_ms, from_ms)
+    }
+}
+
+fn aggregate_totals<'a>(
+    records: impl Iterator<Item = &'a NormalizedRecord>,
+    offset_ms: i64,
+) -> UsageTotals {
+    let mut input_tokens = 0u64;
+    let mut cached_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut reasoning_tokens = 0u64;
+    let mut turn_count = 0u64;
+    let mut total_duration_ms = 0u64;
+    let mut tasks: HashSet<&str> = HashSet::new();
+    let mut days: HashSet<i64> = HashSet::new();
+
+    for rec in records {
+        input_tokens = input_tokens.saturating_add(rec.input_tokens);
+        cached_tokens = cached_tokens.saturating_add(rec.cached_tokens);
+        output_tokens = output_tokens.saturating_add(rec.output_tokens);
+        reasoning_tokens = reasoning_tokens.saturating_add(rec.reasoning_tokens);
+        turn_count = turn_count.saturating_add(1);
+        total_duration_ms = total_duration_ms.saturating_add(rec.duration_ms);
+        tasks.insert(rec.task_key.as_str());
+        days.insert(local_day_from_utc_ms(rec.timestamp_ms, offset_ms));
+    }
+
+    UsageTotals {
+        input_tokens,
+        cached_tokens,
+        output_tokens,
+        reasoning_tokens,
+        total_tokens: input_tokens.saturating_add(output_tokens),
+        turn_count,
+        task_count: tasks.len() as u64,
+        active_days: days.len() as u32,
+        total_duration_ms,
+    }
+}
+
+fn top_models_for_records(records: &[&NormalizedRecord]) -> Vec<String> {
+    let mut by_model: HashMap<&str, u64> = HashMap::new();
+    for rec in records {
+        *by_model.entry(rec.model.as_str()).or_insert(0) += rec.total_tokens().max(1);
+    }
+    let mut ranked: Vec<(&str, u64)> = by_model.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    ranked.into_iter().map(|(m, _)| m.to_owned()).collect()
+}
+
+fn build_daily_series(
+    records: &[&NormalizedRecord],
+    from_ms: i64,
+    to_ms: i64,
+    offset_ms: i64,
+    merge_remote: bool,
+) -> Vec<UsageDailyPoint> {
+    let mut buckets: BTreeMap<i64, UsageDailyPoint> = BTreeMap::new();
+    let start_day = local_day_from_utc_ms(from_ms, offset_ms);
+    let end_day = local_day_from_utc_ms(to_ms, offset_ms);
+
+    if end_day >= start_day && (end_day - start_day) <= MAX_ZERO_FILLED_DAILY_SPAN {
+        for day in start_day..=end_day {
+            buckets.insert(
+                day,
+                UsageDailyPoint {
+                    date: format_iso_date(civil_from_days(day)),
+                    input_tokens: 0,
+                    cached_tokens: 0,
+                    output_tokens: 0,
+                    reasoning_tokens: 0,
+                    total_tokens: 0,
+                    turn_count: 0,
+                    by_provider: BTreeMap::new(),
+                },
+            );
+        }
+    }
+
+    for rec in records {
+        let day = local_day_from_utc_ms(rec.timestamp_ms, offset_ms);
+        let point = buckets.entry(day).or_insert_with(|| UsageDailyPoint {
+            date: format_iso_date(civil_from_days(day)),
+            input_tokens: 0,
+            cached_tokens: 0,
+            output_tokens: 0,
+            reasoning_tokens: 0,
+            total_tokens: 0,
+            turn_count: 0,
+            by_provider: BTreeMap::new(),
+        });
+        point.input_tokens = point.input_tokens.saturating_add(rec.input_tokens);
+        point.cached_tokens = point.cached_tokens.saturating_add(rec.cached_tokens);
+        point.output_tokens = point.output_tokens.saturating_add(rec.output_tokens);
+        point.reasoning_tokens = point.reasoning_tokens.saturating_add(rec.reasoning_tokens);
+        point.total_tokens = point.total_tokens.saturating_add(rec.total_tokens());
+        point.turn_count = point.turn_count.saturating_add(1);
+        let provider_key = display_provider(&rec.provider, merge_remote);
+        *point.by_provider.entry(provider_key).or_insert(0) += rec.total_tokens();
+    }
+
+    buckets.into_values().collect()
+}
+
+fn build_source_summaries(
+    filtered: &[&NormalizedRecord],
+    include_external_logs: bool,
+    external_dedup: &BTreeMap<&'static str, u64>,
+) -> Vec<UsageSourceSummary> {
+    let mut grouped: BTreeMap<&'static str, (u64, HashSet<&str>, u64)> = BTreeMap::new();
+    for rec in filtered {
+        let entry = grouped
+            .entry(rec.source)
+            .or_insert_with(|| (0, HashSet::new(), 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1.insert(rec.task_key.as_str());
+        entry.2 = entry.2.saturating_add(rec.total_tokens());
+    }
+
+    let mut out = Vec::new();
+    let braid_stats = grouped.remove("braid").unwrap_or((0, HashSet::new(), 0));
+    out.push(UsageSourceSummary {
+        source: "braid".into(),
+        turn_count: braid_stats.0,
+        session_count: braid_stats.1.len() as u64,
+        total_tokens: braid_stats.2,
+        deduplicated_sessions: 0,
+    });
+
+    if include_external_logs {
+        for key in ["external:opencode", "external:codex", "external:pi"] {
+            let stats = grouped.remove(key).unwrap_or((0, HashSet::new(), 0));
+            let dedup = external_dedup.get(key).copied().unwrap_or(0);
+            if stats.0 > 0 || dedup > 0 {
+                out.push(UsageSourceSummary {
+                    source: key.into(),
+                    turn_count: stats.0,
+                    session_count: stats.1.len() as u64,
+                    total_tokens: stats.2,
+                    deduplicated_sessions: dedup,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+// -----------------------------------------------------------------------------
+// Read-only External Log Scanners (OpenCode / Codex / Pi)
+// -----------------------------------------------------------------------------
+
+fn scan_opencode_external(
+    db_path: Option<&Path>,
+    known_by_provider: &HashSet<(String, String)>,
+) -> ExternalScanResult {
+    let Some(path) = db_path else {
+        return ExternalScanResult::default();
+    };
+    let rows = read_opencode_db_readonly(path);
+    process_opencode_records(rows, known_by_provider)
+}
+
+fn process_opencode_records(
+    rows: Vec<braid_store::ExternalOpenCodeRecord>,
+    known_by_provider: &HashSet<(String, String)>,
+) -> ExternalScanResult {
+    if rows.is_empty() {
+        return ExternalScanResult::default();
+    }
+
+    let mut result = ExternalScanResult::default();
+    let mut included_sessions: BTreeSet<String> = BTreeSet::new();
+    let mut deduped_sessions: BTreeSet<String> = BTreeSet::new();
+
+    for row in rows {
+        let norm_sid = normalize_session_id(&row.session_id);
+        if !norm_sid.is_empty()
+            && known_by_provider.contains(&("opencode".into(), norm_sid.clone()))
+        {
+            deduped_sessions.insert(norm_sid);
+            continue;
+        }
+        included_sessions.insert(row.session_id.clone());
+        let (workspace_id, workspace_name) =
+            external_workspace_label("opencode", row.cwd.as_deref());
+        let cached = row.usage.cached.unwrap_or(0);
+        result.records.push(NormalizedRecord {
+            source: "external:opencode",
+            provider: "opencode".into(),
+            model: row.model,
+            workspace_id,
+            workspace_name,
+            task_key: format!("ext:opencode:{}", row.session_id),
+            timestamp_ms: row.timestamp_ms,
+            duration_ms: row.duration_ms,
+            input_tokens: row.usage.input.max(cached),
+            cached_tokens: cached,
+            output_tokens: row.usage.output,
+            reasoning_tokens: row.usage.reasoning.unwrap_or(0),
+        });
+    }
+
+    result.sessions_included = included_sessions.len() as u64;
+    result.deduplicated_sessions = deduped_sessions.len() as u64;
+    result
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct CodexTokenSnapshot {
+    input: u64,
+    cached: u64,
+    output: u64,
+    reasoning: u64,
+    total: u64,
+}
+
+fn parse_codex_token_snapshot(val: &Value) -> Option<CodexTokenSnapshot> {
+    let obj = val.as_object()?;
+    let input = json_u64(obj.get("input_tokens").or_else(|| obj.get("inputTokens")));
+    let cached = json_u64(
+        obj.get("cached_input_tokens")
+            .or_else(|| obj.get("cachedInputTokens")),
+    );
+    let output = json_u64(obj.get("output_tokens").or_else(|| obj.get("outputTokens")));
+    let reasoning = json_u64(
+        obj.get("reasoning_output_tokens")
+            .or_else(|| obj.get("reasoningOutputTokens")),
+    );
+    let total = json_u64(obj.get("total_tokens").or_else(|| obj.get("totalTokens")));
+    if input == 0 && cached == 0 && output == 0 && reasoning == 0 && total == 0 {
+        return None;
+    }
+    Some(CodexTokenSnapshot {
+        input: input.max(cached),
+        cached,
+        output,
+        reasoning,
+        total,
+    })
+}
+
+fn scan_codex_external(
+    sessions_dir: Option<&Path>,
+    known_by_provider: &HashSet<(String, String)>,
+) -> ExternalScanResult {
+    let Some(root) = sessions_dir else {
+        return ExternalScanResult::default();
+    };
+    let files = collect_jsonl_files(root);
+    let mut result = ExternalScanResult::default();
+    let mut included_sessions: BTreeSet<String> = BTreeSet::new();
+    let mut deduped_sessions: BTreeSet<String> = BTreeSet::new();
+
+    for path in files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let fallback_sid = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let mut session_id: Option<String> = None;
+        let mut session_cwd: Option<String> = None;
+        let mut active_model = String::from("unknown");
+        let mut prev_total: Option<CodexTokenSnapshot> = None;
+        let mut pending: Vec<(i64, String, CodexTokenSnapshot)> = Vec::new();
+        let mut last_ts: Option<i64> = None;
+
+        for line in BufReader::new(file)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+
+            if let Some(ts) = value.get("timestamp").and_then(parse_json_timestamp_ms) {
+                last_ts = Some(ts);
+            }
+
+            let entry_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+            let payload = value.get("payload").unwrap_or(&value);
+
+            match entry_type {
+                "session_meta" => {
+                    if let Some(id) = payload
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        session_id = Some(id.to_owned());
+                    }
+                    if let Some(cwd) = payload
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        session_cwd = Some(cwd.to_owned());
+                    }
+                }
+                "turn_context" => {
+                    if let Some(model) = payload
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        active_model = model.to_owned();
+                    }
+                    if session_cwd.is_none()
+                        && let Some(cwd) = payload
+                            .get("cwd")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        session_cwd = Some(cwd.to_owned());
+                    }
+                }
+                "event_msg" => {
+                    let sub_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                    if sub_type == "token_count" {
+                        let info = payload.get("info").unwrap_or(payload);
+                        let last_usage = info
+                            .get("last_token_usage")
+                            .or_else(|| info.get("last"))
+                            .and_then(parse_codex_token_snapshot);
+                        let total_usage = info
+                            .get("total_token_usage")
+                            .or_else(|| info.get("total"))
+                            .and_then(parse_codex_token_snapshot);
+
+                        let delta = compute_codex_delta(prev_total, total_usage, last_usage);
+                        if let Some(tot) = total_usage {
+                            prev_total = Some(tot);
+                        }
+                        if let Some(step) = delta {
+                            let ts = value
+                                .get("timestamp")
+                                .and_then(parse_json_timestamp_ms)
+                                .or(last_ts)
+                                .unwrap_or_else(|| file_mtime_ms(&path));
+                            pending.push((ts, active_model.clone(), step));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let resolved_sid = session_id.unwrap_or(fallback_sid);
+        let norm_sid = normalize_session_id(&resolved_sid);
+        if !norm_sid.is_empty() && known_by_provider.contains(&("codex".into(), norm_sid.clone())) {
+            deduped_sessions.insert(norm_sid);
+            continue;
+        }
+        if pending.is_empty() {
+            continue;
+        }
+
+        included_sessions.insert(resolved_sid.clone());
+        let (workspace_id, workspace_name) =
+            external_workspace_label("codex", session_cwd.as_deref());
+        for (ts, model, step) in pending {
+            result.records.push(NormalizedRecord {
+                source: "external:codex",
+                provider: "codex".into(),
+                model,
+                workspace_id: workspace_id.clone(),
+                workspace_name: workspace_name.clone(),
+                task_key: format!("ext:codex:{resolved_sid}"),
+                timestamp_ms: ts,
+                duration_ms: 0,
+                input_tokens: step.input,
+                cached_tokens: step.cached,
+                output_tokens: step.output,
+                reasoning_tokens: step.reasoning,
+            });
+        }
+    }
+
+    result.sessions_included = included_sessions.len() as u64;
+    result.deduplicated_sessions = deduped_sessions.len() as u64;
+    result
+}
+
+fn compute_codex_delta(
+    prev_total: Option<CodexTokenSnapshot>,
+    total_usage: Option<CodexTokenSnapshot>,
+    last_usage: Option<CodexTokenSnapshot>,
+) -> Option<CodexTokenSnapshot> {
+    match (prev_total, total_usage, last_usage) {
+        // Duplicate cumulative snapshot (e.g. repeated rate-limit updates) -> skip.
+        (Some(prev), Some(curr), _) if prev == curr => None,
+        // Monotonic cumulative increase -> prefer exact delta from totals.
+        (Some(prev), Some(curr), _) if curr.input >= prev.input && curr.output >= prev.output => {
+            let input = curr.input.saturating_sub(prev.input);
+            let cached = curr.cached.saturating_sub(prev.cached);
+            let output = curr.output.saturating_sub(prev.output);
+            let reasoning = curr.reasoning.saturating_sub(prev.reasoning);
+            if input == 0 && output == 0 && cached == 0 && reasoning == 0 {
+                None
+            } else {
+                Some(CodexTokenSnapshot {
+                    input: input.max(cached),
+                    cached,
+                    output,
+                    reasoning,
+                    total: input.saturating_add(output),
+                })
+            }
+        }
+        // First snapshot or non-monotonic reset -> prefer last_usage, else total_usage.
+        (_, Some(curr), Some(last)) => Some(last).or(Some(curr)),
+        (_, Some(curr), None) => Some(curr),
+        (_, None, Some(last)) => Some(last),
+        (_, None, None) => None,
+    }
+}
+
+fn scan_pi_external(
+    sessions_dir: Option<&Path>,
+    known_by_provider: &HashSet<(String, String)>,
+) -> ExternalScanResult {
+    let Some(root) = sessions_dir else {
+        return ExternalScanResult::default();
+    };
+    let files = collect_jsonl_files(root);
+    let mut result = ExternalScanResult::default();
+    let mut included_sessions: BTreeSet<String> = BTreeSet::new();
+    let mut deduped_sessions: BTreeSet<String> = BTreeSet::new();
+
+    for path in files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let fallback_sid = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let mut session_id: Option<String> = None;
+        let mut session_cwd: Option<String> = None;
+        let mut active_model = String::from("unknown");
+        let mut pending: Vec<(i64, String, TokenUsage)> = Vec::new();
+        let mut last_ts: Option<i64> = None;
+
+        for line in BufReader::new(file)
+            .lines()
+            .map_while(std::result::Result::ok)
+        {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+
+            if let Some(ts) = value.get("timestamp").and_then(parse_json_timestamp_ms) {
+                last_ts = Some(ts);
+            }
+
+            let entry_type = value.get("type").and_then(Value::as_str).unwrap_or("");
+            match entry_type {
+                "session" => {
+                    if let Some(id) = value
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        session_id = Some(id.to_owned());
+                    }
+                    if let Some(cwd) = value
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        session_cwd = Some(cwd.to_owned());
+                    }
+                }
+                "model_change" => {
+                    if let Some(model) = value
+                        .get("modelId")
+                        .or_else(|| value.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        active_model = model.to_owned();
+                    }
+                }
+                "message" => {
+                    let msg = value.get("message").unwrap_or(&value);
+                    if let Some((ts, model, usage)) =
+                        extract_pi_assistant_usage(msg, &value, &active_model, last_ts, &path)
+                    {
+                        pending.push((ts, model, usage));
+                    }
+                }
+                _ => {
+                    if value.get("role").and_then(Value::as_str) == Some("assistant")
+                        && let Some((ts, model, usage)) = extract_pi_assistant_usage(
+                            &value,
+                            &value,
+                            &active_model,
+                            last_ts,
+                            &path,
+                        )
+                    {
+                        pending.push((ts, model, usage));
+                    }
+                }
+            }
+        }
+
+        let resolved_sid = session_id.unwrap_or(fallback_sid);
+        let norm_sid = normalize_session_id(&resolved_sid);
+        if !norm_sid.is_empty() && known_by_provider.contains(&("pi".into(), norm_sid.clone())) {
+            deduped_sessions.insert(norm_sid);
+            continue;
+        }
+        if pending.is_empty() {
+            continue;
+        }
+
+        included_sessions.insert(resolved_sid.clone());
+        let (workspace_id, workspace_name) = external_workspace_label("pi", session_cwd.as_deref());
+        for (ts, model, usage) in pending {
+            let cached = usage.cached.unwrap_or(0);
+            result.records.push(NormalizedRecord {
+                source: "external:pi",
+                provider: "pi".into(),
+                model,
+                workspace_id: workspace_id.clone(),
+                workspace_name: workspace_name.clone(),
+                task_key: format!("ext:pi:{resolved_sid}"),
+                timestamp_ms: ts,
+                duration_ms: 0,
+                input_tokens: usage.input.max(cached),
+                cached_tokens: cached,
+                output_tokens: usage.output,
+                reasoning_tokens: usage.reasoning.unwrap_or(0),
+            });
+        }
+    }
+
+    result.sessions_included = included_sessions.len() as u64;
+    result.deduplicated_sessions = deduped_sessions.len() as u64;
+    result
+}
+
+fn extract_pi_assistant_usage(
+    msg: &Value,
+    envelope: &Value,
+    active_model: &str,
+    last_ts: Option<i64>,
+    path: &Path,
+) -> Option<(i64, String, TokenUsage)> {
+    if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let usage_obj = msg.get("usage")?.as_object()?;
+    let raw_input = json_u64(usage_obj.get("input"));
+    let output = json_u64(usage_obj.get("output"));
+    let cache_read = json_u64(
+        usage_obj
+            .get("cacheRead")
+            .or_else(|| usage_obj.get("cache_read")),
+    );
+    let cache_write = json_u64(
+        usage_obj
+            .get("cacheWrite")
+            .or_else(|| usage_obj.get("cache_write")),
+    );
+    let reasoning = json_u64(usage_obj.get("reasoning"));
+    let total_input = raw_input
+        .saturating_add(cache_read)
+        .saturating_add(cache_write);
+    if total_input == 0 && output == 0 && cache_read == 0 && reasoning == 0 {
+        return None;
+    }
+
+    let model = msg
+        .get("model")
+        .and_then(|v| v.as_str().or_else(|| v.get("id").and_then(Value::as_str)))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| active_model.to_owned());
+
+    let ts = msg
+        .get("timestamp")
+        .and_then(parse_json_timestamp_ms)
+        .or_else(|| envelope.get("timestamp").and_then(parse_json_timestamp_ms))
+        .or(last_ts)
+        .unwrap_or_else(|| file_mtime_ms(path));
+
+    Some((
+        ts,
+        model,
+        TokenUsage {
+            input: total_input,
+            output,
+            cached: (cache_read > 0).then_some(cache_read),
+            reasoning: (reasoning > 0).then_some(reasoning),
+        },
+    ))
+}
+
+fn collect_jsonl_files(root: &Path) -> Vec<PathBuf> {
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn external_workspace_label(provider: &str, cwd: Option<&str>) -> (String, String) {
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        let name = Path::new(dir)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(dir);
+        (format!("external:{provider}:{dir}"), name.to_owned())
+    } else {
+        (
+            format!("external:{provider}"),
+            format!("External · {provider}"),
+        )
+    }
+}
+
+fn file_mtime_ms(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn json_u64(val: Option<&Value>) -> u64 {
+    val.and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_i64().filter(|&n| n >= 0).map(|n| n as u64))
+            .or_else(|| {
+                v.as_f64()
+                    .filter(|&f| f.is_finite() && f >= 0.0)
+                    .map(|f| f as u64)
+            })
+    })
+    .unwrap_or(0)
+}
+
+fn parse_json_timestamp_ms(val: &Value) -> Option<i64> {
+    if let Some(num) = val.as_i64() {
+        return Some(if num > 0 && num < 10_000_000_000 {
+            num.saturating_mul(1_000)
+        } else {
+            num
+        });
+    }
+    if let Some(num) = val.as_f64().filter(|f| f.is_finite()) {
+        let n = num as i64;
+        return Some(if n > 0 && n < 10_000_000_000 {
+            n.saturating_mul(1_000)
+        } else {
+            n
+        });
+    }
+    val.as_str().and_then(parse_rfc3339_ms)
+}
+
+fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    let number = |start: usize, end: usize| -> Option<i64> {
+        let digits = trimmed.get(start..end)?;
+        digits.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+        digits.parse::<i64>().ok()
+    };
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year = number(0, 4)?;
+    let month = number(5, 7)? as u32;
+    let day = number(8, 10)? as u32;
+    let hour = number(11, 13)?;
+    let minute = number(14, 16)?;
+    let second = number(17, 19)?;
+    if !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+
+    let mut zone_start = 19;
+    let mut millis = 0i64;
+    if bytes.get(zone_start) == Some(&b'.') {
+        zone_start += 1;
+        let fraction = bytes[zone_start..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if fraction == 0 {
+            return None;
+        }
+        for place in 0..fraction.min(3) {
+            millis += i64::from(bytes[zone_start + place] - b'0') * [100, 10, 1][place];
+        }
+        zone_start += fraction;
+    }
+
+    let offset_secs = match bytes.get(zone_start..)? {
+        b"Z" | b"z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let h = number(zone_start + 1, zone_start + 3)?;
+            let m = number(zone_start + 4, zone_start + 6)?;
+            if h > 23 || m > 59 {
+                return None;
+            }
+            (h * 3600 + m * 60) * if *sign == b'+' { 1 } else { -1 }
+        }
+        _ => return None,
+    };
+
+    let days = days_from_civil(year, month, day);
+    Some((days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs) * 1_000 + millis)
+}
+
+// -----------------------------------------------------------------------------
+// Calendar helpers
+// -----------------------------------------------------------------------------
+
+fn clamp_tz_offset_ms(tz_offset_minutes: i32) -> i64 {
+    i64::from(tz_offset_minutes.clamp(-840, 840)) * MS_PER_MINUTE
+}
+
+fn local_day_from_utc_ms(utc_ms: i64, offset_ms: i64) -> i64 {
+    utc_ms.saturating_add(offset_ms).div_euclid(MS_PER_DAY)
+}
+
+fn day_start_utc_ms(local_day: i64, offset_ms: i64) -> i64 {
+    local_day * MS_PER_DAY - offset_ms
+}
+
+fn day_end_utc_ms(local_day: i64, offset_ms: i64) -> i64 {
+    (local_day + 1) * MS_PER_DAY - 1 - offset_ms
+}
+
+fn is_leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 30,
+    }
+}
+
+fn clamped_month_day(year: i64, month: u32, anchor_day: u32) -> i64 {
+    let day = anchor_day.clamp(1, days_in_month(year, month));
+    days_from_civil(year, month, day)
+}
+
+fn add_months(year: i64, month: u32, delta: i64) -> (i64, u32) {
+    let total = year * 12 + (i64::from(month) - 1) + delta;
+    (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32)
+}
+
+fn parse_iso_date(raw: &str) -> Option<(i64, u32, u32)> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let y: i64 = trimmed[0..4].parse().ok()?;
+    let m: u32 = trimmed[5..7].parse().ok()?;
+    let d: u32 = trimmed[8..10].parse().ok()?;
+    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+fn format_iso_date((y, m, d): (i64, u32, u32)) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use braid_protocol::{
+        ApprovalPolicy, ContentBlock, DiffStats, StopReason, Task, TaskEvent, TaskStatus, Workspace,
+    };
+
+    fn utc_ms(y: i64, m: u32, d: u32, h: i64, min: i64, sec: i64) -> i64 {
+        (days_from_civil(y, m, d) * 86_400 + h * 3600 + min * 60 + sec) * 1_000
+    }
+
+    fn base_sub(cycle: SubscriptionBillingCycle, anchor_day: u32) -> UsageSubscription {
+        UsageSubscription {
+            id: "sub-test".into(),
+            name: "Test Sub".into(),
+            providers: vec![],
+            include_remote: true,
+            model_patterns: vec![],
+            billing_cycle: cycle,
+            cycle_anchor_day: anchor_day,
+            custom_cycle_days: None,
+            cycle_anchor_date: None,
+            fee_amount: Some(20.0),
+            currency: "USD".into(),
+            token_quota: None,
+            turn_quota: None,
+            manual_used_percent: None,
+            manual_used_tokens: None,
+            manual_note: None,
+            manual_updated_at: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn billing_cycle_monthly_handles_anchor_and_february_clamping_and_timezone() {
+        // UTC+8 (+480): 2026-12-09 18:00 UTC is 2026-12-10 02:00 local -> cycle 2026-11-15..2026-12-14
+        let sub = base_sub(SubscriptionBillingCycle::Monthly, 15);
+        let win = compute_billing_cycle_window(&sub, utc_ms(2026, 12, 9, 18, 0, 0), 480);
+        assert_eq!(win.start_date, "2026-11-15");
+        assert_eq!(win.end_date, "2026-12-14");
+        assert_eq!(win.start_ms, utc_ms(2026, 11, 14, 16, 0, 0));
+        assert_eq!(win.end_ms, utc_ms(2026, 12, 14, 16, 0, 0) - 1);
+
+        // Anchor 31 in non-leap February 2026 clamps to Feb 28
+        let sub31 = base_sub(SubscriptionBillingCycle::Monthly, 31);
+        let feb_mid = compute_billing_cycle_window(&sub31, utc_ms(2026, 2, 20, 12, 0, 0), 0);
+        assert_eq!(feb_mid.start_date, "2026-01-31");
+        assert_eq!(feb_mid.end_date, "2026-02-27");
+
+        let feb_end = compute_billing_cycle_window(&sub31, utc_ms(2026, 2, 28, 12, 0, 0), 0);
+        assert_eq!(feb_end.start_date, "2026-02-28");
+        assert_eq!(feb_end.end_date, "2026-03-30");
+
+        // Leap year 2024 clamps anchor 31 to Feb 29
+        let leap_mid = compute_billing_cycle_window(&sub31, utc_ms(2024, 2, 28, 12, 0, 0), 0);
+        assert_eq!(leap_mid.start_date, "2024-01-31");
+        assert_eq!(leap_mid.end_date, "2024-02-28");
+        let leap_end = compute_billing_cycle_window(&sub31, utc_ms(2024, 2, 29, 12, 0, 0), 0);
+        assert_eq!(leap_end.start_date, "2024-02-29");
+        assert_eq!(leap_end.end_date, "2024-03-30");
+    }
+
+    #[test]
+    fn billing_cycle_quarterly_yearly_weekly_and_custom_days() {
+        // Quarterly anchored on day 15 (Jan/Apr/Jul/Oct)
+        let q = base_sub(SubscriptionBillingCycle::Quarterly, 15);
+        let q_win = compute_billing_cycle_window(&q, utc_ms(2026, 4, 10, 0, 0, 0), 0);
+        assert_eq!(q_win.start_date, "2026-01-15");
+        assert_eq!(q_win.end_date, "2026-04-14");
+
+        // Yearly anchored on 2025-06-10
+        let mut y = base_sub(SubscriptionBillingCycle::Yearly, 10);
+        y.cycle_anchor_date = Some("2025-06-10".into());
+        let y_win = compute_billing_cycle_window(&y, utc_ms(2026, 6, 9, 12, 0, 0), 0);
+        assert_eq!(y_win.start_date, "2025-06-10");
+        assert_eq!(y_win.end_date, "2026-06-09");
+        let y_next = compute_billing_cycle_window(&y, utc_ms(2026, 6, 10, 0, 0, 0), 0);
+        assert_eq!(y_next.start_date, "2026-06-10");
+        assert_eq!(y_next.end_date, "2027-06-09");
+
+        // Weekly anchored on Wednesday (3): 2026-12-07 is Monday -> previous cycle started 2026-12-02
+        let w = base_sub(SubscriptionBillingCycle::Weekly, 3);
+        let w_win = compute_billing_cycle_window(&w, utc_ms(2026, 12, 7, 12, 0, 0), 0);
+        assert_eq!(w_win.start_date, "2026-12-02");
+        assert_eq!(w_win.end_date, "2026-12-08");
+
+        // Custom 14 days anchored on 2026-11-01
+        let mut c = base_sub(SubscriptionBillingCycle::CustomDays, 1);
+        c.custom_cycle_days = Some(14);
+        c.cycle_anchor_date = Some("2026-11-01".into());
+        let c_win = compute_billing_cycle_window(&c, utc_ms(2026, 11, 20, 12, 0, 0), 0);
+        assert_eq!(c_win.start_date, "2026-11-15");
+        assert_eq!(c_win.end_date, "2026-11-28");
+    }
+
+    #[tokio::test]
+    async fn full_report_aggregates_braid_and_deduplicates_external_logs_and_remote_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path().join("braid-data")).await.unwrap();
+
+        // Seed workspaces and tasks in Braid SQLite.
+        let ws = Workspace {
+            id: "ws-main".into(),
+            name: "Braid".into(),
+            path: "/repo/braid".into(),
+            ssh_host_id: None,
+            is_git: true,
+            default_provider: Some("agy".into()),
+            pinned: false,
+            archived: false,
+            created_at: utc_ms(2026, 11, 1, 0, 0, 0),
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+        };
+        store.workspaces().insert(&ws).await.unwrap();
+
+        let make_task = |id: &str, provider: &str, model: &str, sid: Option<&str>| Task {
+            id: id.into(),
+            workspace_id: "ws-main".into(),
+            title: id.into(),
+            provider: provider.into(),
+            model: Some(model.into()),
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: false,
+            cwd: "/repo/braid".into(),
+            worktree: None,
+            provider_session_id: sid.map(str::to_owned),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: utc_ms(2026, 11, 15, 8, 0, 0),
+            updated_at: utc_ms(2026, 11, 15, 8, 0, 0),
+            last_event_seq: 0,
+            parent: None,
+        };
+
+        // 1) Local agy task with desktop: prefix session id
+        store
+            .tasks()
+            .insert(&make_task(
+                "task-agy-local",
+                "agy",
+                "gemini-3-pro",
+                Some("desktop:agy-sess-1"),
+            ))
+            .await
+            .unwrap();
+        // 2) SSH remote agy task -> merges into agy when merge_remote_providers = true
+        store
+            .tasks()
+            .insert(&make_task(
+                "task-agy-ssh",
+                "ssh:devbox:agy",
+                "gemini-3-pro",
+                Some("agy-remote-1"),
+            ))
+            .await
+            .unwrap();
+        // 3) Codex task whose session id overlaps with external Codex JSONL (must deduplicate!)
+        store
+            .tasks()
+            .insert(&make_task(
+                "task-codex-known",
+                "codex",
+                "gpt-5.3-codex",
+                Some("desktop:codex-dup-1"),
+            ))
+            .await
+            .unwrap();
+        // 4) Pi task whose session id overlaps with external Pi JSONL (must deduplicate!)
+        store
+            .tasks()
+            .insert(&make_task(
+                "task-pi-known",
+                "pi",
+                "claude-sonnet-4-6",
+                Some("pi-dup-1"),
+            ))
+            .await
+            .unwrap();
+
+        let add_turn = |task_id: &'static str,
+                        turn_id: &'static str,
+                        ts: i64,
+                        input: u64,
+                        output: u64,
+                        cached: u64| {
+            let store = store.clone();
+            async move {
+                store.turns().insert(task_id, turn_id, ts).await.unwrap();
+                store
+                    .turns()
+                    .finish(
+                        turn_id,
+                        ts + 2_000,
+                        StopReason::EndTurn,
+                        Some(TokenUsage {
+                            input,
+                            output,
+                            cached: Some(cached),
+                            reasoning: None,
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                store
+                    .events()
+                    .append(
+                        task_id,
+                        vec![
+                            (
+                                Some(turn_id.into()),
+                                TaskEvent::TurnStarted {
+                                    turn_id: turn_id.into(),
+                                    content: vec![ContentBlock::Text {
+                                        text: "prompt".into(),
+                                    }],
+                                },
+                                ts,
+                            ),
+                            (
+                                Some(turn_id.into()),
+                                TaskEvent::TurnCompleted {
+                                    turn_id: turn_id.into(),
+                                    stop_reason: StopReason::EndTurn,
+                                    usage: Some(TokenUsage {
+                                        input,
+                                        output,
+                                        cached: Some(cached),
+                                        reasoning: None,
+                                    }),
+                                    duration_ms: 2_000,
+                                },
+                                ts + 2_000,
+                            ),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+        };
+
+        // Turn on Nov 20 (inside Nov 15..Dec 14 subscription cycle AND inside Dec query? Wait: put inside Nov 20 and Dec 5!)
+        add_turn(
+            "task-agy-local",
+            "t1",
+            utc_ms(2026, 11, 20, 10, 0, 0),
+            10_000,
+            1_000,
+            5_000,
+        )
+        .await;
+        add_turn(
+            "task-agy-ssh",
+            "t2",
+            utc_ms(2026, 12, 2, 10, 0, 0),
+            20_000,
+            2_000,
+            10_000,
+        )
+        .await;
+        add_turn(
+            "task-codex-known",
+            "t3",
+            utc_ms(2026, 12, 3, 10, 0, 0),
+            8_000,
+            500,
+            4_000,
+        )
+        .await;
+        add_turn(
+            "task-pi-known",
+            "t4",
+            utc_ms(2026, 12, 4, 10, 0, 0),
+            6_000,
+            600,
+            2_000,
+        )
+        .await;
+
+        // Build external fixtures inside tempdir (zero home directory access!)
+        // A) External OpenCode SQLite: 1 fresh session (Wait: also insert a known opencode task to test OpenCode dedup!)
+        store
+            .tasks()
+            .insert(&make_task(
+                "task-oc-known",
+                "opencode",
+                "claude-sonnet-4-5",
+                Some("oc-dup-1"),
+            ))
+            .await
+            .unwrap();
+        let oc_dir = dir.path().join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let oc_db = oc_dir.join("opencode.db");
+        // Write OpenCode sqlite via braid-store? We can't import rusqlite in braid-core,
+        // so test OpenCode SQLite scanning via a tiny malformed file (degrades safely) plus
+        // Codex + Pi JSONL scanning here (OpenCode SQLite read-only parsing is unit-tested in braid-store!).
+        fs::write(&oc_db, b"not-a-valid-sqlite-file").unwrap();
+
+        // B) External Codex JSONL: 1 duplicate session (codex-dup-1, matching desktop:codex-dup-1) + 1 fresh session (codex-ext-1) with duplicate rate-limit line & incremental totals
+        let codex_dir = dir.path().join("codex-sessions").join("2026").join("12");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("dup.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-12-03T10:00:00Z","type":"session_meta","payload":{"id":"codex-dup-1","cwd":"/repo/braid"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-03T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":99999,"output_tokens":9999}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("fresh.jsonl"),
+            concat!(
+                "corrupted-json-line-must-be-ignored\n",
+                r#"{"timestamp":"2026-12-05T09:00:00Z","type":"session_meta","payload":{"id":"codex-ext-1","cwd":"/repo/side"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-05T09:00:05Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-05T09:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50}}}}"#,
+                "\n",
+                // Exact duplicate snapshot must NOT be double counted!
+                r#"{"timestamp":"2026-12-05T09:01:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50}}}}"#,
+                "\n",
+                // Second step: delta is input=3000, cached=1000, output=200, reasoning=25
+                r#"{"timestamp":"2026-12-05T09:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":8000,"cached_input_tokens":3000,"output_tokens":600,"reasoning_output_tokens":75}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        // C) External Pi JSONL: 1 duplicate (pi-dup-1) + 1 fresh (pi-ext-1)
+        let pi_dir = dir.path().join("pi-sessions");
+        fs::create_dir_all(&pi_dir).unwrap();
+        fs::write(
+            pi_dir.join("dup.jsonl"),
+            concat!(
+                r#"{"type":"session","id":"pi-dup-1","timestamp":"2026-12-04T10:00:00Z","cwd":"/repo/braid"}"#,
+                "\n",
+                r#"{"type":"message","timestamp":"2026-12-04T10:01:00Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":7777,"output":777}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            pi_dir.join("fresh.jsonl"),
+            concat!(
+                r#"{"type":"session","id":"pi-ext-1","timestamp":"2026-12-06T08:00:00Z","cwd":"/repo/pi-proj"}"#,
+                "\n",
+                r#"{"type":"model_change","modelId":"claude-opus-4-6"}"#,
+                "\n",
+                r#"{"type":"message","timestamp":"2026-12-06T08:05:00Z","message":{"role":"assistant","usage":{"input":1000,"cacheRead":2000,"cacheWrite":500,"output":300,"reasoning":80}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        // Save a subscription billed on the 15th covering agy (with include_remote=true)
+        let mut agy_sub = base_sub(SubscriptionBillingCycle::Monthly, 15);
+        agy_sub.id = "sub-agy".into();
+        agy_sub.name = "Google AI Ultra".into();
+        agy_sub.providers = vec!["agy".into()];
+        agy_sub.token_quota = Some(100_000);
+        agy_sub.manual_used_tokens = Some(7_000);
+        save_subscription(&store, agy_sub).await.unwrap();
+
+        let roots = ExternalLogRoots {
+            opencode_db: Some(oc_db),
+            codex_sessions_dir: Some(dir.path().join("codex-sessions")),
+            pi_sessions_dir: Some(pi_dir),
+        };
+
+        // Query December 1 .. December 10, 2026 (UTC).
+        // Notice task-agy-local was on Nov 20: OUTSIDE December query window, but INSIDE sub-agy's Nov 15..Dec 14 billing cycle!
+        let query = UsageAnalyticsQuery {
+            from_ms: Some(utc_ms(2026, 12, 1, 0, 0, 0)),
+            to_ms: Some(utc_ms(2026, 12, 10, 23, 59, 59) + 999),
+            tz_offset_minutes: 0,
+            include_external_logs: true,
+            merge_remote_providers: true,
+            provider_filter: None,
+            workspace_id: None,
+        };
+        let report = generate_usage_analytics_with_roots(
+            &store,
+            query.clone(),
+            roots.clone(),
+            utc_ms(2026, 12, 10, 12, 0, 0),
+        )
+        .await
+        .unwrap();
+
+        // December query records:
+        // - Braid: agy-ssh (20k+2k=22k), codex-known (8k+500=8.5k), pi-known (6k+600=6.6k) => 37,100 tokens, 3 turns
+        // - External Codex (fresh only, dup skipped): (5000+400) + (3000+200) = 8,600 tokens, 2 turns, 1 deduped session
+        // - External Pi (fresh only, dup skipped): (1000+2000+500)+300 = 3,800 tokens, 1 turn, 1 deduped session
+        assert_eq!(report.totals.turn_count, 6);
+        assert_eq!(report.totals.total_tokens, 37_100 + 8_600 + 3_800);
+        assert_eq!(report.daily.len(), 10);
+
+        // Merged providers: ssh:devbox:agy must appear as "agy"
+        let agy_row = report
+            .by_provider
+            .iter()
+            .find(|p| p.provider == "agy")
+            .unwrap();
+        assert_eq!(agy_row.totals.total_tokens, 22_000);
+
+        // Sources report exact deduplication counts
+        let codex_src = report
+            .sources
+            .iter()
+            .find(|s| s.source == "external:codex")
+            .unwrap();
+        assert_eq!(codex_src.turn_count, 2);
+        assert_eq!(codex_src.total_tokens, 8_600);
+        assert_eq!(codex_src.deduplicated_sessions, 1);
+
+        let pi_src = report
+            .sources
+            .iter()
+            .find(|s| s.source == "external:pi")
+            .unwrap();
+        assert_eq!(pi_src.turn_count, 1);
+        assert_eq!(pi_src.total_tokens, 3_800);
+        assert_eq!(pi_src.deduplicated_sessions, 1);
+
+        // Subscription independent cycle (Nov 15..Dec 14) MUST include BOTH Nov 20 local agy (11k) AND Dec 2 ssh agy (22k) = 33k auto + 7k manual = 40k effective (40.0%)!
+        assert_eq!(report.subscriptions.len(), 1);
+        let sub_sum = &report.subscriptions[0];
+        assert_eq!(sub_sum.cycle_start_date, "2026-11-15");
+        assert_eq!(sub_sum.cycle_end_date, "2026-12-14");
+        assert_eq!(sub_sum.auto_totals.total_tokens, 33_000);
+        assert_eq!(sub_sum.effective_total_tokens, 40_000);
+        assert_eq!(sub_sum.quota_used_percent, Some(40.0));
+
+        // When merge_remote_providers = false, ssh:devbox:agy stays separate in by_provider!
+        let unmerged = generate_usage_analytics_with_roots(
+            &store,
+            UsageAnalyticsQuery {
+                merge_remote_providers: false,
+                ..query
+            },
+            roots,
+            utc_ms(2026, 12, 10, 12, 0, 0),
+        )
+        .await
+        .unwrap();
+        assert!(
+            unmerged
+                .by_provider
+                .iter()
+                .any(|p| p.provider == "ssh:devbox:agy")
+        );
+    }
+
+    #[test]
+    fn opencode_records_deduplicate_against_known_braid_sessions_with_desktop_prefix() {
+        let mut known = HashSet::new();
+        known.insert((
+            "opencode".into(),
+            normalize_session_id("desktop:oc-known-1"),
+        ));
+
+        let rows = vec![
+            braid_store::ExternalOpenCodeRecord {
+                session_id: "oc-known-1".into(),
+                timestamp_ms: utc_ms(2026, 12, 2, 10, 0, 0),
+                model: "claude-sonnet-4-5".into(),
+                usage: TokenUsage {
+                    input: 9_000,
+                    output: 900,
+                    cached: Some(3_000),
+                    reasoning: None,
+                },
+                duration_ms: 1_500,
+                cwd: Some("/repo/dup".into()),
+            },
+            braid_store::ExternalOpenCodeRecord {
+                session_id: "oc-ext-2".into(),
+                timestamp_ms: utc_ms(2026, 12, 3, 11, 0, 0),
+                model: "deepseek-r1".into(),
+                usage: TokenUsage {
+                    input: 4_000,
+                    output: 600,
+                    cached: Some(1_000),
+                    reasoning: Some(250),
+                },
+                duration_ms: 2_000,
+                cwd: Some("/repo/opencode-side".into()),
+            },
+        ];
+
+        let res = process_opencode_records(rows, &known);
+        assert_eq!(res.deduplicated_sessions, 1);
+        assert_eq!(res.sessions_included, 1);
+        assert_eq!(res.records.len(), 1);
+        assert_eq!(res.records[0].model, "deepseek-r1");
+        assert_eq!(res.records[0].workspace_name, "opencode-side");
+        assert_eq!(res.records[0].total_tokens(), 4_600);
+    }
+}

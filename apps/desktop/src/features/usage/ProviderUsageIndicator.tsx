@@ -1,5 +1,5 @@
 import type { ProviderInfo, ProviderUsage } from "@braid/protocol-ts";
-import { Gauge, RefreshCw } from "lucide-react";
+import { BarChart3, Gauge, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
+import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import {
   canQueryUsage,
@@ -19,6 +20,7 @@ import {
   useManualProviderUsageRefresh,
 } from "./useProviderUsageRefresh";
 import "./usage.css";
+import "./usage-dashboard.css";
 
 const LOCAL_TAB_KEY = "local";
 
@@ -506,6 +508,20 @@ export function AccountQuotaRing() {
             ))}
           </div>
         )}
+
+        <div className="account-quota-footer">
+          <button
+            type="button"
+            className="account-quota-dashboard-btn"
+            onClick={() => {
+              setOpen(false);
+              useUiStore.getState().openUsage();
+            }}
+          >
+            <BarChart3 size={13} aria-hidden="true" />
+            <span>{tr("usage.quota.openDashboard")}</span>
+          </button>
+        </div>
       </Popover.Content>
     </Popover.Root>
   );
