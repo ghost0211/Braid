@@ -1,0 +1,29 @@
+# Gradle caches & local configuration
+.gradle/
+build/
+app/build/
+local.properties
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Android build outputs & signing artifacts
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+captures/
+.cxx/
+.externalNativeBuild/
+.navigation/
+
+# OS & profiling files
+.DS_Store
+Thumbs.db
+*.hprof
