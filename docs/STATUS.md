@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）、`v0.2.0-W1`（**WP-75 多 Agent 并排对比模式**）以及 `v0.2.0-W2`（**WP-76 高频工作流与 Pi todolist 计划联动**、**WP-77 通用自定义 ACP Provider**）均已合入 `main` 并通过全量回归。当前两路并行收口 **`v0.2.0-W3`：WP-78（中英文双语界面与无障碍完善）** 与 **WP-79（产品级 GitHub README 与真实展示截图）**；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+M1、M2（WP-30 ~ WP-35）、M2.5（WP-36 ~ WP-39）、M2.6 W6-A/B/C（WP-44 ~ WP-49、WP-53）、W6-D / W6-E（WP-54 ~ WP-62，已发布 `v0.1.0-alpha.4`）、M3-A（WP-63、WP-64、WP-65，已发布 `v0.1.0-alpha.5`）、M3-B（WP-41、WP-42、WP-43）、M3-C（WP-66、WP-67，已发布 `v0.1.0-alpha.6`）、M4 / W7（WP-51、WP-68，已发布正式版 `v0.1.0`）、`v0.1.1`（WP-69、WP-70，已发布正式版 `v0.1.1`）、`v0.1.2`（WP-71、WP-72，已发布正式版 `v0.1.2`）、`v0.1.3`（WP-73、WP-74，已发布正式版 `v0.1.3`）以及 **`v0.2.0` 全部工作包（WP-75 多 Agent 并排对比、WP-76 高频工作流与 Pi todolist 计划联动、WP-77 通用自定义 ACP Provider、WP-78 中英文双语与无障碍及滚动回弹修复、WP-79 产品级双语 README 与展示截图）**均已合入 `main` 并通过全量回归，具备发布 `v0.2.0` 正式版条件；WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -78,8 +78,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-75 | 多 Agent 并排对比模式（Arena / Compare） | v0.2.0-W1 | 已合并 | wp/75-multi-agent-compare | 兼容契约 v1.17 + 迁移 0008：2~4 候选同基线独立 worktree 并行对比、多列实时对话/Diff 切换、同步追问与合并优先安全采纳/落选清理，5 张 Edge 验收图与 main 全量检查通过 |
 | WP-76 | 高频工作流、PRD 遗留效率项收口与 Pi todolist 计划联动 | v0.2.0-W2 | 已合并 | wp/76-workflow-efficiency-and-pi-plan | 兼容契约 v1.18（零迁移）：项目级默认配置（FR-WS-04）、输入框上下键历史（FR-CMP-07）、快捷键自定义录制（FR-SET-03）、非 Git 目录改动降级（FR-DIF-06）、自定义 worktree 根目录持久化、Pi 扩展 todolist/计划类工具自动映射为 PlanUpdated，4 张 Edge 验收图与 main 全量检查通过 |
 | WP-77 | 通用自定义 ACP Provider（FR-PRV-06） | v0.2.0-W2 | 已合并 | wp/77-generic-acp-provider | 兼容契约 v1.19（零迁移）：基于 `braid-acp` 实现 `GenericAcpFlavor` 动态注册为 `acp:<id>`、`settings` 独立 key 持久化、热重载与活跃任务删除保护、设置页「自定义 ACP Agent」区块及「文件」菜单去冗余「设置」，4 张 Edge 验收图与 main 全量检查通过 |
-| WP-78 | 中英文双语界面（i18n）与无障碍完善（a11y） | v0.2.0-W3 | 进行中 | wp/78-i18n-and-a11y | 对应 PRD FR-SET-07 与 03-ui-design §9（WP-52 非 macOS 收口），零契约变更、零迁移、零新增依赖：自研强类型 `src/i18n/`、中英文实时切换、未翻译硬编码静态扫描门禁、全量图标按钮 ARIA/焦点环/WCAG AA 对比度核验 |
-| WP-79 | 产品级 GitHub README 与真实界面展示配图 | v0.2.0-W3 | 进行中 | wp/79-product-readme | 与 WP-78 零冲突并行：新增根目录双语产品主页 `README.md` / `README.en.md`、7 张 `1440×900` 统一规格实机产品截图（`docs/assets/readme/`）并整理 `docs/README.md` 内部索引 |
+| WP-78 | 中英文双语界面（i18n）与无障碍完善（a11y） | v0.2.0-W3 | 已合并 | wp/78-i18n-and-a11y | 零契约变更、零迁移、零新增依赖：660+ 词条强类型 `src/i18n/`、中英文实时切换、未翻译硬编码静态扫描门禁、全量图标按钮 ARIA/焦点环/WCAG AA 对比度实测全部 ≥ 4.5:1、附带 `ConversationView` 小幅上滚回弹修复及回归单测，6 张英文态 Edge 截图与 main 全量检查通过 |
+| WP-79 | 产品级 GitHub README 与真实界面展示配图 | v0.2.0-W3 | 已合并 | wp/79-product-readme | 零业务代码改动：新增根目录双语产品主页 `README.md` / `README.en.md`（深浅主题自适应 Hero）、7 张 `1440×900` 统一规格实机展示截图（`docs/assets/readme/`）并整理 `docs/README.md` 内部索引 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
