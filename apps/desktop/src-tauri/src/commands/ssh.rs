@@ -99,6 +99,18 @@ pub(super) async fn ssh_list_dir(
 }
 
 #[tauri::command]
+pub(super) async fn ssh_create_dir(
+    state: State<'_, Arc<AppState>>,
+    ssh_host_id: String,
+    remote_path: String,
+) -> Result<String> {
+    state
+        .core()
+        .ssh_create_dir(&ssh_host_id, &remote_path)
+        .await
+}
+
+#[tauri::command]
 pub(super) async fn workspace_add_remote(
     state: State<'_, Arc<AppState>>,
     ssh_host_id: String,

@@ -99,6 +99,7 @@ export interface BraidApi {
     sshHostId: string,
     remotePath?: string | null,
   ): Promise<RemoteDirEntry[]>;
+  sshCreateDir(sshHostId: string, remotePath: string): Promise<string>;
 
   workspaceAddRemote(
     sshHostId: string,

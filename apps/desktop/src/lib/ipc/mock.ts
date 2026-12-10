@@ -755,6 +755,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     seed.providers.map((provider) => [provider.id, structuredClone(provider)]),
   );
   const sshHosts = new Map<string, SshHostConfig>();
+  const remoteDirsByHost = new Map<string, Set<string>>();
   const workspaces = new Map<WorkspaceId, Workspace>(
     seed.workspaces.map((ws) => [ws.id, ws]),
   );
@@ -1499,6 +1500,80 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     );
   }
 
+  function addRemoteDirWithAncestors(dirs: Set<string>, target: string) {
+    dirs.add("/");
+    const parts = target.split("/").filter(Boolean);
+    let current = "";
+    for (const part of parts) {
+      current += `/${part}`;
+      dirs.add(current);
+    }
+  }
+
+  function hostRemoteDirs(sshHostId: string): Set<string> {
+    let dirs = remoteDirsByHost.get(sshHostId);
+    if (!dirs) {
+      dirs = new Set<string>();
+      for (const preset of [
+        "/home/dev/projects/api-service",
+        "/home/dev/projects/braid-demo/docs",
+        "/home/dev/projects/braid-demo/src",
+        "/home/dev/projects/工具 箱",
+        "/home/dev/workspace",
+        "/opt",
+        "/tmp",
+        "/var",
+      ]) {
+        addRemoteDirWithAncestors(dirs, preset);
+      }
+      const host = sshHosts.get(sshHostId);
+      if (host?.defaultRemoteRoot) {
+        addRemoteDirWithAncestors(dirs, remotePath(host.defaultRemoteRoot));
+      }
+      remoteDirsByHost.set(sshHostId, dirs);
+    }
+    for (const ws of workspaces.values()) {
+      if (ws.sshHostId === sshHostId) {
+        addRemoteDirWithAncestors(dirs, remotePath(ws.path));
+      }
+    }
+    return dirs;
+  }
+
+  function validateCreateRemoteDir(path: string): string {
+    if (
+      !path.startsWith("/") ||
+      path.includes("\0") ||
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control characters in POSIX paths
+      /[\x00-\x1f\x7f]/.test(path)
+    ) {
+      throw makeError(
+        "invalid_path",
+        "远端目录须为合法的 POSIX 绝对路径，不能包含 .. 或控制字符。",
+      );
+    }
+    const rawParts = path.split("/").filter((part) => part.length > 0);
+    if (rawParts.length === 0) {
+      throw makeError("invalid_path", "不能将根目录 / 作为新建目录。");
+    }
+    for (const part of rawParts) {
+      if (part === "." || part === "..") {
+        throw makeError(
+          "invalid_path",
+          "远端目录须为合法的 POSIX 绝对路径，不能包含 . 或 ..。",
+        );
+      }
+      const lower = part.toLowerCase();
+      if (lower === ".ssh" || lower === ".git") {
+        throw makeError(
+          "invalid_path",
+          "不能在受保护目录（.ssh / .git）内创建远端目录。",
+        );
+      }
+    }
+    return `/${rawParts.join("/")}`;
+  }
+
   function validateSshHost(host: SshHostConfig) {
     const inputs = [
       host.host,
@@ -1779,13 +1854,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     sshListDir: async (sshHostId, path) => {
       const host = requireSshHost(sshHostId);
       const parent = remotePath(path ?? host.defaultRemoteRoot ?? "/home/dev");
-      const children: Record<string, string[]> = {
-        "/": ["home", "opt", "tmp", "var"],
-        "/home": ["dev"],
-        "/home/dev": ["projects", "workspace"],
-        "/home/dev/projects": ["api-service", "braid-demo", "工具 箱"],
-        "/home/dev/projects/braid-demo": ["docs", "src"],
-      };
+      const knownDirs = hostRemoteDirs(sshHostId);
       const task = [...tasks.values()].find(
         (task) => task.cwd === parent || parent.startsWith(`${task.cwd}/`),
       );
@@ -1797,9 +1866,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
               (parent === ws.path || parent.startsWith(`${ws.path}/`)),
           );
       const root = task?.cwd ?? workspace?.path;
-      const dirs = new Map<string, boolean>(
-        (children[parent] ?? []).map((name) => [name, true]),
-      );
+      const dirs = new Map<string, boolean>();
+      const parentPrefix = parent === "/" ? "/" : `${parent}/`;
+      for (const dir of knownDirs) {
+        if (dir === parent || !dir.startsWith(parentPrefix)) continue;
+        const rest = dir.slice(parentPrefix.length);
+        if (rest && !rest.includes("/")) {
+          dirs.set(rest, true);
+        }
+      }
       if (workspace && root) {
         const prefix =
           parent === root ? "" : `${parent.slice(root.length + 1)}/`;
@@ -1809,11 +1884,41 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           if (name) dirs.set(name, rest.length > 0);
         }
       }
-      return [...dirs].map(([name, isDir]) => ({
-        name,
-        path: `${parent.replace(/\/$/, "")}/${name}`,
-        isDir,
-      }));
+      return [...dirs]
+        .map(([name, isDir]) => ({
+          name,
+          path: `${parent.replace(/\/$/, "")}/${name}`,
+          isDir,
+        }))
+        .sort((a, b) =>
+          a.isDir !== b.isDir
+            ? Number(b.isDir) - Number(a.isDir)
+            : a.name.localeCompare(b.name),
+        );
+    },
+    sshCreateDir: async (sshHostId, path) => {
+      requireSshHost(sshHostId);
+      const normalized = validateCreateRemoteDir(path);
+      const knownDirs = hostRemoteDirs(sshHostId);
+      if (knownDirs.has(normalized)) {
+        throw makeError("invalid_path", "该远端目录已存在。");
+      }
+      for (const ws of workspaces.values()) {
+        if (ws.sshHostId !== sshHostId) continue;
+        const wsRoot = remotePath(ws.path);
+        const prefix = wsRoot === "/" ? "/" : `${wsRoot}/`;
+        if (!normalized.startsWith(prefix)) continue;
+        const relative = normalized.slice(prefix.length);
+        const files = workspaceFiles.get(ws.id) ?? [];
+        if (files.includes(relative)) {
+          throw makeError(
+            "invalid_path",
+            "该路径已存在同名文件，无法创建目录。",
+          );
+        }
+      }
+      addRemoteDirWithAncestors(knownDirs, normalized);
+      return normalized;
     },
     workspaceAddRemote: async (sshHostId, path, name) => {
       const host = requireSshHost(sshHostId);

@@ -581,6 +581,57 @@ async fn scenario(root: &Path) {
         ["readme.txt"]
     );
 
+    // WP-81: remote directory creation via ssh_create_dir + immediate workspace binding
+    let new_dir_local = root.join("新建项目").join("子目录 ' wp81");
+    let new_dir_remote = posix(&new_dir_local);
+    let created = core
+        .ssh_create_dir("wp46", &format!("{new_dir_remote}/"))
+        .await
+        .unwrap();
+    assert_eq!(created, new_dir_remote);
+    assert!(new_dir_local.is_dir());
+    let parent_entries = core
+        .ssh_list_dir("wp46", Some(&posix(&root.join("新建项目"))))
+        .await
+        .unwrap();
+    assert!(
+        parent_entries
+            .iter()
+            .any(|entry| entry.path == created && entry.is_dir)
+    );
+    assert!(
+        core.ssh_create_dir("wp46", &created)
+            .await
+            .unwrap_err()
+            .message
+            .contains("已存在")
+    );
+    assert!(
+        core.ssh_create_dir("wp46", &posix(&plain.join("readme.txt")))
+            .await
+            .unwrap_err()
+            .message
+            .contains("同名文件")
+    );
+    for invalid in [
+        "relative/dir",
+        "/",
+        &format!("{}/../escape", posix(root)),
+        &format!("{}/.ssh/keys", posix(root)),
+        &format!("{}/.git/hooks", posix(root)),
+    ] {
+        assert!(
+            core.ssh_create_dir("wp46", invalid).await.is_err(),
+            "expected ssh_create_dir to reject {invalid}"
+        );
+    }
+    let created_ws = core
+        .workspace_add_remote("wp46", &created, None)
+        .await
+        .unwrap();
+    assert_eq!(created_ws.path, created);
+    assert!(!created_ws.is_git);
+
     let commands = core
         .provider_commands("ssh:wp46:agy", Some(&ws.id))
         .await

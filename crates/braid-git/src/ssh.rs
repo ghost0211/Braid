@@ -25,6 +25,31 @@ fi
 "#;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(45);
 
+const CREATE_DIR_SCRIPT: &str = r#"case "$1/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+if [ -d "$1" ]; then exit 46; fi
+if [ -e "$1" ] || [ -L "$1" ]; then exit 47; fi
+anc=$1
+while [ "$anc" != "/" ] && [ -n "$anc" ] && [ ! -e "$anc" ]; do
+    next=${anc%/*}
+    [ -n "$next" ] || next=/
+    [ "$next" != "$anc" ] || break
+    anc=$next
+done
+if [ -d "$anc" ]; then
+    real_anc=$(cd -P "$anc" 2>/dev/null && printf '%s' "$PWD")
+    case "$real_anc/" in
+        */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+    esac
+fi
+mkdir -p -- "$1" || exit 48
+cd -P "$1" || exit 44
+case "$PWD/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+printf '%s\0' "$PWD""#;
+
 /// SSH configuration or process failure.
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
@@ -254,6 +279,40 @@ done"#,
         }
         entries.sort_unstable_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
         Ok(entries)
+    }
+
+    /// Creates a new directory on the remote host (supporting nested segments) and returns its
+    /// canonical physical POSIX path.
+    pub async fn create_dir(&self, path: &str) -> Result<String, SshError> {
+        validate_create_dir_path(path)?;
+        let output = self.output(CREATE_DIR_SCRIPT, &[path]).await?;
+        match output.status.code() {
+            Some(0) => {}
+            Some(45) => {
+                return Err(SshError::Invalid(
+                    "不能在受保护目录（.ssh / .git）内创建远端目录。",
+                ));
+            }
+            Some(46) => {
+                return Err(SshError::Invalid("该远端目录已存在。"));
+            }
+            Some(47) => {
+                return Err(SshError::Invalid("该路径已存在同名文件，无法创建目录。"));
+            }
+            Some(48) => {
+                return Err(SshError::Failed(failure_message(&output)));
+            }
+            _ => {
+                return Err(SshError::Failed(failure_message(&output)));
+            }
+        }
+        let created = output
+            .stdout
+            .strip_suffix(&[0])
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .filter(|path| valid_absolute_path(path))
+            .ok_or(SshError::Invalid("远端目录输出无效。"))?;
+        Ok(created.to_owned())
     }
 
     /// Lists files under the specified working directory, scoped to that directory even
@@ -577,9 +636,112 @@ pub fn valid_relative_path(path: &str) -> bool {
         })
 }
 
+/// Validates a remote target directory path before creating it via `mkdir -p`.
+pub fn validate_create_dir_path(path: &str) -> Result<(), SshError> {
+    if !valid_absolute_path(path) || path.chars().any(char::is_control) {
+        return Err(SshError::Invalid(
+            "远端目录须为合法的 POSIX 绝对路径，不能包含 .. 或控制字符。",
+        ));
+    }
+    let mut has_segment = false;
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        has_segment = true;
+        if part == "." || part == ".." {
+            return Err(SshError::Invalid(
+                "远端目录须为合法的 POSIX 绝对路径，不能包含 . 或 ..。",
+            ));
+        }
+        if part.eq_ignore_ascii_case(".ssh") || part.eq_ignore_ascii_case(".git") {
+            return Err(SshError::Invalid(
+                "不能在受保护目录（.ssh / .git）内创建远端目录。",
+            ));
+        }
+    }
+    if !has_segment {
+        return Err(SshError::Invalid("不能将根目录 / 作为新建目录。"));
+    }
+    Ok(())
+}
+
 fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {
     bytes
         .split(|b| *b == 0)
         .filter_map(|item| std::str::from_utf8(item).ok())
         .filter(|s| !s.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_host() -> SshHostConfig {
+        SshHostConfig {
+            id: "dev".into(),
+            name: "Dev Linux".into(),
+            host: "dev.example".into(),
+            port: Some(2222),
+            user: Some("alice".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: Some("/home/alice".into()),
+            agy_command: None,
+            codex_command: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn validate_create_dir_path_accepts_safe_posix_paths() {
+        assert!(validate_create_dir_path("/home/alice/my-app").is_ok());
+        assert!(validate_create_dir_path("/home/alice/team/services/api").is_ok());
+        assert!(validate_create_dir_path("/home/alice/项目 ' space/sub/").is_ok());
+        assert!(validate_create_dir_path("/home/alice/.config/app").is_ok());
+        assert!(validate_create_dir_path("/home/alice/.ssh-backup/app").is_ok());
+    }
+
+    #[test]
+    fn validate_create_dir_path_rejects_unsafe_or_protected_paths() {
+        for invalid in [
+            "",
+            "relative/dir",
+            "/",
+            "///",
+            "/home/alice/../etc",
+            "/home/alice/./app",
+            "/home/alice/app\nrm",
+            "/home/alice/app\tdir",
+            "/home/alice/app\0dir",
+        ] {
+            let err = validate_create_dir_path(invalid).unwrap_err();
+            assert!(
+                matches!(err, SshError::Invalid(_)),
+                "expected Invalid for {invalid:?}, got {err:?}"
+            );
+        }
+
+        for protected in [
+            "/home/alice/.ssh",
+            "/home/alice/.ssh/keys",
+            "/home/alice/.SSH/sub",
+            "/home/alice/repo/.git",
+            "/home/alice/repo/.GIT/hooks",
+        ] {
+            let err = validate_create_dir_path(protected).unwrap_err();
+            assert!(
+                err.to_string().contains(".ssh / .git"),
+                "expected protected dir error for {protected:?}, got {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_dir_argv_quotes_positional_argument_safely() {
+        let ssh = Ssh::with_executable(sample_host(), PathBuf::from("ssh")).unwrap();
+        let path = "/home/alice/it's $(rm -rf /)/项目";
+        let argv = ssh.argv(CREATE_DIR_SCRIPT, &[path]);
+        let remote_cmd = argv.last().expect("remote command");
+        assert!(remote_cmd.contains("mkdir -p -- \"$1\""));
+        assert!(remote_cmd.contains("cd -P \"$1\""));
+        assert!(remote_cmd.ends_with(&posix_quote(path)));
+    }
 }

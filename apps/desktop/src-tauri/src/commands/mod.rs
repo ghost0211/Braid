@@ -38,6 +38,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         ssh::ssh_host_test,
         ssh::ssh_config_aliases,
         ssh::ssh_list_dir,
+        ssh::ssh_create_dir,
         ssh::workspace_add_remote,
         workspace::workspace_list,
         workspace::workspace_add,
