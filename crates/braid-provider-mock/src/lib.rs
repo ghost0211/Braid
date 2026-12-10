@@ -12,8 +12,9 @@ use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
     ContentBlock, Effort, ExternalSessionInfo, ModeInfo, ModelInfo, PermissionOption,
-    ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, ProviderUsage, SlashCommand,
-    StopReason, TaskEvent, TurnId, UsageItem,
+    ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, ProviderUsage, QuestionAnswer,
+    QuestionItem, QuestionOption, QuestionReplyMode, SlashCommand, StopReason, TaskEvent, TurnId,
+    UsageItem,
 };
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
@@ -280,6 +281,8 @@ struct ActiveTurn {
     cancel_tx: watch::Sender<bool>,
     pending_permissions: HashMap<String, oneshot::Sender<String>>,
     early_permissions: HashMap<String, String>,
+    pending_questions: HashMap<String, oneshot::Sender<(Vec<QuestionAnswer>, bool)>>,
+    early_questions: HashMap<String, (Vec<QuestionAnswer>, bool)>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -339,7 +342,15 @@ impl ProviderSession for MockProviderSession {
                 ));
             }
             let scenario = resolve_scenario_name(&content, &mut guard.rotation_index)?;
-            let steps = load_scenario(&self.fixtures_dir, &scenario)?;
+            let is_builtin_question = matches!(
+                scenario.as_str(),
+                "questionnaire" | "questionnaire-blocking"
+            );
+            let steps = if is_builtin_question {
+                Vec::new()
+            } else {
+                load_scenario(&self.fixtures_dir, &scenario)?
+            };
             guard.turn_counter += 1;
             let turn_number = guard.turn_counter;
             let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -349,6 +360,8 @@ impl ProviderSession for MockProviderSession {
                 cancel_tx,
                 pending_permissions: HashMap::new(),
                 early_permissions: HashMap::new(),
+                pending_questions: HashMap::new(),
+                early_questions: HashMap::new(),
                 handle: None,
             });
             ((scenario, steps), turn_number, cancel_rx, prior_item_ids)
@@ -369,21 +382,39 @@ impl ProviderSession for MockProviderSession {
         let speed = self.speed;
         let turn_id_for_task = turn_id.clone();
 
-        let handle = tokio::spawn(async move {
-            run_fixture_turn(
-                state,
-                sink,
-                turn_id_for_task,
-                turn_number,
-                content,
-                steps,
-                speed,
-                cancel_rx,
-                shutdown_rx,
-                prior_item_ids,
-            )
-            .await;
-        });
+        let handle =
+            if scenario_name == "questionnaire" || scenario_name == "questionnaire-blocking" {
+                let blocking = scenario_name == "questionnaire-blocking";
+                tokio::spawn(async move {
+                    run_builtin_questionnaire_turn(
+                        state,
+                        sink,
+                        turn_id_for_task,
+                        turn_number,
+                        content,
+                        blocking,
+                        cancel_rx,
+                        shutdown_rx,
+                    )
+                    .await;
+                })
+            } else {
+                tokio::spawn(async move {
+                    run_fixture_turn(
+                        state,
+                        sink,
+                        turn_id_for_task,
+                        turn_number,
+                        content,
+                        steps,
+                        speed,
+                        cancel_rx,
+                        shutdown_rx,
+                        prior_item_ids,
+                    )
+                    .await;
+                })
+            };
 
         let mut guard = self.state.lock();
         if let Some(active) = guard.active_turn.as_mut()
@@ -456,6 +487,37 @@ impl ProviderSession for MockProviderSession {
 
         if let Some(tx) = sender {
             let _ = tx.send(option_id.to_string());
+        }
+        Ok(())
+    }
+
+    async fn respond_question(
+        &self,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        let send_payload = {
+            let mut guard = self.state.lock();
+            guard.ensure_alive()?;
+            let active = guard.active_turn.as_mut().ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("No active turn waiting for question '{request_id}'"),
+                )
+            })?;
+            if let Some(tx) = active.pending_questions.remove(request_id) {
+                Some((tx, answers, dismissed))
+            } else {
+                active
+                    .early_questions
+                    .insert(request_id.to_string(), (answers, dismissed));
+                None
+            }
+        };
+
+        if let Some((tx, answers, dismissed)) = send_payload {
+            let _ = tx.send((answers, dismissed));
         }
         Ok(())
     }
@@ -870,8 +932,194 @@ fn rewrite_event(
             detail,
             options,
         },
+        TaskEvent::QuestionRequested {
+            request_id,
+            item_id,
+            title,
+            mode,
+            questions,
+        } => TaskEvent::QuestionRequested {
+            request_id,
+            item_id: item_id.map(|id| map_item_id(id, item_id_map, emitted_item_ids)),
+            title,
+            mode,
+            questions,
+        },
         other => other,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_builtin_questionnaire_turn(
+    state: Arc<Mutex<SessionState>>,
+    sink: EventSink,
+    turn_id: TurnId,
+    turn_number: usize,
+    caller_content: Vec<ContentBlock>,
+    blocking: bool,
+    mut cancel_rx: watch::Receiver<bool>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let started_at = Instant::now();
+    let request_id = format!(
+        "mock-q-{}-{turn_number}",
+        if blocking { "rpc" } else { "prompt" }
+    );
+    let item_id = format!("mock-q-item-{turn_number}");
+    let mut emitted_item_ids = HashSet::from([item_id.clone()]);
+
+    sink.emit(
+        Some(turn_id.clone()),
+        TaskEvent::TurnStarted {
+            turn_id: turn_id.clone(),
+            content: caller_content,
+        },
+    );
+
+    let questions = vec![
+        QuestionItem {
+            id: "q1".into(),
+            header: Some("发布环境".into()),
+            prompt: "希望优先部署到哪个环境？".into(),
+            options: vec![
+                QuestionOption {
+                    id: "opt_1".into(),
+                    label: "Staging 预发环境".into(),
+                    description: Some("先完成回归测试与灰度检查".into()),
+                    recommended: true,
+                },
+                QuestionOption {
+                    id: "opt_2".into(),
+                    label: "Production 生产环境".into(),
+                    description: Some("直接发布到正式集群".into()),
+                    recommended: false,
+                },
+            ],
+            multi_select: false,
+            allow_other: true,
+            is_secret: false,
+        },
+        QuestionItem {
+            id: "q2".into(),
+            header: Some("验证项".into()),
+            prompt: "上线前需要附带执行哪些检查？".into(),
+            options: vec![
+                QuestionOption {
+                    id: "opt_1".into(),
+                    label: "Rust 离线单测".into(),
+                    description: None,
+                    recommended: true,
+                },
+                QuestionOption {
+                    id: "opt_2".into(),
+                    label: "前端 Vitest 与无障碍门禁".into(),
+                    description: None,
+                    recommended: false,
+                },
+            ],
+            multi_select: true,
+            allow_other: true,
+            is_secret: false,
+        },
+    ];
+
+    sink.emit(
+        Some(turn_id.clone()),
+        TaskEvent::QuestionRequested {
+            request_id: request_id.clone(),
+            item_id: Some(item_id),
+            title: Some(if blocking {
+                "确认发布参数（阻塞模式）".into()
+            } else {
+                "确认发布参数".into()
+            }),
+            mode: if blocking {
+                QuestionReplyMode::BlockingRpc
+            } else {
+                QuestionReplyMode::PromptReply
+            },
+            questions,
+        },
+    );
+
+    if blocking {
+        let maybe_rx = {
+            let mut guard = state.lock();
+            if let Some(active) = guard.active_turn.as_mut()
+                && active.turn_id == turn_id
+            {
+                if let Some(early) = active.early_questions.remove(&request_id) {
+                    Some(Ok(early))
+                } else {
+                    let (tx, rx) = oneshot::channel();
+                    active.pending_questions.insert(request_id.clone(), tx);
+                    Some(Err(rx))
+                }
+            } else {
+                None
+            }
+        };
+
+        let response = match maybe_rx {
+            Some(Ok(early)) => Some(early),
+            Some(Err(rx)) => tokio::select! {
+                res = rx => res.ok(),
+                _ = cancel_rx.changed() => {
+                    emit_cancelled(&sink, &turn_id, started_at);
+                    finish_turn(&state, &turn_id, emitted_item_ids);
+                    return;
+                }
+                _ = shutdown_rx.changed() => {
+                    finish_turn(&state, &turn_id, emitted_item_ids);
+                    return;
+                }
+            },
+            None => return,
+        };
+
+        let msg_id = format!("mock-q-reply-{turn_number}");
+        emitted_item_ids.insert(msg_id.clone());
+        let summary = match response {
+            Some((_, true)) => "已跳过问卷，继续按默认配置执行。".to_string(),
+            Some((answers, false)) => {
+                let joined = answers
+                    .iter()
+                    .map(|a| {
+                        let mut parts = a.selected_labels.clone();
+                        if let Some(custom) = a.custom_text.as_deref().filter(|s| !s.is_empty()) {
+                            parts.push(custom.to_string());
+                        }
+                        format!("{}={}", a.question_id, parts.join(", "))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                format!("已收到你的选择：{joined}")
+            }
+            None => "问卷等待已取消。".to_string(),
+        };
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::MessageDelta {
+                item_id: msg_id.clone(),
+                text: summary,
+            },
+        );
+        sink.emit(
+            Some(turn_id.clone()),
+            TaskEvent::MessageDone { item_id: msg_id },
+        );
+    }
+
+    sink.emit(
+        Some(turn_id.clone()),
+        TaskEvent::TurnCompleted {
+            turn_id: turn_id.clone(),
+            stop_reason: StopReason::EndTurn,
+            usage: None,
+            duration_ms: started_at.elapsed().as_millis() as u64,
+        },
+    );
+    finish_turn(&state, &turn_id, emitted_item_ids);
 }
 
 fn read_speed_from_env() -> f64 {
@@ -969,4 +1217,123 @@ fn default_commands() -> Vec<SlashCommand> {
             input_hint: None,
         },
     ]
+}
+
+#[cfg(test)]
+mod questionnaire_tests {
+    use super::*;
+    use braid_protocol::ApprovalPolicy;
+    use tokio::sync::mpsc;
+
+    fn make_spec() -> SessionSpec {
+        SessionSpec {
+            task_id: "task-mock-q".into(),
+            cwd: std::env::temp_dir(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: Vec::new(),
+            env: Vec::new(),
+            raw_log_path: std::env::temp_dir().join("mock-q.jsonl"),
+        }
+    }
+
+    #[tokio::test]
+    async fn builtin_prompt_reply_and_blocking_questionnaire_scenarios_work() {
+        let provider = MockProvider::new().with_speed(100.0);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = provider
+            .start(make_spec(), EventSink::new("task-mock-q".into(), tx))
+            .await
+            .unwrap();
+
+        // 1. PromptReply mode finishes turn after emitting QuestionRequested.
+        session
+            .prompt(
+                "turn-1".into(),
+                vec![ContentBlock::Text {
+                    text: "/mock questionnaire".into(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        let mut saw_prompt_q = false;
+        while let Some(msg) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+        {
+            match msg.event {
+                TaskEvent::QuestionRequested {
+                    mode: QuestionReplyMode::PromptReply,
+                    questions,
+                    ..
+                } => {
+                    assert_eq!(questions.len(), 2);
+                    assert!(questions[0].options[0].recommended);
+                    assert!(questions[1].multi_select);
+                    saw_prompt_q = true;
+                }
+                TaskEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(saw_prompt_q);
+
+        // 2. BlockingRpc mode waits for respond_question then emits confirmation and finishes turn.
+        session
+            .prompt(
+                "turn-2".into(),
+                vec![ContentBlock::Text {
+                    text: "/mock questionnaire-blocking".into(),
+                }],
+            )
+            .await
+            .unwrap();
+
+        let mut blocking_rid = None;
+        while let Some(msg) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+        {
+            if let TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::BlockingRpc,
+                ..
+            } = msg.event
+            {
+                blocking_rid = Some(request_id);
+                break;
+            }
+        }
+        let rid = blocking_rid.expect("expected BlockingRpc QuestionRequested");
+        session
+            .respond_question(
+                &rid,
+                vec![QuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_option_ids: vec!["opt_1".into()],
+                    selected_labels: vec!["Staging 预发环境".into()],
+                    custom_text: None,
+                }],
+                false,
+            )
+            .await
+            .unwrap();
+
+        let mut reply_text = String::new();
+        while let Some(msg) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+        {
+            match msg.event {
+                TaskEvent::MessageDelta { text, .. } => reply_text.push_str(&text),
+                TaskEvent::TurnCompleted { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(reply_text.contains("Staging 预发环境"), "{reply_text}");
+        session.shutdown().await.unwrap();
+    }
 }

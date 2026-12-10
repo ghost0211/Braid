@@ -728,6 +728,18 @@ fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_t
         std::process::exit(42);
     }
 
+    if prompt_text == "reject_media_question" {
+        state.send_json(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32602,
+                "message": "Media attachments can't answer the agent's pending question; reply in text"
+            }
+        }));
+        return;
+    }
+
     if let Some(token) = prompt_text.strip_prefix("parallel:") {
         for idx in 1..=5 {
             state.send_update(

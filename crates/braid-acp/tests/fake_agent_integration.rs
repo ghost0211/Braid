@@ -825,3 +825,93 @@ async fn control_request_timeout_returns_internal_error() {
     lease.release();
     pool.shutdown_all().await;
 }
+
+#[tokio::test]
+async fn pending_question_32602_media_rejection_keeps_live_acp_session_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = AcpProvider::new(FakeFlavor::new("fake-q32602", vec![]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let session = provider
+        .start(
+            make_spec(dir.path(), "task-q32602", None, None),
+            EventSink::new("task-q32602".into(), tx),
+        )
+        .await
+        .unwrap();
+    let sid = session.provider_session_id().to_string();
+
+    // Trigger JSON-RPC -32602 media rejection for pending question.
+    session
+        .prompt(
+            "turn-img".into(),
+            vec![
+                ContentBlock::Text {
+                    text: "reject_media_question".into(),
+                },
+                ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    let first_turn = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+
+    assert!(
+        !first_turn
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::Error { .. })),
+        "recoverable -32602 pending question rejection must not emit fatal Error"
+    );
+    assert!(first_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: braid_protocol::NoticeLevel::Warning,
+            message
+        } if message.contains("待回答问卷")
+    )));
+    assert!(first_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::EndTurn,
+            ..
+        }
+    )));
+
+    // Follow up immediately on the SAME live ACP session with plain text.
+    session
+        .prompt(
+            "turn-text".into(),
+            vec![ContentBlock::Text {
+                text: "parallel:recovered".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let second_turn = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    assert_eq!(session.provider_session_id(), sid);
+    assert!(second_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text.contains("recovered")
+    )));
+    assert!(second_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::EndTurn,
+            ..
+        }
+    )));
+
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}

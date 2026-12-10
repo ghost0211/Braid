@@ -1111,3 +1111,153 @@ async fn list_models_fresh_bypasses_codex_internal_cache() {
 
     provider.shutdown_pool().await;
 }
+
+#[tokio::test]
+async fn request_user_input_blocking_roundtrip_answers_and_dismiss() {
+    use braid_protocol::{QuestionAnswer, QuestionReplyMode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-q")),
+            ..Default::default()
+        },
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let session = provider
+        .start(
+            make_spec(
+                "task-codex-q",
+                dir.path(),
+                ApprovalPolicy::Ask,
+                dir.path().join("task-codex-q.jsonl"),
+            ),
+            EventSink::new("task-codex-q".into(), tx),
+        )
+        .await
+        .unwrap();
+    let _ = rx.recv().await.unwrap();
+
+    // 1. Answered round-trip: selects option 1 and enters secret text.
+    session
+        .prompt(
+            "turn-q1".into(),
+            vec![ContentBlock::Text {
+                text: "ask-user-input".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let mut request_id = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+            && let TaskEvent::QuestionRequested {
+                request_id: rid,
+                mode,
+                questions,
+                ..
+            } = msg.event
+        {
+            assert_eq!(mode, QuestionReplyMode::BlockingRpc);
+            assert_eq!(questions.len(), 2);
+            assert_eq!(questions[0].id, "env");
+            assert_eq!(questions[0].header.as_deref(), Some("环境"));
+            assert_eq!(questions[0].options[0].label, "Staging");
+            assert!(questions[0].options[0].recommended);
+            assert!(questions[0].allow_other);
+            assert_eq!(questions[1].id, "token");
+            assert!(questions[1].is_secret);
+            assert!(questions[1].allow_other);
+            request_id = Some(rid);
+            break;
+        }
+    }
+    let rid = request_id.expect("expected QuestionRequested from fake_codex");
+
+    session
+        .respond_question(
+            &rid,
+            vec![
+                QuestionAnswer {
+                    question_id: "env".into(),
+                    selected_option_ids: vec!["opt_1".into()],
+                    selected_labels: vec!["Staging".into()],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "token".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("s3cr3t".into()),
+                },
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let reply_text: String = evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reply_text.contains("Staging (Recommended)"),
+        "expected original wire option label in reply, got: {reply_text}"
+    );
+    assert!(
+        reply_text.contains("s3cr3t"),
+        "expected secret answer in reply, got: {reply_text}"
+    );
+
+    // 2. Dismiss round-trip: replies with empty answers object so server does not hang.
+    session
+        .prompt(
+            "turn-q2".into(),
+            vec![ContentBlock::Text {
+                text: "ask-user-input".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let mut rid2 = None;
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline2 {
+        if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await
+            && let TaskEvent::QuestionRequested {
+                request_id: rid, ..
+            } = msg.event
+        {
+            rid2 = Some(rid);
+            break;
+        }
+    }
+    let rid2 = rid2.expect("expected second QuestionRequested");
+    session.respond_question(&rid2, vec![], true).await.unwrap();
+
+    let evs2 = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
+    let reply_text2: String = evs2
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reply_text2.contains("USER_INPUT={\"answers\":{}}"),
+        "expected empty answers object on dismiss, got: {reply_text2}"
+    );
+
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}

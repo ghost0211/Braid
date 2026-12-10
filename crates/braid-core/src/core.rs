@@ -12,11 +12,11 @@ use braid_protocol::{
     CreateComparisonInput, CreateScheduleInput, CreateTaskInput, DiscardComparisonInput,
     EditAndResendInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget,
     FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
-    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, ProviderInfo,
-    ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, ScheduledTask,
-    ScheduledTaskRun, Settings, SlashCommand, Task, TaskEventEnvelope, TaskFilter, TaskId,
-    TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
-    WorkspacePatch, WorktreePruneResult,
+    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
+    ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage,
+    QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
+    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -33,6 +33,7 @@ use crate::event_bus::{
 };
 use crate::lifecycle::{LifecycleConfig, SessionLifecycle};
 use crate::provider::{Provider, external_cwd_matches};
+use crate::question::QuestionBroker;
 use crate::registry::{DEFAULT_CACHE_TTL, ProviderRegistry};
 use crate::scheduler::TaskScheduler;
 use crate::schedules::{DEFAULT_SCHEDULE_POLL_INTERVAL, ScheduleRunner};
@@ -47,6 +48,7 @@ pub struct BraidCore {
     git: Option<Git>,
     registry: Arc<ProviderRegistry>,
     approvals: Arc<ApprovalBroker>,
+    questions: Arc<QuestionBroker>,
     event_bus: Arc<EventBus>,
     sessions: Arc<SessionManager>,
     workspaces: Arc<WorkspaceService>,
@@ -175,6 +177,7 @@ impl BraidCore {
             provider_cache_ttl,
         ));
         let approvals = Arc::new(ApprovalBroker::new());
+        let questions = Arc::new(QuestionBroker::new());
         let lifecycle = Arc::new(SessionLifecycle::new(lifecycle_config));
         let scheduler = Arc::new(TaskScheduler::new(store.clone()));
         let (auto_retry_tx, auto_retry_rx) = if lifecycle.config().auto_retry_on_crash {
@@ -188,6 +191,7 @@ impl BraidCore {
             git.clone(),
             Arc::clone(&registry),
             Arc::clone(&approvals),
+            Arc::clone(&questions),
             Arc::clone(&live_sessions),
             Arc::clone(&lifecycle),
             Arc::clone(&scheduler),
@@ -208,6 +212,7 @@ impl BraidCore {
             Arc::clone(&registry),
             Arc::clone(&event_bus),
             Arc::clone(&approvals),
+            Arc::clone(&questions),
             git.clone(),
             Arc::clone(&worktrees),
             Arc::clone(&lifecycle),
@@ -338,6 +343,7 @@ impl BraidCore {
             git,
             registry,
             approvals,
+            questions,
             event_bus,
             sessions,
             workspaces,
@@ -441,6 +447,11 @@ impl BraidCore {
     /// Returns a reference to the [`ApprovalBroker`].
     pub fn approvals(&self) -> &ApprovalBroker {
         &self.approvals
+    }
+
+    /// Returns a reference to the [`QuestionBroker`].
+    pub fn questions(&self) -> &QuestionBroker {
+        &self.questions
     }
 
     /// Returns a reference to the [`EventBus`].
@@ -1081,6 +1092,28 @@ impl BraidCore {
     /// Lists all currently pending approval requests across all tasks.
     pub async fn approval_list_pending(&self) -> Result<Vec<PendingApproval>> {
         Ok(self.approvals.list_pending())
+    }
+
+    // -------------------------------------------------------------------------
+    // Interactive Questionnaires (IPC v1.24 — WP-90)
+    // -------------------------------------------------------------------------
+
+    /// Lists all currently pending interactive questionnaires across all tasks.
+    pub async fn question_list_pending(&self) -> Result<Vec<PendingQuestion>> {
+        Ok(self.questions.list_pending())
+    }
+
+    /// Submits answers or dismisses a pending interactive questionnaire.
+    pub async fn question_respond(
+        &self,
+        task_id: &str,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        self.sessions
+            .respond_question(task_id, request_id, answers, dismissed)
+            .await
     }
 
     // -------------------------------------------------------------------------

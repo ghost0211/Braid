@@ -12,8 +12,8 @@ use braid_core::provider::{
     EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec, external_cwd_matches,
 };
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
-    ProviderUsage, SlashCommand, StopReason, TaskEvent, TokenUsage, TurnId,
+    ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId,
+    ProviderInfo, ProviderUsage, SlashCommand, StopReason, TaskEvent, TokenUsage, TurnId,
 };
 use serde_json::Value;
 use tracing::{debug, warn};
@@ -1125,6 +1125,38 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
                     for ev in finish_events {
                         state.sink.emit(Some(turn_id.clone()), ev);
                     }
+                }
+                Err(err) if err.is_pending_question_media_rejection() => {
+                    // Recoverable parameter rejection (-32602): the live ACP session is healthy
+                    // and still awaiting a plain-text answer to its pending question. Never emit
+                    // a fatal Error that would tear down the session or mark the task Failed.
+                    warn!(
+                        session_id = %session_id,
+                        error = %err,
+                        "ACP rejected media attachments for pending question; keeping live session intact"
+                    );
+                    let mut state = session_arc.lock();
+                    let finish_events = state.mapper.finish_turn();
+                    state.current_turn_id = None;
+                    for ev in finish_events {
+                        state.sink.emit(Some(turn_id.clone()), ev);
+                    }
+                    state.sink.emit(
+                        Some(turn_id.clone()),
+                        TaskEvent::Notice {
+                            level: NoticeLevel::Warning,
+                            message: "当前有待回答问卷，请移除图片附件后以纯文本回复，或直接通过上方问卷卡片提交。".to_string(),
+                        },
+                    );
+                    state.sink.emit(
+                        Some(turn_id.clone()),
+                        TaskEvent::TurnCompleted {
+                            turn_id,
+                            stop_reason: StopReason::EndTurn,
+                            usage: None,
+                            duration_ms,
+                        },
+                    );
                 }
                 Err(err) => {
                     let mut state = session_arc.lock();

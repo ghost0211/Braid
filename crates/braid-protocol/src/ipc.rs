@@ -2,8 +2,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::{
-    ApprovalPolicy, ComparisonId, ContentBlock, Effort, FileChangeKind, PermissionOption,
-    ProviderId, ProviderInfo, ProviderUpdateStatus, TaskId, TaskStatus, WorkspaceId,
+    ApprovalPolicy, ComparisonId, ContentBlock, Effort, FileChangeKind, ItemId, PermissionOption,
+    ProviderId, ProviderInfo, ProviderUpdateStatus, QuestionItem, QuestionReplyMode, TaskId,
+    TaskStatus, WorkspaceId,
 };
 
 /// Latest version check for a registered agent.
@@ -142,6 +143,23 @@ pub struct PendingApproval {
     pub title: String,
     pub detail: Option<String>,
     pub options: Vec<PermissionOption>,
+    pub requested_at: i64,
+}
+
+/// An interactive questionnaire awaiting user response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingQuestion {
+    pub task_id: TaskId,
+    pub task_title: String,
+    pub provider: ProviderId,
+    pub request_id: String,
+    pub item_id: Option<ItemId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    pub mode: QuestionReplyMode,
+    pub questions: Vec<QuestionItem>,
     pub requested_at: i64,
 }
 

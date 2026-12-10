@@ -1,0 +1,18 @@
+{
+  "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+  "seq": 23,
+  "ts": 1796364000230,
+  "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+  "event": {
+    "type": "questionResolved",
+    "requestId": "call_ask_1",
+    "answers": [
+      {
+        "questionId": "q1",
+        "selectedOptionIds": ["opt_1"],
+        "selectedLabels": ["Staging 预发环境"]
+      }
+    ],
+    "dismissed": false
+  }
+}

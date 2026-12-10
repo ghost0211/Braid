@@ -44,6 +44,8 @@ round_trip!(usage_updated, UsageUpdated);
 round_trip!(context_updated, ContextUpdated);
 round_trip!(error, Error);
 round_trip!(notice, Notice);
+round_trip!(question_requested, QuestionRequested);
+round_trip!(question_resolved, QuestionResolved);
 
 #[test]
 fn file_read_omits_text_for_binary_previews() {
@@ -465,4 +467,109 @@ fn v16_workspace_patch_distinguishes_absent_null_and_set_default_provider() {
         serde_json::to_value(&set_provider).unwrap(),
         json!({"defaultProvider": "codex", "archived": true})
     );
+}
+
+#[test]
+fn v124_interactive_questionnaire_events_and_pending_dto_round_trip() {
+    use braid_protocol::{
+        PendingQuestion, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
+    };
+
+    let minimal_option: QuestionOption =
+        serde_json::from_value(json!({"id": "opt_1", "label": "使用 PostgreSQL"})).unwrap();
+    assert_eq!(minimal_option.description, None);
+    assert!(!minimal_option.recommended);
+    assert!(
+        serde_json::to_value(&minimal_option)
+            .unwrap()
+            .get("description")
+            .is_none()
+    );
+
+    let minimal_item: QuestionItem = serde_json::from_value(json!({
+        "id": "q1",
+        "prompt": "选择数据库",
+        "options": [{"id": "opt_1", "label": "PostgreSQL"}]
+    }))
+    .unwrap();
+    assert_eq!(minimal_item.header, None);
+    assert!(!minimal_item.multi_select);
+    assert!(!minimal_item.allow_other);
+    assert!(!minimal_item.is_secret);
+
+    let minimal_answer: QuestionAnswer =
+        serde_json::from_value(json!({"questionId": "q1"})).unwrap();
+    assert!(minimal_answer.selected_option_ids.is_empty());
+    assert!(minimal_answer.selected_labels.is_empty());
+    assert_eq!(minimal_answer.custom_text, None);
+
+    let pending = PendingQuestion {
+        task_id: "task-1".into(),
+        task_title: "架构选型".into(),
+        provider: "codex".into(),
+        request_id: "req-1".into(),
+        item_id: Some("item-1".into()),
+        title: None,
+        mode: QuestionReplyMode::BlockingRpc,
+        questions: vec![QuestionItem {
+            id: "q1".into(),
+            header: Some("认证方式".into()),
+            prompt: "选择 API 密钥模式".into(),
+            options: vec![
+                QuestionOption {
+                    id: "opt_1".into(),
+                    label: "OAuth 2.0".into(),
+                    description: Some("推荐用于多租户".into()),
+                    recommended: true,
+                },
+                QuestionOption {
+                    id: "opt_2".into(),
+                    label: "API Key".into(),
+                    description: None,
+                    recommended: false,
+                },
+            ],
+            multi_select: false,
+            allow_other: true,
+            is_secret: true,
+        }],
+        requested_at: 1_796_364_000_500,
+    };
+
+    let wire = serde_json::to_value(&pending).unwrap();
+    assert_eq!(wire["mode"], "blockingRpc");
+    assert_eq!(wire["taskId"], "task-1");
+    assert_eq!(wire["taskTitle"], "架构选型");
+    assert_eq!(wire["requestId"], "req-1");
+    assert_eq!(wire["itemId"], "item-1");
+    assert!(wire.get("title").is_none());
+    assert_eq!(wire["questions"][0]["isSecret"], true);
+    assert_eq!(wire["questions"][0]["allowOther"], true);
+    assert_eq!(wire["questions"][0]["options"][0]["recommended"], true);
+    assert_eq!(
+        serde_json::from_value::<PendingQuestion>(wire).unwrap(),
+        pending
+    );
+
+    let resolved: TaskEvent = serde_json::from_value(json!({
+        "type": "questionResolved",
+        "requestId": "req-1",
+        "answers": [
+            {
+                "questionId": "q1",
+                "selectedOptionIds": ["opt_1"],
+                "selectedLabels": ["OAuth 2.0"],
+                "customText": "额外备注"
+            }
+        ]
+    }))
+    .unwrap();
+    assert!(matches!(
+        resolved,
+        TaskEvent::QuestionResolved {
+            ref request_id,
+            ref answers,
+            dismissed: false
+        } if request_id == "req-1" && answers.len() == 1 && answers[0].custom_text.as_deref() == Some("额外备注")
+    ));
 }

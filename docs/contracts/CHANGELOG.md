@@ -261,3 +261,21 @@
   - `SshTestResult` 追加可选可空字段 `opencodeVersion?: string | null`（Rust `opencode_version: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
   - `CustomAcpProviderConfig` 追加可选可空字段 `sshHostId?: string | null`（Rust `ssh_host_id: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`；缺省或为 `null` 时在本机注册为 `acp:<id>`，指定主机时注册为 `ssh:<sshHostId>:acp:<id>`）。
 - **影响的工作包**：WP-85、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-git`、`braid-core`、`braid-provider-opencode`、`braid-acp`、`braid-store`、桌面端 `state.rs` 及前端设置/Mock/UI。均为向后兼容追加。
+
+## v1.24 · 2026-12-10 · WP-90（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加跨 Agent 统一的交互式问卷（Interactive Questionnaire）事件、DTO 与 2 个 IPC 命令，零 SQLite 表结构迁移、零新增第三方依赖，不修改任何既有 `TaskStatus` 变体或既有字段语义。
+
+- **动机**：统一支持 Antigravity `ask_question`（`promptReply`）、OpenAI Codex `item/tool/requestUserInput`（`blockingRpc`）、Claude Code `can_use_tool(AskUserQuestion)`（`blockingRpc`）与 Mock 交互式问卷卡片，并从协议与核心双层防损机制根治待答问卷时附带图片触发 `-32602` 损坏会话的问题。
+- **新增领域类型与事件（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `QuestionReplyMode`（`"blockingRpc" | "promptReply"`）
+  - `QuestionOption { id, label, description?, recommended }`
+  - `QuestionItem { id, header?, prompt, options, multiSelect, allowOther, isSecret }`
+  - `QuestionAnswer { questionId, selectedOptionIds, selectedLabels, customText? }`
+  - `PendingQuestion { taskId, taskTitle, provider, requestId, itemId, title?, mode, questions, requestedAt }`
+  - `TaskEvent::QuestionRequested { requestId, itemId, title?, mode, questions }`
+  - `TaskEvent::QuestionResolved { requestId, answers, dismissed }`
+- **新增 IPC Commands**：
+  - `question_list_pending() -> PendingQuestion[]`（TS：`questionListPending`）
+  - `question_respond(taskId: TaskId, requestId: string, answers: QuestionAnswer[], dismissed?: boolean) -> ()`（TS：`questionRespond`）
+- **影响的工作包**：WP-90、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（`search.rs`）、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-mock`、桌面端 Tauri 命令桥接与前端 `lib/ipc`、`stores`、`features/{conversation,approvals,composer}` 及 i18n。均为向后兼容追加。

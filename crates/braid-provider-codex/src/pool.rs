@@ -26,7 +26,8 @@ use braid_core::error::{BraidError, Result};
 use braid_core::process::{SpawnOptions, spawn_agent_with_options};
 use braid_core::provider::EventSink;
 use braid_protocol::{
-    ModelInfo, NoticeLevel, ProviderId, ProviderUsage, SlashCommand, TaskEvent, TurnId,
+    ModelInfo, NoticeLevel, ProviderId, ProviderUsage, QuestionAnswer, SlashCommand, TaskEvent,
+    TurnId,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -35,7 +36,7 @@ use tracing::{debug, info, warn};
 use ulid::Ulid;
 
 use crate::error::CodexError;
-use crate::mapper::{ApprovalRequestKind, CodexMapper, PendingApprovalMeta};
+use crate::mapper::{ApprovalRequestKind, CodexMapper, PendingApprovalMeta, PendingQuestionMeta};
 use crate::models::convert_codex_models;
 use crate::raw_log::{LogTarget, RawLogRouter};
 use crate::transport::{
@@ -154,6 +155,7 @@ pub(crate) struct ThreadSessionState {
     pub(crate) buffering_startup: bool,
     pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pub(crate) pending_approvals: HashMap<String, PendingApprovalMeta>,
+    pub(crate) pending_questions: HashMap<String, PendingQuestionMeta>,
     pub(crate) last_emitted_usage: Option<ProviderUsage>,
     command_output_flush_scheduled: bool,
 }
@@ -173,6 +175,7 @@ impl ThreadSessionState {
             buffering_startup: true,
             startup_buffer: Vec::new(),
             pending_approvals: HashMap::new(),
+            pending_questions: HashMap::new(),
             last_emitted_usage: None,
             command_output_flush_scheduled: false,
         }
@@ -344,6 +347,7 @@ impl TransportHandler for ConnectionDispatcher {
                 state.compact_notice_emitted = false;
                 state.compact_saw_async_turn = false;
                 state.pending_approvals.clear();
+                state.pending_questions.clear();
 
                 if need_compact_notice {
                     state.emit(
@@ -370,6 +374,9 @@ impl TransportHandler for ConnectionDispatcher {
                     let mut state = session_arc.lock();
                     state
                         .pending_approvals
+                        .retain(|_, meta| meta.wire_id != parsed.request_id);
+                    state
+                        .pending_questions
                         .retain(|_, meta| meta.wire_id != parsed.request_id);
                 }
             }
@@ -428,6 +435,9 @@ impl TransportHandler for ConnectionDispatcher {
                 "execCommandApproval" | "applyPatchApproval" => {
                     InboundRequestAction::ReplyResult(json!({ "decision": "abort" }))
                 }
+                "item/tool/requestUserInput" => {
+                    InboundRequestAction::ReplyResult(PendingQuestionMeta::build_cancel_reply())
+                }
                 _ => InboundRequestAction::ReplyError {
                     code: JSONRPC_METHOD_NOT_FOUND,
                     message: format!("Unsupported server request: {}", request.method),
@@ -436,6 +446,24 @@ impl TransportHandler for ConnectionDispatcher {
         };
 
         let mut state = session_arc.lock();
+        if request.method == "item/tool/requestUserInput" {
+            let Some((request_id, events, meta)) = state
+                .mapper
+                .map_user_input_request(request.id, &request.params)
+            else {
+                return InboundRequestAction::ReplyResult(PendingQuestionMeta::build_cancel_reply());
+            };
+            if state.cancel_requested {
+                return InboundRequestAction::ReplyResult(PendingQuestionMeta::build_cancel_reply());
+            }
+            state.pending_questions.insert(request_id, meta);
+            let turn_id = state.active_braid_turn_id.clone();
+            for ev in events {
+                state.emit(turn_id.clone(), ev);
+            }
+            return InboundRequestAction::Deferred;
+        }
+
         let Some((request_id, events, meta)) =
             state
                 .mapper
@@ -486,6 +514,7 @@ impl TransportHandler for ConnectionDispatcher {
                 state.compact_notice_emitted = false;
                 state.compact_saw_async_turn = false;
                 state.pending_approvals.clear();
+                state.pending_questions.clear();
                 let close_events = state.mapper.finish_open_streams();
                 for ev in close_events {
                     state.sink.emit(turn_id.clone(), ev);
@@ -1046,23 +1075,68 @@ impl CodexConnection {
             .map_err(BraidError::from)
     }
 
-    /// Replies with cancellation to all pending approvals on `thread_id`.
+    /// Replies to a deferred `item/tool/requestUserInput` server request.
+    pub(crate) fn respond_question(
+        &self,
+        thread_id: &str,
+        request_id: &str,
+        answers: &[QuestionAnswer],
+        dismissed: bool,
+    ) -> Result<()> {
+        let Some(session_arc) = self.get_thread(thread_id) else {
+            return Err(BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("Codex thread `{thread_id}` is not active"),
+            ));
+        };
+
+        let meta = {
+            let mut state = session_arc.lock();
+            state.pending_questions.remove(request_id).ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("Pending Codex question `{request_id}` not found"),
+                )
+            })?
+        };
+
+        let reply = meta.build_reply(answers, dismissed);
+        self.transport
+            .reply_result(meta.wire_id, reply)
+            .map_err(BraidError::from)
+    }
+
+    /// Replies with cancellation to all pending approvals and questions on `thread_id`.
     pub(crate) fn cancel_all_pending_approvals(&self, thread_id: &str) {
         let Some(session_arc) = self.get_thread(thread_id) else {
             return;
         };
-        let drained: Vec<PendingApprovalMeta> = {
+        let (drained_approvals, drained_questions): (
+            Vec<PendingApprovalMeta>,
+            Vec<PendingQuestionMeta>,
+        ) = {
             let mut state = session_arc.lock();
-            state
+            let approvals = state
                 .pending_approvals
                 .drain()
                 .map(|(_, meta)| meta)
-                .collect()
+                .collect();
+            let questions = state
+                .pending_questions
+                .drain()
+                .map(|(_, meta)| meta)
+                .collect();
+            (approvals, questions)
         };
-        for meta in drained {
+        for meta in drained_approvals {
             let _ = self
                 .transport
                 .reply_result(meta.wire_id, meta.kind.build_cancel_reply());
+        }
+        for meta in drained_questions {
+            let _ = self
+                .transport
+                .reply_result(meta.wire_id, PendingQuestionMeta::build_cancel_reply());
         }
     }
 

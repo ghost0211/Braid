@@ -8,6 +8,7 @@ mod diff;
 mod file;
 mod git;
 mod provider;
+mod question;
 mod schedules;
 mod search;
 mod settings;
@@ -72,6 +73,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_retry,
         approval::approval_respond,
         approval::approval_list_pending,
+        question::question_list_pending,
+        question::question_respond,
         git::git_status,
         diff::diff_task,
         diff::diff_turn,

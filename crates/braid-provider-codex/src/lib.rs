@@ -39,7 +39,7 @@ use braid_core::provider::{
 use braid_core::ssh::Ssh;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId,
-    ProviderInfo, ProviderUsage, SlashCommand, StopReason, TaskEvent, TurnId,
+    ProviderInfo, ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
@@ -1380,6 +1380,16 @@ impl ProviderSession for CodexSession {
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()> {
         let conn = self.connection()?;
         conn.respond_approval(&self.thread_id, request_id, option_id)
+    }
+
+    async fn respond_question(
+        &self,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        let conn = self.connection()?;
+        conn.respond_question(&self.thread_id, request_id, &answers, dismissed)
     }
 
     async fn shutdown(&self) -> Result<()> {

@@ -155,6 +155,23 @@ pub enum TaskEvent {
         level: NoticeLevel,
         message: String,
     },
+
+    // 交互式问卷
+    QuestionRequested {
+        request_id: String,
+        item_id: Option<ItemId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        title: Option<String>,
+        mode: QuestionReplyMode,
+        questions: Vec<QuestionItem>,
+    },
+    QuestionResolved {
+        request_id: String,
+        answers: Vec<QuestionAnswer>,
+        #[serde(default)]
+        dismissed: bool,
+    },
 }
 
 /// Category of a tool call.
@@ -281,4 +298,59 @@ pub enum NoticeLevel {
     Info,
     Warning,
     Error,
+}
+
+/// How answers to an interactive questionnaire are delivered back to the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum QuestionReplyMode {
+    /// Provider blocks an inbound RPC waiting for structured answers (e.g. Codex, Claude).
+    BlockingRpc,
+    /// Current turn finishes and answers are sent as a follow-up plain-text prompt (e.g. Antigravity).
+    PromptReply,
+}
+
+/// One selectable option in an interactive questionnaire item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+/// One question inside an interactive questionnaire request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub header: Option<String>,
+    pub prompt: String,
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub allow_other: bool,
+    #[serde(default)]
+    pub is_secret: bool,
+}
+
+/// User's selected or typed answer for one [`QuestionItem`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswer {
+    pub question_id: String,
+    #[serde(default)]
+    pub selected_option_ids: Vec<String>,
+    #[serde(default)]
+    pub selected_labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub custom_text: Option<String>,
 }

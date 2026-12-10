@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
-    ProviderUsage, SlashCommand, TaskEvent, TaskId, TurnId,
+    ProviderUsage, QuestionAnswer, SlashCommand, TaskEvent, TaskId, TurnId,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -109,6 +109,15 @@ pub trait ProviderSession: Send + Sync {
     }
     /// Replies to a pending provider permission request.
     async fn respond_permission(&self, request_id: &str, option_id: &str) -> Result<()>;
+    /// Replies to a pending interactive questionnaire request (`BlockingRpc` mode).
+    async fn respond_question(
+        &self,
+        _request_id: &str,
+        _answers: Vec<QuestionAnswer>,
+        _dismissed: bool,
+    ) -> Result<()> {
+        Err(BraidError::not_implemented("respond_question"))
+    }
     /// Stops the provider session and releases its resources.
     async fn shutdown(&self) -> Result<()>;
 }
