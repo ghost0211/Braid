@@ -223,6 +223,10 @@ pub struct Settings {
     pub default_model: Option<String>,
     #[serde(default)]
     pub default_effort: Option<Effort>,
+    #[serde(default)]
+    pub worktree_root: Option<String>,
+    #[serde(default)]
+    pub custom_shortcuts: std::collections::BTreeMap<String, String>,
 }
 
 const fn default_close_to_tray() -> bool {
@@ -334,7 +338,7 @@ pub struct TaskPatch {
 }
 
 /// Mutable workspace metadata. Omitted fields are left unchanged.
-/// Setting `default_provider` to `Some(None)` (`null` in JSON) clears the workspace default provider.
+/// Setting double-optional fields to `Some(None)` (`null` in JSON) clears the workspace override.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePatch {
@@ -350,6 +354,18 @@ pub struct WorkspacePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_effort: Option<Option<Effort>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_approval_policy: Option<Option<ApprovalPolicy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub default_use_worktree: Option<Option<bool>>,
 }
 
 #[derive(Deserialize)]
@@ -363,6 +379,14 @@ struct WorkspacePatchWire {
     pinned: Option<bool>,
     #[serde(default)]
     archived: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    default_model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    default_effort: Option<Option<Effort>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    default_approval_policy: Option<Option<ApprovalPolicy>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    default_use_worktree: Option<Option<bool>>,
 }
 
 impl<'de> Deserialize<'de> for WorkspacePatch {
@@ -376,6 +400,10 @@ impl<'de> Deserialize<'de> for WorkspacePatch {
             default_provider: wire.default_provider,
             pinned: wire.pinned,
             archived: wire.archived,
+            default_model: wire.default_model,
+            default_effort: wire.default_effort,
+            default_approval_policy: wire.default_approval_policy,
+            default_use_worktree: wire.default_use_worktree,
         })
     }
 }
@@ -1064,5 +1092,122 @@ mod compare_tests {
         });
         let discard: DiscardComparisonInput = serde_json::from_value(discard_minimal).unwrap();
         assert!(discard.archive_tasks);
+    }
+
+    #[test]
+    fn v118_workspace_patch_and_settings_backward_compatible_roundtrip() {
+        // Legacy Workspace JSON missing the 4 new default fields deserializes cleanly.
+        let legacy_ws_json = json!({
+            "id": "ws-1",
+            "name": "Braid",
+            "path": "D:/proj/Braid",
+            "isGit": true,
+            "defaultProvider": "agy",
+            "pinned": false,
+            "archived": false,
+            "createdAt": 100
+        });
+        let legacy_ws: crate::Workspace = serde_json::from_value(legacy_ws_json.clone()).unwrap();
+        assert_eq!(legacy_ws.default_model, None);
+        assert_eq!(legacy_ws.default_effort, None);
+        assert_eq!(legacy_ws.default_approval_policy, None);
+        assert_eq!(legacy_ws.default_use_worktree, None);
+        // None optional fields are omitted when serialized.
+        assert_eq!(serde_json::to_value(&legacy_ws).unwrap(), legacy_ws_json);
+
+        // Populated Workspace fields round-trip in camelCase.
+        let configured_ws = crate::Workspace {
+            default_model: Some("gemini-4-neon".into()),
+            default_effort: Some(Effort::High),
+            default_approval_policy: Some(ApprovalPolicy::AutoEdit),
+            default_use_worktree: Some(true),
+            ..legacy_ws
+        };
+        let ws_wire = serde_json::to_value(&configured_ws).unwrap();
+        assert_eq!(ws_wire["defaultModel"], "gemini-4-neon");
+        assert_eq!(ws_wire["defaultEffort"], "high");
+        assert_eq!(ws_wire["defaultApprovalPolicy"], "autoEdit");
+        assert_eq!(ws_wire["defaultUseWorktree"], true);
+        assert_eq!(
+            serde_json::from_value::<crate::Workspace>(ws_wire).unwrap(),
+            configured_ws
+        );
+
+        // WorkspacePatch distinguishes absent, null (clear), and set values for all 4 fields.
+        let absent: WorkspacePatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.default_model, None);
+        assert_eq!(absent.default_effort, None);
+        assert_eq!(absent.default_approval_policy, None);
+        assert_eq!(absent.default_use_worktree, None);
+
+        let cleared: WorkspacePatch = serde_json::from_value(json!({
+            "defaultModel": null,
+            "defaultEffort": null,
+            "defaultApprovalPolicy": null,
+            "defaultUseWorktree": null
+        }))
+        .unwrap();
+        assert_eq!(cleared.default_model, Some(None));
+        assert_eq!(cleared.default_effort, Some(None));
+        assert_eq!(cleared.default_approval_policy, Some(None));
+        assert_eq!(cleared.default_use_worktree, Some(None));
+        assert_eq!(
+            serde_json::to_value(&cleared).unwrap(),
+            json!({
+                "defaultModel": null,
+                "defaultEffort": null,
+                "defaultApprovalPolicy": null,
+                "defaultUseWorktree": null
+            })
+        );
+
+        let set_patch: WorkspacePatch = serde_json::from_value(json!({
+            "defaultModel": "gpt-5.3-codex",
+            "defaultEffort": "xHigh",
+            "defaultApprovalPolicy": "fullAuto",
+            "defaultUseWorktree": false
+        }))
+        .unwrap();
+        assert_eq!(set_patch.default_model, Some(Some("gpt-5.3-codex".into())));
+        assert_eq!(set_patch.default_effort, Some(Some(Effort::XHigh)));
+        assert_eq!(
+            set_patch.default_approval_policy,
+            Some(Some(ApprovalPolicy::FullAuto))
+        );
+        assert_eq!(set_patch.default_use_worktree, Some(Some(false)));
+
+        // Legacy Settings JSON missing worktreeRoot & customShortcuts deserializes with defaults.
+        let legacy_settings_json = json!({
+            "theme": "dark",
+            "density": "compact",
+            "fontSize": 13,
+            "enterToSend": true,
+            "defaultProvider": "agy",
+            "defaultApprovalPolicy": "ask",
+            "maxConcurrentTasks": 4,
+            "idleReclaimMinutes": 30,
+            "externalEditor": null,
+            "rawLogRetentionDays": 0,
+            "locale": "zh-CN",
+            "onboarded": true
+        });
+        let mut settings: Settings = serde_json::from_value(legacy_settings_json).unwrap();
+        assert_eq!(settings.worktree_root, None);
+        assert!(settings.custom_shortcuts.is_empty());
+
+        settings.worktree_root = Some("D:\\worktrees\\braid".into());
+        settings
+            .custom_shortcuts
+            .insert("shell.palette".into(), "Ctrl+Shift+P".into());
+        let settings_wire = serde_json::to_value(&settings).unwrap();
+        assert_eq!(settings_wire["worktreeRoot"], "D:\\worktrees\\braid");
+        assert_eq!(
+            settings_wire["customShortcuts"]["shell.palette"],
+            "Ctrl+Shift+P"
+        );
+        assert_eq!(
+            serde_json::from_value::<Settings>(settings_wire).unwrap(),
+            settings
+        );
     }
 }

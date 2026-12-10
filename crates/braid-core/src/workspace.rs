@@ -80,6 +80,10 @@ pub async fn ensure_scratch_workspace(store: &Store) -> Result<Workspace> {
         pinned: false,
         archived: false,
         created_at: 0,
+        default_model: None,
+        default_effort: None,
+        default_approval_policy: None,
+        default_use_worktree: None,
     };
 
     match store.workspaces().insert(&workspace).await {
@@ -218,6 +222,10 @@ impl WorkspaceService {
             pinned: false,
             archived: false,
             created_at: now_ms(),
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
         };
 
         self.store
@@ -267,6 +275,10 @@ impl WorkspaceService {
             pinned: false,
             archived: false,
             created_at: now_ms(),
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
         };
         self.store
             .workspaces()
@@ -304,6 +316,13 @@ impl WorkspaceService {
                 crate::ssh::ensure_provider_target(provider_id, existing.ssh_host_id.as_deref())?;
             }
             patch.default_provider = Some(normalized);
+        }
+        if let Some(default_model) = patch.default_model {
+            let normalized = default_model.and_then(|value| {
+                let trimmed = value.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            });
+            patch.default_model = Some(normalized);
         }
         self.store
             .workspaces()
@@ -987,6 +1006,7 @@ mod tests {
                     default_provider: Some(Some("codex".into())),
                     pinned: Some(true),
                     archived: Some(false),
+                    ..Default::default()
                 },
             )
             .await

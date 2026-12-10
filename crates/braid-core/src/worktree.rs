@@ -69,6 +69,27 @@ impl WorktreeService {
         default_worktree_root(&self.store)
     }
 
+    /// Resolves the active worktree root asynchronously with full precedence:
+    /// 1. Constructor override (`worktree_root_override`, used in tests)
+    /// 2. `BRAID_WORKTREE_DIR` environment variable
+    /// 3. Persisted `settings.worktree_root` (valid absolute path without `..`)
+    /// 4. Platform default directory
+    pub async fn resolve_worktree_root(&self) -> PathBuf {
+        let persisted = self
+            .store
+            .settings()
+            .get()
+            .await
+            .ok()
+            .and_then(|s| s.worktree_root);
+        resolve_worktree_root_precedence(
+            self.worktree_root_override.as_deref(),
+            env::var_os("BRAID_WORKTREE_DIR"),
+            persisted.as_deref(),
+            &self.store,
+        )
+    }
+
     /// Allocates and checks out a dedicated Git worktree and `braid/<task-slug>` branch
     /// for a new task under `workspace`, optionally starting from `base_branch` (defaults to `"HEAD"`).
     pub async fn prepare_for_task(
@@ -155,7 +176,7 @@ impl WorktreeService {
         let canonical_ws = canonical_clean(ws_path).await;
         let relative_subdir = relative_subdir(&canonical_ws, &canonical_repo);
         let bucket = repo_bucket_name(&canonical_repo);
-        let worktree_path = self.worktree_root().join(bucket).join(&slug);
+        let worktree_path = self.resolve_worktree_root().await.join(bucket).join(&slug);
 
         let info = git
             .worktree_add(&repo_root, &worktree_path, &branch, base_ref)
@@ -450,7 +471,7 @@ impl WorktreeService {
 
         let mut protected_keys = HashSet::new();
         let mut protected_dirs = Vec::new();
-        let root = self.worktree_root();
+        let root = self.resolve_worktree_root().await;
         let canonical_root = canonicalize_best_effort(&root).await;
         for task in &tasks {
             if let Some(wt) = &task.worktree {
@@ -703,6 +724,55 @@ fn require_worktree(task: &Task) -> Result<&WorktreeInfo> {
             format!("Task '{}' does not use a worktree", task.id),
         )
     })
+}
+
+/// Validates that a non-empty user-supplied worktree root is an absolute path without `..`.
+pub fn validate_worktree_root(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "Worktree 根目录必须为合法的绝对路径，且不能包含 ..",
+        ));
+    }
+    let path = Path::new(trimmed);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|comp| matches!(comp, Component::ParentDir))
+    {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "Worktree 根目录必须为合法的绝对路径，且不能包含 ..",
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn resolve_worktree_root_precedence(
+    constructor_override: Option<&Path>,
+    env_override: Option<std::ffi::OsString>,
+    persisted_setting: Option<&str>,
+    store: &Store,
+) -> PathBuf {
+    if let Some(root) = constructor_override {
+        return root.to_path_buf();
+    }
+    if let Some(dir) = env_override.filter(|val| !val.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    if let Some(raw) = persisted_setting
+        && let Ok(valid) = validate_worktree_root(raw)
+    {
+        return valid;
+    }
+    resolve_worktree_root_with(
+        None,
+        env::var_os("LOCALAPPDATA"),
+        env::var_os("XDG_DATA_HOME"),
+        env::var_os("HOME"),
+        store.paths().data_dir(),
+    )
 }
 
 /// Resolves the platform worktree root directory (`%LOCALAPPDATA%\Braid\worktrees` on Windows),
@@ -1063,6 +1133,56 @@ mod tests {
                     .join("worktrees")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn worktree_root_precedence_prefers_override_then_env_then_settings_then_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(dir.path()).await.expect("open store");
+        let ctor_dir = dir.path().join("ctor-wt");
+        let env_dir = dir.path().join("env-wt");
+        let settings_dir = dir.path().join("settings-wt");
+        let settings_str = settings_dir.to_string_lossy().into_owned();
+
+        // 1. Constructor override beats env and settings.
+        assert_eq!(
+            resolve_worktree_root_precedence(
+                Some(&ctor_dir),
+                Some(env_dir.as_os_str().to_os_string()),
+                Some(&settings_str),
+                &store,
+            ),
+            ctor_dir
+        );
+
+        // 2. Environment variable beats persisted settings.
+        assert_eq!(
+            resolve_worktree_root_precedence(
+                None,
+                Some(env_dir.as_os_str().to_os_string()),
+                Some(&settings_str),
+                &store,
+            ),
+            env_dir
+        );
+
+        // 3. Persisted valid setting beats platform default.
+        assert_eq!(
+            resolve_worktree_root_precedence(None, None, Some(&settings_str), &store),
+            settings_dir
+        );
+
+        // 4. Invalid persisted setting falls back to default.
+        assert_eq!(
+            resolve_worktree_root_precedence(None, None, Some("relative/path"), &store),
+            resolve_worktree_root_with(
+                None,
+                env::var_os("LOCALAPPDATA"),
+                env::var_os("XDG_DATA_HOME"),
+                env::var_os("HOME"),
+                store.paths().data_dir(),
+            )
+        );
     }
 
     #[test]

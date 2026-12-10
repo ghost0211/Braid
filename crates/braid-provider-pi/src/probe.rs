@@ -57,7 +57,7 @@ pub fn pi_capabilities() -> ProviderCapabilities {
         set_mode: true,
         images: true,
         slash_commands: true,
-        plan: false,
+        plan: true,
         usage: false,
     }
 }
@@ -694,6 +694,7 @@ mod tests {
         assert!(outcome.info.executable.is_none());
         assert!(outcome.models.is_none());
         assert_eq!(outcome.info.capabilities, pi_capabilities());
+        assert!(outcome.info.capabilities.plan);
         let detail = outcome.info.status_detail.unwrap();
         assert!(detail.contains("pi"));
     }

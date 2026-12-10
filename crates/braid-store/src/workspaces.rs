@@ -1,8 +1,153 @@
-use braid_protocol::{Workspace, WorkspacePatch};
+use braid_protocol::{ApprovalPolicy, Effort, Workspace, WorkspacePatch};
 use rusqlite::{OptionalExtension, Row, params};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{Database, Result, StoreError, optional_json_column, require_row};
+
+const KEY_DEFAULT_MODEL: &str = "defaultModel";
+const KEY_DEFAULT_EFFORT: &str = "defaultEffort";
+const KEY_DEFAULT_APPROVAL_POLICY: &str = "defaultApprovalPolicy";
+const KEY_DEFAULT_USE_WORKTREE: &str = "defaultUseWorktree";
+
+#[derive(Default)]
+struct WorkspaceDefaultOverrides {
+    default_model: Option<String>,
+    default_effort: Option<Effort>,
+    default_approval_policy: Option<ApprovalPolicy>,
+    default_use_worktree: Option<bool>,
+}
+
+fn parse_workspace_defaults(settings_json: Option<&str>) -> WorkspaceDefaultOverrides {
+    let Some(raw) = settings_json else {
+        return WorkspaceDefaultOverrides::default();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else {
+        return WorkspaceDefaultOverrides::default();
+    };
+    let default_model = map
+        .get(KEY_DEFAULT_MODEL)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let default_effort = map
+        .get(KEY_DEFAULT_EFFORT)
+        .cloned()
+        .and_then(|value| serde_json::from_value::<Effort>(value).ok());
+    let default_approval_policy = map
+        .get(KEY_DEFAULT_APPROVAL_POLICY)
+        .cloned()
+        .and_then(|value| serde_json::from_value::<ApprovalPolicy>(value).ok());
+    let default_use_worktree = map.get(KEY_DEFAULT_USE_WORKTREE).and_then(Value::as_bool);
+    WorkspaceDefaultOverrides {
+        default_model,
+        default_effort,
+        default_approval_policy,
+        default_use_worktree,
+    }
+}
+
+fn build_insert_settings_json(workspace: &Workspace) -> Result<Option<String>> {
+    let mut map = Map::new();
+    if let Some(model) = workspace
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert(
+            KEY_DEFAULT_MODEL.to_owned(),
+            Value::String(model.to_owned()),
+        );
+    }
+    if let Some(effort) = &workspace.default_effort {
+        map.insert(KEY_DEFAULT_EFFORT.to_owned(), serde_json::to_value(effort)?);
+    }
+    if let Some(policy) = &workspace.default_approval_policy {
+        map.insert(
+            KEY_DEFAULT_APPROVAL_POLICY.to_owned(),
+            serde_json::to_value(policy)?,
+        );
+    }
+    if let Some(use_worktree) = workspace.default_use_worktree {
+        map.insert(
+            KEY_DEFAULT_USE_WORKTREE.to_owned(),
+            Value::Bool(use_worktree),
+        );
+    }
+    if map.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::to_string(&Value::Object(map))?))
+    }
+}
+
+fn patch_settings_json(existing: Option<&str>, patch: &WorkspacePatch) -> Result<Option<String>> {
+    let mut map = existing
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|val| match val {
+            Value::Object(obj) => Some(obj),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    if let Some(default_model) = &patch.default_model {
+        match default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(model) => {
+                map.insert(
+                    KEY_DEFAULT_MODEL.to_owned(),
+                    Value::String(model.to_owned()),
+                );
+            }
+            None => {
+                map.remove(KEY_DEFAULT_MODEL);
+            }
+        }
+    }
+    if let Some(default_effort) = &patch.default_effort {
+        match default_effort {
+            Some(effort) => {
+                map.insert(KEY_DEFAULT_EFFORT.to_owned(), serde_json::to_value(effort)?);
+            }
+            None => {
+                map.remove(KEY_DEFAULT_EFFORT);
+            }
+        }
+    }
+    if let Some(default_policy) = &patch.default_approval_policy {
+        match default_policy {
+            Some(policy) => {
+                map.insert(
+                    KEY_DEFAULT_APPROVAL_POLICY.to_owned(),
+                    serde_json::to_value(policy)?,
+                );
+            }
+            None => {
+                map.remove(KEY_DEFAULT_APPROVAL_POLICY);
+            }
+        }
+    }
+    if let Some(default_use_worktree) = &patch.default_use_worktree {
+        match default_use_worktree {
+            Some(flag) => {
+                map.insert(KEY_DEFAULT_USE_WORKTREE.to_owned(), Value::Bool(*flag));
+            }
+            None => {
+                map.remove(KEY_DEFAULT_USE_WORKTREE);
+            }
+        }
+    }
+
+    if map.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::to_string(&Value::Object(map))?))
+    }
+}
 
 /// Workspace and workspace-specific settings storage.
 pub struct Workspaces<'a>(pub(crate) &'a Database);
@@ -41,15 +186,17 @@ impl Workspaces<'_> {
         let workspace = workspace.clone();
         self.0
             .run(move |db| {
+                let settings_json = build_insert_settings_json(&workspace)?;
                 db.execute(
-                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, pinned, archived, created_at, ssh_host_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "INSERT INTO workspaces (id, name, path, is_git, default_provider, settings_json, pinned, archived, created_at, ssh_host_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         workspace.id,
                         workspace.name,
                         workspace.path,
                         workspace.is_git,
                         workspace.default_provider,
+                        settings_json,
                         workspace.pinned,
                         workspace.archived,
                         workspace.created_at,
@@ -66,6 +213,30 @@ impl Workspaces<'_> {
         let id = id.to_owned();
         self.0
             .run(move |db| {
+                let touch_settings = patch.default_model.is_some()
+                    || patch.default_effort.is_some()
+                    || patch.default_approval_policy.is_some()
+                    || patch.default_use_worktree.is_some();
+
+                let next_settings_json = if touch_settings {
+                    let existing_row: Option<Option<String>> = db
+                        .query_row(
+                            "SELECT settings_json FROM workspaces WHERE id = ?1",
+                            [&id],
+                            |row| row.get("settings_json"),
+                        )
+                        .optional()?;
+                    let Some(existing_json) = existing_row else {
+                        return Err(StoreError::NotFound {
+                            entity: "workspace",
+                            id,
+                        });
+                    };
+                    patch_settings_json(existing_json.as_deref(), &patch)?
+                } else {
+                    None
+                };
+
                 let default_provider_set = patch.default_provider.is_some();
                 let default_provider_value = patch.default_provider.flatten();
                 let updated = db
@@ -74,7 +245,8 @@ impl Workspaces<'_> {
                             name = coalesce(?2, name),
                             default_provider = CASE WHEN ?3 THEN ?4 ELSE default_provider END,
                             pinned = coalesce(?5, pinned),
-                            archived = coalesce(?6, archived)
+                            archived = coalesce(?6, archived),
+                            settings_json = CASE WHEN ?7 THEN ?8 ELSE settings_json END
                          WHERE id = ?1 RETURNING *",
                         params![
                             id,
@@ -83,6 +255,8 @@ impl Workspaces<'_> {
                             default_provider_value,
                             patch.pinned,
                             patch.archived,
+                            touch_settings,
+                            next_settings_json,
                         ],
                         workspace_from_row,
                     )
@@ -139,6 +313,8 @@ impl Workspaces<'_> {
 }
 
 fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
+    let settings_json: Option<String> = row.get("settings_json")?;
+    let defaults = parse_workspace_defaults(settings_json.as_deref());
     Ok(Workspace {
         id: row.get("id")?,
         name: row.get("name")?,
@@ -149,5 +325,9 @@ fn workspace_from_row(row: &Row<'_>) -> rusqlite::Result<Workspace> {
         pinned: row.get("pinned")?,
         archived: row.get("archived")?,
         created_at: row.get("created_at")?,
+        default_model: defaults.default_model,
+        default_effort: defaults.default_effort,
+        default_approval_policy: defaults.default_approval_policy,
+        default_use_worktree: defaults.default_use_worktree,
     })
 }

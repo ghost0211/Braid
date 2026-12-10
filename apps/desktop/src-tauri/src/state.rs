@@ -1527,6 +1527,10 @@ mod tests {
                 pinned: false,
                 archived: false,
                 created_at: 1_700_000_000_000,
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
             };
             store.workspaces().insert(&ws).await.unwrap();
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use braid_protocol::{
     ApprovalPolicy, BoardViewMode, ConversationDensity, Density, DiffViewMode, MergeStrategy,
     Settings, Theme,
@@ -30,6 +32,8 @@ fn defaults() -> Settings {
         auto_check_updates: true,
         default_model: None,
         default_effort: None,
+        worktree_root: None,
+        custom_shortcuts: BTreeMap::new(),
     }
 }
 
@@ -341,6 +345,89 @@ mod tests {
         assert!(reloaded.default_use_worktree);
         assert_eq!(reloaded.default_merge_strategy, MergeStrategy::Squash);
         assert!(!reloaded.auto_check_updates);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wp76_worktree_root_and_custom_shortcuts_backfill_and_round_trip() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+
+        // Fresh store returns default None & empty map.
+        let initial = store.settings().get().await?;
+        assert_eq!(initial.worktree_root, None);
+        assert!(initial.custom_shortcuts.is_empty());
+
+        // Legacy database missing worktreeRoot and customShortcuts keys backfills defaults.
+        store
+            .db
+            .run(|conn| {
+                conn.execute_batch(
+                    r#"INSERT INTO settings (key, value) VALUES
+                        ('theme', '"light"'),
+                        ('fontSize', '14');"#,
+                )?;
+                Ok(())
+            })
+            .await?;
+
+        let legacy_db = store.settings().get().await?;
+        assert_eq!(legacy_db.theme, Theme::Light);
+        assert_eq!(legacy_db.worktree_root, None);
+        assert!(legacy_db.custom_shortcuts.is_empty());
+
+        // Legacy JSON missing both keys deserializes cleanly.
+        let mut legacy_json = serde_json::to_value(&legacy_db)?;
+        let obj = legacy_json.as_object_mut().expect("settings object");
+        obj.remove("worktreeRoot");
+        obj.remove("customShortcuts");
+        let parsed: Settings = serde_json::from_value(legacy_json)?;
+        assert_eq!(parsed.worktree_root, None);
+        assert!(parsed.custom_shortcuts.is_empty());
+
+        // Non-default values round-trip across store reopen.
+        let mut custom_shortcuts = BTreeMap::new();
+        custom_shortcuts.insert("shell.palette".into(), "Ctrl+Shift+P".into());
+        custom_shortcuts.insert("shell.sidebar".into(), "Alt+B".into());
+        let updated = Settings {
+            worktree_root: Some("D:\\我的工作树\\braid".into()),
+            custom_shortcuts,
+            ..legacy_db
+        };
+        store.settings().set(&updated).await?;
+        drop(store);
+
+        let reopened = Store::open_in(dir.path()).await?;
+        let reloaded = reopened.settings().get().await?;
+        assert_eq!(
+            reloaded.worktree_root.as_deref(),
+            Some("D:\\我的工作树\\braid")
+        );
+        assert_eq!(
+            reloaded
+                .custom_shortcuts
+                .get("shell.palette")
+                .map(String::as_str),
+            Some("Ctrl+Shift+P")
+        );
+        assert_eq!(
+            reloaded
+                .custom_shortcuts
+                .get("shell.sidebar")
+                .map(String::as_str),
+            Some("Alt+B")
+        );
+
+        // Clearing back to defaults persists cleanly.
+        let cleared = Settings {
+            worktree_root: None,
+            custom_shortcuts: BTreeMap::new(),
+            ..reloaded
+        };
+        reopened.settings().set(&cleared).await?;
+        let final_state = reopened.settings().get().await?;
+        assert_eq!(final_state.worktree_root, None);
+        assert!(final_state.custom_shortcuts.is_empty());
         Ok(())
     }
 }
