@@ -372,6 +372,7 @@ fn host(root: &Path) -> SshHostConfig {
         default_remote_root: Some(posix(root)),
         agy_command: Some(cli("fake agy")),
         codex_command: Some(cli("fake codex")),
+        pi_command: None,
         enabled: true,
     }
 }

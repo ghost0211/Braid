@@ -10,7 +10,7 @@ use crate::error::{BraidError, Result};
 /// Returns the SSH host ID encoded in a remote provider ID.
 pub fn provider_host(id: &str) -> Option<&str> {
     let (host, kind) = id.strip_prefix("ssh:")?.split_once(':')?;
-    (!host.is_empty() && matches!(kind, "agy" | "codex")).then_some(host)
+    (!host.is_empty() && matches!(kind, "agy" | "codex" | "pi")).then_some(host)
 }
 
 /// Rejects a workspace/provider mismatch before launching an agent.
@@ -74,5 +74,29 @@ pub fn posix_workspace_relative(path: &str, cwd: &Path) -> Option<String> {
     } else {
         full.strip_prefix(&format!("{}/", cwd.trim_end_matches('/')))
             .map(str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_host_recognizes_agy_codex_and_pi() {
+        assert_eq!(provider_host("ssh:ubuntu-dev:agy"), Some("ubuntu-dev"));
+        assert_eq!(provider_host("ssh:ubuntu-dev:codex"), Some("ubuntu-dev"));
+        assert_eq!(provider_host("ssh:ubuntu-dev:pi"), Some("ubuntu-dev"));
+        assert_eq!(provider_host("ssh:ubuntu-dev:unknown"), None);
+        assert_eq!(provider_host("ssh::pi"), None);
+        assert_eq!(provider_host("pi"), None);
+    }
+
+    #[test]
+    fn ensure_provider_target_enforces_host_matching_for_remote_pi() {
+        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", Some("ubuntu-dev")).is_ok());
+        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", None).is_err());
+        assert!(ensure_provider_target("ssh:ubuntu-dev:pi", Some("other-host")).is_err());
+        assert!(ensure_provider_target("pi", Some("ubuntu-dev")).is_err());
+        assert!(ensure_provider_target("pi", None).is_ok());
     }
 }

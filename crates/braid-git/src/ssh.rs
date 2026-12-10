@@ -11,7 +11,7 @@ use braid_protocol::{FileReadResult, RemoteDirEntry, SshHostConfig, SshTestResul
 use tokio::process::Command;
 
 const PATH_SETUP: &str = r#"
-export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 "#;
 
 const AGENT_PATH_SETUP: &str = r#"
@@ -445,7 +445,7 @@ exec head -c "$limit" "$file"
             .next()
             .filter(|s| s.starts_with('/'))
             .map(str::to_owned);
-        let (git, agy, codex) = tokio::join!(
+        let (git, agy, codex, pi) = tokio::join!(
             self.agent_output("git", &["--version"]),
             self.agent_output(
                 self.host.agy_command.as_deref().unwrap_or("agy"),
@@ -453,6 +453,10 @@ exec head -c "$limit" "$file"
             ),
             self.agent_output(
                 self.host.codex_command.as_deref().unwrap_or("codex"),
+                &["--version"]
+            ),
+            self.agent_output(
+                self.host.pi_command.as_deref().unwrap_or("pi"),
                 &["--version"]
             ),
         );
@@ -475,6 +479,7 @@ exec head -c "$limit" "$file"
             git_version: version(git),
             agy_version: version(agy),
             codex_version: version(codex),
+            pi_version: version(pi),
             error: None,
         }
     }
@@ -528,6 +533,7 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
                 &host.default_remote_root,
                 &host.agy_command,
                 &host.codex_command,
+                &host.pi_command,
             ]
             .into_iter()
             .flatten()
@@ -573,7 +579,7 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
         .default_remote_root
         .as_deref()
         .is_some_and(|path| !valid_absolute_path(path))
-        || [&host.agy_command, &host.codex_command]
+        || [&host.agy_command, &host.codex_command, &host.pi_command]
             .into_iter()
             .flatten()
             .any(|command| {
@@ -686,7 +692,56 @@ mod tests {
             default_remote_root: Some("/home/alice".into()),
             agy_command: None,
             codex_command: None,
+            pi_command: None,
             enabled: true,
+        }
+    }
+
+    #[test]
+    fn path_setup_includes_bun_and_volta_bins() {
+        assert!(PATH_SETUP.contains("$HOME/.bun/bin"));
+        assert!(PATH_SETUP.contains("$HOME/.volta/bin"));
+        assert!(PATH_SETUP.contains("$HOME/.npm-global/bin"));
+        assert!(PATH_SETUP.contains("$HOME/.local/bin"));
+    }
+
+    #[test]
+    fn validate_accepts_safe_pi_command_and_rejects_unsafe_inputs() {
+        for valid in [
+            None,
+            Some("pi"),
+            Some("pi-nightly_1.8"),
+            Some("/home/alice/.bun/bin/pi"),
+            Some("/home/alice/.npm-global/bin/pi"),
+            Some("/opt/my tools/pi"),
+        ] {
+            let mut host = sample_host();
+            host.pi_command = valid.map(str::to_owned);
+            assert!(
+                validate(&host).is_ok(),
+                "expected valid pi_command {valid:?}"
+            );
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "-v",
+            "--version",
+            "pi;rm -rf /",
+            "pi $(whoami)",
+            "relative/bin/pi",
+            "/home/alice/../bin/pi",
+            "pi\nwhoami",
+            "-----BEGIN PRIVATE KEY-----",
+        ] {
+            let mut host = sample_host();
+            host.pi_command = Some(invalid.to_owned());
+            let err = validate(&host).unwrap_err();
+            assert!(
+                matches!(err, SshError::Invalid(_)),
+                "expected Invalid for pi_command {invalid:?}, got {err:?}"
+            );
         }
     }
 
