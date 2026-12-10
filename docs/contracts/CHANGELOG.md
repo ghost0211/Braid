@@ -197,3 +197,10 @@
   - `compare_discard(input: DiscardComparisonInput) -> AdoptComparisonResult`（TS：`compareDiscard`）
   - `compare_delete(comparisonId: ComparisonId, deleteTasks?: boolean | null) -> ()`（TS：`compareDelete`）
 - **影响的工作包**：WP-75、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（新增迁移 `0008_comparisons.sql`）、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`、`mock/seed.ts`）。均为向后兼容追加。
+
+## v1.19 · 2026-12-10 · WP-77（兼容追加）
+
+- 自定义 ACP CLI 可以动态注册为 `acp:<id>` 并参与会话和多 Agent 对比。
+- 追加 `CustomAcpProviderConfig { id, displayName, command, args, env, processMode, enabled }`。参数和环境变量缺省为空，进程模式缺省为共享，启用缺省为 true。
+- 追加 `custom_acp_provider_list()`、`custom_acp_provider_save(config)`、`custom_acp_provider_delete(id)`，对应 `customAcpProviderList`、`customAcpProviderSave`、`customAcpProviderDelete`。
+- 影响 WP-77 的协议生成、存储、ACP 适配器、Tauri IPC 和 Web mock。沿用现有 SQLite `settings` 表。

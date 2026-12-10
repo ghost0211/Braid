@@ -1,6 +1,7 @@
 //! Async repositories for Braid's local SQLite database.
 
 mod comparisons;
+mod custom_acp;
 mod db;
 mod events;
 pub mod paths;
@@ -21,6 +22,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use comparisons::Comparisons;
+pub use custom_acp::CustomAcpProviders;
 use db::Database;
 pub use events::{EventInput, Events};
 pub use paths::DataPaths;
@@ -144,6 +146,11 @@ impl Store {
     /// Accesses persisted multi-agent comparisons.
     pub fn comparisons(&self) -> Comparisons<'_> {
         Comparisons(&self.db)
+    }
+
+    /// Accesses user-configured ACP providers.
+    pub fn custom_acp_providers(&self) -> CustomAcpProviders<'_> {
+        CustomAcpProviders(&self.db)
     }
 }
 

@@ -158,6 +158,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         WorkspacePatch,
         WorktreeInfo,
         WorktreePruneResult,
+        braid_protocol::CustomAcpProviderConfig,
     );
 
     let mut index = String::from(GENERATED_HEADER);

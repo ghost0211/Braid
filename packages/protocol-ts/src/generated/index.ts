@@ -20,6 +20,7 @@ export type { ConversationDensity } from "./ConversationDensity.js";
 export type { CreateComparisonInput } from "./CreateComparisonInput.js";
 export type { CreateScheduleInput } from "./CreateScheduleInput.js";
 export type { CreateTaskInput } from "./CreateTaskInput.js";
+export type { CustomAcpProviderConfig } from "./CustomAcpProviderConfig.js";
 export type { Density } from "./Density.js";
 export type { DiagnosticsDirTarget } from "./DiagnosticsDirTarget.js";
 export type { DiagnosticsPaths } from "./DiagnosticsPaths.js";
