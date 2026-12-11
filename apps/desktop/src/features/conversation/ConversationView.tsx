@@ -98,6 +98,7 @@ import { ApprovalCard } from "../approvals";
 import { attachmentPath } from "../composer/attachments";
 import { ImageAttachmentPreview } from "../composer/PromptEditor";
 import { relativePath } from "../composer/prompt";
+import { ConversationScrollbar } from "./ConversationScrollbar";
 import { QuestionCard } from "./QuestionCard";
 import {
   buildConversationRows,
@@ -2066,6 +2067,7 @@ export function ConversationView({
   );
   const turns = useMemo(() => extractTurnAnchors(rows, locale), [rows, locale]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollbarSyncRef = useRef<(() => void) | null>(null);
   const activeTaskRef = useRef<string | undefined>(undefined);
   const activeTaskIdRef = useRef<string | undefined>(undefined);
   activeTaskIdRef.current = activeTaskId;
@@ -2440,12 +2442,54 @@ export function ConversationView({
     void transcript?.ready;
     const element = scrollRef.current;
     if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => resizeCallback.current());
+    const observer = new ResizeObserver(() => {
+      resizeCallback.current();
+      scrollbarSyncRef.current?.();
+    });
     observer.observe(element);
     const content = element.querySelector(".conversation-virtual");
     if (content) observer.observe(content);
     return () => observer.disconnect();
   }, [activeTaskId, hasRows, transcript?.ready]);
+
+  const handleScrollbarScroll = useCallback(
+    (nextScrollTop: number) => {
+      const element = scrollRef.current;
+      if (!element) return;
+      interruptRestore();
+      if (jumpFrame.current !== null) {
+        cancelAnimationFrame(jumpFrame.current);
+        jumpFrame.current = null;
+      }
+      const prevScrollTop = element.scrollTop;
+      element.scrollTop = nextScrollTop;
+      const actualTop = element.scrollTop;
+      const delta = actualTop - prevScrollTop;
+      lastScrollTopRef.current = actualTop;
+      if (Math.abs(delta) > 0.5) setJumpedTurn(null);
+      const distance = element.scrollHeight - actualTop - element.clientHeight;
+      let nextFollowing = followingRef.current;
+      if (delta < -1 && distance > 4) {
+        nextFollowing = false;
+      } else if (delta >= 0 && distance <= FOLLOW_THRESHOLD_PX) {
+        nextFollowing = true;
+      }
+      if (nextFollowing !== followingRef.current) {
+        followingRef.current = nextFollowing;
+        setFollowing(nextFollowing);
+        unseenBaseRef.current = transcriptLastSeqRef.current;
+        setUnseen(0);
+      }
+      if (activeTaskIdRef.current) {
+        taskScrollPositions.set(activeTaskIdRef.current, {
+          top: actualTop,
+          following: nextFollowing,
+          atSeq: unseenBaseRef.current,
+        });
+      }
+    },
+    [interruptRestore],
+  );
 
   const handleScroll = () => {
     const element = scrollRef.current;
@@ -2669,110 +2713,124 @@ export function ConversationView({
       data-compact={compact || undefined}
       data-disconnected={task.status === "disconnected"}
     >
-      <div
-        ref={scrollRef}
-        className="conversation-scroll"
-        onScroll={handleScroll}
-        data-testid="conversation-scroll"
-      >
-        {initialLoading ? (
-          <ConversationSkeleton
-            label={tr("conversation.view.loadingHistory")}
-          />
-        ) : transcript?.error && !items?.length ? (
-          <div className="conversation-load-error">
-            <AlertCircle size={16} aria-hidden="true" />
-            <span>
-              {tr("conversation.view.loadFailed", { error: transcript.error })}
-            </span>
-            <Button
-              onClick={() => useTranscriptStore.getState().retry(task.id)}
+      <div className="conversation-scroll-wrap">
+        <div
+          ref={scrollRef}
+          className="conversation-scroll"
+          onScroll={handleScroll}
+          data-testid="conversation-scroll"
+        >
+          {initialLoading ? (
+            <ConversationSkeleton
+              label={tr("conversation.view.loadingHistory")}
+            />
+          ) : transcript?.error && !items?.length ? (
+            <div className="conversation-load-error">
+              <AlertCircle size={16} aria-hidden="true" />
+              <span>
+                {tr("conversation.view.loadFailed", {
+                  error: transcript.error,
+                })}
+              </span>
+              <Button
+                onClick={() => useTranscriptStore.getState().retry(task.id)}
+              >
+                {tr("common.retry")}
+              </Button>
+            </div>
+          ) : empty ? (
+            <EmptyConversation task={task} />
+          ) : (
+            <div
+              className="conversation-virtual"
+              ref={virtualizer.containerRef}
             >
-              {tr("common.retry")}
-            </Button>
-          </div>
-        ) : empty ? (
-          <EmptyConversation task={task} />
-        ) : (
-          <div className="conversation-virtual" ref={virtualizer.containerRef}>
-            <TooltipProvider>
-              {virtualRows.map((virtualRow) => {
-                const row = rows[virtualRow.index];
-                if (!row) return null;
-                const seq =
-                  searchHit?.taskId === task.id ? searchHit.seq : undefined;
-                const hitItem = row.items.some((item) =>
-                  matchesSearchSeq(item, seq),
-                );
-                const hitGroup =
-                  seq !== undefined && groupCoversSearchSeq(row, seq);
-                const groupKey = `${task.id}:${row.key}`;
-                return (
-                  <div
-                    key={virtualRow.key}
-                    ref={virtualizer.measureElement}
-                    data-index={virtualRow.index}
-                    className="conversation-row"
-                  >
+              <TooltipProvider>
+                {virtualRows.map((virtualRow) => {
+                  const row = rows[virtualRow.index];
+                  if (!row) return null;
+                  const seq =
+                    searchHit?.taskId === task.id ? searchHit.seq : undefined;
+                  const hitItem = row.items.some((item) =>
+                    matchesSearchSeq(item, seq),
+                  );
+                  const hitGroup =
+                    seq !== undefined && groupCoversSearchSeq(row, seq);
+                  const groupKey = `${task.id}:${row.key}`;
+                  return (
                     <div
-                      className="conversation-row-content"
-                      data-search-hit={
-                        (!row.grouped && hitItem) ||
-                        (hitGroup && !hitItem) ||
-                        undefined
-                      }
+                      key={virtualRow.key}
+                      ref={virtualizer.measureElement}
+                      data-index={virtualRow.index}
+                      className="conversation-row"
                     >
-                      {row.kind === "activityGroup" ? (
-                        <ActivityGroupRow
-                          items={row.items}
-                          task={task}
-                          density={conversationDensity}
-                          toolFocus={toolFocus}
-                          searchHitSeq={seq}
-                          expanded={Boolean(expandedGroups[groupKey])}
-                          onToggle={() => toggleActivityGroup(groupKey)}
-                          openFiles={openFiles}
-                          openChanges={openChanges}
-                          openExternal={openExternal}
-                        />
-                      ) : row.kind === "toolGroup" ? (
-                        <GroupedToolRow
-                          items={row.items as TranscriptToolItem[]}
-                          expanded={Boolean(expandedGroups[groupKey])}
-                          onToggle={() => toggleActivityGroup(groupKey)}
-                          searchHitSeq={seq}
-                          openFiles={openFiles}
-                          openExternal={openExternal}
-                        />
-                      ) : (
-                        <SingleItemRow
-                          item={row.items[0]}
-                          task={task}
-                          showAgentActions={
-                            row.items[0].kind === "agent" &&
-                            finalAgentActionIds.has(row.items[0].id)
-                          }
-                          defaultExpanded={conversationDensity === "detailed"}
-                          resetKey={conversationDensity}
-                          focusRequest={
-                            toolFocus?.id === row.items[0].id
-                              ? toolFocus.request
-                              : undefined
-                          }
-                          onEdit={setEditItem}
-                          onResize={measureRows}
-                          openFiles={openFiles}
-                          openChanges={openChanges}
-                          openExternal={openExternal}
-                        />
-                      )}
+                      <div
+                        className="conversation-row-content"
+                        data-search-hit={
+                          (!row.grouped && hitItem) ||
+                          (hitGroup && !hitItem) ||
+                          undefined
+                        }
+                      >
+                        {row.kind === "activityGroup" ? (
+                          <ActivityGroupRow
+                            items={row.items}
+                            task={task}
+                            density={conversationDensity}
+                            toolFocus={toolFocus}
+                            searchHitSeq={seq}
+                            expanded={Boolean(expandedGroups[groupKey])}
+                            onToggle={() => toggleActivityGroup(groupKey)}
+                            openFiles={openFiles}
+                            openChanges={openChanges}
+                            openExternal={openExternal}
+                          />
+                        ) : row.kind === "toolGroup" ? (
+                          <GroupedToolRow
+                            items={row.items as TranscriptToolItem[]}
+                            expanded={Boolean(expandedGroups[groupKey])}
+                            onToggle={() => toggleActivityGroup(groupKey)}
+                            searchHitSeq={seq}
+                            openFiles={openFiles}
+                            openExternal={openExternal}
+                          />
+                        ) : (
+                          <SingleItemRow
+                            item={row.items[0]}
+                            task={task}
+                            showAgentActions={
+                              row.items[0].kind === "agent" &&
+                              finalAgentActionIds.has(row.items[0].id)
+                            }
+                            defaultExpanded={conversationDensity === "detailed"}
+                            resetKey={conversationDensity}
+                            focusRequest={
+                              toolFocus?.id === row.items[0].id
+                                ? toolFocus.request
+                                : undefined
+                            }
+                            onEdit={setEditItem}
+                            onResize={measureRows}
+                            openFiles={openFiles}
+                            openChanges={openChanges}
+                            openExternal={openExternal}
+                          />
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </TooltipProvider>
-          </div>
-        )}
+                  );
+                })}
+              </TooltipProvider>
+            </div>
+          )}
+        </div>
+        <ConversationScrollbar
+          scrollRef={scrollRef}
+          contentHeight={virtualizer.getTotalSize?.() ?? rows.length}
+          resetKey={task.id}
+          syncRef={scrollbarSyncRef}
+          onUserScroll={handleScrollbarScroll}
+        />
       </div>
       {!compact && (
         <TurnTimelineRail
