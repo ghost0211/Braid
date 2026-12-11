@@ -2518,4 +2518,29 @@ export const en: Record<MessageKey, string> = {
   "composer.question.imageBlocked":
     "Image attachments cannot be sent while a questionnaire is pending. Remove the attached images or submit the questionnaire above.",
   "composer.question.removeImages": "Remove images",
+
+  // WP-93: High-density Providers 3-layer navigation
+  "settings.providers.envTabsAria": "Environment tabs",
+  "settings.providers.envLocal": "Local",
+  "settings.providers.addHostShort": "Add Host",
+  "settings.providers.agentTabsAria": "Agent list",
+  "settings.providers.addCustomAcpInEnvAria": "Add custom ACP Agent in {env}",
+  "settings.providers.hiddenBuiltinsToggle": "Other built-in ({count})",
+  "settings.providers.hiddenBuiltinsHint":
+    "Not detected automatically. Click to configure a custom path.",
+  "settings.providers.advancedLaunchToggle": "Extra launch args & env vars",
+  "settings.providers.advancedLaunchCount": "{count} configured",
+  "settings.providers.modelsShort": "{enabled}/{total} models",
+  "settings.providers.modelsTotalShort": "{total} models",
+  "settings.providers.updateAvailableShort": "Update available: {version}",
+  "settings.providers.emptyEnvTitle": "No detected Agents in this environment",
+  "settings.providers.emptyEnvDesc":
+    "Install a supported CLI and re-probe, add a custom ACP Agent, or configure a custom path manually.",
+  "settings.providers.configureHidden": "Configure undetected built-ins",
+  "settings.providers.sshHostDisabledTitle": 'SSH host "{name}" is disabled',
+  "settings.providers.sshHostDisabledDesc":
+    "Enable this host to probe and manage its remote built-in Agents and models.",
+  "settings.providers.enableHostNow": "Enable Host",
+  "settings.providers.dismissResult": "Dismiss connection test result",
+  "settings.providers.sshDetectedNone": "No built-in Agents detected",
 };

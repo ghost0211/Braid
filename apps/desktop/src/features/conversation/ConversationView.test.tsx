@@ -1707,3 +1707,178 @@ describe("WP-81 conversation scroll restore and follow stability", () => {
     expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
   });
 });
+
+describe("WP-93 overlay auto-hiding ConversationScrollbar", () => {
+  function setupScrollbarTask(
+    taskId: string,
+    scrollHeightRef: { value: number },
+  ) {
+    const events = makeTurnEvents(taskId, 24, 1, 1);
+    const state = applySequentialEvents(createTranscriptState(taskId), events);
+    useTasksStore.setState({
+      tasks: [{ ...sampleTask, id: taskId, lastEventSeq: state.lastSeq }],
+      ready: true,
+    });
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [taskId]: { ...state, loading: false, ready: true, error: null },
+      },
+    }));
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll")
+          ? scrollHeightRef.value
+          : 900;
+      },
+    );
+    rectSpy?.mockImplementation(function (this: HTMLElement) {
+      const isTrack = this.classList.contains("conversation-scrollbar");
+      const isScroll = this.classList.contains("conversation-scroll");
+      const top = isTrack ? 4 : 0;
+      const height = isScroll ? 900 : isTrack ? 892 : 48;
+      return {
+        width: isTrack ? 16 : 760,
+        height,
+        top,
+        left: isTrack ? 744 : 0,
+        bottom: top + height,
+        right: 760,
+        x: isTrack ? 744 : 0,
+        y: top,
+        toJSON: () => ({}),
+      };
+    });
+  }
+
+  test("stays hidden at rest, fades in on scroll, auto-hides after idle delay, and stays visible while hovered", async () => {
+    const taskId = "task-wp93-scrollbar-visibility";
+    const heightRef = { value: 2700 };
+    setupScrollbarTask(taskId, heightRef);
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+
+    const scroll = screen.getByTestId("conversation-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(2700));
+
+    const scrollbar = screen.getByTestId("conversation-scrollbar");
+    expect(scrollbar.getAttribute("data-visible")).toBe("false");
+
+    // Use fake timeouts only so React and scroll events stay synchronous.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    // Scrolling reveals the overlay scrollbar immediately.
+    scroll.scrollTop = 1200;
+    fireEvent.scroll(scroll);
+    expect(scrollbar.getAttribute("data-visible")).toBe("true");
+
+    // Still visible before idle timeout elapses, then hides cleanly after 900ms.
+    act(() => vi.advanceTimersByTime(600));
+    expect(scrollbar.getAttribute("data-visible")).toBe("true");
+    act(() => vi.advanceTimersByTime(400));
+    expect(scrollbar.getAttribute("data-visible")).toBe("false");
+
+    // Hovering the right-edge hotzone reveals immediately and hides on leave.
+    fireEvent.mouseEnter(scrollbar);
+    expect(scrollbar.getAttribute("data-visible")).toBe("true");
+    expect(scrollbar.getAttribute("data-hovered")).toBe("true");
+
+    // Scrolling while hovered keeps the scrollbar visible past the scroll timeout until mouse leaves.
+    scroll.scrollTop = 1000;
+    fireEvent.scroll(scroll);
+    act(() => vi.advanceTimersByTime(1200));
+    expect(scrollbar.getAttribute("data-visible")).toBe("true");
+
+    fireEvent.mouseLeave(scrollbar);
+    expect(scrollbar.getAttribute("data-hovered")).toBe("false");
+    expect(scrollbar.getAttribute("data-visible")).toBe("false");
+  });
+
+  test("thumb drag and track click update scrollTop proportionally and upward drag exits auto-follow without snapping back", async () => {
+    const taskId = "task-wp93-scrollbar-drag";
+    const observers = new Map<Element, ResizeObserverCallback>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          observers.set(target, this.callback);
+        }
+        unobserve(target: Element) {
+          observers.delete(target);
+        }
+        disconnect() {}
+      },
+    );
+
+    const heightRef = { value: 2700 };
+    setupScrollbarTask(taskId, heightRef);
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+
+    const scroll = screen.getByTestId("conversation-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(2700));
+
+    // Align at browser bottom edge (maxScrollTop = 2700 - 900 = 1800).
+    scroll.scrollTop = 1800;
+    fireEvent.scroll(scroll);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    const scrollbar = screen.getByTestId("conversation-scrollbar");
+    const thumb = screen.getByTestId("conversation-scrollbar-thumb");
+    // thumbHeight = round((900 / 2700) * 892) = 297; maxThumbTop = 892 - 297 = 595.
+    expect(thumb.style.height).toBe("297px");
+
+    // Drag thumb upward by half of maxThumbTop (~297.5px) -> scrollTop should move to ~900 and exit follow mode.
+    fireEvent.pointerDown(thumb, { button: 0, pointerId: 1, clientY: 600 });
+    expect(scrollbar.getAttribute("data-dragging")).toBe("true");
+    expect(scrollbar.getAttribute("data-visible")).toBe("true");
+
+    fireEvent.pointerMove(window, { pointerId: 1, clientY: 302.5 });
+    expect(Math.round(scroll.scrollTop)).toBe(900);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 302.5 });
+    expect(scrollbar.getAttribute("data-dragging")).toBe("false");
+
+    // Streaming height growth while unfollowed must NOT pull scrollTop back to bottom.
+    heightRef.value = 3100;
+    act(() => observers.get(scroll)?.([], {} as ResizeObserver));
+    expect(Math.round(scroll.scrollTop)).toBe(900);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+    // Clicking near the top of the track jumps cleanly toward the top.
+    fireEvent.pointerDown(scrollbar, { button: 0, pointerId: 2, clientY: 10 });
+    expect(scroll.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+
+    // Clicking near the bottom of the track scrolls to the bottom and re-engages auto-follow.
+    fireEvent.pointerDown(scrollbar, { button: 0, pointerId: 3, clientY: 890 });
+    expect(scroll.scrollTop).toBe(2200);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+  });
+
+  test("does not render overlay scrollbar when content does not overflow", async () => {
+    const taskId = "task-wp93-scrollbar-no-overflow";
+    const heightRef = { value: 600 };
+    setupScrollbarTask(taskId, heightRef);
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+
+    const scroll = screen.getByTestId("conversation-scroll");
+    await waitFor(() => expect(scroll.scrollTop).toBe(600));
+    expect(screen.queryByTestId("conversation-scrollbar")).toBeNull();
+  });
+});

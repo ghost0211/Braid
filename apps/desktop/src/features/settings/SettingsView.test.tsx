@@ -20,6 +20,7 @@ import {
 } from "../../app/shortcuts";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useCustomAcpStore } from "../../stores/custom-acp";
 import { useProvidersStore } from "../../stores/providers";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -323,6 +324,20 @@ test("appearance settings apply theme, density, and font size immediately", asyn
   });
 });
 
+function selectEnvTab(name: string | RegExp) {
+  const tablist = screen.getByRole("tablist", { name: "运行环境切换" });
+  const tab = within(tablist).getByRole("tab", { name });
+  fireEvent.click(tab);
+  return tab;
+}
+
+function selectAgentTab(name: string | RegExp) {
+  const tablist = screen.getByRole("tablist", { name: "Agent 列表" });
+  const tab = within(tablist).getByRole("tab", { name });
+  fireEvent.click(tab);
+  return tab;
+}
+
 test("provider cards show ready, notLoggedIn, and notInstalled states with config persistence", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -335,27 +350,10 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
   renderSettings("providers");
 
   const agyCard = await screen.findByLabelText("Antigravity (agy) 配置卡片");
-  const claudeCard = screen.getByLabelText("Claude Code 配置卡片");
-
   await waitFor(() => expect(agyCard.textContent).toContain("5 个模型"));
   expect(agyCard.getAttribute("data-status")).toBe("ready");
-  expect(claudeCard.getAttribute("data-status")).toBe("notLoggedIn");
-  expect(claudeCard.textContent).toContain("claude login");
 
-  // Switch claude to notInstalled via mock status bar.
-  fireEvent.click(within(claudeCard).getByRole("button", { name: "未安装" }));
-  await waitFor(() =>
-    expect(claudeCard.getAttribute("data-status")).toBe("notInstalled"),
-  );
-  expect(claudeCard.textContent).toContain("未安装");
-
-  // Switch claude to ready and verify all three states render cleanly.
-  fireEvent.click(within(claudeCard).getByRole("button", { name: "可用" }));
-  await waitFor(() =>
-    expect(claudeCard.getAttribute("data-status")).toBe("ready"),
-  );
-
-  // Copy login command and re-probe.
+  // Copy login command and re-probe on Antigravity.
   fireEvent.click(
     within(agyCard).getByRole("button", {
       name: "复制 Antigravity (agy) 登录命令",
@@ -368,10 +366,7 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
   );
   await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("agy"));
 
-  // Expand provider config form and update processMode + executable + args + env.
-  fireEvent.click(
-    within(agyCard).getByRole("button", { name: "启动配置与进程模式" }),
-  );
+  // Update inline processMode + custom executable, then expand advanced args + env.
   fireEvent.click(within(agyCard).getByRole("radio", { name: /每任务独立/ }));
   expect(useProviderConfigsStore.getState().getConfig("agy").processMode).toBe(
     "perTask",
@@ -380,6 +375,9 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
   fireEvent.change(within(agyCard).getByLabelText("自定义可执行路径"), {
     target: { value: "D:\\工具 目录\\agy.exe" },
   });
+  fireEvent.click(
+    within(agyCard).getByRole("button", { name: /额外启动参数与环境变量/ }),
+  );
   fireEvent.change(
     within(agyCard).getByLabelText("额外启动参数（每行一个参数）"),
     { target: { value: "--verbose\n--profile=dev" } },
@@ -412,14 +410,32 @@ test("provider cards show ready, notLoggedIn, and notInstalled states with confi
       }),
     ),
   );
+
+  // Switch to Claude Code in the left agent rail and test notLoggedIn -> notInstalled -> ready.
+  selectAgentTab(/Claude Code/);
+  const claudeCard = await screen.findByLabelText("Claude Code 配置卡片");
+  expect(claudeCard.getAttribute("data-status")).toBe("notLoggedIn");
+  expect(claudeCard.textContent).toContain("claude login");
+
+  fireEvent.click(within(claudeCard).getByRole("button", { name: "未安装" }));
+  await waitFor(() =>
+    expect(claudeCard.getAttribute("data-status")).toBe("notInstalled"),
+  );
+  expect(claudeCard.textContent).toContain("未安装");
+
+  fireEvent.click(within(claudeCard).getByRole("button", { name: "可用" }));
+  await waitFor(() =>
+    expect(claudeCard.getAttribute("data-status")).toBe("ready"),
+  );
 });
 
-test("provider switch persists the disabled state and probes only after re-enabling", async () => {
+test("provider switch persists the disabled state, preserves version, and probes only after re-enabling", async () => {
   const probe = vi.spyOn(api, "providerProbe");
   const save = vi.spyOn(api, "providerConfigSet");
   renderSettings("providers");
 
-  const card = screen.getByLabelText("Codex 配置卡片");
+  selectAgentTab(/^Codex/);
+  const card = await screen.findByLabelText("Codex 配置卡片");
   const toggle = within(card).getByRole<HTMLButtonElement>("switch", {
     name: "启用 Codex",
   });
@@ -438,12 +454,17 @@ test("provider switch persists the disabled state and probes only after re-enabl
   });
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(within(card).getByText("已停用")).toBeTruthy();
+  // Version is preserved so disabling an installed agent never makes it vanish from the rail.
+  expect(within(card).getByText("0.174.0")).toBeTruthy();
+  expect(
+    within(screen.getByRole("tablist", { name: "Agent 列表" })).getByRole(
+      "tab",
+      { name: /^Codex/ },
+    ),
+  ).toBeTruthy();
   expect(detect.disabled).toBe(true);
   expect(login.disabled).toBe(true);
   expect(probe).not.toHaveBeenCalled();
-  fireEvent.click(
-    within(card).getByRole("button", { name: "启动配置与进程模式" }),
-  );
   expect(within(card).getByLabelText("自定义可执行路径")).toBeTruthy();
 
   fireEvent.click(toggle);
@@ -661,15 +682,19 @@ test("adds an SSH alias, tests and edits it, and disables and deletes the saved 
   expect(await within(editor).findByText("SSH 连接成功")).toBeTruthy();
   expect(within(editor).getByText("codex-cli 0.173.0")).toBeTruthy();
   fireEvent.click(within(editor).getByRole("button", { name: "保存主机" }));
-  const card = await screen.findByRole("article", { name: "dev-gpu SSH 主机" });
+
+  // Saving a newly added host automatically switches to that SSH host environment tab.
+  const hostBar = await screen.findByRole("region", {
+    name: "dev-gpu SSH 主机",
+  });
   try {
-    fireEvent.click(within(card).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(hostBar).getByRole("button", { name: "编辑" }));
     const edit = screen.getByRole("dialog", { name: "编辑 SSH 主机" });
     fireEvent.change(within(edit).getByLabelText("展示名称"), {
       target: { value: "开发机" },
     });
     fireEvent.click(within(edit).getByRole("button", { name: "保存主机" }));
-    const updated = await screen.findByRole("article", {
+    const updated = await screen.findByRole("region", {
       name: "开发机 SSH 主机",
     });
     const toggle = within(updated).getByRole("switch", {
@@ -680,6 +705,10 @@ test("adds an SSH alias, tests and edits it, and disables and deletes the saved 
       expect(toggle.getAttribute("aria-checked")).toBe("false"),
     );
     expect((await api.sshHostList())[0].enabled).toBe(false);
+    // Disabled SSH host renders a clean disabled state with one-click enable instead of 4 greyed cards.
+    expect(screen.getByText("SSH 主机「开发机」已停用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "立即启用主机" })).toBeTruthy();
+
     fireEvent.click(within(updated).getByRole("button", { name: "删除" }));
     fireEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", {
@@ -688,9 +717,16 @@ test("adds an SSH alias, tests and edits it, and disables and deletes the saved 
     );
     await waitFor(() =>
       expect(
-        screen.queryByRole("article", { name: "开发机 SSH 主机" }),
+        screen.queryByRole("region", { name: "开发机 SSH 主机" }),
       ).toBeNull(),
     );
+    // Deleting the active SSH host automatically returns to the Local environment tab.
+    const envTabs = screen.getByRole("tablist", { name: "运行环境切换" });
+    expect(
+      within(envTabs)
+        .getByRole("tab", { name: /^本机/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
     expect(await api.sshHostList()).toEqual([]);
   } finally {
     for (const host of await api.sshHostList())
@@ -742,24 +778,27 @@ test("checks enabled local and remote Agents on entry and forces checks on repro
         "ssh:update-host:pi",
       ]),
     );
+    selectAgentTab(/^Codex/);
     const local = within(
-      screen.getByRole("article", { name: "Codex 配置卡片" }),
-    );
-    const remote = within(
-      screen.getByRole("article", { name: "Codex · 更新主机 配置卡片" }),
+      await screen.findByRole("article", { name: "Codex 配置卡片" }),
     );
     expect(
       await local.findByRole("button", { name: "更新至 0.175.0" }),
     ).toBeTruthy();
-    expect(
-      await remote.findByRole("button", { name: "更新至 0.175.0" }),
-    ).toBeTruthy();
-    expect(
-      screen.getAllByRole("button", { name: "更新至 0.175.0" }),
-    ).toHaveLength(2);
 
     await act(async () => useProvidersStore.getState().checkUpdate("codex"));
     expect(check.mock.calls.filter(([id]) => id === "codex")).toHaveLength(1);
+
+    // Switch to 更新主机 environment tab and select remote Codex.
+    selectEnvTab(/更新主机/);
+    selectAgentTab(/Codex · 更新主机/);
+    const remote = within(
+      await screen.findByRole("article", { name: "Codex · 更新主机 配置卡片" }),
+    );
+    expect(
+      await remote.findByRole("button", { name: "更新至 0.175.0" }),
+    ).toBeTruthy();
+
     fireEvent.click(
       remote.getByRole("button", { name: "重新检测 Codex · 更新主机" }),
     );
@@ -793,9 +832,10 @@ test("locks only the updating card and refreshes its version and models on succe
   const update = vi.spyOn(api, "providerUpdate").mockReturnValue(result);
   const models = vi.spyOn(api, "providerModels");
   renderSettings("providers");
-  const codex = within(screen.getByRole("article", { name: "Codex 配置卡片" }));
-  const agy = within(
-    screen.getByRole("article", { name: "Antigravity (agy) 配置卡片" }),
+
+  selectAgentTab(/^Codex/);
+  const codex = within(
+    await screen.findByRole("article", { name: "Codex 配置卡片" }),
   );
   fireEvent.click(await codex.findByRole("button", { name: "更新至 0.175.0" }));
   expect(update).toHaveBeenCalledWith("codex");
@@ -810,12 +850,23 @@ test("locks only the updating card and refreshes its version and models on succe
     codex.getByRole<HTMLButtonElement>("switch", { name: "启用 Codex" })
       .disabled,
   ).toBe(true);
+
+  // Switching to Antigravity while Codex is updating confirms other agents remain unlocked.
+  selectAgentTab(/Antigravity/);
+  const agy = within(
+    await screen.findByRole("article", { name: "Antigravity (agy) 配置卡片" }),
+  );
   expect(
     agy.getByRole<HTMLButtonElement>("button", {
       name: "重新检测 Antigravity (agy)",
     }).disabled,
   ).toBe(false);
 
+  // Switch back to Codex and resolve the update.
+  selectAgentTab(/^Codex/);
+  const codexAgain = within(
+    await screen.findByRole("article", { name: "Codex 配置卡片" }),
+  );
   await act(async () =>
     finish({
       provider: { ...old, version: "0.175.0" },
@@ -825,9 +876,9 @@ test("locks only the updating card and refreshes its version and models on succe
       output: null,
     }),
   );
-  expect(await codex.findByText("0.175.0")).toBeTruthy();
+  expect(await codexAgain.findByText("0.175.0")).toBeTruthy();
   expect(
-    codex.queryByRole("button", { name: /^(更新中…|更新至 )/ }),
+    codexAgain.queryByRole("button", { name: /^(更新中…|更新至 )/ }),
   ).toBeNull();
   expect(await screen.findByText("Codex 已更新至 0.175.0")).toBeTruthy();
   expect(models).toHaveBeenCalledWith("codex", true);
@@ -838,7 +889,10 @@ test("reports update failure and leaves the action available for retry", async (
     message: "当前有运行中的 Codex 任务，请等待完成或停止后再更新。",
   });
   renderSettings("providers");
-  const codex = within(screen.getByRole("article", { name: "Codex 配置卡片" }));
+  selectAgentTab(/^Codex/);
+  const codex = within(
+    await screen.findByRole("article", { name: "Codex 配置卡片" }),
+  );
   fireEvent.click(await codex.findByRole("button", { name: "更新至 0.175.0" }));
   expect(
     await screen.findByText(
@@ -852,7 +906,7 @@ test("reports update failure and leaves the action available for retry", async (
   expect(codex.getByText("0.174.0")).toBeTruthy();
 });
 
-test("SSH host embeds independent remote Antigravity and Codex cards with per-agent toggle memory and config persistence", async () => {
+test("SSH host tab manages independent remote Antigravity and Codex agents with per-agent toggle memory and config persistence", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -876,29 +930,19 @@ test("SSH host embeds independent remote Antigravity and Codex cards with per-ag
 
   try {
     renderSettings("providers");
+    selectEnvTab(/GPU 开发机/);
 
-    const hostCard = await screen.findByRole("article", {
+    const hostBar = await screen.findByRole("region", {
       name: "GPU 开发机 SSH 主机",
     });
-    const remoteAgyCard = await within(hostCard).findByLabelText(
+    const remoteAgyCard = await screen.findByLabelText(
       "Antigravity · GPU 开发机 配置卡片",
     );
-    const remoteCodexCard = await within(hostCard).findByLabelText(
-      "Codex · GPU 开发机 配置卡片",
-    );
-
     const agyToggle = within(remoteAgyCard).getByRole<HTMLButtonElement>(
       "switch",
       { name: "启用 Antigravity · GPU 开发机" },
     );
-    const codexToggle = within(remoteCodexCard).getByRole<HTMLButtonElement>(
-      "switch",
-      { name: "启用 Codex · GPU 开发机" },
-    );
-    await waitFor(() => {
-      expect(agyToggle.disabled).toBe(false);
-      expect(codexToggle.disabled).toBe(false);
-    });
+    await waitFor(() => expect(agyToggle.disabled).toBe(false));
 
     // Remote login command copies SSH login guidance.
     fireEvent.click(
@@ -913,6 +957,15 @@ test("SSH host embeds independent remote Antigravity and Codex cards with per-ag
     );
 
     // Disable only remote Codex; remote Antigravity remains ready.
+    selectAgentTab(/Codex · GPU 开发机/);
+    const remoteCodexCard = await screen.findByLabelText(
+      "Codex · GPU 开发机 配置卡片",
+    );
+    const codexToggle = within(remoteCodexCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 Codex · GPU 开发机" },
+    );
+    await waitFor(() => expect(codexToggle.disabled).toBe(false));
     fireEvent.click(codexToggle);
     await waitFor(async () => {
       expect(codexToggle.getAttribute("aria-checked")).toBe("false");
@@ -921,46 +974,68 @@ test("SSH host embeds independent remote Antigravity and Codex cards with per-ag
       );
     });
     expect(remoteCodexCard.getAttribute("data-status")).toBe("disabled");
-    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
 
-    // Disable host master switch: both cards show 主机已停用, switches disabled yet retain checked state.
-    const hostToggle = within(hostCard).getByRole("switch", {
+    selectAgentTab(/Antigravity · GPU 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Antigravity · GPU 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
+
+    // Disable host master switch: shows clean disabled state without stacking 4 built-in cards.
+    const hostToggle = within(hostBar).getByRole("switch", {
       name: "启用 SSH 主机 GPU 开发机",
     });
     fireEvent.click(hostToggle);
     await waitFor(() =>
       expect(hostToggle.getAttribute("aria-checked")).toBe("false"),
     );
-    expect(agyToggle.disabled).toBe(true);
-    expect(codexToggle.disabled).toBe(true);
-    expect(agyToggle.getAttribute("aria-checked")).toBe("true");
-    expect(codexToggle.getAttribute("aria-checked")).toBe("false");
-    expect(within(remoteAgyCard).getByText("主机已停用")).toBeTruthy();
+    expect(screen.getByText("SSH 主机「GPU 开发机」已停用")).toBeTruthy();
+    expect(
+      screen.queryByLabelText("Antigravity · GPU 开发机 配置卡片"),
+    ).toBeNull();
 
     // Re-enable host master switch: Antigravity recovers while Codex remembers its disabled state.
     fireEvent.click(hostToggle);
     await waitFor(() =>
       expect(hostToggle.getAttribute("aria-checked")).toBe("true"),
     );
-    await waitFor(() =>
-      expect(remoteAgyCard.getAttribute("data-status")).toBe("ready"),
+    const restoredAgyCard = await screen.findByLabelText(
+      "Antigravity · GPU 开发机 配置卡片",
     );
-    expect(remoteCodexCard.getAttribute("data-status")).toBe("disabled");
-    expect(codexToggle.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() =>
+      expect(restoredAgyCard.getAttribute("data-status")).toBe("ready"),
+    );
+
+    selectAgentTab(/Codex · GPU 开发机/);
+    const restoredCodexCard = await screen.findByLabelText(
+      "Codex · GPU 开发机 配置卡片",
+    );
+    expect(restoredCodexCard.getAttribute("data-status")).toBe("disabled");
+    expect(
+      within(restoredCodexCard)
+        .getByRole("switch", { name: "启用 Codex · GPU 开发机" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
 
     // Remote card launch config persists independently.
-    fireEvent.click(
-      within(remoteAgyCard).getByRole("button", { name: "启动配置与进程模式" }),
+    selectAgentTab(/Antigravity · GPU 开发机/);
+    const agyForEdit = await screen.findByLabelText(
+      "Antigravity · GPU 开发机 配置卡片",
     );
     fireEvent.click(
-      within(remoteAgyCard).getByRole("radio", { name: /每任务独立/ }),
+      within(agyForEdit).getByRole("radio", { name: /每任务独立/ }),
+    );
+    fireEvent.change(within(agyForEdit).getByLabelText("自定义远端命令路径"), {
+      target: { value: "/opt/agy-nightly/bin/agy" },
+    });
+    fireEvent.click(
+      within(agyForEdit).getByRole("button", {
+        name: /额外启动参数与环境变量/,
+      }),
     );
     fireEvent.change(
-      within(remoteAgyCard).getByLabelText("自定义远端命令路径"),
-      { target: { value: "/opt/agy-nightly/bin/agy" } },
-    );
-    fireEvent.change(
-      within(remoteAgyCard).getByLabelText("额外启动参数（每行一个参数）"),
+      within(agyForEdit).getByLabelText("额外启动参数（每行一个参数）"),
       { target: { value: "--verbose" } },
     );
     await waitFor(async () => {
@@ -977,7 +1052,7 @@ test("SSH host embeds independent remote Antigravity and Codex cards with per-ag
   }
 }, 15_000);
 
-test("ProviderCard expands model toggles, persists disabledModels, warns when all disabled, and supports 全部启用", async () => {
+test("ProviderCard shows expanded model grid by default, persists disabledModels, warns when all disabled, and supports 全部启用", async () => {
   await useSshHostsStore.getState().save({
     id: "model-host",
     name: "模型主机",
@@ -996,12 +1071,11 @@ test("ProviderCard expands model toggles, persists disabledModels, warns when al
   try {
     renderSettings("providers");
 
-    // 1. Local agy card model toggles & 全部启用
+    // 1. Local agy detail pane has models expanded by default.
     const agyCard = await screen.findByLabelText("Antigravity (agy) 配置卡片");
-    const agyModelsToggle = await within(agyCard).findByRole("button", {
-      name: /可用模型（已启用 5 \/ 共 5）/,
-    });
-    fireEvent.click(agyModelsToggle);
+    await waitFor(() =>
+      expect(agyCard.textContent).toContain("可用模型（已启用 5 / 共 5）"),
+    );
     expect(within(agyCard).getByText("默认")).toBeTruthy();
 
     const orchestratorSwitch = within(agyCard).getByRole("switch", {
@@ -1022,15 +1096,17 @@ test("ProviderCard expands model toggles, persists disabledModels, warns when al
     });
     expect(agyCard.textContent).toContain("可用模型（已启用 5 / 共 5）");
 
-    // 2. Remote Codex card: disable all models shows warning
+    // 2. Remote Codex detail pane: disable all models shows warning.
+    selectEnvTab(/模型主机/);
+    selectAgentTab(/Codex · 模型主机/);
     const remoteCodexCard = await screen.findByLabelText(
       "Codex · 模型主机 配置卡片",
     );
-    const remoteModelsToggle = await within(remoteCodexCard).findByRole(
-      "button",
-      { name: /可用模型（已启用 2 \/ 共 2）/ },
+    await waitFor(() =>
+      expect(remoteCodexCard.textContent).toContain(
+        "可用模型（已启用 2 / 共 2）",
+      ),
     );
-    fireEvent.click(remoteModelsToggle);
     fireEvent.click(
       within(remoteCodexCard).getByRole("switch", {
         name: "启用模型 GPT-5.3 Codex",
@@ -1376,8 +1452,10 @@ test("WP-67 refresh models button forces fresh fetch on local and SSH cards, pre
     expect(agyCard.textContent).toContain("可用模型（已启用 3 / 共 3）");
     expect(useProvidersStore.getState().modelsByProvider.agy).toHaveLength(3);
 
-    // 4. SSH remote Provider card also has 「更新模型列表」 and updates its model list.
+    // 4. SSH remote Provider detail pane also has 「更新模型列表」 and updates its model list.
     drainToasts();
+    selectEnvTab(/刷新测试机/);
+    selectAgentTab(/Codex · 刷新测试机/);
     const remoteCodexCard = await screen.findByLabelText(
       "Codex · 刷新测试机 配置卡片",
     );
@@ -1653,7 +1731,7 @@ test("WP-80: locale row shows decorative Globe icon, bilingual signpost in zh-CN
   expect(within(nav).getByRole("button", { name: /General/ })).toBeTruthy();
 });
 
-test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edit, Pi version test result, toggle, and model refresh", async () => {
+test("WP-83: SSH host tab exposes Antigravity, Codex, and Pi with piCommand edit, Pi version test result, toggle, and model refresh", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -1679,33 +1757,36 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
   const modelsSpy = vi.spyOn(api, "providerModels");
   try {
     renderSettings("providers");
+    selectEnvTab(/Ubuntu 开发机/);
 
-    const hostCard = await screen.findByRole("article", {
+    const hostBar = await screen.findByRole("region", {
       name: "Ubuntu 开发机 SSH 主机",
     });
 
-    // All three independent agent cards render inside the SSH host card.
-    const remoteAgyCard = await within(hostCard).findByLabelText(
-      "Antigravity · Ubuntu 开发机 配置卡片",
-    );
-    const remoteCodexCard = await within(hostCard).findByLabelText(
-      "Codex · Ubuntu 开发机 配置卡片",
-    );
-    const remotePiCard = await within(hostCard).findByLabelText(
+    // Antigravity, Codex, and Pi tabs appear in the left rail; Pi detail shows ssh:pi.
+    const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+    expect(
+      within(agentRail).getByRole("tab", {
+        name: /Antigravity · Ubuntu 开发机/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /Codex · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+    selectAgentTab(/Pi · Ubuntu 开发机/);
+    const remotePiCard = await screen.findByLabelText(
       "Pi · Ubuntu 开发机 配置卡片",
     );
-    expect(remoteAgyCard).toBeTruthy();
-    expect(remoteCodexCard).toBeTruthy();
     expect(within(remotePiCard).getByText("ssh:pi")).toBeTruthy();
 
     // Test Connection displays Pi version alongside OS/Home/Git/Antigravity/Codex.
-    fireEvent.click(within(hostCard).getByRole("button", { name: "测试连接" }));
-    const connStatus = await within(hostCard).findByRole("status");
+    fireEvent.click(within(hostBar).getByRole("button", { name: "测试连接" }));
+    const connStatus = await within(hostBar).findByRole("status");
     expect(within(connStatus).getByText("Pi")).toBeTruthy();
     expect(within(connStatus).getByText("1.8.0")).toBeTruthy();
 
     // Editing the host supports configuring piCommand and updates remote Pi login command.
-    fireEvent.click(within(hostCard).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(hostBar).getByRole("button", { name: "编辑" }));
     const dialog = await screen.findByRole("dialog");
     const piCmdInput =
       within(dialog).getByLabelText<HTMLInputElement>("远端 pi 命令");
@@ -1723,7 +1804,7 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
       ).toBe("/home/ubuntu/.bun/bin/pi"),
     );
 
-    const updatedPiCard = await within(hostCard).findByLabelText(
+    const updatedPiCard = await screen.findByLabelText(
       "Pi · Ubuntu 开发机 配置卡片",
     );
     expect(
@@ -1740,7 +1821,7 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
       ),
     );
 
-    // Refreshing models on remote Pi invokes providerModels(id, true) and shows Pi models.
+    // Refreshing models on remote Pi invokes providerModels(id, true) and shows Pi models directly.
     const refreshModelsBtn = within(updatedPiCard).getByRole("button", {
       name: "更新 Pi · Ubuntu 开发机 模型列表",
     });
@@ -1748,10 +1829,6 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
     await waitFor(() =>
       expect(modelsSpy).toHaveBeenCalledWith("ssh:ubuntu-pi-box:pi", true),
     );
-    const modelsToggle = await within(updatedPiCard).findByRole("button", {
-      name: /可用模型（已启用 3 \/ 共 3）/,
-    });
-    fireEvent.click(modelsToggle);
     expect(await within(updatedPiCard).findByText("GPT-6 Luna")).toBeTruthy();
 
     // Independent enable switch disables only remote Pi without disabling Antigravity or Codex.
@@ -1768,8 +1845,18 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
       ).toBe(false);
     });
     expect(updatedPiCard.getAttribute("data-status")).toBe("disabled");
-    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
-    expect(remoteCodexCard.getAttribute("data-status")).toBe("ready");
+    selectAgentTab(/Antigravity · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Antigravity · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
+    selectAgentTab(/Codex · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Codex · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
   } finally {
     dismissToasts();
     cleanup();
@@ -1777,7 +1864,7 @@ test("WP-83: SSH host embeds Antigravity, Codex, and Pi cards with piCommand edi
   }
 }, 15_000);
 
-test("WP-85: SSH host embeds four built-in agent cards including OpenCode with opencodeCommand and version probe", async () => {
+test("WP-85: SSH host tab exposes all four built-in agents including OpenCode with opencodeCommand and version probe", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -1804,37 +1891,39 @@ test("WP-85: SSH host embeds four built-in agent cards including OpenCode with o
   const modelsSpy = vi.spyOn(api, "providerModels");
   try {
     renderSettings("providers");
+    selectEnvTab(/Ubuntu 开发机/);
 
-    const hostCard = await screen.findByRole("article", {
+    const hostBar = await screen.findByRole("region", {
       name: "Ubuntu 开发机 SSH 主机",
     });
 
-    // All four independent built-in agent cards render inside the SSH host card.
-    const remoteAgyCard = await within(hostCard).findByLabelText(
-      "Antigravity · Ubuntu 开发机 配置卡片",
-    );
-    const remoteCodexCard = await within(hostCard).findByLabelText(
-      "Codex · Ubuntu 开发机 配置卡片",
-    );
-    const remoteOpenCodeCard = await within(hostCard).findByLabelText(
+    // All four built-in remote agent tabs render in the left rail.
+    const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+    expect(
+      within(agentRail).getByRole("tab", {
+        name: /Antigravity · Ubuntu 开发机/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /Codex · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /Pi · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+    selectAgentTab(/OpenCode · Ubuntu 开发机/);
+    const remoteOpenCodeCard = await screen.findByLabelText(
       "OpenCode · Ubuntu 开发机 配置卡片",
     );
-    const remotePiCard = await within(hostCard).findByLabelText(
-      "Pi · Ubuntu 开发机 配置卡片",
-    );
-    expect(remoteAgyCard).toBeTruthy();
-    expect(remoteCodexCard).toBeTruthy();
-    expect(remotePiCard).toBeTruthy();
     expect(within(remoteOpenCodeCard).getByText("ssh:opencode")).toBeTruthy();
 
     // Test Connection displays OpenCode version alongside Git / Antigravity / Codex / Pi.
-    fireEvent.click(within(hostCard).getByRole("button", { name: "测试连接" }));
-    const connStatus = await within(hostCard).findByRole("status");
+    fireEvent.click(within(hostBar).getByRole("button", { name: "测试连接" }));
+    const connStatus = await within(hostBar).findByRole("status");
     expect(within(connStatus).getByText("OpenCode")).toBeTruthy();
     expect(within(connStatus).getByText("opencode v2.4.5")).toBeTruthy();
 
     // Editing the host configures opencodeCommand and updates the remote login command.
-    fireEvent.click(within(hostCard).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(hostBar).getByRole("button", { name: "编辑" }));
     const dialog = await screen.findByRole("dialog");
     const ocCmdInput =
       within(dialog).getByLabelText<HTMLInputElement>("远端 opencode 命令");
@@ -1852,7 +1941,7 @@ test("WP-85: SSH host embeds four built-in agent cards including OpenCode with o
       ).toBe("/home/ubuntu/.local/bin/opencode"),
     );
 
-    const updatedOcCard = await within(hostCard).findByLabelText(
+    const updatedOcCard = await screen.findByLabelText(
       "OpenCode · Ubuntu 开发机 配置卡片",
     );
     expect(
@@ -1869,7 +1958,7 @@ test("WP-85: SSH host embeds four built-in agent cards including OpenCode with o
       ),
     );
 
-    // Refreshing models on remote OpenCode fetches OpenCode models.
+    // Refreshing models on remote OpenCode fetches OpenCode models directly in the expanded grid.
     const refreshModelsBtn = within(updatedOcCard).getByRole("button", {
       name: "更新 OpenCode · Ubuntu 开发机 模型列表",
     });
@@ -1880,10 +1969,6 @@ test("WP-85: SSH host embeds four built-in agent cards including OpenCode with o
         true,
       ),
     );
-    const modelsToggle = await within(updatedOcCard).findByRole("button", {
-      name: /可用模型（已启用 3 \/ 共 3）/,
-    });
-    fireEvent.click(modelsToggle);
     expect(
       await within(updatedOcCard).findByText("OpenCode / Big Pickle"),
     ).toBeTruthy();
@@ -1902,12 +1987,258 @@ test("WP-85: SSH host embeds four built-in agent cards including OpenCode with o
       ).toBe(false);
     });
     expect(updatedOcCard.getAttribute("data-status")).toBe("disabled");
-    expect(remoteAgyCard.getAttribute("data-status")).toBe("ready");
-    expect(remoteCodexCard.getAttribute("data-status")).toBe("ready");
-    expect(remotePiCard.getAttribute("data-status")).toBe("ready");
+    selectAgentTab(/Antigravity · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Antigravity · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
+    selectAgentTab(/Codex · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Codex · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
+    selectAgentTab(/Pi · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Pi · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
   } finally {
     dismissToasts();
     cleanup();
     await useSshHostsStore.getState().remove("ubuntu-oc-box");
   }
 }, 15_000);
+
+test("WP-93: hides undetected built-in agents by default, graduates custom executable overrides, and preserves disabled installed agents", async () => {
+  // Inject two undetected local built-in agents (one enabled, one disabled) without custom paths.
+  useProvidersStore.setState(({ providers }) => ({
+    providers: [
+      ...providers,
+      {
+        id: "opencode",
+        displayName: "OpenCode",
+        status: "notInstalled",
+        version: null,
+        executable: null,
+        capabilities: {
+          loadSession: false,
+          setModel: false,
+          setMode: false,
+          images: false,
+          slashCommands: false,
+          plan: false,
+          usage: false,
+        },
+        statusDetail: null,
+      },
+      {
+        id: "pi",
+        displayName: "Pi",
+        status: "notInstalled",
+        version: null,
+        executable: null,
+        capabilities: {
+          loadSession: false,
+          setModel: false,
+          setMode: false,
+          images: false,
+          slashCommands: false,
+          plan: false,
+          usage: false,
+        },
+        statusDetail: "已停用",
+      },
+    ],
+  }));
+  await useProviderConfigsStore
+    .getState()
+    .updateConfig("pi", { enabled: false });
+
+  renderSettings("providers");
+
+  const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+  // Detected built-ins are visible; undetected OpenCode & Pi do NOT appear in main list or right pane.
+  expect(
+    within(agentRail).getByRole("tab", { name: /Antigravity/ }),
+  ).toBeTruthy();
+  expect(within(agentRail).getByRole("tab", { name: /^Codex/ })).toBeTruthy();
+  expect(within(agentRail).queryByRole("tab", { name: /OpenCode/ })).toBeNull();
+  expect(within(agentRail).queryByRole("tab", { name: /^Pi/ })).toBeNull();
+  expect(screen.queryByText("未检测到")).toBeNull();
+
+  // Collapsed bottom micro-entry shows count and opens undetected agents on demand.
+  const hiddenToggle = screen.getByRole("button", {
+    name: "其他内置 Agent (2)",
+  });
+  expect(hiddenToggle.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(hiddenToggle);
+  expect(hiddenToggle.getAttribute("aria-expanded")).toBe("true");
+
+  const ocTab = within(agentRail).getByRole("tab", { name: /OpenCode/ });
+  fireEvent.click(ocTab);
+  const ocDetail = await screen.findByLabelText("OpenCode 配置卡片");
+  fireEvent.change(within(ocDetail).getByLabelText("自定义可执行路径"), {
+    target: { value: "C:\\tools\\opencode.exe" },
+  });
+
+  // Once a custom executable path is configured, OpenCode graduates into the primary list (only 1 hidden remains).
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "其他内置 Agent (1)" }),
+    ).toBeTruthy(),
+  );
+  // Collapsing the micro-entry keeps OpenCode visible in the primary rail.
+  fireEvent.click(screen.getByRole("button", { name: "其他内置 Agent (1)" }));
+  expect(within(agentRail).getByRole("tab", { name: /OpenCode/ })).toBeTruthy();
+  expect(within(agentRail).queryByRole("tab", { name: /^Pi/ })).toBeNull();
+
+  // Clicking 全部重新检测 still probes enabled undetected built-ins so newly installed CLIs surface automatically.
+  await useProviderConfigsStore
+    .getState()
+    .updateConfig("pi", { enabled: true });
+  const probeSpy = vi.spyOn(api, "providerProbe");
+  fireEvent.click(screen.getByRole("button", { name: "全部重新检测" }));
+  await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("pi"));
+});
+
+test("WP-93: top env tabs, keyboard nav, per-env agent selection memory, and custom ACP env binding with orphan fallback", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  await useSshHostsStore.getState().save({
+    id: "ubuntu-wp93",
+    name: "Ubuntu Dev",
+    host: "ubuntu-wp93.local",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev/work",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  try {
+    renderSettings("providers");
+
+    const envTablist = screen.getByRole("tablist", { name: "运行环境切换" });
+    const localTab = within(envTablist).getByRole("tab", { name: /^本机/ });
+    const sshTab = within(envTablist).getByRole("tab", { name: /Ubuntu Dev/ });
+    expect(localTab.getAttribute("aria-selected")).toBe("true");
+
+    // Select Codex in Local via vertical ArrowDown keyboard nav on the left rail.
+    const agyTab = within(
+      screen.getByRole("tablist", { name: "Agent 列表" }),
+    ).getByRole("tab", { name: /Antigravity/ });
+    fireEvent.keyDown(agyTab, { key: "ArrowDown" });
+    expect(await screen.findByLabelText("Codex 配置卡片")).toBeTruthy();
+
+    // Switch to Ubuntu Dev via horizontal ArrowRight on the env tablist.
+    fireEvent.keyDown(localTab, { key: "ArrowRight" });
+    expect(sshTab.getAttribute("aria-selected")).toBe("true");
+    expect(
+      await screen.findByRole("region", { name: "Ubuntu Dev SSH 主机" }),
+    ).toBeTruthy();
+
+    // Select Pi in Ubuntu Dev, then switch back to Local and back to Ubuntu Dev -> both remember their selection.
+    selectAgentTab(/Pi · Ubuntu Dev/);
+    expect(
+      await screen.findByLabelText("Pi · Ubuntu Dev 配置卡片"),
+    ).toBeTruthy();
+
+    fireEvent.click(localTab);
+    expect(await screen.findByLabelText("Codex 配置卡片")).toBeTruthy();
+
+    fireEvent.click(sshTab);
+    expect(
+      await screen.findByLabelText("Pi · Ubuntu Dev 配置卡片"),
+    ).toBeTruthy();
+
+    // Add a custom ACP agent from Ubuntu Dev -> dialog pre-selects ubuntu-wp93 and adds it to Ubuntu Dev's rail.
+    fireEvent.click(screen.getByRole("button", { name: "添加自定义 Agent" }));
+    const acpDialog = within(screen.getByRole("dialog"));
+    expect(acpDialog.getByLabelText<HTMLSelectElement>("运行位置").value).toBe(
+      "ubuntu-wp93",
+    );
+    fireEvent.change(acpDialog.getByLabelText("展示名称"), {
+      target: { value: "Hermes Dev" },
+    });
+    fireEvent.change(acpDialog.getByLabelText("可执行命令"), {
+      target: { value: "/home/dev/.local/bin/hermes" },
+    });
+    fireEvent.click(acpDialog.getByRole("button", { name: "保存" }));
+
+    const hermesCard = await screen.findByLabelText("Hermes Dev 配置卡片");
+    expect(
+      within(hermesCard).getByText("ssh:ubuntu-wp93:acp:hermes-dev"),
+    ).toBeTruthy();
+
+    // Delete Ubuntu Dev host -> auto-falls back to Local tab and retains orphaned Hermes Dev in Local rail for editing/deletion.
+    const hostBar = screen.getByRole("region", { name: "Ubuntu Dev SSH 主机" });
+    fireEvent.click(within(hostBar).getByRole("button", { name: "删除" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", {
+        name: "移除主机",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("tablist", { name: "运行环境切换" }))
+          .getByRole("tab", { name: /^本机/ })
+          .getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    const localRail = screen.getByRole("tablist", { name: "Agent 列表" });
+    expect(
+      within(localRail).getByRole("tab", { name: /Hermes Dev/ }),
+    ).toBeTruthy();
+  } finally {
+    for (const item of useCustomAcpStore.getState().items) {
+      await useCustomAcpStore
+        .getState()
+        .remove(item.id)
+        .catch(() => undefined);
+    }
+    for (const host of await api.sshHostList()) {
+      await useSshHostsStore
+        .getState()
+        .remove(host.id)
+        .catch(() => undefined);
+    }
+    vi.unstubAllGlobals();
+  }
+}, 15_000);
+
+test("WP-93: empty detected environment shows clean guidance and one-click access to hidden built-ins", async () => {
+  useProvidersStore.setState(({ providers }) => ({
+    providers: providers.map((provider) => ({
+      ...provider,
+      status: "notInstalled",
+      version: null,
+      executable: null,
+    })),
+  }));
+
+  renderSettings("providers");
+
+  expect(screen.getByText("当前环境未检测到可用 Agent")).toBeTruthy();
+  expect(screen.queryByText("未检测到")).toBeNull();
+
+  // Clicking 配置未检测内置项 expands hidden built-ins and opens the first one for manual path configuration.
+  fireEvent.click(screen.getByRole("button", { name: "配置未检测内置项" }));
+  expect(
+    await screen.findByLabelText("Antigravity (agy) 配置卡片"),
+  ).toBeTruthy();
+});
