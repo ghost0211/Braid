@@ -4616,6 +4616,7 @@ mod tests {
             "expected TaskUpdated broadcast with immediate fallback title"
         );
 
+        wait_for_prompt(&provider, &turn_id).await;
         let sink = provider.sinks.lock().get(&created.id).unwrap().clone();
         sink.emit(
             Some(turn_id.clone()),
@@ -4629,7 +4630,7 @@ mod tests {
         core.event_bus().flush().await;
 
         // Second turn should not overwrite the title with the second prompt.
-        let _ = core
+        let second_turn_id = core
             .task_prompt(
                 &created.id,
                 vec![ContentBlock::Text {
@@ -4638,6 +4639,7 @@ mod tests {
             )
             .await
             .unwrap();
+        wait_for_prompt(&provider, &second_turn_id).await;
         let after_second_prompt = core.task_get(&created.id).await.unwrap();
         assert_eq!(after_second_prompt.title, "排查首屏白屏并补充测试");
 
