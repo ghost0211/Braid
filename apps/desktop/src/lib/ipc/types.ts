@@ -264,4 +264,14 @@ export interface BraidApi {
     subscription: import("@braid/protocol-ts").UsageSubscription,
   ): Promise<import("@braid/protocol-ts").UsageSubscription>;
   usageSubscriptionDelete(id: string): Promise<void>;
+  usageCycleList(
+    subscriptionId?: string | null,
+  ): Promise<import("@braid/protocol-ts").UsageCycleRecord[]>;
+  usageCycleSave(
+    record: import("@braid/protocol-ts").UsageCycleRecord,
+  ): Promise<import("@braid/protocol-ts").UsageCycleRecord>;
+  usageCycleDelete(id: string): Promise<void>;
+  usageCycleEstimateTokens(
+    query: import("@braid/protocol-ts").UsageCycleTokenEstimateQuery,
+  ): Promise<import("@braid/protocol-ts").UsageTotals>;
 }

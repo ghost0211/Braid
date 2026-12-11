@@ -208,6 +208,12 @@ export const tauriApi: BraidApi = {
   usageSubscriptionSave: (subscription) =>
     invoke("usage_subscription_save", { subscription }),
   usageSubscriptionDelete: (id) => invoke("usage_subscription_delete", { id }),
+  usageCycleList: (subscriptionId) =>
+    invoke("usage_cycle_list", { subscriptionId: subscriptionId ?? null }),
+  usageCycleSave: (record) => invoke("usage_cycle_save", { record }),
+  usageCycleDelete: (id) => invoke("usage_cycle_delete", { id }),
+  usageCycleEstimateTokens: (query) =>
+    invoke("usage_cycle_estimate_tokens", { query }),
 };
 
 interface TauriDebugWindow extends Window {

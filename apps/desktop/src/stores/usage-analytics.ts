@@ -1,7 +1,10 @@
 import type {
   UsageAnalyticsQuery,
   UsageAnalyticsReport,
+  UsageCycleRecord,
+  UsageCycleTokenEstimateQuery,
   UsageSubscription,
+  UsageTotals,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
 import { api } from "../lib/ipc";
@@ -148,12 +151,14 @@ interface UsageAnalyticsState {
   workspaceId: string | null;
   report: UsageAnalyticsReport | null;
   subscriptions: UsageSubscription[];
+  cycles: UsageCycleRecord[];
   loading: boolean;
   saving: boolean;
   error: string | null;
   buildQuery: () => UsageAnalyticsQuery;
   loadReport: () => Promise<UsageAnalyticsReport>;
   loadSubscriptions: () => Promise<UsageSubscription[]>;
+  loadCycles: () => Promise<UsageCycleRecord[]>;
   setPreset: (preset: Exclude<UsageRangePreset, "custom">) => Promise<void>;
   setCustomRange: (startDate: string, endDate: string) => Promise<void>;
   setIncludeExternalLogs: (value: boolean) => Promise<void>;
@@ -163,11 +168,16 @@ interface UsageAnalyticsState {
     subscription: UsageSubscription,
   ) => Promise<UsageSubscription>;
   deleteSubscription: (id: string) => Promise<void>;
+  saveCycle: (record: UsageCycleRecord) => Promise<UsageCycleRecord>;
+  deleteCycle: (id: string) => Promise<void>;
+  estimateCycleTokens: (
+    query: UsageCycleTokenEstimateQuery,
+  ) => Promise<UsageTotals>;
 }
 
 const initialRange = resolveRangePreset("thisMonth");
 
-/** Shared state for the Usage Analytics & Subscription Reimbursement Dashboard. */
+/** Shared state for the Usage Analytics & Quota Cycles dashboard. */
 export const useUsageAnalyticsStore = create<UsageAnalyticsState>(
   (set, get) => {
     let requestSerial = 0;
@@ -182,6 +192,7 @@ export const useUsageAnalyticsStore = create<UsageAnalyticsState>(
       workspaceId: null,
       report: null,
       subscriptions: [],
+      cycles: [],
       loading: false,
       saving: false,
       error: null,
@@ -240,6 +251,12 @@ export const useUsageAnalyticsStore = create<UsageAnalyticsState>(
         return subscriptions;
       },
 
+      loadCycles: async () => {
+        const cycles = await api.usageCycleList();
+        set({ cycles });
+        return cycles;
+      },
+
       setPreset: async (preset) => {
         const resolved = resolveRangePreset(preset);
         set({
@@ -296,6 +313,29 @@ export const useUsageAnalyticsStore = create<UsageAnalyticsState>(
           set({ saving: false });
         }
       },
+
+      saveCycle: async (record) => {
+        set({ saving: true });
+        try {
+          const saved = await api.usageCycleSave(record);
+          await get().loadCycles();
+          return saved;
+        } finally {
+          set({ saving: false });
+        }
+      },
+
+      deleteCycle: async (id) => {
+        set({ saving: true });
+        try {
+          await api.usageCycleDelete(id);
+          await get().loadCycles();
+        } finally {
+          set({ saving: false });
+        }
+      },
+
+      estimateCycleTokens: (query) => api.usageCycleEstimateTokens(query),
     };
   },
 );

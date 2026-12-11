@@ -4761,7 +4761,62 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       persistUsageSubscriptions();
     },
+    usageCycleList: async (subscriptionId) => {
+      const key = (subscriptionId ?? "").trim();
+      return structuredClone(
+        [...usageCycles.values()]
+          .filter((rec) => !key || rec.subscriptionId === key)
+          .sort(
+            (a, b) =>
+              b.periodStartMs - a.periodStartMs || b.updatedAt - a.updatedAt,
+          ),
+      );
+    },
+    usageCycleSave: async (input) => {
+      const normalized = normalizeMockUsageCycle(
+        input,
+        usageCycles.get((input.id ?? "").trim()),
+      );
+      usageCycles.set(normalized.id, normalized);
+      persistUsageCycles();
+      return structuredClone(normalized);
+    },
+    usageCycleDelete: async (id) => {
+      const key = id.trim();
+      if (!usageCycles.delete(key)) {
+        throw makeError("not_found", `Usage cycle '${key}' not found`);
+      }
+      persistUsageCycles();
+    },
+    usageCycleEstimateTokens: async (query) => {
+      const sub = usageSubscriptions.get(query.subscriptionId.trim());
+      if (!sub) {
+        throw makeError(
+          "not_found",
+          `Usage subscription '${query.subscriptionId}' not found`,
+        );
+      }
+      if (query.toMs < query.fromMs) {
+        throw makeError("conflict", "Cycle end must not precede cycle start.");
+      }
+      return estimateMockCycleTokens(sub, query, [...workspaces.values()]);
+    },
   };
+
+  const usageCycles = new Map<string, MockUsageCycleRecord>();
+  const usageCycleStorageKey = "braid:mock:usage-cycles";
+
+  function persistUsageCycles() {
+    if (!persistUsageSubs) return;
+    try {
+      localStorage.setItem(
+        usageCycleStorageKey,
+        JSON.stringify([...usageCycles.values()]),
+      );
+    } catch {
+      // Ignore storage errors in private browsing mode.
+    }
+  }
 
   const usageSubscriptions = new Map<string, MockUsageSubscription>();
   const usageSubStorageKey = "braid:mock:usage-subscriptions";
@@ -4801,6 +4856,30 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   if (!loadedUsageSubs) {
     for (const sub of createDefaultMockUsageSubscriptions()) {
       usageSubscriptions.set(sub.id, sub);
+    }
+  }
+
+  let loadedUsageCycles = false;
+  if (persistUsageSubs) {
+    try {
+      const rawText = localStorage.getItem(usageCycleStorageKey);
+      if (rawText !== null) {
+        const parsed = JSON.parse(rawText);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            const norm = normalizeMockUsageCycle(item, undefined);
+            usageCycles.set(norm.id, norm);
+          }
+          loadedUsageCycles = true;
+        }
+      }
+    } catch {
+      // Ignore invalid browser preview state.
+    }
+  }
+  if (!loadedUsageCycles) {
+    for (const rec of createDefaultMockUsageCycles(Date.now())) {
+      usageCycles.set(rec.id, rec);
     }
   }
 
@@ -4982,6 +5061,9 @@ function normalizeCustomAcp(config: CustomAcpDefinition): CustomAcpDefinition {
 }
 
 type MockUsageSubscription = import("@braid/protocol-ts").UsageSubscription;
+type MockUsageCycleRecord = import("@braid/protocol-ts").UsageCycleRecord;
+type MockUsageCycleEstimateQuery =
+  import("@braid/protocol-ts").UsageCycleTokenEstimateQuery;
 type MockUsageAnalyticsQuery = import("@braid/protocol-ts").UsageAnalyticsQuery;
 type MockUsageAnalyticsReport =
   import("@braid/protocol-ts").UsageAnalyticsReport;
@@ -5017,9 +5099,9 @@ function createDefaultMockUsageSubscriptions(): MockUsageSubscription[] {
       modelPatterns: [],
       billingCycle: "monthly",
       cycleAnchorDay: 1,
-      feeAmount: 249.99,
       currency: "USD",
       tokenQuota: 80_000_000,
+      accountLabel: "personal",
       enabled: true,
     },
     {
@@ -5028,14 +5110,29 @@ function createDefaultMockUsageSubscriptions(): MockUsageSubscription[] {
       providers: ["codex"],
       includeRemote: true,
       modelPatterns: ["gpt-5"],
-      billingCycle: "monthly",
-      cycleAnchorDay: 15,
-      feeAmount: 200,
+      billingCycle: "weekly",
+      cycleAnchorDay: 3,
       currency: "USD",
       tokenQuota: 50_000_000,
       manualUsedTokens: 2_850_000,
       manualNote: "Web chat + CLI code review",
       manualUpdatedAt: Date.now() - 3 * 3_600_000,
+      accountLabel: "chatgpt1",
+      cycleShortLabel: "周",
+      enabled: true,
+    },
+    {
+      id: "sub-codex-5h",
+      name: "ChatGPT Pro / Codex (5h window)",
+      providers: ["codex"],
+      includeRemote: true,
+      modelPatterns: ["gpt-5"],
+      billingCycle: "customHours",
+      cycleAnchorDay: 1,
+      customCycleHours: 5,
+      currency: "USD",
+      accountLabel: "chatgpt1",
+      cycleShortLabel: "5h",
       enabled: true,
     },
     {
@@ -5046,12 +5143,292 @@ function createDefaultMockUsageSubscriptions(): MockUsageSubscription[] {
       modelPatterns: [],
       billingCycle: "monthly",
       cycleAnchorDay: 5,
-      feeAmount: 380,
       currency: "CNY",
       turnQuota: 260,
+      accountLabel: "team",
       enabled: true,
     },
   ];
+}
+
+const MOCK_MS_PER_HOUR = 3_600_000;
+
+function mockCycleRecord(
+  input: Partial<MockUsageCycleRecord> &
+    Pick<
+      MockUsageCycleRecord,
+      "id" | "providerLabel" | "cycleLabel" | "periodStartMs" | "periodEndMs"
+    >,
+  nowMs: number,
+): MockUsageCycleRecord {
+  return {
+    tokensTotal: 0,
+    status: "active",
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    ...input,
+  };
+}
+
+/** Demo seed: four active cycles plus 14 archived cycles (two history pages). */
+function createDefaultMockUsageCycles(nowMs: number): MockUsageCycleRecord[] {
+  const out: MockUsageCycleRecord[] = [];
+  out.push(
+    mockCycleRecord(
+      {
+        id: "cyc-codex-week",
+        subscriptionId: "sub-codex-pro",
+        providerLabel: "Codex",
+        accountLabel: "chatgpt1",
+        cycleLabel: "周",
+        periodStartMs: nowMs - 3 * MOCK_MS_PER_DAY - 21 * MOCK_MS_PER_HOUR,
+        periodEndMs:
+          nowMs + 3 * MOCK_MS_PER_DAY + 3 * MOCK_MS_PER_HOUR + 120_000,
+        usedPercent: 95,
+        tokensTotal: 27_879_525,
+        tokensEffective: 7_718_117,
+      },
+      nowMs,
+    ),
+    mockCycleRecord(
+      {
+        id: "cyc-codex-5h",
+        subscriptionId: "sub-codex-5h",
+        providerLabel: "Codex",
+        accountLabel: "chatgpt1",
+        cycleLabel: "5h",
+        periodStartMs: nowMs - 105 * 60_000,
+        periodEndMs: nowMs + 195 * 60_000,
+        usedPercent: 22,
+        tokensTotal: 4_512_300,
+        tokensEffective: 1_204_000,
+      },
+      nowMs,
+    ),
+    mockCycleRecord(
+      {
+        id: "cyc-agy-month",
+        subscriptionId: "sub-agy-ultra",
+        providerLabel: "Antigravity",
+        accountLabel: "personal",
+        cycleLabel: "月",
+        periodStartMs: nowMs - 19 * MOCK_MS_PER_DAY,
+        periodEndMs: nowMs + 11 * MOCK_MS_PER_DAY,
+        usedPercent: 81,
+        tokensTotal: 61_230_000,
+        tokensEffective: 18_940_000,
+      },
+      nowMs,
+    ),
+    mockCycleRecord(
+      {
+        id: "cyc-opencode-month",
+        subscriptionId: "sub-opencode-api",
+        providerLabel: "OpenCode",
+        accountLabel: "team",
+        cycleLabel: "月",
+        periodStartMs: nowMs - 8 * MOCK_MS_PER_DAY,
+        periodEndMs: nowMs + 22 * MOCK_MS_PER_DAY,
+        usedPercent: 14,
+        tokensTotal: 3_120_450,
+      },
+      nowMs,
+    ),
+  );
+
+  // 5h windows: newest first, going back in time. Every 4th ends in an early reset.
+  const fiveHourReasons = [
+    "naturalRefresh",
+    "earlyReset",
+    "naturalRefresh",
+    "naturalRefresh",
+    "earlyReset",
+    "naturalRefresh",
+    "naturalRefresh",
+    "manual",
+  ] as const;
+  fiveHourReasons.forEach((status, idx) => {
+    const end = nowMs - 105 * 60_000 - idx * 5 * MOCK_MS_PER_HOUR - 1;
+    const start = end + 1 - 5 * MOCK_MS_PER_HOUR;
+    out.push(
+      mockCycleRecord(
+        {
+          id: `cyc-codex-5h-h${idx + 1}`,
+          subscriptionId: "sub-codex-5h",
+          providerLabel: "Codex",
+          accountLabel: "chatgpt1",
+          cycleLabel: "5h",
+          periodStartMs: start,
+          periodEndMs: end,
+          usedPercent: [64, 100, 38, 72, 91, 47, 55, 29][idx],
+          tokensTotal: 2_100_000 + idx * 731_000,
+          tokensEffective: 640_000 + idx * 190_000,
+          status,
+          endedAtMs: status === "earlyReset" ? end - 50 * 60_000 : end,
+        },
+        nowMs,
+      ),
+    );
+  });
+
+  // Weekly windows.
+  const weeklyReasons = [
+    "naturalRefresh",
+    "earlyReset",
+    "subscriptionEnded",
+  ] as const;
+  weeklyReasons.forEach((status, idx) => {
+    const end =
+      nowMs -
+      3 * MOCK_MS_PER_DAY -
+      21 * MOCK_MS_PER_HOUR -
+      idx * 7 * MOCK_MS_PER_DAY -
+      1;
+    const start = end + 1 - 7 * MOCK_MS_PER_DAY;
+    out.push(
+      mockCycleRecord(
+        {
+          id: `cyc-codex-week-h${idx + 1}`,
+          subscriptionId: "sub-codex-pro",
+          providerLabel: "Codex",
+          accountLabel: "chatgpt1",
+          cycleLabel: "周",
+          periodStartMs: start,
+          periodEndMs: end,
+          usedPercent: [88, 100, 61][idx],
+          tokensTotal: 21_400_000 + idx * 3_200_000,
+          tokensEffective: 6_100_000 + idx * 900_000,
+          status,
+          endedAtMs: status === "earlyReset" ? end - 2 * MOCK_MS_PER_DAY : end,
+        },
+        nowMs,
+      ),
+    );
+  });
+
+  // Monthly windows for Antigravity.
+  (
+    [
+      ["naturalRefresh", 74],
+      ["naturalRefresh", 93],
+    ] as const
+  ).forEach(([status, pct], idx) => {
+    const end = nowMs - 19 * MOCK_MS_PER_DAY - idx * 30 * MOCK_MS_PER_DAY - 1;
+    out.push(
+      mockCycleRecord(
+        {
+          id: `cyc-agy-month-h${idx + 1}`,
+          subscriptionId: "sub-agy-ultra",
+          providerLabel: "Antigravity",
+          accountLabel: "personal",
+          cycleLabel: "月",
+          periodStartMs: end + 1 - 30 * MOCK_MS_PER_DAY,
+          periodEndMs: end,
+          usedPercent: pct,
+          tokensTotal: 52_800_000 + idx * 4_100_000,
+          tokensEffective: 15_300_000 + idx * 1_300_000,
+          status,
+          endedAtMs: end,
+        },
+        nowMs,
+      ),
+    );
+  });
+
+  // A manually back-filled record without any subscription link.
+  out.push(
+    mockCycleRecord(
+      {
+        id: "cyc-manual-claude",
+        providerLabel: "Claude Code",
+        accountLabel: "work",
+        cycleLabel: "周",
+        periodStartMs: nowMs - 40 * MOCK_MS_PER_DAY,
+        periodEndMs: nowMs - 33 * MOCK_MS_PER_DAY,
+        usedPercent: 67.5,
+        tokensTotal: 9_800_000,
+        status: "manual",
+        endedAtMs: nowMs - 33 * MOCK_MS_PER_DAY,
+        note: "Back-filled from billing page",
+      },
+      nowMs,
+    ),
+  );
+  return out;
+}
+
+function normalizeMockUsageCycle(
+  input: MockUsageCycleRecord,
+  existing: MockUsageCycleRecord | undefined,
+): MockUsageCycleRecord {
+  const providerLabel = (input.providerLabel ?? "").trim();
+  if (!providerLabel) {
+    throw makeError("conflict", "Provider label is required.");
+  }
+  if (input.periodEndMs < input.periodStartMs) {
+    throw makeError("conflict", "Cycle end must not precede cycle start.");
+  }
+  const pct = input.usedPercent;
+  if (
+    pct !== undefined &&
+    pct !== null &&
+    (!Number.isFinite(pct) || pct < 0 || pct > 100)
+  ) {
+    throw makeError("conflict", "Used percent must be 0..100.");
+  }
+  const now = Date.now();
+  const status = input.status ?? "active";
+  const trimOpt = (value?: string | null) => (value ?? "").trim() || undefined;
+  return {
+    id: (input.id ?? "").trim() || ulid(),
+    subscriptionId: trimOpt(input.subscriptionId),
+    providerLabel,
+    accountLabel: trimOpt(input.accountLabel),
+    cycleLabel: (input.cycleLabel ?? "").trim() || "cycle",
+    periodStartMs: input.periodStartMs,
+    periodEndMs: input.periodEndMs,
+    usedPercent: pct ?? undefined,
+    tokensTotal: Math.max(0, Math.trunc(input.tokensTotal ?? 0)),
+    tokensEffective: input.tokensEffective ?? undefined,
+    tokensInput: input.tokensInput ?? undefined,
+    tokensCached: input.tokensCached ?? undefined,
+    tokensOutput: input.tokensOutput ?? undefined,
+    status,
+    endedAtMs: status === "active" ? undefined : (input.endedAtMs ?? now),
+    note: trimOpt(input.note),
+    createdAt: existing?.createdAt || input.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+function estimateMockCycleTokens(
+  sub: MockUsageSubscription,
+  query: MockUsageCycleEstimateQuery,
+  workspaces: readonly Workspace[],
+): MockUsageTotals {
+  const metrics = generateMockTurnMetrics(Date.now(), 0, workspaces).filter(
+    (r) => {
+      if (!query.includeExternalLogs && r.source !== "braid") return false;
+      if (r.timestampMs < query.fromMs || r.timestampMs > query.toMs)
+        return false;
+      if (sub.providers.length > 0) {
+        const recCanon = mockCanonicalProvider(r.provider);
+        const ok = sub.providers.some(
+          (p) =>
+            p === r.provider ||
+            (sub.includeRemote && recCanon === mockCanonicalProvider(p)),
+        );
+        if (!ok) return false;
+      }
+      if (sub.modelPatterns.length > 0) {
+        const lower = r.model.toLowerCase();
+        if (!sub.modelPatterns.some((pat) => lower.includes(pat.toLowerCase())))
+          return false;
+      }
+      return true;
+    },
+  );
+  return mockAggregateTotals(metrics, 0);
 }
 
 function normalizeMockUsageSubscription(
@@ -5069,7 +5446,7 @@ function normalizeMockUsageSubscription(
     if (anchorDay < 1 || anchorDay > 7) {
       throw makeError("conflict", "Weekly anchor day must be 1..7.");
     }
-  } else if (billingCycle !== "customDays") {
+  } else if (billingCycle !== "customDays" && billingCycle !== "customHours") {
     if (anchorDay < 1 || anchorDay > 31) {
       throw makeError("conflict", "Billing anchor day must be 1..31.");
     }
@@ -5079,6 +5456,14 @@ function normalizeMockUsageSubscription(
     (!input.customCycleDays || input.customCycleDays < 1)
   ) {
     throw makeError("conflict", "Custom cycle days must be >= 1.");
+  }
+  if (
+    billingCycle === "customHours" &&
+    (!input.customCycleHours ||
+      input.customCycleHours < 1 ||
+      input.customCycleHours > 24 * 366)
+  ) {
+    throw makeError("conflict", "Custom cycle hours must be 1..8784.");
   }
   if (
     input.feeAmount !== undefined &&
@@ -5125,6 +5510,12 @@ function normalizeMockUsageSubscription(
     manualNote,
     manualUpdatedAt: input.manualUpdatedAt ?? undefined,
     enabled: input.enabled ?? true,
+    accountLabel: (input.accountLabel ?? "").trim() || undefined,
+    cycleShortLabel: (input.cycleShortLabel ?? "").trim() || undefined,
+    customCycleHours:
+      billingCycle === "customHours"
+        ? (input.customCycleHours ?? undefined)
+        : undefined,
   };
 }
 
@@ -5226,6 +5617,30 @@ function mockComputeBillingCycle(
   } = mockLocalDateParts(refMs, offsetMinutes);
   let startDay = refDay;
   let endDay = refDay;
+
+  if (sub.billingCycle === "customHours") {
+    const periodMs = Math.max(1, sub.customCycleHours ?? 5) * MOCK_MS_PER_HOUR;
+    const parsed = mockParseIsoDate(sub.cycleAnchorDate);
+    const anchorDay = parsed
+      ? Math.floor(
+          Date.UTC(parsed.year, parsed.month - 1, parsed.day) / MOCK_MS_PER_DAY,
+        )
+      : refDay;
+    const anchorMs = mockDayStartUtc(anchorDay, offsetMinutes);
+    const k = Math.floor((refMs - anchorMs) / periodMs);
+    const cycleStartMs = anchorMs + k * periodMs;
+    const cycleEndMs = cycleStartMs + periodMs - 1;
+    return {
+      cycleStartMs,
+      cycleEndMs,
+      cycleStartDate: mockFormatDayNum(
+        mockLocalDateParts(cycleStartMs, offsetMinutes).dayNum,
+      ),
+      cycleEndDate: mockFormatDayNum(
+        mockLocalDateParts(cycleEndMs, offsetMinutes).dayNum,
+      ),
+    };
+  }
 
   if (sub.billingCycle === "monthly") {
     const anchor = Math.max(1, Math.min(31, sub.cycleAnchorDay || 1));
