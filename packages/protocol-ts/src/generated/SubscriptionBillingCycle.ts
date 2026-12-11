@@ -3,4 +3,4 @@
 /**
  * Billing cycle granularity for a user-configured AI coding subscription.
  */
-export type SubscriptionBillingCycle = "monthly" | "quarterly" | "yearly" | "weekly" | "customDays";
+export type SubscriptionBillingCycle = "monthly" | "quarterly" | "yearly" | "weekly" | "customDays" | "customHours";

@@ -13,6 +13,7 @@ mod ssh_hosts;
 mod subscriptions;
 mod tasks;
 mod turns;
+mod usage_cycles;
 mod workspaces;
 
 use std::path::Path;
@@ -38,6 +39,7 @@ pub use ssh_hosts::SshHosts;
 pub use subscriptions::UsageSubscriptions;
 pub use tasks::{TaskRuntimePatch, Tasks};
 pub use turns::{Turn, Turns};
+pub use usage_cycles::UsageCycles;
 pub use workspaces::Workspaces;
 
 /// A persistence failure.
@@ -170,6 +172,11 @@ impl Store {
     /// Accesses user-configured subscription billing plans.
     pub fn usage_subscriptions(&self) -> UsageSubscriptions<'_> {
         UsageSubscriptions(&self.db)
+    }
+
+    /// Accesses subscription quota-cycle records.
+    pub fn usage_cycles(&self) -> UsageCycles<'_> {
+        UsageCycles(&self.db)
     }
 }
 

@@ -1345,6 +1345,35 @@ impl BraidCore {
     pub async fn usage_subscription_delete(&self, id: &str) -> Result<()> {
         crate::usage_analytics::delete_subscription(&self.store, id).await
     }
+
+    /// Lists subscription quota-cycle records, optionally filtered by subscription ID.
+    pub async fn usage_cycle_list(
+        &self,
+        subscription_id: Option<String>,
+    ) -> Result<Vec<braid_protocol::UsageCycleRecord>> {
+        crate::usage_analytics::list_usage_cycles(&self.store, subscription_id.as_deref()).await
+    }
+
+    /// Validates and saves a quota-cycle record.
+    pub async fn usage_cycle_save(
+        &self,
+        record: braid_protocol::UsageCycleRecord,
+    ) -> Result<braid_protocol::UsageCycleRecord> {
+        crate::usage_analytics::save_usage_cycle(&self.store, record).await
+    }
+
+    /// Deletes a quota-cycle record by ID.
+    pub async fn usage_cycle_delete(&self, id: &str) -> Result<()> {
+        crate::usage_analytics::delete_usage_cycle(&self.store, id).await
+    }
+
+    /// Estimates deduplicated local tokens inside an exact subscription cycle window.
+    pub async fn usage_cycle_estimate_tokens(
+        &self,
+        query: braid_protocol::UsageCycleTokenEstimateQuery,
+    ) -> Result<braid_protocol::UsageTotals> {
+        crate::usage_analytics::estimate_usage_cycle_tokens(&self.store, query).await
+    }
 }
 
 #[cfg(test)]

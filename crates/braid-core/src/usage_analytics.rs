@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use braid_protocol::{
     SubscriptionBillingCycle, SubscriptionUsageSummary, TokenUsage, UsageAnalyticsQuery,
-    UsageAnalyticsReport, UsageDailyPoint, UsageModelBreakdown, UsageProviderBreakdown,
-    UsageSourceSummary, UsageSubscription, UsageTotals, UsageWorkspaceBreakdown,
+    UsageAnalyticsReport, UsageCycleRecord, UsageCycleTokenEstimateQuery, UsageDailyPoint,
+    UsageModelBreakdown, UsageProviderBreakdown, UsageSourceSummary, UsageSubscription,
+    UsageTotals, UsageWorkspaceBreakdown,
 };
 use braid_store::{Store, StoreError, default_user_home_dir, read_opencode_db_readonly};
 use serde_json::Value;
@@ -21,6 +22,7 @@ use crate::schedules::{civil_from_days, days_from_civil, weekday_from_days};
 use crate::support::{map_store_error, now_ms};
 
 const MS_PER_MINUTE: i64 = 60_000;
+const MS_PER_HOUR: i64 = 3_600_000;
 const MS_PER_DAY: i64 = 86_400_000;
 const MAX_ZERO_FILLED_DAILY_SPAN: i64 = 366;
 
@@ -139,6 +141,29 @@ pub fn compute_billing_cycle_window(
     let ref_day = local_day_from_utc_ms(ref_ms, offset_ms);
     let (ref_y, ref_m, _) = civil_from_days(ref_day);
 
+    if sub.billing_cycle == SubscriptionBillingCycle::CustomHours {
+        // Fixed-length window anchored at local midnight of the anchor date (or of `ref_ms`).
+        let period_ms = i64::from(sub.custom_cycle_hours.unwrap_or(5).max(1)) * MS_PER_HOUR;
+        let anchor_day = sub
+            .cycle_anchor_date
+            .as_deref()
+            .and_then(parse_iso_date)
+            .map(|(y, m, d)| days_from_civil(y, m, d))
+            .unwrap_or(ref_day);
+        let anchor_ms = day_start_utc_ms(anchor_day, offset_ms);
+        let k = (ref_ms - anchor_ms).div_euclid(period_ms);
+        let start_ms = anchor_ms + k * period_ms;
+        let end_ms = start_ms + period_ms - 1;
+        return BillingCycleWindow {
+            start_ms,
+            end_ms,
+            start_date: format_iso_date(civil_from_days(local_day_from_utc_ms(
+                start_ms, offset_ms,
+            ))),
+            end_date: format_iso_date(civil_from_days(local_day_from_utc_ms(end_ms, offset_ms))),
+        };
+    }
+
     let (start_day, end_day) = match sub.billing_cycle {
         SubscriptionBillingCycle::Monthly => {
             let anchor_day = sub.cycle_anchor_day.clamp(1, 31);
@@ -207,6 +232,8 @@ pub fn compute_billing_cycle_window(
             let start = anchor_day_num + k * period;
             (start, start + period - 1)
         }
+        // Handled by the early return above.
+        SubscriptionBillingCycle::CustomHours => (ref_day, ref_day),
     };
 
     BillingCycleWindow {
@@ -254,6 +281,91 @@ pub async fn delete_subscription(store: &Store, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Lists quota-cycle records, optionally filtered by subscription ID (newest period first).
+pub async fn list_usage_cycles(
+    store: &Store,
+    subscription_id: Option<&str>,
+) -> Result<Vec<UsageCycleRecord>> {
+    store
+        .usage_cycles()
+        .list(subscription_id)
+        .await
+        .map_err(map_analytics_store_error)
+}
+
+/// Validates and persists a quota-cycle record.
+pub async fn save_usage_cycle(store: &Store, record: UsageCycleRecord) -> Result<UsageCycleRecord> {
+    store
+        .usage_cycles()
+        .save(record)
+        .await
+        .map_err(map_analytics_store_error)
+}
+
+/// Deletes a quota-cycle record by ID.
+pub async fn delete_usage_cycle(store: &Store, id: &str) -> Result<()> {
+    let removed = store
+        .usage_cycles()
+        .delete(id)
+        .await
+        .map_err(map_analytics_store_error)?;
+    if !removed {
+        return Err(BraidError::new(
+            BraidError::NOT_FOUND,
+            format!("Usage cycle '{id}' not found"),
+        ));
+    }
+    Ok(())
+}
+
+/// Estimates deduplicated local tokens for a subscription inside the exact `[from_ms, to_ms]`
+/// window, using default host log locations.
+pub async fn estimate_usage_cycle_tokens(
+    store: &Store,
+    query: UsageCycleTokenEstimateQuery,
+) -> Result<UsageTotals> {
+    let roots = if query.include_external_logs {
+        ExternalLogRoots::discover()
+    } else {
+        ExternalLogRoots::default()
+    };
+    estimate_usage_cycle_tokens_with_roots(store, query, roots).await
+}
+
+/// Deterministic variant of [`estimate_usage_cycle_tokens`] with injectable external log roots.
+pub async fn estimate_usage_cycle_tokens_with_roots(
+    store: &Store,
+    query: UsageCycleTokenEstimateQuery,
+    external_roots: ExternalLogRoots,
+) -> Result<UsageTotals> {
+    if query.to_ms < query.from_ms {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "周期结束时间不能早于开始时间。",
+        ));
+    }
+    let id = query.subscription_id.trim();
+    let sub = store
+        .usage_subscriptions()
+        .get(id)
+        .await
+        .map_err(map_analytics_store_error)?
+        .ok_or_else(|| {
+            BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("Usage subscription '{id}' not found"),
+            )
+        })?;
+    let (records, _) =
+        collect_normalized_records(store, query.include_external_logs, external_roots).await?;
+    let matched = records.iter().filter(|rec| {
+        rec.timestamp_ms >= query.from_ms
+            && rec.timestamp_ms <= query.to_ms
+            && subscription_matches_record(&sub, rec)
+    });
+    Ok(aggregate_totals(matched, 0))
+}
+
 /// Builds a complete usage analytics and subscription billing-cycle report using default host paths.
 pub async fn generate_usage_analytics(
     store: &Store,
@@ -274,11 +386,6 @@ pub async fn generate_usage_analytics_with_roots(
     external_roots: ExternalLogRoots,
     current_ms: i64,
 ) -> Result<UsageAnalyticsReport> {
-    let snapshot = store
-        .analytics()
-        .collect_usage()
-        .await
-        .map_err(map_analytics_store_error)?;
     let subscriptions = store
         .usage_subscriptions()
         .list()
@@ -288,67 +395,8 @@ pub async fn generate_usage_analytics_with_roots(
     let offset_ms = clamp_tz_offset_ms(query.tz_offset_minutes);
     let (from_ms, to_ms) = resolve_query_range(&query, current_ms, offset_ms);
 
-    // Build known session sets for cross-source deduplication.
-    let mut known_by_provider: HashSet<(String, String)> = HashSet::new();
-    for (provider, raw_sid) in &snapshot.known_sessions {
-        let norm_sid = normalize_session_id(raw_sid);
-        if norm_sid.is_empty() {
-            continue;
-        }
-        known_by_provider.insert((canonical_provider(provider), norm_sid));
-    }
-
-    let mut all_records: Vec<NormalizedRecord> = Vec::with_capacity(snapshot.turns.len());
-    for turn in snapshot.turns {
-        let timestamp_ms = turn.ended_at.unwrap_or(turn.started_at);
-        let usage = turn.usage.unwrap_or(TokenUsage {
-            input: 0,
-            output: 0,
-            cached: None,
-            reasoning: None,
-        });
-        let cached_tokens = usage.cached.unwrap_or(0);
-        let input_tokens = usage.input.max(cached_tokens);
-        all_records.push(NormalizedRecord {
-            source: "braid",
-            provider: turn.provider,
-            model: turn.model,
-            workspace_id: turn.workspace_id,
-            workspace_name: turn.workspace_name,
-            task_key: format!("braid:{}", turn.task_id),
-            timestamp_ms,
-            duration_ms: turn.duration_ms,
-            input_tokens,
-            cached_tokens,
-            output_tokens: usage.output,
-            reasoning_tokens: usage.reasoning.unwrap_or(0),
-        });
-    }
-
-    let mut external_dedup_by_source: BTreeMap<&'static str, u64> = BTreeMap::new();
-    if query.include_external_logs {
-        let known_clone = known_by_provider.clone();
-        let scan_output = tokio::task::spawn_blocking(move || {
-            let opencode =
-                scan_opencode_external(external_roots.opencode_db.as_deref(), &known_clone);
-            let codex =
-                scan_codex_external(external_roots.codex_sessions_dir.as_deref(), &known_clone);
-            let pi = scan_pi_external(external_roots.pi_sessions_dir.as_deref(), &known_clone);
-            (opencode, codex, pi)
-        })
-        .await
-        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
-
-        let (opencode, codex, pi) = scan_output;
-        for (source_key, res) in [
-            ("external:opencode", opencode),
-            ("external:codex", codex),
-            ("external:pi", pi),
-        ] {
-            external_dedup_by_source.insert(source_key, res.deduplicated_sessions);
-            all_records.extend(res.records);
-        }
-    }
+    let (all_records, external_dedup_by_source) =
+        collect_normalized_records(store, query.include_external_logs, external_roots).await?;
 
     // Filter records for the requested report range and optional provider/workspace filters.
     let provider_filter = query
@@ -523,6 +571,83 @@ pub async fn generate_usage_analytics_with_roots(
         subscriptions: subscription_summaries,
         sources,
     })
+}
+
+/// Collects Braid turns plus (optionally) read-only external agent logs, deduplicated by session.
+async fn collect_normalized_records(
+    store: &Store,
+    include_external_logs: bool,
+    external_roots: ExternalLogRoots,
+) -> Result<(Vec<NormalizedRecord>, BTreeMap<&'static str, u64>)> {
+    let snapshot = store
+        .analytics()
+        .collect_usage()
+        .await
+        .map_err(map_analytics_store_error)?;
+
+    // Build known session sets for cross-source deduplication.
+    let mut known_by_provider: HashSet<(String, String)> = HashSet::new();
+    for (provider, raw_sid) in &snapshot.known_sessions {
+        let norm_sid = normalize_session_id(raw_sid);
+        if norm_sid.is_empty() {
+            continue;
+        }
+        known_by_provider.insert((canonical_provider(provider), norm_sid));
+    }
+
+    let mut all_records: Vec<NormalizedRecord> = Vec::with_capacity(snapshot.turns.len());
+    for turn in snapshot.turns {
+        let timestamp_ms = turn.ended_at.unwrap_or(turn.started_at);
+        let usage = turn.usage.unwrap_or(TokenUsage {
+            input: 0,
+            output: 0,
+            cached: None,
+            reasoning: None,
+        });
+        let cached_tokens = usage.cached.unwrap_or(0);
+        let input_tokens = usage.input.max(cached_tokens);
+        all_records.push(NormalizedRecord {
+            source: "braid",
+            provider: turn.provider,
+            model: turn.model,
+            workspace_id: turn.workspace_id,
+            workspace_name: turn.workspace_name,
+            task_key: format!("braid:{}", turn.task_id),
+            timestamp_ms,
+            duration_ms: turn.duration_ms,
+            input_tokens,
+            cached_tokens,
+            output_tokens: usage.output,
+            reasoning_tokens: usage.reasoning.unwrap_or(0),
+        });
+    }
+
+    let mut external_dedup_by_source: BTreeMap<&'static str, u64> = BTreeMap::new();
+    if include_external_logs {
+        let known_clone = known_by_provider.clone();
+        let scan_output = tokio::task::spawn_blocking(move || {
+            let opencode =
+                scan_opencode_external(external_roots.opencode_db.as_deref(), &known_clone);
+            let codex =
+                scan_codex_external(external_roots.codex_sessions_dir.as_deref(), &known_clone);
+            let pi = scan_pi_external(external_roots.pi_sessions_dir.as_deref(), &known_clone);
+            (opencode, codex, pi)
+        })
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+
+        let (opencode, codex, pi) = scan_output;
+        for (source_key, res) in [
+            ("external:opencode", opencode),
+            ("external:codex", codex),
+            ("external:pi", pi),
+        ] {
+            external_dedup_by_source.insert(source_key, res.deduplicated_sessions);
+            all_records.extend(res.records);
+        }
+    }
+
+    Ok((all_records, external_dedup_by_source))
 }
 
 fn map_analytics_store_error(err: StoreError) -> BraidError {
@@ -1469,6 +1594,9 @@ mod tests {
             manual_note: None,
             manual_updated_at: None,
             enabled: true,
+            account_label: None,
+            cycle_short_label: None,
+            custom_cycle_hours: None,
         }
     }
 
@@ -1950,5 +2078,339 @@ mod tests {
         assert_eq!(res.records[0].model, "deepseek-r1");
         assert_eq!(res.records[0].workspace_name, "opencode-side");
         assert_eq!(res.records[0].total_tokens(), 4_600);
+    }
+
+    #[test]
+    fn billing_cycle_custom_hours_windows_align_to_anchor_and_timezone() {
+        let mut s = base_sub(SubscriptionBillingCycle::CustomHours, 1);
+        s.custom_cycle_hours = Some(5);
+
+        // No anchor date: windows are anchored at local midnight of the reference day.
+        // UTC+8: 2026-12-10 05:30 UTC is 13:30 local -> local window 10:00..15:00.
+        let win = compute_billing_cycle_window(&s, utc_ms(2026, 12, 10, 5, 30, 0), 480);
+        assert_eq!(win.start_ms, utc_ms(2026, 12, 10, 2, 0, 0));
+        assert_eq!(win.end_ms, utc_ms(2026, 12, 10, 7, 0, 0) - 1);
+        assert_eq!(win.start_date, "2026-12-10");
+        assert_eq!(win.end_date, "2026-12-10");
+
+        // Anchored on a past date: windows tile continuously across days.
+        s.cycle_anchor_date = Some("2026-12-01".into());
+        let win = compute_billing_cycle_window(&s, utc_ms(2026, 12, 3, 4, 0, 0), 0);
+        // 52h after the anchor midnight -> 10 full 5h windows (50h) elapsed: start = 12-03 02:00.
+        assert_eq!(win.start_ms, utc_ms(2026, 12, 3, 2, 0, 0));
+        assert_eq!(win.end_ms, utc_ms(2026, 12, 3, 7, 0, 0) - 1);
+        assert_eq!(win.start_date, "2026-12-03");
+        assert_eq!(win.end_date, "2026-12-03");
+        // A reference just before the boundary falls into the previous window (crosses midnight).
+        let prev = compute_billing_cycle_window(&s, utc_ms(2026, 12, 2, 23, 0, 0), 0);
+        assert_eq!(prev.start_ms, utc_ms(2026, 12, 2, 21, 0, 0));
+        assert_eq!(prev.start_date, "2026-12-02");
+        assert_eq!(prev.end_date, "2026-12-03");
+        assert_eq!(win.end_ms - win.start_ms + 1, 5 * MS_PER_HOUR);
+
+        // Missing hours default to 5; zero is clamped to 1.
+        s.custom_cycle_hours = None;
+        let win = compute_billing_cycle_window(&s, utc_ms(2026, 12, 1, 1, 0, 0), 0);
+        assert_eq!(win.end_ms - win.start_ms + 1, 5 * MS_PER_HOUR);
+        s.custom_cycle_hours = Some(0);
+        let win = compute_billing_cycle_window(&s, utc_ms(2026, 12, 1, 1, 30, 0), 0);
+        assert_eq!(win.start_ms, utc_ms(2026, 12, 1, 1, 0, 0));
+        assert_eq!(win.end_ms - win.start_ms + 1, MS_PER_HOUR);
+    }
+
+    async fn seed_cycle_fixture(dir: &Path) -> (Store, ExternalLogRoots) {
+        let store = Store::open_in(dir.join("braid-data")).await.unwrap();
+        store
+            .workspaces()
+            .insert(&Workspace {
+                id: "ws-main".into(),
+                name: "Braid".into(),
+                path: "/repo/braid".into(),
+                ssh_host_id: None,
+                is_git: true,
+                default_provider: None,
+                pinned: false,
+                archived: false,
+                created_at: utc_ms(2026, 11, 1, 0, 0, 0),
+                default_model: None,
+                default_effort: None,
+                default_approval_policy: None,
+                default_use_worktree: None,
+            })
+            .await
+            .unwrap();
+        for (id, provider, model, sid) in [
+            (
+                "task-codex",
+                "codex",
+                "gpt-5.3-codex",
+                "desktop:codex-dup-1",
+            ),
+            ("task-agy", "agy", "gemini-3-pro", "agy-1"),
+        ] {
+            store
+                .tasks()
+                .insert(&Task {
+                    id: id.into(),
+                    workspace_id: "ws-main".into(),
+                    title: id.into(),
+                    provider: provider.into(),
+                    model: Some(model.into()),
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    status: TaskStatus::Idle,
+                    unread: false,
+                    cwd: "/repo/braid".into(),
+                    worktree: None,
+                    provider_session_id: Some(sid.into()),
+                    diff_stats: DiffStats {
+                        files: 0,
+                        additions: 0,
+                        deletions: 0,
+                    },
+                    pinned: false,
+                    archived: false,
+                    created_at: utc_ms(2026, 12, 1, 0, 0, 0),
+                    updated_at: utc_ms(2026, 12, 1, 0, 0, 0),
+                    last_event_seq: 0,
+                    parent: None,
+                })
+                .await
+                .unwrap();
+        }
+        // (task, turn, ts, input, output, cached)
+        for (task_id, turn_id, ts, input, output, cached) in [
+            ("task-codex", "t0", utc_ms(2026, 12, 2, 23, 0, 0), 777, 7, 0),
+            (
+                "task-codex",
+                "t1",
+                utc_ms(2026, 12, 3, 10, 0, 0),
+                8_000,
+                500,
+                4_000,
+            ),
+            (
+                "task-codex",
+                "t2",
+                utc_ms(2026, 12, 3, 16, 0, 0),
+                1_000,
+                100,
+                200,
+            ),
+            (
+                "task-agy",
+                "t3",
+                utc_ms(2026, 12, 3, 11, 0, 0),
+                50_000,
+                5_000,
+                0,
+            ),
+        ] {
+            let usage = TokenUsage {
+                input,
+                output,
+                cached: Some(cached),
+                reasoning: None,
+            };
+            store.turns().insert(task_id, turn_id, ts).await.unwrap();
+            store
+                .turns()
+                .finish(
+                    turn_id,
+                    ts + 2_000,
+                    StopReason::EndTurn,
+                    Some(usage.clone()),
+                )
+                .await
+                .unwrap();
+            store
+                .events()
+                .append(
+                    task_id,
+                    vec![
+                        (
+                            Some(turn_id.into()),
+                            TaskEvent::TurnStarted {
+                                turn_id: turn_id.into(),
+                                content: vec![ContentBlock::Text {
+                                    text: "prompt".into(),
+                                }],
+                            },
+                            ts,
+                        ),
+                        (
+                            Some(turn_id.into()),
+                            TaskEvent::TurnCompleted {
+                                turn_id: turn_id.into(),
+                                stop_reason: StopReason::EndTurn,
+                                usage: Some(usage),
+                                duration_ms: 2_000,
+                            },
+                            ts + 2_000,
+                        ),
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+
+        // External Codex logs: one session already known to Braid (skipped) + one fresh session.
+        let codex_dir = dir.join("codex-sessions").join("2026").join("12");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("dup.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-12-03T10:00:00Z","type":"session_meta","payload":{"id":"codex-dup-1","cwd":"/repo/braid"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-03T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":99999,"output_tokens":9999}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("fresh.jsonl"),
+            concat!(
+                r#"{"timestamp":"2026-12-03T12:00:00Z","type":"session_meta","payload":{"id":"codex-ext-1","cwd":"/repo/side"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-03T12:00:05Z","type":"turn_context","payload":{"model":"gpt-5.3-codex"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-03T12:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50},"last_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":400,"reasoning_output_tokens":50}}}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+
+        let roots = ExternalLogRoots {
+            opencode_db: None,
+            codex_sessions_dir: Some(dir.join("codex-sessions")),
+            pi_sessions_dir: None,
+        };
+        (store, roots)
+    }
+
+    #[tokio::test]
+    async fn estimate_cycle_tokens_filters_window_subscription_and_deduplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, roots) = seed_cycle_fixture(dir.path()).await;
+
+        let mut sub = base_sub(SubscriptionBillingCycle::CustomHours, 1);
+        sub.id = "sub-codex".into();
+        sub.name = "ChatGPT".into();
+        sub.providers = vec!["codex".into()];
+        sub.model_patterns = vec!["GPT-5".into()];
+        sub.custom_cycle_hours = Some(8);
+        let sub = save_subscription(&store, sub).await.unwrap();
+
+        let query = |from_ms, to_ms, include_external_logs| UsageCycleTokenEstimateQuery {
+            subscription_id: sub.id.clone(),
+            from_ms,
+            to_ms,
+            include_external_logs,
+        };
+        let from = utc_ms(2026, 12, 3, 9, 0, 0);
+        let to = utc_ms(2026, 12, 3, 17, 0, 0);
+
+        // Braid t1 + t2 (agy t3 excluded by provider, t0 outside window) + fresh external Codex;
+        // the known external session (99,999 + 9,999) is deduplicated away.
+        let totals =
+            estimate_usage_cycle_tokens_with_roots(&store, query(from, to, true), roots.clone())
+                .await
+                .unwrap();
+        assert_eq!(totals.input_tokens, 8_000 + 1_000 + 5_000);
+        assert_eq!(totals.cached_tokens, 4_000 + 200 + 2_000);
+        assert_eq!(totals.output_tokens, 500 + 100 + 400);
+        assert_eq!(totals.total_tokens, 15_000);
+        assert_eq!(totals.turn_count, 3);
+
+        // Local-only estimate skips external logs entirely.
+        let local =
+            estimate_usage_cycle_tokens_with_roots(&store, query(from, to, false), roots.clone())
+                .await
+                .unwrap();
+        assert_eq!(local.total_tokens, 8_500 + 1_100);
+
+        // Window bounds are inclusive on the exact record timestamp (ended_at = start + 2s).
+        let t1 = utc_ms(2026, 12, 3, 10, 0, 2);
+        let exact =
+            estimate_usage_cycle_tokens_with_roots(&store, query(t1, t1, true), roots.clone())
+                .await
+                .unwrap();
+        assert_eq!(exact.total_tokens, 8_500);
+        let before = estimate_usage_cycle_tokens_with_roots(
+            &store,
+            query(t1 + 1, t1 + 10, true),
+            roots.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(before.total_tokens, 0);
+
+        // Error paths.
+        let reversed =
+            estimate_usage_cycle_tokens_with_roots(&store, query(to, from, true), roots.clone())
+                .await
+                .unwrap_err();
+        assert_eq!(reversed.code, BraidError::CONFLICT);
+        let mut unknown = query(from, to, true);
+        unknown.subscription_id = "missing".into();
+        let missing = estimate_usage_cycle_tokens_with_roots(&store, unknown, roots)
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, BraidError::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn usage_cycle_facade_round_trips_and_reports_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path().join("braid-data")).await.unwrap();
+        let rec = UsageCycleRecord {
+            id: String::new(),
+            subscription_id: Some("sub-a".into()),
+            provider_label: "Codex".into(),
+            account_label: None,
+            cycle_label: "5h".into(),
+            period_start_ms: 1_000,
+            period_end_ms: 2_000,
+            used_percent: Some(50.0),
+            tokens_total: 10,
+            tokens_effective: None,
+            tokens_input: None,
+            tokens_cached: None,
+            tokens_output: None,
+            status: Default::default(),
+            ended_at_ms: None,
+            note: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let saved = save_usage_cycle(&store, rec.clone()).await.unwrap();
+        assert_eq!(saved.id.len(), 26);
+        assert_eq!(
+            list_usage_cycles(&store, Some("sub-a")).await.unwrap(),
+            vec![saved.clone()]
+        );
+        assert!(
+            list_usage_cycles(&store, Some("sub-b"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut bad = rec;
+        bad.used_percent = Some(120.0);
+        assert_eq!(
+            save_usage_cycle(&store, bad).await.unwrap_err().code,
+            BraidError::CONFLICT
+        );
+
+        delete_usage_cycle(&store, &saved.id).await.unwrap();
+        assert_eq!(
+            delete_usage_cycle(&store, &saved.id)
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::NOT_FOUND
+        );
     }
 }

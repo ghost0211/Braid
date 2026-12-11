@@ -1300,6 +1300,8 @@ pub enum SubscriptionBillingCycle {
     Yearly,
     Weekly,
     CustomDays,
+    /// Short fixed-hour quota window such as 5h or 24h (v1.26).
+    CustomHours,
 }
 
 const fn default_cycle_anchor_day() -> u32 {
@@ -1310,7 +1312,7 @@ fn default_subscription_currency() -> String {
     "USD".into()
 }
 
-/// User-defined subscription plan tracked for billing-cycle usage and reimbursement.
+/// User-defined subscription plan tracked for billing-cycle usage and quota cycles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageSubscription {
@@ -1357,6 +1359,18 @@ pub struct UsageSubscription {
     pub manual_updated_at: Option<i64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Optional account identifier such as `chatgpt1` (v1.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub account_label: Option<String>,
+    /// Optional short cycle badge such as `5h`, `周`, `月` (v1.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub cycle_short_label: Option<String>,
+    /// Hours per cycle when `billing_cycle == CustomHours` (v1.26).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub custom_cycle_hours: Option<u32>,
 }
 
 /// Filter parameters for generating a [`UsageAnalyticsReport`].
@@ -1526,5 +1540,183 @@ mod usage_analytics_tests {
         assert!(query.merge_remote_providers);
         assert_eq!(query.from_ms, None);
         assert_eq!(query.to_ms, None);
+    }
+}
+
+/// Lifecycle / close reason of a tracked subscription quota cycle record (v1.26).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageCycleStatus {
+    /// The cycle is still running and shown in the "current" table.
+    #[default]
+    Active,
+    /// Closed because the quota window rolled over naturally.
+    NaturalRefresh,
+    /// Closed because the quota was reset before the window ended.
+    EarlyReset,
+    /// Closed because the subscription ended.
+    SubscriptionEnded,
+    /// Manually archived or back-filled by the user.
+    Manual,
+}
+
+/// One quota-cycle usage snapshot (current or archived) for a subscription/account (v1.26).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCycleRecord {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub subscription_id: Option<String>,
+    pub provider_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub account_label: Option<String>,
+    pub cycle_label: String,
+    pub period_start_ms: i64,
+    pub period_end_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub used_percent: Option<f32>,
+    #[serde(default)]
+    pub tokens_total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tokens_effective: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tokens_input: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tokens_cached: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tokens_output: Option<u64>,
+    #[serde(default)]
+    pub status: UsageCycleStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub ended_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Query for estimating local deduplicated tokens inside a custom cycle window (v1.26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCycleTokenEstimateQuery {
+    pub subscription_id: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
+    #[serde(default = "default_true")]
+    pub include_external_logs: bool,
+}
+
+#[cfg(test)]
+mod usage_cycle_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_subscription_json_without_v126_fields_still_deserializes() {
+        let sub: UsageSubscription = serde_json::from_value(json!({
+            "id": "sub-1",
+            "name": "ChatGPT Plus",
+            "billingCycle": "customDays",
+            "customCycleDays": 7,
+            "feeAmount": 20.0,
+            "currency": "USD",
+            "manualUsedPercent": 12.5
+        }))
+        .unwrap();
+        assert_eq!(sub.account_label, None);
+        assert_eq!(sub.cycle_short_label, None);
+        assert_eq!(sub.custom_cycle_hours, None);
+        assert_eq!(sub.fee_amount, Some(20.0));
+        let wire = serde_json::to_value(&sub).unwrap();
+        assert!(wire.get("accountLabel").is_none());
+        assert!(wire.get("customCycleHours").is_none());
+
+        let hours: UsageSubscription = serde_json::from_value(json!({
+            "id": "s2",
+            "name": "Codex",
+            "billingCycle": "customHours",
+            "customCycleHours": 5,
+            "accountLabel": "chatgpt1",
+            "cycleShortLabel": "5h"
+        }))
+        .unwrap();
+        assert_eq!(hours.billing_cycle, SubscriptionBillingCycle::CustomHours);
+        assert_eq!(hours.custom_cycle_hours, Some(5));
+        let wire = serde_json::to_value(&hours).unwrap();
+        assert_eq!(wire["billingCycle"], "customHours");
+        assert_eq!(wire["accountLabel"], "chatgpt1");
+        assert_eq!(
+            serde_json::from_value::<UsageSubscription>(wire).unwrap(),
+            hours
+        );
+    }
+
+    #[test]
+    fn usage_cycle_record_defaults_and_roundtrip() {
+        let rec: UsageCycleRecord = serde_json::from_value(json!({
+            "id": "c1",
+            "providerLabel": "Codex",
+            "cycleLabel": "5h",
+            "periodStartMs": 1_000,
+            "periodEndMs": 2_000
+        }))
+        .unwrap();
+        assert_eq!(rec.status, UsageCycleStatus::Active);
+        assert_eq!(rec.tokens_total, 0);
+        assert_eq!(rec.used_percent, None);
+        assert_eq!(rec.created_at, 0);
+
+        let full = UsageCycleRecord {
+            used_percent: Some(95.0),
+            tokens_total: 27_879_525,
+            tokens_effective: Some(7_718_117),
+            status: UsageCycleStatus::EarlyReset,
+            ended_at_ms: Some(1_500),
+            ..rec
+        };
+        let wire = serde_json::to_value(&full).unwrap();
+        assert_eq!(wire["status"], "earlyReset");
+        assert_eq!(wire["tokensTotal"], 27_879_525);
+        assert_eq!(wire["usedPercent"], 95.0);
+        assert_eq!(
+            serde_json::from_value::<UsageCycleRecord>(wire).unwrap(),
+            full
+        );
+        for (status, name) in [
+            (UsageCycleStatus::Active, "active"),
+            (UsageCycleStatus::NaturalRefresh, "naturalRefresh"),
+            (UsageCycleStatus::SubscriptionEnded, "subscriptionEnded"),
+            (UsageCycleStatus::Manual, "manual"),
+        ] {
+            assert_eq!(serde_json::to_value(status).unwrap(), json!(name));
+        }
+    }
+
+    #[test]
+    fn usage_cycle_estimate_query_defaults_include_external_logs() {
+        let q: UsageCycleTokenEstimateQuery = serde_json::from_value(json!({
+            "subscriptionId": "s1",
+            "fromMs": 10,
+            "toMs": 20
+        }))
+        .unwrap();
+        assert!(q.include_external_logs);
+        let wire = serde_json::to_value(&q).unwrap();
+        assert_eq!(wire["subscriptionId"], "s1");
+        assert_eq!(
+            serde_json::from_value::<UsageCycleTokenEstimateQuery>(wire).unwrap(),
+            q
+        );
     }
 }

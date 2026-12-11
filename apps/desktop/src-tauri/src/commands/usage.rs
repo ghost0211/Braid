@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use braid_core::error::Result;
-use braid_protocol::{UsageAnalyticsQuery, UsageAnalyticsReport, UsageSubscription};
+use braid_protocol::{
+    UsageAnalyticsQuery, UsageAnalyticsReport, UsageCycleRecord, UsageCycleTokenEstimateQuery,
+    UsageSubscription, UsageTotals,
+};
 use tauri::State;
 
 use crate::state::AppState;
@@ -35,4 +38,33 @@ pub(super) async fn usage_subscription_delete(
     id: String,
 ) -> Result<()> {
     state.core().usage_subscription_delete(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn usage_cycle_list(
+    state: State<'_, Arc<AppState>>,
+    subscription_id: Option<String>,
+) -> Result<Vec<UsageCycleRecord>> {
+    state.core().usage_cycle_list(subscription_id).await
+}
+
+#[tauri::command]
+pub(super) async fn usage_cycle_save(
+    state: State<'_, Arc<AppState>>,
+    record: UsageCycleRecord,
+) -> Result<UsageCycleRecord> {
+    state.core().usage_cycle_save(record).await
+}
+
+#[tauri::command]
+pub(super) async fn usage_cycle_delete(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    state.core().usage_cycle_delete(&id).await
+}
+
+#[tauri::command]
+pub(super) async fn usage_cycle_estimate_tokens(
+    state: State<'_, Arc<AppState>>,
+    query: UsageCycleTokenEstimateQuery,
+) -> Result<UsageTotals> {
+    state.core().usage_cycle_estimate_tokens(query).await
 }
