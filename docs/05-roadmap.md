@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
-| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；W1 已合入 `braid-server`（WP-87）与交互式问卷（WP-90），Ubuntu 远端推进原生 Android（WP-89）；W2 推进桌面远控设置页与二维码配对（WP-88，待合入）、全 Agent 问卷与 Pi 修复（WP-91）、用量统计页去报销化与额度周期台账（WP-92） | 进行中（W2 推进） |
+| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；已合入 `braid-server`（WP-87）、交互式问卷（WP-90）与桌面远控设置页/二维码配对（WP-88）；并行推进原生 Android（WP-89）、全 Agent 问卷与 Pi 修复（WP-91）及用量统计页去报销化与额度周期台账（WP-92） | 进行中（W2 推进） |
 | **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 
@@ -49,7 +49,7 @@
     1. **WP-87（W1，已合入 `main`）**：`crates/braid-server` 核心库（供桌面端内嵌常驻）+ 独立无头 CLI（`braid-server serve / pair / devices`），默认绑定 Tailscale IPv4 或安全回退 `127.0.0.1`。
     2. **WP-89（W1，Ubuntu 远端进行中）**：原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose + Material 3），严格对齐 `remote-gateway-v1.md`，内置 Mock 网关模式，Ubuntu 端已就绪 JDK 21 与 Android SDK 35。
     3. **WP-90（W1，已合入 `main`，契约 `v1.24`）**：跨 Agent 统一交互式问卷全链路（Antigravity `ask_question`、Codex `item/tool/requestUserInput`、Claude Code `AskUserQuestion`、Mock）+ 桌面端交互问卷卡片，并双保险根治待答问卷带图片附件触发 `-32602` 损坏原会话的问题。
-    4. **WP-88（W2，已完成待合入，契约 `v1.25`）**：桌面端 Tauri 内嵌 `RemoteGateway` 生命周期与设置页二维码配对/设备管理 UI，补齐网关侧问卷响应路由，并顺手修复先建空目录后初始化/克隆 Git 仓库时工作区 `is_git` 不自动刷新导致分支与 Worktree 隐藏的缺陷。
+    4. **WP-88（W2，已合入 `main`，契约 `v1.25`）**：桌面端 Tauri 内嵌 `RemoteGateway` 生命周期与设置页二维码配对/设备管理 UI，补齐网关侧问卷响应路由，并顺手修复先建空目录后初始化/克隆 Git 仓库时工作区 `is_git` 不自动刷新导致分支与 Worktree 隐藏的缺陷。
     5. **WP-91（W2，零冲突并行）**：在 `braid-acp` 声明 `elicitation.form` 并实现标准 ACP `elicitation/create` 阻塞问卷往返（打通 OpenCode 与全部标准自定义 ACP），同时升级 Pi Agent `select` / `input` / `editor` 接入统一交互式问卷卡片、修复 Pi 扩展死循环卡死并补齐 `/reload` 与 `/compact`。
     6. **WP-92（W2，契约 `v1.26`）**：用量统计页去报销化并重塑为纯净的「用量统计与额度周期」台账，新增「当前额度周期」与「历史周期」表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束徽章、分页与从本地日志一键填充区间 Token）。
   - **全部状态留守桌面**：SQLite 数据库、Worktree 隔离目录、Agent 进程池、审批与问卷队列全部仍在桌面端统一运行，手机端只负责轻客户端遥控与实时订阅，断网重连零数据丢失；后续按同一网关契约独立补齐原生 iOS 客户端。

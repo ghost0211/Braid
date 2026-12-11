@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.4.0` W1 的 Windows 两路工作包（**WP-87** PC 远控轻服务 `braid-server`、**WP-90** 交互式问卷全链路与 `-32602` 防损修复，契约 `v1.24`）已零冲突合入 `main`；Ubuntu 远端继续推进 **WP-89**（原生 Android 客户端）。W2 三路并行：**WP-88**（桌面端远控网关内嵌、二维码配对与 `is_git` 自动复检，契约 `v1.25`）已完成待合入；**WP-91**（全 Agent 交互式问卷与 Pi 扩展/斜杠命令修复）与 **WP-92**（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）均已派卡就绪。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.4.0` W1（**WP-87** PC 远控轻服务 `braid-server`、**WP-90** 交互式问卷与 `-32602` 防损，契约 `v1.24`）及 W2 首批 **WP-88**（桌面端内嵌 `RemoteGateway`、设置页二维码配对 UI、网关问卷端点与工作区 `is_git` 自动复检，契约 `v1.25`）均已零冲突合入 `main` 并通过全量 `pnpm check`。当前三路并行推进中：Ubuntu 远端 **WP-89**（原生 Android 客户端）、Windows **WP-91**（全 Agent 交互式问卷与 Pi 扩展/斜杠命令修复）与 **WP-92**（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -88,11 +88,11 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-85 | SSH 远程 OpenCode 与自定义远程 ACP Agent（Hermes / OpenClaw 等） | v0.2.1 | 已合并 | wp/85-ssh-remote-opencode-and-custom-acp | 兼容追加契约 `v1.23`（`SshHostConfig.opencodeCommand`、`SshTestResult.opencodeVersion`、`CustomAcpProviderConfig.sshHostId`，零迁移）：内置 SSH 远程 OpenCode（`ssh:<host>:opencode`）+ 自定义 ACP 支持绑定任意 SSH 主机（`ssh:<host>:acp:<slug>`），4 张 Edge 截图与全量回归通过 |
 | WP-86 | Claude Code Provider（原生 stream-json，官方订阅与 DeepSeek 等网关兼容） | v0.2.1 | 已合并 | wp/86-provider-claude-code | 零契约变更、零迁移、零新增依赖：落地 `crates/braid-provider-claude`，原生双向 `stream-json` 协议，一等支持官方 Claude 订阅并无缝兼容 API Key 与 DeepSeek 等第三方 Anthropic 兼容网关（零凭据探测，本机 `claude 2.1.341` 零 Token 实机冒烟通过） |
 | WP-87 | PC 端远控轻服务 `braid-server`（内嵌库 + 独立无头 CLI） | v0.4.0-W1 | 已合并 | wp/87-remote-gateway-server | 零契约变更、零迁移：落地 `crates/braid-server`（可内嵌 `RemoteGateway` + 独立无头 CLI）、Tailscale 安全绑定与回退、一次性配对码与 SHA-256 哈希落盘、全套 `/api/v1/*` 与 `/ws/v1/events`（撤销即时 `4401` 踢断），13 单测 + 5 E2E 全通过 |
-| WP-88 | 桌面端远控网关内嵌挂接、设置页与二维码配对 UI（含工作区 `is_git` 自动复检修复） | v0.4.0-W2 | 待合并 | wp/88-remote-gateway-desktop-ui | 4 次提交 + `docs/handoff/WP-88.md` + 3 张 Edge 截图与 `pnpm check` 全绿（契约 `v1.25`），待用户确认合入 `main` |
+| WP-88 | 桌面端远控网关内嵌挂接、设置页与二维码配对 UI（含工作区 `is_git` 自动复检修复） | v0.4.0-W2 | 已合并 | wp/88-remote-gateway-desktop-ui | 兼容追加契约 `v1.25`（零迁移、仅增 `qrcode = "=0.15.0"`）：`braid-server` 问卷端点与 ISO QR SVG、桌面端内嵌 `RemoteGateway` 生命周期与脱敏诊断、设置页「远控与移动端」与白底高对比度二维码配对弹窗、本地/SSH 工作区 `is_git` 自动复检，3 张 Edge 截图与 `main` 全量 `pnpm check` 通过 |
 | WP-89 | 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3） | v0.4.0-W1 | 进行中 | wp/89-android-client | 依赖冻结契约 `docs/contracts/remote-gateway-v1.md`，Ubuntu 远端并行推进（JDK 21 + Android SDK 35 已就绪） |
 | WP-90 | 交互式问卷全链路支持与带附件回复 `-32602` 防损修复 | v0.4.0-W1 | 已合并 | wp/90-interactive-questionnaire | 兼容追加契约 `v1.24`（零迁移、零新增依赖）：统一支持 `agy` `ask_question`、`codex` `requestUserInput`、`claude` `AskUserQuestion` 与 Mock、桌面端 `QuestionCard` 与去重回退文本，双保险杜绝待答问卷带图损坏会话，3 张 Edge 截图与 49/328 前端测试全绿 |
-| WP-91 | 全 Agent 交互式问卷补齐（OpenCode / 标准 ACP `elicitation/create` + Pi Agent + 通用 ACP） | v0.4.0-W2 | 未开始 | wp/91-universal-agent-questionnaires | 零契约变更、零前端改动、零迁移：在 `braid-acp` 声明 `elicitation.form` 并实现 `elicitation/create` 阻塞往返彻底打通 OpenCode 与标准自定义 ACP，并升级 Pi Agent `select`/`input`/`editor` 接入统一交互问卷、修复 Pi 扩展死循环卡死并补齐 `/reload` 与 `/compact` |
-| WP-92 | 用量统计页去报销化与订阅额度周期台账 | v0.4.0-W2 | 未开始 | wp/92-usage-quota-cycles | 兼容追加契约 `v1.26`（预留 `v1.25` 给 WP-88，零迁移、零新增依赖）：全面移除报销凭证/报销截图模式/周期费用文案，新增「当前额度周期」与「历史周期」台账表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束徽章、分页与本地日志一键填充 Token） |
+| WP-91 | 全 Agent 交互式问卷补齐（OpenCode / 标准 ACP `elicitation/create` + Pi Agent + 通用 ACP） | v0.4.0-W2 | 进行中 | wp/91-universal-agent-questionnaires | 零契约变更、零前端改动、零迁移：在 `braid-acp` 声明 `elicitation.form` 并实现 `elicitation/create` 阻塞往返彻底打通 OpenCode 与标准自定义 ACP，并升级 Pi Agent `select`/`input`/`editor` 接入统一交互问卷、修复 Pi 扩展死循环卡死并补齐 `/reload` 与 `/compact` |
+| WP-92 | 用量统计页去报销化与订阅额度周期台账 | v0.4.0-W2 | 进行中 | wp/92-usage-quota-cycles | 兼容追加契约 `v1.26`（零迁移、零新增依赖）：全面移除报销凭证/报销截图模式/周期费用文案，新增「当前额度周期」与「历史周期」台账表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束徽章、分页与本地日志一键填充 Token） |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
