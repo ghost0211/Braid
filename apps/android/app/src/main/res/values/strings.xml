@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Braid</string>
+
+    <!-- Navigation -->
+    <string name="nav_tasks">Tasks</string>
+    <string name="nav_approvals">Approvals</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Connection Status -->
+    <string name="status_connected">Connected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_mock">Mock Mode</string>
+    <string name="status_revoked">Session Revoked</string>
+
+    <!-- Pairing -->
+    <string name="pairing_title">Connect to Braid</string>
+    <string name="pairing_subtitle">Drive your desktop coding agents over Tailscale with live streaming, approvals, and diff review.</string>
+    <string name="pairing_mock_title">Try Built-in Mock Demo</string>
+    <string name="pairing_mock_desc">Explore tasks, streaming turns, approvals, and diffs without a PC host.</string>
+    <string name="pairing_mock_action">Launch Demo</string>
+    <string name="pairing_scan_qr">Scan Pairing QR Code</string>
+    <string name="pairing_paste_uri_label">Paste braid://pair?… URI</string>
+    <string name="pairing_paste_uri_hint">braid://pair?v=1&amp;url=…&amp;code=…</string>
+    <string name="pairing_parse_uri">Parse Link</string>
+    <string name="pairing_manual_section">Manual Connection</string>
+    <string name="pairing_url_label">Gateway URL</string>
+    <string name="pairing_url_hint">http://100.x.y.z:7433</string>
+    <string name="pairing_code_label">One-time Pairing Code</string>
+    <string name="pairing_code_hint">ABCD-EFGH-JKLM-NPQR</string>
+    <string name="pairing_device_label">Device Name</string>
+    <string name="pairing_check_host">Check Host</string>
+    <string name="pairing_confirm_host_title">Confirm Host</string>
+    <string name="pairing_pair_connect">Pair &amp; Connect</string>
+    <string name="pairing_revoked_banner">This device has been revoked or its token expired. Please pair again.</string>
+    <string name="pairing_qr_title">Scan Braid QR Code</string>
+    <string name="pairing_qr_hint">Point camera at the QR code in Braid Desktop → Settings → Remote Gateway.</string>
+    <string name="pairing_camera_permission_needed">Camera permission is required to scan QR codes. You can also paste the pairing URI manually.</string>
+    <string name="pairing_grant_camera">Grant Camera Permission</string>
+
+    <!-- Tasks -->
+    <string name="tasks_title">Tasks</string>
+    <string name="tasks_search_hint">Search tasks or transcripts…</string>
+    <string name="tasks_filter_all">All</string>
+    <string name="tasks_filter_running">Running</string>
+    <string name="tasks_filter_approval">Approval</string>
+    <string name="tasks_filter_done">Idle</string>
+    <string name="tasks_filter_failed">Failed</string>
+    <string name="tasks_empty">No tasks match the current filter.</string>
+    <string name="tasks_new">New Task</string>
+    <string name="tasks_refresh">Refresh</string>
+
+    <!-- Task Statuses -->
+    <string name="task_status_idle">Idle</string>
+    <string name="task_status_starting">Starting</string>
+    <string name="task_status_running">Running</string>
+    <string name="task_status_awaiting_approval">Awaiting Approval</string>
+    <string name="task_status_failed">Failed</string>
+    <string name="task_status_cancelled">Cancelled</string>
+    <string name="task_status_disconnected">Disconnected</string>
+
+    <!-- New Task -->
+    <string name="new_task_title">New Task</string>
+    <string name="new_task_workspace">Workspace</string>
+    <string name="new_task_provider">Provider</string>
+    <string name="new_task_model">Model</string>
+    <string name="new_task_effort">Reasoning Effort</string>
+    <string name="new_task_approval_policy">Approval Policy</string>
+    <string name="new_task_use_worktree">Isolate in Git Worktree</string>
+    <string name="new_task_base_branch">Base Branch</string>
+    <string name="new_task_prompt_label">Prompt</string>
+    <string name="new_task_prompt_hint">Describe what you want the agent to build or fix…</string>
+    <string name="new_task_create">Start Task</string>
+
+    <!-- Approval Policies -->
+    <string name="policy_ask">Ask</string>
+    <string name="policy_auto_edit">Auto Edit</string>
+    <string name="policy_full_auto">Full Auto</string>
+
+    <!-- Conversation -->
+    <string name="conversation_composer_hint">Send follow-up prompt…</string>
+    <string name="conversation_send">Send</string>
+    <string name="conversation_cancel">Stop</string>
+    <string name="conversation_retry">Retry</string>
+    <string name="conversation_diff">Diff</string>
+    <string name="conversation_model_effort">Model &amp; Effort</string>
+    <string name="conversation_jump_bottom">Jump to bottom</string>
+    <string name="conversation_thinking">Thinking…</string>
+    <string name="conversation_streaming">Streaming…</string>
+    <string name="conversation_thought_for">Thought for %1$s</string>
+    <string name="conversation_plan_title">Plan (%1$d/%2$d)</string>
+    <string name="conversation_attach_image">Attach image</string>
+    <string name="conversation_empty">No messages yet. Send a prompt below to start.</string>
+    <string name="conversation_resolved_label">Resolved</string>
+    <string name="conversation_resolved_by_policy">Auto-resolved by policy</string>
+    <string name="conversation_apply_settings">Apply</string>
+    <string name="conversation_effort_default">Default</string>
+
+    <!-- Approvals -->
+    <string name="approvals_title">Approvals</string>
+    <string name="approvals_empty_title">All Clear</string>
+    <string name="approvals_empty_desc">No pending agent approvals right now.</string>
+    <string name="approvals_open_conversation">View Conversation</string>
+
+    <!-- Diff -->
+    <string name="diff_title">Changes</string>
+    <string name="diff_empty">No file changes recorded for this task.</string>
+    <string name="diff_binary_file">Binary file — diff preview unavailable.</string>
+    <string name="diff_tab_diff">Unified Diff</string>
+    <string name="diff_tab_file">File Preview</string>
+    <string name="diff_back_to_files">Files</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_connection_section">Gateway Connection</string>
+    <string name="settings_host">Host</string>
+    <string name="settings_url">URL</string>
+    <string name="settings_device">Device</string>
+    <string name="settings_server_version">Server Version</string>
+    <string name="settings_mode_section">Gateway Mode</string>
+    <string name="settings_mode_mock">Mock Demo Mode</string>
+    <string name="settings_mode_remote">Remote Host</string>
+    <string name="settings_pair_new_host">Pair a Remote Host</string>
+    <string name="settings_diagnostics">Run Connection Self-Check</string>
+    <string name="settings_diagnostics_running">Checking /api/v1/me…</string>
+    <string name="settings_appearance_section">Appearance</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_background_section">Background &amp; Alerts</string>
+    <string name="settings_keep_alive">Keep Connection Alive in Background</string>
+    <string name="settings_keep_alive_desc">Runs a low-priority foreground notification so Tailscale approvals arrive immediately.</string>
+    <string name="settings_notifications">Approval &amp; Task Notifications</string>
+    <string name="settings_notifications_desc">Show local alerts when an agent awaits approval or finishes a turn.</string>
+    <string name="settings_unpair">Unpair &amp; Sign Out</string>
+    <string name="settings_unpair_confirm_title">Unpair this device?</string>
+    <string name="settings_unpair_confirm_msg">This revokes the device token on the host and clears local Keystore credentials.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
+
+    <!-- Notification channels -->
+    <string name="channel_approvals_name">Agent Approvals</string>
+    <string name="channel_approvals_desc">High-priority alerts when an agent needs permission to continue.</string>
+    <string name="channel_tasks_name">Task Updates</string>
+    <string name="channel_tasks_desc">Alerts when a remote task finishes or encounters an error.</string>
+    <string name="channel_keepalive_name">Gateway Background Connection</string>
+    <string name="channel_keepalive_desc">Persistent status indicator while keeping the remote WebSocket connected.</string>
+    <string name="keepalive_notification_title">Braid Remote Connected</string>
+    <string name="keepalive_notification_text">Listening for live events from %1$s</string>
+    <string name="keepalive_notification_reconnecting">Reconnecting to %1$s…</string>
+    <string name="keepalive_notification_stop">Disconnect</string>
+</resources>

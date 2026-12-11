@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Braid remote gateway runs over Tailscale WireGuard (http://100.x.y.z:7433)
+         as well as HTTPS reverse proxies (tailscale serve / MagicDNS). -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

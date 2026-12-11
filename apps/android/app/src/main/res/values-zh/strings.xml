@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Braid</string>
+
+    <!-- 底部导航 -->
+    <string name="nav_tasks">任务</string>
+    <string name="nav_approvals">审批</string>
+    <string name="nav_settings">设置</string>
+
+    <!-- 连接状态 -->
+    <string name="status_connected">已连接</string>
+    <string name="status_connecting">连接中…</string>
+    <string name="status_reconnecting">重连中…</string>
+    <string name="status_offline">离线</string>
+    <string name="status_mock">Mock 模式</string>
+    <string name="status_revoked">已撤销</string>
+
+    <!-- 配对页 -->
+    <string name="pairing_title">连接到 Braid 宿主</string>
+    <string name="pairing_subtitle">通过 Tailscale 远程操控 PC 端多 Agent 会话，实时流式阅读、一键审批与审阅 Diff。</string>
+    <string name="pairing_mock_title">使用内置 Mock 演示模式体验</string>
+    <string name="pairing_mock_desc">无需 PC 宿主在线，立即体验任务列表、流式对话、一键审批与 Diff 查看。</string>
+    <string name="pairing_mock_action">立即体验</string>
+    <string name="pairing_scan_qr">扫码配对</string>
+    <string name="pairing_paste_uri_label">粘贴 braid://pair?… 配对链接</string>
+    <string name="pairing_paste_uri_hint">braid://pair?v=1&amp;url=…&amp;code=…</string>
+    <string name="pairing_parse_uri">解析链接</string>
+    <string name="pairing_manual_section">手动输入连接</string>
+    <string name="pairing_url_label">网关地址</string>
+    <string name="pairing_url_hint">http://100.x.y.z:7433</string>
+    <string name="pairing_code_label">一次性配对码</string>
+    <string name="pairing_code_hint">ABCD-EFGH-JKLM-NPQR</string>
+    <string name="pairing_device_label">设备名称</string>
+    <string name="pairing_check_host">预检宿主</string>
+    <string name="pairing_confirm_host_title">确认目标宿主</string>
+    <string name="pairing_pair_connect">配对并连接</string>
+    <string name="pairing_revoked_banner">设备已撤销或令牌失效，请重新配对。</string>
+    <string name="pairing_qr_title">扫描 Braid 配对二维码</string>
+    <string name="pairing_qr_hint">请对准 Braid 桌面端「设置 → 远程网关」中的配对二维码。</string>
+    <string name="pairing_camera_permission_needed">扫码需要相机权限；你也可以直接粘贴配对链接或手动输入。</string>
+    <string name="pairing_grant_camera">授予相机权限</string>
+
+    <!-- 任务列表 -->
+    <string name="tasks_title">任务</string>
+    <string name="tasks_search_hint">搜索任务标题或会话内容…</string>
+    <string name="tasks_filter_all">全部</string>
+    <string name="tasks_filter_running">运行中</string>
+    <string name="tasks_filter_approval">待审批</string>
+    <string name="tasks_filter_done">已完成</string>
+    <string name="tasks_filter_failed">失败</string>
+    <string name="tasks_empty">当前筛选条件下没有任务。</string>
+    <string name="tasks_new">新建任务</string>
+    <string name="tasks_refresh">刷新</string>
+
+    <!-- 任务状态 -->
+    <string name="task_status_idle">空闲</string>
+    <string name="task_status_starting">启动中</string>
+    <string name="task_status_running">运行中</string>
+    <string name="task_status_awaiting_approval">待审批</string>
+    <string name="task_status_failed">失败</string>
+    <string name="task_status_cancelled">已取消</string>
+    <string name="task_status_disconnected">已断开</string>
+
+    <!-- 新建任务 -->
+    <string name="new_task_title">新建任务</string>
+    <string name="new_task_workspace">项目工作区</string>
+    <string name="new_task_provider">Agent 提供方</string>
+    <string name="new_task_model">模型</string>
+    <string name="new_task_effort">思考档位</string>
+    <string name="new_task_approval_policy">审批策略</string>
+    <string name="new_task_use_worktree">启用独立 Git Worktree</string>
+    <string name="new_task_base_branch">基准分支</string>
+    <string name="new_task_prompt_label">提示词</string>
+    <string name="new_task_prompt_hint">描述需要 Agent 完成的开发或排查任务…</string>
+    <string name="new_task_create">创建并启动</string>
+
+    <!-- 审批策略 -->
+    <string name="policy_ask">逐项询问</string>
+    <string name="policy_auto_edit">自动编辑</string>
+    <string name="policy_full_auto">全自动</string>
+
+    <!-- 会话详情 -->
+    <string name="conversation_composer_hint">输入追问指令…</string>
+    <string name="conversation_send">发送</string>
+    <string name="conversation_cancel">停止</string>
+    <string name="conversation_retry">重试</string>
+    <string name="conversation_diff">改动</string>
+    <string name="conversation_model_effort">模型与档位</string>
+    <string name="conversation_jump_bottom">回到底部</string>
+    <string name="conversation_thinking">思考中…</string>
+    <string name="conversation_streaming">生成中…</string>
+    <string name="conversation_thought_for">已思考 %1$s</string>
+    <string name="conversation_plan_title">执行计划 (%1$d/%2$d)</string>
+    <string name="conversation_attach_image">附加图片</string>
+    <string name="conversation_empty">暂无对话记录，可在下方发送提示词开始。</string>
+    <string name="conversation_resolved_label">已处理</string>
+    <string name="conversation_resolved_by_policy">已按策略自动处理</string>
+    <string name="conversation_apply_settings">应用</string>
+    <string name="conversation_effort_default">默认</string>
+
+    <!-- 审批收件箱 -->
+    <string name="approvals_title">审批</string>
+    <string name="approvals_empty_title">暂无待审批</string>
+    <string name="approvals_empty_desc">所有 Agent 请求均已处理完毕。</string>
+    <string name="approvals_open_conversation">查看会话</string>
+
+    <!-- Diff 查看 -->
+    <string name="diff_title">文件改动</string>
+    <string name="diff_empty">当前任务尚无文件改动。</string>
+    <string name="diff_binary_file">二进制文件，无法展示文本 Diff。</string>
+    <string name="diff_tab_diff">Unified Diff</string>
+    <string name="diff_tab_file">文件预览</string>
+    <string name="diff_back_to_files">文件列表</string>
+
+    <!-- 设置 -->
+    <string name="settings_title">设置</string>
+    <string name="settings_connection_section">宿主连接</string>
+    <string name="settings_host">宿主机</string>
+    <string name="settings_url">网关地址</string>
+    <string name="settings_device">本机设备</string>
+    <string name="settings_server_version">服务端版本</string>
+    <string name="settings_mode_section">运行模式</string>
+    <string name="settings_mode_mock">Mock 演示模式</string>
+    <string name="settings_mode_remote">真实远程宿主</string>
+    <string name="settings_pair_new_host">配对新的远程宿主</string>
+    <string name="settings_diagnostics">连接诊断自检</string>
+    <string name="settings_diagnostics_running">正在自检 /api/v1/me…</string>
+    <string name="settings_appearance_section">外观主题</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_background_section">后台保活与提醒</string>
+    <string name="settings_keep_alive">后台保持连接</string>
+    <string name="settings_keep_alive_desc">开启低打扰前台服务通知，锁屏或切后台时持续接收 Tailscale 审批提醒。</string>
+    <string name="settings_notifications">审批与完成通知</string>
+    <string name="settings_notifications_desc">Agent 请求审批或任务完成时弹出本地系统通知。</string>
+    <string name="settings_unpair">解绑退出</string>
+    <string name="settings_unpair_confirm_title">确认解绑当前设备？</string>
+    <string name="settings_unpair_confirm_msg">将通知宿主机撤销当前设备令牌，并清除本地 Keystore 加密凭据。</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_close">关闭</string>
+    <string name="action_back">返回</string>
+
+    <!-- 通知通道 -->
+    <string name="channel_approvals_name">Agent 审批请求</string>
+    <string name="channel_approvals_desc">Agent 等待授权时发送的高优先级本地提醒。</string>
+    <string name="channel_tasks_name">任务动态</string>
+    <string name="channel_tasks_desc">远程任务完成或异常时发送的本地提醒。</string>
+    <string name="channel_keepalive_name">后台连接保活</string>
+    <string name="channel_keepalive_desc">保持与 Braid 远程网关 WebSocket 连接时的常驻状态栏提示。</string>
+    <string name="keepalive_notification_title">Braid 远程网关已连接</string>
+    <string name="keepalive_notification_text">正在实时监听 %1$s 的会话与审批</string>
+    <string name="keepalive_notification_reconnecting">正在重连 %1$s…</string>
+    <string name="keepalive_notification_stop">断开</string>
+</resources>

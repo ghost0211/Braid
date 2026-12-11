@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Interwoven minimalist Braid monogram -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,30 C46,30 46,54 58,54 C70,54 70,78 58,78"
+        android:strokeWidth="6.5"
+        android:strokeColor="#6E8CFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M74,30 C62,30 62,54 50,54 C38,54 38,78 50,78"
+        android:strokeWidth="6.5"
+        android:strokeColor="#ECEEF1"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#3FB950"
+        android:pathData="M54,49 a5,5 0 1,0 0,10 a5,5 0 1,0 0,-10z" />
+</vector>
