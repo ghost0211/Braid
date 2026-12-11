@@ -5244,7 +5244,7 @@ function createDefaultMockUsageCycles(nowMs: number): MockUsageCycleRecord[] {
     "naturalRefresh",
     "earlyReset",
     "naturalRefresh",
-    "naturalRefresh",
+    "subscriptionEnded",
     "manual",
   ] as const;
   fiveHourReasons.forEach((status, idx) => {
