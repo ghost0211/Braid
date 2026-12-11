@@ -1,0 +1,11 @@
+{
+  "version": "0.4.0-rc.3",
+  "notes": "Braid v0.4.0-rc.3（Pre-release 测试版）。可通过应用内自动更新直接升级，完整更新说明见 GitHub Release：https://github.com/ghost0211/Braid/releases/tag/v0.4.0-rc.3",
+  "pub_date": "2026-12-11T08:04:21Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbk9aaTJSb2JvZk4yWnQ1MXJobERNZk9Vam0zM3A4Z0lLRjRaRVRhZEI0cldNd1J2YmZVZlVpQ255WVJrb0x6dGxLOS9GZWl0aHE0Mko4OTQyR05iMmdNSHlEWVVsRWcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2OTc2MjU5CWZpbGU6QnJhaWRfMC40LjAtcmMuM194NjQtc2V0dXAuZXhlCXZlcnNpb246MC40LjAtcmMuMwpCZnljNkxSa3NsTG1qK1dSSVYzeEZYdXhFaXFMR0Q4M2w0Uk1qT1VsTWxkakVFZlczVTBnR1ZodmVHZWIyNDlGNGVmcGJJL1FFVStOQ3lHMUVEbGVDZz09Cg==",
+      "url": "https://github.com/ghost0211/Braid/releases/download/v0.4.0-rc.3/Braid-v0.4.0-rc.3-windows-x64-setup.exe"
+    }
+  }
+}
