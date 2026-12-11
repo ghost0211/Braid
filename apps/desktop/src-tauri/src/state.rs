@@ -18,8 +18,10 @@ use braid_core::provider::Provider;
 use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
-    CustomAcpProviderConfig, DiagnosticsDirTarget, DiagnosticsPaths, ProviderConfig,
-    ProviderEnvEntry, ProviderProcessMode, ProviderUpdateResult, SshHostConfig,
+    CustomAcpProviderConfig, DiagnosticsDirTarget, DiagnosticsPaths, GatewayBindMode,
+    GatewayDevicePlatform, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    ProviderUpdateResult, RemoteGatewayConfig, RemoteGatewayDevice, RemoteGatewayPairingTicket,
+    RemoteGatewayStatus, SshHostConfig,
 };
 use braid_provider_agy::{
     AgyConfig, AgyProvider, PROVIDER_ID as AGY_PROVIDER_ID, agy_provider_with_config,
@@ -40,6 +42,10 @@ use braid_provider_pi::{
     PROVIDER_ID as PI_PROVIDER_ID, PiConfig, PiProvider, pi_provider_with_config,
 };
 use braid_pty::PtyManager;
+use braid_server::{
+    BindMode, DevicePlatform, GatewayConfig, GatewayError, GatewayRuntimeStatus,
+    PairedDeviceSummary, RemoteGateway,
+};
 use braid_store::Store;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
@@ -47,6 +53,8 @@ use tracing::{info, warn};
 
 use crate::logging::{utc_timestamp_compact, utc_timestamp_iso};
 
+/// Budget for gracefully stopping the embedded remote gateway before core teardown.
+const GATEWAY_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// Budget for shutting down active sessions and flushing EventBus on app exit.
 const CORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_800);
 /// Budget for draining and terminating pooled ACP child processes on app exit.
@@ -65,6 +73,8 @@ pub(crate) struct AppState {
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
     custom_acp_providers: Mutex<HashMap<String, Arc<GenericAcpProvider>>>,
     pty: PtyManager,
+    gateway: Arc<RemoteGateway>,
+    gateway_control: Mutex<()>,
     shutdown_started: AtomicBool,
     shutdown_completed: AtomicBool,
 }
@@ -434,6 +444,28 @@ impl AppState {
             }
         }
 
+        let gateway = Arc::new(
+            RemoteGateway::new(Arc::clone(&core), paths.data_dir().to_path_buf()).map_err(
+                |err| {
+                    BraidError::new(
+                        BraidError::INTERNAL,
+                        format!("Failed to initialize remote gateway: {err}"),
+                    )
+                },
+            )?,
+        );
+        if gateway.config().map(|cfg| cfg.enabled).unwrap_or(false) {
+            let gateway_bg = Arc::clone(&gateway);
+            tokio::spawn(async move {
+                if let Err(err) = gateway_bg.start().await {
+                    warn!(
+                        error = %err,
+                        "Failed to auto-start embedded remote gateway on startup"
+                    );
+                }
+            });
+        }
+
         info!(
             data_dir = %paths.data_dir().display(),
             providers = ?registered_providers,
@@ -455,6 +487,8 @@ impl AppState {
             ssh_providers: Mutex::new(ssh_providers),
             custom_acp_providers: Mutex::new(custom_acp_providers),
             pty: PtyManager::new(),
+            gateway,
+            gateway_control: Mutex::new(()),
             shutdown_started: AtomicBool::new(false),
             shutdown_completed: AtomicBool::new(false),
         })
@@ -468,6 +502,139 @@ impl AppState {
     /// Returns the integrated-terminal manager shared by all terminal commands.
     pub(crate) fn pty(&self) -> &PtyManager {
         &self.pty
+    }
+
+    /// Returns a live status snapshot for the embedded remote control gateway.
+    pub(crate) fn gateway_status(&self) -> RemoteGatewayStatus {
+        let enabled = self
+            .gateway
+            .config()
+            .map(|cfg| cfg.enabled)
+            .unwrap_or(false);
+        to_protocol_gateway_status(self.gateway.status(), enabled)
+    }
+
+    /// Reads the persisted remote gateway configuration.
+    pub(crate) fn gateway_config_get(&self) -> Result<RemoteGatewayConfig> {
+        self.gateway
+            .config()
+            .map(to_protocol_gateway_config)
+            .map_err(map_gateway_error)
+    }
+
+    /// Validates, persists, and live-applies remote gateway configuration changes.
+    pub(crate) async fn gateway_config_set(
+        &self,
+        config: RemoteGatewayConfig,
+    ) -> Result<RemoteGatewayStatus> {
+        let port_valid = if cfg!(test) {
+            config.port == 0 || config.port >= 1024
+        } else {
+            config.port >= 1024
+        };
+        if !port_valid {
+            return Err(BraidError::new(
+                "invalid_input",
+                "监听端口必须位于 1024–65535 之间。",
+            ));
+        }
+
+        let _guard = self.gateway_control.lock().await;
+        if self.shutdown_started.load(Ordering::Acquire) {
+            return Err(BraidError::new(BraidError::CONFLICT, "Braid 正在退出。"));
+        }
+
+        let prev_cfg = self.gateway.config().map_err(map_gateway_error)?;
+        let was_running = self.gateway.status().running;
+        let desired = to_server_gateway_config(config);
+        let saved = self
+            .gateway
+            .update_config(desired)
+            .await
+            .map_err(map_gateway_error)?;
+
+        let network_changed = prev_cfg.bind_mode != saved.bind_mode
+            || prev_cfg.custom_bind_ip != saved.custom_bind_ip
+            || prev_cfg.port != saved.port
+            || prev_cfg.host_name != saved.host_name
+            || prev_cfg.allow_lan != saved.allow_lan;
+
+        if !saved.enabled {
+            self.gateway.stop().await.map_err(map_gateway_error)?;
+        } else if !was_running || network_changed {
+            if was_running {
+                self.gateway.stop().await.map_err(map_gateway_error)?;
+            }
+            if let Err(err) = self.gateway.start().await {
+                // Roll back to previous config and restore listener if previously active.
+                let _ = self.gateway.update_config(prev_cfg.clone()).await;
+                if was_running && prev_cfg.enabled {
+                    let _ = self.gateway.start().await;
+                }
+                return Err(map_gateway_error(err));
+            }
+        }
+
+        Ok(to_protocol_gateway_status(
+            self.gateway.status(),
+            saved.enabled,
+        ))
+    }
+
+    /// Issues a one-time pairing ticket with a standard ISO/IEC 18004 QR SVG.
+    pub(crate) async fn gateway_create_pairing(
+        &self,
+        ttl_secs: Option<u64>,
+        public_url_override: Option<String>,
+    ) -> Result<RemoteGatewayPairingTicket> {
+        let _guard = self.gateway_control.lock().await;
+        if !self.gateway.status().running {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "远控网关未运行，请先开启远控服务后再生成配对二维码。",
+            ));
+        }
+        let ticket = self
+            .gateway
+            .create_pairing(ttl_secs, public_url_override.as_deref())
+            .map_err(map_gateway_error)?;
+        let qr_svg = ticket.render_qr_svg().map_err(map_gateway_error)?;
+        Ok(RemoteGatewayPairingTicket {
+            pairing_id: ticket.id,
+            code: ticket.code,
+            uri: ticket.uri,
+            qr_svg,
+            expires_at: ticket.expires_at,
+        })
+    }
+
+    /// Lists all paired devices without exposing token hashes.
+    pub(crate) fn gateway_device_list(&self) -> Result<Vec<RemoteGatewayDevice>> {
+        self.gateway
+            .list_devices()
+            .map(|list| list.into_iter().map(to_protocol_gateway_device).collect())
+            .map_err(map_gateway_error)
+    }
+
+    /// Revokes one device (when `device_id` is `Some`) or all active devices (when `None`).
+    pub(crate) fn gateway_device_revoke(&self, device_id: Option<String>) -> Result<u32> {
+        match device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => {
+                let revoked = self.gateway.revoke_device(id).map_err(map_gateway_error)?;
+                Ok(u32::from(revoked))
+            }
+            None => {
+                let count = self
+                    .gateway
+                    .revoke_all_devices()
+                    .map_err(map_gateway_error)?;
+                Ok(count.min(u32::MAX as usize) as u32)
+            }
+        }
     }
 
     pub(crate) async fn lock_ssh_routing(&self) -> RwLockReadGuard<'_, ()> {
@@ -1429,6 +1596,7 @@ impl AppState {
             custom_acp_summary.push(Value::Object(entry));
         }
 
+        let gateway_status = self.gateway_status();
         let log_files = list_log_filenames(&logs_dir);
         let now = SystemTime::now();
         let filename = format!("diagnostics-{}.json", utc_timestamp_compact(now));
@@ -1483,6 +1651,14 @@ impl AppState {
                 "envEntryCount": pi_cfg.env.len(),
             },
             "customAcpProviders": custom_acp_summary,
+            "gateway": {
+                "running": gateway_status.running,
+                "enabled": gateway_status.enabled,
+                "bindMode": gateway_status.bind_mode,
+                "fallbackToLoopback": gateway_status.fallback_to_loopback,
+                "pairedDeviceCount": gateway_status.paired_device_count,
+                "activeWsConnections": gateway_status.active_ws_connections,
+            },
             "logFiles": log_files,
         });
 
@@ -1520,10 +1696,20 @@ impl AppState {
         self.shutdown_completed.load(Ordering::Acquire)
     }
 
-    /// Gracefully shuts down active sessions (`core.shutdown()`) and then drains the
-    /// `AgyProvider` process pool (`agy_provider.shutdown_pool()`) within a combined 3s cap.
+    /// Gracefully stops the embedded remote gateway, shuts down active sessions (`core.shutdown()`),
+    /// and drains all provider process pools before exit.
     pub(crate) async fn run_shutdown(&self) {
         info!("Shutting down Braid desktop runtime (3s cap)");
+
+        if tokio::time::timeout(GATEWAY_SHUTDOWN_TIMEOUT, self.gateway.stop())
+            .await
+            .is_err()
+        {
+            warn!(
+                timeout_ms = GATEWAY_SHUTDOWN_TIMEOUT.as_millis() as u64,
+                "Remote gateway shutdown timed out; continuing desktop teardown"
+            );
+        }
 
         let pty = self.pty.clone();
         let (closed_terminals, core_shutdown) = tokio::join!(
@@ -1617,6 +1803,96 @@ fn build_generic_acp_config(
 
 fn ssh_store_error(error: braid_store::StoreError) -> BraidError {
     BraidError::new(BraidError::INTERNAL, error.to_string())
+}
+
+fn map_gateway_error(error: GatewayError) -> BraidError {
+    match error {
+        GatewayError::InvalidConfig(msg)
+        | GatewayError::UnsafeBind(msg)
+        | GatewayError::InvalidInput(msg) => BraidError::new("invalid_input", msg),
+        GatewayError::NotFound(msg) => BraidError::new(BraidError::NOT_FOUND, msg),
+        GatewayError::BindFailed { addr, source } => BraidError::new(
+            BraidError::CONFLICT,
+            format!("无法监听地址 {addr}：{source}"),
+        ),
+        GatewayError::Core(err) => err,
+        other => BraidError::new(BraidError::INTERNAL, other.to_string()),
+    }
+}
+
+fn to_server_bind_mode(mode: GatewayBindMode) -> BindMode {
+    match mode {
+        GatewayBindMode::Tailscale => BindMode::Tailscale,
+        GatewayBindMode::Loopback => BindMode::Loopback,
+        GatewayBindMode::Custom => BindMode::Custom,
+    }
+}
+
+fn to_protocol_bind_mode(mode: BindMode) -> GatewayBindMode {
+    match mode {
+        BindMode::Tailscale => GatewayBindMode::Tailscale,
+        BindMode::Loopback => GatewayBindMode::Loopback,
+        BindMode::Custom => GatewayBindMode::Custom,
+    }
+}
+
+fn to_protocol_platform(platform: DevicePlatform) -> GatewayDevicePlatform {
+    match platform {
+        DevicePlatform::Android => GatewayDevicePlatform::Android,
+        DevicePlatform::Ios => GatewayDevicePlatform::Ios,
+        DevicePlatform::Desktop => GatewayDevicePlatform::Desktop,
+        DevicePlatform::Other => GatewayDevicePlatform::Other,
+    }
+}
+
+fn to_server_gateway_config(config: RemoteGatewayConfig) -> GatewayConfig {
+    GatewayConfig {
+        enabled: config.enabled,
+        bind_mode: to_server_bind_mode(config.bind_mode),
+        custom_bind_ip: config.custom_bind_ip,
+        port: config.port,
+        host_name: config.host_name,
+        allow_lan: config.allow_lan,
+    }
+}
+
+fn to_protocol_gateway_config(config: GatewayConfig) -> RemoteGatewayConfig {
+    RemoteGatewayConfig {
+        enabled: config.enabled,
+        bind_mode: to_protocol_bind_mode(config.bind_mode),
+        custom_bind_ip: config.custom_bind_ip,
+        port: config.port,
+        host_name: config.host_name,
+        allow_lan: config.allow_lan,
+    }
+}
+
+fn to_protocol_gateway_status(status: GatewayRuntimeStatus, enabled: bool) -> RemoteGatewayStatus {
+    RemoteGatewayStatus {
+        running: status.running,
+        enabled,
+        bind_mode: to_protocol_bind_mode(status.bind_mode),
+        listen_addr: status.listen_addr,
+        base_url: status.base_url,
+        tailscale_ip: status.tailscale_ip,
+        fallback_to_loopback: status.fallback_to_loopback,
+        fallback_reason: status.fallback_reason,
+        host_name: status.host_name,
+        paired_device_count: status.paired_device_count.min(u32::MAX as usize) as u32,
+        active_ws_connections: status.active_ws_connections.min(u32::MAX as usize) as u32,
+    }
+}
+
+fn to_protocol_gateway_device(device: PairedDeviceSummary) -> RemoteGatewayDevice {
+    RemoteGatewayDevice {
+        id: device.id,
+        name: device.name,
+        platform: to_protocol_platform(device.platform),
+        app_version: device.app_version,
+        created_at: device.created_at,
+        last_seen_at: device.last_seen_at,
+        revoked_at: device.revoked_at,
+    }
 }
 
 fn normalize_provider_id(provider_id: &str) -> Result<&str> {
@@ -3576,5 +3852,192 @@ mod tests {
             vec!["--strict-mcp-config"]
         );
         restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn embedded_remote_gateway_lifecycle_pairing_revocation_and_sanitized_diagnostics() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        // 1. Gateway starts disabled and stopped by default.
+        let initial_cfg = state.gateway_config_get().unwrap();
+        assert!(!initial_cfg.enabled);
+        let initial_status = state.gateway_status();
+        assert!(!initial_status.running);
+        assert!(!initial_status.enabled);
+
+        // Creating a pairing ticket while stopped is rejected clearly.
+        let stopped_err = state
+            .gateway_create_pairing(Some(300), None)
+            .await
+            .unwrap_err();
+        assert_eq!(stopped_err.code, BraidError::CONFLICT);
+
+        // Reject privileged ports (< 1024, excluding test ephemeral 0).
+        let bad_port_err = state
+            .gateway_config_set(RemoteGatewayConfig {
+                enabled: true,
+                bind_mode: GatewayBindMode::Loopback,
+                custom_bind_ip: None,
+                port: 80,
+                host_name: Some("Desktop-WP88".into()),
+                allow_lan: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(bad_port_err.code, "invalid_input");
+
+        // 2. Enable gateway on loopback ephemeral port 0.
+        let started = state
+            .gateway_config_set(RemoteGatewayConfig {
+                enabled: true,
+                bind_mode: GatewayBindMode::Loopback,
+                custom_bind_ip: None,
+                port: 0,
+                host_name: Some("Desktop-WP88".into()),
+                allow_lan: false,
+            })
+            .await
+            .unwrap();
+        assert!(started.running);
+        assert!(started.enabled);
+        assert_eq!(started.bind_mode, GatewayBindMode::Loopback);
+        assert_eq!(started.host_name, "Desktop-WP88");
+        let base_url = started.base_url.clone().expect("running baseUrl");
+        assert!(base_url.starts_with("http://127.0.0.1:"));
+
+        // 3. Issue pairing ticket with standard QR SVG and exchange it through AuthService.
+        let ticket = state.gateway_create_pairing(Some(300), None).await.unwrap();
+        assert!(ticket.uri.starts_with("braid://pair?v=1&url="));
+        assert!(
+            ticket
+                .qr_svg
+                .starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+        );
+        assert!(ticket.qr_svg.contains("fill=\"#ffffff\""));
+        assert!(ticket.qr_svg.contains("<path fill=\"#111827\""));
+
+        let exchanged = state
+            .gateway
+            .auth()
+            .exchange_pairing(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                braid_server::PairExchangeRequest {
+                    code: ticket.code.clone(),
+                    device_name: "Pixel 9 WP88".into(),
+                    platform: DevicePlatform::Android,
+                    app_version: Some("0.4.0".into()),
+                },
+            )
+            .unwrap();
+
+        let devices = state.gateway_device_list().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].id, exchanged.device_id);
+        assert_eq!(devices[0].name, "Pixel 9 WP88");
+        assert_eq!(devices[0].platform, GatewayDevicePlatform::Android);
+        assert!(devices[0].revoked_at.is_none());
+        let devices_json = serde_json::to_string(&devices).unwrap();
+        assert!(!devices_json.contains("tokenHash"));
+        assert!(!devices_json.contains(&exchanged.access_token));
+
+        // 4. Diagnostics export includes sanitized gateway summary and ZERO sensitive leakage.
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains(&exchanged.access_token));
+        assert!(!exported.contains(&ticket.code));
+        assert!(!exported.contains(&ticket.uri));
+        assert!(!exported.contains(&base_url));
+        assert!(!exported.contains("tokenHash"));
+        assert!(!exported.contains("Desktop-WP88"));
+        let diag: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(diag["gateway"]["running"], true);
+        assert_eq!(diag["gateway"]["enabled"], true);
+        assert_eq!(diag["gateway"]["bindMode"], "loopback");
+        assert_eq!(diag["gateway"]["fallbackToLoopback"], false);
+        assert_eq!(diag["gateway"]["pairedDeviceCount"], 1);
+        assert_eq!(diag["gateway"]["activeWsConnections"], 0);
+        assert!(diag["gateway"].get("listenAddr").is_none());
+        assert!(diag["gateway"].get("baseUrl").is_none());
+        assert!(diag["gateway"].get("tailscaleIp").is_none());
+
+        // 5. Revoke single device and revoke all.
+        assert_eq!(
+            state
+                .gateway_device_revoke(Some("unknown-device".into()))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            state
+                .gateway_device_revoke(Some(exchanged.device_id.clone()))
+                .unwrap(),
+            1
+        );
+        assert_eq!(state.gateway_status().paired_device_count, 0);
+        assert!(state.gateway_device_list().unwrap()[0].revoked_at.is_some());
+
+        // Issue & pair second device, then test revoke-all.
+        let ticket2 = state.gateway_create_pairing(Some(300), None).await.unwrap();
+        let _ = state
+            .gateway
+            .auth()
+            .exchange_pairing(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                braid_server::PairExchangeRequest {
+                    code: ticket2.code,
+                    device_name: "iPad Mini".into(),
+                    platform: DevicePlatform::Ios,
+                    app_version: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.gateway_status().paired_device_count, 1);
+        assert_eq!(state.gateway_device_revoke(None).unwrap(), 1);
+        assert_eq!(state.gateway_status().paired_device_count, 0);
+
+        // 6. Disabling stops the listener cleanly; shutdown also stops an active listener cleanly.
+        let stopped = state
+            .gateway_config_set(RemoteGatewayConfig {
+                enabled: false,
+                bind_mode: GatewayBindMode::Loopback,
+                custom_bind_ip: None,
+                port: 0,
+                host_name: Some("Desktop-WP88".into()),
+                allow_lan: false,
+            })
+            .await
+            .unwrap();
+        assert!(!stopped.running);
+        assert!(!stopped.enabled);
+
+        // Re-enable before shutdown, then verify auto-start on restart and clean teardown.
+        let restarted_status = state
+            .gateway_config_set(RemoteGatewayConfig {
+                enabled: true,
+                bind_mode: GatewayBindMode::Loopback,
+                custom_bind_ip: None,
+                port: 0,
+                host_name: Some("Desktop-WP88".into()),
+                allow_lan: false,
+            })
+            .await
+            .unwrap();
+        assert!(restarted_status.running);
+        state.run_shutdown().await;
+        assert!(!state.gateway_status().running);
+
+        let rebooted = AppState::initialize(store).await.unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !rebooted.gateway_status().running {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "enabled gateway must auto-start on AppState::initialize"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        rebooted.run_shutdown().await;
+        assert!(!rebooted.gateway_status().running);
     }
 }

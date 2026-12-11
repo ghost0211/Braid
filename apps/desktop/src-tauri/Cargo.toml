@@ -34,6 +34,7 @@ braid-provider-opencode = { path = "../../../crates/braid-provider-opencode" }
 braid-provider-pi = { path = "../../../crates/braid-provider-pi" }
 braid-git = { path = "../../../crates/braid-git" }
 braid-pty = { path = "../../../crates/braid-pty" }
+braid-server = { path = "../../../crates/braid-server" }
 
 [target.'cfg(windows)'.dependencies]
 tauri = { workspace = true, features = ["tray-icon"] }

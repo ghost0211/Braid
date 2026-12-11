@@ -72,3 +72,12 @@ pub(super) async fn workspace_search_files(
         .workspace_search_files(&workspace_id, &query, limit)
         .await
 }
+
+#[tauri::command]
+pub(super) async fn workspace_refresh_git(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: WorkspaceId,
+) -> Result<Workspace> {
+    let _route = state.lock_ssh_routing().await;
+    state.core().workspace_refresh_git(&workspace_id).await
+}
