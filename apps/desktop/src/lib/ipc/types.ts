@@ -36,6 +36,10 @@ import type {
   ProviderUsage,
   QuestionAnswer,
   RemoteDirEntry,
+  RemoteGatewayConfig,
+  RemoteGatewayDevice,
+  RemoteGatewayPairingTicket,
+  RemoteGatewayStatus,
   ScheduledTask,
   ScheduledTaskRun,
   SearchHit,
@@ -130,6 +134,17 @@ export interface BraidApi {
     branch: string,
     create: boolean,
   ): Promise<GitBranchList>;
+  workspaceRefreshGit(workspaceId: WorkspaceId): Promise<Workspace>;
+
+  gatewayStatus(): Promise<RemoteGatewayStatus>;
+  gatewayConfigGet(): Promise<RemoteGatewayConfig>;
+  gatewayConfigSet(config: RemoteGatewayConfig): Promise<RemoteGatewayStatus>;
+  gatewayCreatePairing(
+    ttlSecs?: number | null,
+    publicUrlOverride?: string | null,
+  ): Promise<RemoteGatewayPairingTicket>;
+  gatewayDeviceList(): Promise<RemoteGatewayDevice[]>;
+  gatewayDeviceRevoke(deviceId?: string | null): Promise<number>;
 
   taskList(filter?: TaskFilter): Promise<Task[]>;
   taskSearch(

@@ -27,6 +27,7 @@ pub const CAPABILITIES: &[&str] = &[
     "compare",
     "search",
     "ws_events",
+    "questions",
 ];
 
 /// Fallback host name when neither config nor OS provides a usable name.

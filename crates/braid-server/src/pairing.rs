@@ -10,7 +10,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::PROTOCOL_VERSION;
+use crate::config::{GatewayError, PROTOCOL_VERSION};
 
 /// Default pairing code TTL in seconds (5 minutes).
 pub const DEFAULT_PAIRING_TTL_SECS: u64 = 300;
@@ -190,6 +190,48 @@ pub fn parse_pairing_uri(uri: &str) -> Option<ParsedPairingUri> {
     })
 }
 
+/// Standard ISO/IEC 18004 quiet-zone width in modules around generated QR codes.
+pub const QR_QUIET_ZONE_MODULES: usize = 4;
+
+/// Renders `content` into a self-contained ISO/IEC 18004 QR code `<svg>` string.
+///
+/// Uses a fixed high-contrast white background (`#ffffff`) with a 4-module quiet zone and dark
+/// foreground modules (`#111827`), with zero scripts or external references, so mobile cameras can
+/// scan reliably even on dark desktop themes.
+pub fn render_qr_svg(content: &str) -> Result<String, GatewayError> {
+    let code = qrcode::QrCode::with_error_correction_level(content.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|err| GatewayError::InvalidInput(format!("failed to encode QR code: {err}")))?;
+
+    let width = code.width();
+    let total = width + QR_QUIET_ZONE_MODULES * 2;
+    let colors = code.to_colors();
+
+    let mut path = String::with_capacity(width * width * 4);
+    for y in 0..width {
+        let row_offset = y * width;
+        let mut x = 0usize;
+        while x < width {
+            if colors[row_offset + x] == qrcode::Color::Dark {
+                let start_x = x;
+                while x < width && colors[row_offset + x] == qrcode::Color::Dark {
+                    x += 1;
+                }
+                let run_len = x - start_x;
+                let px = start_x + QR_QUIET_ZONE_MODULES;
+                let py = y + QR_QUIET_ZONE_MODULES;
+                use fmt::Write as _;
+                let _ = write!(&mut path, "M{px} {py}h{run_len}v1h-{run_len}z");
+            } else {
+                x += 1;
+            }
+        }
+    }
+
+    Ok(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total} {total}" shape-rendering="crispEdges" role="img" aria-label="Braid Pairing QR Code"><rect width="{total}" height="{total}" fill="#ffffff"/><path fill="#111827" d="{path}"/></svg>"##
+    ))
+}
+
 /// One-time pairing ticket returned to the local caller (desktop UI or CLI stdout).
 ///
 /// Custom `Debug` redacts `code` and `uri` so secrets are never accidentally printed to logs.
@@ -204,6 +246,13 @@ pub struct PairingTicket {
     pub created_at: i64,
     pub expires_at: i64,
     pub ttl_secs: u64,
+}
+
+impl PairingTicket {
+    /// Renders this ticket's `braid://pair?...` URI into a standard ISO/IEC 18004 QR `<svg>`.
+    pub fn render_qr_svg(&self) -> Result<String, GatewayError> {
+        render_qr_svg(&self.uri)
+    }
 }
 
 impl fmt::Debug for PairingTicket {
@@ -376,5 +425,37 @@ mod tests {
         };
         let debug_str = format!("{ticket:?}");
         assert!(!debug_str.contains("SUPER-SECRET-CODE"));
+    }
+
+    #[test]
+    fn renders_valid_high_contrast_iso_qr_svg_deterministically() {
+        let uri_a = build_pairing_uri(
+            "http://100.88.12.34:7433",
+            "ABCD-EFGH-JKLM-NPQR-STVW-XY23-4567",
+            Some("工作站 Win11"),
+        );
+        let uri_b = build_pairing_uri(
+            "http://100.88.12.99:7433",
+            "7654-32YX-WVTS-RQPN-MLKJ-HGFE-DCBA",
+            Some("Workstation-2"),
+        );
+
+        let svg_a1 = render_qr_svg(&uri_a).expect("render QR A1");
+        let svg_a2 = render_qr_svg(&uri_a).expect("render QR A2");
+        let svg_b = render_qr_svg(&uri_b).expect("render QR B");
+
+        assert_eq!(svg_a1, svg_a2, "QR SVG output must be deterministic");
+        assert_ne!(
+            svg_a1, svg_b,
+            "distinct URIs must produce distinct QR paths"
+        );
+        assert!(svg_a1.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg_a1.ends_with("</svg>"));
+        assert!(svg_a1.contains("viewBox=\"0 0 "));
+        assert!(svg_a1.contains("<rect "));
+        assert!(svg_a1.contains("fill=\"#ffffff\""));
+        assert!(svg_a1.contains("<path fill=\"#111827\" d=\"M"));
+        assert!(!svg_a1.to_ascii_lowercase().contains("<script"));
+        assert!(!svg_a1.contains("http://100.88.12.34"));
     }
 }

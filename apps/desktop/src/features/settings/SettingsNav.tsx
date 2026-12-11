@@ -5,6 +5,7 @@ import {
   Palette,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Wrench,
   X,
 } from "lucide-react";
@@ -228,6 +229,27 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
       makeEntry(
         "settings.nav.entry.sshHosts",
         settingsSearchSynonyms.entrySshHosts,
+      ),
+    ],
+  }),
+  makeCategory({
+    id: "remote",
+    labelKey: "settings.nav.cat.remote",
+    icon: Smartphone,
+    group: "system",
+    keywords: settingsSearchSynonyms.catRemote,
+    entries: [
+      makeEntry(
+        "settings.nav.entry.remoteGateway",
+        settingsSearchSynonyms.entryRemoteGateway,
+      ),
+      makeEntry(
+        "settings.nav.entry.remotePairing",
+        settingsSearchSynonyms.entryRemotePairing,
+      ),
+      makeEntry(
+        "settings.nav.entry.remoteDevices",
+        settingsSearchSynonyms.entryRemoteDevices,
       ),
     ],
   }),

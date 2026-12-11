@@ -6,6 +6,7 @@ mod compare;
 mod diagnostics;
 mod diff;
 mod file;
+mod gateway;
 mod git;
 mod provider;
 mod question;
@@ -49,8 +50,15 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         workspace::workspace_open_external,
         workspace::attachment_read_image,
         workspace::workspace_search_files,
+        workspace::workspace_refresh_git,
         git::workspace_git_branches,
         git::workspace_git_checkout,
+        gateway::gateway_status,
+        gateway::gateway_config_get,
+        gateway::gateway_config_set,
+        gateway::gateway_create_pairing,
+        gateway::gateway_device_list,
+        gateway::gateway_device_revoke,
         task::task_list,
         task::task_get,
         task::task_create,

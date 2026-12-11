@@ -573,3 +573,93 @@ fn v124_interactive_questionnaire_events_and_pending_dto_round_trip() {
         } if request_id == "req-1" && answers.len() == 1 && answers[0].custom_text.as_deref() == Some("额外备注")
     ));
 }
+
+#[test]
+fn v125_remote_gateway_dto_round_trip_and_redaction() {
+    use braid_protocol::{
+        GatewayBindMode, GatewayDevicePlatform, RemoteGatewayConfig, RemoteGatewayDevice,
+        RemoteGatewayPairingTicket, RemoteGatewayStatus,
+    };
+
+    let default_cfg: RemoteGatewayConfig = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(default_cfg, RemoteGatewayConfig::default());
+    assert!(!default_cfg.enabled);
+    assert_eq!(default_cfg.bind_mode, GatewayBindMode::Tailscale);
+    assert_eq!(default_cfg.port, 7433);
+    assert!(!default_cfg.allow_lan);
+
+    let cfg_wire = serde_json::to_value(&default_cfg).unwrap();
+    assert_eq!(cfg_wire["bindMode"], "tailscale");
+    assert_eq!(cfg_wire["port"], 7433);
+    assert_eq!(cfg_wire["allowLan"], false);
+    assert_eq!(
+        serde_json::from_value::<RemoteGatewayConfig>(cfg_wire).unwrap(),
+        default_cfg
+    );
+
+    let status = RemoteGatewayStatus {
+        running: true,
+        enabled: true,
+        bind_mode: GatewayBindMode::Tailscale,
+        listen_addr: Some("100.88.12.34:7433".into()),
+        base_url: Some("http://100.88.12.34:7433".into()),
+        tailscale_ip: Some("100.88.12.34".into()),
+        fallback_to_loopback: false,
+        fallback_reason: None,
+        host_name: "Workstation-Win11".into(),
+        paired_device_count: 2,
+        active_ws_connections: 1,
+    };
+    let status_wire = serde_json::to_value(&status).unwrap();
+    assert_eq!(status_wire["running"], true);
+    assert_eq!(status_wire["enabled"], true);
+    assert_eq!(status_wire["bindMode"], "tailscale");
+    assert_eq!(status_wire["listenAddr"], "100.88.12.34:7433");
+    assert_eq!(status_wire["baseUrl"], "http://100.88.12.34:7433");
+    assert_eq!(status_wire["tailscaleIp"], "100.88.12.34");
+    assert_eq!(status_wire["fallbackToLoopback"], false);
+    assert_eq!(status_wire["hostName"], "Workstation-Win11");
+    assert_eq!(status_wire["pairedDeviceCount"], 2);
+    assert_eq!(status_wire["activeWsConnections"], 1);
+    assert_eq!(
+        serde_json::from_value::<RemoteGatewayStatus>(status_wire).unwrap(),
+        status
+    );
+
+    let ticket = RemoteGatewayPairingTicket {
+        pairing_id: "pair-01".into(),
+        code: "ABCD-EFGH-JKLM-NPQR".into(),
+        uri: "braid://pair?v=1&url=http%3A%2F%2F100.88.12.34%3A7433&code=ABCD-EFGH-JKLM-NPQR"
+            .into(),
+        qr_svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".into(),
+        expires_at: 1_796_905_300_000,
+    };
+    let debug_text = format!("{ticket:?}");
+    assert!(!debug_text.contains("ABCD-EFGH-JKLM-NPQR"));
+    assert!(!debug_text.contains("<svg"));
+    let ticket_wire = serde_json::to_value(&ticket).unwrap();
+    assert_eq!(ticket_wire["pairingId"], "pair-01");
+    assert_eq!(ticket_wire["qrSvg"], ticket.qr_svg);
+    assert_eq!(
+        serde_json::from_value::<RemoteGatewayPairingTicket>(ticket_wire).unwrap(),
+        ticket
+    );
+
+    let device = RemoteGatewayDevice {
+        id: "dev-01".into(),
+        name: "Pixel 9 Pro".into(),
+        platform: GatewayDevicePlatform::Android,
+        app_version: Some("0.4.0".into()),
+        created_at: 1_796_900_000_000,
+        last_seen_at: 1_796_905_000_000,
+        revoked_at: None,
+    };
+    let device_wire = serde_json::to_value(&device).unwrap();
+    assert_eq!(device_wire["platform"], "android");
+    assert_eq!(device_wire["appVersion"], "0.4.0");
+    assert!(device_wire.get("tokenHash").is_none());
+    assert_eq!(
+        serde_json::from_value::<RemoteGatewayDevice>(device_wire).unwrap(),
+        device
+    );
+}

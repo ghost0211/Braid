@@ -17,8 +17,8 @@ use braid_core::BraidCore;
 use braid_core::error::BraidError;
 use braid_protocol::{
     AdoptComparisonInput, ContentBlock, CreateComparisonInput, CreateTaskInput,
-    DiscardComparisonInput, Effort, MergeStrategy, TaskEventEnvelope, TaskFilter, TaskPatch,
-    TaskSnapshot, TaskStatus,
+    DiscardComparisonInput, Effort, MergeStrategy, PendingQuestion, QuestionAnswer,
+    TaskEventEnvelope, TaskFilter, TaskPatch, TaskSnapshot, TaskStatus,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -107,16 +107,16 @@ pub(crate) fn build_router(state: GatewayAppState) -> Router {
         .route("/api/v1/tasks/{taskId}/model", post(task_set_model))
         .route("/api/v1/tasks/{taskId}/mode", post(task_set_mode))
         .route("/api/v1/tasks/{taskId}/effort", post(task_set_effort))
-        // Approvals & reserved interactive questions
+        // Approvals & interactive questions
         .route("/api/v1/approvals/pending", get(approvals_pending))
         .route(
             "/api/v1/tasks/{taskId}/approvals/{requestId}/respond",
             post(approval_respond),
         )
-        .route("/api/v1/questions/pending", get(questions_not_implemented))
+        .route("/api/v1/questions/pending", get(questions_pending))
         .route(
             "/api/v1/tasks/{taskId}/questions/{requestId}/respond",
-            post(questions_not_implemented),
+            post(question_respond),
         )
         // Diff, File preview, Comparisons & Search
         .route("/api/v1/tasks/{taskId}/diff", get(task_diff))
@@ -230,11 +230,7 @@ impl From<BraidError> for ApiError {
                 code: "conflict",
                 message: err.message,
             },
-            BraidError::NOT_IMPLEMENTED => Self {
-                status: StatusCode::NOT_IMPLEMENTED,
-                code: "not_implemented",
-                message: err.message,
-            },
+            BraidError::NOT_IMPLEMENTED => Self::not_implemented(err.message),
             BraidError::PROVIDER_UNAVAILABLE => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "provider_unavailable",
@@ -843,8 +839,33 @@ async fn approval_respond(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn questions_not_implemented(RequireAuth(_): RequireAuth) -> ApiError {
-    ApiError::not_implemented("Interactive questions endpoint is not yet enabled")
+async fn questions_pending(
+    State(state): State<GatewayAppState>,
+    RequireAuth(_): RequireAuth,
+) -> ApiResult<Json<Vec<PendingQuestion>>> {
+    Ok(Json(state.core.question_list_pending().await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuestionRespondBody {
+    #[serde(default)]
+    answers: Vec<QuestionAnswer>,
+    #[serde(default)]
+    dismissed: bool,
+}
+
+async fn question_respond(
+    State(state): State<GatewayAppState>,
+    RequireAuth(_): RequireAuth,
+    ApiPath((task_id, request_id)): ApiPath<(String, String)>,
+    ApiJson(body): ApiJson<QuestionRespondBody>,
+) -> ApiResult<StatusCode> {
+    state
+        .core
+        .question_respond(&task_id, &request_id, body.answers, body.dismissed)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn task_diff(

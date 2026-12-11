@@ -269,6 +269,26 @@ impl Workspaces<'_> {
             .await
     }
 
+    /// Updates only the `is_git` flag of an existing workspace and returns the updated row.
+    pub async fn set_is_git(&self, id: &str, is_git: bool) -> Result<Workspace> {
+        let id = id.to_owned();
+        self.0
+            .run(move |db| {
+                let updated = db
+                    .query_row(
+                        "UPDATE workspaces SET is_git = ?2 WHERE id = ?1 RETURNING *",
+                        params![id, is_git],
+                        workspace_from_row,
+                    )
+                    .optional()?;
+                updated.ok_or(StoreError::NotFound {
+                    entity: "workspace",
+                    id,
+                })
+            })
+            .await
+    }
+
     /// Deletes an empty workspace and returns whether it existed.
     pub async fn delete(&self, id: &str) -> Result<bool> {
         let id = id.to_owned();

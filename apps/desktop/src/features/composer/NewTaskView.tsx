@@ -7,7 +7,7 @@ import {
   MessageSquare,
   Server,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
 import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
 import { useT } from "../../i18n";
@@ -89,6 +89,7 @@ export function NewTaskView() {
   const setActiveWorkspace = useWorkspacesStore(
     (state) => state.setActiveWorkspace,
   );
+  const refreshWorkspaceGit = useWorkspacesStore((state) => state.refreshGit);
   const selectedWorkspaceId = useUiStore((state) => state.newTaskWorkspaceId);
   const setNewTaskWorkspaceId = useUiStore(
     (state) => state.setNewTaskWorkspaceId,
@@ -143,6 +144,17 @@ export function NewTaskView() {
     setOptionsWorkspaceId(selectedWorkspaceId);
     resetProjectOptions();
   }
+
+  useEffect(() => {
+    if (
+      !workspace ||
+      workspace.isGit ||
+      workspace.id === SCRATCH_WORKSPACE_ID
+    ) {
+      return;
+    }
+    void refreshWorkspaceGit(workspace.id);
+  }, [workspace, refreshWorkspaceGit]);
 
   const canUseWorktree = Boolean(worktreeEnabled && workspace?.isGit);
   const worktree = canUseWorktree

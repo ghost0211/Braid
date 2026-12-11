@@ -62,6 +62,7 @@ export type SettingsSection =
   | "appearance"
   | "providers"
   | "shortcuts"
+  | "remote"
   | "advanced";
 export type SidebarFilters = {
   query: string;

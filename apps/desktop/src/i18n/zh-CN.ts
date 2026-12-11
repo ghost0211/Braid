@@ -287,6 +287,7 @@ export const zhCN = {
   "settings.nav.cat.appearance": "外观",
   "settings.nav.cat.shortcuts": "快捷键",
   "settings.nav.cat.providers": "Providers",
+  "settings.nav.cat.remote": "远控与移动端",
   "settings.nav.cat.advanced": "高级",
   "settings.nav.entry.defaultAgent": "默认 Agent",
   "settings.nav.entry.defaultModel": "默认模型",
@@ -313,6 +314,9 @@ export const zhCN = {
   "settings.nav.entry.launchArgsEnv": "启动参数与环境变量 / 代理",
   "settings.nav.entry.customAcp": "自定义 ACP Agent",
   "settings.nav.entry.sshHosts": "SSH 远程主机与 Agent",
+  "settings.nav.entry.remoteGateway": "远控网关开关与网络绑定",
+  "settings.nav.entry.remotePairing": "移动端扫码配对（二维码）",
+  "settings.nav.entry.remoteDevices": "已配对设备与撤销管理",
   "settings.nav.entry.appUpdates": "应用更新",
   "settings.nav.entry.dataDir": "数据目录",
   "settings.nav.entry.worktreeRoot": "Worktree 根目录",
@@ -781,6 +785,125 @@ export const zhCN = {
     "重新检查本地 Agent CLI、工作区与默认偏好设置。",
   "settings.advanced.openOnboarding": "打开引导",
   "settings.advanced.resetOnboarding": "重置并进入",
+
+  // Settings: Remote & Mobile Gateway
+  "settings.remote.title": "远控与移动端",
+  "settings.remote.subtitle":
+    "在桌面端内嵌运行远控网关，通过 Tailscale 私有网络与 Braid 手机客户端实时查看进度、审批与续聊。",
+  "settings.remote.enableLabel": "启用远控服务",
+  "settings.remote.enableDesc":
+    "开启后随桌面端自动启动监听；所有任务数据与 Agent 凭据始终留守本机。",
+  "settings.remote.statusRunning": "运行中",
+  "settings.remote.statusStopped": "已停止",
+  "settings.remote.statusStarting": "正在切换…",
+  "settings.remote.refreshStatus": "刷新状态",
+  "settings.remote.refreshStatusAria": "刷新远控网关状态",
+  "settings.remote.pairButton": "配对新设备（二维码）",
+  "settings.remote.pairNeedRunning": "请先启用远控服务后再生成配对二维码",
+  "settings.remote.metricAddress": "服务地址",
+  "settings.remote.metricTailscaleIp": "Tailscale IP",
+  "settings.remote.metricPairedDevices": "已配对活跃设备",
+  "settings.remote.metricActiveWs": "实时连接",
+  "settings.remote.notDetected": "未检测到",
+  "settings.remote.notListening": "未监听",
+  "settings.remote.copyUrl": "复制地址",
+  "settings.remote.copyUrlAria": "复制远控服务地址",
+  "settings.remote.copiedUrl": "已复制服务地址：{url}",
+  "settings.remote.fallbackTitle":
+    "未检测到 Tailscale 虚拟网卡，当前仅监听本机回环（127.0.0.1）",
+  "settings.remote.fallbackDesc":
+    "本机回环地址无法从手机跨机访问。请在本机与手机安装并登录同一个 Tailscale 账号后，点击「刷新状态」或重新保存以绑定 Tailscale 私有地址。",
+  "settings.remote.fallbackReason": "回退原因：{reason}",
+  "settings.remote.trayTipTitle": "建议开启「关闭窗口最小化到托盘」",
+  "settings.remote.trayTipDesc":
+    "当前关闭主窗口将直接退出 Braid 并断开手机远控连接。开启托盘常驻后，关闭窗口仍可在后台持续为移动端提供服务。",
+  "settings.remote.enableTrayNow": "一键开启托盘常驻",
+  "settings.remote.enableTrayDone": "已开启「关闭主窗口最小化到托盘」",
+  "settings.remote.openGeneralSettings": "前往通用设置",
+  "settings.remote.networkHeading": "网络与端口配置",
+  "settings.remote.bindModeLabel": "绑定模式",
+  "settings.remote.bindModeDesc":
+    "默认优先绑定 Tailscale 虚拟网卡，兼顾安全与免端口映射的跨网访问。",
+  "settings.remote.bindMode.tailscale": "Tailscale 虚拟网卡（推荐）",
+  "settings.remote.bindMode.tailscaleDesc":
+    "自动探测 100.64.0.0/10 地址，未检测到时安全回退本机回环",
+  "settings.remote.bindMode.loopback": "仅本机回环（127.0.0.1）",
+  "settings.remote.bindMode.loopbackDesc":
+    "仅允许本机进程或反向代理 / tailscale serve 转发访问",
+  "settings.remote.bindMode.custom": "自定义 IP",
+  "settings.remote.bindMode.customDesc":
+    "手工指定监听地址，局域网或非私有地址需显式确认",
+  "settings.remote.customIpLabel": "自定义监听 IP",
+  "settings.remote.customIpPlaceholder": "例如 100.88.12.34 或 192.168.1.20",
+  "settings.remote.allowLanLabel": "允许监听局域网 / 非私有地址（allowLan）",
+  "settings.remote.allowLanWarn":
+    "安全提示：仅在受信任的局域网环境开启。开启后若绑定 0.0.0.0 或局域网 IP，同网段设备均可探测到网关端口（仍需一次性配对码与设备令牌鉴权）。",
+  "settings.remote.portLabel": "监听端口",
+  "settings.remote.portDesc":
+    "默认 7433，有效范围 1024–65535。修改后将自动重新绑定端口。",
+  "settings.remote.hostNameLabel": "宿主机展示名",
+  "settings.remote.hostNameDesc":
+    "配对确认与手机端显示的电脑名称，留空则自动使用本机系统主机名。",
+  "settings.remote.hostNamePlaceholder": "留空使用默认：{host}",
+  "settings.remote.saveAndApply": "保存并应用",
+  "settings.remote.saving": "保存中…",
+  "settings.remote.resetDraft": "还原更改",
+  "settings.remote.savedToast": "远控网关配置已保存并生效",
+  "settings.remote.enabledToast": "远控网关已启动",
+  "settings.remote.disabledToast": "远控网关已停止",
+  "settings.remote.portValidationError":
+    "端口必须为 1024 至 65535 之间的整数。",
+  "settings.remote.customIpRequired":
+    "自定义 IP 模式下必须填写有效的 IPv4 或 IPv6 地址。",
+  "settings.remote.customIpInvalid":
+    "IP 地址格式无效，请输入标准 IPv4（如 100.88.12.34）或 IPv6 地址。",
+  "settings.remote.devicesHeading": "已配对设备",
+  "settings.remote.devicesSubtitle":
+    "管理已授权访问此桌面的移动与远程设备。撤销后设备令牌立即失效并强制断开实时连接。",
+  "settings.remote.revokeAll": "撤销全部设备",
+  "settings.remote.revokeAllAria": "撤销全部已配对设备",
+  "settings.remote.revokeAllTitle": "撤销全部已配对设备？",
+  "settings.remote.revokeAllDesc":
+    "将立即吊销全部 {count} 台活跃设备的访问令牌并强制断开连接，手机端需重新扫码配对。",
+  "settings.remote.revokeAllConfirm": "确认全部撤销",
+  "settings.remote.revokeAllDone": "已撤销 {count} 台活跃设备",
+  "settings.remote.revokeDevice": "撤销",
+  "settings.remote.revokeDeviceAria": "撤销设备 {name}",
+  "settings.remote.revokeDeviceTitle": "撤销设备「{name}」？",
+  "settings.remote.revokeDeviceDesc":
+    "撤销后该设备的访问令牌将立即失效并断开实时流，无法再读取或控制此桌面。",
+  "settings.remote.revokeDeviceConfirm": "确认撤销",
+  "settings.remote.revokeDeviceDone": "已撤销设备「{name}」",
+  "settings.remote.deviceStatusActive": "活跃",
+  "settings.remote.deviceStatusRevoked": "已撤销",
+  "settings.remote.devicePlatform.android": "Android",
+  "settings.remote.devicePlatform.ios": "iOS",
+  "settings.remote.devicePlatform.desktop": "桌面端",
+  "settings.remote.devicePlatform.other": "其他",
+  "settings.remote.deviceVersion": "v{version}",
+  "settings.remote.deviceCreatedAt": "首次配对：{time}",
+  "settings.remote.deviceLastSeen": "最近活跃：{time}",
+  "settings.remote.deviceRevokedAt": "撤销于：{time}",
+  "settings.remote.devicesEmpty":
+    "暂无已配对设备。开启远控服务后点击上方「配对新设备（二维码）」即可使用手机扫码连接。",
+  "settings.remote.pairDialogTitle": "扫描二维码配对新设备",
+  "settings.remote.pairDialogDesc":
+    "打开手机端 Braid App，点击「扫描配对二维码」或手动输入下方一次性配对码。配对码仅单次有效且不落明文磁盘。",
+  "settings.remote.pairQrAlt": "Braid 远控配对二维码",
+  "settings.remote.pairLoading": "正在生成一次性配对二维码…",
+  "settings.remote.pairCountdown": "剩余有效期：{time}",
+  "settings.remote.pairExpired":
+    "此配对码已过期，请点击下方「刷新配对码」重新生成。",
+  "settings.remote.pairCodeLabel": "一次性配对码",
+  "settings.remote.pairUriLabel": "配对链接（braid://pair）",
+  "settings.remote.copyCode": "复制配对码",
+  "settings.remote.copiedCode": "已复制一次性配对码",
+  "settings.remote.copyUri": "复制链接",
+  "settings.remote.copiedUri": "已复制配对链接",
+  "settings.remote.refreshCode": "刷新配对码",
+  "settings.remote.refreshingCode": "正在刷新…",
+  "settings.remote.closeDialog": "关闭",
+  "settings.remote.loadFailed": "加载远控网关状态失败：{error}",
 
   // Sidebar
   "sidebar.aria": "任务侧栏",
