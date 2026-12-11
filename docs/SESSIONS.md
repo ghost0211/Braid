@@ -34,7 +34,7 @@
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
 | v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | WP-87（`braid-server`）与 WP-90（交互式问卷与 `-32602` 防损，契约 `v1.24`）已零冲突合入 `main`；Ubuntu 远端 WP-89（原生 Android）继续推进 |
-| v0.4.0-W2 | 2（与 WP-89 并行） | WP-88、WP-91 | 基于已合入 WP-87 / WP-90 的 `main`：WP-88 负责桌面端内嵌挂接、设置页二维码配对、网关问卷端点与工作区 `is_git` 自动复检（契约 `v1.25`）；WP-91 负责补齐 OpenCode / 标准 ACP `elicitation/create`、Pi Agent（`select`/`input`/`editor`）与通用自定义 ACP 交互式问卷，三路零文件冲突 |
+| v0.4.0-W2 | 3（与 WP-89 并行） | WP-88、WP-91、WP-92 | 基于已合入 WP-87 / WP-90 的 `main`：WP-88 负责桌面端内嵌挂接、设置页二维码配对、网关问卷端点与工作区 `is_git` 自动复检（契约 `v1.25`，已完成待合入）；WP-91 负责补齐 OpenCode / 标准 ACP `elicitation/create`、Pi Agent（`select`/`input`/`editor`）与通用自定义 ACP 交互式问卷（零契约变更）；WP-92 负责用量统计页去报销化与订阅额度周期台账（契约 `v1.26`），与 WP-89 / WP-91 零文件冲突 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -120,6 +120,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-89 | Ubuntu 远端 `../Braid-wp89` | `wp/89-android-client` |
 | WP-90 | `d:\proj\Braid-wp90` | `wp/90-interactive-questionnaire` |
 | WP-91 | `d:\proj\Braid-wp91` | `wp/91-universal-agent-questionnaires` |
+| WP-92 | `d:\proj\Braid-wp92` | `wp/92-usage-quota-cycles` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2048,4 +2049,27 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - Rust 常规测试不得依赖真实外部 CLI（使用 fake_agent / 假 opencode / fake_pi 离线全链路覆盖，真机冒烟测试标 #[ignore]）。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后逐条自测验收标准（含 braid-acp mapper/fake_agent/generic/spike_replay、braid-provider-opencode 冷态命令与 3 题单选多选/_custom 往返、braid-provider-pi confirm/select/input/editor、cancel_requested 防死循环刹停、/compact 与 /reload 热重载测试），运行 pnpm check 全绿，写 docs/handoff/WP-91.md，最后告诉我分支名、验收结果摘要和遗留问题。
+```
+
+### WP-92 用量统计页去报销化与订阅额度周期台账（工作区 `d:\proj\Braid-wp92`）
+
+```text
+你负责 Braid 项目的工作包 WP-92（用量统计页去报销化与订阅额度周期台账：1. 彻底移除所有「报销 / 报销凭证 / 报销截图模式 / 报销说明 / 启用订阅周期费用」文案与 UI，回归纯净的「用量统计与额度周期」；2. 兼容追加契约 v1.26，新增当前额度周期表与历史周期表，支持按订阅与账号录入每个额度周期的使用率百分比、总 Tokens 与额度成本 Tokens，配 SVG 环形使用率进度图、重置倒计时、原因徽章与分页筛选，并在录入弹窗提供一键「从本地日志填充 Token」与实时额度带入；3. 保留全局时间范围筛选、每日堆叠柱状图、模型/项目分布表与纯净的 Markdown/CSV 导出）。
+当前工作区是该工作包专用的 git worktree，分支 wp/92-usage-quota-cycles，已基于最新本地 main，与 WP-89（Ubuntu Android）、WP-91（全 Agent 交互式问卷）100% 零文件冲突，与 WP-88 在全部业务目录零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-92-usage-quota-cycles.md。
+2. 查看关键文件：
+   - 协议与存储：docs/contracts/CHANGELOG.md、crates/braid-protocol/src/{ipc.rs, bin/export-types.rs}、crates/braid-store/src/{lib.rs, subscriptions.rs}
+   - 核心与命令：crates/braid-core/src/{usage_analytics.rs, core.rs}、apps/desktop/src-tauri/src/commands/{mod.rs, usage.rs}
+   - 前端与双语：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/stores/usage-analytics.ts、apps/desktop/src/features/usage/{UsageDashboardView.tsx, SubscriptionDialog.tsx, usage-dashboard.css, UsageDashboardView.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 兼容追加契约 v1.26（预留 v1.25 给 WP-88！），执行 pnpm gen:types 同步 packages/protocol-ts 并登记 docs/contracts/CHANGELOG.md；零 SQLite 表结构迁移（周期记录持久化在现有 settings 表独立 key "usage_cycle_records"）、零新增 Cargo / npm 依赖。
+- 严格保持向后兼容：严禁删除或重命名 UsageSubscription 既有字段（含 feeAmount、currency、manual*），仅在末尾追加带缺省值的可选字段（accountLabel、cycleShortLabel、customCycleHours）与 CustomHours 枚举变体；公共注册文件（ipc.rs、export-types.rs、CHANGELOG.md、core.rs、commands/mod.rs、lib/ipc/*、i18n/*）仅在 usage 区块或末尾做最小局部追加，避免与 WP-88 产生无谓冲突。
+- 严禁修改 docs/STATUS.md、Cargo.toml、Cargo.lock、package.json、pnpm-lock.yaml、apps/desktop/src/styles/tokens.css、capabilities/main.json、crates/braid-server/**、crates/braid-acp/**、crates/braid-provider-*/**、apps/android/**、features/settings/**、features/composer/** 与 features/conversation/**。
+- 安全与门禁：不读取任何外部 Agent 凭据文件；颜色只用 tokens.css token；彻底清零前端业务代码中的「报销 / reimburse / voucher」文案；严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 protocol/store/core 离线单测、UsageDashboardView.test.tsx 全流程测试、至少 3 张 Edge 实机截图 docs/handoff/assets/wp92-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-92.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```
