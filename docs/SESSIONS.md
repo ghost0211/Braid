@@ -34,7 +34,7 @@
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
 | v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | WP-87（`braid-server`）与 WP-90（交互式问卷与 `-32602` 防损，契约 `v1.24`）已零冲突合入 `main`；Ubuntu 远端 WP-89（原生 Android）继续推进 |
-| v0.4.0-W2 | 1（与 WP-89 并行） | WP-88 | 基于已合入 WP-87 / WP-90 的 `main` 启动桌面端内嵌挂接、设置页二维码配对 UI、网关问卷端点补齐及工作区 `is_git` 自动复检修复（契约 `v1.25`），与 Ubuntu 端 WP-89 零文件冲突 |
+| v0.4.0-W2 | 2（与 WP-89 并行） | WP-88、WP-91 | 基于已合入 WP-87 / WP-90 的 `main`：WP-88 负责桌面端内嵌挂接、设置页二维码配对、网关问卷端点与工作区 `is_git` 自动复检（契约 `v1.25`）；WP-91 负责补齐 OpenCode / 标准 ACP `elicitation/create`、Pi Agent（`select`/`input`/`editor`）与通用自定义 ACP 交互式问卷，三路零文件冲突 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -119,6 +119,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-88 | `d:\proj\Braid-wp88` | `wp/88-remote-gateway-desktop-ui` |
 | WP-89 | Ubuntu 远端 `../Braid-wp89` | `wp/89-android-client` |
 | WP-90 | `d:\proj\Braid-wp90` | `wp/90-interactive-questionnaire` |
+| WP-91 | `d:\proj\Braid-wp91` | `wp/91-universal-agent-questionnaires` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2023,4 +2024,28 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 安全红线：前端渲染二维码使用 data:image/svg+xml <img> 或安全元素，严禁 dangerouslySetInnerHTML 注入未消毒 HTML；diagnostics_export、日志与设备列表严禁泄露 accessToken、tokenHash 或配对码历史；Rust 常规测试不得依赖真实 Tailscale 网卡或外部 SSH 主机。
 - 严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁；不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后逐条自测验收标准（含 braid-server 问卷 E2E + QR 单测、braid-core workspace_refresh_git 单测、state.rs 挂载与脱敏测试、RemoteGatewaySection.test.tsx、composer.test.tsx 自动刷新 isGit 出现 BranchPicker/Worktree、以及至少 3 张 Edge 验收截图 docs/handoff/assets/wp88-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-88.md，最后告诉我分支名、验收结果摘要和遗留问题。
+```
+
+### WP-91 全 Agent 交互式问卷补齐（工作区 `d:\proj\Braid-wp91`）
+
+```text
+你负责 Braid 项目的工作包 WP-91（补齐 OpenCode、标准自定义 ACP 与 Pi Agent 的交互式问卷全链路：1. 在 crates/braid-acp 声明 initialize.clientCapabilities.elicitation.form 并完整实现标准 ACP elicitation/create 阻塞问卷往返，彻底解决 OpenCode question 工具报错“couldn't be shown to the user in this client”的问题，并让全部标准 ACP Agent 自动受益；2. 为通用自定义 ACP 补齐非 elicitation 场景的 ask_question 兜底映射；3. 将 Pi Agent 的 extension_ui_request select/input/editor 升级接入统一 QuestionRequested + respond_question）。
+当前工作区是该工作包专用的 git worktree，分支 wp/91-universal-agent-questionnaires，已基于最新 main，与 WP-88、WP-89 100% 零文件冲突，零契约变更、零前端改动、零 SQLite 迁移、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/handoff/WP-90.md 与 docs/tasks/WP-91-universal-agent-questionnaires.md。
+2. 查看关键文件：
+   - ACP 层：crates/braid-acp/src/{types.rs, pool.rs, mapper.rs, provider.rs, generic.rs}、crates/braid-acp/tests/{fake_agent/bin.rs, fake_agent_integration.rs, generic_acp.rs, spike_replay.rs}
+   - OpenCode：crates/braid-provider-opencode/tests/acp_integration.rs
+   - Pi Agent：crates/braid-provider-pi/src/{mapper.rs, lib.rs, types.rs}、crates/braid-provider-pi/tests/{fake_pi/bin.rs, offline_integration.rs}
+   - 参考问卷映射：crates/braid-provider-agy/src/mapping.rs、crates/braid-provider-codex/src/mapper.rs、crates/braid-provider-claude/src/mapper.rs
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 与 WP-88 / WP-89 严格零冲突：只修改 crates/braid-acp/**、crates/braid-provider-opencode/**、crates/braid-provider-pi/**（及必要时 crates/braid-provider-agy/tests/** 兼容断言）与 docs/handoff/WP-91.md；严禁修改根 Cargo.toml、Cargo.lock、crates/braid-protocol/**、packages/protocol-ts/**、docs/contracts/CHANGELOG.md、crates/braid-store/**、crates/braid-core/**、crates/braid-server/**、apps/desktop/**、apps/android/** 与 docs/STATUS.md！
+- 零契约变更、零前端修改、零 SQLite 迁移、零新增 Cargo / npm 依赖。
+- 严格对齐已实测核验的 OpenCode 2.5.1 ACP 线格式：initialize 声明 "elicitation": { "form": {} }，处理入站请求 "elicitation/create"（合并 <key> 与伴生 <key>_custom 为同一道允许“其他”的题目；oneOf 单选、items.anyOf 多选、boolean/number/string 自由输入），回写 { "action": "accept", "content": ... } 或 { "action": "cancel" }；mode="url" 安全返回 { "action": "decline" }；cancel/断连时自动清理回写 cancel 防止服务端卡死。
+- Rust 常规测试不得依赖真实外部 CLI（使用 fake_agent / 假 opencode / fake_pi 离线全链路覆盖，真机冒烟测试标 #[ignore]）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 braid-acp mapper/fake_agent/generic/spike_replay、braid-provider-opencode 3 题单选多选与 _custom 往返、braid-provider-pi confirm/select/input/editor 往返与取消），运行 pnpm check 全绿，写 docs/handoff/WP-91.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```

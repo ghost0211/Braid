@@ -91,6 +91,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-88 | 桌面端远控网关内嵌挂接、设置页与二维码配对 UI（含工作区 `is_git` 自动复检修复） | v0.4.0-W2 | 未开始 | wp/88-remote-gateway-desktop-ui | WP-87 与 WP-90 已合入 `main`，已具备开工条件（接入内嵌 `RemoteGateway`、Tauri IPC、问卷远控端点，并修复先建空目录后克隆仓库导致工作区 `is_git` 停留在 `0` 不显示分支/Worktree 的缺陷） |
 | WP-89 | 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3） | v0.4.0-W1 | 进行中 | wp/89-android-client | 依赖冻结契约 `docs/contracts/remote-gateway-v1.md`，Ubuntu 远端并行推进（JDK 21 + Android SDK 35 已就绪） |
 | WP-90 | 交互式问卷全链路支持与带附件回复 `-32602` 防损修复 | v0.4.0-W1 | 已合并 | wp/90-interactive-questionnaire | 兼容追加契约 `v1.24`（零迁移、零新增依赖）：统一支持 `agy` `ask_question`、`codex` `requestUserInput`、`claude` `AskUserQuestion` 与 Mock、桌面端 `QuestionCard` 与去重回退文本，双保险杜绝待答问卷带图损坏会话，3 张 Edge 截图与 49/328 前端测试全绿 |
+| WP-91 | 全 Agent 交互式问卷补齐（OpenCode / 标准 ACP `elicitation/create` + Pi Agent + 通用 ACP） | v0.4.0-W2 | 未开始 | wp/91-universal-agent-questionnaires | 零契约变更、零前端改动、零迁移：在 `braid-acp` 声明 `elicitation.form` 并实现 `elicitation/create` 阻塞往返彻底打通 OpenCode 与标准自定义 ACP，并升级 Pi Agent `select`/`input`/`editor` 接入统一交互问卷 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
