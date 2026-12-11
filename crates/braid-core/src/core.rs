@@ -263,10 +263,7 @@ impl BraidCore {
                             }
                             let admitted = scheduler_ref.pop_admissible().await;
                             for queued in admitted {
-                                let sessions_clone = Arc::clone(&sessions_ref);
-                                tokio::spawn(async move {
-                                    sessions_clone.execute_queued_task(queued).await;
-                                });
+                                sessions_ref.spawn_queued_task(queued);
                             }
                         }
                     }

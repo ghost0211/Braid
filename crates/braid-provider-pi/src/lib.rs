@@ -75,6 +75,7 @@ const CLEAR_QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const COMPACT_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 const SESSION_STATS_TIMEOUT: Duration = Duration::from_secs(3);
 const SESSION_SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+const CANCEL_IDLE_VERIFY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 struct CachedModels {
@@ -518,6 +519,7 @@ struct SessionSharedState {
     active_turn_id: Option<TurnId>,
     turn_started_at: Option<Instant>,
     cancel_requested: bool,
+    finalizing_turn: bool,
     buffering_startup: bool,
     startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pending_dialogs: HashMap<String, PendingExtensionDialog>,
@@ -532,6 +534,7 @@ impl SessionSharedState {
             active_turn_id: None,
             turn_started_at: None,
             cancel_requested: false,
+            finalizing_turn: false,
             buffering_startup: true,
             startup_buffer: Vec::new(),
             pending_dialogs: HashMap::new(),
@@ -650,6 +653,7 @@ impl PiTransportHandler for SessionTransportHandler {
                     // Spurious agent_settled outside an active turn (e.g. after a handled command).
                     return;
                 };
+                state.finalizing_turn = true;
                 // Flush open text/thinking streams synchronously in strict wire order first.
                 let closing = state.mapper.finish_open_streams();
                 for ev in closing {
@@ -687,6 +691,7 @@ impl PiTransportHandler for SessionTransportHandler {
                 state.active_turn_id = None;
                 state.turn_started_at = None;
                 state.cancel_requested = false;
+                state.finalizing_turn = false;
                 state.pending_dialogs.clear();
                 state.pending_questions.clear();
 
@@ -747,6 +752,7 @@ impl PiTransportHandler for SessionTransportHandler {
                 .unwrap_or(0);
             let cancel_requested = state.cancel_requested;
             state.cancel_requested = false;
+            state.finalizing_turn = false;
 
             let closing = state.mapper.finish_open_streams();
             for ev in closing {
@@ -1091,16 +1097,16 @@ fn parse_builtin_slash_command(content: &[ContentBlock]) -> Option<PiBuiltinComm
             custom_instructions: None,
         });
     }
-    if trimmed.len() > "/compact".len()
-        && trimmed[.."/compact".len()].eq_ignore_ascii_case("/compact")
+    const COMPACT_CMD: &str = "/compact";
+    if let Some(prefix) = trimmed.get(..COMPACT_CMD.len())
+        && prefix.eq_ignore_ascii_case(COMPACT_CMD)
+        && let Some(rest) = trimmed.get(COMPACT_CMD.len()..)
+        && rest.chars().next().is_some_and(char::is_whitespace)
     {
-        let rest = &trimmed["/compact".len()..];
-        if rest.chars().next().is_some_and(char::is_whitespace) {
-            let instructions = rest.trim();
-            return Some(PiBuiltinCommand::Compact {
-                custom_instructions: (!instructions.is_empty()).then(|| instructions.to_string()),
-            });
-        }
+        let instructions = rest.trim();
+        return Some(PiBuiltinCommand::Compact {
+            custom_instructions: (!instructions.is_empty()).then(|| instructions.to_string()),
+        });
     }
     None
 }
@@ -1167,6 +1173,7 @@ impl PiSession {
         state.active_turn_id = Some(turn_id.clone());
         state.turn_started_at = Some(started_at);
         state.cancel_requested = false;
+        state.finalizing_turn = false;
         state.emit(
             Some(turn_id.clone()),
             TaskEvent::TurnStarted {
@@ -1190,6 +1197,7 @@ impl PiSession {
         state.active_turn_id = None;
         state.turn_started_at = None;
         state.cancel_requested = false;
+        state.finalizing_turn = false;
         for ev in extra_events {
             state.emit(Some(turn_id.clone()), ev);
         }
@@ -1497,6 +1505,7 @@ impl ProviderSession for PiSession {
             state.active_turn_id = Some(turn_id.clone());
             state.turn_started_at = Some(Instant::now());
             state.cancel_requested = false;
+            state.finalizing_turn = false;
             state.mapper.begin_turn(baseline_tokens);
             state.emit(
                 Some(turn_id.clone()),
@@ -1524,6 +1533,7 @@ impl ProviderSession for PiSession {
                     state.active_turn_id = None;
                     state.turn_started_at = None;
                     state.cancel_requested = false;
+                    state.finalizing_turn = false;
                 }
                 return Err(BraidError::from(err));
             }
@@ -1545,6 +1555,7 @@ impl ProviderSession for PiSession {
                     .unwrap_or(0);
                 state.active_turn_id = None;
                 state.cancel_requested = false;
+                state.finalizing_turn = false;
                 let events =
                     state
                         .mapper
@@ -1558,12 +1569,17 @@ impl ProviderSession for PiSession {
         Ok(())
     }
 
+    fn has_active_turn(&self) -> bool {
+        self.shared.lock().active_turn_id.is_some()
+    }
+
     async fn cancel(&self) -> Result<()> {
         let transport = self.active_transport()?;
-        {
+        let active_turn = {
             let mut state = self.shared.lock();
             state.cancel_requested = true;
-        }
+            state.active_turn_id.clone()
+        };
         self.cancel_all_pending_ui(&transport);
 
         // Prioritize `abort` immediately so stuck extensions/tools terminate promptly;
@@ -1579,7 +1595,79 @@ impl ProviderSession for PiSession {
             debug!(error = %err, "Pi `clear_queue` after `abort` failed; ignoring");
         }
 
+        if active_turn.is_none() {
+            let mut state = self.shared.lock();
+            if state.active_turn_id.is_none() {
+                state.cancel_requested = false;
+            }
+        }
+
         abort_res.map_err(BraidError::from)?;
+
+        // Safety net: if Pi already settled or an extension swallowed the turn without emitting
+        // `agent_settled`, `abort` returns `success: true` on an idle Pi process and no
+        // `agent_settled` event will ever arrive. Probe `get_state` after a short grace window
+        // and synthesize `TurnCompleted(Cancelled)` only if Pi reports idle while our turn is
+        // still open and not already finalizing.
+        if let Some(expected_turn_id) = active_turn {
+            let shared = Arc::clone(&self.shared);
+            let transport_check = transport.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(CANCEL_IDLE_VERIFY_DELAY).await;
+                let still_waiting = {
+                    let state = shared.lock();
+                    state.active_turn_id.as_deref() == Some(expected_turn_id.as_str())
+                        && !state.finalizing_turn
+                };
+                if !still_waiting || transport_check.is_closed() {
+                    return;
+                }
+                let is_idle = match transport_check
+                    .request("get_state", Map::new(), Some(SESSION_STATS_TIMEOUT))
+                    .await
+                {
+                    Ok(Some(val)) => serde_json::from_value::<PiStateData>(val)
+                        .map(|st| !st.is_streaming && !st.is_compacting)
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if !is_idle {
+                    return;
+                }
+                // Brief grace window so any already-piped `agent_settled` frame drains first.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let mut state = shared.lock();
+                if state.active_turn_id.as_deref() != Some(expected_turn_id.as_str())
+                    || state.finalizing_turn
+                {
+                    return;
+                }
+                let duration_ms = state
+                    .turn_started_at
+                    .take()
+                    .map(|started| started.elapsed().as_millis() as u64)
+                    .unwrap_or(0);
+                state.active_turn_id = None;
+                state.cancel_requested = false;
+                state.pending_dialogs.clear();
+                state.pending_questions.clear();
+                let closing = state.mapper.finish_open_streams();
+                for ev in closing {
+                    state.emit(Some(expected_turn_id.clone()), ev);
+                }
+                let events = state.mapper.finalize_turn(
+                    expected_turn_id.clone(),
+                    true,
+                    true,
+                    duration_ms,
+                    None,
+                );
+                for ev in events {
+                    state.emit(Some(expected_turn_id.clone()), ev);
+                }
+            });
+        }
+
         Ok(())
     }
 
@@ -1862,6 +1950,34 @@ mod tests {
                 }
             ]),
             None
+        );
+        // Multi-byte UTF-8 inputs whose byte index 8 (`"/compact".len()`) falls inside a Chinese
+        // character must never panic.
+        assert_eq!(
+            parse_builtin_slash_command(&[ContentBlock::Text {
+                text: "[会话恢复上下文摘要]\n以下为本任务此前最近 5 条对话摘要".into()
+            }]),
+            None
+        );
+        assert_eq!(
+            parse_builtin_slash_command(&[ContentBlock::Text {
+                text: "你为啥是通过前台的界面来录入的，直接写数据库/配置文件不就好了吗？".into()
+            }]),
+            None
+        );
+        assert_eq!(
+            parse_builtin_slash_command(&[ContentBlock::Text {
+                text: "先录入这3条测试下".into()
+            }]),
+            None
+        );
+        assert_eq!(
+            parse_builtin_slash_command(&[ContentBlock::Text {
+                text: "/compact 保留中文上下文".into()
+            }]),
+            Some(PiBuiltinCommand::Compact {
+                custom_instructions: Some("保留中文上下文".into())
+            })
         );
     }
 }

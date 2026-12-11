@@ -97,6 +97,11 @@ pub trait ProviderSession: Send + Sync {
     fn provider_session_id(&self) -> &str;
     /// Queues a prompt and returns while turn progress is sent through the sink.
     async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()>;
+    /// Returns `false` if this session is certain it has no in-flight turn
+    /// (so cancelling cannot be expected to emit an asynchronous `TurnCompleted` event).
+    fn has_active_turn(&self) -> bool {
+        true
+    }
     /// Requests cancellation of the current turn.
     async fn cancel(&self) -> Result<()>;
     /// Selects the model for this session.

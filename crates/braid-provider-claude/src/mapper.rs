@@ -1495,24 +1495,30 @@ fn parse_claude_ask_user_questions(
 }
 
 fn strip_claude_recommended_tag(raw: &str) -> (String, bool) {
+    const RECOMMENDED_EN: &str = "(recommended)";
     let mut current = raw.trim();
     let mut recommended = false;
     loop {
         let before = current;
-        if current.len() >= 13 && current[..13].eq_ignore_ascii_case("(recommended)") {
+        if current
+            .get(..RECOMMENDED_EN.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RECOMMENDED_EN))
+        {
             recommended = true;
-            current = current[13..]
+            current = current[RECOMMENDED_EN.len()..]
                 .trim_start_matches([' ', '\t', '-', ':', '：'])
                 .trim();
         } else if let Some(rest) = current.strip_prefix("（推荐）") {
             recommended = true;
             current = rest.trim_start_matches([' ', '\t', '-', ':', '：']).trim();
         }
-        if current.len() >= 13
-            && current[current.len() - 13..].eq_ignore_ascii_case("(recommended)")
+        if let Some(cut) = current.len().checked_sub(RECOMMENDED_EN.len())
+            && current
+                .get(cut..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(RECOMMENDED_EN))
         {
             recommended = true;
-            current = current[..current.len() - 13].trim();
+            current = current[..cut].trim();
         } else if let Some(rest) = current.strip_suffix("（推荐）") {
             recommended = true;
             current = rest.trim();
@@ -2089,5 +2095,29 @@ mod tests {
         assert_eq!(arr[2]["type"], "image");
         assert_eq!(arr[2]["source"]["media_type"], "image/png");
         assert_eq!(arr[2]["source"]["data"], "AAAA");
+    }
+
+    #[test]
+    fn strip_claude_recommended_tag_handles_multibyte_chinese_options_without_panicking() {
+        assert_eq!(
+            strip_claude_recommended_tag("历史周期（已结束 / 已归档）"),
+            ("历史周期（已结束 / 已归档）".to_string(), false)
+        );
+        assert_eq!(
+            strip_claude_recommended_tag("全自动运行模式（推荐）"),
+            ("全自动运行模式".to_string(), true)
+        );
+        assert_eq!(
+            strip_claude_recommended_tag("（推荐）直接写入数据库"),
+            ("直接写入数据库".to_string(), true)
+        );
+        assert_eq!(
+            strip_claude_recommended_tag("(Recommended) 优先方案"),
+            ("优先方案".to_string(), true)
+        );
+        assert_eq!(
+            strip_claude_recommended_tag("本地构建 (Recommended)"),
+            ("本地构建".to_string(), true)
+        );
     }
 }

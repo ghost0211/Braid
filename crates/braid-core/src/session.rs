@@ -16,7 +16,7 @@ use braid_protocol::{
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::Mutex;
-use tracing::warn;
+use tracing::{error, warn};
 use ulid::Ulid;
 
 use crate::approval::ApprovalBroker;
@@ -982,8 +982,7 @@ impl SessionManager {
         };
         match self.scheduler.try_acquire_or_enqueue(queued.clone()).await {
             Ok(AcquireOutcome::Acquired) => {
-                let sessions = Arc::clone(self);
-                tokio::spawn(async move { sessions.execute_queued_task(queued).await });
+                self.spawn_queued_task(queued);
             }
             Ok(AcquireOutcome::Queued { ahead }) => {
                 self.event_bus
@@ -1360,8 +1359,7 @@ impl SessionManager {
         match outcome {
             AcquireOutcome::Acquired => {
                 // Persist, broadcast and return before any probe/resume/snapshot work happens.
-                let sessions = Arc::clone(self);
-                tokio::spawn(async move { sessions.execute_queued_task(queued_entry).await });
+                self.spawn_queued_task(queued_entry);
                 Ok(turn_id)
             }
             AcquireOutcome::Queued { ahead } => {
@@ -1466,6 +1464,55 @@ impl SessionManager {
         }
         self.event_bus.flush().await;
         self.lifecycle.record_turn_success(task_id);
+    }
+
+    /// Spawns [`Self::execute_queued_task`] under a panic-catching supervisor so an
+    /// unexpected provider panic can never leave a task silently wedged in `Starting`/`Running`.
+    pub(crate) fn spawn_queued_task(self: &Arc<Self>, queued: QueuedTask) {
+        let sessions = Arc::clone(self);
+        let task_id = queued.task_id.clone();
+        let turn_id = queued.turn_id.clone();
+        tokio::spawn(async move {
+            let runner = Arc::clone(&sessions);
+            let handle = tokio::spawn(async move {
+                runner.execute_queued_task(queued).await;
+            });
+            if let Err(join_err) = handle.await
+                && join_err.is_panic()
+            {
+                let panic_msg = panic_payload_message(join_err.into_panic());
+                error!(
+                    task_id = %task_id,
+                    turn_id = ?turn_id,
+                    panic = %panic_msg,
+                    "Background task execution panicked; recovering task into Failed state"
+                );
+                let prepared = sessions
+                    .prepared_starts
+                    .lock()
+                    .get(&task_id)
+                    .cloned()
+                    .filter(|start| turn_id.as_deref().is_none_or(|t| start.turn_id == t));
+                let effective_turn =
+                    turn_id.or_else(|| prepared.as_ref().map(|start| start.turn_id.clone()));
+                // Tear down any orphaned live session so panics never leak idle subprocesses.
+                let old_session = sessions.sessions.write().remove(&task_id);
+                if let Some(session) = old_session {
+                    let _ = session.shutdown().await;
+                }
+                sessions
+                    .cleanup_failed_start(
+                        &task_id,
+                        effective_turn.as_deref(),
+                        prepared.as_deref(),
+                        BraidError::new(
+                            BraidError::INTERNAL,
+                            format!("任务后台执行发生内部异常：{panic_msg}"),
+                        ),
+                    )
+                    .await;
+            }
+        });
     }
 
     /// Executes a queued task after [`TaskScheduler`] has admitted it into the active set.
@@ -1718,8 +1765,29 @@ impl SessionManager {
 
         let live_session = self.sessions.read().get(task_id).cloned();
         if let Some(session) = live_session {
-            session.cancel().await?;
-            return Ok(());
+            let session_has_active_turn = session.has_active_turn();
+            let cancel_res = session.cancel().await;
+            if cancel_res.is_ok() && session_has_active_turn {
+                return Ok(());
+            }
+            // If the live session already had no active turn (so it will never emit
+            // `TurnCompleted`), or cancelling failed on an active task, fall through to force
+            // the task out of active status so the user can never be stuck on Stop.
+            if let Err(err) = cancel_res {
+                if !matches!(
+                    task.status,
+                    TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
+                ) {
+                    return Err(err);
+                }
+                warn!(
+                    task_id = %task_id,
+                    error = %err,
+                    "Live session cancel failed for active task; shutting down stale session and forcing Cancelled state"
+                );
+                let _ = self.sessions.write().remove(task_id);
+                let _ = session.shutdown().await;
+            }
         }
 
         if matches!(
@@ -1727,21 +1795,44 @@ impl SessionManager {
             TaskStatus::Starting | TaskStatus::Running | TaskStatus::AwaitingApproval
         ) {
             self.scheduler.release(task_id);
-            self.event_bus.clear_active_turn(task_id);
-            let updated = self
+            let unfinished_turn = self
                 .store
-                .tasks()
-                .update_runtime(
-                    task_id,
-                    TaskRuntimePatch {
-                        status: Some(TaskStatus::Cancelled),
-                        unread: Some(true),
-                        ..Default::default()
-                    },
-                )
+                .turns()
+                .list_by_task(task_id)
                 .await
-                .map_err(map_store_error)?;
-            self.event_bus.broadcast_task_updated(updated);
+                .ok()
+                .and_then(|turns| turns.into_iter().rev().find(|t| t.ended_at.is_none()));
+            if let Some(turn) = unfinished_turn {
+                self.event_bus.clear_prepared_turn(task_id, &turn.id);
+                self.event_bus
+                    .publish_immediate(
+                        task_id.to_owned(),
+                        Some(turn.id.clone()),
+                        TaskEvent::TurnCompleted {
+                            turn_id: turn.id,
+                            stop_reason: StopReason::Cancelled,
+                            usage: None,
+                            duration_ms: now_ms().saturating_sub(turn.started_at).max(0) as u64,
+                        },
+                    )
+                    .await?;
+            } else {
+                self.event_bus.clear_active_turn(task_id);
+                let updated = self
+                    .store
+                    .tasks()
+                    .update_runtime(
+                        task_id,
+                        TaskRuntimePatch {
+                            status: Some(TaskStatus::Cancelled),
+                            unread: Some(true),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(map_store_error)?;
+                self.event_bus.broadcast_task_updated(updated);
+            }
         }
 
         Ok(())
@@ -3115,6 +3206,16 @@ impl SessionManager {
     }
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic".to_owned()
+    }
+}
+
 fn extract_plain_text_reply(content: &[ContentBlock]) -> Option<String> {
     let joined = content
         .iter()
@@ -3324,6 +3425,9 @@ mod tests {
         update_started: tokio::sync::Notify,
         pool_drained: AtomicBool,
         cli_updated: AtomicBool,
+        panic_on_prompt: Arc<AtomicBool>,
+        report_idle_on_cancel: Arc<AtomicBool>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     struct ControlledSession {
@@ -3333,6 +3437,9 @@ mod tests {
         sink: Option<EventSink>,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
         shutdown_delay: Duration,
+        panic_on_prompt: Arc<AtomicBool>,
+        report_idle_on_cancel: Arc<AtomicBool>,
+        cancels: Arc<std::sync::atomic::AtomicUsize>,
     }
 
     #[async_trait]
@@ -3446,6 +3553,9 @@ mod tests {
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
                 shutdown_delay: self.shutdown_delay,
+                panic_on_prompt: self.panic_on_prompt.clone(),
+                report_idle_on_cancel: self.report_idle_on_cancel.clone(),
+                cancels: self.cancels.clone(),
             }))
         }
 
@@ -3464,6 +3574,9 @@ mod tests {
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
                 shutdown_delay: self.shutdown_delay,
+                panic_on_prompt: self.panic_on_prompt.clone(),
+                report_idle_on_cancel: self.report_idle_on_cancel.clone(),
+                cancels: self.cancels.clone(),
             }))
         }
     }
@@ -3475,6 +3588,9 @@ mod tests {
         }
 
         async fn prompt(&self, turn_id: TurnId, content: Vec<ContentBlock>) -> Result<()> {
+            if self.panic_on_prompt.load(Ordering::Acquire) {
+                panic!("simulated UTF-8 slice panic inside provider prompt");
+            }
             if let Some(sink) = &self.sink {
                 sink.emit(
                     Some(turn_id.clone()),
@@ -3488,7 +3604,12 @@ mod tests {
             Ok(())
         }
 
+        fn has_active_turn(&self) -> bool {
+            !self.report_idle_on_cancel.load(Ordering::Acquire)
+        }
+
         async fn cancel(&self) -> Result<()> {
+            self.cancels.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
@@ -4887,6 +5008,134 @@ mod tests {
             .unwrap();
         wait_for_prompt(&provider, &turn2).await;
         assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 0);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn background_prompt_panic_recovers_task_to_failed_and_shuts_down_session() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        provider.panic_on_prompt.store(true, Ordering::Release);
+
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("后台 panic 恢复测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        let _turn_id = core
+            .task_prompt(&task.id, prompt_text("触发 panic 的中文消息"))
+            .await
+            .unwrap();
+
+        // Supervised task must recover cleanly into Failed instead of wedging in Running forever.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if core.task_get(&task.id).await.unwrap().status == TaskStatus::Failed {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("panicked background task must transition to Failed");
+
+        assert!(
+            !core.scheduler().is_tracked(&task.id),
+            "scheduler slot must be released after background panic"
+        );
+        assert!(
+            provider.shutdowns.load(Ordering::SeqCst) >= 1,
+            "orphaned live session must be shut down after panic"
+        );
+        let events = core.task_events(&task.id, 0, 100).await.unwrap();
+        assert!(events.iter().any(|env| matches!(
+            &env.event,
+            TaskEvent::Error { message, recoverable: true, .. }
+                if message.contains("simulated UTF-8 slice panic inside provider prompt")
+        )));
+        let turns = core.store().turns().list_by_task(&task.id).await.unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].stop_reason, Some(StopReason::Error));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cancel_recovers_running_task_when_live_session_has_no_active_turn() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("空闲会话取消兜底测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        let turn_id = core
+            .task_prompt(&task.id, prompt_text("模拟会话失步"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn_id).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.task_get(&task.id).await.unwrap().status != TaskStatus::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        // Simulate a live session that reports no active turn and will never emit TurnCompleted.
+        provider
+            .report_idle_on_cancel
+            .store(true, Ordering::Release);
+
+        core.task_cancel(&task.id).await.unwrap();
+        core.event_bus().flush().await;
+
+        assert_eq!(
+            provider.cancels.load(Ordering::SeqCst),
+            1,
+            "session.cancel() must still be invoked"
+        );
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::Cancelled
+        );
+        assert!(
+            !core.scheduler().is_tracked(&task.id),
+            "scheduler slot must be released on fallback cancel"
+        );
+        let turns = core.store().turns().list_by_task(&task.id).await.unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].stop_reason, Some(StopReason::Cancelled));
+        let events = core.task_events(&task.id, 0, 100).await.unwrap();
+        assert!(events.iter().any(|env| matches!(
+            &env.event,
+            TaskEvent::TurnCompleted {
+                turn_id: tid,
+                stop_reason: StopReason::Cancelled,
+                ..
+            } if tid == &turn_id
+        )));
 
         core.shutdown().await;
     }

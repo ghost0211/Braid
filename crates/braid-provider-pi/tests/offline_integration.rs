@@ -1301,3 +1301,108 @@ async fn builtin_compact_and_reload_hot_restart_preserving_session_file_and_sett
 
     session.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn chinese_utf8_prompt_and_idle_abort_watchdog_recover_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("sessions");
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![(
+            "FAKE_PI_SESSIONS_DIR".into(),
+            sessions_dir.to_string_lossy().into_owned(),
+        )]);
+    let provider = PiProvider::with_config(cfg);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let spec = make_spec("task-utf8-cancel", dir.path(), dir.path().join("raw.jsonl"));
+    let session = provider
+        .start(spec, EventSink::new("task-utf8-cancel".into(), tx))
+        .await
+        .unwrap();
+    let _ = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::CommandsAvailable { .. })
+    })
+    .await;
+    assert!(!session.has_active_turn());
+
+    // 1. Multi-byte Chinese prompt (including context summary header where byte 8 is inside '恢')
+    // must dispatch and settle without panicking.
+    session
+        .prompt(
+            "turn-zh".into(),
+            vec![
+                ContentBlock::Text {
+                    text: "[会话恢复上下文摘要]\n以下为本任务此前最近 5 条对话摘要".into(),
+                },
+                ContentBlock::Text {
+                    text: "你为啥是通过前台的界面来录入的，直接写数据库不就好了吗？".into(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    let zh_events = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(zh_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-zh"
+    )));
+    assert!(!session.has_active_turn());
+
+    // 2. When Pi stops streaming on `abort` without ever emitting `agent_settled`,
+    // `PiSession::cancel` must synthesize `TurnCompleted(Cancelled)` via `get_state` probe.
+    session
+        .prompt(
+            "turn-silent-drop".into(),
+            vec![ContentBlock::Text {
+                text: "[silent-drop-cancel-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let _ = recv_until(
+        &mut rx,
+        |ev| matches!(ev, TaskEvent::MessageDelta { text, .. } if text.contains("hanging")),
+    )
+    .await;
+    assert!(session.has_active_turn());
+
+    session.cancel().await.unwrap();
+    let dropped = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(dropped.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::Cancelled,
+            ..
+        } if turn_id == "turn-silent-drop"
+    )));
+    assert!(!session.has_active_turn());
+
+    // 3. Cancelling an already-idle session succeeds cleanly and leaves it usable for follow-ups.
+    session.cancel().await.unwrap();
+    session
+        .prompt(
+            "turn-after-idle-cancel".into(),
+            vec![ContentBlock::Text {
+                text: "先录入这3条测试下".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let follow = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(follow.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-after-idle-cancel"
+    )));
+
+    session.shutdown().await.unwrap();
+}

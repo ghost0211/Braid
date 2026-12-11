@@ -824,6 +824,18 @@ async fn run_fake_turn(state: Arc<ServerState>, message: String, image_count: us
         return;
     }
 
+    if message.contains("[silent-drop-cancel-test]") {
+        // Simulates a buggy extension or already-idle Pi process that stops streaming on abort
+        // without ever emitting `agent_settled`.
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "hanging..."}
+        }));
+        let _ = tokio::time::timeout(Duration::from_secs(10), &mut abort_rx).await;
+        state.is_streaming.store(false, Ordering::Release);
+        return;
+    }
+
     if message.contains("[confirm-test]") {
         let reply = state
             .send_ui_dialog(
