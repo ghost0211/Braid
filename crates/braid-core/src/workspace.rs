@@ -15,6 +15,7 @@ use braid_protocol::{
 use braid_store::Store;
 use ignore::WalkBuilder;
 use parking_lot::RwLock;
+use tracing::debug;
 use ulid::Ulid;
 
 use crate::error::{BraidError, Result};
@@ -329,6 +330,95 @@ impl WorkspaceService {
             .update(workspace_id, patch)
             .await
             .map_err(map_store_error)
+    }
+
+    /// Re-checks whether a workspace directory is currently a Git repository and persists changes.
+    ///
+    /// - Skips the built-in hidden scratch workspace (`__scratch__`).
+    /// - On transient local I/O errors, disabled SSH hosts, or unreachable SSH hosts, preserves
+    ///   the existing `is_git` value instead of clearing `true` back to `false`.
+    pub async fn refresh_git(&self, workspace_id: &str) -> Result<Workspace> {
+        if is_scratch_workspace_id(workspace_id) {
+            return self.ensure_scratch_workspace().await;
+        }
+        let workspace = self.get(workspace_id).await?;
+
+        let detected = match workspace.ssh_host_id.as_deref() {
+            None => {
+                let path = Path::new(&workspace.path);
+                let is_dir = tokio::fs::metadata(path)
+                    .await
+                    .map(|meta| meta.is_dir())
+                    .unwrap_or(false);
+                if !is_dir {
+                    None
+                } else if let Some(git) = &self.git {
+                    match git.check_repo(path).await {
+                        Ok(is_repo) => Some(is_repo),
+                        Err(braid_git::GitError::NotInstalled(_)) => {
+                            Some(path.join(".git").exists())
+                        }
+                        Err(err) => {
+                            debug!(
+                                workspace_id = %workspace.id,
+                                error = %err,
+                                "Local git repo re-check failed; keeping stored is_git value"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    Some(path.join(".git").exists())
+                }
+            }
+            Some(host_id) => match ssh_for_host(&self.store, host_id).await {
+                Ok(ssh) if !ssh.host().enabled => {
+                    debug!(
+                        workspace_id = %workspace.id,
+                        host_id = %host_id,
+                        "Skipping remote git repo re-check because SSH host is disabled"
+                    );
+                    None
+                }
+                Ok(ssh) => match Git::over_ssh(ssh)
+                    .check_repo(Path::new(&workspace.path))
+                    .await
+                {
+                    Ok(is_repo) => Some(is_repo),
+                    Err(err) => {
+                        debug!(
+                            workspace_id = %workspace.id,
+                            host_id = %host_id,
+                            error = %err,
+                            "Remote git repo re-check failed; keeping stored is_git value"
+                        );
+                        None
+                    }
+                },
+                Err(err) => {
+                    debug!(
+                        workspace_id = %workspace.id,
+                        host_id = %host_id,
+                        error = %err,
+                        "SSH host unavailable during git repo re-check; keeping stored is_git value"
+                    );
+                    None
+                }
+            },
+        };
+
+        if let Some(is_git) = detected
+            && is_git != workspace.is_git
+        {
+            return self
+                .store
+                .workspaces()
+                .set_is_git(&workspace.id, is_git)
+                .await
+                .map_err(map_store_error);
+        }
+
+        Ok(workspace)
     }
 
     /// Removes a workspace after shutting down and deleting all tasks belonging to it.

@@ -823,6 +823,11 @@ impl BraidCore {
         self.workspaces.update(workspace_id, patch).await
     }
 
+    /// Re-checks whether a workspace directory is now a Git repository and persists changes.
+    pub async fn workspace_refresh_git(&self, workspace_id: &str) -> Result<Workspace> {
+        self.workspaces.refresh_git(workspace_id).await
+    }
+
     /// Removes a workspace and shuts down/deletes all tasks belonging to it.
     pub async fn workspace_remove(&self, workspace_id: &str) -> Result<()> {
         self.workspaces.remove(workspace_id, &self.sessions).await
@@ -936,7 +941,7 @@ impl BraidCore {
                 "无项目自由会话不支持 Git 分支操作。",
             ));
         }
-        let workspace = self
+        let mut workspace = self
             .store
             .workspaces()
             .get(workspace_id)
@@ -957,6 +962,16 @@ impl BraidCore {
                     BraidError::CONFLICT,
                     format!("工作区 '{}' 不是 Git 仓库。", workspace.name),
                 ));
+            }
+            if let Ok(updated) = self
+                .store
+                .workspaces()
+                .set_is_git(&workspace.id, true)
+                .await
+            {
+                workspace = updated;
+            } else {
+                workspace.is_git = true;
             }
         }
         Ok(workspace)
@@ -1541,6 +1556,141 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.worktree_root, None);
         assert_eq!(core.settings_get().await.unwrap().worktree_root, None);
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn workspace_refresh_git_detects_later_git_init_and_preserves_is_git_when_ssh_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let empty_repo_dir = dir.path().join("空目录 repo");
+        std::fs::create_dir_all(&empty_repo_dir).unwrap();
+
+        let git = Git::detect().await.ok();
+        let store = Store::open_in(&data_dir).await.unwrap();
+        let core = BraidCore::with_git(store.clone(), git.clone());
+
+        // 1. Registering an empty folder starts with is_git == false.
+        let added = core
+            .workspace_add(empty_repo_dir.to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(!added.is_git);
+
+        // Refreshing before git init keeps is_git == false.
+        let still_not_git = core.workspace_refresh_git(&added.id).await.unwrap();
+        assert!(!still_not_git.is_git);
+
+        // 2. Initialize a real Git repo (or create .git fallback if git binary is absent).
+        if let Some(local_git) = &git {
+            let status = std::process::Command::new(local_git.executable())
+                .arg("init")
+                .current_dir(&empty_repo_dir)
+                .status()
+                .expect("run git init");
+            assert!(status.success(), "git init must succeed");
+        } else {
+            std::fs::create_dir_all(empty_repo_dir.join(".git")).unwrap();
+        }
+
+        // Calling workspace_refresh_git flips is_git to true and persists it in SQLite.
+        let refreshed = core.workspace_refresh_git(&added.id).await.unwrap();
+        assert!(refreshed.is_git);
+        let persisted = store.workspaces().get(&added.id).await.unwrap().unwrap();
+        assert!(persisted.is_git);
+
+        // 3. Scratch workspace is skipped cleanly.
+        let scratch = core
+            .workspace_refresh_git(crate::workspace::SCRATCH_WORKSPACE_ID)
+            .await
+            .unwrap();
+        assert_eq!(scratch.id, crate::workspace::SCRATCH_WORKSPACE_ID);
+        assert!(!scratch.is_git);
+
+        // 4. require_git_workspace also persists is_git = true if a workspace row was stale.
+        store
+            .workspaces()
+            .set_is_git(&added.id, false)
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .workspaces()
+                .get(&added.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_git
+        );
+        if git.is_some() {
+            let _ = core.workspace_git_branches(&added.id).await.unwrap();
+            assert!(
+                store
+                    .workspaces()
+                    .get(&added.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_git
+            );
+        }
+
+        // 5. Offline / disabled SSH host MUST NOT clobber an existing is_git == true workspace.
+        let offline_host = braid_protocol::SshHostConfig {
+            id: "offline-dev".into(),
+            name: "Offline Dev".into(),
+            host: "127.0.0.1".into(),
+            port: Some(1),
+            user: Some("dev".into()),
+            identity_file: None,
+            extra_ssh_args: vec!["-o".into(), "ConnectTimeout=1".into()],
+            default_remote_root: Some("/home/dev".into()),
+            agy_command: None,
+            codex_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+        };
+        store.ssh_hosts().save(&offline_host).await.unwrap();
+        let remote_ws = Workspace {
+            id: "ws-remote-git".into(),
+            name: "Remote Git".into(),
+            path: "/home/dev/project".into(),
+            ssh_host_id: Some("offline-dev".into()),
+            is_git: true,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+        };
+        store.workspaces().insert(&remote_ws).await.unwrap();
+
+        let after_offline = core.workspace_refresh_git(&remote_ws.id).await.unwrap();
+        assert!(
+            after_offline.is_git,
+            "unreachable SSH host must not overwrite is_git=true with false"
+        );
+        assert!(
+            store
+                .workspaces()
+                .get(&remote_ws.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_git
+        );
+
+        // Disabled SSH host also preserves is_git == true without spawning SSH.
+        let mut disabled_host = offline_host;
+        disabled_host.enabled = false;
+        store.ssh_hosts().save(&disabled_host).await.unwrap();
+        let after_disabled = core.workspace_refresh_git(&remote_ws.id).await.unwrap();
+        assert!(after_disabled.is_git);
 
         core.shutdown().await;
     }
