@@ -123,7 +123,24 @@ fn normalize_and_validate(mut sub: UsageSubscription) -> Result<UsageSubscriptio
                 sub.cycle_anchor_day = 1;
             }
         }
+        SubscriptionBillingCycle::CustomHours => {
+            let hours = sub.custom_cycle_hours.unwrap_or(0);
+            if !(1..=24 * 366).contains(&hours) {
+                return Err(StoreError::InvalidInput(
+                    "自定义计费周期小时数必须在 1 至 8784 之间。".into(),
+                ));
+            }
+            if sub.cycle_anchor_day == 0 {
+                sub.cycle_anchor_day = 1;
+            }
+        }
     }
+    if sub.billing_cycle != SubscriptionBillingCycle::CustomHours {
+        sub.custom_cycle_hours = None;
+    }
+
+    sub.account_label = trim_optional(sub.account_label.take());
+    sub.cycle_short_label = trim_optional(sub.cycle_short_label.take());
 
     sub.cycle_anchor_date = sub
         .cycle_anchor_date
@@ -157,6 +174,10 @@ fn normalize_and_validate(mut sub: UsageSubscription) -> Result<UsageSubscriptio
         .filter(|s| !s.is_empty());
 
     Ok(sub)
+}
+
+fn trim_optional(value: Option<String>) -> Option<String> {
+    value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 fn dedup_trimmed(items: Vec<String>) -> Vec<String> {
@@ -199,7 +220,7 @@ fn is_valid_iso_date(raw: &str) -> bool {
 }
 
 /// Generates a 26-character Crockford Base32 ULID without adding external dependencies.
-fn generate_ulid() -> String {
+pub(crate) fn generate_ulid() -> String {
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -274,7 +295,46 @@ mod tests {
             manual_note: Some("  含网页端日常使用  ".into()),
             manual_updated_at: Some(1_730_000_000_000),
             enabled: true,
+            account_label: None,
+            cycle_short_label: None,
+            custom_cycle_hours: None,
         }
+    }
+
+    #[tokio::test]
+    async fn subscriptions_custom_hours_and_labels_are_normalized() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        let repo = store.usage_subscriptions();
+
+        let mut hours = sample_subscription();
+        hours.billing_cycle = SubscriptionBillingCycle::CustomHours;
+        hours.custom_cycle_hours = Some(5);
+        hours.account_label = Some("  chatgpt1 ".into());
+        hours.cycle_short_label = Some("   ".into());
+        let saved = repo.save(hours.clone()).await?;
+        assert_eq!(saved.custom_cycle_hours, Some(5));
+        assert_eq!(saved.account_label.as_deref(), Some("chatgpt1"));
+        assert_eq!(saved.cycle_short_label, None);
+
+        let mut zero = hours.clone();
+        zero.custom_cycle_hours = Some(0);
+        assert!(matches!(
+            repo.save(zero).await,
+            Err(StoreError::InvalidInput(_))
+        ));
+        let mut missing = hours;
+        missing.custom_cycle_hours = None;
+        assert!(matches!(
+            repo.save(missing).await,
+            Err(StoreError::InvalidInput(_))
+        ));
+
+        // Stale hours on a non-CustomHours plan are dropped.
+        let mut monthly = sample_subscription();
+        monthly.custom_cycle_hours = Some(5);
+        assert_eq!(repo.save(monthly).await?.custom_cycle_hours, None);
+        Ok(())
     }
 
     #[tokio::test]

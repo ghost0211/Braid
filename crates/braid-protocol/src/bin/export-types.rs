@@ -182,6 +182,9 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::RemoteGatewayStatus,
         braid_protocol::RemoteGatewayPairingTicket,
         braid_protocol::RemoteGatewayDevice,
+        braid_protocol::UsageCycleStatus,
+        braid_protocol::UsageCycleRecord,
+        braid_protocol::UsageCycleTokenEstimateQuery,
     );
 
     let mut index = String::from(GENERATED_HEADER);

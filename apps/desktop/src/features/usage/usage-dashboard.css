@@ -1,4 +1,4 @@
-/* Usage Analytics & Subscription Reimbursement Dashboard (WP-82)
+/* Usage Analytics & Quota Cycles Dashboard (WP-82 / WP-92)
  * Uses strictly tokens defined in styles/tokens.css for WCAG AA dark & light contrast.
  */
 
@@ -14,16 +14,6 @@
   width: 100%;
   min-width: 0;
   color: var(--text-primary);
-}
-
-.usage-dashboard[data-snapshot="true"] {
-  padding-top: 16px;
-  gap: 12px;
-}
-
-.usage-snapshot-exit-bar {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .usage-header {
@@ -173,105 +163,6 @@
   padding: 20px 0;
 }
 
-/* Voucher container (emphasized in reimbursement snapshot mode) */
-.usage-voucher-frame {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-}
-
-.usage-dashboard[data-snapshot="true"] .usage-voucher-frame {
-  padding: 20px 24px 24px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-frame);
-  box-shadow: var(--shadow-frame);
-}
-
-.usage-voucher-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-}
-
-.usage-dashboard[data-snapshot="true"] .usage-voucher-header {
-  border-color: var(--border-strong);
-  background: var(--bg-subtle);
-}
-
-.usage-voucher-meta {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-
-.usage-voucher-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.usage-voucher-badge svg {
-  color: var(--accent);
-}
-
-.usage-voucher-lines {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-voucher-period {
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.usage-voucher-dot {
-  color: var(--text-tertiary);
-}
-
-.usage-voucher-method {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.usage-voucher-note-input {
-  display: grid;
-  gap: 4px;
-  min-width: min(340px, 100%);
-  flex: 1;
-  max-width: 440px;
-}
-
-.usage-voucher-note-label {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.usage-voucher-note-display {
-  padding: 8px 12px;
-  border-radius: var(--radius-control);
-  background: var(--bg-panel);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 500;
-  max-width: 460px;
-}
-
 /* KPI grid */
 .usage-kpi-grid {
   display: grid;
@@ -312,21 +203,6 @@
   font-size: 24px;
   font-weight: 700;
   line-height: 1.2;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-kpi-fees {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.usage-kpi-fee-line {
-  font-size: 19px;
-  font-weight: 700;
-  line-height: 1.25;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
 }
@@ -392,307 +268,12 @@
   color: var(--text-secondary);
 }
 
-.usage-sub-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
-}
-
-.usage-sub-card {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-  padding: 14px 16px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  min-width: 0;
-}
-
-.usage-sub-card[data-disabled="true"] {
-  opacity: 0.72;
-}
-
-.usage-sub-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.usage-sub-card-title-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1;
-}
-
-.usage-sub-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-
-.usage-sub-card-name {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
 .usage-cycle-chip,
 .usage-paused-chip,
-.usage-manual-chip,
 .usage-dedup-chip {
   font-size: 11px;
   height: 20px;
   padding: 0 6px;
-}
-
-.usage-sub-card-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-}
-
-.usage-sub-fee {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.usage-sub-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.usage-sub-window {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-sub-metrics {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.usage-sub-primary-stat {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.usage-sub-tokens {
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-sub-tokens-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-sub-unit-cost {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-sub-progress {
-  display: grid;
-  gap: 5px;
-}
-
-.usage-sub-progress-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-sub-progress-head [data-level="approval"] {
-  color: var(--status-approval);
-  font-weight: 600;
-}
-
-.usage-sub-progress-head [data-level="error"] {
-  color: var(--status-error);
-  font-weight: 600;
-}
-
-.usage-sub-progress-detail {
-  color: var(--text-secondary);
-  font-size: 11.5px;
-}
-
-.usage-sub-progress progress,
-.usage-live-item progress {
-  --bar-fill: var(--accent);
-  display: block;
-  width: 100%;
-  height: 5px;
-  margin: 0;
-  appearance: none;
-  border: 0;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--bg-subtle);
-}
-
-.usage-sub-progress progress::-webkit-progress-bar,
-.usage-live-item progress::-webkit-progress-bar {
-  background: var(--bg-subtle);
-}
-
-.usage-sub-progress progress::-webkit-progress-value,
-.usage-live-item progress::-webkit-progress-value {
-  border-radius: 999px;
-  background: var(--bar-fill);
-}
-
-.usage-sub-progress progress::-moz-progress-bar,
-.usage-live-item progress::-moz-progress-bar {
-  border-radius: 999px;
-  background: var(--bar-fill);
-}
-
-.usage-sub-progress progress[data-level="approval"],
-.usage-live-item progress[data-quota-level="approval"] {
-  --bar-fill: var(--status-approval);
-}
-
-.usage-sub-progress progress[data-level="error"],
-.usage-live-item progress[data-quota-level="error"] {
-  --bar-fill: var(--status-error);
-}
-
-.usage-sub-manual {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: var(--radius-chip);
-  background: var(--bg-subtle);
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.usage-manual-meta {
-  color: var(--text-primary);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-manual-note {
-  color: var(--text-secondary);
-}
-
-.usage-sub-models {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.usage-model-tag {
-  display: inline-block;
-  padding: 1px 7px;
-  border-radius: var(--radius-chip);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-sub-live-quotas {
-  display: grid;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-
-.usage-sub-live-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-}
-
-.usage-sub-live-title svg {
-  color: var(--status-done);
-}
-
-.usage-sub-live-items {
-  display: grid;
-  gap: 6px;
-}
-
-.usage-live-item {
-  display: grid;
-  gap: 3px;
-}
-
-.usage-live-item-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-}
-
-.usage-live-label {
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-live-pct {
-  color: var(--text-primary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.usage-live-pct[data-quota-level="approval"] {
-  color: var(--status-approval);
-  font-weight: 600;
-}
-
-.usage-live-pct[data-quota-level="error"] {
-  color: var(--status-error);
-  font-weight: 600;
 }
 
 /* Daily stacked SVG chart */
@@ -1125,4 +706,340 @@
 .account-quota-dashboard-btn:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
+}
+
+/* ---- Quota cycles (WP-92) ---- */
+.usage-content {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+
+.usage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.usage-meta-dot {
+  color: var(--text-tertiary);
+}
+
+.usage-meta-method {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+.usage-section-head {
+  flex-wrap: wrap;
+}
+
+.quota-sub-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.quota-sub-strip-title {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.quota-sub-strip-empty {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.quota-sub-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-elevated);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.quota-sub-chip[data-disabled="true"] {
+  opacity: 0.65;
+}
+
+.quota-sub-chip-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.quota-sub-chip-account {
+  color: var(--text-secondary);
+}
+
+.quota-sub-chip .ui-icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.quota-table {
+  min-width: 880px;
+}
+
+.quota-cell-provider {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quota-provider-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quota-cell-account {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.quota-cell-period {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.quota-cell-period svg {
+  margin: 0 4px;
+  vertical-align: -1px;
+  color: var(--text-tertiary);
+}
+
+.quota-cell-reset {
+  display: grid;
+  gap: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-reset-main {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.quota-reset-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.quota-reset-sub[data-expired="true"] {
+  color: var(--status-approval);
+}
+
+.quota-col-actions {
+  text-align: right;
+  width: 1%;
+  white-space: nowrap;
+}
+
+.quota-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.quota-donut {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  --donut-color: var(--status-done);
+}
+
+.quota-donut[data-level="warn"] {
+  --donut-color: var(--status-approval);
+}
+
+.quota-donut[data-level="danger"] {
+  --donut-color: var(--status-error);
+}
+
+.quota-donut svg {
+  display: block;
+  grid-area: 1 / 1;
+}
+
+.quota-donut-track {
+  stroke: var(--border-strong);
+}
+
+.quota-donut-arc {
+  stroke: var(--donut-color);
+}
+
+.quota-donut-value {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.quota-reason-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--border-strong);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+
+.quota-reason-badge[data-reason="naturalRefresh"] {
+  color: var(--status-done);
+  border-color: var(--status-done);
+}
+
+.quota-reason-badge[data-reason="earlyReset"] {
+  color: var(--status-approval);
+  border-color: var(--status-approval);
+}
+
+.quota-reason-badge[data-reason="manual"] {
+  color: var(--status-running);
+  border-color: var(--status-running);
+}
+
+.quota-history-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-native-select {
+  height: 28px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.usage-sub-form .usage-native-select {
+  height: 32px;
+  width: 100%;
+  max-width: none;
+}
+
+.usage-native-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.quota-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 4px 2px;
+  margin-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.quota-pagination-summary {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quota-cycle-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.quota-cycle-inline .ui-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.quota-cycle-percent-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.quota-cycle-percent-row .ui-input {
+  width: 120px;
+}
+
+.quota-live-chip {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.quota-cycle-fill-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.quota-cycle-hint {
+  min-height: 16px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-cycle-hint[data-invalid="true"] {
+  color: var(--status-error);
+}
+
+.quota-archive-reasons {
+  display: grid;
+  gap: 8px;
+}
+
+.quota-archive-choice,
+.quota-archive-next {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.quota-archive-choice input,
+.quota-archive-next input {
+  accent-color: var(--accent);
 }

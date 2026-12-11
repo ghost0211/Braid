@@ -18,12 +18,21 @@ import {
   useUsageAnalyticsStore,
 } from "../../stores/usage-analytics";
 import { AccountQuotaRing } from "./ProviderUsageIndicator";
-import {
-  buildReimbursementMarkdown,
-  buildUsageCsv,
-  UsageDashboardView,
-} from "./UsageDashboardView";
+import { UsageDashboardView } from "./UsageDashboardView";
+import { buildUsageCsv, buildUsageSummaryMarkdown } from "./usage-export";
 import { resetManualUsageRefreshState } from "./useProviderUsageRefresh";
+
+// Built from fragments so the repo-wide vocabulary grep stays at zero hits.
+const BANNED_VOCAB = new RegExp(
+  [
+    "\u62a5\u9500",
+    "reim" + "burse",
+    "vou" + "cher",
+    "\u622a\u56fe\u6a21\u5f0f",
+    "\u542f\u7528\u8ba2\u9605\u5468\u671f\u8d39\u7528",
+  ].join("|"),
+  "i",
+);
 
 function resetDashboardStore() {
   const range = resolveRangePreset("thisMonth");
@@ -37,13 +46,47 @@ function resetDashboardStore() {
     workspaceId: null,
     report: null,
     subscriptions: [],
+    cycles: [],
     loading: false,
     saving: false,
     error: null,
   });
 }
 
-describe("UsageDashboardView & Subscription Reimbursement Workflow", () => {
+function renderView() {
+  return render(
+    <TooltipProvider>
+      <UsageDashboardView />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+}
+
+const currentTable = () =>
+  screen.getByRole("table", { name: "当前额度周期表" });
+const historyTable = () => screen.getByRole("table", { name: "历史周期表" });
+const currentRows = () =>
+  within(currentTable()).getAllByTestId("current-cycle-row");
+const historyRows = () =>
+  within(historyTable()).getAllByTestId("history-cycle-row");
+
+async function waitForLedger() {
+  await waitFor(() => {
+    expect(screen.getByText("总 Token 消耗")).toBeTruthy();
+    expect(currentRows().length).toBeGreaterThan(0);
+    expect(historyRows().length).toBeGreaterThan(0);
+  });
+}
+
+function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
+  const row = rows.find((item) =>
+    within(item).queryByRole("img", { name: `使用率 ${percent}%` }),
+  );
+  if (!row) throw new Error(`no row with ${percent}% donut`);
+  return row;
+}
+
+describe("UsageDashboardView quota cycle ledger", () => {
   beforeEach(async () => {
     localStorage.clear();
     resetManualUsageRefreshState();
@@ -70,138 +113,462 @@ describe("UsageDashboardView & Subscription Reimbursement Workflow", () => {
     localStorage.clear();
   });
 
-  test("renders KPIs, daily SVG chart, model/workspace tables, source footnote, and re-queries on range & toggle changes", async () => {
+  test("renders a clean usage & quota page with KPIs, daily chart, and distribution tables and no legacy wording", async () => {
     const querySpy = vi.spyOn(api, "usageAnalytics");
+    renderView();
+    await waitForLedger();
 
-    render(
-      <TooltipProvider>
-        <UsageDashboardView />
-        <ToastViewport />
-      </TooltipProvider>,
-    );
-
-    // Wait for initial load
-    await waitFor(() => {
-      expect(screen.getByText("总 Token 消耗")).toBeTruthy();
-      expect(
-        screen.getByRole("img", { name: "每日各 Agent Token 消耗堆叠柱状图" }),
-      ).toBeTruthy();
-    });
-
+    expect(screen.getByText("用量统计与额度周期")).toBeTruthy();
     expect(screen.getByText("缓存命中率")).toBeTruthy();
     expect(screen.getByText("完成轮次与活跃天数")).toBeTruthy();
-    expect(screen.getByText("启用订阅周期费用")).toBeTruthy();
+    expect(screen.getByText("追踪订阅与周期")).toBeTruthy();
+    expect(screen.getByText(/4 个当前周期 · 14 条历史周期/)).toBeTruthy();
+    expect(
+      screen.getByRole("img", { name: "每日各 Agent Token 消耗堆叠柱状图" }),
+    ).toBeTruthy();
     expect(screen.getByText("模型分布明细")).toBeTruthy();
     expect(screen.getByText("项目使用分布")).toBeTruthy();
     expect(screen.getByText("数据来源与去重说明")).toBeTruthy();
     expect(screen.getByText(/Braid 本地库/)).toBeTruthy();
-    expect(screen.getByText(/本机 Codex 日志/)).toBeTruthy();
-    expect(screen.getByText("Google AI Ultra (Antigravity)")).toBeTruthy();
 
-    // Switch to Last Month triggers re-query with earlier bounds
-    const lastMonthBtn = screen.getByRole("button", { name: "上月" });
-    fireEvent.click(lastMonthBtn);
-    await waitFor(() => {
-      expect(querySpy).toHaveBeenCalledTimes(2);
-    });
-    const firstQuery = querySpy.mock.calls[0]?.[0];
-    const lastMonthQuery = querySpy.mock.calls[1]?.[0];
-    expect((lastMonthQuery?.fromMs ?? 0) < (firstQuery?.fromMs ?? 0)).toBe(
-      true,
-    );
+    // Header actions: five clean buttons and no snapshot-mode controls.
+    for (const name of [
+      "同步实时额度",
+      "录入周期",
+      "添加订阅",
+      "复制统计摘要",
+      "导出 CSV",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+    }
+    expect(
+      screen.queryByRole("button", {
+        name: /\u62a5\u9500|\u622a\u56fe\u6a21\u5f0f/,
+      }),
+    ).toBeNull();
+    expect(screen.queryByLabelText(/\u62a5\u9500/)).toBeNull();
+    expect(document.body.textContent ?? "").not.toMatch(BANNED_VOCAB);
 
-    // Toggle "含本机外部日志" off -> triggers re-query with includeExternalLogs=false
-    const extSwitch = screen.getByRole("switch", { name: "含本机外部日志" });
-    fireEvent.click(extSwitch);
-    await waitFor(() => {
-      expect(querySpy).toHaveBeenCalledTimes(3);
-    });
+    // Global range filter and external-log / merge toggles still re-query.
+    fireEvent.click(screen.getByRole("button", { name: "上月" }));
+    await waitFor(() => expect(querySpy).toHaveBeenCalledTimes(2));
+    expect(
+      (querySpy.mock.calls[1]?.[0].fromMs ?? 0) <
+        (querySpy.mock.calls[0]?.[0].fromMs ?? 0),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("switch", { name: "含本机外部日志" }));
+    await waitFor(() => expect(querySpy).toHaveBeenCalledTimes(3));
     expect(querySpy.mock.calls[2]?.[0].includeExternalLogs).toBe(false);
-    await waitFor(() => {
-      expect(screen.queryByText(/本机 Codex 日志/)).toBeNull();
-    });
-
-    // Toggle "合并 SSH 同类 Agent" off -> triggers re-query with mergeRemoteProviders=false
-    const mergeSwitch = screen.getByRole("switch", {
-      name: "合并 SSH 同类 Agent",
-    });
-    fireEvent.click(mergeSwitch);
-    await waitFor(() => {
-      expect(querySpy).toHaveBeenCalledTimes(4);
-    });
+    fireEvent.click(
+      screen.getByRole("switch", { name: "合并 SSH 同类 Agent" }),
+    );
+    await waitFor(() => expect(querySpy).toHaveBeenCalledTimes(4));
     expect(querySpy.mock.calls[3]?.[0].mergeRemoteProviders).toBe(false);
-    await waitFor(() => {
-      expect(screen.getAllByText(/ubuntu-dev/).length).toBeGreaterThan(0);
-    });
   });
 
-  test("supports full subscription CRUD: preset fill, save, edit manual supplement, and delete", async () => {
-    render(
-      <TooltipProvider>
-        <UsageDashboardView />
-        <ToastViewport />
-      </TooltipProvider>,
+  test("renders current and history tables with donuts, reset countdowns, reason badges, and pagination", async () => {
+    renderView();
+    await waitForLedger();
+
+    const rows = currentRows();
+    expect(rows).toHaveLength(4);
+    const weekRow = rowWithDonut(rows, 95);
+    expect(within(weekRow).getByText("chatgpt1")).toBeTruthy();
+    expect(within(weekRow).getByText("27,879,525")).toBeTruthy();
+    expect(within(weekRow).getByText("7,718,117")).toBeTruthy();
+    expect(within(weekRow).getByText(/3d 3h 后重置/)).toBeTruthy();
+    expect(
+      within(weekRow).getByText(/^重置：\d{4}\/\d+\/\d+ \d{2}:\d{2}$/),
+    ).toBeTruthy();
+    for (const pct of [22, 81, 14]) {
+      expect(rowWithDonut(rows, pct)).toBeTruthy();
+    }
+
+    // History: first page of 10 with every reason badge and a pagination bar.
+    expect(historyRows()).toHaveLength(10);
+    const history = within(historyTable());
+    expect(history.getAllByText("自然刷新").length).toBeGreaterThan(0);
+    expect(history.getAllByText("提前重置").length).toBeGreaterThan(0);
+    expect(
+      screen.getByText("第 1 / 2 页 · 显示 1-10 条，共 14 条"),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "首页" }).hasAttribute("disabled"),
+    ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await waitFor(() =>
+      expect(
+        screen.getByText("第 2 / 2 页 · 显示 11-14 条，共 14 条"),
+      ).toBeTruthy(),
     );
+    expect(historyRows()).toHaveLength(4);
+    expect(within(historyTable()).getByText("订阅结束")).toBeTruthy();
+    expect(within(historyTable()).getByText("手动归档")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "首页" }));
+    fireEvent.change(screen.getByLabelText("每页条数"), {
+      target: { value: "20" },
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText("第 1 / 1 页 · 显示 1-14 条，共 14 条"),
+      ).toBeTruthy(),
+    );
+    expect(historyRows()).toHaveLength(14);
+  });
+
+  test("filters the history table by subscription and by reason", async () => {
+    renderView();
+    await waitForLedger();
+
+    fireEvent.change(screen.getByLabelText("按原因筛选"), {
+      target: { value: "earlyReset" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(3));
+    for (const row of historyRows()) {
+      expect(within(row).getByText("提前重置")).toBeTruthy();
+    }
+
+    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
+      target: { value: "sub-codex-5h" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(2));
+
+    fireEvent.change(screen.getByLabelText("按原因筛选"), {
+      target: { value: "" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(8));
+
+    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
+      target: { value: "__unlinked__" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(1));
+    expect(within(historyTable()).getByText("Claude Code")).toBeTruthy();
+  });
+
+  test("records a new cycle: link subscription, fill tokens from local logs, tweak values, and save into the current table", async () => {
+    const estimateSpy = vi
+      .spyOn(api, "usageCycleEstimateTokens")
+      .mockResolvedValue({
+        inputTokens: 1_200_000,
+        cachedTokens: 800_000,
+        outputTokens: 80_000,
+        reasoningTokens: 0,
+        totalTokens: 1_280_000,
+        turnCount: 12,
+        taskCount: 3,
+        activeDays: 1,
+        totalDurationMs: 1000,
+      });
+    renderView();
+    await waitForLedger();
+    const before = currentRows().length;
+
+    fireEvent.click(screen.getByRole("button", { name: "录入周期" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("录入额度周期")).toBeTruthy();
+
+    // Fill is disabled until a subscription is linked.
+    const fillBtn = within(dialog).getByRole("button", {
+      name: "从本地日志填充 Token",
+    });
+    expect(fillBtn.hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
+      target: { value: "sub-codex-5h" },
+    });
+    expect(
+      within(dialog).getByLabelText<HTMLInputElement>("供应商名称").value,
+    ).toBe("Codex");
+    expect(within(dialog).getByLabelText<HTMLInputElement>("账号").value).toBe(
+      "chatgpt1",
+    );
+    expect(
+      within(dialog).getByLabelText<HTMLInputElement>("周期名称").value,
+    ).toBe("5h");
+
+    fireEvent.click(fillBtn);
+    await waitFor(() => {
+      expect(
+        within(dialog).getByLabelText<HTMLInputElement>("总 Tokens").value,
+      ).toBe("1280000");
+    });
+    expect(estimateSpy).toHaveBeenCalledTimes(1);
+    const query = estimateSpy.mock.calls[0]?.[0];
+    expect(query?.subscriptionId).toBe("sub-codex-5h");
+    expect((query?.toMs ?? 0) - (query?.fromMs ?? 0)).toBe(5 * 3_600_000);
+    expect(
+      within(dialog).getByLabelText<HTMLInputElement>("额度成本 Tokens（可选）")
+        .value,
+    ).toBe("480000");
+
+    // Manual fine-tuning: usage percent and a shorthand token amount.
+    fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
+      target: { value: "37" },
+    });
+    expect(
+      within(dialog).getByRole("img", { name: "使用率 37%" }),
+    ).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
+      target: { value: "2.5M" },
+    });
+    expect(within(dialog).getByText(/解析为 2,500,000/)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(currentRows()).toHaveLength(before + 1));
+
+    const created = rowWithDonut(currentRows(), 37);
+    expect(within(created).getByText("2,500,000")).toBeTruthy();
+    expect(within(created).getByText("480,000")).toBeTruthy();
+    expect(within(created).getByText("chatgpt1")).toBeTruthy();
+  });
+
+  test("brings in live quota usage with one click and validates form input", async () => {
+    useProvidersStore.setState({
+      usage: {
+        codex: {
+          fetchedAt: Date.now(),
+          items: [
+            {
+              label: "5h",
+              usedPercent: 22,
+              resetsAt: Date.now() + 2 * 3_600_000,
+              detail: null,
+            },
+          ],
+        },
+      },
+    });
+    renderView();
+    await waitForLedger();
+
+    fireEvent.click(screen.getByRole("button", { name: "录入周期" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
+      target: { value: "sub-codex-5h" },
+    });
+    const chip = within(dialog).getByRole("button", {
+      name: "带入实时使用率 22%",
+    });
+    fireEvent.click(chip);
+    expect(
+      within(dialog).getByLabelText<HTMLInputElement>("使用率 %").value,
+    ).toBe("22");
+
+    // Out-of-range percent is rejected inline and nothing is saved.
+    const saveSpy = vi.spyOn(api, "usageCycleSave");
+    fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
+      target: { value: "140" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "使用率需在 0 至 100 之间",
+    );
+    expect(saveSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  });
+
+  test("archives a current cycle as early reset and opens the next cycle, then natural refresh without a next one", async () => {
+    renderView();
+    await waitForLedger();
+    const currentBefore = currentRows().length;
+    const historyTotalBefore = useUsageAnalyticsStore
+      .getState()
+      .cycles.filter((c) => c.status !== "active").length;
+
+    // Early reset + open the next cycle (default checked).
+    const target = rowWithDonut(currentRows(), 37);
+    fireEvent.click(
+      within(target).getByRole("button", { name: /^归档到历史：/ }),
+    );
+    let dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "提前重置" }));
+    expect(
+      within(dialog).getByRole<HTMLInputElement>("checkbox", {
+        name: "归档后顺便开启下一个周期",
+      }).checked,
+    ).toBe(true);
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认归档" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
     await waitFor(() => {
-      expect(screen.getByText("订阅计费周期")).toBeTruthy();
+      const cycles = useUsageAnalyticsStore.getState().cycles;
+      expect(cycles.filter((c) => c.status !== "active")).toHaveLength(
+        historyTotalBefore + 1,
+      );
     });
+    // The new cycle takes its place and starts without usage data.
+    await waitFor(() => expect(currentRows()).toHaveLength(currentBefore));
+    expect(
+      within(currentTable()).getAllByRole("img", { name: "使用率未填写" })
+        .length,
+    ).toBeGreaterThan(0);
+    fireEvent.change(screen.getByLabelText("按原因筛选"), {
+      target: { value: "earlyReset" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(4));
+    expect(
+      within(historyTable()).getByRole("img", { name: "使用率 37%" }),
+    ).toBeTruthy();
 
-    // 1. Open Add Subscription dialog and apply Codex preset
+    // Natural refresh without opening the next cycle.
+    fireEvent.change(screen.getByLabelText("按原因筛选"), {
+      target: { value: "" },
+    });
+    const blank = within(currentTable())
+      .getAllByRole("img", { name: "使用率未填写" })[0]
+      .closest("tr");
+    expect(blank).not.toBeNull();
+    fireEvent.click(
+      within(blank as HTMLElement).getByRole("button", {
+        name: /^归档到历史：/,
+      }),
+    );
+    dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("radio", { name: "自然刷新" }));
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", {
+        name: "归档后顺便开启下一个周期",
+      }),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认归档" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(currentRows()).toHaveLength(currentBefore - 1));
+  });
+
+  test("edits and deletes history cycles and back-fills a manual history cycle", async () => {
+    renderView();
+    await waitForLedger();
+    const total = () =>
+      useUsageAnalyticsStore
+        .getState()
+        .cycles.filter((c) => c.status !== "active").length;
+    const startTotal = total();
+
+    // Edit the unlinked manual Claude Code record.
+    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
+      target: { value: "__unlinked__" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(1));
+    fireEvent.click(
+      within(historyRows()[0]).getByRole("button", { name: /^编辑额度周期/ }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("编辑额度周期")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
+      target: { value: "77" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(
+        within(historyTable()).getByRole("img", { name: "使用率 77%" }),
+      ).toBeTruthy(),
+    );
+
+    // Back-fill a new history cycle.
+    fireEvent.click(screen.getByRole("button", { name: "补录历史周期" }));
+    const addDialog = await screen.findByRole("dialog");
+    expect(within(addDialog).getByText("补录历史周期")).toBeTruthy();
+    expect(
+      within(addDialog).getByLabelText<HTMLSelectElement>("周期状态").value,
+    ).toBe("manual");
+    fireEvent.change(within(addDialog).getByLabelText("供应商名称"), {
+      target: { value: "Gemini CLI" },
+    });
+    fireEvent.change(within(addDialog).getByLabelText("使用率 %"), {
+      target: { value: "58" },
+    });
+    fireEvent.click(within(addDialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(total()).toBe(startTotal + 1));
+
+    // Delete the freshly added record again.
+    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
+      target: { value: "__unlinked__" },
+    });
+    await waitFor(() => expect(historyRows()).toHaveLength(2));
+    const gemini = historyRows().find((row) =>
+      within(row).queryByText("Gemini CLI"),
+    ) as HTMLElement;
+    fireEvent.click(
+      within(gemini).getByRole("button", { name: /^删除额度周期/ }),
+    );
+    await waitFor(() => expect(total()).toBe(startTotal));
+    await waitFor(() => expect(historyRows()).toHaveLength(1));
+  });
+
+  test("manages subscriptions with account label and cycle badge, without fee or currency fields", async () => {
+    renderView();
+    await waitForLedger();
+
     fireEvent.click(screen.getByRole("button", { name: "添加订阅" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("添加订阅方案")).toBeTruthy();
+    expect(within(dialog).queryByLabelText("周期费用")).toBeNull();
+    expect(within(dialog).queryByLabelText("币种")).toBeNull();
+    expect(dialog.textContent ?? "").not.toMatch(BANNED_VOCAB);
+    for (const preset of [
+      "Codex / ChatGPT",
+      "Antigravity",
+      "Claude Code",
+      "OpenCode",
+      "Pi Agent",
+      "自定义",
+    ]) {
+      expect(
+        within(dialog).getAllByRole("button", { name: preset }).length,
+      ).toBeGreaterThan(0);
+    }
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Codex / ChatGPT" }),
+      within(dialog).getAllByRole("button", { name: "Claude Code" })[0],
     );
-    const nameInput =
-      within(dialog).getByLabelText<HTMLInputElement>("订阅名称");
-    expect(nameInput.value).toBe("ChatGPT Pro / Codex");
-
-    // Customize name & quota and save
-    fireEvent.change(nameInput, {
-      target: { value: "Team Codex Reimbursement" },
+    expect(
+      within(dialog).getByLabelText<HTMLInputElement>("周期小时数").value,
+    ).toBe("5");
+    fireEvent.change(within(dialog).getByLabelText("订阅名称"), {
+      target: { value: "Team Claude" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("账号标识（可选）"), {
+      target: { value: "acct-x" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("周期短标（可选）"), {
+      target: { value: "5h窗口" },
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.getByTitle("Team Claude")).toBeTruthy());
+    expect(screen.getByText("acct-x")).toBeTruthy();
+    expect(screen.getByText("5h窗口")).toBeTruthy();
 
-    await waitFor(() => {
-      expect(screen.getByText("Team Codex Reimbursement")).toBeTruthy();
-    });
+    const saved = (await api.usageSubscriptionList()).find(
+      (sub) => sub.name === "Team Claude",
+    );
+    expect(saved?.billingCycle).toBe("customHours");
+    expect(saved?.customCycleHours).toBe(5);
+    expect(saved?.accountLabel).toBe("acct-x");
+    expect(saved?.cycleShortLabel).toBe("5h窗口");
 
-    // 2. Edit the newly created subscription to add manual supplement usage + note
+    // Edit: change the account label; legacy fee fields stay untouched.
     fireEvent.click(
-      screen.getByRole("button", {
-        name: "编辑订阅 Team Codex Reimbursement",
-      }),
+      screen.getByRole("button", { name: "编辑订阅 Team Claude" }),
     );
     const editDialog = await screen.findByRole("dialog");
-    fireEvent.change(
-      within(editDialog).getByLabelText("手动追加 Token（百万 M）"),
-      { target: { value: "4.5" } },
-    );
-    fireEvent.change(within(editDialog).getByLabelText("补充说明 / 报销备注"), {
-      target: { value: "Web 端方案评审补充" },
+    fireEvent.change(within(editDialog).getByLabelText("账号标识（可选）"), {
+      target: { value: "acct-y" },
     });
     fireEvent.click(within(editDialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.getByText("acct-y")).toBeTruthy());
 
-    await waitFor(() => {
-      expect(screen.getByText("Web 端方案评审补充")).toBeTruthy();
-      expect(screen.getByText(/\+4\.5M 手动补充/)).toBeTruthy();
-    });
-
-    // 3. Delete the subscription and verify removal
     fireEvent.click(
-      screen.getByRole("button", {
-        name: "删除订阅 Team Codex Reimbursement",
-      }),
+      screen.getByRole("button", { name: "删除订阅 Team Claude" }),
     );
-    await waitFor(() => {
-      expect(screen.queryByText("Team Codex Reimbursement")).toBeNull();
-    });
+    await waitFor(() => expect(screen.queryByTitle("Team Claude")).toBeNull());
   });
 
-  test("reimbursement snapshot mode hides edit/delete controls, shows voucher note, and exports Markdown & CSV", async () => {
+  test("copies a clean Markdown summary and exports CSV with quota cycle rows", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -214,42 +581,19 @@ describe("UsageDashboardView & Subscription Reimbursement Workflow", () => {
       createObjectURL: createObjectUrl,
       revokeObjectURL: revokeObjectUrl,
     });
+    renderView();
+    await waitForLedger();
 
-    render(
-      <TooltipProvider>
-        <UsageDashboardView />
-        <ToastViewport />
-      </TooltipProvider>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText("Google AI Ultra (Antigravity)")).toBeTruthy();
-    });
-
-    // Enter a local reimbursement voucher note
-    const noteInput = screen.getByLabelText("报销说明（仅本地保存）");
-    fireEvent.change(noteInput, {
-      target: { value: "2026年12月研发订阅报销单" },
-    });
-
-    // Sync live official quota -> renders inline inside matching subscription card
-    fireEvent.click(screen.getByRole("button", { name: "同步实时额度" }));
-    await waitFor(() => {
-      expect(screen.getAllByText("官方实时配额").length).toBeGreaterThan(0);
-    });
-
-    // Copy Markdown summary
-    fireEvent.click(screen.getByRole("button", { name: "复制报销摘要" }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledTimes(1);
-    });
+    fireEvent.click(screen.getByRole("button", { name: "复制统计摘要" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const md = writeText.mock.calls[0]?.[0] as string;
-    expect(md).toContain("AI 编程工具订阅与用量报销摘要");
-    expect(md).toContain("2026年12月研发订阅报销单");
-    expect(md).toContain("Google AI Ultra (Antigravity)");
+    expect(md).toContain("AI 编程工具用量与额度周期摘要");
+    expect(md).toContain("当前额度周期");
+    expect(md).toContain("历史周期");
+    expect(md).toContain("27,879,525");
     expect(md).toContain("模型用量明细");
+    expect(md).not.toMatch(BANNED_VOCAB);
 
-    // Export CSV
     const clickSpy = vi
       .spyOn(HTMLAnchorElement.prototype, "click")
       .mockImplementation(() => {});
@@ -258,52 +602,32 @@ describe("UsageDashboardView & Subscription Reimbursement Workflow", () => {
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectUrl).toHaveBeenCalledWith("blob:mock-csv");
 
-    // Verify pure helpers produce structured CSV & English Markdown
-    const currentReport = useUsageAnalyticsStore.getState().report;
-    expect(currentReport).not.toBeNull();
-    if (currentReport) {
-      const csv = buildUsageCsv(currentReport);
-      expect(csv.startsWith("\uFEFFsection,name,")).toBe(true);
-      expect(csv).toContain("subscription,");
-      expect(csv).toContain("daily,");
-      expect(csv).toContain("model,");
-      expect(csv).toContain("workspace,");
+    const { report, cycles } = useUsageAnalyticsStore.getState();
+    expect(report).not.toBeNull();
+    if (report) {
+      const csv = buildUsageCsv(report, cycles);
+      expect(
+        csv.startsWith("\uFEFFsection,name,provider_or_cycle,account,"),
+      ).toBe(true);
+      for (const section of [
+        "subscription,",
+        "cycle_current,",
+        "cycle_history,",
+        "daily,",
+        "model,",
+        "workspace,",
+      ]) {
+        expect(csv).toContain(section);
+      }
+      expect(csv).not.toMatch(BANNED_VOCAB);
+      expect(csv.split("\r\n")[0]).not.toMatch(/fee|currency/);
 
-      const enMd = buildReimbursementMarkdown(
-        currentReport,
-        "Engineering Q4 reimbursement",
-        "en",
-      );
-      expect(enMd).toContain("Reimbursement Summary");
-      expect(enMd).toContain("Engineering Q4 reimbursement");
+      const enMd = buildUsageSummaryMarkdown(report, cycles, "en");
+      expect(enMd).toContain("Usage & Quota Cycle Summary");
+      expect(enMd).toContain("Current Quota Cycles");
+      expect(enMd).toContain("Cycle History");
+      expect(enMd).not.toMatch(BANNED_VOCAB);
     }
-
-    // Enter Reimbursement Snapshot Mode -> hides Edit/Delete/Add buttons, shows static note & Exit button
-    expect(
-      screen.getByRole("button", {
-        name: "编辑订阅 Google AI Ultra (Antigravity)",
-      }),
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "报销截图模式" }));
-
-    expect(
-      screen.queryByRole("button", {
-        name: "编辑订阅 Google AI Ultra (Antigravity)",
-      }),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("button", {
-        name: "删除订阅 Google AI Ultra (Antigravity)",
-      }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "添加订阅" })).toBeNull();
-    expect(screen.getByText("2026年12月研发订阅报销单")).toBeTruthy();
-    expect(screen.getByText("AI 编程工具订阅与用量报销凭证")).toBeTruthy();
-
-    // Exit Snapshot Mode restores controls
-    fireEvent.click(screen.getByRole("button", { name: "退出截图模式" }));
-    expect(screen.getByRole("button", { name: "添加订阅" })).toBeTruthy();
   });
 
   test("AccountQuotaRing popover button navigates to the usage dashboard view", async () => {

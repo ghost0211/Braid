@@ -122,5 +122,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         usage::usage_subscription_list,
         usage::usage_subscription_save,
         usage::usage_subscription_delete,
+        usage::usage_cycle_list,
+        usage::usage_cycle_save,
+        usage::usage_cycle_delete,
+        usage::usage_cycle_estimate_tokens,
     ])
 }

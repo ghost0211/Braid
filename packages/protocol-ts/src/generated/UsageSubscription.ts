@@ -2,6 +2,18 @@
 import type { SubscriptionBillingCycle } from "./SubscriptionBillingCycle.js";
 
 /**
- * User-defined subscription plan tracked for billing-cycle usage and reimbursement.
+ * User-defined subscription plan tracked for billing-cycle usage and quota cycles.
  */
-export type UsageSubscription = { id: string, name: string, providers: Array<string>, includeRemote: boolean, modelPatterns: Array<string>, billingCycle: SubscriptionBillingCycle, cycleAnchorDay: number, customCycleDays?: number | null, cycleAnchorDate?: string | null, feeAmount?: number | null, currency: string, tokenQuota?: number | null, turnQuota?: number | null, manualUsedPercent?: number | null, manualUsedTokens?: number | null, manualNote?: string | null, manualUpdatedAt?: number | null, enabled: boolean, };
+export type UsageSubscription = { id: string, name: string, providers: Array<string>, includeRemote: boolean, modelPatterns: Array<string>, billingCycle: SubscriptionBillingCycle, cycleAnchorDay: number, customCycleDays?: number | null, cycleAnchorDate?: string | null, feeAmount?: number | null, currency: string, tokenQuota?: number | null, turnQuota?: number | null, manualUsedPercent?: number | null, manualUsedTokens?: number | null, manualNote?: string | null, manualUpdatedAt?: number | null, enabled: boolean, 
+/**
+ * Optional account identifier such as `chatgpt1` (v1.26).
+ */
+accountLabel?: string | null, 
+/**
+ * Optional short cycle badge such as `5h`, `周`, `月` (v1.26).
+ */
+cycleShortLabel?: string | null, 
+/**
+ * Hours per cycle when `billing_cycle == CustomHours` (v1.26).
+ */
+customCycleHours?: number | null, };

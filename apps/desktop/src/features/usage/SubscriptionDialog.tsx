@@ -19,6 +19,7 @@ import { useProvidersStore } from "../../stores/providers";
 export type SubscriptionPresetKey =
   | "agy"
   | "codex"
+  | "claude"
   | "opencode"
   | "pi"
   | "custom";
@@ -27,9 +28,8 @@ interface SubscriptionPresetSpec {
   key: SubscriptionPresetKey;
   name: string;
   providers: string[];
-  feeAmount: string;
-  currency: string;
   billingCycle: SubscriptionBillingCycle;
+  customHours?: string;
   cycleAnchorDay: string;
   tokenQuotaM: string;
   modelPatterns: string;
@@ -40,8 +40,6 @@ const PRESETS: readonly SubscriptionPresetSpec[] = [
     key: "agy",
     name: "Google AI Ultra (Antigravity)",
     providers: ["agy"],
-    feeAmount: "249.99",
-    currency: "USD",
     billingCycle: "monthly",
     cycleAnchorDay: "1",
     tokenQuotaM: "80",
@@ -51,19 +49,25 @@ const PRESETS: readonly SubscriptionPresetSpec[] = [
     key: "codex",
     name: "ChatGPT Pro / Codex",
     providers: ["codex"],
-    feeAmount: "200",
-    currency: "USD",
-    billingCycle: "monthly",
-    cycleAnchorDay: "15",
+    billingCycle: "weekly",
+    cycleAnchorDay: "1",
     tokenQuotaM: "50",
     modelPatterns: "gpt-5",
+  },
+  {
+    key: "claude",
+    name: "Claude Code",
+    providers: ["claude"],
+    billingCycle: "customHours",
+    customHours: "5",
+    cycleAnchorDay: "1",
+    tokenQuotaM: "",
+    modelPatterns: "",
   },
   {
     key: "opencode",
     name: "OpenCode Coding Plan",
     providers: ["opencode"],
-    feeAmount: "200",
-    currency: "CNY",
     billingCycle: "monthly",
     cycleAnchorDay: "1",
     tokenQuotaM: "",
@@ -73,8 +77,6 @@ const PRESETS: readonly SubscriptionPresetSpec[] = [
     key: "pi",
     name: "Pi Agent / API Plan",
     providers: ["pi"],
-    feeAmount: "100",
-    currency: "USD",
     billingCycle: "monthly",
     cycleAnchorDay: "1",
     tokenQuotaM: "",
@@ -84,15 +86,12 @@ const PRESETS: readonly SubscriptionPresetSpec[] = [
     key: "custom",
     name: "",
     providers: [],
-    feeAmount: "",
-    currency: "USD",
     billingCycle: "monthly",
     cycleAnchorDay: "1",
     tokenQuotaM: "",
     modelPatterns: "",
   },
 ];
-
 const CORE_PROVIDERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "agy", label: "Antigravity (agy)" },
   { id: "codex", label: "Codex" },
@@ -100,14 +99,6 @@ const CORE_PROVIDERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "opencode", label: "OpenCode" },
   { id: "pi", label: "Pi Agent" },
 ];
-
-const CURRENCY_OPTIONS = [
-  { value: "USD", label: "USD ($)" },
-  { value: "CNY", label: "CNY (¥)" },
-  { value: "EUR", label: "EUR (€)" },
-  { value: "GBP", label: "GBP (£)" },
-  { value: "JPY", label: "JPY (¥)" },
-] as const;
 
 function parseOptionalNumber(raw: string): number | null {
   const trimmed = raw.trim();
@@ -146,12 +137,13 @@ export function SubscriptionDialog({
   const detectedProviders = useProvidersStore((state) => state.providers);
 
   const [name, setName] = useState("");
-  const [feeAmount, setFeeAmount] = useState("");
-  const [currency, setCurrency] = useState("USD");
+  const [accountLabel, setAccountLabel] = useState("");
+  const [cycleShortLabel, setCycleShortLabel] = useState("");
   const [billingCycle, setBillingCycle] =
     useState<SubscriptionBillingCycle>("monthly");
   const [cycleAnchorDay, setCycleAnchorDay] = useState("1");
   const [customCycleDays, setCustomCycleDays] = useState("30");
+  const [customCycleHours, setCustomCycleHours] = useState("5");
   const [cycleAnchorDate, setCycleAnchorDate] = useState("");
   const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
   const [includeRemote, setIncludeRemote] = useState(true);
@@ -187,11 +179,10 @@ export function SubscriptionDialog({
     const spec = PRESETS.find((item) => item.key === key) ?? PRESETS[4];
     setName(spec.name);
     setSelectedProviders([...spec.providers]);
-    setFeeAmount(spec.feeAmount);
-    setCurrency(spec.currency);
     setBillingCycle(spec.billingCycle);
     setCycleAnchorDay(spec.cycleAnchorDay);
     setCustomCycleDays("30");
+    setCustomCycleHours(spec.customHours ?? "5");
     setCycleAnchorDate("");
     setTokenQuotaM(spec.tokenQuotaM);
     setTurnQuota("");
@@ -205,15 +196,12 @@ export function SubscriptionDialog({
     setFormError(null);
     if (editing) {
       setName(editing.name);
-      setFeeAmount(
-        editing.feeAmount !== null && editing.feeAmount !== undefined
-          ? String(editing.feeAmount)
-          : "",
-      );
-      setCurrency(editing.currency || "USD");
+      setAccountLabel(editing.accountLabel ?? "");
+      setCycleShortLabel(editing.cycleShortLabel ?? "");
       setBillingCycle(editing.billingCycle);
       setCycleAnchorDay(String(editing.cycleAnchorDay || 1));
       setCustomCycleDays(String(editing.customCycleDays ?? 30));
+      setCustomCycleHours(String(editing.customCycleHours ?? 5));
       setCycleAnchorDate(editing.cycleAnchorDate ?? "");
       setSelectedProviders([...editing.providers]);
       setIncludeRemote(editing.includeRemote);
@@ -241,11 +229,12 @@ export function SubscriptionDialog({
         PRESETS.find((item) => item.key === initialPreset) ?? PRESETS[4];
       setName(spec.name);
       setSelectedProviders([...spec.providers]);
-      setFeeAmount(spec.feeAmount);
-      setCurrency(spec.currency);
+      setAccountLabel("");
+      setCycleShortLabel("");
       setBillingCycle(spec.billingCycle);
       setCycleAnchorDay(spec.cycleAnchorDay);
       setCustomCycleDays("30");
+      setCustomCycleHours(spec.customHours ?? "5");
       setCycleAnchorDate("");
       setIncludeRemote(true);
       setModelPatterns(spec.modelPatterns);
@@ -258,11 +247,12 @@ export function SubscriptionDialog({
     } else {
       setName("");
       setSelectedProviders([]);
-      setFeeAmount("");
-      setCurrency("USD");
+      setAccountLabel("");
+      setCycleShortLabel("");
       setBillingCycle("monthly");
       setCycleAnchorDay("1");
       setCustomCycleDays("30");
+      setCustomCycleHours("5");
       setCycleAnchorDate("");
       setIncludeRemote(true);
       setModelPatterns("");
@@ -284,6 +274,10 @@ export function SubscriptionDialog({
       {
         value: "customDays",
         label: t("usage.dashboard.dialog.customDays"),
+      },
+      {
+        value: "customHours",
+        label: t("usage.dashboard.dialog.customHoursOption"),
       },
     ],
     [t],
@@ -318,7 +312,6 @@ export function SubscriptionDialog({
       return;
     }
 
-    const parsedFee = parseOptionalNumber(feeAmount);
     const parsedTokenM = parseOptionalNumber(tokenQuotaM);
     const parsedTurnQuota = parseOptionalNumber(turnQuota);
     const parsedManualPct = parseOptionalNumber(manualUsedPercent);
@@ -328,6 +321,14 @@ export function SubscriptionDialog({
       1,
       Math.trunc(Number(customCycleDays) || 30),
     );
+    const parsedCustomHours = Math.trunc(Number(customCycleHours) || 0);
+    if (
+      billingCycle === "customHours" &&
+      (parsedCustomHours < 1 || parsedCustomHours > 8784)
+    ) {
+      setFormError(t("usage.dashboard.dialog.validationHours"));
+      return;
+    }
     const trimmedManualNote = manualNote.trim();
     const hasManualInput =
       parsedManualPct !== null ||
@@ -350,8 +351,9 @@ export function SubscriptionDialog({
           : Math.max(1, Math.min(31, parsedAnchorDay)),
       customCycleDays: billingCycle === "customDays" ? parsedCustomDays : null,
       cycleAnchorDate: cycleAnchorDate.trim() || null,
-      feeAmount: parsedFee !== null ? Math.max(0, parsedFee) : null,
-      currency: currency.trim().toUpperCase() || "USD",
+      // Legacy WP-82 fields stay untouched so existing stored plans round-trip unchanged.
+      feeAmount: editing?.feeAmount ?? null,
+      currency: editing?.currency ?? "USD",
       tokenQuota:
         parsedTokenM !== null && parsedTokenM > 0
           ? Math.round(parsedTokenM * 1_000_000)
@@ -373,6 +375,10 @@ export function SubscriptionDialog({
         ? Date.now()
         : (editing?.manualUpdatedAt ?? null),
       enabled,
+      accountLabel: accountLabel.trim() || null,
+      cycleShortLabel: cycleShortLabel.trim() || null,
+      customCycleHours:
+        billingCycle === "customHours" ? parsedCustomHours : null,
     };
 
     try {
@@ -450,33 +456,39 @@ export function SubscriptionDialog({
 
           <div className="usage-sub-grid-2">
             <div className="usage-sub-field">
-              <label htmlFor="usage-sub-fee" className="usage-sub-field-label">
-                {t("usage.dashboard.dialog.fee")}
+              <label
+                htmlFor="usage-sub-account"
+                className="usage-sub-field-label"
+              >
+                {t("usage.dashboard.dialog.accountLabel")}
               </label>
               <Input
-                id="usage-sub-fee"
-                type="number"
-                min="0"
-                step="0.01"
-                value={feeAmount}
-                placeholder="20.00"
-                onChange={(event) => setFeeAmount(event.target.value)}
+                id="usage-sub-account"
+                value={accountLabel}
+                placeholder={t(
+                  "usage.dashboard.dialog.accountLabelPlaceholder",
+                )}
+                onChange={(event) => setAccountLabel(event.target.value)}
               />
             </div>
 
             <div className="usage-sub-field">
-              <span className="usage-sub-field-label">
-                {t("usage.dashboard.dialog.currency")}
-              </span>
-              <Select
-                label={t("usage.dashboard.dialog.currency")}
-                value={currency}
-                options={CURRENCY_OPTIONS}
-                onValueChange={setCurrency}
+              <label
+                htmlFor="usage-sub-short-label"
+                className="usage-sub-field-label"
+              >
+                {t("usage.dashboard.dialog.cycleShortLabel")}
+              </label>
+              <Input
+                id="usage-sub-short-label"
+                value={cycleShortLabel}
+                placeholder={t(
+                  "usage.dashboard.dialog.cycleShortLabelPlaceholder",
+                )}
+                onChange={(event) => setCycleShortLabel(event.target.value)}
               />
             </div>
           </div>
-
           <div className="usage-sub-grid-2">
             <div className="usage-sub-field">
               <span className="usage-sub-field-label">
@@ -510,6 +522,23 @@ export function SubscriptionDialog({
                   }
                   options={weekdayOptions}
                   onValueChange={setCycleAnchorDay}
+                />
+              </div>
+            ) : billingCycle === "customHours" ? (
+              <div className="usage-sub-field">
+                <label
+                  htmlFor="usage-sub-custom-hours"
+                  className="usage-sub-field-label"
+                >
+                  {t("usage.dashboard.dialog.customHours")}
+                </label>
+                <Input
+                  id="usage-sub-custom-hours"
+                  type="number"
+                  min="1"
+                  max="8784"
+                  value={customCycleHours}
+                  onChange={(event) => setCustomCycleHours(event.target.value)}
                 />
               </div>
             ) : billingCycle === "customDays" ? (
@@ -551,7 +580,8 @@ export function SubscriptionDialog({
 
           {(billingCycle === "quarterly" ||
             billingCycle === "yearly" ||
-            billingCycle === "customDays") && (
+            billingCycle === "customDays" ||
+            billingCycle === "customHours") && (
             <div className="usage-sub-field">
               <label
                 htmlFor="usage-sub-anchor-date"

@@ -301,3 +301,24 @@
   - `gateway_device_revoke(deviceId?: string | null) -> number`（TS：`gatewayDeviceRevoke`）
   - `workspace_refresh_git(workspaceId: WorkspaceId) -> Workspace`（TS：`workspaceRefreshGit`）
 - **影响的工作包**：WP-88、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-server`（补齐 `/api/v1/questions/*` 与标准 QR SVG）、`braid-store`、`braid-core`、Tauri 桌面宿主与前端 `lib/ipc`、`stores`、`features/{settings,composer}` 及 i18n。均为向后兼容追加，与 Android 客户端 WP-89 零文件冲突。
+
+## v1.26 · 2026-12-11 · WP-92（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加订阅额度周期台账（Usage Quota Cycles）DTO 与 4 个 IPC 命令，并为 `UsageSubscription` 末尾追加 3 个可选字段与 `CustomHours` 周期枚举变体；零 SQLite 表结构迁移（周期记录持久化在既有 `settings` 表独立 key `"usage_cycle_records"`），零新增 Cargo / npm 依赖。
+
+- **动机**：用量统计页去报销化，回归纯净的「用量统计与额度周期」；支持按订阅与账号录入每个额度周期（如 5h / 周 / 月）的使用率百分比、总 Tokens 与额度成本 Tokens，并区分当前周期与历史周期（自然刷新 / 提前重置 / 订阅结束 / 手动归档）。
+- **追加枚举变体**：`SubscriptionBillingCycle::CustomHours`（`"customHours"`，用于 5 小时 / 24 小时等高频额度窗口）。
+- **追加字段（`UsageSubscription`，均为 `?: T | null`，存量 JSON 缺失时反序列化为 `None`，既有字段 `feeAmount` / `currency` / `manual*` 全部保留）**：
+  - `accountLabel?: string | null`：账号标识（如 `chatgpt1`）。
+  - `cycleShortLabel?: string | null`：周期短标（如 `5h`、`周`、`月`）。
+  - `customCycleHours?: number | null`：`billingCycle == customHours` 时的小时数（1–8784）。
+- **新增领域类型**：
+  - `UsageCycleStatus`（`"active" | "naturalRefresh" | "earlyReset" | "subscriptionEnded" | "manual"`，缺省 `active`）
+  - `UsageCycleRecord { id, subscriptionId?, providerLabel, accountLabel?, cycleLabel, periodStartMs, periodEndMs, usedPercent?, tokensTotal, tokensEffective?, tokensInput?, tokensCached?, tokensOutput?, status, endedAtMs?, note?, createdAt, updatedAt }`
+  - `UsageCycleTokenEstimateQuery { subscriptionId, fromMs, toMs, includeExternalLogs }`（`includeExternalLogs` 缺省 `true`）
+- **新增 IPC Commands**：
+  - `usage_cycle_list(subscriptionId?: string | null) -> UsageCycleRecord[]`（TS：`usageCycleList`）
+  - `usage_cycle_save(record: UsageCycleRecord) -> UsageCycleRecord`（TS：`usageCycleSave`）
+  - `usage_cycle_delete(id: string) -> ()`（TS：`usageCycleDelete`）
+  - `usage_cycle_estimate_tokens(query: UsageCycleTokenEstimateQuery) -> UsageTotals`（TS：`usageCycleEstimateTokens`）
+- **影响的工作包**：WP-82、WP-92、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `features/usage`。均为向后兼容追加。

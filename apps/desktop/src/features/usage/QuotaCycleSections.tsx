@@ -1,0 +1,706 @@
+import type {
+  ProviderUsage,
+  UsageCycleRecord,
+  UsageCycleStatus,
+  UsageSubscription,
+} from "@braid/protocol-ts";
+import {
+  Archive,
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Button,
+  Chip,
+  Dialog,
+  EmptyState,
+  IconButton,
+  ProviderDot,
+} from "../../components/ui";
+import { formatNumber, useI18n } from "../../i18n";
+import { QuotaUsageDonut } from "./QuotaUsageDonut";
+import {
+  formatCycleDateTime,
+  formatResetCountdown,
+  formatTokensFull,
+  PAGE_SIZE_OPTIONS,
+  paginate,
+} from "./quota-cycle-utils";
+import {
+  cycleShortLabel,
+  formatCycleLabel,
+  pickLiveQuotaItem,
+} from "./usage-shared";
+
+const ARCHIVE_CHOICES = [
+  "naturalRefresh",
+  "earlyReset",
+  "subscriptionEnded",
+] as const satisfies readonly UsageCycleStatus[];
+
+const REASON_FILTERS = [
+  "naturalRefresh",
+  "earlyReset",
+  "subscriptionEnded",
+  "manual",
+] as const satisfies readonly UsageCycleStatus[];
+
+/** Provider id used for the colour dot of a record (via linked subscription). */
+function providerIdForRecord(
+  record: UsageCycleRecord,
+  subscriptions: readonly UsageSubscription[],
+): string {
+  const sub = subscriptions.find((item) => item.id === record.subscriptionId);
+  if (sub?.providers[0]) return sub.providers[0];
+  const label = record.providerLabel.toLowerCase();
+  if (label.includes("codex") || label.includes("chatgpt")) return "codex";
+  if (label.includes("antigravity") || label.includes("agy")) return "agy";
+  if (label.includes("claude")) return "claude";
+  if (label.includes("opencode")) return "opencode";
+  if (label.includes("pi")) return "pi";
+  return "acp:custom";
+}
+
+function recordDisplayName(record: UsageCycleRecord): string {
+  const parts = [record.providerLabel];
+  if (record.accountLabel) parts.push(record.accountLabel);
+  if (record.cycleLabel) parts.push(record.cycleLabel);
+  return parts.join(" · ");
+}
+
+function ReasonBadge({ status }: { status: UsageCycleStatus }) {
+  const { t } = useI18n();
+  return (
+    <span className="quota-reason-badge" data-reason={status}>
+      {t(`usage.cycle.status.${status}`)}
+    </span>
+  );
+}
+
+function TokensCell({ record }: { record: UsageCycleRecord }) {
+  const { locale, t } = useI18n();
+  const hasBreakdown =
+    record.tokensInput !== null && record.tokensInput !== undefined;
+  const title = hasBreakdown
+    ? t("usage.cycle.tokens.tooltip", {
+        input: formatTokensFull(record.tokensInput ?? 0, locale),
+        cached: formatTokensFull(record.tokensCached ?? 0, locale),
+        output: formatTokensFull(record.tokensOutput ?? 0, locale),
+      })
+    : undefined;
+  return (
+    <td className="usage-num" title={title}>
+      {formatTokensFull(record.tokensTotal, locale)}
+    </td>
+  );
+}
+
+function EffectiveCell({ record }: { record: UsageCycleRecord }) {
+  const { locale } = useI18n();
+  return (
+    <td className="usage-num">
+      {record.tokensEffective === null || record.tokensEffective === undefined
+        ? "—"
+        : formatTokensFull(record.tokensEffective, locale)}
+    </td>
+  );
+}
+
+function CycleIdentityCells({
+  record,
+  subscriptions,
+}: {
+  record: UsageCycleRecord;
+  subscriptions: readonly UsageSubscription[];
+}) {
+  return (
+    <>
+      <td className="quota-cell-provider">
+        <span className="quota-provider-inline">
+          <ProviderDot provider={providerIdForRecord(record, subscriptions)} />
+          <span title={record.providerLabel}>{record.providerLabel}</span>
+        </span>
+      </td>
+      <td className="quota-cell-account">{record.accountLabel || "—"}</td>
+      <td>
+        <Chip className="usage-cycle-chip">{record.cycleLabel || "—"}</Chip>
+      </td>
+      <td className="quota-cell-period">
+        <span>{formatCycleDateTime(record.periodStartMs)}</span>
+        <ArrowRight size={11} aria-hidden="true" />
+        <span>{formatCycleDateTime(record.periodEndMs)}</span>
+      </td>
+    </>
+  );
+}
+
+export interface CurrentCyclesSectionProps {
+  cycles: readonly UsageCycleRecord[];
+  subscriptions: readonly UsageSubscription[];
+  liveUsage: Record<string, ProviderUsage | null>;
+  nowMs: number;
+  onAddCycle: (sub?: UsageSubscription) => void;
+  onAddSubscription: () => void;
+  onEditSubscription: (sub: UsageSubscription) => void;
+  onDeleteSubscription: (sub: UsageSubscription) => void;
+  onEditCycle: (record: UsageCycleRecord) => void;
+  onArchiveCycle: (record: UsageCycleRecord) => void;
+  onDeleteCycle: (record: UsageCycleRecord) => void;
+  onSyncLive: (record: UsageCycleRecord, percent: number) => void;
+}
+
+/** "Current quota cycles" block: subscription chips plus the active-cycle table. */
+export function CurrentCyclesSection({
+  cycles,
+  subscriptions,
+  liveUsage,
+  nowMs,
+  onAddCycle,
+  onAddSubscription,
+  onEditSubscription,
+  onDeleteSubscription,
+  onEditCycle,
+  onArchiveCycle,
+  onDeleteCycle,
+  onSyncLive,
+}: CurrentCyclesSectionProps) {
+  const { locale, t } = useI18n();
+
+  return (
+    <section className="usage-section">
+      <div className="usage-section-head">
+        <div>
+          <h2>{t("usage.cycle.section.current")}</h2>
+          <p>{t("usage.cycle.section.currentHint")}</p>
+        </div>
+      </div>
+
+      <div className="quota-sub-strip">
+        <span className="quota-sub-strip-title">
+          {t("usage.cycle.subs.title")}
+        </span>
+        {subscriptions.length === 0 ? (
+          <span className="quota-sub-strip-empty">
+            {t("usage.cycle.subs.empty")}
+          </span>
+        ) : (
+          subscriptions.map((sub) => (
+            <span
+              key={sub.id}
+              className="quota-sub-chip"
+              data-disabled={!sub.enabled || undefined}
+            >
+              <ProviderDot provider={sub.providers[0] ?? "acp:custom"} />
+              <span className="quota-sub-chip-name" title={sub.name}>
+                {sub.name}
+              </span>
+              {sub.accountLabel && (
+                <span className="quota-sub-chip-account">
+                  {sub.accountLabel}
+                </span>
+              )}
+              <Chip
+                className="usage-cycle-chip"
+                title={formatCycleLabel(sub, locale)}
+              >
+                {cycleShortLabel(sub, locale)}
+              </Chip>
+              {!sub.enabled && (
+                <Chip className="usage-paused-chip">
+                  {t("usage.dashboard.sub.disabledTag")}
+                </Chip>
+              )}
+              <IconButton
+                label={t("usage.dashboard.sub.editAria", { name: sub.name })}
+                onClick={() => onEditSubscription(sub)}
+              >
+                <Pencil size={12} aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={t("usage.dashboard.sub.deleteAria", { name: sub.name })}
+                onClick={() => onDeleteSubscription(sub)}
+              >
+                <Trash2 size={12} aria-hidden="true" />
+              </IconButton>
+            </span>
+          ))
+        )}
+      </div>
+
+      {cycles.length === 0 ? (
+        <div className="usage-sub-empty">
+          <EmptyState title={t("usage.cycle.empty.currentTitle")}>
+            <p>
+              {subscriptions.length > 0
+                ? t("usage.cycle.empty.currentDesc")
+                : t("usage.cycle.empty.noSubscription")}
+            </p>
+            <div className="usage-sub-empty-presets">
+              {subscriptions.length > 0 ? (
+                subscriptions
+                  .filter((sub) => sub.enabled)
+                  .map((sub) => (
+                    <Button key={sub.id} onClick={() => onAddCycle(sub)}>
+                      {t("usage.cycle.action.addFor", { name: sub.name })}
+                    </Button>
+                  ))
+              ) : (
+                <Button onClick={onAddSubscription}>
+                  <Plus size={13} aria-hidden="true" />
+                  <span>{t("usage.dashboard.action.addSubscription")}</span>
+                </Button>
+              )}
+              <Button onClick={() => onAddCycle()}>
+                <Plus size={13} aria-hidden="true" />
+                <span>{t("usage.cycle.action.add")}</span>
+              </Button>
+            </div>
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="usage-panel-card usage-table-scroll">
+          <table
+            className="usage-table quota-table"
+            aria-label={t("usage.cycle.tableAria.current")}
+          >
+            <thead>
+              <tr>
+                <th scope="col">{t("usage.cycle.table.provider")}</th>
+                <th scope="col">{t("usage.cycle.table.account")}</th>
+                <th scope="col">{t("usage.cycle.table.name")}</th>
+                <th scope="col">{t("usage.cycle.table.period")}</th>
+                <th scope="col" className="usage-num">
+                  {t("usage.cycle.table.tokens")}
+                </th>
+                <th scope="col" className="usage-num">
+                  {t("usage.cycle.table.effective")}
+                </th>
+                <th scope="col">{t("usage.cycle.table.usage")}</th>
+                <th scope="col">{t("usage.cycle.table.reset")}</th>
+                <th scope="col" className="quota-col-actions">
+                  {t("usage.cycle.table.actions")}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {cycles.map((record) => {
+                const countdown = formatResetCountdown(
+                  record.periodEndMs,
+                  nowMs,
+                  locale,
+                );
+                const name = recordDisplayName(record);
+                const sub = subscriptions.find(
+                  (item) => item.id === record.subscriptionId,
+                );
+                const live = sub ? pickLiveQuotaItem(sub, liveUsage) : null;
+                const liveDiffers =
+                  live !== null &&
+                  Math.round(live.percent) !==
+                    Math.round(record.usedPercent ?? -1);
+                return (
+                  <tr key={record.id} data-testid="current-cycle-row">
+                    <CycleIdentityCells
+                      record={record}
+                      subscriptions={subscriptions}
+                    />
+                    <TokensCell record={record} />
+                    <EffectiveCell record={record} />
+                    <td>
+                      <QuotaUsageDonut percent={record.usedPercent} />
+                    </td>
+                    <td className="quota-cell-reset">
+                      <span className="quota-reset-main">
+                        {t("usage.cycle.reset.at", {
+                          time: formatCycleDateTime(record.periodEndMs),
+                        })}
+                      </span>
+                      <span
+                        className="quota-reset-sub"
+                        data-expired={countdown.expired || undefined}
+                      >
+                        {countdown.text}
+                      </span>
+                    </td>
+                    <td className="quota-col-actions">
+                      <div className="quota-row-actions">
+                        {liveDiffers && live && (
+                          <IconButton
+                            label={t("usage.cycle.action.syncLive", {
+                              percent: formatNumber(
+                                Math.round(live.percent * 10) / 10,
+                                { maximumFractionDigits: 1 },
+                                locale,
+                              ),
+                              name,
+                            })}
+                            onClick={() => onSyncLive(record, live.percent)}
+                          >
+                            <RefreshCw size={13} aria-hidden="true" />
+                          </IconButton>
+                        )}
+                        <IconButton
+                          label={t("usage.cycle.action.edit", { name })}
+                          onClick={() => onEditCycle(record)}
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton
+                          label={t("usage.cycle.action.archive", { name })}
+                          onClick={() => onArchiveCycle(record)}
+                        >
+                          <Archive size={13} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton
+                          label={t("usage.cycle.action.delete", { name })}
+                          onClick={() => onDeleteCycle(record)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </IconButton>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export interface HistoryCyclesSectionProps {
+  cycles: readonly UsageCycleRecord[];
+  subscriptions: readonly UsageSubscription[];
+  onAddHistory: () => void;
+  onEditCycle: (record: UsageCycleRecord) => void;
+  onDeleteCycle: (record: UsageCycleRecord) => void;
+}
+
+const UNLINKED = "__unlinked__";
+
+/** "Cycle history" block with subscription/reason filters, table, and pagination. */
+export function HistoryCyclesSection({
+  cycles,
+  subscriptions,
+  onAddHistory,
+  onEditCycle,
+  onDeleteCycle,
+}: HistoryCyclesSectionProps) {
+  const { locale, t } = useI18n();
+  const [subFilter, setSubFilter] = useState("");
+  const [reasonFilter, setReasonFilter] = useState("");
+  const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
+  const [page, setPage] = useState(1);
+
+  const filtered = useMemo(
+    () =>
+      cycles.filter((record) => {
+        if (subFilter === UNLINKED) {
+          if (record.subscriptionId) return false;
+        } else if (subFilter && record.subscriptionId !== subFilter) {
+          return false;
+        }
+        if (reasonFilter && record.status !== reasonFilter) return false;
+        return true;
+      }),
+    [cycles, subFilter, reasonFilter],
+  );
+
+  const view = paginate(filtered, page, pageSize);
+
+  useEffect(() => {
+    if (view.page !== page) setPage(view.page);
+  }, [view.page, page]);
+
+  return (
+    <section className="usage-section">
+      <div className="usage-section-head">
+        <div>
+          <h2>{t("usage.cycle.section.history")}</h2>
+          <p>{t("usage.cycle.section.historyHint")}</p>
+        </div>
+        <div className="quota-history-tools">
+          <select
+            className="usage-native-select"
+            aria-label={t("usage.cycle.filter.subscription")}
+            value={subFilter}
+            onChange={(event) => {
+              setSubFilter(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">{t("usage.cycle.filter.allSubscriptions")}</option>
+            {subscriptions.map((sub) => (
+              <option key={sub.id} value={sub.id}>
+                {sub.name}
+              </option>
+            ))}
+            <option value={UNLINKED}>{t("usage.cycle.filter.unlinked")}</option>
+          </select>
+          <select
+            className="usage-native-select"
+            aria-label={t("usage.cycle.filter.reason")}
+            value={reasonFilter}
+            onChange={(event) => {
+              setReasonFilter(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">{t("usage.cycle.filter.allReasons")}</option>
+            {REASON_FILTERS.map((reason) => (
+              <option key={reason} value={reason}>
+                {t(`usage.cycle.status.${reason}`)}
+              </option>
+            ))}
+          </select>
+          <Button onClick={onAddHistory}>
+            <Plus size={13} aria-hidden="true" />
+            <span>{t("usage.cycle.action.addHistory")}</span>
+          </Button>
+        </div>
+      </div>
+
+      <div className="usage-panel-card usage-table-scroll">
+        {filtered.length === 0 ? (
+          <div className="usage-table-empty">
+            {t("usage.cycle.empty.history")}
+          </div>
+        ) : (
+          <table
+            className="usage-table quota-table"
+            aria-label={t("usage.cycle.tableAria.history")}
+          >
+            <thead>
+              <tr>
+                <th scope="col">{t("usage.cycle.table.provider")}</th>
+                <th scope="col">{t("usage.cycle.table.account")}</th>
+                <th scope="col">{t("usage.cycle.table.name")}</th>
+                <th scope="col">{t("usage.cycle.table.period")}</th>
+                <th scope="col" className="usage-num">
+                  {t("usage.cycle.table.tokens")}
+                </th>
+                <th scope="col" className="usage-num">
+                  {t("usage.cycle.table.effective")}
+                </th>
+                <th scope="col">{t("usage.cycle.table.usage")}</th>
+                <th scope="col">{t("usage.cycle.table.endedAt")}</th>
+                <th scope="col">{t("usage.cycle.table.reason")}</th>
+                <th scope="col" className="quota-col-actions">
+                  {t("usage.cycle.table.actions")}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {view.rows.map((record) => {
+                const name = recordDisplayName(record);
+                return (
+                  <tr key={record.id} data-testid="history-cycle-row">
+                    <CycleIdentityCells
+                      record={record}
+                      subscriptions={subscriptions}
+                    />
+                    <TokensCell record={record} />
+                    <EffectiveCell record={record} />
+                    <td>
+                      <QuotaUsageDonut percent={record.usedPercent} />
+                    </td>
+                    <td className="quota-cell-period">
+                      {record.endedAtMs
+                        ? formatCycleDateTime(record.endedAtMs)
+                        : "—"}
+                    </td>
+                    <td>
+                      <ReasonBadge status={record.status} />
+                    </td>
+                    <td className="quota-col-actions">
+                      <div className="quota-row-actions">
+                        <IconButton
+                          label={t("usage.cycle.action.edit", { name })}
+                          onClick={() => onEditCycle(record)}
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton
+                          label={t("usage.cycle.action.delete", { name })}
+                          onClick={() => onDeleteCycle(record)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </IconButton>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+
+        {filtered.length > 0 && (
+          <nav
+            className="quota-pagination"
+            aria-label={t("usage.cycle.section.history")}
+          >
+            <span className="quota-pagination-summary">
+              {t("usage.cycle.page.summary", {
+                page: view.page,
+                pages: view.pages,
+                from: view.from,
+                to: view.to,
+                total: formatNumber(filtered.length, undefined, locale),
+              })}
+            </span>
+            <div className="quota-pagination-controls">
+              <select
+                className="usage-native-select"
+                aria-label={t("usage.cycle.page.size")}
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPage(1);
+                }}
+              >
+                {PAGE_SIZE_OPTIONS.map((size) => (
+                  <option key={size} value={size}>
+                    {t("usage.cycle.page.sizeOption", { count: size })}
+                  </option>
+                ))}
+              </select>
+              <IconButton
+                label={t("usage.cycle.page.first")}
+                disabled={view.page <= 1}
+                onClick={() => setPage(1)}
+              >
+                <ChevronsLeft size={14} aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={t("usage.cycle.page.prev")}
+                disabled={view.page <= 1}
+                onClick={() => setPage(view.page - 1)}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={t("usage.cycle.page.next")}
+                disabled={view.page >= view.pages}
+                onClick={() => setPage(view.page + 1)}
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={t("usage.cycle.page.last")}
+                disabled={view.page >= view.pages}
+                onClick={() => setPage(view.pages)}
+              >
+                <ChevronsRight size={14} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </nav>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export interface ArchiveCycleDialogProps {
+  open: boolean;
+  record: UsageCycleRecord | null;
+  saving?: boolean;
+  onOpenChange: (open: boolean) => void;
+  onConfirm: (
+    reason: Exclude<UsageCycleStatus, "active" | "manual">,
+    openNext: boolean,
+  ) => Promise<void>;
+}
+
+/** Small dialog that asks why a current cycle ended and whether to open the next one. */
+export function ArchiveCycleDialog({
+  open,
+  record,
+  saving = false,
+  onOpenChange,
+  onConfirm,
+}: ArchiveCycleDialogProps) {
+  const { t } = useI18n();
+  const [reason, setReason] =
+    useState<(typeof ARCHIVE_CHOICES)[number]>("naturalRefresh");
+  const [openNext, setOpenNext] = useState(true);
+
+  useEffect(() => {
+    if (!open) return;
+    setReason("naturalRefresh");
+    setOpenNext(true);
+  }, [open]);
+
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Content className="usage-sub-dialog quota-archive-dialog">
+        <div className="usage-sub-dialog-header">
+          <div>
+            <Dialog.Title className="usage-sub-dialog-title">
+              {t("usage.cycle.archive.title")}
+            </Dialog.Title>
+            <Dialog.Description className="usage-sub-dialog-desc">
+              {t("usage.cycle.archive.desc", {
+                name: record ? recordDisplayName(record) : "",
+              })}
+            </Dialog.Description>
+          </div>
+          <IconButton
+            label={t("common.close")}
+            onClick={() => onOpenChange(false)}
+          >
+            <X size={15} aria-hidden="true" />
+          </IconButton>
+        </div>
+        <div className="usage-sub-form">
+          <fieldset className="usage-sub-fieldset quota-archive-reasons">
+            <legend>{t("usage.cycle.archive.reason")}</legend>
+            {ARCHIVE_CHOICES.map((choice) => (
+              <label key={choice} className="quota-archive-choice">
+                <input
+                  type="radio"
+                  name="quota-archive-reason"
+                  value={choice}
+                  checked={reason === choice}
+                  onChange={() => setReason(choice)}
+                />
+                <ReasonBadge status={choice} />
+              </label>
+            ))}
+          </fieldset>
+          <label className="quota-archive-next">
+            <input
+              type="checkbox"
+              checked={openNext}
+              onChange={(event) => setOpenNext(event.target.checked)}
+            />
+            <span>{t("usage.cycle.archive.openNext")}</span>
+          </label>
+          <div className="usage-sub-dialog-footer">
+            <Button onClick={() => onOpenChange(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={saving || !record}
+              onClick={() => void onConfirm(reason, openNext)}
+            >
+              {t("usage.cycle.archive.confirm")}
+            </Button>
+          </div>
+        </div>
+      </Dialog.Content>
+    </Dialog.Root>
+  );
+}
