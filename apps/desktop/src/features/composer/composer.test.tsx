@@ -1423,3 +1423,78 @@ test("FR-CMP-07: PromptEditor supports ArrowUp/ArrowDown history, draft stashing
   fireEvent.keyDown(input, { key: "ArrowUp" });
   expect(input.value).toBe("/");
 }, 20_000);
+
+test("automatically refreshes isGit for non-git workspaces in NewTaskView and unlocks BranchPicker and Worktree", async () => {
+  await useProvidersStore.getState().load();
+  const initialWs = {
+    id: "ws-empty-cloned-later",
+    name: "cloned-later",
+    path: "/home/dev/cloned-later",
+    isGit: false,
+    defaultProvider: null,
+    defaultModel: null,
+    defaultEffort: null,
+    defaultApprovalPolicy: null,
+    defaultUseWorktree: null,
+    sshHostId: null,
+    pinned: false,
+    archived: false,
+    createdAt: Date.now(),
+  };
+
+  useWorkspacesStore.setState({
+    workspaces: [initialWs],
+    activeWorkspaceId: initialWs.id,
+  });
+  useUiStore.getState().openNewTask(initialWs.id);
+
+  let resolveRefresh!: (ws: typeof initialWs) => void;
+  const refreshPromise = new Promise<typeof initialWs>((resolve) => {
+    resolveRefresh = resolve;
+  });
+  const refreshSpy = vi
+    .spyOn(api, "workspaceRefreshGit")
+    .mockReturnValue(refreshPromise);
+  const branchesSpy = vi.spyOn(api, "workspaceGitBranches").mockResolvedValue({
+    current: "main",
+    detachedHead: null,
+    branches: ["main", "feat/wp88"],
+    isDirty: false,
+  });
+
+  try {
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+
+    // Before refresh resolves, BranchPicker and Worktree switch are hidden.
+    expect(screen.queryByRole("switch", { name: "独立 worktree" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /当前分支|基线分支/ }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(refreshSpy).toHaveBeenCalledExactlyOnceWith(initialWs.id),
+    );
+
+    // Once backend reports the directory is now a Git repo, both controls appear automatically.
+    await act(async () => {
+      resolveRefresh({ ...initialWs, isGit: true });
+    });
+
+    expect(
+      await screen.findByRole("switch", { name: "独立 worktree" }),
+    ).toBeTruthy();
+    await waitFor(() => expect(branchesSpy).toHaveBeenCalledWith(initialWs.id));
+    expect(await screen.findByRole("button", { name: /main/ })).toBeTruthy();
+    expect(
+      useWorkspacesStore
+        .getState()
+        .workspaces.find((w) => w.id === initialWs.id)?.isGit,
+    ).toBe(true);
+  } finally {
+    refreshSpy.mockRestore();
+    branchesSpy.mockRestore();
+  }
+});

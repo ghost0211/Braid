@@ -20,6 +20,8 @@ function sortWorkspaces(list: Workspace[]): Workspace[] {
   );
 }
 
+const GIT_REFRESH_COOLDOWN_MS = 10_000;
+
 interface WorkspacesState {
   workspaces: Workspace[];
   activeWorkspaceId: string | null;
@@ -32,12 +34,20 @@ interface WorkspacesState {
     name?: string,
   ) => Promise<Workspace>;
   update: (id: string, patch: WorkspacePatch) => Promise<Workspace>;
+  refreshGit: (
+    id: string,
+    options?: { force?: boolean },
+  ) => Promise<Workspace | null>;
   remove: (id: string) => Promise<void>;
 }
 
 /** Workspaces and the workspace used by the next new-task view. */
 export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
+  const refreshInFlight = new Map<string, Promise<Workspace | null>>();
+  const lastGitRefreshAt = new Map<string, number>();
+
   const register = (workspace: Workspace) => {
+    lastGitRefreshAt.delete(workspace.id);
     set(({ workspaces }) => ({
       workspaces: sortWorkspaces([
         ...workspaces.filter((item) => item.id !== workspace.id),
@@ -51,6 +61,7 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
     workspaces: [],
     activeWorkspaceId: null,
     load: async () => {
+      lastGitRefreshAt.clear();
       const workspaces = sortWorkspaces(await api.workspaceList());
       set(({ activeWorkspaceId }) => ({
         workspaces,
@@ -83,7 +94,51 @@ export const useWorkspacesStore = create<WorkspacesState>((set, get) => {
       }));
       return updated;
     },
+    refreshGit: async (id, options) => {
+      if (isScratchWorkspace(id)) return null;
+      const existing = refreshInFlight.get(id);
+      if (existing) return existing;
+
+      const now = Date.now();
+      const last = lastGitRefreshAt.get(id);
+      if (
+        !options?.force &&
+        last !== undefined &&
+        now - last < GIT_REFRESH_COOLDOWN_MS
+      ) {
+        return get().workspaces.find((ws) => ws.id === id) ?? null;
+      }
+
+      const task = (async (): Promise<Workspace | null> => {
+        try {
+          const updated = await api.workspaceRefreshGit(id);
+          lastGitRefreshAt.set(id, Date.now());
+          set(({ workspaces }) => {
+            const prev = workspaces.find((ws) => ws.id === updated.id);
+            if (!prev) return {};
+            if (prev.isGit === updated.isGit && prev.path === updated.path) {
+              return {};
+            }
+            return {
+              workspaces: sortWorkspaces(
+                workspaces.map((ws) => (ws.id === updated.id ? updated : ws)),
+              ),
+            };
+          });
+          return updated;
+        } catch {
+          lastGitRefreshAt.set(id, Date.now());
+          return null;
+        } finally {
+          refreshInFlight.delete(id);
+        }
+      })();
+      refreshInFlight.set(id, task);
+      return task;
+    },
     remove: async (id) => {
+      lastGitRefreshAt.delete(id);
+      refreshInFlight.delete(id);
       await api.workspaceRemove(id);
       set(({ workspaces, activeWorkspaceId }) => {
         const remaining = workspaces.filter((workspace) => workspace.id !== id);

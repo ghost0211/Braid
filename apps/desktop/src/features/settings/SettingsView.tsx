@@ -6,6 +6,7 @@ import { AdvancedSection } from "./AdvancedSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { GeneralSection } from "./GeneralSection";
 import { ProvidersSection } from "./ProvidersSection";
+import { RemoteGatewaySection } from "./RemoteGatewaySection";
 import {
   exitSettingsView,
   type SettingsCategory,
@@ -124,6 +125,7 @@ export function SettingsView({
           {category === "appearance" && <AppearanceSection />}
           {category === "providers" && <ProvidersSection />}
           {category === "shortcuts" && <ShortcutsSection />}
+          {category === "remote" && <RemoteGatewaySection />}
           {category === "advanced" && <AdvancedSection />}
         </div>
       </div>

@@ -541,6 +541,10 @@ test("navigates across all five settings categories via SettingsNav and supports
   expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
   expect(useUiStore.getState().settingsCategory).toBe("shortcuts");
 
+  fireEvent.click(within(nav).getByRole("button", { name: "远控与移动端" }));
+  expect(screen.getByRole("heading", { name: "远控与移动端" })).toBeTruthy();
+  expect(useUiStore.getState().settingsCategory).toBe("remote");
+
   fireEvent.click(within(nav).getByRole("button", { name: "高级" }));
   expect(screen.getByRole("heading", { name: "高级" })).toBeTruthy();
   expect(useUiStore.getState().settingsCategory).toBe("advanced");
@@ -580,6 +584,18 @@ test("SettingsNav filters categories by keyword, jumps on Enter, and clears clea
   fireEvent.change(search, { target: { value: "Provider" } });
   fireEvent.keyDown(search, { key: "Enter" });
   expect(useUiStore.getState().settingsCategory).toBe("providers");
+
+  // Keyword "Tailscale" and "二维码" match Remote & Mobile gateway settings.
+  fireEvent.change(search, { target: { value: "Tailscale" } });
+  expect(
+    within(nav).getByRole("button", { name: /远控与移动端/ }),
+  ).toBeTruthy();
+  fireEvent.change(search, { target: { value: "二维码" } });
+  expect(
+    within(nav).getByRole("button", { name: /远控与移动端/ }),
+  ).toBeTruthy();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(useUiStore.getState().settingsCategory).toBe("remote");
 
   // Unmatched query shows empty state and clear button restores all categories.
   fireEvent.change(search, { target: { value: "完全不存在的配置项" } });
@@ -624,6 +640,8 @@ test("SettingsView shows compact category switcher when sidebar is hidden and sw
   expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
   fireEvent.click(within(bar).getByRole("button", { name: "快捷键" }));
   expect(screen.getByRole("heading", { name: "快捷键" })).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: "远控与移动端" }));
+  expect(screen.getByRole("heading", { name: "远控与移动端" })).toBeTruthy();
   fireEvent.click(within(bar).getByRole("button", { name: "高级" }));
   expect(screen.getByRole("heading", { name: "高级" })).toBeTruthy();
   fireEvent.click(within(bar).getByRole("button", { name: "通用" }));

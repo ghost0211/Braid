@@ -294,6 +294,7 @@ export const en: Record<MessageKey, string> = {
   "settings.nav.cat.appearance": "Appearance",
   "settings.nav.cat.shortcuts": "Shortcuts",
   "settings.nav.cat.providers": "Providers",
+  "settings.nav.cat.remote": "Remote & Mobile",
   "settings.nav.cat.advanced": "Advanced",
   "settings.nav.entry.defaultAgent": "Default Agent",
   "settings.nav.entry.defaultModel": "Default Model",
@@ -320,6 +321,9 @@ export const en: Record<MessageKey, string> = {
   "settings.nav.entry.launchArgsEnv": "Launch Arguments & Env / Proxy",
   "settings.nav.entry.customAcp": "Custom ACP Agents",
   "settings.nav.entry.sshHosts": "SSH Remote Hosts & Agents",
+  "settings.nav.entry.remoteGateway": "Remote Gateway & Network Bind",
+  "settings.nav.entry.remotePairing": "Mobile QR Pairing",
+  "settings.nav.entry.remoteDevices": "Paired Devices & Revocation",
   "settings.nav.entry.appUpdates": "App Updates",
   "settings.nav.entry.dataDir": "Data Directory",
   "settings.nav.entry.worktreeRoot": "Worktree Root Directory",
@@ -822,6 +826,130 @@ export const en: Record<MessageKey, string> = {
     "Re-check local Agent CLIs, Workspaces, and default preferences.",
   "settings.advanced.openOnboarding": "Open Onboarding",
   "settings.advanced.resetOnboarding": "Reset & Launch",
+
+  // Settings: Remote & Mobile Gateway
+  "settings.remote.title": "Remote & Mobile",
+  "settings.remote.subtitle":
+    "Run the embedded remote gateway on this desktop so the Braid mobile app can monitor progress, approve actions, and continue chats over Tailscale.",
+  "settings.remote.enableLabel": "Enable Remote Gateway",
+  "settings.remote.enableDesc":
+    "Automatically starts listening with Braid; all task data and Agent credentials stay on this machine.",
+  "settings.remote.statusRunning": "Running",
+  "settings.remote.statusStopped": "Stopped",
+  "settings.remote.statusStarting": "Updating…",
+  "settings.remote.refreshStatus": "Refresh",
+  "settings.remote.refreshStatusAria": "Refresh remote gateway status",
+  "settings.remote.pairButton": "Pair New Device (QR)",
+  "settings.remote.pairNeedRunning":
+    "Enable the remote gateway first to generate a pairing QR code",
+  "settings.remote.metricAddress": "Service URL",
+  "settings.remote.metricTailscaleIp": "Tailscale IP",
+  "settings.remote.metricPairedDevices": "Active Paired Devices",
+  "settings.remote.metricActiveWs": "Live Connections",
+  "settings.remote.notDetected": "Not detected",
+  "settings.remote.notListening": "Not listening",
+  "settings.remote.copyUrl": "Copy URL",
+  "settings.remote.copyUrlAria": "Copy remote gateway URL",
+  "settings.remote.copiedUrl": "Copied service URL: {url}",
+  "settings.remote.fallbackTitle":
+    "Tailscale interface not detected — listening on localhost (127.0.0.1) only",
+  "settings.remote.fallbackDesc":
+    "Loopback cannot be reached from a phone. Install and sign into the same Tailscale account on both PC and mobile, then click Refresh or save again to bind your Tailscale address.",
+  "settings.remote.fallbackReason": "Fallback reason: {reason}",
+  "settings.remote.trayTipTitle":
+    "Recommended: Minimize to System Tray on Close",
+  "settings.remote.trayTipDesc":
+    "Closing the main window currently exits Braid and stops remote access. Enable close-to-tray so mobile stays connected in the background.",
+  "settings.remote.enableTrayNow": "Enable Close-to-Tray",
+  "settings.remote.enableTrayDone":
+    "Enabled minimize to system tray on window close",
+  "settings.remote.openGeneralSettings": "Open General Settings",
+  "settings.remote.networkHeading": "Network & Port",
+  "settings.remote.bindModeLabel": "Bind Mode",
+  "settings.remote.bindModeDesc":
+    "Defaults to Tailscale private networking for encrypted access without port forwarding.",
+  "settings.remote.bindMode.tailscale": "Tailscale Interface (Recommended)",
+  "settings.remote.bindMode.tailscaleDesc":
+    "Auto-detects 100.64.0.0/10; safely falls back to 127.0.0.1 if absent",
+  "settings.remote.bindMode.loopback": "Loopback Only (127.0.0.1)",
+  "settings.remote.bindMode.loopbackDesc":
+    "Local machine only, or behind a local reverse proxy / tailscale serve",
+  "settings.remote.bindMode.custom": "Custom IP",
+  "settings.remote.bindMode.customDesc":
+    "Specify an explicit listen IP; non-private or LAN binds require opt-in",
+  "settings.remote.customIpLabel": "Custom Bind IP",
+  "settings.remote.customIpPlaceholder": "e.g. 100.88.12.34 or 192.168.1.20",
+  "settings.remote.allowLanLabel":
+    "Allow LAN / non-private bind address (allowLan)",
+  "settings.remote.allowLanWarn":
+    "Security warning: enable only on trusted networks. Binding 0.0.0.0 or a LAN IP exposes the port to devices on the same network (still protected by pairing code and bearer token auth).",
+  "settings.remote.portLabel": "Listen Port",
+  "settings.remote.portDesc":
+    "Default 7433, valid range 1024–65535. Changing port restarts the listener.",
+  "settings.remote.hostNameLabel": "Host Display Name",
+  "settings.remote.hostNameDesc":
+    "Shown on mobile during pairing and connection. Leave blank to use the OS hostname.",
+  "settings.remote.hostNamePlaceholder": "Leave blank for default: {host}",
+  "settings.remote.saveAndApply": "Save & Apply",
+  "settings.remote.saving": "Saving…",
+  "settings.remote.resetDraft": "Reset",
+  "settings.remote.savedToast":
+    "Remote gateway configuration saved and applied",
+  "settings.remote.enabledToast": "Remote gateway started",
+  "settings.remote.disabledToast": "Remote gateway stopped",
+  "settings.remote.portValidationError":
+    "Port must be an integer between 1024 and 65535.",
+  "settings.remote.customIpRequired":
+    "Enter a valid IPv4 or IPv6 address in Custom IP mode.",
+  "settings.remote.customIpInvalid":
+    "Invalid IP address format. Enter a standard IPv4 (e.g. 100.88.12.34) or IPv6 address.",
+  "settings.remote.devicesHeading": "Paired Devices",
+  "settings.remote.devicesSubtitle":
+    "Manage authorized mobile and remote clients. Revoking invalidates tokens immediately and closes live WebSockets.",
+  "settings.remote.revokeAll": "Revoke All",
+  "settings.remote.revokeAllAria": "Revoke all paired devices",
+  "settings.remote.revokeAllTitle": "Revoke all paired devices?",
+  "settings.remote.revokeAllDesc":
+    "All {count} active device tokens will be revoked immediately and disconnected. Devices will need to pair again.",
+  "settings.remote.revokeAllConfirm": "Revoke All",
+  "settings.remote.revokeAllDone": "Revoked {count} active device(s)",
+  "settings.remote.revokeDevice": "Revoke",
+  "settings.remote.revokeDeviceAria": "Revoke device {name}",
+  "settings.remote.revokeDeviceTitle": 'Revoke "{name}"?',
+  "settings.remote.revokeDeviceDesc":
+    "This device's token will be invalidated immediately and its live connection closed.",
+  "settings.remote.revokeDeviceConfirm": "Revoke Device",
+  "settings.remote.revokeDeviceDone": 'Revoked device "{name}"',
+  "settings.remote.deviceStatusActive": "Active",
+  "settings.remote.deviceStatusRevoked": "Revoked",
+  "settings.remote.devicePlatform.android": "Android",
+  "settings.remote.devicePlatform.ios": "iOS",
+  "settings.remote.devicePlatform.desktop": "Desktop",
+  "settings.remote.devicePlatform.other": "Other",
+  "settings.remote.deviceVersion": "v{version}",
+  "settings.remote.deviceCreatedAt": "Paired: {time}",
+  "settings.remote.deviceLastSeen": "Last seen: {time}",
+  "settings.remote.deviceRevokedAt": "Revoked: {time}",
+  "settings.remote.devicesEmpty":
+    'No paired devices yet. Enable the remote gateway and click "Pair New Device (QR)" to connect from your phone.',
+  "settings.remote.pairDialogTitle": "Scan QR Code to Pair Device",
+  "settings.remote.pairDialogDesc":
+    "Open the Braid mobile app and scan this QR code, or enter the one-time pairing code below. Each code works once and is never saved in plaintext.",
+  "settings.remote.pairQrAlt": "Braid remote pairing QR code",
+  "settings.remote.pairLoading": "Generating one-time pairing QR code…",
+  "settings.remote.pairCountdown": "Expires in {time}",
+  "settings.remote.pairExpired":
+    'This pairing code has expired. Click "Refresh Code" below to issue a new one.',
+  "settings.remote.pairCodeLabel": "One-Time Pairing Code",
+  "settings.remote.pairUriLabel": "Pairing URI (braid://pair)",
+  "settings.remote.copyCode": "Copy Code",
+  "settings.remote.copiedCode": "Copied one-time pairing code",
+  "settings.remote.copyUri": "Copy URI",
+  "settings.remote.copiedUri": "Copied pairing URI",
+  "settings.remote.refreshCode": "Refresh Code",
+  "settings.remote.refreshingCode": "Refreshing…",
+  "settings.remote.closeDialog": "Close",
+  "settings.remote.loadFailed": "Failed to load remote gateway status: {error}",
 
   // Sidebar
   "sidebar.aria": "Task sidebar",

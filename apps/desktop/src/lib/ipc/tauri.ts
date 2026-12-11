@@ -89,6 +89,20 @@ export const tauriApi: BraidApi = {
     invoke("workspace_git_branches", { workspaceId }),
   workspaceGitCheckout: (workspaceId, branch, create) =>
     invoke("workspace_git_checkout", { workspaceId, branch, create }),
+  workspaceRefreshGit: (workspaceId) =>
+    invoke("workspace_refresh_git", { workspaceId }),
+
+  gatewayStatus: () => invoke("gateway_status"),
+  gatewayConfigGet: () => invoke("gateway_config_get"),
+  gatewayConfigSet: (config) => invoke("gateway_config_set", { config }),
+  gatewayCreatePairing: (ttlSecs, publicUrlOverride) =>
+    invoke("gateway_create_pairing", {
+      ttlSecs: ttlSecs ?? null,
+      publicUrlOverride: publicUrlOverride ?? null,
+    }),
+  gatewayDeviceList: () => invoke("gateway_device_list"),
+  gatewayDeviceRevoke: (deviceId) =>
+    invoke("gateway_device_revoke", { deviceId: deviceId ?? null }),
 
   taskList: (filter) => invoke("task_list", { filter }),
   taskSearch: (query, workspaceId, limit) =>

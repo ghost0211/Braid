@@ -31,6 +31,9 @@ import type {
   ProviderUpdateInfo,
   QuestionAnswer,
   QuestionItem,
+  RemoteGatewayConfig,
+  RemoteGatewayDevice,
+  RemoteGatewayStatus,
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
@@ -2350,6 +2353,210 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     return structuredClone(task);
   }
 
+  const mockGatewayHostDefault = "Workstation-Win11";
+  const mockTailscaleIp = "100.88.12.34";
+  let mockGatewayConfig: RemoteGatewayConfig = {
+    enabled: true,
+    bindMode: "tailscale",
+    customBindIp: null,
+    port: 7433,
+    hostName: null,
+    allowLan: false,
+  };
+  let mockGatewayRunning = true;
+  let mockGatewayPairingSeq = 0;
+  const mockGatewayDevices: RemoteGatewayDevice[] = [
+    {
+      id: "dev-mock-pixel-9-pro",
+      name: "Pixel 9 Pro",
+      platform: "android",
+      appVersion: "0.4.0",
+      createdAt: Date.now() - 3 * MS_PER_DAY,
+      lastSeenAt: Date.now() - 4 * MS_PER_MINUTE,
+      revokedAt: null,
+    },
+  ];
+
+  function isValidMockIp(raw: string): boolean {
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(raw);
+    if (ipv4) {
+      return ipv4
+        .slice(1)
+        .every((part) => Number(part) >= 0 && Number(part) <= 255);
+    }
+    if (raw === "::1" || raw === "::") return true;
+    return /^[0-9a-fA-F:]+$/.test(raw) && raw.includes(":");
+  }
+
+  function isMockTailscaleIp(ip: string): boolean {
+    const m = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+    if (!m) return false;
+    const second = Number(m[1]);
+    return second >= 64 && second <= 127;
+  }
+
+  function isMockLoopbackIp(ip: string): boolean {
+    return ip === "::1" || ip.startsWith("127.");
+  }
+
+  function buildMockGatewayStatus(): RemoteGatewayStatus {
+    const activeCount = mockGatewayDevices.filter(
+      (d) => d.revokedAt === null,
+    ).length;
+    const effectiveHost =
+      mockGatewayConfig.hostName?.trim() || mockGatewayHostDefault;
+    if (!mockGatewayRunning) {
+      return {
+        running: false,
+        enabled: mockGatewayConfig.enabled,
+        bindMode: mockGatewayConfig.bindMode,
+        listenAddr: null,
+        baseUrl: null,
+        tailscaleIp: null,
+        fallbackToLoopback: false,
+        fallbackReason: null,
+        hostName: effectiveHost,
+        pairedDeviceCount: activeCount,
+        activeWsConnections: 0,
+      };
+    }
+
+    let ip = "127.0.0.1";
+    let tailscaleIp: string | null = null;
+    if (mockGatewayConfig.bindMode === "tailscale") {
+      ip = mockTailscaleIp;
+      tailscaleIp = mockTailscaleIp;
+    } else if (mockGatewayConfig.bindMode === "loopback") {
+      ip = "127.0.0.1";
+    } else if (mockGatewayConfig.customBindIp) {
+      ip = mockGatewayConfig.customBindIp.trim();
+      if (isMockTailscaleIp(ip)) tailscaleIp = ip;
+    }
+    const hostPart = ip.includes(":") ? `[${ip}]` : ip;
+    const listenAddr = `${hostPart}:${mockGatewayConfig.port}`;
+    return {
+      running: true,
+      enabled: mockGatewayConfig.enabled,
+      bindMode: mockGatewayConfig.bindMode,
+      listenAddr,
+      baseUrl: `http://${listenAddr}`,
+      tailscaleIp,
+      fallbackToLoopback: false,
+      fallbackReason: null,
+      hostName: effectiveHost,
+      pairedDeviceCount: activeCount,
+      activeWsConnections: activeCount > 0 ? 1 : 0,
+    };
+  }
+
+  function renderMockQrSvg(uri: string): string {
+    const size = 29;
+    const quiet = 4;
+    const total = size + quiet * 2;
+    const grid = Array.from({ length: size }, () =>
+      Array<boolean>(size).fill(false),
+    );
+    const reserved = Array.from({ length: size }, () =>
+      Array<boolean>(size).fill(false),
+    );
+
+    const placeFinder = (ox: number, oy: number) => {
+      for (let dy = -1; dy <= 7; dy += 1) {
+        for (let dx = -1; dx <= 7; dx += 1) {
+          const x = ox + dx;
+          const y = oy + dy;
+          if (x < 0 || y < 0 || x >= size || y >= size) continue;
+          reserved[y][x] = true;
+          const inOuter =
+            dx >= 0 &&
+            dx <= 6 &&
+            dy >= 0 &&
+            dy <= 6 &&
+            (dx === 0 || dx === 6 || dy === 0 || dy === 6);
+          const inCenter = dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4;
+          grid[y][x] = inOuter || inCenter;
+        }
+      }
+    };
+
+    placeFinder(0, 0);
+    placeFinder(size - 7, 0);
+    placeFinder(0, size - 7);
+
+    // Alignment pattern at (20, 20)
+    for (let dy = 0; dy < 5; dy += 1) {
+      for (let dx = 0; dx < 5; dx += 1) {
+        const x = 20 + dx;
+        const y = 20 + dy;
+        reserved[y][x] = true;
+        grid[y][x] =
+          dx === 0 ||
+          dx === 4 ||
+          dy === 0 ||
+          dy === 4 ||
+          (dx === 2 && dy === 2);
+      }
+    }
+
+    // Timing patterns
+    for (let i = 8; i < size - 8; i += 1) {
+      reserved[6][i] = true;
+      grid[6][i] = i % 2 === 0;
+      reserved[i][6] = true;
+      grid[i][6] = i % 2 === 0;
+    }
+
+    // Deterministic FNV-1a + xorshift fill for remaining modules
+    let hash = 2166136261;
+    for (let i = 0; i < uri.length; i += 1) {
+      hash ^= uri.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    let state = hash || 0x9e3779b9;
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        if (reserved[y][x]) continue;
+        state ^= state << 13;
+        state ^= state >>> 17;
+        state ^= state << 5;
+        grid[y][x] = (state & 1) === 1;
+      }
+    }
+
+    let path = "";
+    for (let y = 0; y < size; y += 1) {
+      let x = 0;
+      while (x < size) {
+        if (grid[y][x]) {
+          const start = x;
+          while (x < size && grid[y][x]) x += 1;
+          path += `M${start + quiet} ${y + quiet}h${x - start}v1h-${x - start}z`;
+        } else {
+          x += 1;
+        }
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges" role="img" aria-label="Braid Pairing QR Code"><rect width="${total}" height="${total}" fill="#ffffff"/><path fill="#111827" d="${path}"/></svg>`;
+  }
+
+  function generateMockPairingCode(): string {
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    mockGatewayPairingSeq += 1;
+    let seedVal = (Date.now() ^ (mockGatewayPairingSeq * 2654435761)) >>> 0;
+    const groups: string[] = [];
+    for (let g = 0; g < 7; g += 1) {
+      let chunk = "";
+      for (let c = 0; c < 4; c += 1) {
+        seedVal ^= seedVal << 13;
+        seedVal ^= seedVal >>> 17;
+        seedVal ^= seedVal << 5;
+        chunk += alphabet[(seedVal >>> 0) % alphabet.length];
+      }
+      groups.push(chunk);
+    }
+    return groups.join("-");
+  }
+
   const mockApi: BraidApi = {
     sshHostList: async () => structuredClone([...sshHosts.values()]),
     sshHostSave: async (host) => {
@@ -2948,6 +3155,102 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       workspaceBranches.set(workspaceId, state);
       return structuredClone(state);
+    },
+
+    workspaceRefreshGit: async (workspaceId) => {
+      if (isScratchWorkspaceId(workspaceId)) {
+        return structuredClone(scratchWorkspace);
+      }
+      const ws = requireWorkspace(workspaceId);
+      return structuredClone(ws);
+    },
+
+    gatewayStatus: async () => structuredClone(buildMockGatewayStatus()),
+
+    gatewayConfigGet: async () => structuredClone(mockGatewayConfig),
+
+    gatewayConfigSet: async (config) => {
+      const port = Number(config.port);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        throw makeError(
+          "invalid_input",
+          "端口必须为 1024 至 65535 之间的整数。",
+        );
+      }
+      const customBindIp = config.customBindIp?.trim() || null;
+      const hostName = config.hostName?.trim() || null;
+      if (config.bindMode === "custom") {
+        if (!customBindIp || !isValidMockIp(customBindIp)) {
+          throw makeError(
+            "invalid_input",
+            "自定义 IP 模式下必须填写有效的 IPv4 或 IPv6 地址。",
+          );
+        }
+        const safe =
+          isMockLoopbackIp(customBindIp) || isMockTailscaleIp(customBindIp);
+        if (!safe && !config.allowLan) {
+          throw makeError(
+            "invalid_input",
+            `安全限制：地址 ${customBindIp} 不是回环或 Tailscale 私有地址，请勾选 allowLan 后再保存。`,
+          );
+        }
+      }
+      mockGatewayConfig = {
+        enabled: Boolean(config.enabled),
+        bindMode: config.bindMode,
+        customBindIp,
+        port,
+        hostName,
+        allowLan: Boolean(config.allowLan),
+      };
+      mockGatewayRunning = mockGatewayConfig.enabled;
+      return structuredClone(buildMockGatewayStatus());
+    },
+
+    gatewayCreatePairing: async (ttlSecs, publicUrlOverride) => {
+      const status = buildMockGatewayStatus();
+      if (!status.running || !status.baseUrl) {
+        throw makeError(
+          "conflict",
+          "远控网关未运行，请先开启远控服务后再生成配对二维码。",
+        );
+      }
+      const ttl = Math.min(900, Math.max(60, Math.round(ttlSecs ?? 300)));
+      const code = generateMockPairingCode();
+      const baseUrl = (publicUrlOverride?.trim() || status.baseUrl).replace(
+        /\/+$/,
+        "",
+      );
+      const uri = `braid://pair?v=1&url=${encodeURIComponent(baseUrl)}&code=${encodeURIComponent(code)}&host=${encodeURIComponent(status.hostName)}`;
+      return {
+        pairingId: ulid(),
+        code,
+        uri,
+        qrSvg: renderMockQrSvg(uri),
+        expiresAt: Date.now() + ttl * 1000,
+      };
+    },
+
+    gatewayDeviceList: async () => structuredClone(mockGatewayDevices),
+
+    gatewayDeviceRevoke: async (deviceId) => {
+      const now = Date.now();
+      if (deviceId) {
+        const target = mockGatewayDevices.find((item) => item.id === deviceId);
+        if (!target) return 0;
+        if (target.revokedAt === null) {
+          target.revokedAt = now;
+        }
+        return 1;
+      }
+      let revoked = 0;
+      for (const item of mockGatewayDevices) {
+        if (item.revokedAt === null) {
+          item.revokedAt = now;
+          revoked += 1;
+        }
+      }
+      return revoked;
     },
 
     taskSearch: async (query, workspaceId, limit) =>
