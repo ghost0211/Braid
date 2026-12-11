@@ -1,4 +1,8 @@
-import type { QuestionItem, TaskEventEnvelope } from "@braid/protocol-ts";
+import type {
+  PendingQuestion,
+  QuestionItem,
+  TaskEventEnvelope,
+} from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -16,7 +20,7 @@ import { createSeedState } from "../../lib/ipc/mock/seed";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
-import { useQuestionsStore } from "../../stores/questions";
+import { applyQuestionEvent, useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import {
   applySequentialEvents,
@@ -539,5 +543,108 @@ describe("Composer image guard & ApprovalBadge blocking questionnaire integratio
       fireEvent.click(screen.getByRole("button", { name: "前往回答" }));
     });
     expect(useUiStore.getState().selectedTaskId).toBe("task-running");
+  });
+
+  test("BlockingRpc supersedes PromptReply with the same itemId in transcript and global question store", () => {
+    const taskId = "task-agy-elicit-dedup";
+    const envelopes: TaskEventEnvelope[] = [
+      {
+        taskId,
+        seq: 1,
+        ts: 1000,
+        turnId: "turn-1",
+        event: {
+          type: "questionRequested",
+          requestId: "call_ask_1",
+          itemId: "call_ask_1",
+          title: null,
+          mode: "promptReply",
+          questions: SAMPLE_QUESTIONS,
+        },
+      },
+      {
+        taskId,
+        seq: 2,
+        ts: 1003,
+        turnId: "turn-1",
+        event: {
+          type: "questionRequested",
+          requestId: "elicit-1",
+          itemId: "call_ask_1",
+          title: "The agent has 2 questions.",
+          mode: "blockingRpc",
+          questions: SAMPLE_QUESTIONS,
+        },
+      },
+      {
+        taskId,
+        seq: 3,
+        ts: 2000,
+        turnId: "turn-1",
+        event: {
+          type: "questionResolved",
+          requestId: "elicit-1",
+          answers: [
+            {
+              questionId: "q1",
+              selectedOptionIds: ["opt_1"],
+              selectedLabels: ["Staging"],
+            },
+          ],
+          dismissed: false,
+        },
+      },
+    ];
+
+    const stateAfterBlocking = applySequentialEvents(
+      createTranscriptState(taskId),
+      envelopes.slice(0, 2),
+    );
+    const questionsBeforeResolve = stateAfterBlocking.items.filter(
+      (item) => item.kind === "question",
+    );
+    expect(questionsBeforeResolve).toHaveLength(1);
+    expect(questionsBeforeResolve[0]).toMatchObject({
+      requestId: "elicit-1",
+      mode: "blockingRpc",
+      itemId: "call_ask_1",
+    });
+    expect(stateAfterBlocking.pendingQuestions).toHaveLength(1);
+    expect(stateAfterBlocking.pendingQuestions[0]?.requestId).toBe("elicit-1");
+
+    const stateAfterResolve = applySequentialEvents(
+      stateAfterBlocking,
+      envelopes.slice(2),
+    );
+    expect(stateAfterResolve.pendingQuestions).toHaveLength(0);
+    const questionsAfterResolve = stateAfterResolve.items.filter(
+      (item) => item.kind === "question",
+    );
+    expect(questionsAfterResolve).toHaveLength(1);
+    expect(questionsAfterResolve[0]?.resolution?.dismissed).toBe(false);
+
+    // Verify global question store reducer supersedes PromptReply as well.
+    let globalPending: PendingQuestion[] = [];
+    const r1 = applyQuestionEvent(globalPending, envelopes[0], {
+      title: "Agy Task",
+      provider: "agy",
+    });
+    globalPending = r1.pending;
+    expect(globalPending).toHaveLength(1);
+
+    const r2 = applyQuestionEvent(globalPending, envelopes[1], {
+      title: "Agy Task",
+      provider: "agy",
+    });
+    globalPending = r2.pending;
+    expect(globalPending).toHaveLength(1);
+    expect(globalPending[0]?.requestId).toBe("elicit-1");
+    expect(r2.resolvedKeys).toEqual([`${taskId}:call_ask_1`]);
+
+    const r3 = applyQuestionEvent(globalPending, envelopes[2], {
+      title: "Agy Task",
+      provider: "agy",
+    });
+    expect(r3.pending).toHaveLength(0);
   });
 });

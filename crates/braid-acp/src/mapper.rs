@@ -651,7 +651,7 @@ pub enum ElicitationFieldKind {
 pub struct ElicitationFieldMeta {
     /// Primary property key in `requestedSchema.properties` (also [`QuestionItem::id`]).
     pub key: String,
-    /// Optional companion custom-input property key (e.g. OpenCode `<key>_custom`).
+    /// Optional companion custom-input property key (e.g. OpenCode `<key>_custom`, Antigravity `<key>_other`).
     pub custom_key: Option<String>,
     /// Wire value encoding kind.
     pub kind: ElicitationFieldKind,
@@ -686,17 +686,22 @@ pub fn map_elicitation_request(
         return None;
     }
 
-    // Identify OpenCode-style companion `<key>_custom` free-text properties attached to choice fields.
+    // Identify companion free-text properties attached to choice fields:
+    // OpenCode uses `<key>_custom`, while Antigravity (`agy`) uses `<key>_other`.
+    const COMPANION_CUSTOM_SUFFIXES: &[&str] = &["_custom", "_other"];
     let mut custom_key_by_base: HashMap<String, String> = HashMap::new();
     let mut consumed_custom_keys: HashSet<String> = HashSet::new();
     for (key, prop) in properties {
         if is_choice_schema(prop) {
-            let candidate = format!("{key}_custom");
-            if let Some(custom_prop) = properties.get(&candidate)
-                && is_plain_string_schema(custom_prop)
-            {
-                custom_key_by_base.insert(key.clone(), candidate.clone());
-                consumed_custom_keys.insert(candidate);
+            for suffix in COMPANION_CUSTOM_SUFFIXES {
+                let candidate = format!("{key}{suffix}");
+                if let Some(custom_prop) = properties.get(&candidate)
+                    && is_plain_string_schema(custom_prop)
+                {
+                    custom_key_by_base.insert(key.clone(), candidate.clone());
+                    consumed_custom_keys.insert(candidate);
+                    break;
+                }
             }
         }
     }
@@ -813,7 +818,9 @@ pub fn build_elicitation_response(
 
                 if let Some(custom_text) = custom {
                     if let Some(custom_key) = &field.custom_key {
-                        content.insert(field.key.clone(), Value::Array(values));
+                        if !values.is_empty() {
+                            content.insert(field.key.clone(), Value::Array(values));
+                        }
                         content.insert(custom_key.clone(), Value::String(custom_text.to_string()));
                     } else {
                         values.push(Value::String(custom_text.to_string()));
@@ -2299,5 +2306,113 @@ mod tests {
             "rawInput": raw["rawInput"]
         });
         assert!(map_ask_question_tool_call(&update_frame).is_empty());
+    }
+
+    #[test]
+    fn maps_antigravity_other_companion_fields_into_allow_other_and_roundtrips() {
+        let params: ElicitationCreateParams = serde_json::from_value(json!({
+            "sessionId": "da4db38e",
+            "mode": "form",
+            "toolCallId": "call_2152590056990757662",
+            "message": "The agent has 2 questions.",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "本次元数据补录要覆盖到哪一层？",
+                        "oneOf": [
+                            { "const": "1", "title": "(Recommended) 补齐第一层 + 第二层 + 第三层" },
+                            { "const": "2", "title": "只补第一层" }
+                        ]
+                    },
+                    "q1_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: 本次元数据补录要覆盖到哪一层？"
+                    },
+                    "q2": {
+                        "type": "string",
+                        "title": "目标执行环境是哪几套库？",
+                        "oneOf": [
+                            { "const": "1", "title": "(Recommended) 158 开发库与 92 测试库同步执行" },
+                            { "const": "2", "title": "先只在 158 开发库执行" }
+                        ]
+                    },
+                    "q2_other": {
+                        "type": "string",
+                        "title": "Other",
+                        "description": "Optional free-form answer to: 目标执行环境是哪几套库？"
+                    },
+                    "q3": {
+                        "type": "array",
+                        "title": "附带检查项",
+                        "items": {
+                            "anyOf": [
+                                { "const": "a", "title": "校验外键" },
+                                { "const": "b", "title": "校验索引" }
+                            ]
+                        }
+                    },
+                    "q3_other": {
+                        "type": "string",
+                        "title": "Other"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let (event, meta) = map_elicitation_request("req-agy-1".into(), &params).unwrap();
+        let TaskEvent::QuestionRequested {
+            item_id, questions, ..
+        } = event
+        else {
+            panic!("expected QuestionRequested");
+        };
+
+        assert_eq!(item_id.as_deref(), Some("call_2152590056990757662"));
+        let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, vec!["q1", "q2", "q3"]);
+        assert!(questions.iter().all(|q| q.allow_other));
+        assert_eq!(meta.fields[0].custom_key.as_deref(), Some("q1_other"));
+        assert_eq!(meta.fields[1].custom_key.as_deref(), Some("q2_other"));
+        assert_eq!(meta.fields[2].custom_key.as_deref(), Some("q3_other"));
+
+        let resp = build_elicitation_response(
+            &meta,
+            &[
+                QuestionAnswer {
+                    question_id: "q1".into(),
+                    selected_option_ids: vec!["1".into()],
+                    selected_labels: vec!["补齐第一层 + 第二层 + 第三层".into()],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "q2".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("先只在测试库执行".into()),
+                },
+                QuestionAnswer {
+                    question_id: "q3".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("只做只读检查".into()),
+                },
+            ],
+            false,
+        );
+        assert_eq!(resp["action"], "accept");
+        let content = resp["content"].as_object().unwrap();
+        assert_eq!(content.get("q1"), Some(&json!("1")));
+        assert!(!content.contains_key("q1_other"));
+        assert!(!content.contains_key("q2"));
+        assert_eq!(content.get("q2_other"), Some(&json!("先只在测试库执行")));
+        assert!(
+            !content.contains_key("q3"),
+            "multi-select with custom-only answer must not emit empty array: {content:?}"
+        );
+        assert_eq!(content.get("q3_other"), Some(&json!("只做只读检查")));
     }
 }

@@ -716,11 +716,45 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         questions: event.questions,
         resolution: null,
       };
-      appendOrReplace(state, id, item);
+      const supersededRequestIds = new Set<string>();
+      if (
+        event.mode === "blockingRpc" &&
+        event.itemId &&
+        state.index[id] === undefined
+      ) {
+        const supersededIndex = state.items.findIndex(
+          (existing) =>
+            existing.kind === "question" &&
+            existing.mode === "promptReply" &&
+            existing.itemId === event.itemId &&
+            existing.resolution === null &&
+            existing.requestId !== event.requestId,
+        );
+        if (supersededIndex >= 0) {
+          const previous = state.items[supersededIndex];
+          if (previous.kind === "question") {
+            supersededRequestIds.add(previous.requestId);
+            delete state.index[previous.id];
+            state.index[id] = supersededIndex;
+            state.items[supersededIndex] = {
+              ...item,
+              firstSeq: previous.firstSeq ?? previous.seq,
+            };
+          } else {
+            appendOrReplace(state, id, item);
+          }
+        } else {
+          appendOrReplace(state, id, item);
+        }
+      } else {
+        appendOrReplace(state, id, item);
+      }
       const pending = toPendingQuestion(item);
       state.pendingQuestions = [
         ...state.pendingQuestions.filter(
-          (question) => question.requestId !== event.requestId,
+          (question) =>
+            question.requestId !== event.requestId &&
+            !supersededRequestIds.has(question.requestId),
         ),
         ...(pending ? [pending] : []),
       ];

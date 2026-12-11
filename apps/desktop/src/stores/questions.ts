@@ -58,13 +58,24 @@ export function applyQuestionEvent(
       questions: event.questions,
       requestedAt: existing?.requestedAt ?? ts,
     };
-    const nextList = sortPendingQuestions([
-      ...pending.filter(
-        (item) => questionKey(item.taskId, item.requestId) !== key,
-      ),
-      nextItem,
-    ]);
-    return { pending: nextList, resolvedKeys: [] };
+    const supersededKeys: string[] = [];
+    const remaining = pending.filter((item) => {
+      const itemKey = questionKey(item.taskId, item.requestId);
+      if (itemKey === key) return false;
+      if (
+        event.mode === "blockingRpc" &&
+        event.itemId &&
+        item.taskId === taskId &&
+        item.mode === "promptReply" &&
+        item.itemId === event.itemId
+      ) {
+        supersededKeys.push(itemKey);
+        return false;
+      }
+      return true;
+    });
+    const nextList = sortPendingQuestions([...remaining, nextItem]);
+    return { pending: nextList, resolvedKeys: supersededKeys };
   }
 
   if (event.type === "questionResolved") {

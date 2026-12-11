@@ -47,10 +47,25 @@ impl QuestionBroker {
     }
 
     /// Registers a pending interactive questionnaire for `task_id`.
+    ///
+    /// When a `BlockingRpc` questionnaire arrives for the same `item_id` as an earlier
+    /// `PromptReply` fallback (for example an ACP agent emitting both a `tool_call` update
+    /// and a standard `elicitation/create` request), the superseded `PromptReply` entry
+    /// is removed automatically.
     pub fn add_pending(&self, question: PendingQuestion, turn_id: Option<TurnId>) {
+        let mut state = self.state.lock();
+        if question.mode == QuestionReplyMode::BlockingRpc
+            && let Some(item_id) = question.item_id.as_deref()
+        {
+            let task_id = question.task_id.as_str();
+            state.pending.retain(|(tid, _), entry| {
+                !(tid == task_id
+                    && entry.question.mode == QuestionReplyMode::PromptReply
+                    && entry.question.item_id.as_deref() == Some(item_id))
+            });
+        }
         let key = (question.task_id.clone(), question.request_id.clone());
-        self.state
-            .lock()
+        state
             .pending
             .insert(key, PendingQuestionEntry { question, turn_id });
     }
@@ -219,6 +234,17 @@ pub(crate) async fn find_persisted_pending_prompt_questions(
                         requested_at: env.ts,
                     };
                     active.insert(request_id, (pending, env.turn_id));
+                }
+                TaskEvent::QuestionRequested {
+                    item_id: Some(blocking_item_id),
+                    mode: QuestionReplyMode::BlockingRpc,
+                    ..
+                } => {
+                    // A BlockingRpc elicitation for the same tool call supersedes any
+                    // earlier PromptReply fallback emitted from the tool_call update.
+                    active.retain(|_, (pending, _)| {
+                        pending.item_id.as_deref() != Some(blocking_item_id.as_str())
+                    });
                 }
                 TaskEvent::QuestionResolved { request_id, .. } => {
                     active.remove(&request_id);
@@ -577,5 +603,155 @@ mod tests {
         assert!(!is_recoverable_pending_question_rejection(
             "ACP transport closed: EOF"
         ));
+    }
+
+    #[tokio::test]
+    async fn blocking_rpc_supersedes_prompt_reply_with_same_item_id_in_broker_and_persisted_scan() {
+        let broker = QuestionBroker::new();
+        broker.add_pending(
+            PendingQuestion {
+                task_id: "t1".into(),
+                task_title: "T1".into(),
+                provider: "agy".into(),
+                request_id: "call_ask_1".into(),
+                item_id: Some("call_ask_1".into()),
+                title: None,
+                mode: QuestionReplyMode::PromptReply,
+                questions: vec![],
+                requested_at: 100,
+            },
+            Some("turn-1".into()),
+        );
+        broker.add_pending(
+            PendingQuestion {
+                task_id: "t1".into(),
+                task_title: "T1".into(),
+                provider: "agy".into(),
+                request_id: "call_other".into(),
+                item_id: Some("call_other".into()),
+                title: None,
+                mode: QuestionReplyMode::PromptReply,
+                questions: vec![],
+                requested_at: 101,
+            },
+            Some("turn-1".into()),
+        );
+        // BlockingRpc arrives for the same item_id -> supersedes `call_ask_1` only.
+        broker.add_pending(
+            PendingQuestion {
+                task_id: "t1".into(),
+                task_title: "T1".into(),
+                provider: "agy".into(),
+                request_id: "elicit-1".into(),
+                item_id: Some("call_ask_1".into()),
+                title: Some("The agent has 2 questions.".into()),
+                mode: QuestionReplyMode::BlockingRpc,
+                questions: vec![],
+                requested_at: 105,
+            },
+            Some("turn-1".into()),
+        );
+        let ids: Vec<String> = broker
+            .list_pending()
+            .into_iter()
+            .map(|q| q.request_id)
+            .collect();
+        assert_eq!(ids, vec!["call_other".to_string(), "elicit-1".to_string()]);
+
+        // Also verify persisted recovery ignores PromptReply superseded by BlockingRpc.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let ws = braid_protocol::Workspace {
+            id: "ws-1".into(),
+            name: "demo".into(),
+            path: dir.path().to_string_lossy().into_owned(),
+            ssh_host_id: None,
+            is_git: false,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+        };
+        store.workspaces().insert(&ws).await.unwrap();
+        let mut task = Task {
+            id: "task-1".into(),
+            workspace_id: ws.id,
+            title: "agy".into(),
+            provider: "agy".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: braid_protocol::ApprovalPolicy::Ask,
+            status: braid_protocol::TaskStatus::Idle,
+            unread: false,
+            cwd: ws.path,
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 1,
+            last_event_seq: 0,
+            parent: None,
+        };
+        store.tasks().insert(&task).await.unwrap();
+        let saved = store
+            .events()
+            .append(
+                &task.id,
+                vec![
+                    (
+                        Some("turn-1".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "call_ask_1".into(),
+                            item_id: Some("call_ask_1".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        1000,
+                    ),
+                    (
+                        Some("turn-1".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "elicit-1".into(),
+                            item_id: Some("call_ask_1".into()),
+                            title: Some("The agent has 2 questions.".into()),
+                            mode: QuestionReplyMode::BlockingRpc,
+                            questions: vec![],
+                        },
+                        1003,
+                    ),
+                    (
+                        Some("turn-1".into()),
+                        TaskEvent::QuestionResolved {
+                            request_id: "elicit-1".into(),
+                            answers: vec![],
+                            dismissed: false,
+                        },
+                        2000,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        task.last_event_seq = saved.last().unwrap().seq;
+
+        let recovered = find_persisted_pending_prompt_questions(&store, &task)
+            .await
+            .unwrap();
+        assert!(
+            recovered.is_empty(),
+            "PromptReply superseded by BlockingRpc with same item_id must not remain pending: {recovered:?}"
+        );
     }
 }
