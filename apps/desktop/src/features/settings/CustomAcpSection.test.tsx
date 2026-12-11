@@ -16,7 +16,7 @@ import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import { NewTaskView } from "../composer/NewTaskView";
-import { CustomAcpSection } from "./CustomAcpSection";
+import { CustomAcpDialog, CustomAcpSection } from "./CustomAcpSection";
 import { useProviderConfigsStore } from "./provider-meta";
 
 let mock: ReturnType<typeof createMockApi>;
@@ -321,4 +321,63 @@ test("WP-85: binds a custom ACP agent to an SSH host, previews ssh:<host>:acp:<s
       .getState()
       .providers.some(({ id }) => id === "ssh:ubuntu-dev:acp:hermes"),
   ).toBe(false);
+});
+
+test("WP-93: CustomAcpDialog pre-selects defaultSshHostId and notifies onSaved with the created agent", async () => {
+  const save = vi
+    .spyOn(api, "customAcpProviderSave")
+    .mockImplementation(mock.customAcpProviderSave);
+  const onSaved = vi.fn();
+  const onClose = vi.fn();
+
+  await useSshHostsStore.getState().save({
+    id: "gpu-box",
+    name: "GPU Box",
+    host: "gpu-box.local",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+
+  render(
+    <TooltipProvider>
+      <CustomAcpDialog
+        defaultSshHostId="gpu-box"
+        onClose={onClose}
+        onSaved={onSaved}
+      />
+    </TooltipProvider>,
+  );
+
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByLabelText<HTMLSelectElement>("运行位置").value).toBe(
+    "gpu-box",
+  );
+
+  fireEvent.change(dialog.getByLabelText("展示名称"), {
+    target: { value: "Remote Helper" },
+  });
+  expect(dialog.getByText("ssh:gpu-box:acp:remote-helper")).toBeTruthy();
+
+  fireEvent.change(dialog.getByLabelText("可执行命令"), {
+    target: { value: "/usr/local/bin/helper" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: "保存" }));
+
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      id: "remote-helper",
+      sshHostId: "gpu-box",
+      command: "/usr/local/bin/helper",
+    }),
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

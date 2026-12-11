@@ -2308,4 +2308,29 @@ export const zhCN = {
   "composer.question.imageBlocked":
     "待回答问卷期间暂不支持附带图片发送，请先移除图片附件或直接通过上方问卷提交。",
   "composer.question.removeImages": "移除图片",
+
+  // WP-93: High-density Providers 3-layer navigation
+  "settings.providers.envTabsAria": "运行环境切换",
+  "settings.providers.envLocal": "本机",
+  "settings.providers.addHostShort": "添加主机",
+  "settings.providers.agentTabsAria": "Agent 列表",
+  "settings.providers.addCustomAcpInEnvAria": "在 {env} 添加自定义 ACP Agent",
+  "settings.providers.hiddenBuiltinsToggle": "其他内置 Agent ({count})",
+  "settings.providers.hiddenBuiltinsHint":
+    "未自动检测到以下内置 CLI，如需指定非标准路径可点击配置",
+  "settings.providers.advancedLaunchToggle": "额外启动参数与环境变量",
+  "settings.providers.advancedLaunchCount": "{count} 项已配置",
+  "settings.providers.modelsShort": "{enabled}/{total} 模型",
+  "settings.providers.modelsTotalShort": "{total} 模型",
+  "settings.providers.updateAvailableShort": "可更新至 {version}",
+  "settings.providers.emptyEnvTitle": "当前环境未检测到可用 Agent",
+  "settings.providers.emptyEnvDesc":
+    "安装任意受支持的 CLI 后点击重新检测，或添加自定义 ACP Agent、手工配置非标准可执行路径。",
+  "settings.providers.configureHidden": "配置未检测内置项",
+  "settings.providers.sshHostDisabledTitle": "SSH 主机「{name}」已停用",
+  "settings.providers.sshHostDisabledDesc":
+    "启用该主机后即可自动探测并管理远端内置 Agent 与模型列表。",
+  "settings.providers.enableHostNow": "立即启用主机",
+  "settings.providers.dismissResult": "关闭连接测试结果",
+  "settings.providers.sshDetectedNone": "未检测到内置 Agent",
 } as const;

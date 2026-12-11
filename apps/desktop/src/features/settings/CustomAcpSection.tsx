@@ -50,12 +50,16 @@ function errorText(error: unknown): string {
     : t("common.operationFailedRetry");
 }
 
-function CustomAcpDialog({
+export function CustomAcpDialog({
   config,
+  defaultSshHostId,
   onClose,
+  onSaved,
 }: {
   config?: CustomAcpProviderConfig;
+  defaultSshHostId?: string;
   onClose: () => void;
+  onSaved?: (saved: CustomAcpProviderConfig) => void;
 }) {
   const tr = useT();
   const save = useCustomAcpStore((state) => state.save);
@@ -63,7 +67,9 @@ function CustomAcpDialog({
   const [name, setName] = useState(config?.displayName ?? "");
   const [slug, setSlug] = useState(config?.id ?? "");
   const [manualSlug, setManualSlug] = useState(Boolean(config));
-  const [sshHostId, setSshHostId] = useState(config?.sshHostId ?? "");
+  const [sshHostId, setSshHostId] = useState(
+    config?.sshHostId ?? defaultSshHostId ?? "",
+  );
   const [command, setCommand] = useState(config?.command ?? "");
   const [args, setArgs] = useState(config?.args.join("\n") ?? "");
   const [env, setEnv] = useState(() =>
@@ -140,6 +146,7 @@ function CustomAcpDialog({
             })
           : tr("settings.customAcp.savedToast", { name: saved.displayName }),
       );
+      onSaved?.(saved);
       onClose();
     } catch (error) {
       setError(errorText(error));
@@ -427,12 +434,14 @@ function CustomAcpDialog({
   );
 }
 
-function DeleteCustomAcpDialog({
+export function DeleteCustomAcpDialog({
   config,
   onClose,
+  onDeleted,
 }: {
   config: CustomAcpProviderConfig;
   onClose: () => void;
+  onDeleted?: (deleted: CustomAcpProviderConfig) => void;
 }) {
   const tr = useT();
   const remove = useCustomAcpStore((state) => state.remove);
@@ -447,6 +456,7 @@ function DeleteCustomAcpDialog({
       toast(
         tr("settings.customAcp.deletedToast", { name: config.displayName }),
       );
+      onDeleted?.(config);
       onClose();
     } catch (error) {
       setError(errorText(error));
