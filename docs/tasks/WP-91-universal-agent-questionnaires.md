@@ -22,9 +22,11 @@ WP-90 已完成跨 Agent 统一的交互式问卷协议（`v1.24`）、`Question
 2. **通用自定义 ACP（`acp:*` / `ssh:*:acp:*`，如 Hermes / OpenClaw 等）**：
    - 通过在 `braid-acp` 原生实现 `elicitation/create`，所有遵循标准 ACP `elicitation/create` 规范的自定义 ACP Agent 自动零配置支持阻塞式问卷；
    - 对未实现 `elicitation/create`、但采用 `agy` 风格 `tool_call(name == "ask_question" | "AskUserQuestion")` + `rawInput.questions` 的自定义 ACP Agent，在 `GenericAcpFlavor` 补齐 `PromptReply` 兜底映射。
-3. **Pi Agent（`pi` / `ssh:*:pi`）**：
-   - `crates/braid-provider-pi/src/mapper.rs` 目前把 `extension_ui_request` 的 `select` 桥接成旧审批卡片，把 `input` / `editor` 直接自动回复 `cancelled: true` 跳过；
-   - 改为将 `select` / `input` / `editor` 接入统一的 `TaskEvent::QuestionRequested(BlockingRpc)` + `ProviderSession::respond_question`，让 Pi 的选择与文本输入弹窗全部渲染为标准交互问卷卡片。
+3. **Pi Agent（`pi` / `ssh:*:pi`，已实机复现两项严重缺陷并核实源码）**：
+   - **缺陷 A（`FullAuto` 无限死循环 12,362 次 + 难以停止）**：`crates/braid-provider-pi/src/mapper.rs` 目前把 `extension_ui_request(select)` 错映射为 `PermissionRequested`，在 `FullAuto`（全自动）模式下触发 `ApprovalBroker` 无限自动点选第一项（Pi 的 `questionnaire` 扩展多选题通过循环 `ctx.ui.select()` 切换 `□ / ☑`，被自动反复点击上万次）；同时 `lib.rs::on_extension_ui_request` 未检查 `state.cancel_requested`，且 `cancel()` 先阻塞等待 `clear_queue` 再发 `abort`，导致死循环下几乎无法刹停。
+   - **缺陷 B（`input` / `editor` 被直接跳过）**：目前 `input` / `editor` 直接回复 `cancelled: true` 丢弃。
+   - **缺陷 C（内置 `/` 命令补全与 `/reload` / `/compact` 缺失）**：核实 Pi `rpc-mode.js`，`get_commands` 仅返回扩展命令/提示词模板/技能，不含 TUI 内置命令 `/reload` 与 `/compact`，且 RPC 模式未暴露 `reload` 指令，导致在 Braid 中输入 `/reload` 会被当普通文本发给模型，安装新插件后无法热重载。
+   - 同步顺手补齐 OpenCode 冷启动 `/` 命令默认回退列表（当前 `OpenCodeFlavor::list_commands` 在首个活会话前返回空数组，导致新建任务输入 `/` 无补全）。
 
 ## 负责范围
 
@@ -82,28 +84,37 @@ WP-90 已完成跨 Agent 统一的交互式问卷协议（`v1.24`）、`Question
    - `GenericAcpFlavor` 自动继承标准 ACP `elicitation/create`；
    - 对未实现 `elicitation/create` 而通过 `tool_call`（`name` 为 `"ask_question"` 或 `"AskUserQuestion"` 且 `rawInput.questions` / `args.questions` 为有效题组数组）发起问卷的自定义 ACP Agent，补一层 `extra_mapper` 通用 `PromptReply` 兜底映射（与 `agy` 同口径，仅在 `sessionUpdate == "tool_call"` 时映射一次防重复）。
 
-### 2. OpenCode 端到端离线验证（`crates/braid-provider-opencode`）
+### 2. OpenCode 端到端离线验证与冷态 `/` 补全兜底（`crates/braid-provider-opencode`）
 
-1. 在 `crates/braid-provider-opencode/tests/acp_integration.rs` 新增假 OpenCode ACP 集成测试：
+1. **冷态 `/` 命令默认兜底（`src/lib.rs`）**：
+   - 当 `lookup_cached_commands(cwd)` 为空（尚未在本轮应用生命周期跑过活 OpenCode 会话）时，返回 OpenCode 2.5.1 实测标准内置命令列表（`init`、`review`、`compact`、`goal`、`automation`、`opencode`、`report`、`browser`），确保新建 OpenCode 会话时输入 `/` 立即可补全；一旦活会话推送 `available_commands_update`，缓存自动热覆盖为完整列表（含全部本地 skills）。
+2. **离线集成测试（`crates/braid-provider-opencode/tests/acp_integration.rs`）**：
    - 断言 `initialize` 收到 `clientCapabilities.elicitation.form`；
    - 模拟 OpenCode 2.5.1 真实 `question` 工具发出的 `elicitation/create`（含单选 + `_custom`、多选 + `_custom`、流程单选共 3 题），验证 Braid 发出合并后的 3 题 `TaskEvent::QuestionRequested(BlockingRpc)`（无重复 `_custom` 题！）；
    - 调用 `session.respond_question(...)` 回填单选、多选与自定义“其他”文本，断言假 OpenCode 收到精确 `{ action: "accept", content: { ... } }` 并完成本轮；
    - 再验证 `dismissed = true` 时假 OpenCode 收到 `{ action: "cancel" }` 且会话不断链。
-2. 可选补充 1 条 `#[ignore]` 真机 `opencode acp` 握手能力冒烟测试（不消耗 Token）。
+3. 可选补充 1 条 `#[ignore]` 真机 `opencode acp` 握手能力冒烟测试（不消耗 Token）。
 
-### 3. Pi Agent 扩展对话框升级为交互问卷（`crates/braid-provider-pi`）
+### 3. Pi Agent 交互问卷、防死循环刹停与内置 `/reload` / `/compact`（`crates/braid-provider-pi`）
 
-1. **`mapper.rs`**：
+1. **`mapper.rs`（彻底根治 `FullAuto` 自动乱点死循环）**：
    - 新增 `ExtensionUiOutcome::PromptQuestion { request_id, pending, events }` 与 `PendingExtensionQuestion { wire_id, kind: ExtensionQuestionKind }`；
-   - `"select"`：映射为 `TaskEvent::QuestionRequested { mode: QuestionReplyMode::BlockingRpc, questions: [QuestionItem { multi_select: false, allow_other: false, options: ... }] }`（保留精确原选项值映射，回答时回写 `{"type":"extension_ui_response","id":wire_id,"value":exact_option}`，跳过回写 `cancelled: true`）；
+   - `"select"`：从 `PermissionRequested` 升级为 `TaskEvent::QuestionRequested { mode: QuestionReplyMode::BlockingRpc, questions: [QuestionItem { multi_select: false, allow_other: false, options: ... }] }`（走 `QuestionBroker`，**`FullAuto` 审批策略绝不自动代答**，彻底杜绝多选循环插件被自动狂点！保留精确原选项值映射，回答时回写 `{"type":"extension_ui_response","id":wire_id,"value":exact_option}`，跳过回写 `cancelled: true`）；
    - `"input"` 与 `"editor"`：不再自动取消！映射为 `TaskEvent::QuestionRequested { mode: QuestionReplyMode::BlockingRpc, questions: [QuestionItem { options: [], multi_select: false, allow_other: true, ... }] }`（回答时回写 `{"type":"extension_ui_response","id":wire_id,"value":custom_text}`，跳过回写 `cancelled: true`）；
    - `"confirm"` 保持现有 `PermissionRequested` 行为不变（维持既有审批单测与审批策略兼容）。
-2. **`lib.rs`**：
-   - `PiSessionState` 新增 `pending_questions: HashMap<String, PendingExtensionQuestion>`；
-   - `PiSession` 实现 `ProviderSession::respond_question` 发送规范 `extension_ui_response`；
-   - `cancel()` 与连接关闭时对所有挂起的 `pending_questions` 及时回复 `cancelled: true` 并清理。
-3. **测试更新（`mapper.rs`、`tests/fake_pi/bin.rs`、`tests/offline_integration.rs`）**：
-   - 更新/补充 `select`、`input`、`editor` 回答与取消的完整离线集成测试。
+2. **取消刹停加固（`lib.rs`）**：
+   - `SessionTransportHandler::on_extension_ui_request`：加锁检查 **`if state.cancel_requested`**，若正在取消中且为阻塞型弹窗（`confirm` / `select` / `input` / `editor`），**不发任何 `TaskEvent`、不入队 `pending_*`，直接立即回写 `{"type":"extension_ui_response","id":request.id,"cancelled":true}`**，彻底阻断扩展死循环在取消后继续刷屏！
+   - `PiSession::cancel()`：先置 `cancel_requested = true`，立即清空并向全部挂起 `pending_dialogs` 与 `pending_questions` 回写 `cancelled: true`，**优先发送 `abort`**（`clear_queue` 改在 `abort` 之后或短超时 `<= 2s` 尽力执行，严禁因 `clear_queue` 卡住拖慢停止！）。
+   - `agent_settled` 与连接关闭时同步清理 `pending_questions`。
+3. **内置 `/` 命令补全与真实执行（`models.rs`、`lib.rs`）**：
+   - `convert_pi_commands` / `list_commands` 自动合并 Pi 内置命令（若 `get_commands` 未包含则补齐，去重）：
+     - `reload`（`"重新加载 Pi 扩展、技能、提示词模板与模型（保留当前会话）"`）
+     - `compact`（`"压缩当前会话上下文"`, `input_hint: Some("[可选压缩指令]")`）
+   - 在 `PiSession::prompt` 中识别纯文本斜杠命令（不消费 LLM Token）：
+     - **`/compact [customInstructions]`**：调用 Pi 原生 RPC `{"type":"compact", ...}`，完成后发 `TaskEvent::Notice { level: Info, message: "上下文已压缩" }` 与 `TurnCompleted(EndTurn)`（若失败发错误提示并正常结束轮次）；
+     - **`/reload`**：热重启当前 `PiSession` 的底层 `pi --mode rpc` 子进程（若已有 `session_file` 则带 `--session <session_file>` 无损保留全部上下文历史，并重放当前 `model` / `effort` / `mode` 配置），刷新 `transport_slot`，重新调用 `get_commands` + `get_available_models`，清空 `PiProvider` 命令/模型缓存，广播新的 `TaskEvent::CommandsAvailable` 与 `TaskEvent::Notice { level: Info, message: "已重新加载 Pi 扩展、技能与命令（共 N 条）" }`，最后发 `TurnCompleted(EndTurn)`！
+4. **测试更新（`mapper.rs`、`models.rs`、`tests/fake_pi/bin.rs`、`tests/offline_integration.rs`）**：
+   - 覆盖 `confirm`（审批）、`select` / `input` / `editor`（问卷回答与跳过）、`cancel_requested` 期间扩展连发 `select` 立马自动 `cancelled: true` 且秒级刹停、以及 `/compact` 与 `/reload`（热重启加载新增扩展命令并保留 `session_file`）。
 
 ## 验收标准
 
@@ -113,8 +124,8 @@ WP-90 已完成跨 Agent 统一的交互式问卷协议（`v1.24`）、`Question
    - `generic_acp.rs` 验证自定义 ACP 的 `elicitation/create` 与 `ask_question` 兜底映射；
    - `spike_replay.rs` 等全部既有 ACP 测试零回归。
 2. **OpenCode 测试（`crates/braid-provider-opencode`）**：
-   - `acp_integration.rs` 验证 `initialize` 声明 `elicitation.form`、OpenCode 3 题单选/多选/`_custom` 问卷阻塞往返与 `dismissed` 取消。
+   - `acp_integration.rs` 验证 `initialize` 声明 `elicitation.form`、冷态 `list_commands` 返回默认内置命令列表且活会话推送后热覆盖、OpenCode 3 题单选/多选/`_custom` 问卷阻塞往返与 `dismissed` 取消。
 3. **Pi Agent 测试（`crates/braid-provider-pi`）**：
-   - `mapper.rs` 与 `offline_integration.rs` 验证 `confirm`（审批）、`select`（单选问卷）、`input` / `editor`（自由文本问卷）回答与取消全链路通过。
+   - `mapper.rs`、`models.rs` 与 `offline_integration.rs` 验证 `confirm`（审批）、`select`（单选问卷，在 `FullAuto` 下绝不自动点击）、`input` / `editor`（自由文本问卷）回答与取消、`cancel_requested` 期间新弹窗立即回 `cancelled: true` 防死循环，以及 `/compact` 与 `/reload`（重启底层子进程热加载新扩展命令并保留 `session_file`）全链路通过。
 4. **全量门禁**：
    - 运行 `pnpm check` 全绿（含 Biome、tsc、Vitest、`check:types`、`cargo fmt`、`cargo clippy -D warnings`、`cargo test --workspace`、`pnpm build --debug`），撰写 `docs/handoff/WP-91.md`。

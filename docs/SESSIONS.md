@@ -2029,7 +2029,7 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 ### WP-91 全 Agent 交互式问卷补齐（工作区 `d:\proj\Braid-wp91`）
 
 ```text
-你负责 Braid 项目的工作包 WP-91（补齐 OpenCode、标准自定义 ACP 与 Pi Agent 的交互式问卷全链路：1. 在 crates/braid-acp 声明 initialize.clientCapabilities.elicitation.form 并完整实现标准 ACP elicitation/create 阻塞问卷往返，彻底解决 OpenCode question 工具报错“couldn't be shown to the user in this client”的问题，并让全部标准 ACP Agent 自动受益；2. 为通用自定义 ACP 补齐非 elicitation 场景的 ask_question 兜底映射；3. 将 Pi Agent 的 extension_ui_request select/input/editor 升级接入统一 QuestionRequested + respond_question）。
+你负责 Braid 项目的工作包 WP-91（补齐 OpenCode、标准自定义 ACP 与 Pi Agent 的交互式问卷全链路、根治 Pi 扩展死循环卡死并补齐 Pi / OpenCode 内置斜杠命令：1. 在 crates/braid-acp 声明 initialize.clientCapabilities.elicitation.form 并完整实现标准 ACP elicitation/create 阻塞问卷往返，彻底解决 OpenCode question 工具报错“couldn't be shown to the user in this client”的问题，并让全部标准 ACP Agent 自动受益；2. 为通用自定义 ACP 补齐非 elicitation 场景的 ask_question 兜底，为 OpenCode 补齐冷态内置 / 命令默认列表；3. 将 Pi Agent 的 extension_ui_request select/input/editor 升级接入统一 QuestionRequested + respond_question，彻底消除 FullAuto 下自动狂点多选扩展死循环的问题，加固 cancel_requested 期间立即回 cancelled:true 与优先 abort 秒级刹停，并落地 Pi 内置 /reload 热重启重载扩展与 /compact 原生 RPC 压缩）。
 当前工作区是该工作包专用的 git worktree，分支 wp/91-universal-agent-questionnaires，已基于最新 main，与 WP-88、WP-89 100% 零文件冲突，零契约变更、零前端改动、零 SQLite 迁移、零新增依赖。
 
 开工前：
@@ -2047,5 +2047,5 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 严格对齐已实测核验的 OpenCode 2.5.1 ACP 线格式：initialize 声明 "elicitation": { "form": {} }，处理入站请求 "elicitation/create"（合并 <key> 与伴生 <key>_custom 为同一道允许“其他”的题目；oneOf 单选、items.anyOf 多选、boolean/number/string 自由输入），回写 { "action": "accept", "content": ... } 或 { "action": "cancel" }；mode="url" 安全返回 { "action": "decline" }；cancel/断连时自动清理回写 cancel 防止服务端卡死。
 - Rust 常规测试不得依赖真实外部 CLI（使用 fake_agent / 假 opencode / fake_pi 离线全链路覆盖，真机冒烟测试标 #[ignore]）。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
-- 完成后逐条自测验收标准（含 braid-acp mapper/fake_agent/generic/spike_replay、braid-provider-opencode 3 题单选多选与 _custom 往返、braid-provider-pi confirm/select/input/editor 往返与取消），运行 pnpm check 全绿，写 docs/handoff/WP-91.md，最后告诉我分支名、验收结果摘要和遗留问题。
+- 完成后逐条自测验收标准（含 braid-acp mapper/fake_agent/generic/spike_replay、braid-provider-opencode 冷态命令与 3 题单选多选/_custom 往返、braid-provider-pi confirm/select/input/editor、cancel_requested 防死循环刹停、/compact 与 /reload 热重载测试），运行 pnpm check 全绿，写 docs/handoff/WP-91.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```
