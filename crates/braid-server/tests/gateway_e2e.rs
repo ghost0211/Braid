@@ -517,7 +517,8 @@ async fn full_rest_api_routes_pagination_approvals_diff_files_comparisons_and_se
             "diff",
             "compare",
             "search",
-            "ws_events"
+            "ws_events",
+            "questions"
         ])
     );
 
@@ -720,24 +721,25 @@ async fn full_rest_api_routes_pagination_approvals_diff_files_comparisons_and_se
 
     wait_for_task_status(&client, &base_url, &token, &task_id, TaskStatus::Idle).await;
 
-    // Reserved interactive question endpoints return 501 not_implemented
+    // Interactive question endpoints are live (empty pending list + 404 for unknown requestId)
     let q_pending = client
         .get(
             &format!("{base_url}/api/v1/questions/pending"),
             Some(&token),
         )
         .await;
-    assert_eq!(q_pending.status(), StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(q_pending.json::<Value>()["code"], "not_implemented");
+    assert_eq!(q_pending.status(), StatusCode::OK);
+    assert_eq!(q_pending.json::<Vec<Value>>().len(), 0);
 
     let q_respond = client
         .post_json(
-            &format!("{base_url}/api/v1/tasks/{task_id}/questions/q1/respond"),
+            &format!("{base_url}/api/v1/tasks/{task_id}/questions/q-missing/respond"),
             Some(&token),
             &json!({ "answers": [] }),
         )
         .await;
-    assert_eq!(q_respond.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(q_respond.status(), StatusCode::NOT_FOUND);
+    assert_eq!(q_respond.json::<Value>()["code"], "not_found");
 
     // Diff & File preview (including CJK + space path and path-escape rejection)
     let turns = core.store().turns().list_by_task(&task_id).await.unwrap();
@@ -1542,4 +1544,208 @@ async fn headless_mock_runtime_and_remote_gateway_lifecycle_smoke() {
     gateway.stop().await.unwrap();
     assert!(!gateway.status().running);
     headless.shutdown().await;
+}
+
+#[tokio::test]
+async fn interactive_questions_endpoints_cover_prompt_reply_blocking_rpc_and_not_found() {
+    let (_dir, core, gateway, base_url, ws_id) = setup_gateway(10).await;
+    let client = TestClient;
+
+    // Also verify pairing ticket produces a valid high-contrast ISO QR SVG.
+    let ticket = gateway.create_pairing(Some(300), None).unwrap();
+    let qr_svg = ticket.render_qr_svg().unwrap();
+    assert!(qr_svg.contains("<svg "));
+    assert!(qr_svg.contains("viewBox=\"0 0 "));
+    assert!(qr_svg.contains("<path "));
+
+    let (_device_id, token) = pair_device(&client, &gateway, &base_url, "Pixel-Questions").await;
+
+    // 1. /api/v1/me advertises "questions" capability.
+    let me: Value = client
+        .get(&format!("{base_url}/api/v1/me"), Some(&token))
+        .await
+        .json();
+    let caps = me["capabilities"].as_array().unwrap();
+    assert!(caps.iter().any(|c| c == "questions"));
+
+    // 2. PromptReply mode (`/mock questionnaire`): stays pending across TurnCompleted, then responds.
+    let pr_created: Value = client
+        .post_json(
+            &format!("{base_url}/api/v1/tasks"),
+            Some(&token),
+            &CreateTaskInput {
+                workspace_id: ws_id.clone(),
+                provider: "mock".into(),
+                model: Some("mock-fast".into()),
+                mode: Some("default".into()),
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("PromptReply 问卷测试".into()),
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "/mock questionnaire".into(),
+                }],
+            },
+        )
+        .await
+        .json();
+    let pr_task_id = pr_created["id"].as_str().unwrap().to_owned();
+    wait_for_task_status(&client, &base_url, &token, &pr_task_id, TaskStatus::Idle).await;
+
+    let pr_pending_resp = client
+        .get(
+            &format!("{base_url}/api/v1/questions/pending"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(pr_pending_resp.status(), StatusCode::OK);
+    let pr_pending: Vec<Value> = pr_pending_resp.json();
+    let pr_q = pr_pending
+        .iter()
+        .find(|q| q["taskId"] == pr_task_id)
+        .expect("PromptReply pending question must be listed");
+    assert_eq!(pr_q["mode"], "promptReply");
+    let pr_req_id = pr_q["requestId"].as_str().unwrap().to_owned();
+    let pr_answers: Vec<Value> = pr_q["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let first = &item["options"][0];
+            json!({
+                "questionId": item["id"],
+                "selectedOptionIds": [first["id"]],
+                "selectedLabels": [first["label"]],
+            })
+        })
+        .collect();
+
+    let pr_respond = client
+        .post_json(
+            &format!("{base_url}/api/v1/tasks/{pr_task_id}/questions/{pr_req_id}/respond"),
+            Some(&token),
+            &json!({ "answers": pr_answers }),
+        )
+        .await;
+    assert_eq!(pr_respond.status(), StatusCode::NO_CONTENT);
+
+    // Wait for follow-up prompt reply turn to complete and verify pending list clears.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let pending_now: Vec<Value> = client
+            .get(
+                &format!("{base_url}/api/v1/questions/pending"),
+                Some(&token),
+            )
+            .await
+            .json();
+        let task_now: Value = client
+            .get(
+                &format!("{base_url}/api/v1/tasks/{pr_task_id}"),
+                Some(&token),
+            )
+            .await
+            .json();
+        if !pending_now.iter().any(|q| q["taskId"] == pr_task_id) && task_now["status"] == "idle" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for PromptReply questionnaire to settle"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // 3. BlockingRpc mode (`/mock questionnaire-blocking`): pauses in AwaitingApproval until responded.
+    let br_created: Value = client
+        .post_json(
+            &format!("{base_url}/api/v1/tasks"),
+            Some(&token),
+            &CreateTaskInput {
+                workspace_id: ws_id.clone(),
+                provider: "mock".into(),
+                model: Some("mock-fast".into()),
+                mode: Some("default".into()),
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("BlockingRpc 问卷测试".into()),
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "/mock questionnaire-blocking".into(),
+                }],
+            },
+        )
+        .await
+        .json();
+    let br_task_id = br_created["id"].as_str().unwrap().to_owned();
+    wait_for_task_status(
+        &client,
+        &base_url,
+        &token,
+        &br_task_id,
+        TaskStatus::AwaitingApproval,
+    )
+    .await;
+
+    let br_pending: Vec<Value> = client
+        .get(
+            &format!("{base_url}/api/v1/questions/pending"),
+            Some(&token),
+        )
+        .await
+        .json();
+    let br_q = br_pending
+        .iter()
+        .find(|q| q["taskId"] == br_task_id)
+        .expect("BlockingRpc pending question must be listed");
+    assert_eq!(br_q["mode"], "blockingRpc");
+    let br_req_id = br_q["requestId"].as_str().unwrap().to_owned();
+    let br_answers: Vec<Value> = br_q["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let first = &item["options"][0];
+            json!({
+                "questionId": item["id"],
+                "selectedOptionIds": [first["id"]],
+                "selectedLabels": [first["label"]],
+            })
+        })
+        .collect();
+
+    let br_respond = client
+        .post_json(
+            &format!("{base_url}/api/v1/tasks/{br_task_id}/questions/{br_req_id}/respond"),
+            Some(&token),
+            &json!({ "answers": br_answers, "dismissed": false }),
+        )
+        .await;
+    assert_eq!(br_respond.status(), StatusCode::NO_CONTENT);
+    wait_for_task_status(&client, &base_url, &token, &br_task_id, TaskStatus::Idle).await;
+
+    let remaining: Vec<Value> = client
+        .get(
+            &format!("{base_url}/api/v1/questions/pending"),
+            Some(&token),
+        )
+        .await
+        .json();
+    assert!(remaining.is_empty());
+
+    // 4. Unknown requestId returns 404 not_found.
+    let not_found_resp = client
+        .post_json(
+            &format!("{base_url}/api/v1/tasks/{br_task_id}/questions/does-not-exist/respond"),
+            Some(&token),
+            &json!({ "answers": [], "dismissed": true }),
+        )
+        .await;
+    assert_eq!(not_found_resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(not_found_resp.json::<Value>()["code"], "not_found");
+
+    gateway.stop().await.unwrap();
+    core.shutdown().await;
 }

@@ -279,3 +279,25 @@
   - `question_list_pending() -> PendingQuestion[]`（TS：`questionListPending`）
   - `question_respond(taskId: TaskId, requestId: string, answers: QuestionAnswer[], dismissed?: boolean) -> ()`（TS：`questionRespond`）
 - **影响的工作包**：WP-90、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（`search.rs`）、`braid-core`、`braid-acp`、`braid-provider-agy`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-mock`、桌面端 Tauri 命令桥接与前端 `lib/ipc`、`stores`、`features/{conversation,approvals,composer}` 及 i18n。均为向后兼容追加。
+
+## v1.25 · 2026-12-11 · WP-88（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加桌面端内嵌远控网关（Remote Gateway）管理 DTO 与 6 个控制 IPC 命令，以及工作区 Git 仓库状态复检命令 `workspace_refresh_git`，零 SQLite 表结构迁移、零新增 npm 依赖，不修改或删除任何既有类型、字段或命令语义。
+
+- **动机**：在桌面端内嵌挂载 `braid-server`（`RemoteGateway`）并提供设置页「远控与移动端」开关、网络绑定配置、白底高对比度标准 QR SVG 二维码配对与设备撤销管理；同时在打开空目录后续执行 `git clone` / `git init` 的项目新建会话时自动复检并持久化 `workspaces.is_git`，即时恢复分支选择器与 Worktree 开关。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `GatewayBindMode`（`"tailscale" | "loopback" | "custom"`，默认 `"tailscale"`）
+  - `GatewayDevicePlatform`（`"android" | "ios" | "desktop" | "other"`）
+  - `RemoteGatewayConfig { enabled, bindMode, customBindIp, port, hostName, allowLan }`
+  - `RemoteGatewayStatus { running, enabled, bindMode, listenAddr, baseUrl, tailscaleIp, fallbackToLoopback, fallbackReason, hostName, pairedDeviceCount, activeWsConnections }`
+  - `RemoteGatewayPairingTicket { pairingId, code, uri, qrSvg, expiresAt }`
+  - `RemoteGatewayDevice { id, name, platform, appVersion, createdAt, lastSeenAt, revokedAt }`（严禁包含 `tokenHash`）
+- **新增 IPC Commands**：
+  - `gateway_status() -> RemoteGatewayStatus`（TS：`gatewayStatus`）
+  - `gateway_config_get() -> RemoteGatewayConfig`（TS：`gatewayConfigGet`）
+  - `gateway_config_set(config: RemoteGatewayConfig) -> RemoteGatewayStatus`（TS：`gatewayConfigSet`）
+  - `gateway_create_pairing(ttlSecs?: number | null, publicUrlOverride?: string | null) -> RemoteGatewayPairingTicket`（TS：`gatewayCreatePairing`）
+  - `gateway_device_list() -> RemoteGatewayDevice[]`（TS：`gatewayDeviceList`）
+  - `gateway_device_revoke(deviceId?: string | null) -> number`（TS：`gatewayDeviceRevoke`）
+  - `workspace_refresh_git(workspaceId: WorkspaceId) -> Workspace`（TS：`workspaceRefreshGit`）
+- **影响的工作包**：WP-88、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-server`（补齐 `/api/v1/questions/*` 与标准 QR SVG）、`braid-store`、`braid-core`、Tauri 桌面宿主与前端 `lib/ipc`、`stores`、`features/{settings,composer}` 及 i18n。均为向后兼容追加，与 Android 客户端 WP-89 零文件冲突。

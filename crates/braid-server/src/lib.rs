@@ -28,7 +28,8 @@ pub use config::{
 };
 pub use pairing::{
     DEFAULT_PAIRING_TTL_SECS, MAX_PAIRING_TTL_SECS, MIN_PAIRING_TTL_SECS, PairExchangeRateLimiter,
-    PairingTicket, ParsedPairingUri, build_pairing_uri, clamp_ttl_secs, parse_pairing_uri,
+    PairingTicket, ParsedPairingUri, QR_QUIET_ZONE_MODULES, build_pairing_uri, clamp_ttl_secs,
+    parse_pairing_uri, render_qr_svg,
 };
 pub use runtime::RemoteGateway;
 pub use state_store::GatewayStateStore;

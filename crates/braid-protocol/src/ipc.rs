@@ -1489,6 +1489,116 @@ pub struct UsageAnalyticsReport {
     pub sources: Vec<UsageSourceSummary>,
 }
 
+const fn default_gateway_port() -> u16 {
+    7433
+}
+
+/// Network interface binding strategy for the embedded remote control gateway (v1.25).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum GatewayBindMode {
+    #[default]
+    Tailscale,
+    Loopback,
+    Custom,
+}
+
+/// Client platform reported by a paired remote device (v1.25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum GatewayDevicePlatform {
+    Android,
+    Ios,
+    Desktop,
+    Other,
+}
+
+/// Persisted user configuration for the embedded remote control gateway (v1.25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGatewayConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub bind_mode: GatewayBindMode,
+    #[serde(default)]
+    pub custom_bind_ip: Option<String>,
+    #[serde(default = "default_gateway_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub host_name: Option<String>,
+    #[serde(default)]
+    pub allow_lan: bool,
+}
+
+impl Default for RemoteGatewayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind_mode: GatewayBindMode::Tailscale,
+            custom_bind_ip: None,
+            port: default_gateway_port(),
+            host_name: None,
+            allow_lan: false,
+        }
+    }
+}
+
+/// Live runtime status snapshot for the embedded remote control gateway (v1.25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGatewayStatus {
+    pub running: bool,
+    pub enabled: bool,
+    pub bind_mode: GatewayBindMode,
+    pub listen_addr: Option<String>,
+    pub base_url: Option<String>,
+    pub tailscale_ip: Option<String>,
+    pub fallback_to_loopback: bool,
+    pub fallback_reason: Option<String>,
+    pub host_name: String,
+    pub paired_device_count: u32,
+    pub active_ws_connections: u32,
+}
+
+/// Short-lived one-time pairing ticket with a self-contained ISO/IEC 18004 QR SVG (v1.25).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGatewayPairingTicket {
+    pub pairing_id: String,
+    pub code: String,
+    pub uri: String,
+    pub qr_svg: String,
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for RemoteGatewayPairingTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteGatewayPairingTicket")
+            .field("pairing_id", &self.pairing_id)
+            .field("code", &"<redacted>")
+            .field("uri", &"<redacted>")
+            .field("qr_svg", &"<redacted>")
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
+/// Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteGatewayDevice {
+    pub id: String,
+    pub name: String,
+    pub platform: GatewayDevicePlatform,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    #[serde(default)]
+    pub revoked_at: Option<i64>,
+}
+
 #[cfg(test)]
 mod usage_analytics_tests {
     use super::*;

@@ -432,6 +432,7 @@ dependencies = [
  "braid-provider-opencode",
  "braid-provider-pi",
  "braid-pty",
+ "braid-server",
  "braid-store",
  "parking_lot 0.13.0",
  "serde",
@@ -614,6 +615,7 @@ dependencies = [
  "braid-store",
  "futures-util",
  "parking_lot 0.13.0",
+ "qrcode",
  "rand 0.10.4",
  "serde",
  "serde_json",
@@ -3457,6 +3459,12 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-xml"
