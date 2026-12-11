@@ -125,8 +125,10 @@ function CycleIdentityCells({
   return (
     <>
       <td className="quota-cell-provider">
-        <ProviderDot provider={providerIdForRecord(record, subscriptions)} />
-        <span title={record.providerLabel}>{record.providerLabel}</span>
+        <span className="quota-provider-inline">
+          <ProviderDot provider={providerIdForRecord(record, subscriptions)} />
+          <span title={record.providerLabel}>{record.providerLabel}</span>
+        </span>
       </td>
       <td className="quota-cell-account">{record.accountLabel || "—"}</td>
       <td>

@@ -797,12 +797,14 @@
 }
 
 .quota-cell-provider {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 52px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.quota-provider-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .quota-cell-account {
