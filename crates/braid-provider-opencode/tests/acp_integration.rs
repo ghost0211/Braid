@@ -12,7 +12,7 @@ use braid_acp::{AcpPoolConfig, ProcessMode};
 use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, FileChangeKind, NoticeLevel, PermissionKind,
-    ProviderStatus, StopReason, TaskEvent, ToolStatus,
+    ProviderStatus, QuestionAnswer, QuestionReplyMode, StopReason, TaskEvent, ToolStatus,
 };
 use braid_provider_opencode::{OpenCodeConfig, opencode_provider_with_config};
 use serde_json::{Value, json};
@@ -80,8 +80,11 @@ struct ServerState {
     mode: String,
     cwd: String,
     cancel_requested: bool,
+    supports_elicitation_form: bool,
     pending_perm_id: Option<Value>,
     pending_perm_outcome: Option<String>,
+    pending_elicit_id: Option<Value>,
+    pending_elicit_result: Option<Value>,
 }
 
 fn build_config_options(state: &ServerState) -> Value {
@@ -140,8 +143,11 @@ fn run_fake_acp_server() {
         mode: "build".into(),
         cwd: String::new(),
         cancel_requested: false,
+        supports_elicitation_form: false,
         pending_perm_id: None,
         pending_perm_outcome: None,
+        pending_elicit_id: None,
+        pending_elicit_result: None,
     }));
     let history_cwd =
         std::env::var(FAKE_HISTORY_CWD_ENV).unwrap_or_else(|_| "C:\\work\\demo".into());
@@ -156,7 +162,7 @@ fn run_fake_acp_server() {
         }
         let msg: Value = serde_json::from_str(&line).unwrap();
 
-        // Response from client (e.g. reply to `session/request_permission`).
+        // Response from client (e.g. reply to `session/request_permission` or `elicitation/create`).
         if msg.get("method").is_none() && msg.get("id").is_some() {
             let mut st = state.lock().unwrap();
             if st.pending_perm_id.as_ref() == msg.get("id") {
@@ -167,6 +173,9 @@ fn run_fake_acp_server() {
                     .to_string();
                 st.pending_perm_outcome = Some(outcome);
                 st.pending_perm_id = None;
+            } else if st.pending_elicit_id.as_ref() == msg.get("id") {
+                st.pending_elicit_result = Some(msg.get("result").cloned().unwrap_or(Value::Null));
+                st.pending_elicit_id = None;
             }
             continue;
         }
@@ -177,6 +186,10 @@ fn run_fake_acp_server() {
 
         match method {
             "initialize" => {
+                let supports_form = params
+                    .pointer("/clientCapabilities/elicitation/form")
+                    .is_some_and(|v| !v.is_null());
+                state.lock().unwrap().supports_elicitation_form = supports_form;
                 if let Some(id) = id {
                     send_json(
                         &out,
@@ -202,7 +215,7 @@ fn run_fake_acp_server() {
                                     "name": "Login with opencode",
                                     "description": "Run `opencode auth login` in the terminal"
                                 }],
-                                "agentInfo": { "name": "OpenCode", "version": "2.4.5" }
+                                "agentInfo": { "name": "OpenCode", "version": "2.5.1" }
                             }
                         }),
                     );
@@ -242,7 +255,8 @@ fn run_fake_acp_server() {
                                 "sessionUpdate": "available_commands_update",
                                 "availableCommands": [
                                     { "name": "compact", "description": "Compact session context" },
-                                    { "name": "review", "description": "Review repository changes" }
+                                    { "name": "review", "description": "Review repository changes" },
+                                    { "name": "custom-skill", "description": "Workspace custom skill" }
                                 ]
                             }
                         }
@@ -526,6 +540,131 @@ fn run_fake_acp_server() {
                             }
                             std::thread::sleep(Duration::from_millis(20));
                         }
+                        if let Some(id) = req_id {
+                            send_json(
+                                &out_clone,
+                                &json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "stopReason": "end_turn" }
+                                }),
+                            );
+                        }
+                        return;
+                    }
+
+                    if prompt_text.contains("NEED_QUESTION") {
+                        let supports_form = state_clone.lock().unwrap().supports_elicitation_form;
+                        if !supports_form {
+                            if let Some(id) = req_id {
+                                send_json(
+                                    &out_clone,
+                                    &json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "error": {
+                                            "code": -32000,
+                                            "message": "The question couldn't be shown to the user in this client"
+                                        }
+                                    }),
+                                );
+                            }
+                            return;
+                        }
+
+                        {
+                            let mut st = state_clone.lock().unwrap();
+                            st.pending_elicit_id = Some(json!("oc-elicit-1"));
+                            st.pending_elicit_result = None;
+                        }
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": "oc-elicit-1",
+                                "method": "elicitation/create",
+                                "params": {
+                                    "sessionId": sid,
+                                    "mode": "form",
+                                    "toolCallId": "tc-question-1",
+                                    "message": "请回答以下 3 个问题以继续",
+                                    "requestedSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "q0": {
+                                                "type": "string",
+                                                "title": "部署目标",
+                                                "description": "本次变更部署到哪个环境？",
+                                                "oneOf": [
+                                                    { "const": "Staging", "title": "(Recommended) Staging", "description": "预发布环境" },
+                                                    { "const": "Production", "title": "Production", "description": "生产环境" }
+                                                ]
+                                            },
+                                            "q0_custom": {
+                                                "type": "string",
+                                                "title": "自定义部署目标"
+                                            },
+                                            "q1": {
+                                                "type": "array",
+                                                "title": "验证范围",
+                                                "description": "需要执行哪些验证项？",
+                                                "items": {
+                                                    "anyOf": [
+                                                        { "const": "unit", "title": "单元测试" },
+                                                        { "const": "integration", "title": "集成测试" },
+                                                        { "const": "lint", "title": "静态检查" }
+                                                    ]
+                                                }
+                                            },
+                                            "q1_custom": {
+                                                "type": "string",
+                                                "title": "自定义验证项"
+                                            },
+                                            "q2": {
+                                                "type": "string",
+                                                "title": "合入策略",
+                                                "description": "测试通过后是否立即合入？",
+                                                "oneOf": [
+                                                    { "const": "wait", "title": "等待人工确认" },
+                                                    { "const": "merge", "title": "立即合入" }
+                                                ]
+                                            }
+                                        },
+                                        "required": ["q2"]
+                                    }
+                                }
+                            }),
+                        );
+
+                        let wait_start = std::time::Instant::now();
+                        let mut elicit_reply = Value::Null;
+                        while wait_start.elapsed() < Duration::from_secs(5) {
+                            if let Some(res) =
+                                state_clone.lock().unwrap().pending_elicit_result.take()
+                            {
+                                elicit_reply = res;
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "agent_message_chunk",
+                                        "content": {
+                                            "type": "text",
+                                            "text": format!("QUESTION_REPLY={}", serde_json::to_string(&elicit_reply).unwrap())
+                                        }
+                                    }
+                                }
+                            }),
+                        );
                         if let Some(id) = req_id {
                             send_json(
                                 &out_clone,
@@ -825,6 +964,25 @@ fn main() {
             vec![Effort::Low, Effort::High, Effort::Max]
         );
 
+        // 2b. Cold-start `list_commands` returns OpenCode built-in defaults before any live session starts.
+        let cold_cmds = provider.list_commands(Some(&workspace_dir)).await.unwrap();
+        let cold_names: Vec<&str> = cold_cmds.iter().map(|c| c.name.as_str()).collect();
+        for expected in [
+            "init",
+            "review",
+            "compact",
+            "goal",
+            "automation",
+            "opencode",
+            "report",
+            "browser",
+        ] {
+            assert!(
+                cold_names.contains(&expected),
+                "cold OpenCode list_commands missing `{expected}`: {cold_names:?}"
+            );
+        }
+
         // 3. Start session with model/effort/mode -> live configOptions enrich model cache & commands.
         let (tx1, mut rx1) = mpsc::unbounded_channel();
         let make_spec1 = || SessionSpec {
@@ -881,7 +1039,139 @@ fn main() {
             .await;
         }
         let cached_cmds = provider.list_commands(Some(&workspace_dir)).await.unwrap();
-        assert!(cached_cmds.iter().any(|c| c.name == "review"));
+        let cached_names: Vec<&str> = cached_cmds.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(cached_names, vec!["compact", "review", "custom-skill"]);
+
+        // 3b. OpenCode 2.5.1 `elicitation/create` 3-question roundtrip (single+_custom, multi+_custom, strict single)
+        //     plus dismissed cancel roundtrip keeping the session alive.
+        session
+            .prompt(
+                "turn-question-accept".into(),
+                vec![ContentBlock::Text {
+                    text: "NEED_QUESTION accept".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let until_q = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::QuestionRequested { .. })
+        })
+        .await;
+        let (q_req_id, q_items) = until_q
+            .iter()
+            .find_map(|m| match &m.event {
+                TaskEvent::QuestionRequested {
+                    request_id,
+                    item_id,
+                    title,
+                    mode,
+                    questions,
+                } => {
+                    assert_eq!(item_id.as_deref(), Some("tc-question-1"));
+                    assert_eq!(title.as_deref(), Some("请回答以下 3 个问题以继续"));
+                    assert_eq!(*mode, QuestionReplyMode::BlockingRpc);
+                    Some((request_id.clone(), questions.clone()))
+                }
+                _ => None,
+            })
+            .expect("expected QuestionRequested from OpenCode elicitation/create");
+
+        assert_eq!(
+            q_items.len(),
+            3,
+            "companion *_custom fields must merge into their parent questions: {q_items:?}"
+        );
+        assert_eq!(q_items[0].id, "q0");
+        assert_eq!(q_items[0].header.as_deref(), Some("部署目标"));
+        assert_eq!(q_items[0].prompt, "本次变更部署到哪个环境？");
+        assert!(!q_items[0].multi_select && q_items[0].allow_other);
+        assert!(q_items[0].options[0].recommended);
+
+        assert_eq!(q_items[1].id, "q1");
+        assert!(q_items[1].multi_select && q_items[1].allow_other);
+
+        assert_eq!(q_items[2].id, "q2");
+        assert!(!q_items[2].multi_select && !q_items[2].allow_other);
+
+        session
+            .respond_question(
+                &q_req_id,
+                vec![
+                    QuestionAnswer {
+                        question_id: "q0".into(),
+                        selected_option_ids: vec![],
+                        selected_labels: vec![],
+                        custom_text: Some("canary-shanghai".into()),
+                    },
+                    QuestionAnswer {
+                        question_id: "q1".into(),
+                        selected_option_ids: vec!["unit".into(), "lint".into()],
+                        selected_labels: vec![],
+                        custom_text: Some("bench".into()),
+                    },
+                    QuestionAnswer {
+                        question_id: "q2".into(),
+                        selected_option_ids: vec!["wait".into()],
+                        selected_labels: vec!["等待人工确认".into()],
+                        custom_text: None,
+                    },
+                ],
+                false,
+            )
+            .await
+            .unwrap();
+
+        let q_done = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        let q_text = collect_text(&q_done);
+        let q_reply: Value = serde_json::from_str(
+            q_text
+                .strip_prefix("QUESTION_REPLY=")
+                .expect("QUESTION_REPLY prefix"),
+        )
+        .unwrap();
+        assert_eq!(q_reply["action"], "accept");
+        assert!(q_reply["content"].get("q0").is_none());
+        assert_eq!(q_reply["content"]["q0_custom"], "canary-shanghai");
+        assert_eq!(q_reply["content"]["q1"], json!(["unit", "lint"]));
+        assert_eq!(q_reply["content"]["q1_custom"], "bench");
+        assert_eq!(q_reply["content"]["q2"], "wait");
+
+        // Dismissed questionnaire replies `{ "action": "cancel" }` and preserves live session.
+        session
+            .prompt(
+                "turn-question-cancel".into(),
+                vec![ContentBlock::Text {
+                    text: "NEED_QUESTION cancel".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let until_q_cancel = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::QuestionRequested { .. })
+        })
+        .await;
+        let q_cancel_id = until_q_cancel
+            .iter()
+            .find_map(|m| match &m.event {
+                TaskEvent::QuestionRequested { request_id, .. } => Some(request_id.clone()),
+                _ => None,
+            })
+            .unwrap();
+        session
+            .respond_question(&q_cancel_id, vec![], true)
+            .await
+            .unwrap();
+        let q_cancel_done = drain_until(&mut rx1, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert_eq!(
+            collect_text(&q_cancel_done),
+            r#"QUESTION_REPLY={"action":"cancel"}"#
+        );
 
         // 4. Prompt with thought stream, tool call, permission approval, file diff, and title suggestion.
         session
