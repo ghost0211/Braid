@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
-| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；全部七路工作包均已合入 `main`（WP-87 远控服务、WP-88 桌面远控设置页与二维码配对、WP-89 原生 Android 客户端、WP-90/WP-91 全 Agent 交互式问卷与 Pi 修复、WP-92 用量统计页去报销化与额度周期台账、WP-93 会话悬浮滚动条与 Providers 高密度重构） | 代码已收口（待真机联调发版） |
+| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；全部七路工作包均已合入 `main`（WP-87 远控服务、WP-88 桌面远控设置页与二维码配对、WP-89 原生 Android 客户端、WP-90/WP-91 全 Agent 交互式问卷与 Pi 修复、WP-92 用量统计页去报销化与额度周期台账、WP-93 会话悬浮滚动条与 Providers 高密度重构） | 已发 `v0.4.0-rc.1`（2026-12-11，待真机联调转正） |
 | **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 

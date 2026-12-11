@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.4.0` 全部七路工作包已合入 `main` 并通过全量 `pnpm check`：**WP-87** PC 远控轻服务 `braid-server`、**WP-88** 桌面端远控网关内嵌/二维码配对/`is_git` 自动复检（契约 `v1.25`）、**WP-89** 原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose，25 项单测与 Debug APK 通过并在联想 Y700 完成真机 Mock 走查）、**WP-90** 交互式问卷与 `-32602` 防损（契约 `v1.24`）、**WP-91** OpenCode / 标准 ACP `elicitation/create` 与 Pi 扩展问卷/刹停/`/reload`+`/compact`、**WP-92** 用量统计页去报销化与订阅额度周期台账（契约 `v1.26`）、**WP-93** 会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构。待在有 Android 设备与 Tailscale 环境时完成一次真机扫码联调即可收口 `v0.4.0`。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.4.0` 全部七路工作包已合入 `main` 并通过全量 `pnpm check`，已发布预发布版 `v0.4.0-rc.1`（2026-12-11）：**WP-87** PC 远控轻服务 `braid-server`、**WP-88** 桌面端远控网关内嵌/二维码配对/`is_git` 自动复检（契约 `v1.25`）、**WP-89** 原生 Android 客户端（`apps/android/`，Kotlin + Jetpack Compose，25 项单测与 Debug APK 通过并在联想 Y700 完成真机 Mock 走查）、**WP-90** 交互式问卷与 `-32602` 防损（契约 `v1.24`）、**WP-91** OpenCode / 标准 ACP `elicitation/create` 与 Pi 扩展问卷/刹停/`/reload`+`/compact`、**WP-92** 用量统计页去报销化与订阅额度周期台账（契约 `v1.26`）、**WP-93** 会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构。待完成 Android 真机 Tailscale 扫码联调后转正发布 `v0.4.0`。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
