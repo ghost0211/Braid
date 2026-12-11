@@ -978,39 +978,36 @@ function loadTask(
     }));
 
     try {
+      // Accumulate all pages offscreen before committing so long multi-page histories
+      // never expose a partial Page 1 snapshot to ConversationView scroll restoration.
+      let accumulated = get().tasks[taskId] ?? before;
       while (true) {
-        const current = get().tasks[taskId] ?? emptyState(taskId);
-        const page = await api.taskEvents(taskId, current.lastSeq, PAGE_SIZE);
+        const cursor = accumulated.lastSeq;
+        const page = await api.taskEvents(taskId, cursor, PAGE_SIZE);
         if (!currentLoad()) return;
-        const latest = get().tasks[taskId] ?? current;
-        if (latest.lastSeq !== current.lastSeq) continue;
+        const latest = get().tasks[taskId];
+        if (latest && latest.lastSeq > accumulated.lastSeq) {
+          accumulated = latest;
+        }
         if (page.length === 0) break;
 
-        const cursor = current.lastSeq;
-        const applied = applySequentialEvents(latest, page);
-        set((store) => ({
-          tasks: {
-            ...store.tasks,
-            [taskId]: {
-              ...applied,
-              loading: false,
-              ready: false,
-              error: null,
-            },
-          },
-        }));
+        const applied = applySequentialEvents(accumulated, page);
+        accumulated = applied;
         if (applied.lastSeq === cursor) break;
         if (page.length < PAGE_SIZE) break;
       }
 
+      if (!currentLoad()) return;
       set((store) => {
         const current = store.tasks[taskId];
         if (!current) return {};
+        const merged =
+          current.lastSeq > accumulated.lastSeq ? current : accumulated;
         return {
           tasks: {
             ...store.tasks,
             [taskId]: {
-              ...current,
+              ...merged,
               loading: false,
               ready: true,
               error: null,

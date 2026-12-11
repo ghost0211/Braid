@@ -1706,6 +1706,109 @@ describe("WP-81 conversation scroll restore and follow stability", () => {
     expect(scroll.scrollTop).toBe(6950);
     expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
   });
+
+  test("waits for transcript.ready before clearing restore, converges across multi-frame height changes, and ignores virtualizer height-shrink clamps", async () => {
+    const taskId = "task-multipage-settle-clamp";
+    const page1Events = makeTurnEvents(taskId, 8, 1, 1);
+    const page1State = applySequentialEvents(
+      createTranscriptState(taskId),
+      page1Events,
+    );
+    const fullEvents = makeTurnEvents(taskId, 24, 9, page1State.lastSeq + 1);
+    const fullState = applySequentialEvents(page1State, fullEvents);
+
+    let nextRafId = 1;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
+      rafQueue.delete(id);
+    });
+    const flushOneFrame = () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(performance.now());
+    };
+
+    let currentHeight = 4000;
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll")
+          ? currentHeight
+          : 900;
+      },
+    );
+
+    useTasksStore.setState({
+      tasks: [{ ...sampleTask, id: taskId, lastEventSeq: fullState.lastSeq }],
+      ready: true,
+    });
+    // Start with partial page 1 (ready: false) to verify restoreRef is NOT cleared prematurely.
+    useTranscriptStore.setState((store) => ({
+      tasks: {
+        ...store.tasks,
+        [taskId]: { ...page1State, loading: false, ready: false, error: null },
+      },
+    }));
+
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} />
+      </TooltipProvider>,
+    );
+    const scroll = screen.getByTestId("conversation-scroll");
+
+    // Flush frames during partial page 1 load.
+    act(() => flushOneFrame());
+    act(() => flushOneFrame());
+    expect(scroll.scrollTop).toBe(4000);
+
+    // Full multi-page transcript finishes loading (ready: true) with larger height.
+    currentHeight = 18_000;
+    act(() => {
+      useTranscriptStore.setState((store) => ({
+        tasks: {
+          ...store.tasks,
+          [taskId]: { ...fullState, loading: false, ready: true, error: null },
+        },
+      }));
+    });
+
+    // Simulate virtualizer row measurement changing height across frames 1 -> 2 -> 3 -> 4.
+    act(() => flushOneFrame());
+    currentHeight = 21_000;
+    act(() => flushOneFrame());
+    currentHeight = 19_500;
+    act(() => flushOneFrame());
+    // Frame 4 sees stabilized 19_500 and completes bottom settle.
+    act(() => flushOneFrame());
+
+    expect(scroll.scrollTop).toBe(19_500);
+    expect(
+      screen.queryByRole("button", { name: /回到底部|条新内容/ }),
+    ).toBeNull();
+
+    // Simulate browser clamping scrollTop downward when a virtual row shrinks height
+    // with NO user wheel/pointer/keyboard input: must stay in follow mode.
+    scroll.scrollTop = 18_600;
+    fireEvent.scroll(scroll);
+    expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
+
+    currentHeight = 18_200;
+    scroll.scrollTop = 17_200;
+    fireEvent.scroll(scroll);
+    expect(
+      screen.queryByRole("button", { name: /回到底部|条新内容/ }),
+    ).toBeNull();
+
+    // Genuine manual upward scroll (height unchanged) must still exit follow mode immediately.
+    scroll.scrollTop = 16_500;
+    fireEvent.scroll(scroll);
+    expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+  });
 });
 
 describe("WP-93 overlay auto-hiding ConversationScrollbar", () => {

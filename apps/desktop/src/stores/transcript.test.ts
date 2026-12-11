@@ -857,4 +857,64 @@ describe("transcript store resetTask atomic offscreen reload", () => {
     );
     expect(taskEventsSpy).toHaveBeenCalledTimes(3);
   });
+
+  test("initial multi-page ensureTask accumulates all pages atomically before exposing ready state", async () => {
+    const taskId = "task-cold-multipage-atomic";
+    const page1 = deferred<TaskEventEnvelope[]>();
+    const page2 = deferred<TaskEventEnvelope[]>();
+    const page3 = deferred<TaskEventEnvelope[]>();
+    const observedSeqs: number[] = [];
+
+    const unsubscribe = useTranscriptStore.subscribe((store) => {
+      const current = store.tasks[taskId];
+      if (current) observedSeqs.push(current.lastSeq);
+    });
+
+    const taskEventsSpy = vi
+      .spyOn(api, "taskEvents")
+      .mockImplementation((id, afterSeq) => {
+        if (id !== taskId) return Promise.resolve([]);
+        if (afterSeq === 0) return page1.promise;
+        if (afterSeq === 1000) return page2.promise;
+        if (afterSeq === 2000) return page3.promise;
+        return Promise.resolve([]);
+      });
+
+    try {
+      useTranscriptStore.getState().ensureTask(taskId);
+      await vi.waitFor(() =>
+        expect(taskEventsSpy).toHaveBeenCalledWith(taskId, 0, 1000),
+      );
+
+      // Page 1 resolves: must NOT expose partial 1000-event snapshot yet.
+      page1.resolve(makeNoticeEnvelopes(taskId, 1, 1000, "cold"));
+      await vi.waitFor(() =>
+        expect(taskEventsSpy).toHaveBeenCalledWith(taskId, 1000, 1000),
+      );
+      expect(useTranscriptStore.getState().tasks[taskId]?.lastSeq).toBe(0);
+      expect(useTranscriptStore.getState().tasks[taskId]?.ready).toBe(false);
+
+      // Page 2 resolves: still buffered offscreen while page 3 loads.
+      page2.resolve(makeNoticeEnvelopes(taskId, 1001, 2000, "cold"));
+      await vi.waitFor(() =>
+        expect(taskEventsSpy).toHaveBeenCalledWith(taskId, 2000, 1000),
+      );
+      expect(useTranscriptStore.getState().tasks[taskId]?.lastSeq).toBe(0);
+      expect(useTranscriptStore.getState().tasks[taskId]?.ready).toBe(false);
+
+      // Final page resolves: commits all 2400 events atomically with ready: true.
+      page3.resolve(makeNoticeEnvelopes(taskId, 2001, 2400, "cold"));
+      await vi.waitFor(() =>
+        expect(useTranscriptStore.getState().tasks[taskId]?.ready).toBe(true),
+      );
+
+      const finalState = useTranscriptStore.getState().tasks[taskId];
+      expect(finalState?.lastSeq).toBe(2400);
+      expect(finalState?.items).toHaveLength(2400);
+      expect(observedSeqs).not.toContain(1000);
+      expect(observedSeqs).not.toContain(2000);
+    } finally {
+      unsubscribe();
+    }
+  });
 });
