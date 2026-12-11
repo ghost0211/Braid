@@ -28,6 +28,9 @@ pub enum AcpError {
     #[error("ACP permission request not found: {0}")]
     PermissionNotFound(String),
 
+    #[error("ACP elicitation question request not found: {0}")]
+    QuestionNotFound(String),
+
     #[error("ACP capability not supported: {0}")]
     Unsupported(String),
 
@@ -62,7 +65,9 @@ impl From<AcpError> for BraidError {
     fn from(err: AcpError) -> Self {
         match err {
             AcpError::Core(core_err) => core_err,
-            AcpError::SessionNotFound(_) | AcpError::PermissionNotFound(_) => {
+            AcpError::SessionNotFound(_)
+            | AcpError::PermissionNotFound(_)
+            | AcpError::QuestionNotFound(_) => {
                 BraidError::new(BraidError::NOT_FOUND, err.to_string())
             }
             AcpError::Unsupported(_) => {

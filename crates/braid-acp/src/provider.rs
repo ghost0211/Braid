@@ -13,13 +13,16 @@ use braid_core::provider::{
 };
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId,
-    ProviderInfo, ProviderUsage, SlashCommand, StopReason, TaskEvent, TokenUsage, TurnId,
+    ProviderInfo, ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TokenUsage,
+    TurnId,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing::{debug, warn};
 
 use crate::error::AcpError;
-use crate::mapper::{AcpMapper, build_session_started_event, map_prompt_result};
+use crate::mapper::{
+    AcpMapper, build_elicitation_response, build_session_started_event, map_prompt_result,
+};
 use crate::pool::{
     AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, CommandsCallbackFn, ConnectionLease,
     ExtraMapperFn, ProcessMode, SessionState,
@@ -669,6 +672,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             startup_buffer: Vec::new(),
             suppressing_load_replay: false,
             pending_permissions: Default::default(),
+            pending_elicitations: Default::default(),
             config_options: setup.config_options.clone(),
             current_model: None,
             current_mode: None,
@@ -793,6 +797,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             startup_buffer: Vec::new(),
             suppressing_load_replay: !can_resume && can_load,
             pending_permissions: Default::default(),
+            pending_elicitations: Default::default(),
             config_options: Vec::new(),
             current_model: None,
             current_mode: None,
@@ -957,6 +962,33 @@ impl<F: AcpFlavor> AcpSession<F> {
                     session_id = %self.wire_session_id,
                     error = %err,
                     "Failed to reply cancelled for pending permission"
+                );
+            }
+        }
+    }
+
+    fn cancel_pending_elicitations(&self) {
+        let pending: Vec<_> =
+            if let Some(session_arc) = self.conn.get_session(&self.wire_session_id) {
+                session_arc
+                    .lock()
+                    .pending_elicitations
+                    .drain()
+                    .map(|(_, (wire_id, _))| wire_id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+        for wire_id in pending {
+            if let Err(err) = self
+                .conn
+                .reply_elicitation(wire_id, json!({ "action": "cancel" }))
+            {
+                debug!(
+                    session_id = %self.wire_session_id,
+                    error = %err,
+                    "Failed to reply cancel for pending elicitation"
                 );
             }
         }
@@ -1193,11 +1225,12 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         if self.closed.load(Ordering::Acquire) || self.conn.is_closed() {
             return Ok(());
         }
-        // Per ACP v1 spec, reply `cancelled` to any pending permission requests before/with cancel.
+        // Notify `session/cancel` first so the agent marks the turn cancelled before
+        // unblocking any pending permission or elicitation requests.
+        let cancel_res = self.conn.notify_cancel(&self.wire_session_id);
         self.cancel_pending_permissions();
-        self.conn
-            .notify_cancel(&self.wire_session_id)
-            .map_err(BraidError::from)
+        self.cancel_pending_elicitations();
+        cancel_res.map_err(BraidError::from)
     }
 
     async fn set_model(&self, model: &str) -> Result<()> {
@@ -1232,11 +1265,30 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
             .map_err(BraidError::from)
     }
 
+    async fn respond_question(
+        &self,
+        request_id: &str,
+        answers: Vec<QuestionAnswer>,
+        dismissed: bool,
+    ) -> Result<()> {
+        let (wire_id, meta) = self
+            .conn
+            .get_session(&self.wire_session_id)
+            .and_then(|s| s.lock().pending_elicitations.remove(request_id))
+            .ok_or_else(|| BraidError::from(AcpError::QuestionNotFound(request_id.to_string())))?;
+
+        let payload = build_elicitation_response(&meta, &answers, dismissed);
+        self.conn
+            .reply_elicitation(wire_id, payload)
+            .map_err(BraidError::from)
+    }
+
     async fn shutdown(&self) -> Result<()> {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
         self.cancel_pending_permissions();
+        self.cancel_pending_elicitations();
         let close_res = self.conn.session_close(&self.wire_session_id).await;
         self.conn.unregister_session(&self.wire_session_id);
         self.conn.flush_raw_logs().await;
@@ -1251,6 +1303,7 @@ impl<F: AcpFlavor> Drop for AcpSession<F> {
     fn drop(&mut self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.cancel_pending_permissions();
+            self.cancel_pending_elicitations();
             self.conn.unregister_session(&self.wire_session_id);
             if let Some(lease) = self.lease.lock().take() {
                 lease.release();

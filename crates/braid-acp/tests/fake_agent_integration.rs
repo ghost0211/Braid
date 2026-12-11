@@ -16,8 +16,8 @@ use braid_core::error::Result;
 use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, FileChangeKind, ModelInfo, PlanEntry, PlanStatus,
-    ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, StopReason, TaskEvent,
-    TokenUsage, ToolOutput, ToolStatus,
+    ProviderCapabilities, ProviderId, ProviderInfo, ProviderStatus, QuestionAnswer,
+    QuestionReplyMode, StopReason, TaskEvent, TokenUsage, ToolOutput, ToolStatus,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -908,6 +908,215 @@ async fn pending_question_32602_media_rejection_keeps_live_acp_session_intact() 
         &m.event,
         TaskEvent::TurnCompleted {
             stop_reason: StopReason::EndTurn,
+            ..
+        }
+    )));
+
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}
+
+#[tokio::test]
+async fn elicitation_create_roundtrip_custom_dismiss_url_decline_and_cancel_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = AcpProvider::new(FakeFlavor::new("fake-elicit", vec![]));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+
+    let session = provider
+        .start(
+            make_spec(dir.path(), "task-elicit", None, None),
+            EventSink::new("task-elicit".into(), tx),
+        )
+        .await
+        .unwrap();
+
+    // Unknown question request ID must return NOT_FOUND.
+    let missing_err = session
+        .respond_question("nonexistent-req", vec![], false)
+        .await
+        .expect_err("unknown elicitation request must return NOT_FOUND");
+    assert_eq!(missing_err.code, braid_core::error::BraidError::NOT_FOUND);
+
+    // 1. Form elicitation: accept with custom "Other" text + multi-select + integer + boolean.
+    session
+        .prompt(
+            "turn-elicit-accept".into(),
+            vec![ContentBlock::Text {
+                text: "elicitation_form".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let pre = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let (req_id, questions) = pre
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::QuestionRequested {
+                request_id,
+                item_id,
+                title,
+                mode,
+                questions,
+            } => {
+                assert_eq!(item_id.as_deref(), Some("tc_elicit_1"));
+                assert_eq!(title.as_deref(), Some("请确认发布配置"));
+                assert_eq!(*mode, QuestionReplyMode::BlockingRpc);
+                Some((request_id.clone(), questions.clone()))
+            }
+            _ => None,
+        })
+        .expect("QuestionRequested");
+
+    // 6 raw properties minus 2 companion *_custom = 4 merged questions.
+    assert_eq!(questions.len(), 4);
+    let env_q = questions.iter().find(|q| q.id == "env").unwrap();
+    assert!(env_q.allow_other && !env_q.multi_select);
+    let checks_q = questions.iter().find(|q| q.id == "checks").unwrap();
+    assert!(checks_q.allow_other && checks_q.multi_select);
+
+    session
+        .respond_question(
+            &req_id,
+            vec![
+                QuestionAnswer {
+                    question_id: "env".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("canary-cn".into()),
+                },
+                QuestionAnswer {
+                    question_id: "checks".into(),
+                    selected_option_ids: vec!["lint".into(), "test".into()],
+                    selected_labels: vec![],
+                    custom_text: Some("perf".into()),
+                },
+                QuestionAnswer {
+                    question_id: "retries".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("3".into()),
+                },
+                QuestionAnswer {
+                    question_id: "dry_run".into(),
+                    selected_option_ids: vec!["false".into()],
+                    selected_labels: vec!["否".into()],
+                    custom_text: None,
+                },
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let post = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    let payload_text = post
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::MessageDelta { text, .. } => text.strip_prefix("ELICIT_RESULT="),
+            _ => None,
+        })
+        .expect("ELICIT_RESULT message");
+    let parsed: Value = serde_json::from_str(payload_text).unwrap();
+    assert_eq!(parsed["action"], "accept");
+    assert!(parsed["content"].get("env").is_none());
+    assert_eq!(parsed["content"]["env_custom"], "canary-cn");
+    assert_eq!(
+        parsed["content"]["checks"],
+        serde_json::json!(["lint", "test"])
+    );
+    assert_eq!(parsed["content"]["checks_custom"], "perf");
+    assert_eq!(parsed["content"]["retries"], 3);
+    assert_eq!(parsed["content"]["dry_run"], false);
+
+    // 2. Form elicitation dismissed -> replies `{ "action": "cancel" }` and keeps session alive.
+    session
+        .prompt(
+            "turn-elicit-dismiss".into(),
+            vec![ContentBlock::Text {
+                text: "elicitation_form".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let pre_dismiss = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let req_dismiss = pre_dismiss
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::QuestionRequested { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_question(&req_dismiss, vec![], true)
+        .await
+        .unwrap();
+    let post_dismiss = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    assert!(post_dismiss.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == r#"ELICIT_RESULT={"action":"cancel"}"#
+    )));
+
+    // 3. `mode: "url"` elicitation immediately returns `{ "action": "decline" }` without prompting UI.
+    session
+        .prompt(
+            "turn-elicit-url".into(),
+            vec![ContentBlock::Text {
+                text: "elicitation_url".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let url_turn = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    assert!(
+        !url_turn
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::QuestionRequested { .. })),
+        "mode=url elicitation must decline immediately without emitting QuestionRequested"
+    );
+    assert!(url_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == r#"URL_ELICIT_RESULT={"action":"decline"}"#
+    )));
+
+    // 4. Cancel while elicitation is pending automatically replies `{ "action": "cancel" }` to avoid deadlock.
+    session
+        .prompt(
+            "turn-elicit-cancel".into(),
+            vec![ContentBlock::Text {
+                text: "elicitation_form".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let _ = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    session.cancel().await.unwrap();
+    let cancel_turn = collect_until(&mut rx, Duration::from_secs(10), |e| {
+        matches!(e, TaskEvent::TurnCompleted { .. })
+    })
+    .await;
+    assert!(cancel_turn.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::Cancelled,
             ..
         }
     )));
