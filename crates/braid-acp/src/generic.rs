@@ -11,8 +11,9 @@ use braid_core::provider::SessionSpec;
 use braid_core::ssh::{Ssh, map_ssh_error, posix_quote, valid_absolute_path};
 use braid_protocol::{
     CustomAcpProviderConfig, ModelInfo, ProviderCapabilities, ProviderId, ProviderInfo,
-    ProviderProcessMode, ProviderStatus, SlashCommand,
+    ProviderProcessMode, ProviderStatus, SlashCommand, TaskEvent,
 };
+use serde_json::Value;
 use tokio::sync::Mutex;
 use tracing::debug;
 
@@ -570,6 +571,10 @@ impl AcpFlavor for GenericAcpFlavor {
             optional_method(conn.set_mode(session_id, mode).await, "session/set_mode")?;
         }
         Ok(())
+    }
+
+    fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {
+        crate::map_ask_question_tool_call(update)
     }
 }
 

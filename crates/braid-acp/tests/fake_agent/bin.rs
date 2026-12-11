@@ -85,6 +85,7 @@ struct AgentState {
     pid: u32,
     init_count: AtomicU64,
     next_session_seq: AtomicU64,
+    client_supports_elicitation_form: AtomicBool,
     sessions: Mutex<HashMap<String, FakeSession>>,
     pending_client_replies: Mutex<HashMap<String, std::sync::mpsc::Sender<Value>>>,
     stdout_lock: Mutex<()>,
@@ -234,6 +235,7 @@ fn main() {
         pid,
         init_count: AtomicU64::new(0),
         next_session_seq: AtomicU64::new(1),
+        client_supports_elicitation_form: AtomicBool::new(false),
         sessions: Mutex::new(HashMap::new()),
         pending_client_replies: Mutex::new(HashMap::new()),
         stdout_lock: Mutex::new(()),
@@ -284,6 +286,12 @@ fn main() {
             }
             "initialize" => {
                 let count = state.init_count.fetch_add(1, Ordering::SeqCst) + 1;
+                let supports_form = params
+                    .pointer("/clientCapabilities/elicitation/form")
+                    .is_some_and(|v| !v.is_null());
+                state
+                    .client_supports_elicitation_form
+                    .store(supports_form, Ordering::SeqCst);
                 let mut session_caps = serde_json::Map::new();
                 session_caps.insert("close".into(), json!({}));
                 session_caps.insert("list".into(), json!({}));
@@ -323,7 +331,8 @@ fn main() {
                                 "pid": state.pid,
                                 "initCount": count,
                                 "grandchildPid": gpid,
-                                "tag": state.config.tag
+                                "tag": state.config.tag,
+                                "clientElicitationForm": supports_form
                             }
                         }
                     }));
@@ -1065,6 +1074,189 @@ fn handle_prompt(state: Arc<AgentState>, id: Value, session_id: String, prompt_t
                             {"title": "Step B", "status": "in_progress"}
                         ]
                     }
+                }),
+            );
+            state.send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }));
+        }
+        "elicitation_form" => {
+            if !state
+                .client_supports_elicitation_form
+                .load(Ordering::SeqCst)
+            {
+                state.send_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": -32000,
+                        "message": "The question couldn't be shown to the user in this client"
+                    }
+                }));
+                return;
+            }
+            let reply = state.call_client(
+                json!("elicit-1"),
+                "elicitation/create",
+                json!({
+                    "sessionId": session_id,
+                    "mode": "form",
+                    "toolCallId": "tc_elicit_1",
+                    "message": "请确认发布配置",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "env": {
+                                "type": "string",
+                                "title": "环境",
+                                "description": "目标部署环境？",
+                                "oneOf": [
+                                    {"const": "staging", "title": "(Recommended) Staging"},
+                                    {"const": "prod", "title": "Production"}
+                                ]
+                            },
+                            "env_custom": {
+                                "type": "string",
+                                "title": "自定义环境"
+                            },
+                            "checks": {
+                                "type": "array",
+                                "title": "检查项",
+                                "description": "选择需要执行的检查",
+                                "items": {
+                                    "anyOf": [
+                                        {"const": "lint", "title": "代码检查"},
+                                        {"const": "test", "title": "单元测试"}
+                                    ]
+                                }
+                            },
+                            "checks_custom": {
+                                "type": "string"
+                            },
+                            "retries": {
+                                "type": "integer",
+                                "title": "重试次数",
+                                "description": "失败重试次数"
+                            },
+                            "dry_run": {
+                                "type": "boolean",
+                                "title": "仅演练",
+                                "description": "是否仅演练？"
+                            }
+                        }
+                    }
+                }),
+            );
+            // Send standard `elicitation/complete` notification to verify client ignores it silently.
+            state.send_json(&json!({
+                "jsonrpc": "2.0",
+                "method": "elicitation/complete",
+                "params": { "sessionId": session_id, "elicitationId": "elicit-1" }
+            }));
+
+            let result_val = reply
+                .as_ref()
+                .and_then(|r| r.get("result"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let action = result_val
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+
+            if action == "cancel" && cancel_flag.load(Ordering::SeqCst) {
+                state.send_json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "stopReason": "cancelled" }
+                }));
+                return;
+            }
+
+            state.send_update(
+                &session_id,
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": format!("ELICIT_RESULT={}", serde_json::to_string(&result_val).unwrap())
+                    }
+                }),
+            );
+            state.send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }));
+        }
+        "elicitation_url" => {
+            let reply = state.call_client(
+                json!(88),
+                "elicitation/create",
+                json!({
+                    "sessionId": session_id,
+                    "mode": "url",
+                    "message": "Please authorize in browser",
+                    "url": "https://example.com/auth",
+                    "elicitationId": "url-88"
+                }),
+            );
+            let result_val = reply
+                .as_ref()
+                .and_then(|r| r.get("result"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            state.send_update(
+                &session_id,
+                json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": format!("URL_ELICIT_RESULT={}", serde_json::to_string(&result_val).unwrap())
+                    }
+                }),
+            );
+            state.send_json(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "stopReason": "end_turn" }
+            }));
+        }
+        "ask_question_fallback" => {
+            let raw_input = json!({
+                "title": "通用自定义 ACP 提问",
+                "questions": [
+                    {
+                        "id": "branch",
+                        "header": "分支",
+                        "question": "基于哪个分支创建？",
+                        "options": ["(Recommended) main", "develop"],
+                        "is_multi_select": false
+                    }
+                ]
+            });
+            state.send_update(
+                &session_id,
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call_ask_fallback_1",
+                    "name": "AskUserQuestion",
+                    "status": "in_progress",
+                    "kind": "other",
+                    "title": "Ask user question",
+                    "rawInput": raw_input
+                }),
+            );
+            state.send_update(
+                &session_id,
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call_ask_fallback_1",
+                    "name": "AskUserQuestion",
+                    "status": "pending",
+                    "rawInput": raw_input
                 }),
             );
             state.send_json(&json!({

@@ -29,12 +29,18 @@ pub struct InitializeParams {
 }
 
 impl InitializeParams {
-    /// Builds default Braid client `initialize` parameters advertising no `fs/*`
-    /// or `terminal/*` client-side tool capabilities.
+    /// Builds default Braid client `initialize` parameters advertising standard
+    /// form `elicitation` support while keeping `fs/*` and `terminal/*` disabled.
     pub fn braid_default() -> Self {
         Self {
             protocol_version: ACP_PROTOCOL_VERSION,
-            client_capabilities: ClientCapabilities::default(),
+            client_capabilities: ClientCapabilities {
+                fs: FsCapabilities::default(),
+                terminal: false,
+                elicitation: Some(ElicitationCapabilities {
+                    form: Some(serde_json::json!({})),
+                }),
+            },
             client_info: ImplementationInfo {
                 name: "braid".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -52,6 +58,16 @@ pub struct ClientCapabilities {
     pub fs: FsCapabilities,
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<ElicitationCapabilities>,
+}
+
+/// Elicitation capabilities advertised by the client during `initialize`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Value>,
 }
 
 /// Filesystem capabilities advertised by the client (both false for Braid).
@@ -823,4 +839,27 @@ pub struct AcpPermissionOption {
     pub name: String,
     #[serde(default)]
     pub kind: String,
+}
+
+// ---------------------------------------------------------------------------
+// elicitation/create (agent -> client request)
+// ---------------------------------------------------------------------------
+
+/// Parameters of an inbound ACP `elicitation/create` request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ElicitationCreateParams {
+    pub session_id: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub requested_schema: Option<Value>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub elicitation_id: Option<String>,
 }

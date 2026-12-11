@@ -28,17 +28,18 @@ use tracing::{debug, info, warn};
 use ulid::Ulid;
 
 use crate::error::AcpError;
-use crate::mapper::{AcpMapper, map_permission_request};
+use crate::mapper::{AcpMapper, ElicitationMeta, map_elicitation_request, map_permission_request};
 use crate::raw_log::{LogTarget, RawLogRouter};
 use crate::transport::{
     AcpTransport, InboundNotification, InboundRequest, InboundRequestAction,
     JSONRPC_METHOD_NOT_FOUND, JsonRpcId, PendingRpcCall, TransportHandler,
 };
 use crate::types::{
-    AgentCapabilities, AvailableCommandsUpdate, InitializeParams, InitializeResult,
-    RequestPermissionParams, SessionConfigOption, SessionIdParams, SessionNewParams,
-    SessionRestoreParams, SessionSetupResult, SessionUpdate, SessionUpdateNotification,
-    SetConfigOptionParams, SetConfigOptionResult, SetModeParams, SetModelParams,
+    AgentCapabilities, AvailableCommandsUpdate, ElicitationCreateParams, InitializeParams,
+    InitializeResult, RequestPermissionParams, SessionConfigOption, SessionIdParams,
+    SessionNewParams, SessionRestoreParams, SessionSetupResult, SessionUpdate,
+    SessionUpdateNotification, SetConfigOptionParams, SetConfigOptionResult, SetModeParams,
+    SetModelParams,
 };
 
 /// Default idle reclaim window after the last session closes (ADR-001: 60s).
@@ -148,6 +149,7 @@ pub(crate) struct SessionState {
     pub(crate) startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
     pub(crate) suppressing_load_replay: bool,
     pub(crate) pending_permissions: HashMap<String, JsonRpcId>,
+    pub(crate) pending_elicitations: HashMap<String, (JsonRpcId, ElicitationMeta)>,
     pub(crate) config_options: Vec<SessionConfigOption>,
     pub(crate) current_model: Option<String>,
     pub(crate) current_mode: Option<String>,
@@ -207,6 +209,10 @@ struct ConnectionDispatcher {
 
 impl TransportHandler for ConnectionDispatcher {
     fn on_notification(&self, notification: InboundNotification) {
+        if notification.method == "elicitation/complete" {
+            debug!("Ignoring ACP elicitation/complete notification");
+            return;
+        }
         if notification.method != "session/update" {
             debug!(method = %notification.method, "Ignoring non-update ACP notification");
             return;
@@ -318,44 +324,89 @@ impl TransportHandler for ConnectionDispatcher {
     }
 
     fn on_request(&self, request: InboundRequest) -> InboundRequestAction {
-        if request.method != "session/request_permission" {
-            // Braid does not advertise `fs/*` or `terminal/*` capabilities.
-            return InboundRequestAction::ReplyError {
-                code: JSONRPC_METHOD_NOT_FOUND,
-                message: format!("Method not found: {}", request.method),
-            };
-        }
-
-        let params: RequestPermissionParams = match serde_json::from_value(request.params) {
-            Ok(p) => p,
-            Err(err) => {
-                warn!(error = %err, "Invalid session/request_permission payload");
-                return InboundRequestAction::ReplyError {
-                    code: -32602,
-                    message: format!("Invalid params for session/request_permission: {err}"),
+        match request.method.as_str() {
+            "session/request_permission" => {
+                let params: RequestPermissionParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        warn!(error = %err, "Invalid session/request_permission payload");
+                        return InboundRequestAction::ReplyError {
+                            code: -32602,
+                            message: format!(
+                                "Invalid params for session/request_permission: {err}"
+                            ),
+                        };
+                    }
                 };
+
+                let session = {
+                    let map = self.sessions.lock();
+                    map.get(&params.session_id).cloned()
+                };
+                let Some(session_arc) = session else {
+                    return InboundRequestAction::ReplyResult(json!({
+                        "outcome": { "outcome": "cancelled" }
+                    }));
+                };
+
+                let request_id = Ulid::generate().to_string();
+                let event = map_permission_request(request_id.clone(), &params);
+
+                let mut state = session_arc.lock();
+                state.pending_permissions.insert(request_id, request.id);
+                let turn_id = state.current_turn_id.clone();
+                state.emit(turn_id, event);
+
+                InboundRequestAction::Deferred
             }
-        };
+            "elicitation/create" => {
+                let params: ElicitationCreateParams = match serde_json::from_value(request.params) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        warn!(error = %err, "Invalid elicitation/create payload");
+                        return InboundRequestAction::ReplyError {
+                            code: -32602,
+                            message: format!("Invalid params for elicitation/create: {err}"),
+                        };
+                    }
+                };
 
-        let session = {
-            let map = self.sessions.lock();
-            map.get(&params.session_id).cloned()
-        };
-        let Some(session_arc) = session else {
-            return InboundRequestAction::ReplyResult(json!({
-                "outcome": { "outcome": "cancelled" }
-            }));
-        };
+                let session = {
+                    let map = self.sessions.lock();
+                    map.get(&params.session_id).cloned()
+                };
+                let Some(session_arc) = session else {
+                    return InboundRequestAction::ReplyResult(json!({
+                        "action": "cancel"
+                    }));
+                };
 
-        let request_id = Ulid::generate().to_string();
-        let event = map_permission_request(request_id.clone(), &params);
+                let request_id = Ulid::generate().to_string();
+                let Some((event, meta)) = map_elicitation_request(request_id.clone(), &params)
+                else {
+                    // Non-form modes (e.g. "url") or schemas without valid fields decline immediately.
+                    return InboundRequestAction::ReplyResult(json!({
+                        "action": "decline"
+                    }));
+                };
 
-        let mut state = session_arc.lock();
-        state.pending_permissions.insert(request_id, request.id);
-        let turn_id = state.current_turn_id.clone();
-        state.emit(turn_id, event);
+                let mut state = session_arc.lock();
+                state
+                    .pending_elicitations
+                    .insert(request_id, (request.id, meta));
+                let turn_id = state.current_turn_id.clone();
+                state.emit(turn_id, event);
 
-        InboundRequestAction::Deferred
+                InboundRequestAction::Deferred
+            }
+            _ => {
+                // Braid does not advertise `fs/*` or `terminal/*` capabilities.
+                InboundRequestAction::ReplyError {
+                    code: JSONRPC_METHOD_NOT_FOUND,
+                    message: format!("Method not found: {}", request.method),
+                }
+            }
+        }
     }
 
     fn on_closed(&self, reason: String, intentional: bool) {
@@ -380,8 +431,10 @@ impl TransportHandler for ConnectionDispatcher {
             self.sessions.lock().drain().collect();
         for (session_id, session_arc) in drained {
             self.raw_log.unregister_session(&session_id);
+            let mut state = session_arc.lock();
+            state.pending_permissions.clear();
+            state.pending_elicitations.clear();
             if !intentional {
-                let mut state = session_arc.lock();
                 let turn_id = state.current_turn_id.take();
                 let finish_events = state.mapper.finish_turn();
                 for ev in finish_events {
@@ -926,6 +979,14 @@ impl AcpConnection {
                 }
             }),
         )
+    }
+
+    pub(crate) fn reply_elicitation(
+        &self,
+        wire_id: JsonRpcId,
+        payload: Value,
+    ) -> std::result::Result<(), AcpError> {
+        self.transport.reply_result(wire_id, payload)
     }
 
     pub(crate) fn register_session(

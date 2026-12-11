@@ -10,7 +10,8 @@ use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec, Si
 use braid_core::ssh::Ssh;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, CustomAcpProviderConfig, ProviderEnvEntry, ProviderProcessMode,
-    ProviderStatus, SshHostConfig, StopReason, TaskEvent, ToolStatus,
+    ProviderStatus, QuestionAnswer, QuestionReplyMode, SshHostConfig, StopReason, TaskEvent,
+    ToolStatus,
 };
 use tokio::{sync::mpsc, time::timeout};
 
@@ -521,4 +522,106 @@ async fn generic_acp_remote_ssh_full_lifecycle() {
             .is_some_and(|d| d.contains("远端")),
         "auth_info={auth_info:?}"
     );
+}
+
+#[tokio::test]
+async fn generic_acp_supports_elicitation_create_and_ask_question_fallback() {
+    let cwd = tempfile::tempdir().unwrap();
+    let provider = fake_provider(&[]);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(spec(cwd.path()), EventSink::new("generic-q".into(), tx))
+        .await
+        .unwrap();
+
+    // 1. Standard ACP `elicitation/create` works out of the box on GenericAcpProvider.
+    send(session.as_ref(), "elicitation_form").await;
+    let elicit_wait = events_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let req_id = elicit_wait
+        .iter()
+        .find_map(|ev| match ev {
+            TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::BlockingRpc,
+                questions,
+                ..
+            } if questions.len() == 4 => Some(request_id.clone()),
+            _ => None,
+        })
+        .expect("expected BlockingRpc QuestionRequested on GenericAcpProvider");
+
+    session
+        .respond_question(
+            &req_id,
+            vec![
+                QuestionAnswer {
+                    question_id: "env".into(),
+                    selected_option_ids: vec!["staging".into()],
+                    selected_labels: vec!["Staging".into()],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "checks".into(),
+                    selected_option_ids: vec!["test".into()],
+                    selected_labels: vec![],
+                    custom_text: None,
+                },
+                QuestionAnswer {
+                    question_id: "retries".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("2".into()),
+                },
+                QuestionAnswer {
+                    question_id: "dry_run".into(),
+                    selected_option_ids: vec!["true".into()],
+                    selected_labels: vec![],
+                    custom_text: None,
+                },
+            ],
+            false,
+        )
+        .await
+        .unwrap();
+
+    let elicit_done =
+        events_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(elicit_done.iter().any(|ev| matches!(
+        ev,
+        TaskEvent::MessageDelta { text, .. }
+            if text.contains(r#""action":"accept""#) && text.contains(r#""env":"staging""#)
+    )));
+
+    // 2. Non-elicitation `AskUserQuestion` tool_call fallback emits PromptReply once (deduped).
+    send(session.as_ref(), "ask_question_fallback").await;
+    let fallback_done =
+        events_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    let question_events: Vec<_> = fallback_done
+        .iter()
+        .filter(|ev| matches!(ev, TaskEvent::QuestionRequested { .. }))
+        .collect();
+    assert_eq!(
+        question_events.len(),
+        1,
+        "tool_call_update must not duplicate QuestionRequested: {fallback_done:?}"
+    );
+    assert!(matches!(
+        question_events[0],
+        TaskEvent::QuestionRequested {
+            request_id,
+            mode: QuestionReplyMode::PromptReply,
+            questions,
+            ..
+        } if request_id == "call_ask_fallback_1"
+            && questions.len() == 1
+            && questions[0].id == "branch"
+            && questions[0].options[0].recommended
+            && questions[0].options[0].label == "main"
+    ));
+
+    session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
 }

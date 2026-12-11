@@ -3,22 +3,24 @@
 //! Keeps all translation logic free of I/O so it can be exhaustively unit-tested
 //! and replayed directly against recorded JSONL traces (`fixtures/raw/spike-agy-*.jsonl`).
 
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use braid_protocol::{
     FileChangeKind, FileLocation, ModeInfo, ModelInfo, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, SlashCommand, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus,
+    PlanStatus, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode, SlashCommand,
+    StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus,
 };
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use similar::TextDiff;
 use ulid::Ulid;
 
 use crate::path::{normalize_acp_path_for, workspace_relative_path_for};
 use crate::types::{
     AcpPlanEntry, AcpToolCall, AcpToolCallContent, AcpToolCallLocation, AcpToolCallUpdate,
-    AcpTurnUsage, PromptResult, RequestPermissionParams, SessionConfigOption, SessionSetupResult,
-    SessionUpdate,
+    AcpTurnUsage, ElicitationCreateParams, PromptResult, RequestPermissionParams,
+    SessionConfigOption, SessionSetupResult, SessionUpdate,
 };
 
 /// Translates ACP `session/update` notifications, permission requests, and prompt
@@ -632,6 +634,373 @@ pub fn map_permission_request(request_id: String, params: &RequestPermissionPara
     }
 }
 
+/// Wire value encoding strategy for one field of an ACP `elicitation/create` form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ElicitationFieldKind {
+    SingleSelect,
+    MultiSelect,
+    Boolean,
+    Integer,
+    Number,
+    Text,
+}
+
+/// Metadata preserved per mapped [`QuestionItem`] so `respond_question` can
+/// reconstruct the exact `content` map expected by the ACP agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationFieldMeta {
+    /// Primary property key in `requestedSchema.properties` (also [`QuestionItem::id`]).
+    pub key: String,
+    /// Optional companion custom-input property key (e.g. OpenCode `<key>_custom`).
+    pub custom_key: Option<String>,
+    /// Wire value encoding kind.
+    pub kind: ElicitationFieldKind,
+}
+
+/// Deferred metadata stored for one pending `elicitation/create` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ElicitationMeta {
+    pub fields: Vec<ElicitationFieldMeta>,
+}
+
+/// Maps an inbound ACP `elicitation/create` request into [`TaskEvent::QuestionRequested`]
+/// (`QuestionReplyMode::BlockingRpc`) plus [`ElicitationMeta`] for response reconstruction.
+///
+/// Returns `None` when `mode` is non-form (e.g. `"url"`) or `requestedSchema` yields no
+/// valid question fields, signaling the caller to reply `{ "action": "decline" }`.
+pub fn map_elicitation_request(
+    request_id: String,
+    params: &ElicitationCreateParams,
+) -> Option<(TaskEvent, ElicitationMeta)> {
+    match params.mode.as_deref().map(str::trim) {
+        None | Some("") | Some("form") => {}
+        Some(_) => return None,
+    }
+
+    let properties = params
+        .requested_schema
+        .as_ref()?
+        .get("properties")?
+        .as_object()?;
+    if properties.is_empty() {
+        return None;
+    }
+
+    // Identify OpenCode-style companion `<key>_custom` free-text properties attached to choice fields.
+    let mut custom_key_by_base: HashMap<String, String> = HashMap::new();
+    let mut consumed_custom_keys: HashSet<String> = HashSet::new();
+    for (key, prop) in properties {
+        if is_choice_schema(prop) {
+            let candidate = format!("{key}_custom");
+            if let Some(custom_prop) = properties.get(&candidate)
+                && is_plain_string_schema(custom_prop)
+            {
+                custom_key_by_base.insert(key.clone(), candidate.clone());
+                consumed_custom_keys.insert(candidate);
+            }
+        }
+    }
+
+    let mut ordered_keys: Vec<&String> = properties
+        .keys()
+        .filter(|k| !consumed_custom_keys.contains(*k))
+        .collect();
+    ordered_keys.sort_by(|a, b| natural_key_cmp(a, b));
+
+    let mut questions = Vec::new();
+    let mut fields = Vec::new();
+
+    for key in ordered_keys {
+        let prop = &properties[key];
+        let custom_key = custom_key_by_base.get(key).cloned();
+        if let Some((item, field_meta)) = map_schema_property(key, prop, custom_key) {
+            questions.push(item);
+            fields.push(field_meta);
+        }
+    }
+
+    if questions.is_empty() {
+        return None;
+    }
+
+    let item_id = params
+        .tool_call_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let title = params
+        .message
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let event = TaskEvent::QuestionRequested {
+        request_id,
+        item_id,
+        title,
+        mode: QuestionReplyMode::BlockingRpc,
+        questions,
+    };
+    Some((event, ElicitationMeta { fields }))
+}
+
+/// Builds the JSON-RPC `result` object for an ACP `elicitation/create` response.
+pub fn build_elicitation_response(
+    meta: &ElicitationMeta,
+    answers: &[QuestionAnswer],
+    dismissed: bool,
+) -> Value {
+    if dismissed {
+        return json!({ "action": "cancel" });
+    }
+
+    let mut content = Map::new();
+    for field in &meta.fields {
+        let answer = answers
+            .iter()
+            .find(|a| a.question_id == field.key)
+            .or_else(|| {
+                if meta.fields.len() == 1 && answers.len() == 1 {
+                    answers.first()
+                } else {
+                    None
+                }
+            });
+        let Some(ans) = answer else {
+            continue;
+        };
+
+        let custom = ans
+            .custom_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match field.kind {
+            ElicitationFieldKind::SingleSelect => {
+                if let Some(custom_text) = custom {
+                    if let Some(custom_key) = &field.custom_key {
+                        content.insert(custom_key.clone(), Value::String(custom_text.to_string()));
+                    } else {
+                        content.insert(field.key.clone(), Value::String(custom_text.to_string()));
+                    }
+                } else if let Some(selected) = ans
+                    .selected_option_ids
+                    .first()
+                    .or_else(|| ans.selected_labels.first())
+                {
+                    content.insert(field.key.clone(), Value::String(selected.clone()));
+                }
+            }
+            ElicitationFieldKind::MultiSelect => {
+                let mut values: Vec<Value> = if !ans.selected_option_ids.is_empty() {
+                    ans.selected_option_ids
+                        .iter()
+                        .map(|id| Value::String(id.clone()))
+                        .collect()
+                } else {
+                    ans.selected_labels
+                        .iter()
+                        .map(|label| Value::String(label.clone()))
+                        .collect()
+                };
+
+                if values.is_empty() && custom.is_none() {
+                    continue;
+                }
+
+                if let Some(custom_text) = custom {
+                    if let Some(custom_key) = &field.custom_key {
+                        content.insert(field.key.clone(), Value::Array(values));
+                        content.insert(custom_key.clone(), Value::String(custom_text.to_string()));
+                    } else {
+                        values.push(Value::String(custom_text.to_string()));
+                        content.insert(field.key.clone(), Value::Array(values));
+                    }
+                } else {
+                    content.insert(field.key.clone(), Value::Array(values));
+                }
+            }
+            ElicitationFieldKind::Boolean => {
+                let raw = ans
+                    .selected_option_ids
+                    .first()
+                    .map(String::as_str)
+                    .or_else(|| ans.selected_labels.first().map(String::as_str))
+                    .or(custom);
+                if let Some(val) = raw.and_then(parse_bool_answer) {
+                    content.insert(field.key.clone(), Value::Bool(val));
+                }
+            }
+            ElicitationFieldKind::Integer => {
+                if let Some(raw) = custom
+                    .or_else(|| ans.selected_option_ids.first().map(String::as_str))
+                    .or_else(|| ans.selected_labels.first().map(String::as_str))
+                {
+                    let val = raw
+                        .parse::<i64>()
+                        .map(|n| Value::Number(n.into()))
+                        .unwrap_or_else(|_| Value::String(raw.to_string()));
+                    content.insert(field.key.clone(), val);
+                }
+            }
+            ElicitationFieldKind::Number => {
+                if let Some(raw) = custom
+                    .or_else(|| ans.selected_option_ids.first().map(String::as_str))
+                    .or_else(|| ans.selected_labels.first().map(String::as_str))
+                {
+                    let val = raw
+                        .parse::<i64>()
+                        .map(|n| Value::Number(n.into()))
+                        .or_else(|_| {
+                            raw.parse::<f64>()
+                                .ok()
+                                .and_then(serde_json::Number::from_f64)
+                                .map(Value::Number)
+                                .ok_or(())
+                        })
+                        .unwrap_or_else(|_| Value::String(raw.to_string()));
+                    content.insert(field.key.clone(), val);
+                }
+            }
+            ElicitationFieldKind::Text => {
+                if let Some(raw) = custom
+                    .or_else(|| ans.selected_option_ids.first().map(String::as_str))
+                    .or_else(|| ans.selected_labels.first().map(String::as_str))
+                {
+                    content.insert(field.key.clone(), Value::String(raw.to_string()));
+                }
+            }
+        }
+    }
+
+    json!({
+        "action": "accept",
+        "content": Value::Object(content),
+    })
+}
+
+/// Fallback mapper for custom ACP agents that initiate questionnaires via a
+/// `tool_call` update (`name == "ask_question" | "AskUserQuestion"`) carrying
+/// `rawInput.questions` or `args.questions` instead of standard `elicitation/create`.
+///
+/// Only maps `sessionUpdate == "tool_call"` frames to prevent duplicate events on
+/// subsequent `tool_call_update` frames.
+pub fn map_ask_question_tool_call(update: &Value) -> Vec<TaskEvent> {
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
+        return Vec::new();
+    }
+    if !matches!(
+        update.get("name").and_then(Value::as_str),
+        Some("ask_question" | "AskUserQuestion")
+    ) {
+        return Vec::new();
+    }
+
+    let Some(raw_questions) = update
+        .pointer("/rawInput/questions")
+        .or_else(|| update.pointer("/args/questions"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+
+    let questions: Vec<QuestionItem> = raw_questions
+        .iter()
+        .enumerate()
+        .filter_map(|(q_idx, q)| {
+            let prompt = q
+                .get("question")
+                .or_else(|| q.get("prompt"))
+                .and_then(Value::as_str)?
+                .trim();
+            if prompt.is_empty() {
+                return None;
+            }
+            let id = q
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("q{}", q_idx + 1));
+            let header = q
+                .get("header")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            let multi_select = q
+                .get("is_multi_select")
+                .or_else(|| q.get("multiSelect"))
+                .or_else(|| q.get("multi_select"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let allow_other = q
+                .get("allow_other")
+                .or_else(|| q.get("allowOther"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let is_secret = q
+                .get("is_secret")
+                .or_else(|| q.get("isSecret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let options = q
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .enumerate()
+                        .filter_map(|(o_idx, opt)| parse_ask_question_option(o_idx, opt))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+
+            Some(QuestionItem {
+                id,
+                header,
+                prompt: prompt.to_string(),
+                options,
+                multi_select,
+                allow_other,
+                is_secret,
+            })
+        })
+        .collect();
+
+    if questions.is_empty() {
+        return Vec::new();
+    }
+
+    let tool_call_id = update
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ask_question")
+        .to_string();
+
+    let title = update
+        .pointer("/rawInput/title")
+        .or_else(|| update.pointer("/args/title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    vec![TaskEvent::QuestionRequested {
+        request_id: tool_call_id.clone(),
+        item_id: Some(tool_call_id),
+        title,
+        mode: QuestionReplyMode::PromptReply,
+        questions,
+    }]
+}
+
 /// Maps an ACP `session/prompt` response into [`TaskEvent::TurnCompleted`].
 pub fn map_prompt_result(turn_id: String, result: &PromptResult, duration_ms: u64) -> TaskEvent {
     TaskEvent::TurnCompleted {
@@ -777,6 +1146,511 @@ fn parse_effort(value: &str) -> Option<braid_protocol::Effort> {
         "xhigh" => Some(braid_protocol::Effort::XHigh),
         "max" => Some(braid_protocol::Effort::Max),
         _ => None,
+    }
+}
+
+fn is_choice_schema(prop: &Value) -> bool {
+    let Some(obj) = prop.as_object() else {
+        return false;
+    };
+    let prop_type = obj.get("type").and_then(Value::as_str);
+    match prop_type {
+        Some("string") | None => {
+            obj.get("oneOf")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
+                || obj
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+        }
+        Some("array") => obj
+            .get("items")
+            .and_then(Value::as_object)
+            .is_some_and(|items| {
+                items
+                    .get("anyOf")
+                    .or_else(|| items.get("oneOf"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                    || items
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+            }),
+        _ => false,
+    }
+}
+
+fn is_plain_string_schema(prop: &Value) -> bool {
+    let Some(obj) = prop.as_object() else {
+        return false;
+    };
+    let is_str_type = matches!(
+        obj.get("type").and_then(Value::as_str),
+        Some("string") | None
+    );
+    let has_choices = obj.get("oneOf").is_some() || obj.get("enum").is_some();
+    is_str_type && !has_choices
+}
+
+fn map_schema_property(
+    key: &str,
+    prop: &Value,
+    custom_key: Option<String>,
+) -> Option<(QuestionItem, ElicitationFieldMeta)> {
+    let obj = prop.as_object()?;
+    let prop_type = obj.get("type").and_then(Value::as_str);
+
+    let title_str = obj
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let desc_str = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let prompt = desc_str.or(title_str).unwrap_or(key).to_string();
+    let header = title_str.filter(|&t| t != prompt).map(ToString::to_string);
+
+    match prop_type {
+        Some("array") => {
+            let items = obj.get("items")?.as_object()?;
+            let options = extract_schema_options(items, true);
+            if options.is_empty() {
+                return None;
+            }
+            let allow_other = custom_key.is_some();
+            Some((
+                QuestionItem {
+                    id: key.to_string(),
+                    header,
+                    prompt,
+                    options,
+                    multi_select: true,
+                    allow_other,
+                    is_secret: false,
+                },
+                ElicitationFieldMeta {
+                    key: key.to_string(),
+                    custom_key,
+                    kind: ElicitationFieldKind::MultiSelect,
+                },
+            ))
+        }
+        Some("boolean") => {
+            let default_bool = obj.get("default").and_then(Value::as_bool);
+            let options = vec![
+                QuestionOption {
+                    id: "true".into(),
+                    label: "是".into(),
+                    description: None,
+                    recommended: default_bool == Some(true),
+                },
+                QuestionOption {
+                    id: "false".into(),
+                    label: "否".into(),
+                    description: None,
+                    recommended: default_bool == Some(false),
+                },
+            ];
+            Some((
+                QuestionItem {
+                    id: key.to_string(),
+                    header,
+                    prompt,
+                    options,
+                    multi_select: false,
+                    allow_other: false,
+                    is_secret: false,
+                },
+                ElicitationFieldMeta {
+                    key: key.to_string(),
+                    custom_key: None,
+                    kind: ElicitationFieldKind::Boolean,
+                },
+            ))
+        }
+        Some("integer") => Some((
+            QuestionItem {
+                id: key.to_string(),
+                header,
+                prompt,
+                options: Vec::new(),
+                multi_select: false,
+                allow_other: true,
+                is_secret: false,
+            },
+            ElicitationFieldMeta {
+                key: key.to_string(),
+                custom_key: None,
+                kind: ElicitationFieldKind::Integer,
+            },
+        )),
+        Some("number") => Some((
+            QuestionItem {
+                id: key.to_string(),
+                header,
+                prompt,
+                options: Vec::new(),
+                multi_select: false,
+                allow_other: true,
+                is_secret: false,
+            },
+            ElicitationFieldMeta {
+                key: key.to_string(),
+                custom_key: None,
+                kind: ElicitationFieldKind::Number,
+            },
+        )),
+        Some("string") | None => {
+            let options = extract_schema_options(obj, false);
+            if !options.is_empty() {
+                let allow_other = custom_key.is_some();
+                Some((
+                    QuestionItem {
+                        id: key.to_string(),
+                        header,
+                        prompt,
+                        options,
+                        multi_select: false,
+                        allow_other,
+                        is_secret: false,
+                    },
+                    ElicitationFieldMeta {
+                        key: key.to_string(),
+                        custom_key,
+                        kind: ElicitationFieldKind::SingleSelect,
+                    },
+                ))
+            } else {
+                let format = obj.get("format").and_then(Value::as_str);
+                let write_only = obj
+                    .get("writeOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let is_secret =
+                    write_only || looks_like_secret_field(key, title_str, desc_str, format);
+                Some((
+                    QuestionItem {
+                        id: key.to_string(),
+                        header,
+                        prompt,
+                        options: Vec::new(),
+                        multi_select: false,
+                        allow_other: true,
+                        is_secret,
+                    },
+                    ElicitationFieldMeta {
+                        key: key.to_string(),
+                        custom_key: None,
+                        kind: ElicitationFieldKind::Text,
+                    },
+                ))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_schema_options(obj: &Map<String, Value>, multi_items: bool) -> Vec<QuestionOption> {
+    let variants = if multi_items {
+        obj.get("anyOf")
+            .or_else(|| obj.get("oneOf"))
+            .and_then(Value::as_array)
+    } else {
+        obj.get("oneOf").and_then(Value::as_array)
+    };
+
+    if let Some(arr) = variants {
+        let mut out = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let Some(entry_obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(const_val) = entry_obj.get("const").and_then(json_scalar_to_string) else {
+                continue;
+            };
+            if const_val.trim().is_empty() {
+                continue;
+            }
+            let raw_label = entry_obj
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&const_val);
+            let (label, recommended) = parse_recommended_label(raw_label);
+            let description = entry_obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            out.push(QuestionOption {
+                id: const_val,
+                label,
+                description,
+                recommended,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    if let Some(enum_arr) = obj.get("enum").and_then(Value::as_array) {
+        let enum_names = obj.get("enumNames").and_then(Value::as_array);
+        let mut out = Vec::with_capacity(enum_arr.len());
+        for (idx, val) in enum_arr.iter().enumerate() {
+            let Some(id) = json_scalar_to_string(val) else {
+                continue;
+            };
+            if id.trim().is_empty() {
+                continue;
+            }
+            let raw_label = enum_names
+                .and_then(|names| names.get(idx))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&id);
+            let (label, recommended) = parse_recommended_label(raw_label);
+            out.push(QuestionOption {
+                id,
+                label,
+                description: None,
+                recommended,
+            });
+        }
+        return out;
+    }
+
+    Vec::new()
+}
+
+fn json_scalar_to_string(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn parse_bool_answer(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "y" | "是" => Some(true),
+        "false" | "0" | "no" | "n" | "否" => Some(false),
+        _ => None,
+    }
+}
+
+fn looks_like_secret_field(
+    key: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    format: Option<&str>,
+) -> bool {
+    if format.is_some_and(|f| f.eq_ignore_ascii_case("password")) {
+        return true;
+    }
+
+    let has_secret_keyword = |raw: &str| {
+        let lower = raw.trim().to_ascii_lowercase();
+        const SUBSTRINGS: &[&str] = &[
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "api_key",
+            "apikey",
+            "api-key",
+            "api key",
+            "access_token",
+            "auth_token",
+            "bearer_token",
+            "private_key",
+            "private key",
+            "密码",
+            "密钥",
+            "口令",
+            "令牌",
+        ];
+        if SUBSTRINGS.iter().any(|kw| lower.contains(kw)) {
+            return true;
+        }
+        lower == "token"
+            || lower.ends_with("_token")
+            || lower.ends_with("-token")
+            || lower.ends_with(" token")
+    };
+
+    has_secret_keyword(key)
+        || title.is_some_and(has_secret_keyword)
+        || description.is_some_and(has_secret_keyword)
+}
+
+fn natural_key_cmp(a: &str, b: &str) -> Ordering {
+    let mut ai = a.as_bytes();
+    let mut bi = b.as_bytes();
+
+    while !ai.is_empty() && !bi.is_empty() {
+        let a_digit = ai[0].is_ascii_digit();
+        let b_digit = bi[0].is_ascii_digit();
+
+        if a_digit && b_digit {
+            let a_len = ai
+                .iter()
+                .position(|c| !c.is_ascii_digit())
+                .unwrap_or(ai.len());
+            let b_len = bi
+                .iter()
+                .position(|c| !c.is_ascii_digit())
+                .unwrap_or(bi.len());
+            let a_num = &ai[..a_len];
+            let b_num = &bi[..b_len];
+            let a_trim = trim_leading_zeros(a_num);
+            let b_trim = trim_leading_zeros(b_num);
+            let ord = a_trim
+                .len()
+                .cmp(&b_trim.len())
+                .then_with(|| a_trim.cmp(b_trim))
+                .then_with(|| a_num.len().cmp(&b_num.len()));
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            ai = &ai[a_len..];
+            bi = &bi[b_len..];
+        } else {
+            let ord = ai[0].cmp(&bi[0]);
+            if ord != Ordering::Equal {
+                return ord;
+            }
+            ai = &ai[1..];
+            bi = &bi[1..];
+        }
+    }
+
+    ai.len().cmp(&bi.len())
+}
+
+fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
+    let first_non_zero = digits
+        .iter()
+        .position(|&b| b != b'0')
+        .unwrap_or(digits.len());
+    &digits[first_non_zero..]
+}
+
+fn parse_ask_question_option(index: usize, raw: &Value) -> Option<QuestionOption> {
+    if let Some(text) = raw.as_str() {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (label, recommended) = parse_recommended_label(trimmed);
+        return Some(QuestionOption {
+            id: format!("opt_{}", index + 1),
+            label,
+            description: None,
+            recommended,
+        });
+    }
+
+    let obj = raw.as_object()?;
+    let raw_label = obj
+        .get("label")
+        .or_else(|| obj.get("title"))
+        .and_then(Value::as_str)?
+        .trim();
+    if raw_label.is_empty() {
+        return None;
+    }
+    let (label, label_recommended) = parse_recommended_label(raw_label);
+    let recommended = obj
+        .get("recommended")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || label_recommended;
+    let id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("opt_{}", index + 1));
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    Some(QuestionOption {
+        id,
+        label,
+        description,
+        recommended,
+    })
+}
+
+fn parse_recommended_label(raw: &str) -> (String, bool) {
+    let mut current = raw.trim();
+    let mut recommended = false;
+
+    loop {
+        let before = current;
+        if let Some(rest) = strip_ascii_prefix_ci(current, "(recommended)")
+            .or_else(|| current.strip_prefix("（推荐）"))
+            .or_else(|| current.strip_prefix("(推荐)"))
+        {
+            recommended = true;
+            current = rest
+                .trim_start_matches([' ', '\t', '-', ':', '：', '—'])
+                .trim();
+        }
+        if let Some(rest) = strip_ascii_suffix_ci(current, "(recommended)")
+            .or_else(|| current.strip_suffix("（推荐）"))
+            .or_else(|| current.strip_suffix("(推荐)"))
+        {
+            recommended = true;
+            current = rest.trim();
+        }
+        if current == before {
+            break;
+        }
+    }
+
+    let label = if current.is_empty() {
+        raw.trim().to_string()
+    } else {
+        current.to_string()
+    };
+    (label, recommended)
+}
+
+fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn strip_ascii_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= suffix.len()
+        && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix.as_bytes())
+    {
+        Some(&s[..bytes.len() - suffix.len()])
+    } else {
+        None
     }
 }
 
@@ -1056,5 +1930,374 @@ mod tests {
             total_tokens: None,
         };
         assert_eq!(map_turn_usage(&missing_total_inc).input, 12000);
+    }
+
+    #[test]
+    fn initialize_braid_default_advertises_elicitation_form() {
+        let val = serde_json::to_value(crate::types::InitializeParams::braid_default()).unwrap();
+        assert_eq!(val["clientCapabilities"]["elicitation"]["form"], json!({}));
+        assert_eq!(val["clientCapabilities"]["terminal"], json!(false));
+        assert_eq!(
+            val["clientCapabilities"]["fs"]["readTextFile"],
+            json!(false)
+        );
+        assert_eq!(
+            val["clientCapabilities"]["fs"]["writeTextFile"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn maps_elicitation_schema_with_opencode_custom_merge_and_roundtrip_response() {
+        let params: ElicitationCreateParams = serde_json::from_value(json!({
+            "sessionId": "ses_1",
+            "mode": "form",
+            "toolCallId": "tc_q_1",
+            "message": "请补充配置参数",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q0": {
+                        "type": "string",
+                        "title": "部署环境",
+                        "description": "目标发布环境是？",
+                        "oneOf": [
+                            { "const": "staging", "title": "(Recommended) Staging", "description": "预发布验证" },
+                            { "const": "prod", "title": "Production" }
+                        ]
+                    },
+                    "q0_custom": {
+                        "type": "string",
+                        "title": "部署环境 (custom)"
+                    },
+                    "q1": {
+                        "type": "array",
+                        "title": "验收范围",
+                        "description": "选择需要执行的检查",
+                        "items": {
+                            "anyOf": [
+                                { "const": "unit", "title": "单元测试 (Recommended)" },
+                                { "const": "e2e", "title": "端到端回归" }
+                            ]
+                        }
+                    },
+                    "q1_custom": {
+                        "type": "string"
+                    },
+                    "q2": {
+                        "type": "string",
+                        "title": "策略",
+                        "description": "是否自动合并？",
+                        "enum": ["auto", "manual"],
+                        "enumNames": ["自动合并", "人工确认"]
+                    },
+                    "q3": {
+                        "type": "boolean",
+                        "title": "Dry Run",
+                        "description": "是否仅演练不写入？",
+                        "default": true
+                    },
+                    "q4": {
+                        "type": "integer",
+                        "title": "并发度",
+                        "description": "最大并发任务数"
+                    },
+                    "q5": {
+                        "type": "number",
+                        "title": "超时阈值",
+                        "description": "超时秒数"
+                    },
+                    "q6": {
+                        "type": "string",
+                        "title": "备注",
+                        "description": "补充说明"
+                    },
+                    "q7_api_token": {
+                        "type": "string",
+                        "title": "API Token",
+                        "description": "部署令牌"
+                    },
+                    "q8": {
+                        "type": "string",
+                        "format": "password",
+                        "title": "密钥"
+                    },
+                    "q10": {
+                        "type": "array",
+                        "description": "附加标签",
+                        "items": {
+                            "enum": ["canary", "hotfix"]
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let (event, meta) = map_elicitation_request("req-1".into(), &params).unwrap();
+        let TaskEvent::QuestionRequested {
+            request_id,
+            item_id,
+            title,
+            mode,
+            questions,
+        } = event
+        else {
+            panic!("expected QuestionRequested");
+        };
+
+        assert_eq!(request_id, "req-1");
+        assert_eq!(item_id.as_deref(), Some("tc_q_1"));
+        assert_eq!(title.as_deref(), Some("请补充配置参数"));
+        assert_eq!(mode, QuestionReplyMode::BlockingRpc);
+        // 12 raw properties minus 2 companion `*_custom` fields = 10 questions, naturally sorted.
+        let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "q0",
+                "q1",
+                "q2",
+                "q3",
+                "q4",
+                "q5",
+                "q6",
+                "q7_api_token",
+                "q8",
+                "q10"
+            ]
+        );
+
+        // q0: single select merged with q0_custom
+        assert_eq!(questions[0].header.as_deref(), Some("部署环境"));
+        assert_eq!(questions[0].prompt, "目标发布环境是？");
+        assert!(!questions[0].multi_select);
+        assert!(questions[0].allow_other);
+        assert_eq!(questions[0].options[0].id, "staging");
+        assert_eq!(questions[0].options[0].label, "Staging");
+        assert!(questions[0].options[0].recommended);
+        assert_eq!(
+            questions[0].options[0].description.as_deref(),
+            Some("预发布验证")
+        );
+        assert_eq!(meta.fields[0].custom_key.as_deref(), Some("q0_custom"));
+
+        // q1: multi select merged with q1_custom
+        assert!(questions[1].multi_select);
+        assert!(questions[1].allow_other);
+        assert!(questions[1].options[0].recommended);
+        assert_eq!(questions[1].options[0].label, "单元测试");
+        assert_eq!(meta.fields[1].custom_key.as_deref(), Some("q1_custom"));
+
+        // q2: strict enum without custom
+        assert!(!questions[2].multi_select);
+        assert!(!questions[2].allow_other);
+        assert_eq!(questions[2].options[0].id, "auto");
+        assert_eq!(questions[2].options[0].label, "自动合并");
+
+        // q3: boolean -> 2 options
+        assert_eq!(questions[3].options.len(), 2);
+        assert_eq!(questions[3].options[0].id, "true");
+        assert_eq!(questions[3].options[0].label, "是");
+        assert!(questions[3].options[0].recommended);
+        assert_eq!(questions[3].options[1].id, "false");
+        assert_eq!(questions[3].options[1].label, "否");
+
+        // q4/q5/q6: free text / numeric
+        assert!(questions[4].options.is_empty() && questions[4].allow_other);
+        assert!(questions[5].options.is_empty() && questions[5].allow_other);
+        assert!(questions[6].options.is_empty() && questions[6].allow_other);
+        assert!(!questions[6].is_secret);
+
+        // q7/q8: secret detection
+        assert!(questions[7].is_secret);
+        assert!(questions[8].is_secret);
+        assert_eq!(questions[8].header, None);
+        assert_eq!(questions[8].prompt, "密钥");
+
+        // q10: multi select without _custom
+        assert!(questions[9].multi_select);
+        assert!(!questions[9].allow_other);
+
+        // Build accept response exercising custom_key separation, multi-select merge, bool/int/float/text.
+        let answers = vec![
+            QuestionAnswer {
+                question_id: "q0".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("canary-eu".into()),
+            },
+            QuestionAnswer {
+                question_id: "q1".into(),
+                selected_option_ids: vec!["unit".into(), "e2e".into()],
+                selected_labels: vec![],
+                custom_text: Some("smoke".into()),
+            },
+            QuestionAnswer {
+                question_id: "q2".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("fallback-custom".into()),
+            },
+            QuestionAnswer {
+                question_id: "q3".into(),
+                selected_option_ids: vec!["true".into()],
+                selected_labels: vec!["是".into()],
+                custom_text: None,
+            },
+            QuestionAnswer {
+                question_id: "q4".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("8".into()),
+            },
+            QuestionAnswer {
+                question_id: "q5".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("12.5".into()),
+            },
+            QuestionAnswer {
+                question_id: "q6".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("ship it".into()),
+            },
+            QuestionAnswer {
+                question_id: "q10".into(),
+                selected_option_ids: vec!["canary".into()],
+                selected_labels: vec![],
+                custom_text: Some("extra-tag".into()),
+            },
+        ];
+
+        let resp = build_elicitation_response(&meta, &answers, false);
+        assert_eq!(resp["action"], "accept");
+        let content = resp["content"].as_object().unwrap();
+        assert!(
+            !content.contains_key("q0"),
+            "custom text for companion key must not emit conflicting primary key: {content:?}"
+        );
+        assert_eq!(content["q0_custom"], json!("canary-eu"));
+        assert_eq!(content["q1"], json!(["unit", "e2e"]));
+        assert_eq!(content["q1_custom"], json!("smoke"));
+        assert_eq!(content["q2"], json!("fallback-custom"));
+        assert_eq!(content["q3"], json!(true));
+        assert_eq!(content["q4"], json!(8));
+        assert_eq!(content["q5"], json!(12.5));
+        assert_eq!(content["q6"], json!("ship it"));
+        assert_eq!(content["q10"], json!(["canary", "extra-tag"]));
+
+        // Dismissed response always returns cancel without content.
+        assert_eq!(
+            build_elicitation_response(&meta, &[], true),
+            json!({ "action": "cancel" })
+        );
+    }
+
+    #[test]
+    fn elicitation_declines_url_mode_and_empty_schema_and_falls_back_invalid_number() {
+        let url_params: ElicitationCreateParams = serde_json::from_value(json!({
+            "sessionId": "ses_1",
+            "mode": "url",
+            "message": "Authorize in browser",
+            "url": "https://example.com/oauth"
+        }))
+        .unwrap();
+        assert!(map_elicitation_request("req-url".into(), &url_params).is_none());
+
+        let empty_params: ElicitationCreateParams = serde_json::from_value(json!({
+            "sessionId": "ses_1",
+            "mode": "form",
+            "requestedSchema": { "type": "object", "properties": {} }
+        }))
+        .unwrap();
+        assert!(map_elicitation_request("req-empty".into(), &empty_params).is_none());
+
+        let meta = ElicitationMeta {
+            fields: vec![
+                ElicitationFieldMeta {
+                    key: "count".into(),
+                    custom_key: None,
+                    kind: ElicitationFieldKind::Integer,
+                },
+                ElicitationFieldMeta {
+                    key: "ratio".into(),
+                    custom_key: None,
+                    kind: ElicitationFieldKind::Number,
+                },
+            ],
+        };
+        let resp = build_elicitation_response(
+            &meta,
+            &[
+                QuestionAnswer {
+                    question_id: "count".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("not-an-int".into()),
+                },
+                QuestionAnswer {
+                    question_id: "ratio".into(),
+                    selected_option_ids: vec![],
+                    selected_labels: vec![],
+                    custom_text: Some("nan-val".into()),
+                },
+            ],
+            false,
+        );
+        assert_eq!(resp["content"]["count"], json!("not-an-int"));
+        assert_eq!(resp["content"]["ratio"], json!("nan-val"));
+    }
+
+    #[test]
+    fn maps_fallback_ask_question_and_ask_user_question_tool_calls_once() {
+        let raw = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc_ask_1",
+            "name": "AskUserQuestion",
+            "rawInput": {
+                "title": "需求确认",
+                "questions": [
+                    {
+                        "header": "框架",
+                        "question": "选择哪个测试框架？",
+                        "options": [
+                            "(Recommended) Vitest",
+                            { "id": "jest", "label": "Jest", "description": "传统方案" }
+                        ],
+                        "multiSelect": false
+                    }
+                ]
+            }
+        });
+
+        let events = map_ask_question_tool_call(&raw);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            TaskEvent::QuestionRequested {
+                request_id,
+                item_id: Some(item_id),
+                title: Some(title),
+                mode: QuestionReplyMode::PromptReply,
+                questions,
+            } if request_id == "tc_ask_1"
+                && item_id == "tc_ask_1"
+                && title == "需求确认"
+                && questions.len() == 1
+                && questions[0].options[0].recommended
+                && questions[0].options[0].label == "Vitest"
+                && questions[0].options[1].id == "jest"
+        ));
+
+        let update_frame = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "tc_ask_1",
+            "name": "AskUserQuestion",
+            "status": "pending",
+            "rawInput": raw["rawInput"]
+        });
+        assert!(map_ask_question_tool_call(&update_frame).is_empty());
     }
 }

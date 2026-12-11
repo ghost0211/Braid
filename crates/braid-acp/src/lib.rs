@@ -29,8 +29,10 @@ pub use generic::{
     validate_custom_acp_id,
 };
 pub use mapper::{
-    AcpMapper, build_session_started_event, extract_models_from_setup, extract_modes_from_setup,
-    generate_unified_diff, map_permission_request, map_prompt_result, map_stop_reason,
+    AcpMapper, ElicitationFieldKind, ElicitationFieldMeta, ElicitationMeta,
+    build_elicitation_response, build_session_started_event, extract_models_from_setup,
+    extract_modes_from_setup, generate_unified_diff, map_ask_question_tool_call,
+    map_elicitation_request, map_permission_request, map_prompt_result, map_stop_reason,
     map_turn_usage,
 };
 pub use path::{normalize_acp_path, percent_decode_utf8, workspace_relative_path};
@@ -50,11 +52,12 @@ pub use types::{
     AcpModelDescriptor, AcpPermissionOption, AcpPlan, AcpPlanEntry, AcpPlanUpdate, AcpToolCall,
     AcpToolCallContent, AcpToolCallLocation, AcpToolCallUpdate, AcpTurnUsage, AgentCapabilities,
     AuthMethod, AvailableCommandsUpdate, ClientCapabilities, ConfigOptionUpdate, ContentChunk,
-    CurrentModeUpdate, FsCapabilities, ImplementationInfo, InitializeParams, InitializeResult,
-    PromptCapabilities, PromptParams, PromptResult, RequestPermissionParams, SessionCapabilities,
-    SessionConfigChoice, SessionConfigOption, SessionConfigOptionGroup, SessionConfigSelectOption,
-    SessionIdParams, SessionInfoUpdate, SessionListEntry, SessionListResult, SessionModeState,
-    SessionModelState, SessionNewParams, SessionRestoreParams, SessionSetupResult, SessionUpdate,
+    CurrentModeUpdate, ElicitationCapabilities, ElicitationCreateParams, FsCapabilities,
+    ImplementationInfo, InitializeParams, InitializeResult, PromptCapabilities, PromptParams,
+    PromptResult, RequestPermissionParams, SessionCapabilities, SessionConfigChoice,
+    SessionConfigOption, SessionConfigOptionGroup, SessionConfigSelectOption, SessionIdParams,
+    SessionInfoUpdate, SessionListEntry, SessionListResult, SessionModeState, SessionModelState,
+    SessionNewParams, SessionRestoreParams, SessionSetupResult, SessionUpdate,
     SessionUpdateNotification, SetConfigOptionParams, SetConfigOptionResult, SetModeParams,
     SetModelParams, UsageUpdate,
 };

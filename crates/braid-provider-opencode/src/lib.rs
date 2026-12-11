@@ -319,6 +319,53 @@ pub fn opencode_provider_with_pool(
     AcpProvider::with_pool(OpenCodeFlavor::with_config(config), pool)
 }
 
+/// Default built-in OpenCode slash commands returned on cold start before any
+/// live ACP session pushes `available_commands_update`.
+pub fn default_builtin_commands() -> Vec<SlashCommand> {
+    vec![
+        SlashCommand {
+            name: "init".into(),
+            description: "初始化项目指南 (AGENTS.md)".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "review".into(),
+            description: "审查当前代码改动".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "compact".into(),
+            description: "压缩当前会话上下文".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "goal".into(),
+            description: "设定或推进阶段性目标".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "automation".into(),
+            description: "管理自动化任务流程".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "opencode".into(),
+            description: "查看或配置 OpenCode".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "report".into(),
+            description: "生成任务执行报告".into(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "browser".into(),
+            description: "启动或切换浏览器辅助".into(),
+            input_hint: None,
+        },
+    ]
+}
+
 /// Resolves the OpenCode ACP mode that should be applied for a [`SessionSpec`].
 ///
 /// Defaults to `"build"` and preserves explicit modes such as `"plan"`.
@@ -452,7 +499,11 @@ impl AcpFlavor for OpenCodeFlavor {
     ) -> Result<Vec<SlashCommand>> {
         // Return commands captured from live sessions without spawning an extra
         // `session/new` probe that would leave an empty session in OpenCode history.
-        Ok(self.lookup_cached_commands(cwd).unwrap_or_default())
+        // Fall back to OpenCode's built-in commands on cold start until a live
+        // session pushes `available_commands_update`.
+        Ok(self
+            .lookup_cached_commands(cwd)
+            .unwrap_or_else(default_builtin_commands))
     }
 
     fn on_commands_available(&self, cwd: Option<&Path>, commands: &[SlashCommand]) {
@@ -737,5 +788,76 @@ mod tests {
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].source_id.as_deref(), Some("opencode"));
         assert_eq!(sources[0].session_id_prefix, None);
+    }
+
+    #[tokio::test]
+    async fn cold_list_commands_returns_builtin_defaults_and_hot_overrides_from_live_session() {
+        use braid_core::provider::Provider;
+
+        let provider = opencode_provider();
+        let dir = tempfile::tempdir().unwrap();
+
+        let cold = provider.list_commands(Some(dir.path())).await.unwrap();
+        let cold_names: Vec<&str> = cold.iter().map(|c| c.name.as_str()).collect();
+        for expected in [
+            "init",
+            "review",
+            "compact",
+            "goal",
+            "automation",
+            "opencode",
+            "report",
+            "browser",
+        ] {
+            assert!(
+                cold_names.contains(&expected),
+                "cold OpenCode commands missing `{expected}`: {cold_names:?}"
+            );
+        }
+
+        provider.flavor().on_commands_available(
+            Some(dir.path()),
+            &[
+                SlashCommand {
+                    name: "review".into(),
+                    description: "Review changes".into(),
+                    input_hint: None,
+                },
+                SlashCommand {
+                    name: "local-skill".into(),
+                    description: "Workspace skill".into(),
+                    input_hint: None,
+                },
+            ],
+        );
+
+        let warm = provider.list_commands(Some(dir.path())).await.unwrap();
+        let warm_names: Vec<&str> = warm.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(warm_names, vec!["review", "local-skill"]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a locally installed opencode CLI"]
+    async fn real_opencode_acp_handshake_advertises_elicitation_form_without_error() {
+        let provider = opencode_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let spec = spec_with(ApprovalPolicy::Ask, None);
+        let launch = provider.flavor().launch(&spec);
+        let lease = provider
+            .pool()
+            .acquire(
+                PROVIDER_ID,
+                &launch,
+                &[],
+                "__smoke__",
+                dir.path(),
+                Path::new(""),
+            )
+            .await
+            .expect("real opencode acp initialize should succeed with elicitation.form");
+        let init = lease.connection().initialize_result();
+        assert!(init.agent_info.is_some());
+        lease.release();
+        provider.shutdown_pool().await;
     }
 }

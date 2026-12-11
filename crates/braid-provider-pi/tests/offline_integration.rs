@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use braid_core::provider::{EventSink, Provider, SessionSpec, SinkMessage};
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, Effort, NoticeLevel, ProviderStatus, StopReason, TaskEvent,
-    TokenUsage, ToolKind, ToolOutput, ToolStatus,
+    ApprovalPolicy, ContentBlock, Effort, NoticeLevel, ProviderStatus, QuestionAnswer,
+    QuestionReplyMode, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus,
 };
 use braid_provider_pi::PiProvider;
 use braid_provider_pi::launch::PiConfig;
@@ -120,6 +120,8 @@ async fn probe_models_and_commands_use_no_session_and_survive_async_ui_interleav
     );
     assert!(cmds.iter().any(|c| c.name == "fix-tests"));
     assert!(cmds.iter().any(|c| c.name == "skill:rust"));
+    assert!(cmds.iter().any(|c| c.name == "reload"));
+    assert!(cmds.iter().any(|c| c.name == "compact"));
 
     // Verify every RPC metadata invocation passed `--mode rpc --no-session`.
     let log_text = std::fs::read_to_string(&args_log).unwrap();
@@ -350,7 +352,8 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
         TaskEvent::MessageDelta { text, .. } if text == "confirmed=true"
     )));
 
-    // 5. Blocking extension `select` dialog bridged via PermissionRequested + respond_permission.
+    // 5. Blocking extension `select` dialog bridged via QuestionRequested + respond_question
+    //    (so FullAuto approval policies never auto-click extension selectors).
     session
         .prompt(
             "turn-select".into(),
@@ -361,18 +364,42 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
         .await
         .unwrap();
     let select_wait = recv_until(&mut rx, |ev| {
-        matches!(ev, TaskEvent::PermissionRequested { .. })
+        matches!(ev, TaskEvent::QuestionRequested { .. })
     })
     .await;
+    assert!(
+        !select_wait
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::PermissionRequested { .. })),
+        "Pi select must emit QuestionRequested rather than PermissionRequested"
+    );
     let select_req_id = select_wait
         .iter()
         .find_map(|m| match &m.event {
-            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+            TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::BlockingRpc,
+                questions,
+                ..
+            } => {
+                assert_eq!(questions.len(), 1);
+                assert!(!questions[0].multi_select && !questions[0].allow_other);
+                Some(request_id.clone())
+            }
             _ => None,
         })
         .unwrap();
     session
-        .respond_permission(&select_req_id, "opt:1")
+        .respond_question(
+            &select_req_id,
+            vec![QuestionAnswer {
+                question_id: "select".into(),
+                selected_option_ids: vec!["opt:1".into()],
+                selected_labels: vec!["Block".into()],
+                custom_text: None,
+            }],
+            false,
+        )
         .await
         .unwrap();
     let select_done = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
@@ -381,27 +408,135 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
         TaskEvent::MessageDelta { text, .. } if text == "selected=Block"
     )));
 
-    // 6. Unsupported `input` dialog automatically cancelled without hanging.
+    // 6. Blocking extension `input` dialog bridged via QuestionRequested (answer + dismiss) and `editor`.
     session
         .prompt(
-            "turn-input".into(),
+            "turn-input-answer".into(),
             vec![ContentBlock::Text {
                 text: "[input-test]".into(),
             }],
         )
         .await
         .unwrap();
+    let input_wait = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let input_req_id = input_wait
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::BlockingRpc,
+                questions,
+                ..
+            } => {
+                assert_eq!(questions.len(), 1);
+                assert!(questions[0].options.is_empty());
+                assert!(questions[0].allow_other);
+                assert!(questions[0].is_secret);
+                Some(request_id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_question(
+            &input_req_id,
+            vec![QuestionAnswer {
+                question_id: "input".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("sk-live-42".into()),
+            }],
+            false,
+        )
+        .await
+        .unwrap();
     let input_done = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
     assert!(input_done.iter().any(|m| matches!(
         &m.event,
-        TaskEvent::Notice {
-            level: NoticeLevel::Warning,
-            ..
-        }
+        TaskEvent::MessageDelta { text, .. } if text == "input_value=sk-live-42"
     )));
-    assert!(input_done.iter().any(|m| matches!(
+
+    // Dismissing `input` sends `cancelled: true` cleanly without hanging.
+    session
+        .prompt(
+            "turn-input-dismiss".into(),
+            vec![ContentBlock::Text {
+                text: "[input-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let input_dismiss_wait = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let input_dismiss_id = input_dismiss_wait
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::QuestionRequested { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_question(&input_dismiss_id, vec![], true)
+        .await
+        .unwrap();
+    let input_dismiss_done =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(input_dismiss_done.iter().any(|m| matches!(
         &m.event,
         TaskEvent::MessageDelta { text, .. } if text == "input_cancelled=true"
+    )));
+
+    // Blocking extension `editor` dialog bridged via QuestionRequested.
+    session
+        .prompt(
+            "turn-editor".into(),
+            vec![ContentBlock::Text {
+                text: "[editor-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let editor_wait = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    let editor_req_id = editor_wait
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::QuestionRequested {
+                request_id,
+                questions,
+                ..
+            } => {
+                assert_eq!(questions.len(), 1);
+                assert!(questions[0].options.is_empty() && questions[0].allow_other);
+                Some(request_id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    session
+        .respond_question(
+            &editor_req_id,
+            vec![QuestionAnswer {
+                question_id: "editor".into(),
+                selected_option_ids: vec![],
+                selected_labels: vec![],
+                custom_text: Some("Updated notes".into()),
+            }],
+            false,
+        )
+        .await
+        .unwrap();
+    let editor_done = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(editor_done.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "editor_value=Updated notes"
     )));
 
     // 7. Live `set_model` + `set_effort` + `set_mode("read-only")`.
@@ -875,4 +1010,294 @@ async fn list_models_fresh_bypasses_60s_cache_and_waits_for_dynamic_catalog_sett
     let after = provider.list_models().await.unwrap();
     assert_eq!(after.len(), 2);
     assert_eq!(after[1].id, "agy-router/dynamic-router-model");
+}
+
+#[tokio::test]
+async fn cancel_breaks_select_loop_immediately_and_prioritizes_abort_over_slow_clear_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![
+            (
+                "FAKE_PI_SESSIONS_DIR".into(),
+                dir.path().join("sessions").to_string_lossy().into_owned(),
+            ),
+            ("FAKE_PI_SLOW_CLEAR_QUEUE".into(), "1".into()),
+        ]);
+    let provider = PiProvider::with_config(cfg);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut spec = make_spec("task-loop-cancel", dir.path(), dir.path().join("raw.jsonl"));
+    spec.approval_policy = ApprovalPolicy::FullAuto;
+    let session = provider
+        .start(spec, EventSink::new("task-loop-cancel".into(), tx))
+        .await
+        .unwrap();
+    let _ = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::SessionStarted { .. })).await;
+
+    session
+        .prompt(
+            "turn-loop".into(),
+            vec![ContentBlock::Text {
+                text: "[select-loop-cancel-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    // First select triggers exactly one QuestionRequested and waits (never auto-clicked).
+    let first = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::QuestionRequested { .. })
+    })
+    .await;
+    assert!(
+        !first
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::PermissionRequested { .. }))
+    );
+
+    let cancel_started = std::time::Instant::now();
+    session.cancel().await.unwrap();
+    let tail = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+
+    // Abort must finish promptly without waiting for the 5s slow `clear_queue`.
+    assert!(
+        cancel_started.elapsed() < Duration::from_secs(4),
+        "cancel took too long: {:?}",
+        cancel_started.elapsed()
+    );
+    // Subsequent 3 loop selects arriving while `cancel_requested == true` must be immediately
+    // replied `cancelled: true` without emitting any extra QuestionRequested events!
+    assert!(
+        !tail
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::QuestionRequested { .. })),
+        "follow-up select dialogs during cancel must not emit QuestionRequested: {tail:?}"
+    );
+    assert!(tail.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "loop_all_cancelled=true"
+    )));
+    assert!(tail.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::Cancelled,
+            ..
+        } if turn_id == "turn-loop"
+    )));
+
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn builtin_compact_and_reload_hot_restart_preserving_session_file_and_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("sessions");
+    let args_log = dir.path().join("reload-args.jsonl");
+    let extra_cmds_file = dir.path().join("extra-cmds.json");
+
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![
+            (
+                "FAKE_PI_SESSIONS_DIR".into(),
+                sessions_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_PI_ARGS_LOG".into(),
+                args_log.to_string_lossy().into_owned(),
+            ),
+            (
+                "FAKE_PI_EXTRA_COMMANDS_FILE".into(),
+                extra_cmds_file.to_string_lossy().into_owned(),
+            ),
+        ]);
+    let provider = PiProvider::with_config(cfg);
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut spec = make_spec("task-builtin", dir.path(), dir.path().join("builtin.jsonl"));
+    spec.model = Some("anthropic/claude-sonnet-4".into());
+    spec.effort = Some(Effort::Low);
+    spec.mode = Some("read-only".into());
+
+    let session = provider
+        .start(spec, EventSink::new("task-builtin".into(), tx))
+        .await
+        .unwrap();
+    let session_file = session.provider_session_id().to_string();
+    assert!(Path::new(&session_file).is_file());
+
+    let startup = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::CommandsAvailable { .. })
+    })
+    .await;
+    assert!(startup.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::CommandsAvailable { commands }
+            if commands.iter().any(|c| c.name == "reload")
+                && commands.iter().any(|c| c.name == "compact")
+                && !commands.iter().any(|c| c.name == "fresh-ext")
+    )));
+
+    // 1. `/compact` executes native Pi RPC `compact` and finishes cleanly.
+    session
+        .prompt(
+            "turn-compact-ok".into(),
+            vec![ContentBlock::Text {
+                text: "/compact 保留关键决策".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let compact_ok = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(compact_ok.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message
+        } if message == "上下文已压缩"
+    )));
+    assert!(compact_ok.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::ContextUpdated {
+            used_tokens: 120,
+            ..
+        }
+    )));
+    assert!(compact_ok.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-compact-ok"
+    )));
+
+    // 1b. `/compact` error emits error Notice and still finishes the turn cleanly.
+    session
+        .prompt(
+            "turn-compact-err".into(),
+            vec![ContentBlock::Text {
+                text: "/compact [fail]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let compact_err = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(compact_err.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Error,
+            message
+        } if message.contains("Nothing to compact")
+    )));
+    assert!(compact_err.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-compact-err"
+    )));
+
+    // 2. Install a new extension command on disk, then run `/reload` to hot-restart the process.
+    std::fs::write(
+        &extra_cmds_file,
+        serde_json::json!([
+            {
+                "name": "fresh-ext",
+                "description": "Newly installed Pi extension command",
+                "source": "extension"
+            }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    session
+        .prompt(
+            "turn-reload".into(),
+            vec![ContentBlock::Text {
+                text: "/reload".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let reload_events =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    assert!(
+        !reload_events
+            .iter()
+            .any(|m| matches!(m.event, TaskEvent::Error { .. })),
+        "old process shutdown during /reload must not emit Error: {reload_events:?}"
+    );
+    assert!(reload_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::CommandsAvailable { commands }
+            if commands.iter().any(|c| c.name == "fresh-ext")
+                && commands.iter().any(|c| c.name == "reload")
+                && commands.iter().any(|c| c.name == "compact")
+    )));
+    assert!(reload_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message
+        } if message.contains("已重新加载 Pi 扩展、技能与命令")
+    )));
+    assert!(reload_events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::TurnCompleted {
+            turn_id,
+            stop_reason: StopReason::EndTurn,
+            ..
+        } if turn_id == "turn-reload"
+    )));
+
+    // Verify provider cache was cleared so `list_commands` picks up `fresh-ext`.
+    let listed = provider.list_commands(Some(dir.path())).await.unwrap();
+    assert!(listed.iter().any(|c| c.name == "fresh-ext"));
+
+    // Verify the hot-restarted process preserved `--session <session_file>`, model, effort, and read-only tools.
+    let invocations: Vec<Value> = std::fs::read_to_string(&args_log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    assert!(
+        invocations.iter().any(|inv| {
+            let args = inv["args"].as_array().unwrap();
+            args.windows(2)
+                .any(|pair| pair[0] == "--session" && pair[1] == session_file)
+                && args
+                    .windows(2)
+                    .any(|pair| pair[0] == "--tools" && pair[1] == "read,grep,find,ls")
+        }),
+        "expected /reload child process to receive --session {session_file} and --tools read,grep,find,ls: {invocations:?}"
+    );
+
+    session
+        .prompt(
+            "turn-after-reload".into(),
+            vec![ContentBlock::Text {
+                text: "verify preserved settings".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let after_reload =
+        recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+    let reply_text: String = after_reload
+        .iter()
+        .filter_map(|m| match &m.event {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(reply_text.contains("model=anthropic/claude-sonnet-4"));
+    assert!(reply_text.contains("thinking=low"));
+    assert!(reply_text.contains("tools=read,grep,find,ls"));
+
+    session.shutdown().await.unwrap();
 }
