@@ -34,7 +34,7 @@
 | v0.2.0-W3 | 2（并行） | WP-78、WP-79 | 已合入 `main` 并发布正式版 `v0.2.0`（2026-12-10） |
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
 | v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | WP-87（`braid-server`）与 WP-90（交互式问卷与 `-32602` 防损，契约 `v1.24`）已零冲突合入 `main`；Ubuntu 远端 WP-89（原生 Android）继续推进 |
-| v0.4.0-W2 | 3（与 WP-89 并行） | WP-88、WP-91、WP-92 | WP-88（桌面端内嵌挂接、设置页二维码配对、网关问卷端点与 `is_git` 自动复检，契约 `v1.25`）已零冲突合入 `main`；WP-91（OpenCode / 标准 ACP `elicitation/create`、Pi Agent 问卷与 `/reload`+`/compact`）与 WP-92（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）正并行开发中 |
+| v0.4.0-W2 | 4（与 WP-89 并行） | WP-88、WP-91、WP-92、WP-93 | WP-88（桌面端内嵌挂接、设置页二维码配对、网关问卷端点与 `is_git` 自动复检，契约 `v1.25`）已零冲突合入 `main`；WP-91（OpenCode / 标准 ACP `elicitation/create`、Pi Agent 问卷与 `/reload`+`/compact`）、WP-92（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）与 WP-93（会话悬浮自动隐藏滚动条 + Providers 环境标签/左右分栏重构与隐藏未检测 Agent，纯前端零契约变更）并行开发中 |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -121,6 +121,7 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-90 | `d:\proj\Braid-wp90` | `wp/90-interactive-questionnaire` |
 | WP-91 | `d:\proj\Braid-wp91` | `wp/91-universal-agent-questionnaires` |
 | WP-92 | `d:\proj\Braid-wp92` | `wp/92-usage-quota-cycles` |
+| WP-93 | `d:\proj\Braid-wp93` | `wp/93-scrollbar-and-providers-ui` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2072,4 +2073,26 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 安全与门禁：不读取任何外部 Agent 凭据文件；颜色只用 tokens.css token；彻底清零前端业务代码中的「报销 / reimburse / voucher」文案；严格通过 i18n.test.ts 与 a11y.test.tsx 全部门禁。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后逐条自测验收标准（含 protocol/store/core 离线单测、UsageDashboardView.test.tsx 全流程测试、至少 3 张 Edge 实机截图 docs/handoff/assets/wp92-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-92.md，最后告诉我分支名、验收结果摘要和遗留问题。
+```
+
+### WP-93 会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构（工作区 `d:\proj\Braid-wp93`）
+
+```text
+你负责 Braid 项目的工作包 WP-93（纯前端体验与布局升级：1. 会话页右侧滚动条彻底隐藏原生 Windows 轨道与箭头，改为悬浮自动隐藏细滑块 ConversationScrollbar，默认静止不可见，仅在页面滚动时或鼠标移至右侧滚动条热区时优雅淡入，支持悬停加宽、指针捕获拖拽与轨道点击定位且与 WP-81 自动跟随完美联动；2. Providers 设置页重构为高密度三层导航：顶部环境标签栏「本机 / 各 SSH 主机 / + 添加主机」，选中 SSH 主机时顶部展示紧凑单行主机条；左侧 Agent 标签栏默认彻底隐藏未检测到（notInstalled 且无版本且无自定义路径覆写）的内置 Agent，仅展示已检测 Agent 与对应环境的自定义 ACP，底部保留极低存在感的默认折叠微入口以防配置非标准路径死路；右侧高密度详情面板展示状态/操作、单行元数据条、默认展开的多列可用模型网格与进程模式/启动参数配置）。
+当前工作区是该工作包专用的 git worktree，分支 wp/93-scrollbar-and-providers-ui，已基于最新本地 main（含 WP-88），与 WP-89、WP-91、WP-92 零业务文件冲突，零契约变更、零 Rust 改动、零 SQLite 迁移、零新增依赖。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-93-scrollbar-and-providers-ui.md。
+2. 查看关键文件：
+   - 会话区：apps/desktop/src/features/conversation/{ConversationView.tsx, conversation.css, ConversationView.test.tsx}
+   - 设置页：apps/desktop/src/features/settings/{ProvidersSection.tsx, SshHostsSection.tsx, CustomAcpSection.tsx, SettingsView.tsx, settings.css, SettingsView.test.tsx, CustomAcpSection.test.tsx}
+   - 双语：apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}
+3. 读完任务卡和相关文件后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界隔离：只修改 apps/desktop/src/features/conversation/**、apps/desktop/src/features/settings/**、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}（仅在文件末尾纯追加 WP-93 新词条，严禁触碰 usage.* 区块！）以及 docs/handoff/WP-93.md 和 docs/handoff/assets/wp93-*.png。
+- 严禁修改 docs/STATUS.md、任何 Rust 文件（crates/**、apps/desktop/src-tauri/**）、Cargo.toml/Cargo.lock、package.json/pnpm-lock.yaml、packages/protocol-ts/**、docs/contracts/**、apps/desktop/src/styles/tokens.css、apps/desktop/src/features/usage/**、apps/desktop/src/stores/usage-analytics.ts、apps/desktop/src/lib/ipc/** 与 apps/android/**！
+- 零契约变更、零新增依赖；颜色/动效严格复用 tokens.css token；必须严格通过 i18n.test.ts、a11y.test.tsx 与既有 WP-81 全部 17 条滚动测试零回归；切换已安装 Agent 的启用开关为关闭时保留其 version，避免手滑关掉后瞬间消失。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准（含 ConversationView.test.tsx 悬浮滚动条显隐/悬停/拖拽/无溢出测试、SettingsView.test.tsx 与 CustomAcpSection.test.tsx 环境标签/隐藏未检测/左右分栏与持久化测试、以及至少 4 张 Edge 实机截图 docs/handoff/assets/wp93-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-93.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```

@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.4.0` W1（**WP-87** PC 远控轻服务 `braid-server`、**WP-90** 交互式问卷与 `-32602` 防损，契约 `v1.24`）及 W2 首批 **WP-88**（桌面端内嵌 `RemoteGateway`、设置页二维码配对 UI、网关问卷端点与工作区 `is_git` 自动复检，契约 `v1.25`）均已零冲突合入 `main` 并通过全量 `pnpm check`。当前三路并行推进中：Ubuntu 远端 **WP-89**（原生 Android 客户端）、Windows **WP-91**（全 Agent 交互式问卷与 Pi 扩展/斜杠命令修复）与 **WP-92**（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.4.0` W1（**WP-87** PC 远控轻服务 `braid-server`、**WP-90** 交互式问卷与 `-32602` 防损，契约 `v1.24`）及 W2 首批 **WP-88**（桌面端内嵌 `RemoteGateway`、设置页二维码配对 UI、网关问卷端点与工作区 `is_git` 自动复检，契约 `v1.25`）均已零冲突合入 `main` 并通过全量 `pnpm check`。当前四路并行推进中：Ubuntu 远端 **WP-89**（原生 Android 客户端）、Windows **WP-91**（全 Agent 交互式问卷与 Pi 扩展/斜杠命令修复）、**WP-92**（用量统计页去报销化与订阅额度周期台账，契约 `v1.26`）与 **WP-93**（会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构，纯前端）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -93,6 +93,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-90 | 交互式问卷全链路支持与带附件回复 `-32602` 防损修复 | v0.4.0-W1 | 已合并 | wp/90-interactive-questionnaire | 兼容追加契约 `v1.24`（零迁移、零新增依赖）：统一支持 `agy` `ask_question`、`codex` `requestUserInput`、`claude` `AskUserQuestion` 与 Mock、桌面端 `QuestionCard` 与去重回退文本，双保险杜绝待答问卷带图损坏会话，3 张 Edge 截图与 49/328 前端测试全绿 |
 | WP-91 | 全 Agent 交互式问卷补齐（OpenCode / 标准 ACP `elicitation/create` + Pi Agent + 通用 ACP） | v0.4.0-W2 | 进行中 | wp/91-universal-agent-questionnaires | 零契约变更、零前端改动、零迁移：在 `braid-acp` 声明 `elicitation.form` 并实现 `elicitation/create` 阻塞往返彻底打通 OpenCode 与标准自定义 ACP，并升级 Pi Agent `select`/`input`/`editor` 接入统一交互问卷、修复 Pi 扩展死循环卡死并补齐 `/reload` 与 `/compact` |
 | WP-92 | 用量统计页去报销化与订阅额度周期台账 | v0.4.0-W2 | 进行中 | wp/92-usage-quota-cycles | 兼容追加契约 `v1.26`（零迁移、零新增依赖）：全面移除报销凭证/报销截图模式/周期费用文案，新增「当前额度周期」与「历史周期」台账表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束徽章、分页与本地日志一键填充 Token） |
+| WP-93 | 会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构 | v0.4.0-W2 | 未开始 | wp/93-scrollbar-and-providers-ui | 纯前端、零契约变更、零迁移：会话页改为悬浮自动隐藏细滑块滚动条（滚动或鼠标移入右侧热区显现、支持拖拽）；Providers 设置页重构为顶部环境标签（本机 / 各 SSH 主机）+ 左侧 Agent 标签栏（默认隐藏未检测 Agent）+ 右侧高密度详情与默认展开模型网格 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
