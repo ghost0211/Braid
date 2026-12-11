@@ -168,9 +168,27 @@ pub fn convert_pi_models(raw: &[PiModel], current_model: Option<&PiModel>) -> Ve
     out
 }
 
-/// Converts Pi `get_commands` entries into Braid [`SlashCommand`] items.
+/// Returns Pi's built-in slash commands omitted by `get_commands` in RPC mode.
+pub fn builtin_pi_commands() -> Vec<SlashCommand> {
+    vec![
+        SlashCommand {
+            name: "reload".to_string(),
+            description: "重新加载 Pi 扩展、技能、提示词模板与模型（保留当前会话）".to_string(),
+            input_hint: None,
+        },
+        SlashCommand {
+            name: "compact".to_string(),
+            description: "压缩当前会话上下文".to_string(),
+            input_hint: Some("[可选压缩指令]".to_string()),
+        },
+    ]
+}
+
+/// Converts Pi `get_commands` entries into Braid [`SlashCommand`] items,
+/// automatically appending missing built-in commands (`/reload`, `/compact`)
+/// without creating duplicates.
 pub fn convert_pi_commands(raw: &[PiCommandInfo]) -> Vec<SlashCommand> {
-    let mut out = Vec::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len() + 2);
     let mut seen = HashSet::new();
 
     for entry in raw {
@@ -201,6 +219,12 @@ pub fn convert_pi_commands(raw: &[PiCommandInfo]) -> Vec<SlashCommand> {
             description,
             input_hint: None,
         });
+    }
+
+    for builtin in builtin_pi_commands() {
+        if seen.insert(builtin.name.to_ascii_lowercase()) {
+            out.push(builtin);
+        }
     }
 
     out
@@ -342,10 +366,32 @@ mod tests {
                 source: Some("skill".into()),
             },
         ]);
-        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds.len(), 4);
         assert_eq!(cmds[0].name, "review");
         assert_eq!(cmds[0].description, "Review code");
         assert_eq!(cmds[1].name, "skill:rust");
         assert_eq!(cmds[1].description, "Pi 技能命令");
+        assert_eq!(cmds[2].name, "reload");
+        assert!(cmds[2].description.contains("重新加载"));
+        assert_eq!(cmds[3].name, "compact");
+        assert_eq!(cmds[3].input_hint.as_deref(), Some("[可选压缩指令]"));
+
+        // Existing `reload` or `compact` from `get_commands` must not be duplicated.
+        let with_existing = convert_pi_commands(&[
+            PiCommandInfo {
+                name: "/reload".into(),
+                description: Some("Custom reload".into()),
+                source: Some("extension".into()),
+            },
+            PiCommandInfo {
+                name: "COMPACT".into(),
+                description: Some("Custom compact".into()),
+                source: Some("extension".into()),
+            },
+        ]);
+        assert_eq!(with_existing.len(), 2);
+        assert_eq!(with_existing[0].name, "reload");
+        assert_eq!(with_existing[0].description, "Custom reload");
+        assert_eq!(with_existing[1].name, "COMPACT");
     }
 }

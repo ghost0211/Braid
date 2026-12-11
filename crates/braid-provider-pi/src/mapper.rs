@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use braid_protocol::{
     ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    PlanStatus, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode, StopReason,
+    TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -93,11 +94,10 @@ pub struct PendingExtensionDialog {
     pub kind: ExtensionDialogKind,
 }
 
-/// Supported blocking Pi extension UI dialog variants.
+/// Supported blocking Pi extension UI approval dialog variants.
 #[derive(Debug, Clone)]
 pub enum ExtensionDialogKind {
     Confirm,
-    Select { options: Vec<String> },
 }
 
 impl PendingExtensionDialog {
@@ -110,32 +110,84 @@ impl PendingExtensionDialog {
                     "id": self.wire_id,
                     "confirmed": true,
                 }),
-                "cancel" => json!({
-                    "type": "extension_ui_response",
-                    "id": self.wire_id,
-                    "confirmed": false,
-                }),
                 _ => json!({
                     "type": "extension_ui_response",
                     "id": self.wire_id,
                     "confirmed": false,
                 }),
             },
-            ExtensionDialogKind::Select { options } => {
-                if option_id == "cancel" {
-                    return self.build_cancel_reply();
+        }
+    }
+
+    /// Builds a cancellation response used during `cancel()` or `shutdown()`.
+    pub fn build_cancel_reply(&self) -> Value {
+        json!({
+            "type": "extension_ui_response",
+            "id": self.wire_id,
+            "cancelled": true,
+        })
+    }
+}
+
+/// Deferred Pi extension questionnaire awaiting user response via `respond_question`.
+#[derive(Debug, Clone)]
+pub struct PendingExtensionQuestion {
+    pub wire_id: String,
+    pub kind: ExtensionQuestionKind,
+}
+
+/// Supported blocking Pi extension UI questionnaire variants (`select` / `input` / `editor`).
+#[derive(Debug, Clone)]
+pub enum ExtensionQuestionKind {
+    Select { options: Vec<String> },
+    Input,
+    Editor,
+}
+
+impl PendingExtensionQuestion {
+    /// Builds the `extension_ui_response` JSON frame for `respond_question`.
+    pub fn build_reply(&self, answers: &[QuestionAnswer], dismissed: bool) -> Value {
+        if dismissed {
+            return self.build_cancel_reply();
+        }
+        let Some(ans) = answers.first() else {
+            return self.build_cancel_reply();
+        };
+
+        match &self.kind {
+            ExtensionQuestionKind::Select { options } => {
+                if let Some(opt_id) = ans.selected_option_ids.first() {
+                    if let Some(idx_str) = opt_id.strip_prefix("opt:")
+                        && let Ok(idx) = idx_str.parse::<usize>()
+                        && let Some(selected) = options.get(idx)
+                    {
+                        return json!({
+                            "type": "extension_ui_response",
+                            "id": self.wire_id,
+                            "value": selected,
+                        });
+                    }
+                    if let Some(exact) = options.iter().find(|opt| opt.as_str() == opt_id.as_str())
+                    {
+                        return json!({
+                            "type": "extension_ui_response",
+                            "id": self.wire_id,
+                            "value": exact,
+                        });
+                    }
                 }
-                if let Some(idx_str) = option_id.strip_prefix("opt:")
-                    && let Ok(idx) = idx_str.parse::<usize>()
-                    && let Some(selected) = options.get(idx)
+                if let Some(label) = ans.selected_labels.first()
+                    && let Some(exact) = options.iter().find(|opt| opt.as_str() == label.as_str())
                 {
                     return json!({
                         "type": "extension_ui_response",
                         "id": self.wire_id,
-                        "value": selected,
+                        "value": exact,
                     });
                 }
-                if let Some(exact) = options.iter().find(|opt| opt.as_str() == option_id) {
+                if let Some(custom) = ans.custom_text.as_deref()
+                    && let Some(exact) = options.iter().find(|opt| opt.as_str() == custom)
+                {
                     return json!({
                         "type": "extension_ui_response",
                         "id": self.wire_id,
@@ -144,10 +196,36 @@ impl PendingExtensionDialog {
                 }
                 self.build_cancel_reply()
             }
+            ExtensionQuestionKind::Input | ExtensionQuestionKind::Editor => {
+                let value = ans
+                    .custom_text
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        ans.selected_labels
+                            .first()
+                            .map(String::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .or_else(|| {
+                        ans.selected_option_ids
+                            .first()
+                            .map(String::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                    });
+                match value {
+                    Some(text) => json!({
+                        "type": "extension_ui_response",
+                        "id": self.wire_id,
+                        "value": text,
+                    }),
+                    None => self.build_cancel_reply(),
+                }
+            }
         }
     }
 
-    /// Builds a cancellation response used during `cancel()` or `shutdown()`.
+    /// Builds a cancellation response used during dismiss, `cancel()`, or `shutdown()`.
     pub fn build_cancel_reply(&self) -> Value {
         json!({
             "type": "extension_ui_response",
@@ -162,7 +240,7 @@ impl PendingExtensionDialog {
 pub enum ExtensionUiOutcome {
     /// No wire reply needed; emit these optional Braid events (e.g. `Notice`).
     FireAndForget(Vec<TaskEvent>),
-    /// Immediately send `reply` back to Pi (e.g. unsupported `input`/`editor`) and emit `events`.
+    /// Immediately send `reply` back to Pi (e.g. empty `select` options) and emit `events`.
     ImmediateReply {
         reply: Value,
         events: Vec<TaskEvent>,
@@ -171,6 +249,15 @@ pub enum ExtensionUiOutcome {
     PromptPermission {
         request_id: String,
         pending: PendingExtensionDialog,
+        events: Vec<TaskEvent>,
+    },
+    /// Emit `QuestionRequested` (`BlockingRpc`) and store `pending` until `respond_question(...)`.
+    ///
+    /// Routes through `QuestionBroker` rather than `ApprovalBroker` so `FullAuto` approval
+    /// policies never auto-click extension UI selectors or trigger multi-select loops.
+    PromptQuestion {
+        request_id: String,
+        pending: PendingExtensionQuestion,
         events: Vec<TaskEvent>,
     },
 }
@@ -319,8 +406,8 @@ impl PiMapper {
     }
 
     /// Maps an inbound `extension_ui_request` frame into fire-and-forget events,
-    /// an immediate cancellation reply (`input`/`editor`), or a Braid approval prompt
-    /// (`confirm`/`select`).
+    /// a Braid approval prompt (`confirm`), or a blocking interactive questionnaire
+    /// (`select` / `input` / `editor`).
     pub fn map_extension_ui_request(&self, req: &PiExtensionUiRequest) -> ExtensionUiOutcome {
         match req.method.as_str() {
             "notify" => {
@@ -401,77 +488,140 @@ impl PiMapper {
                     };
                 }
                 let request_id = Ulid::generate().to_string();
-                let title = req
+                let title_str = req
                     .title
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Pi 扩展选择")
-                    .to_string();
-                let detail = req
+                    .filter(|s| !s.is_empty());
+                let msg_str = req
                     .message
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
+                    .filter(|s| !s.is_empty());
+                let prompt = msg_str.or(title_str).unwrap_or("请选择一项").to_string();
+                let header = title_str.filter(|&t| t != prompt).map(ToString::to_string);
+                let card_title = title_str
+                    .map(ToString::to_string)
+                    .or_else(|| Some("Pi 扩展选择".to_string()));
 
-                let mut options: Vec<PermissionOption> = raw_options
+                let options: Vec<QuestionOption> = raw_options
                     .iter()
                     .enumerate()
-                    .map(|(idx, label)| PermissionOption {
+                    .map(|(idx, label)| QuestionOption {
                         id: format!("opt:{idx}"),
                         label: label.clone(),
-                        kind: classify_select_option_kind(label),
+                        description: None,
+                        recommended: false,
                     })
                     .collect();
-                if !options.iter().any(|o| {
-                    matches!(
-                        o.kind,
-                        PermissionKind::RejectOnce | PermissionKind::RejectAlways
-                    )
-                }) {
-                    options.push(PermissionOption {
-                        id: "cancel".into(),
-                        label: "取消".into(),
-                        kind: PermissionKind::RejectOnce,
-                    });
-                }
 
-                ExtensionUiOutcome::PromptPermission {
+                let item = QuestionItem {
+                    id: "select".to_string(),
+                    header,
+                    prompt,
+                    options,
+                    multi_select: false,
+                    allow_other: false,
+                    is_secret: false,
+                };
+
+                ExtensionUiOutcome::PromptQuestion {
                     request_id: request_id.clone(),
-                    pending: PendingExtensionDialog {
+                    pending: PendingExtensionQuestion {
                         wire_id: req.id.clone(),
-                        kind: ExtensionDialogKind::Select {
+                        kind: ExtensionQuestionKind::Select {
                             options: raw_options,
                         },
                     },
-                    events: vec![TaskEvent::PermissionRequested {
+                    events: vec![TaskEvent::QuestionRequested {
                         request_id,
                         item_id: None,
-                        title,
-                        detail,
-                        options,
+                        title: card_title,
+                        mode: QuestionReplyMode::BlockingRpc,
+                        questions: vec![item],
                     }],
                 }
             }
             "input" | "editor" => {
-                let label = req
+                let request_id = Ulid::generate().to_string();
+                let is_editor = req.method == "editor";
+                let title_str = req
                     .title
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(req.method.as_str());
-                ExtensionUiOutcome::ImmediateReply {
-                    reply: json!({
-                        "type": "extension_ui_response",
-                        "id": req.id,
-                        "cancelled": true,
-                    }),
-                    events: vec![TaskEvent::Notice {
-                        level: NoticeLevel::Warning,
-                        message: format!(
-                            "Pi 扩展请求了暂不支持的文本输入对话框（{label}），已自动取消以避免会话阻塞。"
-                        ),
+                    .filter(|s| !s.is_empty());
+                let msg_str = req
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let placeholder_str = req
+                    .placeholder
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prefill_str = req
+                    .prefill
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                let base_prompt =
+                    msg_str
+                        .or(title_str)
+                        .or(placeholder_str)
+                        .unwrap_or(if is_editor {
+                            "请编辑内容"
+                        } else {
+                            "请输入内容"
+                        });
+                let mut prompt = base_prompt.to_string();
+                if let Some(ph) = placeholder_str
+                    && ph != base_prompt
+                {
+                    prompt.push_str(&format!("（{ph}）"));
+                }
+                if let Some(pf) = prefill_str
+                    && pf != base_prompt
+                {
+                    prompt.push_str(&format!(" [默认：{pf}]"));
+                }
+                let header = title_str.filter(|&t| t != prompt).map(ToString::to_string);
+                let card_title = title_str.map(ToString::to_string).or_else(|| {
+                    Some(if is_editor {
+                        "Pi 扩展编辑".to_string()
+                    } else {
+                        "Pi 扩展输入".to_string()
+                    })
+                });
+                let is_secret = looks_like_secret_prompt(title_str, msg_str, placeholder_str);
+
+                let item = QuestionItem {
+                    id: req.method.clone(),
+                    header,
+                    prompt,
+                    options: Vec::new(),
+                    multi_select: false,
+                    allow_other: true,
+                    is_secret,
+                };
+
+                ExtensionUiOutcome::PromptQuestion {
+                    request_id: request_id.clone(),
+                    pending: PendingExtensionQuestion {
+                        wire_id: req.id.clone(),
+                        kind: if is_editor {
+                            ExtensionQuestionKind::Editor
+                        } else {
+                            ExtensionQuestionKind::Input
+                        },
+                    },
+                    events: vec![TaskEvent::QuestionRequested {
+                        request_id,
+                        item_id: None,
+                        title: card_title,
+                        mode: QuestionReplyMode::BlockingRpc,
+                        questions: vec![item],
                     }],
                 }
             }
@@ -1377,23 +1527,41 @@ fn find_non_empty_array<'a>(root: &'a Value, pointers: &[&str]) -> Option<&'a Ve
     None
 }
 
-fn classify_select_option_kind(label: &str) -> PermissionKind {
-    let lower = label.trim().to_ascii_lowercase();
-    if lower.contains("always") || lower.contains("总是") {
-        PermissionKind::AllowAlways
-    } else if lower.contains("block")
-        || lower.contains("deny")
-        || lower.contains("reject")
-        || lower.contains("cancel")
-        || lower == "no"
-        || lower.contains("拒绝")
-        || lower.contains("取消")
-        || lower.contains("阻止")
-    {
-        PermissionKind::RejectOnce
-    } else {
-        PermissionKind::AllowOnce
-    }
+fn looks_like_secret_prompt(
+    title: Option<&str>,
+    message: Option<&str>,
+    placeholder: Option<&str>,
+) -> bool {
+    let matches_secret = |raw: &str| {
+        let lower = raw.trim().to_ascii_lowercase();
+        const KEYWORDS: &[&str] = &[
+            "password",
+            "passwd",
+            "passphrase",
+            "secret",
+            "api key",
+            "api_key",
+            "apikey",
+            "api-key",
+            "api token",
+            "access token",
+            "auth token",
+            "bearer token",
+            "private key",
+            "密码",
+            "密钥",
+            "口令",
+            "令牌",
+        ];
+        KEYWORDS.iter().any(|kw| lower.contains(kw))
+            || lower == "token"
+            || lower.ends_with(" token")
+            || lower.ends_with("_token")
+            || lower.ends_with("-token")
+    };
+    title.is_some_and(matches_secret)
+        || message.is_some_and(matches_secret)
+        || placeholder.is_some_and(matches_secret)
 }
 
 fn format_tool_title(tool_name: &str, args: Option<&Value>) -> String {
@@ -1707,10 +1875,10 @@ mod tests {
     }
 
     #[test]
-    fn maps_extension_ui_confirm_select_notify_and_cancels_input_editor() {
+    fn maps_extension_ui_confirm_select_input_editor_and_notify() {
         let mapper = PiMapper::new();
 
-        // confirm -> PermissionRequested + confirmed true/false replies
+        // confirm -> PermissionRequested + confirmed true/false replies (unchanged)
         let confirm_req = PiExtensionUiRequest {
             id: "ui-1".into(),
             method: "confirm".into(),
@@ -1739,58 +1907,155 @@ mod tests {
             other => panic!("unexpected confirm outcome: {other:?}"),
         }
 
-        // select -> PermissionRequested + exact option value reply
+        // select -> QuestionRequested (BlockingRpc) + exact option value reply (never auto-clicked by FullAuto)
         let select_req = PiExtensionUiRequest {
             id: "ui-2".into(),
             method: "select".into(),
-            title: Some("Allow dangerous command?".into()),
-            options: Some(vec!["Allow".into(), "Block".into()]),
+            title: Some("Pick features".into()),
+            message: Some("Toggle items then confirm".into()),
+            options: Some(vec![
+                "□ Feature A".into(),
+                "☑ Feature B".into(),
+                "✓ Done".into(),
+            ]),
             ..Default::default()
         };
         match mapper.map_extension_ui_request(&select_req) {
-            ExtensionUiOutcome::PromptPermission {
+            ExtensionUiOutcome::PromptQuestion {
                 pending, events, ..
             } => {
                 assert!(matches!(
                     &events[..],
-                    [TaskEvent::PermissionRequested { options, .. }] if options.len() == 2
+                    [TaskEvent::QuestionRequested {
+                        title: Some(title),
+                        mode: QuestionReplyMode::BlockingRpc,
+                        questions,
+                        ..
+                    }] if title == "Pick features"
+                        && questions.len() == 1
+                        && !questions[0].multi_select
+                        && !questions[0].allow_other
+                        && questions[0].options.len() == 3
+                        && questions[0].options[0].id == "opt:0"
+                        && questions[0].options[0].label == "□ Feature A"
                 ));
                 assert_eq!(
-                    pending.build_reply("opt:0"),
-                    json!({"type": "extension_ui_response", "id": "ui-2", "value": "Allow"})
+                    pending.build_reply(
+                        &[QuestionAnswer {
+                            question_id: "select".into(),
+                            selected_option_ids: vec!["opt:2".into()],
+                            selected_labels: vec![],
+                            custom_text: None,
+                        }],
+                        false,
+                    ),
+                    json!({"type": "extension_ui_response", "id": "ui-2", "value": "✓ Done"})
                 );
                 assert_eq!(
-                    pending.build_reply("opt:1"),
-                    json!({"type": "extension_ui_response", "id": "ui-2", "value": "Block"})
+                    pending.build_reply(&[], true),
+                    json!({"type": "extension_ui_response", "id": "ui-2", "cancelled": true})
                 );
             }
             other => panic!("unexpected select outcome: {other:?}"),
         }
 
-        // input & editor -> immediate cancelled: true + Warning Notice
-        for method in ["input", "editor"] {
-            let req = PiExtensionUiRequest {
-                id: format!("ui-{method}"),
-                method: method.into(),
-                title: Some("Enter text".into()),
-                ..Default::default()
-            };
-            match mapper.map_extension_ui_request(&req) {
-                ExtensionUiOutcome::ImmediateReply { reply, events } => {
-                    assert_eq!(
-                        reply,
-                        json!({"type": "extension_ui_response", "id": format!("ui-{method}"), "cancelled": true})
-                    );
-                    assert!(matches!(
-                        &events[..],
-                        [TaskEvent::Notice {
-                            level: NoticeLevel::Warning,
-                            ..
-                        }]
-                    ));
-                }
-                other => panic!("unexpected {method} outcome: {other:?}"),
+        // empty select -> immediate cancelled: true
+        let empty_select = PiExtensionUiRequest {
+            id: "ui-empty".into(),
+            method: "select".into(),
+            options: Some(vec![]),
+            ..Default::default()
+        };
+        assert!(matches!(
+            mapper.map_extension_ui_request(&empty_select),
+            ExtensionUiOutcome::ImmediateReply { reply, events }
+                if reply == json!({"type": "extension_ui_response", "id": "ui-empty", "cancelled": true})
+                    && events.is_empty()
+        ));
+
+        // input -> QuestionRequested (BlockingRpc, free text, secret detected) + value/cancel reply
+        let input_req = PiExtensionUiRequest {
+            id: "ui-input".into(),
+            method: "input".into(),
+            title: Some("Enter API token".into()),
+            placeholder: Some("sk-...".into()),
+            ..Default::default()
+        };
+        match mapper.map_extension_ui_request(&input_req) {
+            ExtensionUiOutcome::PromptQuestion {
+                pending, events, ..
+            } => {
+                assert!(matches!(
+                    &events[..],
+                    [TaskEvent::QuestionRequested {
+                        title: Some(title),
+                        mode: QuestionReplyMode::BlockingRpc,
+                        questions,
+                        ..
+                    }] if title == "Enter API token"
+                        && questions.len() == 1
+                        && questions[0].options.is_empty()
+                        && questions[0].allow_other
+                        && questions[0].is_secret
+                ));
+                assert_eq!(
+                    pending.build_reply(
+                        &[QuestionAnswer {
+                            question_id: "input".into(),
+                            selected_option_ids: vec![],
+                            selected_labels: vec![],
+                            custom_text: Some("sk-secret-123".into()),
+                        }],
+                        false,
+                    ),
+                    json!({"type": "extension_ui_response", "id": "ui-input", "value": "sk-secret-123"})
+                );
+                assert_eq!(
+                    pending.build_reply(&[], true),
+                    json!({"type": "extension_ui_response", "id": "ui-input", "cancelled": true})
+                );
             }
+            other => panic!("unexpected input outcome: {other:?}"),
+        }
+
+        // editor -> QuestionRequested (BlockingRpc, free text, non-secret) + value/cancel reply
+        let editor_req = PiExtensionUiRequest {
+            id: "ui-editor".into(),
+            method: "editor".into(),
+            title: Some("Release notes".into()),
+            prefill: Some("v0.4.0".into()),
+            ..Default::default()
+        };
+        match mapper.map_extension_ui_request(&editor_req) {
+            ExtensionUiOutcome::PromptQuestion {
+                pending, events, ..
+            } => {
+                assert!(matches!(
+                    &events[..],
+                    [TaskEvent::QuestionRequested {
+                        mode: QuestionReplyMode::BlockingRpc,
+                        questions,
+                        ..
+                    }] if questions.len() == 1
+                        && questions[0].options.is_empty()
+                        && questions[0].allow_other
+                        && !questions[0].is_secret
+                        && questions[0].prompt.contains("v0.4.0")
+                ));
+                assert_eq!(
+                    pending.build_reply(
+                        &[QuestionAnswer {
+                            question_id: "editor".into(),
+                            selected_option_ids: vec![],
+                            selected_labels: vec![],
+                            custom_text: Some("line 1\nline 2".into()),
+                        }],
+                        false,
+                    ),
+                    json!({"type": "extension_ui_response", "id": "ui-editor", "value": "line 1\nline 2"})
+                );
+            }
+            other => panic!("unexpected editor outcome: {other:?}"),
         }
 
         // notify -> Notice, setStatus -> empty fire-and-forget

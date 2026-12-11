@@ -548,29 +548,36 @@ async fn async_main() {
                     .ok()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| "root".to_string());
+                let mut commands = vec![
+                    json!({
+                        "name": "ext-handled",
+                        "description": format!("Extension command in {cwd_name}"),
+                        "source": "extension"
+                    }),
+                    json!({
+                        "name": "fix-tests",
+                        "description": "Fix failing tests",
+                        "source": "prompt"
+                    }),
+                    json!({
+                        "name": "skill:rust",
+                        "description": "Rust coding skill",
+                        "source": "skill"
+                    }),
+                ];
+                if let Ok(extra_path) = std::env::var("FAKE_PI_EXTRA_COMMANDS_FILE")
+                    && let Ok(raw) = std::fs::read_to_string(extra_path)
+                    && let Ok(extra_cmds) = serde_json::from_str::<Vec<Value>>(&raw)
+                {
+                    commands.extend(extra_cmds);
+                }
                 state.send(json!({
                     "id": id,
                     "type": "response",
                     "command": "get_commands",
                     "success": true,
                     "data": {
-                        "commands": [
-                            {
-                                "name": "ext-handled",
-                                "description": format!("Extension command in {cwd_name}"),
-                                "source": "extension"
-                            },
-                            {
-                                "name": "fix-tests",
-                                "description": "Fix failing tests",
-                                "source": "prompt"
-                            },
-                            {
-                                "name": "skill:rust",
-                                "description": "Rust coding skill",
-                                "source": "skill"
-                            }
-                        ]
+                        "commands": commands
                     }
                 }));
             }
@@ -677,14 +684,55 @@ async fn async_main() {
                     }
                 }));
             }
+            "compact" => {
+                let custom = msg
+                    .get("customInstructions")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if custom.contains("[fail]") {
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "compact",
+                        "success": false,
+                        "error": "Nothing to compact",
+                    }));
+                } else {
+                    state.last_context_tokens.store(120, Ordering::Release);
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "compact",
+                        "success": true,
+                        "data": {
+                            "tokensBefore": 440,
+                            "customInstructions": custom,
+                        }
+                    }));
+                }
+            }
             "clear_queue" => {
-                state.send(json!({
-                    "id": id,
-                    "type": "response",
-                    "command": "clear_queue",
-                    "success": true,
-                    "data": { "steering": [], "followUp": [] },
-                }));
+                if std::env::var("FAKE_PI_SLOW_CLEAR_QUEUE").as_deref() == Ok("1") {
+                    let st = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        st.send(json!({
+                            "id": id,
+                            "type": "response",
+                            "command": "clear_queue",
+                            "success": true,
+                            "data": { "steering": [], "followUp": [] },
+                        }));
+                    });
+                } else {
+                    state.send(json!({
+                        "id": id,
+                        "type": "response",
+                        "command": "clear_queue",
+                        "success": true,
+                        "data": { "steering": [], "followUp": [] },
+                    }));
+                }
             }
             "abort" => {
                 if let Some(tx) = state.abort_tx.lock().take() {
@@ -846,25 +894,119 @@ async fn run_fake_turn(state: Arc<ServerState>, message: String, image_count: us
                     "type": "extension_ui_request",
                     "id": "dialog-input-1",
                     "method": "input",
-                    "title": "Enter API token"
+                    "title": "Enter API token",
+                    "placeholder": "sk-..."
                 }),
             )
             .await;
-        let cancelled = reply
+        let text = if let Some(val) = reply
             .as_ref()
-            .and_then(|v| v.get("cancelled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .and_then(|v| v.get("value"))
+            .and_then(Value::as_str)
+        {
+            format!("input_value={val}")
+        } else {
+            let cancelled = reply
+                .as_ref()
+                .and_then(|v| v.get("cancelled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            format!("input_cancelled={cancelled}")
+        };
         state.send(json!({
             "type": "message_update",
-            "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": format!("input_cancelled={cancelled}")}
+            "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": text}
         }));
         state.send(json!({
             "type": "message_update",
-            "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": format!("input_cancelled={cancelled}")}
+            "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": text}
         }));
         state.is_streaming.store(false, Ordering::Release);
         state.send(json!({"type": "agent_settled", "aborted": false}));
+        return;
+    }
+
+    if message.contains("[editor-test]") {
+        let reply = state
+            .send_ui_dialog(
+                "dialog-editor-1",
+                json!({
+                    "type": "extension_ui_request",
+                    "id": "dialog-editor-1",
+                    "method": "editor",
+                    "title": "Edit release notes",
+                    "prefill": "draft"
+                }),
+            )
+            .await;
+        let text = if let Some(val) = reply
+            .as_ref()
+            .and_then(|v| v.get("value"))
+            .and_then(Value::as_str)
+        {
+            format!("editor_value={val}")
+        } else {
+            let cancelled = reply
+                .as_ref()
+                .and_then(|v| v.get("cancelled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            format!("editor_cancelled={cancelled}")
+        };
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": text}
+        }));
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": text}
+        }));
+        state.is_streaming.store(false, Ordering::Release);
+        state.send(json!({"type": "agent_settled", "aborted": false}));
+        return;
+    }
+
+    if message.contains("[select-loop-cancel-test]") {
+        // Simulate a Pi multi-select questionnaire extension that fires repeated `select`
+        // dialogs in a tight loop; while `cancel_requested` is active on the client, every
+        // follow-up `select` must immediately receive `cancelled: true` without emitting
+        // additional QuestionRequested events.
+        let mut all_cancelled = true;
+        for round in 1..=4 {
+            let req_id = format!("dialog-loop-{round}");
+            let reply = state
+                .send_ui_dialog(
+                    &req_id,
+                    json!({
+                        "type": "extension_ui_request",
+                        "id": req_id,
+                        "method": "select",
+                        "title": format!("Loop Select #{round}"),
+                        "options": ["□ Option A", "□ Option B", "✓ Confirm"]
+                    }),
+                )
+                .await;
+            let was_cancelled = reply
+                .as_ref()
+                .and_then(|v| v.get("cancelled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !was_cancelled {
+                all_cancelled = false;
+                break;
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(3), &mut abort_rx).await;
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "text_delta",
+                "contentIndex": 0,
+                "delta": format!("loop_all_cancelled={all_cancelled}")
+            }
+        }));
+        state.is_streaming.store(false, Ordering::Release);
+        state.send(json!({"type": "agent_settled", "aborted": true}));
         return;
     }
 
