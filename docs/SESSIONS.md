@@ -2096,3 +2096,45 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后逐条自测验收标准（含 ConversationView.test.tsx 悬浮滚动条显隐/悬停/拖拽/无溢出测试、SettingsView.test.tsx 与 CustomAcpSection.test.tsx 环境标签/隐藏未检测/左右分栏与持久化测试、以及至少 4 张 Edge 实机截图 docs/handoff/assets/wp93-*.png），运行 pnpm check 全绿，写 docs/handoff/WP-93.md，最后告诉我分支名、验收结果摘要和遗留问题。
 ```
+
+---
+
+## v0.4.0-W3 原生 Android 客户端体验重构与核心缺陷修复（WP-94，联想 Y700 Termux 本地执行）
+
+### WP-94 原生 Android 客户端体验重构与核心缺陷修复（Y700 工作区 `~/workspace/Braid` / 分支 `wp/94-android-overhaul`）
+
+```text
+你负责 Braid 项目的工作包 WP-94（原生 Android 客户端核心缺陷根治与体验重构，工作目录位于联想 Y700 Termux 的 ~/workspace/Braid，分支 wp/94-android-overhaul，零后端/零桌面端改动）。
+
+开工前：
+1. 阅读 AGENTS.md、docs/contracts/remote-gateway-v1.md 与 docs/tasks/WP-94-android-overhaul.md。
+2. 对照桌面端参考实现（只读参考，严禁修改）：
+   - apps/desktop/src/features/conversation/rows.ts（过程步骤默认聚合折叠与 agy 重复纯文本问卷去重）
+   - apps/desktop/src/features/conversation/QuestionCard.tsx（交互式问卷单选/多选/其他/密码/锁定交互）
+   - crates/braid-protocol/src/{events.rs, ipc.rs} 与 crates/braid-server/src/http.rs（确认 QuestionRequested/QuestionResolved/PendingQuestion 精确 JSON 线格式及 /events 分页 lastSeq 语义）
+3. 查看 Android 现有关键源码：
+   - apps/android/app/src/main/java/com/braid/android/domain/{GatewayRepository.kt, TranscriptReducer.kt}
+   - apps/android/app/src/main/java/com/braid/android/data/protocol/{TaskEvents.kt, GatewayApiModels.kt}
+   - apps/android/app/src/main/java/com/braid/android/data/network/{GatewayClient.kt, HttpGatewayClient.kt}
+   - apps/android/app/src/main/java/com/braid/android/data/mock/MockGatewayClient.kt
+   - apps/android/app/src/main/java/com/braid/android/ui/{BraidApp.kt, BraidViewModel.kt}
+   - apps/android/app/src/main/java/com/braid/android/ui/screens/{ConversationScreen.kt, TaskListScreen.kt, ApprovalsScreen.kt, NewTaskSheet.kt, DiffScreen.kt, SettingsScreen.kt}
+   - apps/android/app/src/main/java/com/braid/android/ui/components/MarkdownText.kt
+4. 读完任务卡和源码后，不要先输出复述文本等待，直接按 P0 → P1 顺序连续推进编码、单元测试与 Debug APK 构建。
+
+规则：
+- 严格文件边界：只修改/新增 apps/android/** 与 docs/handoff/WP-94.md；严禁触碰仓库内任何其他文件（crates/**、apps/desktop/**、packages/**、根 Cargo.toml/package.json、docs/STATUS.md、docs/contracts/**）！
+- 零 GMS 强依赖、零凭据泄露；严禁把 *.apk、local.properties、build/ 或未格式化孤立 JSON 提交进 git。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支（wp/94-android-overhaul）提交。
+- 在 Y700 Termux 编译测试时必须显式设置环境变量与原生 ARM64 aapt2 覆写：
+  export JAVA_HOME=/data/data/com.termux/files/usr/lib/jvm/java-21-openjdk
+  export ANDROID_HOME="$HOME/android-sdk"
+  cd apps/android && ./gradlew --no-daemon testDebugUnitTest assembleDebug -Pandroid.aapt2FromMavenOverride=/data/data/com.termux/files/usr/bin/aapt2
+- 构建成功后，将产物复制到 ~/storage/downloads/Braid-debug-wp94.apk 方便直接点击安装验收，并核实 git status 干净，写 docs/handoff/WP-94.md，最后汇报分支名、全部单测结果、APK 路径大小与验收摘要。
+
+核心优先级清单：
+1. P0-1 零丢数分页与增量归约：修复 GatewayRepository.catchUpTaskEvents 误用 page.lastSeq 覆盖分页游标（改为严格推进到 maxFetched，页大小提至 1000，增加单飞并发保护与首次加载态，消除 BraidApp 重复 openTask）；实现 TranscriptReducer O(K) 增量追加快路径、TurnCompleted 生成 TurnFooter 并收口未完成消息/思考/工具、历史已结束任务绝不再转圈显示“生成中…”；补 2350 事件固定 page.lastSeq=2350 多页回归测试。
+2. P0-2 过程步骤默认折叠：移植桌面端 rows.ts 落地 domain/ConversationRows.kt + 三档会话信息密度（默认 COMPACT 精简，持久化进设置页），连续的思考/工具/改动/已处理审批聚合成单行默认折叠的 ActivityGroupRow（失败工具仅标红提示、不再默认展开炸屏），展开后子步骤也保持单行按需点开。
+3. P0-3 交互式问卷全链路：补齐 QuestionRequested/QuestionResolved/PendingQuestion 线模型与 /api/v1/questions/pending、/respond 路由（旧版 501 降级）、同 itemId BlockingRpc 覆盖 PromptReply 去重、QuestionCard 交互组件（单选/多选/其他/密码/已答锁定）与待答 PromptReply 禁图防损提示，并升级 ApprovalsScreen 为合并角标的“审批与问卷”统一待办收件箱。
+4. P1 体验与平板大屏重构：MarkdownText 支持 GFM 表格/链接/删除线/分隔线/H1-H6/嵌套列表/代码块一键复制；用户图片附件真实 Base64 缩略图与点击看大图；LazyColumn 尾部哨兵精准滚底、消息复制、Composer 内嵌模型/档位胶囊与明显停止按钮；BraidApp 在宽屏（>= 720dp，覆盖 Y700 横屏）启用 NavigationRail + 列表/会话双栏布局；TaskList 隐藏原始 26 位 sshHostId ULID、支持下拉刷新/分组折叠/任务操作菜单/全文检索；NewTaskSheet 按工作区主机过滤 Agent 并重置分支草稿；DiffScreen 改为共享横向滚动并加行号槽；中英文 strings.xml 同步补齐。
+```

@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
-| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；全部七路工作包均已合入 `main`（WP-87 远控服务、WP-88 桌面远控设置页与二维码配对、WP-89 原生 Android 客户端、WP-90/WP-91 全 Agent 交互式问卷与 Pi 修复、WP-92 用量统计页去报销化与额度周期台账、WP-93 会话悬浮滚动条与 Providers 高密度重构） | 已发 `v0.4.0-rc.1`（2026-12-11，待真机联调转正） |
+| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；已合入 WP-87~WP-93 并发布至 `v0.4.0-rc.3`，当前在联想 Y700 推进 **WP-94** 原生 Android 客户端核心缺陷修复与体验重构 | 进行中（已发 `v0.4.0-rc.3`，WP-94 完成后转正） |
 | **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 
@@ -53,6 +53,7 @@
     5. **WP-91（W2，已合入 `main`，零契约变更）**：在 `braid-acp` 声明 `elicitation.form` 并实现标准 ACP `elicitation/create` 阻塞问卷往返（打通 OpenCode 与全部标准自定义 ACP），同时升级 Pi Agent `select` / `input` / `editor` 接入统一交互式问卷卡片、修复 Pi 扩展死循环卡死并补齐 `/reload` 与 `/compact`。
     6. **WP-92（W2，已合入 `main`，契约 `v1.26`）**：用量统计页去报销化并重塑为纯净的「用量统计与额度周期」台账，新增「当前额度周期」与「历史周期」表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束徽章、分页与从本地日志一键填充区间 Token）。
     7. **WP-93（W2，已合入 `main`，纯前端零契约变更）**：会话页右侧改为悬浮自动隐藏细滑块滚动条（静止隐藏、滚动或悬停右侧热区显现、支持拖拽）；Providers 设置页重构为顶部环境标签（本机 / 各 SSH 主机）+ 左侧 Agent 标签栏（默认彻底隐藏未检测 Agent）+ 右侧高密度详情与默认展开模型网格。
+    8. **WP-94（W3，进行中，联想 Y700 Termux 本地执行，零后端契约变更）**：根治 Android 端 `GatewayRepository` 分页游标误取 `page.lastSeq` 导致长会话截断与永久“生成中…”、重构 `TranscriptReducer` 增量快路径、对齐桌面端 WP-58 过程步骤默认折叠活动组与三档密度、补齐交互式问卷与统一待办收件箱、升级 Markdown 表格/链接/图片缩略图/滚底与平板宽屏自适应双栏布局，并修复原始 `sshHostId` ULID、新建会话按主机过滤与 Diff 共享横向滚动。
   - **全部状态留守桌面**：SQLite 数据库、Worktree 隔离目录、Agent 进程池、审批与问卷队列全部仍在桌面端统一运行，手机端只负责轻客户端遥控与实时订阅，断网重连零数据丢失；后续按同一网关契约独立补齐原生 iOS 客户端。
 - **移动端聚焦场景**：
   - 任务状态总览与完成/审批提醒（可选 Web Push / Tailscale 局域网轮询保活）。
