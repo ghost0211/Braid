@@ -6,7 +6,7 @@ enum GatewayError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .address: "请输入 HTTPS 网关地址，或使用 Tailscale 的 100.x 地址和端口。"
+        case .address: "请使用 HTTPS、Tailscale 或局域网私有 IPv4 地址。"
         case .link: "配对链接无效，请在桌面端重新生成。"
         case .version: "网关协议版本不兼容。"
         case .code: "配对码已失效，请在桌面端重新生成。"
@@ -23,6 +23,7 @@ enum GatewayError: LocalizedError {
 struct Pairing {
     let url: URL
     let code: String
+    let requiresLANConfirmation: Bool
 
     init(address: String, code: String) throws {
         let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,9 +34,15 @@ struct Pairing {
               (1...65535).contains(parts.port ?? 443) else { throw GatewayError.address }
         if scheme == "http" {
             let octets = host.components(separatedBy: ".").compactMap { UInt8($0) }
-            guard octets.count == 4, octets.map(String.init).joined(separator: ".") == host,
-                  (octets[0] == 100 && (64...127).contains(octets[1])) || host == "127.0.0.1"
+            guard octets.count == 4, octets.map(String.init).joined(separator: ".") == host
             else { throw GatewayError.address }
+            let tailscale = octets[0] == 100 && (64...127).contains(octets[1])
+            let lan = octets[0] == 10 || (octets[0] == 172 && (16...31).contains(octets[1]))
+                || (octets[0] == 192 && octets[1] == 168)
+            guard lan || tailscale || host == "127.0.0.1" else { throw GatewayError.address }
+            requiresLANConfirmation = lan
+        } else {
+            requiresLANConfirmation = false
         }
         parts.scheme = scheme
         guard let url = parts.url else { throw GatewayError.address }

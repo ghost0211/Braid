@@ -21,19 +21,21 @@ final class Account {
 
     func importLink(_ url: URL) {
         guard workspace == nil, !pairing else { return }
-        do {
-            let link = try Pairing(link: url)
-            address = link.url.absoluteString
-            code = link.code
-        } catch { problem = error.localizedDescription }
+        do { apply(try Pairing(link: url)) }
+        catch { problem = error.localizedDescription }
     }
 
-    func connect(device: String) async {
+    func apply(_ pair: Pairing) {
+        guard workspace == nil, !pairing else { return }
+        address = pair.url.absoluteString
+        code = pair.code
+    }
+
+    func connect(_ input: Pairing, device: String) async {
         guard !pairing else { return }
         pairing = true
         defer { pairing = false }
         do {
-            let input = try Pairing(address: address, code: code)
             let connection = try await Gateway.exchange(input, device: device)
             try vault.save(connection)
             address = ""

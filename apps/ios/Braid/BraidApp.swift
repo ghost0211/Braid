@@ -32,6 +32,12 @@ struct PairView: View {
     @Environment(Account.self) private var account
     @State private var device = UIDevice.current.model
     @FocusState private var editing: Bool
+    @State private var pendingLAN: Pairing?
+
+    private func connect(_ input: Pairing) {
+        let name = device.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { await account.connect(input, device: name) }
+    }
 
     var body: some View {
         @Bindable var account = account
@@ -44,8 +50,9 @@ struct PairView: View {
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("配对桌面端").font(.title3.bold())
-                    Text("在电脑上打开「设置 → 远控与移动端」，生成配对码。用系统相机扫描二维码，或在下面填写连接信息。")
+                    Text("在电脑的「设置 → 远控与移动端」中点击「配对新设备」，生成二维码。")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    PairingActions()
                     GroupBox {
                         VStack(spacing: 14) {
                             TextField("网关地址或配对链接", text: $account.address)
@@ -65,13 +72,17 @@ struct PairView: View {
                         }
                         .textInputAutocapitalization(.never).autocorrectionDisabled().focused($editing)
                     }
-                    Text("支持 Tailscale 内网地址和 HTTPS。连接前请核对网关地址。")
+                    Text("请核对网关地址。推荐使用 Tailscale 或 HTTPS。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 VStack(spacing: 14) {
                     Button {
                         editing = false
-                        Task { await account.connect(device: device.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                        do {
+                            let input = try Pairing(address: account.address, code: account.code)
+                            if input.requiresLANConfirmation { pendingLAN = input }
+                            else { connect(input) }
+                        } catch { account.problem = error.localizedDescription }
                     } label: {
                         HStack {
                             if account.pairing { ProgressView() }
@@ -85,11 +96,19 @@ struct PairView: View {
                 }
             }
             .disabled(account.pairing)
-            .padding(.horizontal, 24).padding(.vertical, 38)
+            .padding(.horizontal, 20).padding(.vertical, 24)
             .frame(maxWidth: 500)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .alert("使用未加密的局域网连接？", isPresented: .init(
+            get: { pendingLAN != nil }, set: { if !$0 { pendingLAN = nil } }
+        ), presenting: pendingLAN) { input in
+            Button("取消", role: .cancel) {}
+            Button("信任此网络并配对") { connect(input) }
+        } message: { input in
+            Text("连接 \(input.url.absoluteString) 时，配对码、设备令牌和会话内容将通过 HTTP 明文传输。请仅在可信网络中继续。")
+        }
     }
 }
 

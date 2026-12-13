@@ -8,7 +8,7 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
     MARKETING_VERSION: "0.4.0"
-    CURRENT_PROJECT_VERSION: 1
+    CURRENT_PROJECT_VERSION: 2
 targets:
   Braid:
     type: application
@@ -27,6 +27,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.braid.ios.pair
             CFBundleURLSchemes: [braid]
+        NSCameraUsageDescription: 扫描 Braid 桌面端的配对二维码，读取网关地址和一次性配对码。
         NSLocalNetworkUsageDescription: 连接你配对的 Braid 桌面网关，同步任务和会话。
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

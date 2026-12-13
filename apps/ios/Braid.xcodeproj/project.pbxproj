@@ -13,7 +13,9 @@
 		48CA903C427C270ACCF24A3B /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 313D376EF5DF673717ACD30E /* Workspace.swift */; };
 		4D86EE746A7A9D67290D9BB6 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D378384FB4659D4DF26D8CC /* Conversation.swift */; };
 		582BEDF7BE22BA3752D22163 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 386E0E52A2540EFD8BC32D13 /* Models.swift */; };
+		5F0CBBC77B3B7A571EBD52E2 /* PairingScannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79E3C2435F9D4E316F1B330C /* PairingScannerTests.swift */; };
 		74B3C20511BD19E02D557CD0 /* GatewayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30D5FD71BF3B61DC8AA638AF /* GatewayTests.swift */; };
+		9A1A9D9F2977CB11E6CC3418 /* PairingScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38ED8683D5197B4BF95A378F /* PairingScanner.swift */; };
 		A9229029CFFC94447F6A74E9 /* Pairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7E3518BE2FD13E16FBF7704 /* Pairing.swift */; };
 		C38EC70C1EBB2FA2BCF77054 /* BraidUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A8E1830846A53E6B47C187C /* BraidUITests.swift */; };
 		F2BF2F81F901F990DAFD7C53 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 38E723095946F64A065818A4 /* Assets.xcassets */; };
@@ -44,8 +46,10 @@
 		313D376EF5DF673717ACD30E /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
 		386E0E52A2540EFD8BC32D13 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		38E723095946F64A065818A4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		38ED8683D5197B4BF95A378F /* PairingScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScanner.swift; sourceTree = "<group>"; };
 		4E2C4225E93D4C087B9DA1DE /* BraidApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BraidApp.swift; sourceTree = "<group>"; };
 		595D7772CD7414A0F8039E20 /* BraidTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = BraidTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		79E3C2435F9D4E316F1B330C /* PairingScannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairingScannerTests.swift; sourceTree = "<group>"; };
 		80C2FD18F985894B2954B2F4 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		881F6E844A4140F59B580B91 /* Gateway.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Gateway.swift; sourceTree = "<group>"; };
 		995C564B3626591467C11347 /* Braid.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Braid.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -64,6 +68,7 @@
 				80C2FD18F985894B2954B2F4 /* Info.plist */,
 				386E0E52A2540EFD8BC32D13 /* Models.swift */,
 				E7E3518BE2FD13E16FBF7704 /* Pairing.swift */,
+				38ED8683D5197B4BF95A378F /* PairingScanner.swift */,
 				313D376EF5DF673717ACD30E /* Workspace.swift */,
 			);
 			path = Braid;
@@ -101,6 +106,7 @@
 			isa = PBXGroup;
 			children = (
 				30D5FD71BF3B61DC8AA638AF /* GatewayTests.swift */,
+				79E3C2435F9D4E316F1B330C /* PairingScannerTests.swift */,
 				255874859853F3F3AEBF89B7 /* SocketTests.swift */,
 			);
 			path = Tests;
@@ -219,6 +225,7 @@
 				21FD88311310FBA80E864243 /* Gateway.swift in Sources */,
 				582BEDF7BE22BA3752D22163 /* Models.swift in Sources */,
 				A9229029CFFC94447F6A74E9 /* Pairing.swift in Sources */,
+				9A1A9D9F2977CB11E6CC3418 /* PairingScanner.swift in Sources */,
 				48CA903C427C270ACCF24A3B /* Workspace.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -236,6 +243,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				74B3C20511BD19E02D557CD0 /* GatewayTests.swift in Sources */,
+				5F0CBBC77B3B7A571EBD52E2 /* PairingScannerTests.swift in Sources */,
 				284F8BB7B7C60C52F2156B9E /* SocketTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -290,7 +298,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -356,7 +364,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
