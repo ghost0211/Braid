@@ -356,6 +356,7 @@ fun BraidApp(
                         ConversationScreen(
                             task = task,
                             transcript = transcript,
+                            onRefresh = viewModel::refreshAll,
                             taskId = taskId,
                             onAnswer = viewModel::respondQuestion,
                             pendingPrompt = questions.any { it.taskId == taskId && it.mode == com.braid.android.data.protocol.QuestionReplyMode.PromptReply },

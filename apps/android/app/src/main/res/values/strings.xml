@@ -180,4 +180,10 @@
     <string name="question_other">Other</string>
     <string name="question_recommended">Recommended</string>
     <string name="question_no_images">Answer or skip the questionnaire before sending images.</string>
+    <string name="copy_text">Copy</string>
+    <string name="copy_done">Copied</string>
+    <string name="code_text">Code</string>
+    <string name="picture_error">Image unavailable</string>
+    <string name="conversation_title">Conversation</string>
+    <string name="choose_task">Select a task or start a conversation</string>
 </resources>

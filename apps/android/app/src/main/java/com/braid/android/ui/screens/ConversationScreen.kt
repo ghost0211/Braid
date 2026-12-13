@@ -7,6 +7,14 @@ import com.braid.android.ui.components.ActivityGroupRow
 import com.braid.android.data.protocol.StopReason
 import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.braid.android.ui.components.CopyButton
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
@@ -132,6 +140,8 @@ fun ConversationScreen(
     submittingApprovals: Set<String>,
     errorMessage: String?,
     onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    wide: Boolean = false,
     onOpenDiff: (String?) -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -144,7 +154,7 @@ fun ConversationScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var composerText by remember { mutableStateOf("") }
+    var composerText by rememberSaveable(taskId) { mutableStateOf("") }
     var attachedImage by remember { mutableStateOf<ContentBlock.Image?>(null) }
     var showModelEffortSheet by remember { mutableStateOf(false) }
 
@@ -163,40 +173,16 @@ fun ConversationScreen(
     val blockImage = pendingPrompt || transcript.items.any {
         it is TranscriptItem.QuestionCard && it.isPending && it.mode == QuestionReplyMode.PromptReply
     }
-    // Smart sticky-to-bottom scroll tracking
-    val isNearBottom by remember {
-        derivedStateOf {
-            val layout = listState.layoutInfo
-            val total = layout.totalItemsCount
-            if (total == 0) {
-                true
-            } else {
-                val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-                lastVisible >= total - 2
-            }
-        }
-    }
-    var stickyToBottom by remember { mutableStateOf(true) }
-
+    val isNearBottom by remember { derivedStateOf { !listState.canScrollForward } }
+    var stickyToBottom by rememberSaveable { mutableStateOf(true) }
+    var seen by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(listState.isScrollInProgress, isNearBottom) {
-        if (listState.isScrollInProgress) {
-            stickyToBottom = isNearBottom
-        } else if (isNearBottom) {
-            stickyToBottom = true
-        }
+        if (listState.isScrollInProgress || isNearBottom) stickyToBottom = isNearBottom
     }
-
-    val lastTextLength = remember(transcript.items) {
-        when (val last = transcript.items.lastOrNull()) {
-            is TranscriptItem.AssistantMessage -> last.text.length
-            is TranscriptItem.ReasoningBlock -> last.text.length
-            else -> 0
-        }
-    }
-
-    LaunchedEffect(transcript.items.size, lastTextLength) {
-        if (stickyToBottom && transcript.items.isNotEmpty()) {
-            listState.scrollToItem(rows.lastIndex)
+    LaunchedEffect(transcript.lastSeq, rows.size, stickyToBottom) {
+        if (stickyToBottom && rows.isNotEmpty()) {
+            seen = transcript.items.size
+            if (!listState.isScrollInProgress) listState.scrollToItem(rows.size)
         }
     }
 
@@ -226,7 +212,7 @@ fun ConversationScreen(
                     titleContentColor = colors.textPrimary,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    if (!wide) IconButton(onClick = onBack) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
@@ -237,7 +223,7 @@ fun ConversationScreen(
                 title = {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = task?.title ?: "Conversation",
+                            text = task?.title ?: stringResource(R.string.conversation_title),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -265,12 +251,8 @@ fun ConversationScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showModelEffortSheet = true }) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = stringResource(R.string.conversation_model_effort),
-                            tint = colors.textSecondary,
-                        )
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Default.Refresh, stringResource(R.string.tasks_refresh), tint = colors.textSecondary)
                     }
                     // Diff entry with changed files count
                     Row(
@@ -299,29 +281,6 @@ fun ConversationScreen(
                         }
                     }
 
-                    when (task?.status) {
-                        TaskStatus.Running, TaskStatus.Starting -> {
-                            IconButton(onClick = onCancel) {
-                                Icon(
-                                    imageVector = Icons.Default.Stop,
-                                    contentDescription = stringResource(R.string.conversation_cancel),
-                                    tint = colors.statusError,
-                                )
-                            }
-                        }
-
-                        TaskStatus.Failed, TaskStatus.Cancelled, TaskStatus.Disconnected -> {
-                            IconButton(onClick = onRetry) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = stringResource(R.string.conversation_retry),
-                                    tint = colors.accent,
-                                )
-                            }
-                        }
-
-                        else -> Unit
-                    }
                 },
             )
         },
@@ -331,7 +290,28 @@ fun ConversationScreen(
                 onTextChange = { composerText = it },
                 supportsImages = supportsImages && !blockImage,
                 blockImage = blockImage,
-                hasAttachedImage = attachedImage != null,
+                image = attachedImage,
+                controls = {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val label = transcript.currentModel ?: task?.model ?: stringResource(R.string.new_task_model)
+                        androidx.compose.material3.AssistChip(
+                            onClick = { showModelEffortSheet = true },
+                            modifier = Modifier.weight(1f, fill = false),
+                            label = { Text(label + (task?.effort?.let { " · $it" } ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                        when (task?.status) {
+                            TaskStatus.Running, TaskStatus.Starting ->
+                                Button(onCancel, colors = ButtonDefaults.buttonColors(containerColor = colors.statusError)) {
+                                    Icon(Icons.Default.Stop, null, Modifier.size(16.dp))
+                                    Text(stringResource(R.string.conversation_cancel))
+                                }
+                            TaskStatus.Failed, TaskStatus.Cancelled, TaskStatus.Disconnected ->
+                                OutlinedButton(onRetry) { Text(stringResource(R.string.conversation_retry)) }
+                            else -> Unit
+                        }
+                    }
+                },
                 onAttachImageClick = {
                     imagePicker.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -457,6 +437,7 @@ fun ConversationScreen(
                                 is ConversationRow.ActivityGroup -> ActivityGroupRow(row.items, active, onOpenDiff, render)
                             }
                         }
+                        item(key = "bottom-anchor") { Spacer(Modifier.height(4.dp)) }
                     }
                 }
             }
@@ -466,7 +447,7 @@ fun ConversationScreen(
                 SmallFloatingActionButton(
                     onClick = {
                         stickyToBottom = true
-                        scope.launch { listState.animateScrollToItem(rows.lastIndex) }
+                        scope.launch { listState.animateScrollToItem(rows.size) }
                     },
                     containerColor = colors.bgElevated,
                     contentColor = colors.textPrimary,
@@ -476,10 +457,12 @@ fun ConversationScreen(
                         .padding(16.dp)
                         .border(1.dp, colors.borderStrong, CircleShape),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.ArrowDownward,
-                        contentDescription = stringResource(R.string.conversation_jump_bottom),
-                    )
+                    val unread = transcript.items.size - seen
+                    androidx.compose.material3.BadgedBox(badge = {
+                        if (unread > 0) androidx.compose.material3.Badge { Text(unread.toString()) }
+                    }) {
+                        Icon(Icons.Default.ArrowDownward, stringResource(R.string.conversation_jump_bottom))
+                    }
                 }
             }
         }
@@ -575,12 +558,7 @@ private fun UserTurnBubble(item: TranscriptItem.UserTurn) {
                         lineHeight = 20.sp,
                     )
 
-                    is ContentBlock.Image -> Text(
-                        text = "[Image · ${block.mimeType}]",
-                        color = colors.accent,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
+                    is ContentBlock.Image -> Picture(block, 140)
 
                     is ContentBlock.FileRef -> {
                         val suffix = block.range?.let { ":L${it.start}-${it.end}" }.orEmpty()
@@ -595,6 +573,13 @@ private fun UserTurnBubble(item: TranscriptItem.UserTurn) {
                     is ContentBlock.Unknown -> Unit
                 }
             }
+            MessageActions(item.ts, item.content.mapNotNull {
+                when (it) {
+                    is ContentBlock.Text -> it.text
+                    is ContentBlock.FileRef -> "@${it.path}"
+                    else -> null
+                }
+            }.joinToString("\n"))
         }
     }
 }
@@ -609,6 +594,7 @@ private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage, active: 
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MarkdownText(markdown = item.text)
+        MessageActions(item.ts, item.text)
         if (active && !item.done) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -999,7 +985,8 @@ private fun ComposerBar(
     text: String,
     onTextChange: (String) -> Unit,
     supportsImages: Boolean,
-    hasAttachedImage: Boolean,
+    image: ContentBlock.Image?,
+    controls: @Composable () -> Unit,
     blockImage: Boolean,
     onAttachImageClick: () -> Unit,
     onClearImage: () -> Unit,
@@ -1016,7 +1003,9 @@ private fun ComposerBar(
     ) {
         HorizontalDivider(color = colors.border)
         if (blockImage) Text(stringResource(R.string.question_no_images), Modifier.padding(8.dp), color = colors.statusApproval)
-        if (hasAttachedImage) {
+        controls()
+        val hasAttachedImage = image != null
+        if (image != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1024,18 +1013,7 @@ private fun ComposerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Default.Image,
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "Image attached (JPEG Base64)",
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.weight(1f),
-                )
+                Picture(image, 64)
                 IconButton(onClick = onClearImage, modifier = Modifier.size(24.dp)) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -1191,9 +1169,11 @@ private fun ModelEffortBottomSheet(
 private suspend fun encodeImageAttachment(context: Context, uri: Uri): ContentBlock.Image? =
     withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            sample(opts, 2048)
+            val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 ?: return@withContext null
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
             val maxDim = 1600
             val scaled = if (decoded.width > maxDim || decoded.height > maxDim) {
                 val scale = maxDim.toFloat() / maxOf(decoded.width, decoded.height)
@@ -1227,4 +1207,52 @@ private fun TurnFooter(item: TranscriptItem.TurnFooter) {
             (item.usage?.let { stringResource(R.string.turn_usage, it.input, it.output) } ?: ""),
         color = BraidTheme.colors.textSecondary, fontSize = 12.sp,
     )
+}
+
+@Composable
+private fun MessageActions(ts: Long, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(ts)),
+            color = BraidTheme.colors.textTertiary, fontSize = 11.sp)
+        if (text.isNotBlank()) CopyButton(text)
+    }
+}
+
+private fun sample(opts: BitmapFactory.Options, limit: Int) {
+    opts.inSampleSize = 1
+    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > limit) opts.inSampleSize *= 2
+    opts.inJustDecodeBounds = false
+}
+
+@Composable
+private fun Picture(block: ContentBlock.Image, size: Int) {
+    var full by remember(block.dataBase64) { mutableStateOf(false) }
+    val decoded by produceState<Result<Bitmap>?>(null, block.dataBase64, full) {
+        val limit = if (full) 2048 else 512
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                require(block.dataBase64.length <= 24 * 1024 * 1024)
+                val bytes = Base64.decode(block.dataBase64, Base64.DEFAULT)
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                sample(opts, limit)
+                checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts))
+            }
+        }
+    }
+    val picture = decoded?.getOrNull()?.asImageBitmap()
+    if (picture != null) {
+        Image(picture, stringResource(R.string.conversation_attach_image),
+            Modifier.size(size.dp).clip(RoundedCornerShape(10.dp)).clickable { full = true })
+    } else if (decoded == null) Spacer(Modifier.size(size.dp))
+    else Text(stringResource(R.string.picture_error), color = BraidTheme.colors.textSecondary)
+    if (full) Dialog({ full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val dark = com.braid.android.ui.theme.DarkBraidColors
+        Box(Modifier.fillMaxSize().background(dark.bgApp).clickable { full = false }) {
+            if (picture != null) Image(picture, null, Modifier.fillMaxSize())
+            IconButton({ full = false }, Modifier.align(Alignment.TopEnd)) {
+                Icon(Icons.Default.Close, stringResource(R.string.action_close), tint = dark.textPrimary)
+            }
+        }
+    }
 }

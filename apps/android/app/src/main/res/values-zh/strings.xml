@@ -180,4 +180,10 @@
     <string name="question_other">其他</string>
     <string name="question_recommended">推荐</string>
     <string name="question_no_images">请先回答或跳过问卷，期间无法发送图片。</string>
+    <string name="copy_text">复制</string>
+    <string name="copy_done">已复制</string>
+    <string name="code_text">代码</string>
+    <string name="picture_error">图片不可用</string>
+    <string name="conversation_title">会话</string>
+    <string name="choose_task">请选择任务或新建会话</string>
 </resources>
