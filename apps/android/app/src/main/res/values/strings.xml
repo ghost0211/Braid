@@ -160,4 +160,18 @@
     <string name="turn_error">Failed</string>
     <string name="turn_time">%1$s · %2$.1fs</string>
     <string name="turn_usage"> · %1$d → %2$d tokens</string>
+    <string name="density_title">Conversation detail</string>
+    <string name="density_compact">Compact</string>
+    <string name="density_balanced">Balanced</string>
+    <string name="density_detailed">Detailed</string>
+    <string name="step_read">Read</string>
+    <string name="step_think">Thought</string>
+    <string name="step_edit">Edit</string>
+    <string name="step_search">Search</string>
+    <string name="step_command">Command</string>
+    <string name="step_tool">Tool</string>
+    <string name="step_approval">Approval</string>
+    <string name="step_failed">%1$d failed</string>
+    <string name="step_count">%1$d steps</string>
+    <string name="step_current">Step %1$d · %2$s</string>
 </resources>

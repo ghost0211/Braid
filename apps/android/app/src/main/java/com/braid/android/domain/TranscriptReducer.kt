@@ -319,7 +319,7 @@ object TranscriptReducer {
                 is TaskEvent.ToolCallStarted -> {
                     val idx = toolIndexById[turn to ev.itemId]
                     unfinished.add(idx ?: items.size)
-                    val preview = ev.input?.toString()?.take(300)
+                    val preview = ev.input?.toString()
                     val newItem = TranscriptItem.ToolCallItem(
                             turnId = turn,
                         itemId = ev.itemId,

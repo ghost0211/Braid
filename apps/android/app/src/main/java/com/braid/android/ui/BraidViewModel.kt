@@ -462,13 +462,13 @@ class BraidViewModel(
 
     // --- Diff ---
 
-    fun loadTaskDiff(taskId: String) {
+    fun loadTaskDiff(taskId: String, path: String? = null) {
         viewModelScope.launch {
             _diffState.value = DiffUiState(taskId = taskId, isLoadingList = true)
             runCatching { repository.getTaskDiff(taskId) }
                 .onSuccess { files ->
                     _diffState.update { it.copy(files = files, isLoadingList = false) }
-                    files.firstOrNull()?.let { first -> selectDiffFile(taskId, first.path) }
+                    (path ?: files.firstOrNull()?.path)?.let { selectDiffFile(taskId, it) }
                 }
                 .onFailure { err ->
                     _diffState.update {

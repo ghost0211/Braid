@@ -216,6 +216,12 @@ class GatewayRepository(
         return true
     }
 
+    fun updateDensity(density: ConversationDensity) {
+        val next = _preferences.value.copy(density = density)
+        storage.savePreferences(next)
+        _preferences.value = next
+    }
+
     fun updateTheme(theme: ThemePreference) {
         val next = _preferences.value.copy(theme = theme)
         storage.savePreferences(next)

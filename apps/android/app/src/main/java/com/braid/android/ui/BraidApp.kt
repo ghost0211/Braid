@@ -306,6 +306,7 @@ fun BraidApp(
                             sessionConfig = sessionConfig,
                             connectionState = connectionState,
                             diagnostics = diagnosticsState,
+                            onDensity = viewModel.repository::updateDensity,
                             onSelectTheme = viewModel::setTheme,
                             onToggleKeepAlive = viewModel::setKeepAlive,
                             onToggleNotifications = { enabled ->
@@ -350,6 +351,7 @@ fun BraidApp(
                         ConversationScreen(
                             task = task,
                             transcript = transcript,
+                            density = preferences.density,
                             loading = taskId in loading || (taskId !in transcripts && conversationError == null),
                             availableModels = availableModels,
                             supportsImages = providerInfo?.capabilities?.images ?: true,
@@ -360,8 +362,8 @@ fun BraidApp(
                                 viewModel.closeTask()
                                 navController.popBackStack()
                             },
-                            onOpenDiff = {
-                                viewModel.loadTaskDiff(taskId)
+                            onOpenDiff = { path ->
+                                viewModel.loadTaskDiff(taskId, path)
                                 navController.navigate(Routes.diff(taskId))
                             },
                             onCancel = { viewModel.cancelTask(taskId) },

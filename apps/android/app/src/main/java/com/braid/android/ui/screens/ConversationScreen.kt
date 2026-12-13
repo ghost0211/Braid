@@ -1,5 +1,7 @@
 package com.braid.android.ui.screens
 
+import com.braid.android.domain.*
+import com.braid.android.ui.components.ActivityGroupRow
 import com.braid.android.data.protocol.StopReason
 import android.content.Context
 import android.graphics.Bitmap
@@ -118,13 +120,14 @@ fun ConversationScreen(
     task: TaskRecord?,
     transcript: TranscriptState,
     loading: Boolean,
+    density: ConversationDensity,
     availableModels: List<ModelInfo>,
     supportsImages: Boolean,
     isSending: Boolean,
     submittingApprovals: Set<String>,
     errorMessage: String?,
     onBack: () -> Unit,
-    onOpenDiff: () -> Unit,
+    onOpenDiff: (String?) -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onSendPrompt: (List<ContentBlock>, onSent: () -> Unit) -> Unit,
@@ -150,6 +153,8 @@ fun ConversationScreen(
         }
     }
 
+    val active = task?.status in setOf(TaskStatus.Running, TaskStatus.Starting, TaskStatus.AwaitingApproval)
+    val rows = remember(transcript.items, density) { buildConversationRows(transcript.items, density) }
     // Smart sticky-to-bottom scroll tracking
     val isNearBottom by remember {
         derivedStateOf {
@@ -183,7 +188,7 @@ fun ConversationScreen(
 
     LaunchedEffect(transcript.items.size, lastTextLength) {
         if (stickyToBottom && transcript.items.isNotEmpty()) {
-            listState.scrollToItem(transcript.items.lastIndex)
+            listState.scrollToItem(rows.lastIndex)
         }
     }
 
@@ -263,7 +268,7 @@ fun ConversationScreen(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenDiff)
+                            .clickable { onOpenDiff(null) }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -416,22 +421,28 @@ fun ConversationScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(transcript.items, key = { it.stableKey }) { item ->
-                            when (item) {
-                                is TranscriptItem.UserTurn -> UserTurnBubble(item)
-                                is TranscriptItem.AssistantMessage -> AssistantMessageCard(item, task?.status in setOf(TaskStatus.Running, TaskStatus.Starting, TaskStatus.AwaitingApproval))
-                                is TranscriptItem.TurnFooter -> TurnFooter(item)
-                                is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item)
-                                is TranscriptItem.ToolCallItem -> ToolCallCollapsibleCard(item)
-                                is TranscriptItem.FileChangeItem -> FileChangeCard(item, onOpenDiff)
-                                is TranscriptItem.PermissionCard -> InlinePermissionCard(
-                                    card = item,
-                                    isSubmitting = submittingApprovals.contains(item.requestId),
-                                    onRespond = { optionId -> onRespondApproval(item.requestId, optionId) },
-                                )
+                        items(rows, key = { it.key }) { row ->
+                            val render: @Composable (TranscriptItem) -> Unit = { item ->
+                                when (item) {
+                                    is TranscriptItem.UserTurn -> UserTurnBubble(item)
+                                    is TranscriptItem.AssistantMessage -> AssistantMessageCard(item, active)
+                                    is TranscriptItem.TurnFooter -> TurnFooter(item)
+                                    is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item)
+                                    is TranscriptItem.ToolCallItem -> ToolCallCollapsibleCard(item)
+                                    is TranscriptItem.FileChangeItem -> FileChangeCard(item) { onOpenDiff(item.path) }
+                                    is TranscriptItem.PermissionCard -> InlinePermissionCard(
+                                        card = item,
+                                        isSubmitting = submittingApprovals.contains(item.requestId),
+                                        onRespond = { optionId -> onRespondApproval(item.requestId, optionId) },
+                                    )
 
-                                is TranscriptItem.ErrorBanner -> ErrorBannerCard(item)
-                                is TranscriptItem.NoticeBanner -> NoticeBannerCard(item)
+                                    is TranscriptItem.ErrorBanner -> ErrorBannerCard(item)
+                                    is TranscriptItem.NoticeBanner -> NoticeBannerCard(item)
+                                }
+                            }
+                            when (row) {
+                                is ConversationRow.SingleItem -> render(row.item)
+                                is ConversationRow.ActivityGroup -> ActivityGroupRow(row.items, active, onOpenDiff, render)
                             }
                         }
                     }
@@ -443,7 +454,7 @@ fun ConversationScreen(
                 SmallFloatingActionButton(
                     onClick = {
                         stickyToBottom = true
-                        scope.launch { listState.animateScrollToItem(transcript.items.lastIndex) }
+                        scope.launch { listState.animateScrollToItem(rows.lastIndex) }
                     },
                     containerColor = colors.bgElevated,
                     contentColor = colors.textPrimary,
@@ -609,7 +620,7 @@ private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage, active: 
 @Composable
 private fun ReasoningCollapsibleCard(item: TranscriptItem.ReasoningBlock) {
     val colors = BraidTheme.colors
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -664,7 +675,7 @@ private fun ReasoningCollapsibleCard(item: TranscriptItem.ReasoningBlock) {
 @Composable
 private fun ToolCallCollapsibleCard(item: TranscriptItem.ToolCallItem) {
     val colors = BraidTheme.colors
-    var expanded by remember { mutableStateOf(item.status == ToolStatus.Failed) }
+    var expanded by remember { mutableStateOf(true) }
     val statusColor = when (item.status) {
         ToolStatus.Completed -> colors.statusDone
         ToolStatus.Failed -> colors.statusError
@@ -731,6 +742,7 @@ private fun ToolCallCollapsibleCard(item: TranscriptItem.ToolCallItem) {
                     fontFamily = FontFamily.Monospace,
                 )
             }
+            item.inputPreview?.let { CodeScrollBox(it) }
             when (val out = item.output) {
                 is ToolOutput.Terminal -> {
                     CodeScrollBox(
@@ -743,11 +755,7 @@ private fun ToolCallCollapsibleCard(item: TranscriptItem.ToolCallItem) {
 
                 is ToolOutput.Text -> CodeScrollBox(text = out.text)
                 is ToolOutput.Diff -> CodeScrollBox(text = "${out.path}\n${out.unifiedDiff}")
-                is ToolOutput.Unknown, null -> {
-                    item.inputPreview?.takeIf { it.isNotBlank() }?.let {
-                        CodeScrollBox(text = it)
-                    }
-                }
+                is ToolOutput.Unknown, null -> Unit
             }
         }
     }

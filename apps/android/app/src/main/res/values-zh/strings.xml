@@ -160,4 +160,18 @@
     <string name="turn_error">本轮失败</string>
     <string name="turn_time">%1$s · %2$.1f 秒</string>
     <string name="turn_usage"> · %1$d → %2$d tokens</string>
+    <string name="density_title">会话信息密度</string>
+    <string name="density_compact">精简</string>
+    <string name="density_balanced">标准</string>
+    <string name="density_detailed">详细</string>
+    <string name="step_read">读取</string>
+    <string name="step_think">思考</string>
+    <string name="step_edit">编辑</string>
+    <string name="step_search">搜索</string>
+    <string name="step_command">命令</string>
+    <string name="step_tool">工具</string>
+    <string name="step_approval">审批</string>
+    <string name="step_failed">%1$d 项失败</string>
+    <string name="step_count">已执行 %1$d 步</string>
+    <string name="step_current">第 %1$d 步 · %2$s</string>
 </resources>
