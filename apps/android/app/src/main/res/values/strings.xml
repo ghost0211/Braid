@@ -195,6 +195,7 @@
     <string name="task_confirm_delete">Delete “%1$s”? This cannot be undone.</string>
     <string name="task_actions">Task actions</string>
     <string name="scratch_label">Scratch</string>
+    <string name="local_host">Local</string>
     <string name="ssh_host">SSH</string>
     <string name="search_hits">Full-text matches</string>
     <string name="step_pending">Pending</string>

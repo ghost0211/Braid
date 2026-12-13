@@ -1,5 +1,8 @@
 package com.braid.android.ui.screens
 
+import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.ProviderStatus
+import com.braid.android.data.protocol.Workspace
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -13,6 +16,24 @@ class ScreenModelsTest {
         assertFalse(providerMatchesHost("agy", "a"))
         assertNull(sshLabel("ssh://01M97EB0C39YBN3GB0MGPJND1H/repo"))
         assertEquals("lab", sshLabel("ssh://user@lab:22/path"))
+    }
+
+    @Test
+    fun localAndRemoteProjectsHaveIndependentGroupsAndReadableLabels() {
+        val local = Workspace("w", "Braid", "D:/Braid")
+        val ssh = local.copy(sshHostId = "host", path = "/repo")
+        val remote = projectGroup("w", ssh, "agy")
+        assertNull(projectGroup("w", local, "agy").hostId)
+        assertEquals("host", remote.hostId)
+        assertNotEquals(projectGroup("__scratch__", null, "agy"),
+            projectGroup("__scratch__", null, "ssh:host:agy"))
+        val providers = listOf(
+            ProviderInfo("ssh:host2:agy", "Agent · other", ProviderStatus.Ready),
+            ProviderInfo("ssh:host:agy", "Agent · 实验机", ProviderStatus.Ready),
+        )
+        assertEquals("实验机", hostName(remote, ssh, providers))
+        assertNull(hostName(remote, ssh, listOf(providers.last().copy(displayName = "Agent · 01M97EB0C39YBN3GB0MGPJND1H"))))
+        assertEquals("lab", sshLabel("ssh://user@lab/中文 项目"))
     }
 
     @Test

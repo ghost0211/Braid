@@ -156,12 +156,15 @@ fun NewTaskSheet(
                 workspaces.forEach { ws ->
                     FilterChip(
                         selected = ws.id == selectedWorkspaceId,
+                        leadingIcon = { HostIcon(ws.sshHostId != null) },
                         onClick = {
                             selectedWorkspaceId = ws.id
                         },
                         label = {
                             val scratch = ws.name == "__scratch__" || ws.id == "__scratch__"
-                            Text(if (scratch) stringResource(R.string.scratch_label) else ws.name, fontSize = 12.sp)
+                            val title = if (scratch) stringResource(R.string.scratch_label) else ws.name
+                            val host = hostName(ProjectGroup(ws.id, ws.sshHostId), ws, providers)
+                            Text(if (host == null) title else "$title · $host", fontSize = 12.sp)
                         },
                     )
                 }

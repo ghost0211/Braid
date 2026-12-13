@@ -195,6 +195,7 @@
     <string name="task_confirm_delete">确认删除“%1$s”？此操作无法撤销。</string>
     <string name="task_actions">任务操作</string>
     <string name="scratch_label">自由会话</string>
+    <string name="local_host">本机</string>
     <string name="ssh_host">SSH</string>
     <string name="search_hits">全文检索结果</string>
     <string name="step_pending">等待中</string>

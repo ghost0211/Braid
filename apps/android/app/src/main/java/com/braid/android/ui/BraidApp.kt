@@ -187,6 +187,7 @@ fun BraidApp(
             val taskList: @Composable () -> Unit = {
                 TaskListScreen(
                     tasks = filteredTasks,
+                    providers = providers,
                     selectedId = selectedTaskId,
                     wide = wide,
                     onPatch = viewModel::patchTask,
