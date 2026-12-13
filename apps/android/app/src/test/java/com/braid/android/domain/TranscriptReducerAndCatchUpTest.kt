@@ -72,6 +72,7 @@ class TranscriptReducerAndCatchUpTest {
         )
 
         val state = TranscriptReducer.reduce(envelopes)
+        assertEquals(state, envelopes.fold(TranscriptState(), TranscriptReducer::apply))
         assertEquals(16L, state.lastSeq)
         assertEquals(1, state.activePlan.size)
         assertEquals(0, state.pendingPermissions.size)
@@ -190,6 +191,83 @@ class TranscriptReducerAndCatchUpTest {
         val msg = transcript.items.filterIsInstance<TranscriptItem.AssistantMessage>().single()
         assertEquals("1-2-3-4-5-6-7", msg.text)
         assertTrue(msg.done)
+    }
+
+    @Test
+    fun wsBeforeFirstPageCannotSkipHistory() = runTest {
+        val ws = MutableSharedFlow<GatewayStreamSignal>(extraBufferCapacity = 8)
+        val client = object : GatewayClient by MockGatewayClient(backgroundScope) {
+            override fun eventStream(): Flow<GatewayStreamSignal> = ws
+            override fun connectStream() = Unit
+            override suspend fun getTaskEvents(taskId: String, afterSeq: Long, limit: Int): TaskEventsPage {
+                assertEquals(0L, afterSeq)
+                return TaskEventsPage(listOf(env(1, TaskEvent.MessageDelta("m", "prefix"))), 2, false)
+            }
+        }
+        val repo = GatewayRepository(InMemoryGatewayStorage(AppPreferences(mode = GatewayMode.MOCK)),
+            backgroundScope, mockClientFactory = { client })
+        repo.startIfReady()
+        testScheduler.runCurrent()
+        ws.emit(GatewayStreamSignal.Frame(WsServerFrame.TaskEvent(env(2, TaskEvent.MessageDone("m")))))
+        testScheduler.runCurrent()
+        assertEquals(2L, repo.transcripts.value["task-1"]?.lastSeq)
+        assertTrue(repo.hydratedTaskIds.value.isEmpty())
+        repo.catchUpTaskEvents("task-1")
+        assertTrue("task-1" in repo.hydratedTaskIds.value)
+        assertTrue((repo.transcripts.value.getValue("task-1").items.single() as TranscriptItem.AssistantMessage).done)
+    }
+
+    @Test
+    fun terminalEventsCloseIncompleteItemsAndBackfillIsEquivalent() {
+        val start = listOf(
+            env(1, TaskEvent.MessageDelta("m", "first")),
+            env(2, TaskEvent.ReasoningDelta("r", "thinking")),
+            env(3, TaskEvent.ToolCallStarted("tool", ToolKind.Read, "read")),
+        )
+        val previous = TranscriptReducer.reduce(start)
+        for (terminal in listOf(
+            TaskEvent.Error("fatal", false),
+            TaskEvent.TurnCompleted("t1", StopReason.Cancelled, null, 42),
+            TaskEvent.TurnCompleted("t1", StopReason.EndTurn, null, 42),
+        )) {
+            val end = env(4, terminal)
+            val actual = TranscriptReducer.apply(previous, end)
+            assertEquals(actual, TranscriptReducer.reduce(start + end))
+            assertEquals(actual, TranscriptReducer.merge(TranscriptReducer.reduce(listOf(end)), start))
+            assertTrue((actual.items[0] as TranscriptItem.AssistantMessage).done)
+            assertTrue((actual.items[1] as TranscriptItem.ReasoningBlock).done)
+            assertEquals(if (terminal is TaskEvent.TurnCompleted && terminal.stopReason == StopReason.EndTurn)
+                ToolStatus.Completed else ToolStatus.Failed, (actual.items[2] as TranscriptItem.ToolCallItem).status)
+            assertTrue(actual.unfinished.isEmpty())
+        }
+        assertFalse((previous.items.first() as TranscriptItem.AssistantMessage).done)
+    }
+
+    @Test
+    fun globalLastSeqAndConcurrentFetch() = runTest {
+        val cursors = mutableListOf<Long>()
+        val client = object : GatewayClient by MockGatewayClient(this) {
+            override suspend fun getTaskEvents(taskId: String, afterSeq: Long, limit: Int): TaskEventsPage {
+                cursors += afterSeq
+                kotlinx.coroutines.delay(1)
+                val end = minOf(afterSeq + limit, 2350L)
+                val page = (afterSeq + 1..end).map {
+                    env(it, if (it == 2350L) TaskEvent.TurnCompleted("t1", StopReason.EndTurn, null, 200)
+                    else TaskEvent.MessageDelta("m", "x"))
+                }
+                return TaskEventsPage(page, 2350, end < 2350)
+            }
+        }
+        val repo = GatewayRepository(InMemoryGatewayStorage(), this, remoteClientFactory = { _,_,_ -> client })
+        repeat(2) { launch { repo.catchUpTaskEvents("task-1") } }
+        testScheduler.runCurrent()
+        assertTrue("task-1" in repo.loadingTaskIds.value)
+        advanceUntilIdle()
+        assertEquals(listOf(0L, 1000L, 2000L), cursors)
+        val state = repo.transcripts.value.getValue("task-1")
+        assertEquals(2350, state.envelopesBySeq.size)
+        assertTrue((state.items.first() as TranscriptItem.AssistantMessage).done)
+        assertTrue(state.items.last() is TranscriptItem.TurnFooter)
     }
 
     @Test

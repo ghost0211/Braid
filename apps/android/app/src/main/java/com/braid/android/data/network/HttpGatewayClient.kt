@@ -21,8 +21,11 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
 import com.braid.android.data.protocol.RespondApprovalRequest
+import com.braid.android.data.protocol.RespondQuestionRequest
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptRequest
 import com.braid.android.data.protocol.SendPromptResponse
@@ -35,6 +38,10 @@ import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.Workspace
+import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -47,10 +54,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 
 /**
  * OkHttp 4 implementation of the `remote-gateway-v1` REST + WebSocket contract.
@@ -305,6 +308,21 @@ class HttpGatewayClient(
             request = Request.Builder().url(url).post(body).build(),
             authenticated = true,
         )
+    }
+
+    override suspend fun listPendingQuestions(): List<PendingQuestion> = try {
+        val url = buildAuthUrl(listOf("api", "v1", "questions", "pending"))
+        executeJson(Request.Builder().url(url).get().build(), true, ListSerializer(PendingQuestion.serializer()))
+    } catch (e: GatewayApiException) {
+        if (e.httpStatus == 404 || e.httpStatus == 501) emptyList() else throw e
+    }
+
+    override suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        val url = buildAuthUrl(listOf("api", "v1", "tasks", taskId, "questions", requestId, "respond"))
+        val body = BraidJson.encodeToString(
+            RespondQuestionRequest.serializer(), RespondQuestionRequest(answers, dismissed),
+        ).toJsonBody()
+        executeNoContent(Request.Builder().url(url).post(body).build(), authenticated = true)
     }
 
     override suspend fun listPendingApprovals(): List<PendingApproval> {

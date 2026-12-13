@@ -18,7 +18,9 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptResponse
 import com.braid.android.data.protocol.TaskEventsPage
@@ -75,6 +77,9 @@ interface GatewayClient {
     suspend fun setTaskEffort(taskId: String, effort: Effort?)
 
     // Approvals
+    suspend fun listPendingQuestions(): List<PendingQuestion>
+    suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean = false)
+
     suspend fun listPendingApprovals(): List<PendingApproval>
     suspend fun respondApproval(taskId: String, requestId: String, optionId: String)
 

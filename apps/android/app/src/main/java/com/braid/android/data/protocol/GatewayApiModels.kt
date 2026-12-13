@@ -1,5 +1,6 @@
 package com.braid.android.data.protocol
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -112,3 +113,52 @@ data class TaskFilterQuery(
     val archived: Boolean? = null,
     val query: String? = null,
 )
+
+@Serializable
+enum class QuestionReplyMode {
+    @SerialName("blockingRpc") BlockingRpc,
+    @SerialName("promptReply") PromptReply,
+}
+
+@Serializable
+data class QuestionOption(
+    val id: String,
+    val label: String,
+    val description: String? = null,
+    val recommended: Boolean = false,
+)
+
+@Serializable
+data class QuestionItem(
+    val id: String,
+    val header: String? = null,
+    val prompt: String,
+    val options: List<QuestionOption> = emptyList(),
+    val multiSelect: Boolean = false,
+    val allowOther: Boolean = false,
+    val isSecret: Boolean = false,
+)
+
+@Serializable
+data class QuestionAnswer(
+    val questionId: String,
+    val selectedOptionIds: List<String> = emptyList(),
+    val selectedLabels: List<String> = emptyList(),
+    val customText: String? = null,
+)
+
+@Serializable
+data class PendingQuestion(
+    val taskId: String,
+    val taskTitle: String,
+    val provider: String,
+    val requestId: String,
+    val itemId: String? = null,
+    val title: String? = null,
+    val mode: QuestionReplyMode,
+    val questions: List<QuestionItem>,
+    val requestedAt: Long,
+)
+
+@Serializable
+data class RespondQuestionRequest(val answers: List<QuestionAnswer>, val dismissed: Boolean = false)

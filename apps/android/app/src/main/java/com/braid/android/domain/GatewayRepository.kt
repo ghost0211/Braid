@@ -19,8 +19,12 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.SearchHit
+import com.braid.android.data.protocol.TaskEvent
 import com.braid.android.data.protocol.TaskEventEnvelope
 import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
@@ -32,6 +36,8 @@ import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.GatewayStorage
 import com.braid.android.data.storage.ThemePreference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -76,7 +82,7 @@ class GatewayRepository(
         )
     },
     private val mockClientFactory: () -> GatewayClient = { MockGatewayClient(scope) },
-    private val catchUpPageSize: Int = 500,
+    private val catchUpPageSize: Int = 1000,
 ) {
     private val _preferences = MutableStateFlow(storage.loadPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
@@ -96,6 +102,9 @@ class GatewayRepository(
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     val providers: StateFlow<List<ProviderInfo>> = _providers.asStateFlow()
 
+    private val questionMutex = Mutex()
+    private val _pendingQuestions = MutableStateFlow<List<PendingQuestion>>(emptyList())
+    val pendingQuestions = _pendingQuestions.asStateFlow()
     private val _pendingApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val pendingApprovals: StateFlow<List<PendingApproval>> = _pendingApprovals.asStateFlow()
 
@@ -119,9 +128,27 @@ class GatewayRepository(
     private var mockClient: GatewayClient = mockClientFactory()
 
     private val catchUpMutex = Mutex()
-    private val catchingUpTasks = mutableSetOf<String>()
+    private val _loading = MutableStateFlow<Set<String>>(emptySet())
+    val loadingTaskIds = _loading.asStateFlow()
+    private val _hydrated = MutableStateFlow<Set<String>>(emptySet())
+    val hydratedTaskIds = _hydrated.asStateFlow()
+    private val flights = mutableMapOf<String, Deferred<Unit>>()
+    private val httpCursors = mutableMapOf<String, Long>()
+
+    // Share work and its result. A cancelled screen does not cancel another caller's fetch.
+    private suspend fun singleFlight(key: String, block: suspend () -> Unit) {
+        val work = synchronized(flights) {
+            flights[key] ?: scope.async(start = CoroutineStart.LAZY) { block() }.also { job ->
+                flights[key] = job
+                job.invokeOnCompletion { synchronized(flights) { flights.remove(key, job) } }
+            }
+        }
+        work.await()
+    }
     private val bufferedEnvelopes = mutableMapOf<String, MutableList<TaskEventEnvelope>>()
     private var streamCollectorJob: Job? = null
+    @Volatile private var firstHello = true
+    @Volatile private var lastSyncNanos: Long? = null
 
     val currentClient: GatewayClient
         get() = if (_preferences.value.mode == GatewayMode.MOCK) mockClient else remoteClient
@@ -200,6 +227,12 @@ class GatewayRepository(
         return true
     }
 
+    fun updateDensity(density: ConversationDensity) {
+        val next = _preferences.value.copy(density = density)
+        storage.savePreferences(next)
+        _preferences.value = next
+    }
+
     fun updateTheme(theme: ThemePreference) {
         val next = _preferences.value.copy(theme = theme)
         storage.savePreferences(next)
@@ -250,11 +283,12 @@ class GatewayRepository(
         currentClient.triggerReconnect()
     }
 
-    suspend fun syncAll() {
-        if (!isAuthenticatedOrMock) return
+    suspend fun syncAll() = singleFlight("sync") {
+        if (!isAuthenticatedOrMock) return@singleFlight
         try {
             coroutineScope {
                 val tasksDeferred = async { currentClient.listTasks() }
+                launch { refreshQuestions() }
                 val approvalsDeferred = async { currentClient.listPendingApprovals() }
                 val workspacesDeferred = async { currentClient.listWorkspaces() }
                 val providersDeferred = async { currentClient.listProviders() }
@@ -264,6 +298,7 @@ class GatewayRepository(
                 _workspaces.value = workspacesDeferred.await()
                 _providers.value = providersDeferred.await()
             }
+            lastSyncNanos = System.nanoTime()
             _lastError.value = null
             _activeTaskId.value?.let { taskId ->
                 catchUpTaskEvents(taskId)
@@ -302,58 +337,47 @@ class GatewayRepository(
      * then merges fetched pages + buffered frames via [TranscriptReducer.merge] so every
      * event is deduplicated and strictly ordered by `seq`.
      */
-    suspend fun catchUpTaskEvents(taskId: String) {
-        catchUpMutex.withLock {
-            catchingUpTasks.add(taskId)
-            bufferedEnvelopes.getOrPut(taskId) { mutableListOf() }
-        }
+    suspend fun catchUpTaskEvents(taskId: String) = singleFlight("events/$taskId") {
+        val client = currentClient
+        val buffer = mutableListOf<TaskEventEnvelope>()
+        _loading.update { it + taskId }
         try {
-            var cursor = _transcripts.value[taskId]?.lastSeq ?: 0L
+            var cursor = catchUpMutex.withLock {
+                bufferedEnvelopes[taskId] = buffer
+                httpCursors[taskId] ?: 0L
+            }
             val fetched = mutableListOf<TaskEventEnvelope>()
-            var hasMore = true
-            while (hasMore) {
-                val page = currentClient.getTaskEvents(
-                    taskId = taskId,
-                    afterSeq = cursor,
-                    limit = catchUpPageSize,
-                )
+            do {
+                val page = client.getTaskEvents(taskId, cursor, catchUpPageSize)
                 fetched.addAll(page.events)
+                // lastSeq is the server high water mark, not the end of this page.
                 val maxFetched = page.events.maxOfOrNull { it.seq } ?: cursor
-                val nextCursor = maxOf(cursor, maxFetched, page.lastSeq)
-                hasMore = page.hasMore && page.events.isNotEmpty() && nextCursor > cursor
-                cursor = nextCursor
-            }
-
-            val concurrentBuffer = catchUpMutex.withLock {
-                catchingUpTasks.remove(taskId)
-                bufferedEnvelopes.remove(taskId).orEmpty()
-            }
-
-            val combined = fetched + concurrentBuffer
-            if (combined.isNotEmpty()) {
+                val hasMore = page.hasMore && page.events.isNotEmpty() && maxFetched > cursor
+                cursor = maxFetched
+            } while (hasMore)
+            catchUpMutex.withLock {
+                if (client !== currentClient) return@withLock
                 _transcripts.update { map ->
                     val prev = map[taskId] ?: TranscriptState()
-                    map + (taskId to TranscriptReducer.merge(prev, combined))
+                    map + (taskId to TranscriptReducer.merge(prev, fetched + buffer))
                 }
-            }
-        } catch (e: UnauthorizedException) {
-            catchUpMutex.withLock {
-                catchingUpTasks.remove(taskId)
+                httpCursors[taskId] = cursor
+                _hydrated.update { it + taskId }
                 bufferedEnvelopes.remove(taskId)
             }
+        } catch (e: UnauthorizedException) {
             handleAuthRevoked(e.apiMessage)
-        } catch (e: Exception) {
-            catchUpMutex.withLock {
-                catchingUpTasks.remove(taskId)
-                val buffered = bufferedEnvelopes.remove(taskId).orEmpty()
-                if (buffered.isNotEmpty()) {
-                    _transcripts.update { map ->
-                        val prev = map[taskId] ?: TranscriptState()
-                        map + (taskId to TranscriptReducer.merge(prev, buffered))
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                catchUpMutex.withLock {
+                    if (bufferedEnvelopes.remove(taskId) != null && buffer.isNotEmpty() && client === currentClient) {
+                        _transcripts.update { map ->
+                            map + (taskId to TranscriptReducer.merge(map[taskId] ?: TranscriptState(), buffer))
+                        }
                     }
+                    _loading.update { it - taskId }
                 }
             }
-            throw e
         }
     }
 
@@ -362,6 +386,23 @@ class GatewayRepository(
 
     suspend fun listWorkspaceBranches(workspaceId: String): GitBranchList =
         currentClient.listWorkspaceBranches(workspaceId)
+
+    suspend fun patchTask(id: String, patch: TaskPatch) {
+        upsertTask(currentClient.patchTask(id, patch))
+    }
+
+    suspend fun deleteTask(id: String) {
+        currentClient.deleteTask(id)
+        if (_activeTaskId.value == id) closeActiveTask()
+        _tasks.update { list -> list.filterNot { it.id == id } }
+        _pendingQuestions.update { list -> list.filterNot { it.taskId == id } }
+        _pendingApprovals.update { list -> list.filterNot { it.taskId == id } }
+        catchUpMutex.withLock {
+            httpCursors.remove(id)
+            _hydrated.update { it - id }
+            _transcripts.update { it - id }
+        }
+    }
 
     suspend fun createTask(input: CreateTaskInput): TaskRecord {
         val created = currentClient.createTask(input)
@@ -390,6 +431,24 @@ class GatewayRepository(
         _tasks.update { list -> list.map { if (it.id == taskId) it.copy(effort = effort) else it } }
     }
 
+    private suspend fun refreshQuestions() = questionMutex.withLock {
+        val list = currentClient.listPendingQuestions()
+        val blocking = list.filter { it.mode == QuestionReplyMode.BlockingRpc && !it.itemId.isNullOrBlank() }
+            .map { it.taskId to it.itemId }.toSet()
+        _pendingQuestions.value = list.filterNot {
+            it.mode == QuestionReplyMode.PromptReply && (it.taskId to it.itemId) in blocking
+        }.sortedByDescending { it.requestedAt }
+    }
+
+    suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        currentClient.respondQuestion(taskId, requestId, answers, dismissed)
+        questionMutex.withLock {
+            _pendingQuestions.update { list -> list.filterNot { it.taskId == taskId && it.requestId == requestId } }
+        }
+        runCatching { refreshQuestions() }
+        if (taskId in _transcripts.value) runCatching { catchUpTaskEvents(taskId) }
+    }
+
     suspend fun respondApproval(taskId: String, requestId: String, optionId: String) {
         currentClient.respondApproval(taskId, requestId, optionId)
         _pendingApprovals.update { list -> list.filterNot { it.requestId == requestId } }
@@ -408,6 +467,8 @@ class GatewayRepository(
         currentClient.search(query, workspaceId)
 
     private fun activateCurrentClient() {
+        firstHello = true
+        lastSyncNanos = null
         streamCollectorJob?.cancel()
         val client = currentClient
         _connectionState.value = if (client.isMock) ConnectionState.Mock else ConnectionState.Connecting
@@ -467,14 +528,21 @@ class GatewayRepository(
                 } else {
                     ConnectionState.Connected(frame.hostName)
                 }
-                // Reconnect / initial handshake triggers full snapshot + afterSeq catch-up (§5.3)
-                scope.launch { runCatching { syncAll() } }
+                // A fast HTTP startup snapshot can finish before the first WS handshake.
+                // Every subsequent Hello still resyncs, even after a short disconnection.
+                val fresh = firstHello && lastSyncNanos?.let { System.nanoTime() - it < 1_000_000_000L } == true
+                firstHello = false
+                scope.launch {
+                    runCatching {
+                        if (fresh) _activeTaskId.value?.let { catchUpTaskEvents(it) } else syncAll()
+                    }
+                }
             }
 
             is WsServerFrame.TaskEvent -> {
                 val env = frame.envelope
                 val buffered = catchUpMutex.withLock {
-                    if (catchingUpTasks.contains(env.taskId)) {
+                    if (bufferedEnvelopes.containsKey(env.taskId)) {
                         bufferedEnvelopes.getOrPut(env.taskId) { mutableListOf() }.add(env)
                         true
                     } else {
@@ -489,6 +557,8 @@ class GatewayRepository(
                 }
                 // Refresh pending approvals if an approval event arrived.
                 when (env.event) {
+                    is TaskEvent.QuestionRequested, is TaskEvent.QuestionResolved ->
+                        scope.launch { runCatching { refreshQuestions() } }
                     is com.braid.android.data.protocol.TaskEvent.PermissionRequested,
                     is com.braid.android.data.protocol.TaskEvent.PermissionResolved,
                     -> scope.launch {
@@ -517,6 +587,9 @@ class GatewayRepository(
 
             is WsServerFrame.Notification -> {
                 _notifications.tryEmit(frame.notification)
+                if (frame.notification.kind in setOf("question", "approval")) {
+                    scope.launch { runCatching { refreshQuestions() } }
+                }
                 if (frame.notification.kind == "approval") {
                     scope.launch {
                         runCatching {
@@ -559,10 +632,19 @@ class GatewayRepository(
         _connectionState.value = ConnectionState.AuthRevoked(reason)
     }
 
-    private fun clearInMemoryCache() {
+    private suspend fun clearInMemoryCache() {
+        synchronized(flights) {
+            flights.values.toList().forEach { it.cancel() }
+            flights.clear()
+        }
+        catchUpMutex.withLock {
+            httpCursors.clear()
+            _hydrated.value = emptySet()
+        }
         _tasks.value = emptyList()
         _workspaces.value = emptyList()
         _providers.value = emptyList()
+        _pendingQuestions.value = emptyList()
         _pendingApprovals.value = emptyList()
         _transcripts.value = emptyMap()
         _activeTaskId.value = null

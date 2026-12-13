@@ -49,6 +49,7 @@ import com.braid.android.data.storage.GatewayMode
 import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.ThemePreference
 import com.braid.android.domain.ConnectionState
+import com.braid.android.domain.ConversationDensity
 import com.braid.android.ui.DiagnosticsUiState
 import com.braid.android.ui.components.ConnectionStatusPill
 import com.braid.android.ui.theme.BraidTheme
@@ -60,6 +61,7 @@ fun SettingsScreen(
     sessionConfig: GatewaySessionConfig?,
     connectionState: ConnectionState,
     diagnostics: DiagnosticsUiState,
+    onDensity: (ConversationDensity) -> Unit,
     onSelectTheme: (ThemePreference) -> Unit,
     onToggleKeepAlive: (Boolean) -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
@@ -253,6 +255,18 @@ fun SettingsScreen(
 
             // Appearance card
             SettingsCard(title = stringResource(R.string.settings_appearance_section)) {
+                Text(stringResource(R.string.density_title), color = colors.textSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ConversationDensity.entries.forEach { density ->
+                        val name = when (density) {
+                            ConversationDensity.COMPACT -> R.string.density_compact
+                            ConversationDensity.BALANCED -> R.string.density_balanced
+                            ConversationDensity.DETAILED -> R.string.density_detailed
+                        }
+                        FilterChip(preferences.density == density, { onDensity(density) },
+                            label = { Text(stringResource(name), fontSize = 12.sp) })
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

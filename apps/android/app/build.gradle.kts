@@ -13,6 +13,7 @@ android {
 
     defaultConfig {
         applicationId = "com.braid.android"
+        manifestPlaceholders["braidLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -21,7 +22,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Opt in when the installed Braid was signed by another developer machine.
+    val parallelDebug = providers.gradleProperty("braidParallelDebug").orNull == "true"
     buildTypes {
+        debug {
+            if (parallelDebug) {
+                applicationIdSuffix = ".wp94"
+                manifestPlaceholders["braidLabel"] = "@string/app_name_wp94"
+            }
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -75,6 +84,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.kotlinx.coroutines.android)
+    implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
 

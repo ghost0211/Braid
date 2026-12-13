@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Braid</string>
+    <string name="app_name_wp94">Braid WP94</string>
 
     <!-- 底部导航 -->
     <string name="nav_tasks">任务</string>
-    <string name="nav_approvals">审批</string>
+    <string name="nav_approvals">待办</string>
     <string name="nav_settings">设置</string>
 
     <!-- 连接状态 -->
@@ -58,7 +59,7 @@
     <string name="task_status_running">运行中</string>
     <string name="task_status_awaiting_approval">待审批</string>
     <string name="task_status_failed">失败</string>
-    <string name="task_status_cancelled">已取消</string>
+    <string name="task_status_cancelled">已停止</string>
     <string name="task_status_disconnected">已断开</string>
 
     <!-- 新建任务 -->
@@ -99,9 +100,9 @@
     <string name="conversation_effort_default">默认</string>
 
     <!-- 审批收件箱 -->
-    <string name="approvals_title">审批</string>
+    <string name="approvals_title">审批与问卷</string>
     <string name="approvals_empty_title">暂无待审批</string>
-    <string name="approvals_empty_desc">所有 Agent 请求均已处理完毕。</string>
+    <string name="approvals_empty_desc">暂无待处理的审批或问卷。</string>
     <string name="approvals_open_conversation">查看会话</string>
 
     <!-- Diff 查看 -->
@@ -153,4 +154,58 @@
     <string name="keepalive_notification_text">正在实时监听 %1$s 的会话与审批</string>
     <string name="keepalive_notification_reconnecting">正在重连 %1$s…</string>
     <string name="keepalive_notification_stop">断开</string>
+    <string name="turn_end">本轮完成</string>
+    <string name="turn_cancel">已取消</string>
+    <string name="turn_limit">已截断</string>
+    <string name="turn_refused">已拒绝</string>
+    <string name="turn_error">本轮失败</string>
+    <string name="turn_time">%1$s · %2$.1f 秒</string>
+    <string name="turn_usage"> · %1$d → %2$d tokens</string>
+    <string name="density_title">会话信息密度</string>
+    <string name="density_compact">精简</string>
+    <string name="density_balanced">标准</string>
+    <string name="density_detailed">详细</string>
+    <string name="step_read">读取</string>
+    <string name="step_think">思考</string>
+    <string name="step_edit">编辑</string>
+    <string name="step_search">搜索</string>
+    <string name="step_command">命令</string>
+    <string name="step_tool">工具</string>
+    <string name="step_approval">审批</string>
+    <string name="step_failed">%1$d 项失败</string>
+    <string name="step_count">已执行 %1$d 步</string>
+    <string name="step_current">第 %1$d 步 · %2$s</string>
+    <string name="question_submit">提交答案</string>
+    <string name="question_skip">跳过</string>
+    <string name="question_skipped">已跳过问卷</string>
+    <string name="question_other">其他</string>
+    <string name="question_recommended">推荐</string>
+    <string name="question_no_images">请先回答或跳过问卷，期间无法发送图片。</string>
+    <string name="copy_text">复制</string>
+    <string name="copy_done">已复制</string>
+    <string name="code_text">代码</string>
+    <string name="picture_error">图片不可用</string>
+    <string name="conversation_title">会话</string>
+    <string name="choose_task">请选择任务或新建会话</string>
+    <string name="task_pin">置顶</string>
+    <string name="task_unpin">取消置顶</string>
+    <string name="task_archive">归档</string>
+    <string name="task_rename">重命名</string>
+    <string name="task_delete">删除</string>
+    <string name="task_confirm_delete">确认删除“%1$s”？此操作无法撤销。</string>
+    <string name="task_actions">任务操作</string>
+    <string name="scratch_label">自由会话</string>
+    <string name="local_host">本机</string>
+    <string name="ssh_host">SSH</string>
+    <string name="search_hits">全文检索结果</string>
+    <string name="step_pending">等待中</string>
+    <string name="step_completed">已完成</string>
+    <string name="step_execute">正在执行命令 · %1$s</string>
+    <string name="step_active">进行中 · %1$s</string>
+    <string name="step_ellipsis">正在思考…</string>
+    <string name="task_remote_name">SSH · %1$s</string>
+    <string name="question_answered">已作答</string>
+    <string name="task_status_sleeping">已休眠</string>
+    <string name="conversation_reconnect">重新连接</string>
+    <string name="conversation_resume_hint">发送消息即可恢复…</string>
 </resources>

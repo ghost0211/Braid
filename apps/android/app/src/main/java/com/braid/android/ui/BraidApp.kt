@@ -4,29 +4,24 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -77,6 +72,10 @@ fun BraidApp(
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
+    val hydrated by viewModel.repository.hydratedTaskIds.collectAsStateWithLifecycle()
+    val loading by viewModel.repository.loadingTaskIds.collectAsStateWithLifecycle()
+    val questions by viewModel.repository.pendingQuestions.collectAsStateWithLifecycle()
+    val inboxSize = com.braid.android.domain.inboxCount(pendingApprovals.size, questions.size)
     val transcripts by viewModel.transcripts.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -123,7 +122,6 @@ fun BraidApp(
             if (initialOpenApprovals) {
                 navController.navigate(Routes.APPROVALS) { launchSingleTop = true }
             } else if (!initialTaskId.isNullOrBlank()) {
-                viewModel.openTask(initialTaskId)
                 navController.navigate(Routes.conversation(initialTaskId)) { launchSingleTop = true }
             }
         }
@@ -169,233 +167,290 @@ fun BraidApp(
                         promptText = prompt,
                     ) { created ->
                         showNewTaskSheet = false
-                        viewModel.openTask(created.id)
                         navController.navigate(Routes.conversation(created.id))
                     }
                 },
             )
         }
 
-        Scaffold(
-            containerColor = colors.bgApp,
-            bottomBar = {
-                if (showBottomBar) {
-                    NavigationBar(containerColor = colors.bgPanel) {
-                        NavigationBarItem(
-                            selected = currentRoute == Routes.TASKS,
-                            onClick = {
-                                navController.navigate(Routes.TASKS) {
-                                    popUpTo(Routes.TASKS) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            },
-                            icon = { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
-                            label = { Text(stringResource(R.string.nav_tasks)) },
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == Routes.APPROVALS,
-                            onClick = {
-                                navController.navigate(Routes.APPROVALS) {
-                                    popUpTo(Routes.TASKS) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (pendingApprovals.isNotEmpty()) {
-                                            Badge(
-                                                containerColor = colors.statusApproval,
-                                                contentColor = colors.textOnAccent,
-                                            ) {
-                                                Text(pendingApprovals.size.toString())
-                                            }
-                                        }
-                                    },
-                                ) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null)
-                                }
-                            },
-                            label = { Text(stringResource(R.string.nav_approvals)) },
-                        )
-                        NavigationBarItem(
-                            selected = currentRoute == Routes.SETTINGS,
-                            onClick = {
-                                navController.navigate(Routes.SETTINGS) {
-                                    popUpTo(Routes.TASKS) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            },
-                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            label = { Text(stringResource(R.string.nav_settings)) },
-                        )
-                    }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 720.dp
+            val selectedTaskId = backStackEntry?.arguments?.getString("taskId")
+            val taskRoute = currentRoute in setOf(Routes.TASKS, Routes.CONVERSATION, Routes.DIFF)
+            LaunchedEffect(currentRoute) {
+                if (currentRoute != null && currentRoute != Routes.CONVERSATION && currentRoute != Routes.DIFF) {
+                    viewModel.closeTask()
+                    if (currentRoute == Routes.APPROVALS) viewModel.refreshAll()
                 }
-            },
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = innerPadding.calculateBottomPadding()),
-            ) {
-                NavHost(
-                    navController = navController,
-                    startDestination = startDestination,
-                ) {
-                    composable(Routes.PAIRING) {
-                        PairingScreen(
-                            state = pairingState,
-                            onUrlChange = viewModel::updatePairingUrl,
-                            onCodeChange = viewModel::updatePairingCode,
-                            onDeviceNameChange = viewModel::updatePairingDeviceName,
-                            onApplyPairingUri = viewModel::applyPairingUri,
-                            onCheckHost = viewModel::checkHostHealth,
-                            onSubmitPairing = {
-                                viewModel.submitPairing {
-                                    navController.navigate(Routes.TASKS) {
-                                        popUpTo(Routes.PAIRING) { inclusive = true }
+            }
+            val hits by viewModel.hits.collectAsStateWithLifecycle()
+            val taskList: @Composable () -> Unit = {
+                TaskListScreen(
+                    tasks = filteredTasks,
+                    providers = providers,
+                    selectedId = selectedTaskId,
+                    wide = wide,
+                    onPatch = viewModel::patchTask,
+                    onDelete = { id ->
+                        viewModel.deleteTask(id) {
+                            if (navController.currentBackStackEntry?.arguments?.getString("taskId") == id) {
+                                navController.popBackStack(Routes.TASKS, false)
+                            }
+                        }
+                    },
+                    hits = hits,
+                    workspaces = workspaces,
+                    connectionState = connectionState,
+                    selectedFilter = selectedFilter,
+                    searchQuery = searchQuery,
+                    isRefreshing = isRefreshing,
+                    lastError = lastSyncError,
+                    onSelectFilter = viewModel::selectFilter,
+                    onSearchQueryChange = viewModel::updateSearchQuery,
+                    onRefresh = viewModel::refreshAll,
+                    onOpenTask = { taskId ->
+                        if (taskId != selectedTaskId || currentRoute == Routes.DIFF) {
+                            navController.navigate(Routes.conversation(taskId)) {
+                                popUpTo(Routes.TASKS)
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onNewTaskClick = { showNewTaskSheet = true },
+                    onStatusPillClick = {
+                        navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
+                    },
+                )
+            }
+            val destinations: @Composable (DestinationContent) -> Unit = { Destination ->
+                Destination(
+                    taskRoute,
+                    {
+                        if (!wide || !taskRoute) navController.navigate(Routes.TASKS) {
+                            popUpTo(Routes.TASKS) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    { Icon(Icons.AutoMirrored.Filled.List, contentDescription = null) },
+                    { Text(stringResource(R.string.nav_tasks)) },
+                )
+                Destination(
+                    currentRoute == Routes.APPROVALS,
+                    {
+                        navController.navigate(Routes.APPROVALS) {
+                            popUpTo(Routes.TASKS) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    {
+                        BadgedBox(
+                            badge = {
+                                if (inboxSize > 0) {
+                                    Badge(
+                                        containerColor = colors.statusApproval,
+                                        contentColor = colors.textOnAccent,
+                                    ) {
+                                        Text(inboxSize.toString())
                                     }
                                 }
                             },
-                            onLaunchMockDemo = {
-                                viewModel.launchMockDemo {
-                                    navController.navigate(Routes.TASKS) {
-                                        popUpTo(Routes.PAIRING) { inclusive = true }
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null)
+                        }
+                    },
+                    { Text(stringResource(R.string.nav_approvals)) },
+                )
+                Destination(
+                    currentRoute == Routes.SETTINGS,
+                    {
+                        navController.navigate(Routes.SETTINGS) {
+                            popUpTo(Routes.TASKS) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    { Icon(Icons.Default.Settings, contentDescription = null) },
+                    { Text(stringResource(R.string.nav_settings)) },
+                )
+            }
+            Scaffold(
+                containerColor = colors.bgApp,
+                bottomBar = {
+                    if (showBottomBar && !wide) NavigationBar(containerColor = colors.bgPanel) {
+                        destinations { selected, onClick, icon, label ->
+                            NavigationBarItem(selected, onClick, icon, label = label)
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Row(Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding())) {
+                    if (wide && currentRoute != Routes.PAIRING) {
+                        NavigationRail(containerColor = colors.bgPanel, header = {
+                            FilledIconButton({ showNewTaskSheet = true }) {
+                                Icon(Icons.Default.Add, stringResource(R.string.tasks_new))
+                            }
+                        }) {
+                            destinations { selected, onClick, icon, label ->
+                                NavigationRailItem(selected, onClick, icon, label = label)
+                            }
+                        }
+                        if (taskRoute) {
+                            Box(Modifier.width(340.dp).fillMaxHeight()) { taskList() }
+                            VerticalDivider(color = colors.border)
+                        }
+                    }
+                    NavHost(
+                        navController = navController,
+                        startDestination = startDestination,
+                    ) {
+                        composable(Routes.PAIRING) {
+                            PairingScreen(
+                                state = pairingState,
+                                onUrlChange = viewModel::updatePairingUrl,
+                                onCodeChange = viewModel::updatePairingCode,
+                                onDeviceNameChange = viewModel::updatePairingDeviceName,
+                                onApplyPairingUri = viewModel::applyPairingUri,
+                                onCheckHost = viewModel::checkHostHealth,
+                                onSubmitPairing = {
+                                    viewModel.submitPairing {
+                                        navController.navigate(Routes.TASKS) {
+                                            popUpTo(Routes.PAIRING) { inclusive = true }
+                                        }
                                     }
-                                }
-                            },
-                        )
-                    }
-
-                    composable(Routes.TASKS) {
-                        TaskListScreen(
-                            tasks = filteredTasks,
-                            workspaces = workspaces,
-                            connectionState = connectionState,
-                            selectedFilter = selectedFilter,
-                            searchQuery = searchQuery,
-                            isRefreshing = isRefreshing,
-                            lastError = lastSyncError,
-                            onSelectFilter = viewModel::selectFilter,
-                            onSearchQueryChange = viewModel::updateSearchQuery,
-                            onRefresh = viewModel::refreshAll,
-                            onOpenTask = { taskId ->
-                                viewModel.openTask(taskId)
-                                navController.navigate(Routes.conversation(taskId))
-                            },
-                            onNewTaskClick = { showNewTaskSheet = true },
-                            onStatusPillClick = {
-                                navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
-                            },
-                        )
-                    }
-
-                    composable(Routes.APPROVALS) {
-                        ApprovalsScreen(
-                            approvals = pendingApprovals,
-                            submittingIds = submittingApprovals,
-                            onRespond = viewModel::respondApproval,
-                            onOpenTask = { taskId ->
-                                viewModel.openTask(taskId)
-                                navController.navigate(Routes.conversation(taskId))
-                            },
-                            onRefresh = viewModel::refreshAll,
-                        )
-                    }
-
-                    composable(Routes.SETTINGS) {
-                        SettingsScreen(
-                            preferences = preferences,
-                            sessionConfig = sessionConfig,
-                            connectionState = connectionState,
-                            diagnostics = diagnosticsState,
-                            onSelectTheme = viewModel::setTheme,
-                            onToggleKeepAlive = viewModel::setKeepAlive,
-                            onToggleNotifications = { enabled ->
-                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
-                                viewModel.setNotificationsEnabled(enabled)
-                            },
-                            onSwitchToMock = { viewModel.launchMockDemo() },
-                            onSwitchToRemote = {
-                                viewModel.switchToRemoteMode {
-                                    navController.navigate(Routes.PAIRING)
-                                }
-                            },
-                            onOpenPairing = { navController.navigate(Routes.PAIRING) },
-                            onRunDiagnostics = viewModel::runConnectionDiagnostics,
-                            onUnpair = {
-                                GatewayKeepAliveService.stop(context)
-                                viewModel.unpair {
-                                    navController.navigate(Routes.PAIRING) {
-                                        popUpTo(0) { inclusive = true }
+                                },
+                                onLaunchMockDemo = {
+                                    viewModel.launchMockDemo {
+                                        navController.navigate(Routes.TASKS) {
+                                            popUpTo(Routes.PAIRING) { inclusive = true }
+                                        }
                                     }
-                                }
-                            },
-                        )
-                    }
+                                },
+                            )
+                        }
 
-                    composable(
-                        route = Routes.CONVERSATION,
-                        arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
-                    ) { entry ->
-                        val taskId = entry.arguments?.getString("taskId").orEmpty()
-                        val task = tasks.firstOrNull { it.id == taskId }
-                        val transcript = transcripts[taskId] ?: TranscriptState()
-                        val providerInfo = providers.firstOrNull { it.id == task?.provider }
-                        val availableModels = task?.provider?.let { modelsCache[it] }.orEmpty()
-
-                        LaunchedEffect(taskId) {
-                            if (taskId.isNotBlank()) {
-                                viewModel.openTask(taskId)
+                        composable(Routes.TASKS) {
+                            if (!wide) taskList() else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(stringResource(R.string.choose_task), color = colors.textSecondary)
                             }
                         }
 
-                        ConversationScreen(
-                            task = task,
-                            transcript = transcript,
-                            availableModels = availableModels,
-                            supportsImages = providerInfo?.capabilities?.images ?: true,
-                            isSending = sendingTaskIds.contains(taskId),
-                            submittingApprovals = submittingApprovals,
-                            errorMessage = conversationError,
-                            onBack = {
-                                viewModel.closeTask()
-                                navController.popBackStack()
-                            },
-                            onOpenDiff = {
-                                viewModel.loadTaskDiff(taskId)
-                                navController.navigate(Routes.diff(taskId))
-                            },
-                            onCancel = { viewModel.cancelTask(taskId) },
-                            onRetry = { viewModel.retryTask(taskId) },
-                            onSendPrompt = { blocks, onSent -> viewModel.sendPrompt(taskId, blocks, onSent) },
-                            onRespondApproval = { reqId, optId -> viewModel.respondApproval(taskId, reqId, optId) },
-                            onUpdateModelAndEffort = { model, effort ->
-                                viewModel.updateTaskModelAndEffort(taskId, model, effort)
-                            },
-                        )
-                    }
-
-                    composable(
-                        route = Routes.DIFF,
-                        arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
-                    ) { entry ->
-                        val taskId = entry.arguments?.getString("taskId").orEmpty()
-                        LaunchedEffect(taskId) {
-                            if (taskId.isNotBlank() && diffState.taskId != taskId) {
-                                viewModel.loadTaskDiff(taskId)
-                            }
+                        composable(Routes.APPROVALS) {
+                            ApprovalsScreen(
+                                approvals = pendingApprovals,
+                                questions = questions,
+                                error = conversationError,
+                                onAnswer = viewModel::respondQuestion,
+                                submittingIds = submittingApprovals,
+                                onRespond = viewModel::respondApproval,
+                                onOpenTask = { taskId ->
+                                    navController.navigate(Routes.conversation(taskId))
+                                },
+                                onRefresh = viewModel::refreshAll,
+                            )
                         }
-                        DiffScreen(
-                            state = diffState,
-                            onSelectFile = { path -> viewModel.selectDiffFile(taskId, path) },
-                            onBack = { navController.popBackStack() },
-                        )
+
+                        composable(Routes.SETTINGS) {
+                            SettingsScreen(
+                                preferences = preferences,
+                                sessionConfig = sessionConfig,
+                                connectionState = connectionState,
+                                diagnostics = diagnosticsState,
+                                onDensity = viewModel.repository::updateDensity,
+                                onSelectTheme = viewModel::setTheme,
+                                onToggleKeepAlive = viewModel::setKeepAlive,
+                                onToggleNotifications = { enabled ->
+                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    viewModel.setNotificationsEnabled(enabled)
+                                },
+                                onSwitchToMock = { viewModel.launchMockDemo() },
+                                onSwitchToRemote = {
+                                    viewModel.switchToRemoteMode {
+                                        navController.navigate(Routes.PAIRING)
+                                    }
+                                },
+                                onOpenPairing = { navController.navigate(Routes.PAIRING) },
+                                onRunDiagnostics = viewModel::runConnectionDiagnostics,
+                                onUnpair = {
+                                    GatewayKeepAliveService.stop(context)
+                                    viewModel.unpair {
+                                        navController.navigate(Routes.PAIRING) {
+                                            popUpTo(0) { inclusive = true }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        composable(
+                            route = Routes.CONVERSATION,
+                            arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val taskId = entry.arguments?.getString("taskId").orEmpty()
+                            val task = tasks.firstOrNull { it.id == taskId }
+                            val firstLoad = taskId !in hydrated && conversationError == null
+                            val transcript = if (firstLoad) TranscriptState() else transcripts[taskId] ?: TranscriptState()
+                            val providerInfo = providers.firstOrNull { it.id == task?.provider }
+                            val availableModels = task?.provider?.let { modelsCache[it] }.orEmpty()
+
+                            LaunchedEffect(taskId) {
+                                if (taskId.isNotBlank()) viewModel.openTask(taskId)
+                            }
+
+                            ConversationScreen(
+                                task = task,
+                                transcript = transcript,
+                                wide = wide,
+                                onRefresh = { viewModel.refreshConversation(taskId) },
+                                taskId = taskId,
+                                onAnswer = viewModel::respondQuestion,
+                                pendingPrompt = questions.any { it.taskId == taskId && it.mode == com.braid.android.data.protocol.QuestionReplyMode.PromptReply },
+                                density = preferences.density,
+                                loading = taskId in loading || firstLoad,
+                                availableModels = availableModels,
+                                supportsImages = providerInfo?.capabilities?.images ?: true,
+                                isSending = sendingTaskIds.contains(taskId),
+                                submittingApprovals = submittingApprovals,
+                                errorMessage = conversationError,
+                                onBack = { navController.popBackStack() },
+                                onOpenDiff = { path ->
+                                    viewModel.loadTaskDiff(taskId, path)
+                                    navController.navigate(Routes.diff(taskId))
+                                },
+                                onCancel = { viewModel.cancelTask(taskId) },
+                                onRetry = { viewModel.retryTask(taskId) },
+                                onSendPrompt = { blocks, onSent -> viewModel.sendPrompt(taskId, blocks, onSent) },
+                                onRespondApproval = { reqId, optId -> viewModel.respondApproval(taskId, reqId, optId) },
+                                onUpdateModelAndEffort = { model, effort ->
+                                    viewModel.updateTaskModelAndEffort(taskId, model, effort)
+                                },
+                            )
+                        }
+
+                        composable(
+                            route = Routes.DIFF,
+                            arguments = listOf(navArgument("taskId") { type = NavType.StringType }),
+                        ) { entry ->
+                            val taskId = entry.arguments?.getString("taskId").orEmpty()
+                            LaunchedEffect(taskId) {
+                                if (taskId.isNotBlank() && diffState.taskId != taskId) {
+                                    viewModel.loadTaskDiff(taskId)
+                                }
+                            }
+                            DiffScreen(
+                                state = diffState,
+                                wide = wide,
+                                onSelectFile = { path -> viewModel.selectDiffFile(taskId, path) },
+                                onBack = { navController.popBackStack() },
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private typealias DestinationContent = @Composable (
+    selected: Boolean, onClick: () -> Unit, icon: @Composable () -> Unit, label: @Composable () -> Unit,
+) -> Unit

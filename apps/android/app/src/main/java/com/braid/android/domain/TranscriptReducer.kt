@@ -8,6 +8,9 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.NoticeLevel
 import com.braid.android.data.protocol.PermissionOption
 import com.braid.android.data.protocol.PlanEntry
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionItem
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.StopReason
 import com.braid.android.data.protocol.TaskEvent
 import com.braid.android.data.protocol.TaskEventEnvelope
@@ -15,7 +18,7 @@ import com.braid.android.data.protocol.TokenUsage
 import com.braid.android.data.protocol.ToolKind
 import com.braid.android.data.protocol.ToolOutput
 import com.braid.android.data.protocol.ToolStatus
-import java.util.TreeMap
+import kotlinx.collections.immutable.*
 
 data class ContextUsageInfo(
     val usedTokens: Long,
@@ -51,8 +54,9 @@ sealed interface TranscriptItem {
         val text: String,
         val done: Boolean,
         override val ts: Long,
+        val turnId: String? = null,
     ) : TranscriptItem {
-        override val stableKey: String = "msg-$itemId"
+        override val stableKey: String = "msg-$firstSeq"
     }
 
     data class ReasoningBlock(
@@ -62,8 +66,9 @@ sealed interface TranscriptItem {
         val done: Boolean,
         val durationMs: Long?,
         override val ts: Long,
+        val turnId: String? = null,
     ) : TranscriptItem {
-        override val stableKey: String = "reason-$itemId"
+        override val stableKey: String = "reason-$firstSeq"
     }
 
     data class ToolCallItem(
@@ -76,8 +81,9 @@ sealed interface TranscriptItem {
         val output: ToolOutput?,
         val locations: List<FileLocation>,
         override val ts: Long,
+        val turnId: String? = null,
     ) : TranscriptItem {
-        override val stableKey: String = "tool-$itemId"
+        override val stableKey: String = "tool-$firstSeq"
     }
 
     data class FileChangeItem(
@@ -106,6 +112,33 @@ sealed interface TranscriptItem {
         val isPending: Boolean get() = resolvedOptionId == null
     }
 
+    data class QuestionCard(
+        val requestId: String,
+        override val firstSeq: Long,
+        val itemId: String?,
+        val turnId: String?,
+        val title: String?,
+        val mode: QuestionReplyMode,
+        val questions: List<QuestionItem>,
+        val resolvedAnswers: List<QuestionAnswer>? = null,
+        val dismissed: Boolean = false,
+        override val ts: Long,
+    ) : TranscriptItem {
+        override val stableKey = "question-$requestId"
+        val isPending get() = resolvedAnswers == null && !dismissed
+    }
+
+    data class TurnFooter(
+        override val firstSeq: Long,
+        val turnId: String,
+        val stopReason: StopReason,
+        val usage: TokenUsage?,
+        val durationMs: Long,
+        override val ts: Long,
+    ) : TranscriptItem {
+        override val stableKey = "footer-$firstSeq"
+    }
+
     data class ErrorBanner(
         override val firstSeq: Long,
         val message: String,
@@ -127,9 +160,18 @@ sealed interface TranscriptItem {
 }
 
 data class TranscriptState(
-    val envelopesBySeq: Map<Long, TaskEventEnvelope> = emptyMap(),
+    val envelopesBySeq: PersistentMap<Long, TaskEventEnvelope> = persistentMapOf(),
+    val questionIndexById: PersistentMap<String, Int> = persistentHashMapOf(),
+    val questionByItem: PersistentMap<String, Int> = persistentHashMapOf(),
+    val activeTurn: String? = null,
+    val unfinished: PersistentSet<Int> = persistentSetOf(),
+    val messageIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
+    val reasoningIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
+    val toolIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
+    val permissionIndexById: PersistentMap<String, Int> = persistentHashMapOf(),
+
     val lastSeq: Long = 0L,
-    val items: List<TranscriptItem> = emptyList(),
+    val items: PersistentList<TranscriptItem> = persistentListOf(),
     val activePlan: List<PlanEntry> = emptyList(),
     val pendingPermissions: List<TranscriptItem.PermissionCard> = emptyList(),
     val contextUsage: ContextUsageInfo? = null,
@@ -154,49 +196,64 @@ object TranscriptReducer {
         if (incoming.isEmpty()) return current
 
         // Fast path: all incoming are strictly increasing after current.lastSeq.
-        val sortedMap = TreeMap<Long, TaskEventEnvelope>(current.envelopesBySeq)
-        var changed = false
-        for (env in incoming) {
-            if (!sortedMap.containsKey(env.seq)) {
-                sortedMap[env.seq] = env
-                changed = true
+        val fresh = incoming.filter { it.seq !in current.envelopesBySeq }.distinctBy { it.seq }
+        if (fresh.isEmpty()) return current
+        if (fresh.any { it.seq <= current.lastSeq }) return reduce(current.envelopesBySeq.values + fresh)
+        val ordered = if ((1 until fresh.size).all { fresh[it - 1].seq < fresh[it].seq }) fresh else fresh.sortedBy { it.seq }
+        return append(current, ordered)
+    }
+
+    fun apply(current: TranscriptState, envelope: TaskEventEnvelope) = merge(current, listOf(envelope))
+
+    fun reduce(envelopes: Collection<TaskEventEnvelope>): TranscriptState =
+        append(TranscriptState(), envelopes.distinctBy { it.seq }.sortedBy { it.seq })
+
+    private fun append(current: TranscriptState, batch: List<TaskEventEnvelope>): TranscriptState {
+        val questionIndexById = current.questionIndexById.builder()
+        val questionByItem = current.questionByItem.builder()
+        val history = current.envelopesBySeq.builder()
+        val items = current.items.builder()
+        val unfinished = current.unfinished.builder()
+        // Buffer chunks per changed row so replaying one long answer copies its prefix once.
+        val chunks = mutableMapOf<Int, StringBuilder>()
+        var pendingPerms = current.pendingPermissions
+        var activeTurn = current.activeTurn
+        val messageIndexById = current.messageIndexById.builder()
+        val reasoningIndexById = current.reasoningIndexById.builder()
+        val toolIndexById = current.toolIndexById.builder()
+        val permissionIndexById = current.permissionIndexById.builder()
+        var activePlan = current.activePlan
+        var contextUsage = current.contextUsage
+        var availableModels = current.availableModels
+        var availableModes = current.availableModes
+        var currentModel = current.currentModel
+        var currentMode = current.currentMode
+        var suggestedTitle = current.suggestedTitle
+        var lastTurnSummary = current.lastTurnSummary
+
+        fun closeTurn(turn: String?, success: Boolean) {
+            for (i in unfinished.toList()) {
+                val item = items[i]
+                val owner = when (item) {
+                    is TranscriptItem.AssistantMessage -> item.turnId
+                    is TranscriptItem.ReasoningBlock -> item.turnId
+                    is TranscriptItem.ToolCallItem -> item.turnId
+                    else -> continue
+                }
+                if (turn != null && owner != null && turn != owner) continue
+                items[i] = when (item) {
+                    is TranscriptItem.AssistantMessage -> item.copy(done = true)
+                    is TranscriptItem.ReasoningBlock -> item.copy(done = true)
+                    is TranscriptItem.ToolCallItem -> item.copy(status = if (success) ToolStatus.Completed else ToolStatus.Failed)
+                }
+                unfinished.remove(i)
             }
+            if (turn == activeTurn || turn == null) activeTurn = null
         }
-        if (!changed) return current
-        return reduceSorted(sortedMap)
-    }
 
-    fun apply(
-        current: TranscriptState,
-        envelope: TaskEventEnvelope,
-    ): TranscriptState = merge(current, listOf(envelope))
-
-    fun reduce(envelopes: Collection<TaskEventEnvelope>): TranscriptState {
-        if (envelopes.isEmpty()) return TranscriptState()
-        val sortedMap = TreeMap<Long, TaskEventEnvelope>()
-        for (env in envelopes) {
-            sortedMap.putIfAbsent(env.seq, env)
-        }
-        return reduceSorted(sortedMap)
-    }
-
-    private fun reduceSorted(sortedMap: TreeMap<Long, TaskEventEnvelope>): TranscriptState {
-        val items = mutableListOf<TranscriptItem>()
-        val messageIndexById = mutableMapOf<String, Int>()
-        val reasoningIndexById = mutableMapOf<String, Int>()
-        val toolIndexById = mutableMapOf<String, Int>()
-        val permissionIndexById = mutableMapOf<String, Int>()
-
-        var activePlan: List<PlanEntry> = emptyList()
-        var contextUsage: ContextUsageInfo? = null
-        var availableModels: List<ModelInfo> = emptyList()
-        var availableModes: List<ModeInfo> = emptyList()
-        var currentModel: String? = null
-        var currentMode: String? = null
-        var suggestedTitle: String? = null
-        var lastTurnSummary: TurnSummary? = null
-
-        for (env in sortedMap.values) {
+        for (env in batch) {
+            history[env.seq] = env
+            val turn = env.turnId ?: activeTurn
             when (val ev = env.event) {
                 is TaskEvent.SessionStarted -> {
                     if (ev.models.isNotEmpty()) availableModels = ev.models
@@ -206,6 +263,7 @@ object TranscriptReducer {
                 }
 
                 is TaskEvent.TurnStarted -> {
+                    activeTurn = ev.turnId
                     items += TranscriptItem.UserTurn(
                         firstSeq = env.seq,
                         turnId = ev.turnId,
@@ -222,29 +280,19 @@ object TranscriptReducer {
                         durationMs = ev.durationMs,
                     )
                     // Ensure any still-streaming messages or reasoning blocks are closed on turn end.
-                    for (i in items.indices) {
-                        when (val item = items[i]) {
-                            is TranscriptItem.AssistantMessage -> if (!item.done) {
-                                items[i] = item.copy(done = true)
-                            }
-
-                            is TranscriptItem.ReasoningBlock -> if (!item.done) {
-                                items[i] = item.copy(done = true)
-                            }
-
-                            else -> Unit
-                        }
-                    }
+                    closeTurn(ev.turnId, ev.stopReason == StopReason.EndTurn)
+                    items += TranscriptItem.TurnFooter(env.seq, ev.turnId, ev.stopReason, ev.usage, ev.durationMs, env.ts)
                 }
-
                 is TaskEvent.MessageDelta -> {
-                    val idx = messageIndexById[ev.itemId]
+                    val idx = messageIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.AssistantMessage
-                        items[idx] = existing.copy(text = existing.text + ev.text)
+                        chunks.getOrPut(idx) { StringBuilder(existing.text) }.append(ev.text)
                     } else {
-                        messageIndexById[ev.itemId] = items.size
+                        unfinished.add(items.size)
+                        messageIndexById[turn to ev.itemId] = items.size
                         items += TranscriptItem.AssistantMessage(
+                            turnId = turn,
                             itemId = ev.itemId,
                             firstSeq = env.seq,
                             text = ev.text,
@@ -255,21 +303,24 @@ object TranscriptReducer {
                 }
 
                 is TaskEvent.MessageDone -> {
-                    val idx = messageIndexById[ev.itemId]
+                    val idx = messageIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.AssistantMessage
+                        unfinished.remove(idx)
                         items[idx] = existing.copy(done = true)
                     }
                 }
 
                 is TaskEvent.ReasoningDelta -> {
-                    val idx = reasoningIndexById[ev.itemId]
+                    val idx = reasoningIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.ReasoningBlock
-                        items[idx] = existing.copy(text = existing.text + ev.text)
+                        chunks.getOrPut(idx) { StringBuilder(existing.text) }.append(ev.text)
                     } else {
-                        reasoningIndexById[ev.itemId] = items.size
+                        unfinished.add(items.size)
+                        reasoningIndexById[turn to ev.itemId] = items.size
                         items += TranscriptItem.ReasoningBlock(
+                            turnId = turn,
                             itemId = ev.itemId,
                             firstSeq = env.seq,
                             text = ev.text,
@@ -281,17 +332,20 @@ object TranscriptReducer {
                 }
 
                 is TaskEvent.ReasoningDone -> {
-                    val idx = reasoningIndexById[ev.itemId]
+                    val idx = reasoningIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.ReasoningBlock
+                        unfinished.remove(idx)
                         items[idx] = existing.copy(done = true, durationMs = ev.durationMs ?: existing.durationMs)
                     }
                 }
 
                 is TaskEvent.ToolCallStarted -> {
-                    val idx = toolIndexById[ev.itemId]
-                    val preview = ev.input?.toString()?.take(300)
+                    val idx = toolIndexById[turn to ev.itemId]
+                    unfinished.add(idx ?: items.size)
+                    val preview = ev.input?.toString()
                     val newItem = TranscriptItem.ToolCallItem(
+                        turnId = turn,
                         itemId = ev.itemId,
                         firstSeq = env.seq,
                         kind = ev.kind,
@@ -305,13 +359,16 @@ object TranscriptReducer {
                     if (idx != null) {
                         items[idx] = newItem
                     } else {
-                        toolIndexById[ev.itemId] = items.size
+                        toolIndexById[turn to ev.itemId] = items.size
                         items += newItem
                     }
                 }
 
                 is TaskEvent.ToolCallUpdated -> {
-                    val idx = toolIndexById[ev.itemId]
+                    val idx = toolIndexById[turn to ev.itemId]
+                    if (ev.status == ToolStatus.Pending || ev.status == ToolStatus.InProgress) {
+                        unfinished.add(idx ?: items.size)
+                    } else if (idx != null) unfinished.remove(idx)
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.ToolCallItem
                         items[idx] = existing.copy(
@@ -321,8 +378,9 @@ object TranscriptReducer {
                             locations = ev.locations ?: existing.locations,
                         )
                     } else {
-                        toolIndexById[ev.itemId] = items.size
+                        toolIndexById[turn to ev.itemId] = items.size
                         items += TranscriptItem.ToolCallItem(
+                            turnId = turn,
                             itemId = ev.itemId,
                             firstSeq = env.seq,
                             kind = ToolKind.Other,
@@ -351,6 +409,28 @@ object TranscriptReducer {
                     activePlan = ev.entries
                 }
 
+                is TaskEvent.QuestionRequested -> {
+                    if (ev.requestId in questionIndexById) continue
+                    val id = ev.itemId?.takeIf { it.isNotBlank() }
+                    val previous = id?.let { questionByItem[it] }
+                    val old = previous?.let { items[it] as TranscriptItem.QuestionCard }
+                    val replace = old != null && old.isPending && old.mode == QuestionReplyMode.PromptReply &&
+                        ev.mode == QuestionReplyMode.BlockingRpc
+                    val index = if (replace) checkNotNull(previous) else items.size
+                    val card = TranscriptItem.QuestionCard(ev.requestId, env.seq, id, turn, ev.title,
+                        ev.mode, ev.questions, ts = env.ts)
+                    if (replace) {
+                        questionIndexById.remove(checkNotNull(old).requestId)
+                        items[index] = card
+                    } else items.add(card)
+                    questionIndexById[ev.requestId] = index
+                    if (id != null) questionByItem[id] = index
+                }
+                is TaskEvent.QuestionResolved -> {
+                    val index = questionIndexById[ev.requestId] ?: continue
+                    val card = items[index] as TranscriptItem.QuestionCard
+                    if (card.isPending) items[index] = card.copy(resolvedAnswers = ev.answers, dismissed = ev.dismissed)
+                }
                 is TaskEvent.PermissionRequested -> {
                     val idx = permissionIndexById[ev.requestId]
                     val card = TranscriptItem.PermissionCard(
@@ -364,6 +444,7 @@ object TranscriptReducer {
                         byPolicy = false,
                         ts = env.ts,
                     )
+                    pendingPerms = pendingPerms.filterNot { it.requestId == ev.requestId } + card
                     if (idx != null) {
                         items[idx] = card
                     } else {
@@ -373,6 +454,7 @@ object TranscriptReducer {
                 }
 
                 is TaskEvent.PermissionResolved -> {
+                    pendingPerms = pendingPerms.filterNot { it.requestId == ev.requestId }
                     val idx = permissionIndexById[ev.requestId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.PermissionCard
@@ -397,6 +479,7 @@ object TranscriptReducer {
                 }
 
                 is TaskEvent.Error -> {
+                    if (!ev.recoverable) closeTurn(null, false)
                     items += TranscriptItem.ErrorBanner(
                         firstSeq = env.seq,
                         message = ev.message,
@@ -424,14 +507,25 @@ object TranscriptReducer {
             }
         }
 
-        val pendingPerms = items
-            .filterIsInstance<TranscriptItem.PermissionCard>()
-            .filter { it.isPending }
-
+        for ((index, text) in chunks) {
+            items[index] = when (val item = items[index]) {
+                is TranscriptItem.AssistantMessage -> item.copy(text = text.toString())
+                is TranscriptItem.ReasoningBlock -> item.copy(text = text.toString())
+                else -> error("Unexpected text row")
+            }
+        }
         return TranscriptState(
-            envelopesBySeq = sortedMap,
-            lastSeq = sortedMap.lastKey(),
-            items = items,
+            envelopesBySeq = history.build(),
+            lastSeq = batch.lastOrNull()?.seq ?: current.lastSeq,
+            items = items.build(),
+            questionIndexById = questionIndexById.build(),
+            questionByItem = questionByItem.build(),
+            activeTurn = activeTurn,
+            unfinished = unfinished.build(),
+            messageIndexById = messageIndexById.build(),
+            reasoningIndexById = reasoningIndexById.build(),
+            toolIndexById = toolIndexById.build(),
+            permissionIndexById = permissionIndexById.build(),
             activePlan = activePlan,
             pendingPermissions = pendingPerms,
             contextUsage = contextUsage,

@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Braid</string>
+    <string name="app_name_wp94">Braid WP94</string>
 
     <!-- Navigation -->
     <string name="nav_tasks">Tasks</string>
-    <string name="nav_approvals">Approvals</string>
+    <string name="nav_approvals">Inbox</string>
     <string name="nav_settings">Settings</string>
 
     <!-- Connection Status -->
@@ -58,7 +59,7 @@
     <string name="task_status_running">Running</string>
     <string name="task_status_awaiting_approval">Awaiting Approval</string>
     <string name="task_status_failed">Failed</string>
-    <string name="task_status_cancelled">Cancelled</string>
+    <string name="task_status_cancelled">Stopped</string>
     <string name="task_status_disconnected">Disconnected</string>
 
     <!-- New Task -->
@@ -99,9 +100,9 @@
     <string name="conversation_effort_default">Default</string>
 
     <!-- Approvals -->
-    <string name="approvals_title">Approvals</string>
+    <string name="approvals_title">Approvals and questions</string>
     <string name="approvals_empty_title">All Clear</string>
-    <string name="approvals_empty_desc">No pending agent approvals right now.</string>
+    <string name="approvals_empty_desc">No pending approvals or questions.</string>
     <string name="approvals_open_conversation">View Conversation</string>
 
     <!-- Diff -->
@@ -153,4 +154,58 @@
     <string name="keepalive_notification_text">Listening for live events from %1$s</string>
     <string name="keepalive_notification_reconnecting">Reconnecting to %1$s…</string>
     <string name="keepalive_notification_stop">Disconnect</string>
+    <string name="turn_end">Completed</string>
+    <string name="turn_cancel">Cancelled</string>
+    <string name="turn_limit">Token limit reached</string>
+    <string name="turn_refused">Refused</string>
+    <string name="turn_error">Failed</string>
+    <string name="turn_time">%1$s · %2$.1fs</string>
+    <string name="turn_usage"> · %1$d → %2$d tokens</string>
+    <string name="density_title">Conversation detail</string>
+    <string name="density_compact">Compact</string>
+    <string name="density_balanced">Balanced</string>
+    <string name="density_detailed">Detailed</string>
+    <string name="step_read">Read</string>
+    <string name="step_think">Thought</string>
+    <string name="step_edit">Edit</string>
+    <string name="step_search">Search</string>
+    <string name="step_command">Command</string>
+    <string name="step_tool">Tool</string>
+    <string name="step_approval">Approval</string>
+    <string name="step_failed">%1$d failed</string>
+    <string name="step_count">%1$d steps</string>
+    <string name="step_current">Step %1$d · %2$s</string>
+    <string name="question_submit">Submit answers</string>
+    <string name="question_skip">Skip</string>
+    <string name="question_skipped">Questionnaire skipped</string>
+    <string name="question_other">Other</string>
+    <string name="question_recommended">Recommended</string>
+    <string name="question_no_images">Answer or skip the questionnaire before sending images.</string>
+    <string name="copy_text">Copy</string>
+    <string name="copy_done">Copied</string>
+    <string name="code_text">Code</string>
+    <string name="picture_error">Image unavailable</string>
+    <string name="conversation_title">Conversation</string>
+    <string name="choose_task">Select a task or start a conversation</string>
+    <string name="task_pin">Pin</string>
+    <string name="task_unpin">Unpin</string>
+    <string name="task_archive">Archive</string>
+    <string name="task_rename">Rename</string>
+    <string name="task_delete">Delete</string>
+    <string name="task_confirm_delete">Delete “%1$s”? This cannot be undone.</string>
+    <string name="task_actions">Task actions</string>
+    <string name="scratch_label">Scratch</string>
+    <string name="local_host">Local</string>
+    <string name="ssh_host">SSH</string>
+    <string name="search_hits">Full-text matches</string>
+    <string name="step_pending">Pending</string>
+    <string name="step_completed">Completed</string>
+    <string name="step_execute">Running command · %1$s</string>
+    <string name="step_active">Running · %1$s</string>
+    <string name="step_ellipsis">Thinking…</string>
+    <string name="task_remote_name">SSH · %1$s</string>
+    <string name="question_answered">Answered</string>
+    <string name="task_status_sleeping">Sleeping</string>
+    <string name="conversation_reconnect">Reconnect</string>
+    <string name="conversation_resume_hint">Send to resume…</string>
 </resources>

@@ -2,6 +2,7 @@ package com.braid.android.data.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.braid.android.domain.ConversationDensity
 
 enum class GatewayMode {
     REMOTE,
@@ -24,6 +25,7 @@ data class GatewaySessionConfig(
 )
 
 data class AppPreferences(
+    val density: ConversationDensity = ConversationDensity.COMPACT,
     val mode: GatewayMode = GatewayMode.REMOTE,
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val keepAliveEnabled: Boolean = false,
@@ -101,6 +103,8 @@ class AndroidGatewayStorage(
             ?: ThemePreference.SYSTEM
         return AppPreferences(
             mode = mode,
+            density = ConversationDensity.entries.find { it.name == appPrefs.getString("density", null) }
+                ?: ConversationDensity.COMPACT,
             theme = theme,
             keepAliveEnabled = appPrefs.getBoolean(KEY_KEEP_ALIVE, false),
             notificationsEnabled = appPrefs.getBoolean(KEY_NOTIFICATIONS, true),
@@ -110,6 +114,7 @@ class AndroidGatewayStorage(
     override fun savePreferences(preferences: AppPreferences) {
         appPrefs.edit()
             .putString(KEY_MODE, preferences.mode.name)
+            .putString("density", preferences.density.name)
             .putString(KEY_THEME, preferences.theme.name)
             .putBoolean(KEY_KEEP_ALIVE, preferences.keepAliveEnabled)
             .putBoolean(KEY_NOTIFICATIONS, preferences.notificationsEnabled)

@@ -28,6 +28,7 @@ import com.braid.android.data.protocol.NoticeLevel
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.PermissionKind
 import com.braid.android.data.protocol.PermissionOption
 import com.braid.android.data.protocol.PlanEntry
@@ -35,6 +36,10 @@ import com.braid.android.data.protocol.PlanStatus
 import com.braid.android.data.protocol.ProviderCapabilities
 import com.braid.android.data.protocol.ProviderInfo
 import com.braid.android.data.protocol.ProviderStatus
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionItem
+import com.braid.android.data.protocol.QuestionOption
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptResponse
 import com.braid.android.data.protocol.StopReason
@@ -52,6 +57,7 @@ import com.braid.android.data.protocol.ToolStatus
 import com.braid.android.data.protocol.Workspace
 import com.braid.android.data.protocol.WorktreeInfo
 import com.braid.android.data.protocol.WsServerFrame
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,7 +71,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.UUID
 
 /**
  * Pure local in-memory mock gateway adhering strictly to `remote-gateway-v1`.
@@ -89,6 +94,7 @@ class MockGatewayClient(
     private val modelsByProvider = mutableMapOf<String, List<ModelInfo>>()
     private val tasks = linkedMapOf<String, TaskRecord>()
     private val eventsByTask = mutableMapOf<String, MutableList<TaskEventEnvelope>>()
+    private val questions = mutableListOf<PendingQuestion>()
     private val pendingApprovals = linkedMapOf<String, PendingApproval>()
     private val diffsByTask = mutableMapOf<String, MutableMap<String, FileDiff>>()
     private val diffSummariesByTask = mutableMapOf<String, MutableList<FileDiffSummary>>()
@@ -262,6 +268,7 @@ class MockGatewayClient(
             runningJobs.remove(taskId)?.cancel()
             tasks.remove(taskId)
             eventsByTask.remove(taskId)
+            questions.removeAll { it.taskId == taskId }
             pendingApprovals.entries.removeAll { it.value.taskId == taskId }
         }
     }
@@ -364,6 +371,13 @@ class MockGatewayClient(
             existing.copy(effort = effort, updatedAt = System.currentTimeMillis()).also { tasks[taskId] = it }
         }
         emitTaskUpdated(updated)
+    }
+
+    override suspend fun listPendingQuestions() = mutex.withLock { questions.toList() }
+
+    override suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        mutex.withLock { check(questions.removeAll { it.taskId == taskId && it.requestId == requestId }) }
+        appendAndEmit(taskId, "turn-r1", TaskEvent.QuestionResolved(requestId, answers, dismissed))
     }
 
     override suspend fun listPendingApprovals(): List<PendingApproval> = mutex.withLock {
@@ -1138,6 +1152,23 @@ class MockGatewayClient(
                 event = TaskEvent.ContextUpdated(usedTokens = 24_800L, contextWindow = 256_000L),
             ),
         )
+
+        val sample = PendingQuestion(
+            t2.id, t2.title, t2.provider, "question-demo", "demo-scan", "扫码配置",
+            QuestionReplyMode.PromptReply,
+            listOf(
+                QuestionItem("camera", prompt = "选择摄像头", options = listOf(
+                    QuestionOption("rear", "后置", recommended = true), QuestionOption("front", "前置"),
+                )),
+                QuestionItem("formats", prompt = "支持格式", options = listOf(
+                    QuestionOption("qr", "QR"), QuestionOption("aztec", "Aztec"),
+                ), multiSelect = true, allowOther = true),
+            ), now,
+        )
+        questions.add(sample)
+        eventsByTask.getValue(t2.id).add(TaskEventEnvelope(t2.id, 5, now, "turn-r1",
+            TaskEvent.QuestionRequested(sample.requestId, sample.itemId, sample.title, sample.mode, sample.questions)))
+        tasks[t2.id] = t2.copy(lastEventSeq = 5)
 
         // Task 3: Idle (Completed)
         val t3 = TaskRecord(

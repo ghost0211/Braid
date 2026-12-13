@@ -17,12 +17,17 @@ import com.braid.android.data.protocol.MeResponse
 import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PendingApproval
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.SearchHit
+import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.Workspace
 import com.braid.android.data.storage.AppPreferences
 import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.ThemePreference
+import com.braid.android.domain.SessionRecovery
+import com.braid.android.domain.sessionRecovery
 import com.braid.android.domain.ConnectionState
 import com.braid.android.domain.GatewayRepository
 import com.braid.android.domain.TranscriptState
@@ -33,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class TaskFilterTab {
@@ -74,6 +80,8 @@ data class DiagnosticsUiState(
 )
 
 data class NewTaskMetadataState(
+    val modelProvider: String? = null,
+    val branchWorkspace: String? = null,
     val models: List<ModelInfo> = emptyList(),
     val branches: GitBranchList? = null,
     val isLoadingModels: Boolean = false,
@@ -95,7 +103,10 @@ class BraidViewModel(
     val providers: StateFlow<List<ProviderInfo>> = repository.providers
     val pendingApprovals: StateFlow<List<PendingApproval>> = repository.pendingApprovals
     val transcripts: StateFlow<Map<String, TranscriptState>> = repository.transcripts
-    val lastSyncError: StateFlow<String?> = repository.lastError
+    val lastSyncError by lazy {
+        combine(repository.lastError, taskError) { sync, task -> task ?: sync }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }
 
     private val _selectedFilter = MutableStateFlow(TaskFilterTab.ALL)
     val selectedFilter: StateFlow<TaskFilterTab> = _selectedFilter.asStateFlow()
@@ -116,10 +127,11 @@ class BraidViewModel(
                     TaskFilterTab.ALL -> true
                     TaskFilterTab.RUNNING -> task.status == TaskStatus.Running || task.status == TaskStatus.Starting
                     TaskFilterTab.APPROVAL -> task.status == TaskStatus.AwaitingApproval
-                    TaskFilterTab.IDLE -> task.status == TaskStatus.Idle
+                    TaskFilterTab.IDLE -> task.status == TaskStatus.Idle ||
+                        task.sessionRecovery() == SessionRecovery.AUTO_RESUME
                     TaskFilterTab.FAILED -> task.status == TaskStatus.Failed ||
                         task.status == TaskStatus.Cancelled ||
-                        task.status == TaskStatus.Disconnected
+                        task.sessionRecovery() == SessionRecovery.RECONNECT
                 }
             }
             .filter { task ->
@@ -306,11 +318,44 @@ class BraidViewModel(
         _selectedFilter.value = tab
     }
 
+    private val _hits = MutableStateFlow<List<SearchHit>>(emptyList())
+    val hits = _hits.asStateFlow()
+    private var searchJob: kotlinx.coroutines.Job? = null
+    private val taskError = MutableStateFlow<String?>(null)
+
+    fun patchTask(id: String, patch: TaskPatch) {
+        viewModelScope.launch {
+            taskError.value = runCatching { repository.patchTask(id, patch) }.exceptionOrNull()?.message
+        }
+    }
+
+    fun deleteTask(id: String, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            runCatching { repository.deleteTask(id) }.onFailure { taskError.value = it.message }.onSuccess {
+                _hits.update { list -> list.filterNot { it.taskId == id } }
+                onDeleted()
+            }
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
+        searchJob?.cancel()
+        _hits.value = emptyList()
+        taskError.value = null
+        if (query.isBlank()) return
+        searchJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(350)
+            val result = runCatching { repository.search(query.trim()) }
+            if (_searchQuery.value == query) {
+                _hits.value = result.getOrDefault(emptyList())
+                taskError.value = result.exceptionOrNull()?.message
+            }
+        }
     }
 
     fun refreshAll() {
+        taskError.value = null
         viewModelScope.launch {
             _isRefreshing.value = true
             runCatching { repository.syncAll() }
@@ -322,26 +367,27 @@ class BraidViewModel(
 
     fun loadModelsForProvider(providerId: String) {
         viewModelScope.launch {
-            _newTaskMeta.update { it.copy(isLoadingModels = true, error = null) }
+            _newTaskMeta.update { it.copy(modelProvider = providerId, models = emptyList(), isLoadingModels = true, error = null) }
             runCatching { repository.listProviderModels(providerId) }
                 .onSuccess { models ->
                     _providerModelsCache.update { it + (providerId to models) }
-                    _newTaskMeta.update { it.copy(models = models, isLoadingModels = false) }
+                    _newTaskMeta.update { if (it.modelProvider == providerId) it.copy(models = models, isLoadingModels = false) else it }
                 }
                 .onFailure {
-                    _newTaskMeta.update { it.copy(isLoadingModels = false) }
+                    _newTaskMeta.update { if (it.modelProvider == providerId) it.copy(isLoadingModels = false) else it }
                 }
         }
     }
 
     fun loadBranchesForWorkspace(workspaceId: String) {
+        _newTaskMeta.update { it.copy(branchWorkspace = workspaceId, branches = null) }
         viewModelScope.launch {
             runCatching { repository.listWorkspaceBranches(workspaceId) }
                 .onSuccess { branches ->
-                    _newTaskMeta.update { it.copy(branches = branches) }
+                    _newTaskMeta.update { if (it.branchWorkspace == workspaceId) it.copy(branches = branches) else it }
                 }
                 .onFailure {
-                    _newTaskMeta.update { it.copy(branches = null) }
+                    _newTaskMeta.update { if (it.branchWorkspace == workspaceId) it.copy(branches = null) else it }
                 }
         }
     }
@@ -403,6 +449,14 @@ class BraidViewModel(
         }
     }
 
+    fun refreshConversation(taskId: String) {
+        viewModelScope.launch {
+            _conversationError.value = null
+            runCatching { repository.catchUpTaskEvents(taskId) }
+                .onFailure { _conversationError.value = it.message }
+        }
+    }
+
     fun closeTask() {
         repository.closeActiveTask()
     }
@@ -450,6 +504,22 @@ class BraidViewModel(
 
     // --- Approvals ---
 
+    fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        val key = "$taskId/$requestId"
+        if (key in _submittingApprovals.value) return
+        _submittingApprovals.update { it + key }
+        viewModelScope.launch {
+            _conversationError.value = null
+            try {
+                repository.respondQuestion(taskId, requestId, answers, dismissed)
+            } catch (e: Exception) {
+                _conversationError.value = e.message
+            } finally {
+                _submittingApprovals.update { it - key }
+            }
+        }
+    }
+
     fun respondApproval(taskId: String, requestId: String, optionId: String) {
         if (_submittingApprovals.value.contains(requestId)) return
         viewModelScope.launch {
@@ -462,15 +532,22 @@ class BraidViewModel(
 
     // --- Diff ---
 
-    fun loadTaskDiff(taskId: String) {
-        viewModelScope.launch {
+    private var listDiffJob: kotlinx.coroutines.Job? = null
+    private var fileDiffJob: kotlinx.coroutines.Job? = null
+
+    fun loadTaskDiff(taskId: String, path: String? = null) {
+        listDiffJob?.cancel()
+        fileDiffJob?.cancel()
+        listDiffJob = viewModelScope.launch {
             _diffState.value = DiffUiState(taskId = taskId, isLoadingList = true)
             runCatching { repository.getTaskDiff(taskId) }
                 .onSuccess { files ->
+                    if (!isActive) return@launch
                     _diffState.update { it.copy(files = files, isLoadingList = false) }
-                    files.firstOrNull()?.let { first -> selectDiffFile(taskId, first.path) }
+                    (path ?: files.firstOrNull()?.path)?.let { selectDiffFile(taskId, it) }
                 }
                 .onFailure { err ->
+                    if (!isActive) return@launch
                     _diffState.update {
                         it.copy(isLoadingList = false, error = err.message ?: "Failed to load diff")
                     }
@@ -479,15 +556,17 @@ class BraidViewModel(
     }
 
     fun selectDiffFile(taskId: String, path: String) {
-        viewModelScope.launch {
+        fileDiffJob?.cancel()
+        fileDiffJob = viewModelScope.launch {
             _diffState.update {
-                it.copy(selectedPath = path, isLoadingFile = true, error = null)
+                it.copy(selectedPath = path, isLoadingFile = true, error = null, selectedDiff = null, selectedFileRead = null)
             }
             runCatching {
                 val diff = repository.getFileDiff(taskId, path)
                 val fileRead = runCatching { repository.readTaskFile(taskId, path) }.getOrNull()
                 diff to fileRead
             }.onSuccess { (diff, read) ->
+                if (!isActive) return@launch
                 _diffState.update {
                     it.copy(
                         selectedDiff = diff,
@@ -496,6 +575,7 @@ class BraidViewModel(
                     )
                 }
             }.onFailure { err ->
+                if (!isActive) return@launch
                 _diffState.update {
                     it.copy(isLoadingFile = false, error = err.message ?: "Failed to load file diff")
                 }
