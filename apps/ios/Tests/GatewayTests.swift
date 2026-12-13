@@ -29,7 +29,7 @@ private final class Fixture: URLProtocol {
             result = #"{"hostName":"Mac","accessToken":"fixture","protocolVersion":"1"}"#
         case "/api/v1/tasks/a/events":
             XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer fixture")
-            if url.query == "afterSeq=0&limit=500" {
+            if url.query == "afterSeq=0&limit=1000" {
                 result = """
                 {"events":[
                   {"taskId":"a","seq":1,"event":{"type":"turnStarted","content":[{"text":{"text":"开始"}}]}},
@@ -37,7 +37,7 @@ private final class Fixture: URLProtocol {
                 ],"hasMore":true,"lastSeq":5}
                 """
             } else {
-                XCTAssertEqual(url.query, "afterSeq=2&limit=500")
+                XCTAssertEqual(url.query, "afterSeq=2&limit=1000")
                 result = """
                 {"events":[
                   {"taskId":"a","seq":5,"event":{"type":"messageDelta","itemId":"x","text":"试"}},

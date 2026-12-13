@@ -51,7 +51,10 @@ struct Gateway {
             else { throw GatewayError.address }
             components.percentEncodedPath += "/" + encoded
         }
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty {
+            components.queryItems = query
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
         guard let url = components.url else { throw GatewayError.address }
         var request = URLRequest(url: url, timeoutInterval: socket ? 60 : 20)
         if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
@@ -66,7 +69,12 @@ struct Gateway {
     }
 
     private func response(_ request: URLRequest) async throws -> Data {
-        let (data, response) = try await transport.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport.data(for: request)
+        } catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection {
+            throw GatewayError.transportSecurity
+        }
         guard let http = response as? HTTPURLResponse else { throw GatewayError.invalidResponse }
         if http.statusCode == 401 { throw token == nil ? GatewayError.code : GatewayError.revoked }
         guard (200...299).contains(http.statusCode) else { throw GatewayError.http(http.statusCode) }
@@ -82,13 +90,30 @@ struct Gateway {
         _ = try await response(request(path, body: body))
     }
 
+    func patch(_ id: String, _ changes: TaskPatch) async throws -> Session {
+        var request = try request(["tasks", id], body: JSONEncoder().encode(changes))
+        request.httpMethod = "PATCH"
+        return try JSONDecoder().decode(Session.self, from: await response(request))
+    }
+
+    func deleteTask(_ id: String) async throws {
+        var request = try request(["tasks", id])
+        request.httpMethod = "DELETE"
+        _ = try await response(request)
+    }
+
+    func pendingQuestions() async throws -> [Questionnaire] {
+        do { return Questionnaire.distinct(try await fetch(["questions", "pending"])) }
+        catch GatewayError.http(404), GatewayError.http(501) { return [] }
+    }
+
     func catchUp(_ original: Transcript) async throws -> Transcript {
         var transcript = original
         while true {
             try Task.checkCancellation()
             let before = transcript.cursor
             let page: EventPage = try await fetch(["tasks", transcript.taskId, "events"],
-                query: [.init(name: "afterSeq", value: String(before)), .init(name: "limit", value: "500")])
+                query: [.init(name: "afterSeq", value: String(before)), .init(name: "limit", value: "1000")])
             transcript.append(page.events)
             if !page.hasMore { return transcript }
             guard transcript.cursor > before else { throw GatewayError.invalidResponse }

@@ -2,11 +2,12 @@ import Foundation
 import Security
 
 enum GatewayError: LocalizedError {
-    case address, link, version, code, revoked, keychain, invalidResponse, http(Int)
+    case address, transportSecurity, link, version, code, revoked, keychain, invalidResponse, http(Int)
 
     var errorDescription: String? {
         switch self {
         case .address: "请使用 HTTPS、Tailscale 或局域网私有 IPv4 地址。"
+        case .transportSecurity: "iOS 安全策略拦截了网关连接（ATS -1022）。请核对地址，或使用已配置的 HTTPS 网关。"
         case .link: "配对链接无效，请在桌面端重新生成。"
         case .version: "网关协议版本不兼容。"
         case .code: "配对码已失效，请在桌面端重新生成。"
