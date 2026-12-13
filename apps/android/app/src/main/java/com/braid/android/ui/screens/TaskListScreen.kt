@@ -1,5 +1,11 @@
 package com.braid.android.ui.screens
 
+import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import com.braid.android.data.protocol.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,6 +73,11 @@ import com.braid.android.ui.theme.BraidTheme
 fun TaskListScreen(
     tasks: List<TaskRecord>,
     workspaces: List<Workspace>,
+    selectedId: String?,
+    wide: Boolean,
+    hits: List<SearchHit>,
+    onPatch: (String, TaskPatch) -> Unit,
+    onDelete: (String) -> Unit,
     connectionState: ConnectionState,
     selectedFilter: TaskFilterTab,
     searchQuery: String,
@@ -83,8 +94,9 @@ fun TaskListScreen(
     val colors = BraidTheme.colors
     var searchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
     val workspaceById = remember(workspaces) { workspaces.associateBy { it.id } }
+    var collapsed by remember { mutableStateOf(emptySet<String>()) }
     val grouped = remember(tasks, workspaceById) {
-        tasks.groupBy { it.workspaceId }.entries.toList()
+        tasks.sortedByDescending { it.pinned }.groupBy { it.workspaceId }.entries.toList()
     }
 
     Scaffold(
@@ -142,7 +154,7 @@ fun TaskListScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            if (!wide) FloatingActionButton(
                 onClick = onNewTaskClick,
                 containerColor = colors.accent,
                 contentColor = colors.textOnAccent,
@@ -224,32 +236,33 @@ fun TaskListScreen(
                 }
             }
 
-            if (tasks.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.tasks_empty),
-                        color = colors.textSecondary,
-                        fontSize = 14.sp,
-                    )
-                }
-            } else {
+            PullToRefreshBox(isRefreshing, onRefresh, Modifier.fillMaxSize()) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 92.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    if (tasks.isEmpty() && hits.isEmpty()) item {
+                        Text(stringResource(R.string.tasks_empty), Modifier.padding(24.dp), color = colors.textSecondary)
+                    }
+                    if (hits.isNotEmpty()) {
+                        item { Text(stringResource(R.string.search_hits), color = colors.accent) }
+                        items(hits) { hit ->
+                            Column(Modifier.fillMaxWidth().clickable { onOpenTask(hit.taskId) }.padding(8.dp)) {
+                                Text(hit.taskTitle, color = colors.textPrimary, maxLines = 1)
+                                Text(hit.snippet, color = colors.textSecondary, maxLines = 3, fontSize = 12.sp)
+                            }
+                        }
+                    }
                     for ((workspaceId, workspaceTasks) in grouped) {
                         val ws = workspaceById[workspaceId]
                         item(key = "ws-header-$workspaceId") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp, bottom = 2.dp),
+                                    .clickable {
+                                        collapsed = if (workspaceId in collapsed) collapsed - workspaceId else collapsed + workspaceId
+                                    }.padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -260,14 +273,20 @@ fun TaskListScreen(
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = ws?.name ?: workspaceId,
+                                    text = (if (workspaceId in collapsed) "▸ " else "▾ ") +
+                                        (if (workspaceId == "__scratch__" || ws?.name == "__scratch__") stringResource(R.string.scratch_label)
+                                        else ws?.name ?: stringResource(R.string.tasks_title)) + " (${workspaceTasks.size})",
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     color = colors.textSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 if (ws?.sshHostId != null) {
                                     Text(
-                                        text = "· ${ws.sshHostId}",
+                                        text = sshLabel(ws.path) ?: stringResource(R.string.ssh_host),
+                                        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(colors.bgElevated).padding(4.dp),
                                         color = colors.textTertiary,
                                         fontSize = 11.sp,
                                         fontFamily = FontFamily.Monospace,
@@ -276,9 +295,12 @@ fun TaskListScreen(
                             }
                         }
 
-                        items(workspaceTasks, key = { it.id }) { task ->
+                        if (workspaceId !in collapsed) items(workspaceTasks, key = { it.id }) { task ->
                             TaskCard(
                                 task = task,
+                                selected = task.id == selectedId,
+                                onPatch = { onPatch(task.id, it) },
+                                onDelete = { onDelete(task.id) },
                                 onClick = { onOpenTask(task.id) },
                             )
                         }
@@ -318,6 +340,9 @@ private fun FilterChipItem(
 @Composable
 private fun TaskCard(
     task: TaskRecord,
+    selected: Boolean,
+    onPatch: (TaskPatch) -> Unit,
+    onDelete: () -> Unit,
     onClick: () -> Unit,
 ) {
     val colors = BraidTheme.colors
@@ -325,7 +350,8 @@ private fun TaskCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(colors.bgPanel)
+            .background(if (selected) colors.accent.copy(alpha = 0.12f) else colors.bgPanel)
+            .drawBehind { if (selected) drawRect(colors.accent, size = Size(3.dp.toPx(), size.height)) }
             .border(1.dp, colors.border, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(14.dp),
@@ -337,9 +363,10 @@ private fun TaskCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            TaskActions(task, onPatch, onDelete)
             TaskStatusDot(status = task.status)
             Text(
-                text = task.title,
+                text = (if (task.pinned) "★ " else "") + task.title,
                 color = colors.textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
@@ -413,5 +440,51 @@ private fun TaskCard(
 
             DiffStatsChip(stats = task.diffStats)
         }
+    }
+}
+
+internal fun sshLabel(path: String): String? {
+    if (!path.startsWith("ssh://")) return null
+    val host = runCatching { java.net.URI(path).host }.getOrNull() ?: return null
+    return host.takeUnless { Regex("[A-Za-z0-9]{26}").containsMatchIn(it) }?.let { "SSH · $it" }
+}
+
+@Composable
+private fun TaskActions(task: TaskRecord, patch: (TaskPatch) -> Unit, delete: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<Int?>(null) }
+    var title by remember(task.title) { mutableStateOf(task.title) }
+    Box {
+        IconButton({ open = true }, Modifier.size(30.dp)) {
+            Icon(Icons.Default.MoreVert, stringResource(R.string.task_actions), tint = BraidTheme.colors.textSecondary)
+        }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem({ Text(stringResource(if (task.pinned) R.string.task_unpin else R.string.task_pin)) },
+                { open = false; patch(TaskPatch(pinned = !task.pinned)) })
+            DropdownMenuItem({ Text(stringResource(R.string.task_rename)) },
+                { open = false; title = task.title; dialog = R.string.task_rename })
+            DropdownMenuItem({ Text(stringResource(R.string.task_archive)) },
+                { open = false; patch(TaskPatch(archived = true)) })
+            DropdownMenuItem({ Text(stringResource(R.string.task_delete), color = BraidTheme.colors.statusError) },
+                { open = false; dialog = R.string.task_delete })
+        }
+    }
+    dialog?.let { action ->
+        val rename = action == R.string.task_rename
+        AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text(stringResource(action)) },
+            text = {
+                if (rename) OutlinedTextField(title, { title = it }, singleLine = true)
+                else Text(stringResource(R.string.task_confirm_delete, task.title))
+            },
+            confirmButton = {
+                TextButton({
+                    dialog = null
+                    if (rename) patch(TaskPatch(title = title.trim())) else delete()
+                }, enabled = !rename || title.isNotBlank()) { Text(stringResource(R.string.action_confirm)) }
+            },
+            dismissButton = { TextButton({ dialog = null }) { Text(stringResource(R.string.action_cancel)) } },
+        )
     }
 }

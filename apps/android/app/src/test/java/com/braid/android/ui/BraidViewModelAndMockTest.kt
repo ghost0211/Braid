@@ -68,6 +68,15 @@ class BraidViewModelAndMockTest {
         assertTrue(vm.providers.value.isNotEmpty())
         assertEquals(1, vm.pendingApprovals.value.size)
 
+        val question = repository.pendingQuestions.value.single()
+        vm.openTask(question.taskId)
+        advanceUntilIdle()
+        vm.respondQuestion(question.taskId, question.requestId, emptyList(), true)
+        advanceUntilIdle()
+        assertTrue(repository.pendingQuestions.value.isEmpty())
+        val card = vm.transcripts.value.getValue(question.taskId).items.filterIsInstance<TranscriptItem.QuestionCard>().single()
+        assertTrue(card.dismissed && !card.isPending)
+
         // 2. One-tap approval resolution
         val approval = vm.pendingApprovals.value.single()
         vm.openTask(approval.taskId)

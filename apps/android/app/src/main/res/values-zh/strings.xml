@@ -186,4 +186,14 @@
     <string name="picture_error">图片不可用</string>
     <string name="conversation_title">会话</string>
     <string name="choose_task">请选择任务或新建会话</string>
+    <string name="task_pin">置顶</string>
+    <string name="task_unpin">取消置顶</string>
+    <string name="task_archive">归档</string>
+    <string name="task_rename">重命名</string>
+    <string name="task_delete">删除</string>
+    <string name="task_confirm_delete">确认删除“%1$s”？此操作无法撤销。</string>
+    <string name="task_actions">任务操作</string>
+    <string name="scratch_label">自由会话</string>
+    <string name="ssh_host">SSH</string>
+    <string name="search_hits">全文检索结果</string>
 </resources>

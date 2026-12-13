@@ -186,4 +186,14 @@
     <string name="picture_error">Image unavailable</string>
     <string name="conversation_title">Conversation</string>
     <string name="choose_task">Select a task or start a conversation</string>
+    <string name="task_pin">Pin</string>
+    <string name="task_unpin">Unpin</string>
+    <string name="task_archive">Archive</string>
+    <string name="task_rename">Rename</string>
+    <string name="task_delete">Delete</string>
+    <string name="task_confirm_delete">Delete “%1$s”? This cannot be undone.</string>
+    <string name="task_actions">Task actions</string>
+    <string name="scratch_label">Scratch</string>
+    <string name="ssh_host">SSH</string>
+    <string name="search_hits">Full-text matches</string>
 </resources>

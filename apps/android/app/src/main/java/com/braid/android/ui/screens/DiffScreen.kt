@@ -1,5 +1,7 @@
 package com.braid.android.ui.screens
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +59,7 @@ import com.braid.android.ui.theme.BraidTheme
 @Composable
 fun DiffScreen(
     state: DiffUiState,
+    wide: Boolean,
     onSelectFile: (String) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -113,113 +116,126 @@ fun DiffScreen(
                     )
                 }
             } else {
-                // Horizontal file strip for quick switching
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    state.files.forEach { summary ->
-                        val shortName = summary.path.substringAfterLast('/')
-                        FilterChip(
-                            selected = summary.path == state.selectedPath,
-                            onClick = { onSelectFile(summary.path) },
-                            label = {
-                                Text(
-                                    text = "$shortName +${summary.additions}/-${summary.deletions}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
-                            },
-                        )
-                    }
-                }
-
-                // Compact summary header for current file
-                val currentSummary = state.files.firstOrNull { it.path == state.selectedPath }
-                if (currentSummary != null) {
-                    FileSummaryHeader(summary = currentSummary)
-                }
-
-                TabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = colors.bgPanel,
-                    contentColor = colors.accent,
-                ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text(stringResource(R.string.diff_tab_diff), fontSize = 13.sp) },
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text(stringResource(R.string.diff_tab_file), fontSize = 13.sp) },
-                    )
-                }
-                HorizontalDivider(color = colors.border)
-
-                if (state.isLoadingFile) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), color = colors.accent)
-                    }
-                } else if (selectedTab == 0) {
-                    val diff = state.selectedDiff
-                    if (diff == null) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = state.error ?: stringResource(R.string.diff_empty),
-                                color = colors.textSecondary,
+                Row(Modifier.fillMaxSize()) {
+                    if (wide) LazyColumn(Modifier.fillMaxHeight().fillMaxWidth(0.31f).padding(6.dp)) {
+                        items(state.files, key = { it.path }) { file ->
+                            FilterChip(
+                                selected = file.path == state.selectedPath,
+                                onClick = { onSelectFile(file.path) },
+                                label = { Text(file.path, fontSize = 12.sp) },
                             )
                         }
-                    } else if (diff.binary) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.diff_binary_file),
-                                color = colors.textSecondary,
-                            )
-                        }
-                    } else {
-                        UnifiedDiffView(unifiedDiff = diff.unified)
                     }
-                } else {
-                    val fileRead = state.selectedFileRead
-                    val content = fileRead?.text
-                    if (fileRead == null || fileRead.binary || content == null) {
-                        Box(
+                    Column(Modifier.weight(1f)) {
+                        // Horizontal file strip for quick switching
+                        if (!wide) Row(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.diff_binary_file),
-                                color = colors.textSecondary,
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(colors.bgCode)
-                                .verticalScroll(rememberScrollState())
+                                .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(12.dp),
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = content,
-                                color = colors.textCode,
-                                fontSize = 12.sp,
-                                lineHeight = 18.sp,
-                                fontFamily = FontFamily.Monospace,
+                            state.files.forEach { summary ->
+                                val shortName = summary.path.substringAfterLast('/')
+                                FilterChip(
+                                    selected = summary.path == state.selectedPath,
+                                    onClick = { onSelectFile(summary.path) },
+                                    label = {
+                                        Text(
+                                            text = "$shortName +${summary.additions}/-${summary.deletions}",
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        // Compact summary header for current file
+                        val currentSummary = state.files.firstOrNull { it.path == state.selectedPath }
+                        if (currentSummary != null) {
+                            FileSummaryHeader(summary = currentSummary)
+                        }
+
+                        TabRow(
+                            selectedTabIndex = selectedTab,
+                            containerColor = colors.bgPanel,
+                            contentColor = colors.accent,
+                        ) {
+                            Tab(
+                                selected = selectedTab == 0,
+                                onClick = { selectedTab = 0 },
+                                text = { Text(stringResource(R.string.diff_tab_diff), fontSize = 13.sp) },
                             )
+                            Tab(
+                                selected = selectedTab == 1,
+                                onClick = { selectedTab = 1 },
+                                text = { Text(stringResource(R.string.diff_tab_file), fontSize = 13.sp) },
+                            )
+                        }
+                        HorizontalDivider(color = colors.border)
+
+                        if (state.isLoadingFile) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), color = colors.accent)
+                            }
+                        } else if (selectedTab == 0) {
+                            val diff = state.selectedDiff
+                            if (diff == null) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = state.error ?: stringResource(R.string.diff_empty),
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            } else if (diff.binary) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.diff_binary_file),
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            } else {
+                                UnifiedDiffView(unifiedDiff = diff.unified)
+                            }
+                        } else {
+                            val fileRead = state.selectedFileRead
+                            val content = fileRead?.text
+                            if (fileRead == null || fileRead.binary || content == null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.diff_binary_file),
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(colors.bgCode)
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        text = content,
+                                        color = colors.textCode,
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -291,16 +307,14 @@ private fun FileSummaryHeader(summary: FileDiffSummary) {
 @Composable
 private fun UnifiedDiffView(unifiedDiff: String) {
     val colors = BraidTheme.colors
-    val lines = remember(unifiedDiff) { unifiedDiff.replace("\r\n", "\n").split('\n') }
-
+    val lines = remember(unifiedDiff) { numberedDiff(unifiedDiff) }
+    val scroll = rememberScrollState()
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.bgCode),
+        modifier = Modifier.fillMaxSize().background(colors.bgCode).horizontalScroll(scroll),
         contentPadding = PaddingValues(vertical = 8.dp),
     ) {
-        items(lines.indices.toList()) { idx ->
-            val line = lines[idx]
+        items(lines) { entry ->
+            val line = entry.text
             val (bg, fg) = when {
                 line.startsWith("@@") -> colors.accent.copy(alpha = 0.14f) to colors.accent
                 line.startsWith("+") && !line.startsWith("+++") -> colors.diffAddBg to colors.statusDone
@@ -312,17 +326,44 @@ private fun UnifiedDiffView(unifiedDiff: String) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(bg)
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 2.dp),
             ) {
                 Text(
-                    text = line.ifEmpty { " " },
+                    text = entry.old?.toString().orEmpty().padStart(6) + " " +
+                        entry.new?.toString().orEmpty().padStart(6) + " │ " + line,
                     color = fg,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     fontFamily = FontFamily.Monospace,
                     softWrap = false,
                 )
+            }
+        }
+    }
+}
+
+internal data class DiffLine(val old: Int?, val new: Int?, val text: String)
+
+internal fun numberedDiff(diff: String): List<DiffLine> {
+    val header = Regex("""^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@""")
+    var old = 0
+    var new = 0
+    var hunk = false
+    return diff.lines().map { line ->
+        val match = header.find(line)
+        when {
+            match != null -> {
+                old = match.groupValues[1].toIntOrNull() ?: 0
+                new = match.groupValues[2].toIntOrNull() ?: 0
+                hunk = true
+                DiffLine(null, null, line)
+            }
+            hunk && line.startsWith("+") -> DiffLine(null, new++, line)
+            hunk && line.startsWith("-") -> DiffLine(old++, null, line)
+            hunk && line.startsWith(" ") -> DiffLine(old++, new++, line)
+            else -> {
+                if (line.startsWith("diff ")) hunk = false
+                DiffLine(null, null, line)
             }
         }
     }

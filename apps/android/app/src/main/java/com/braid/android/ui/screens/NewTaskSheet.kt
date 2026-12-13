@@ -65,10 +65,6 @@ fun NewTaskSheet(
     val colors = BraidTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val readyProviders = remember(providers) {
-        providers.filter { it.status == ProviderStatus.Ready }.ifEmpty { providers }
-    }
-
     var selectedWorkspaceId by remember(workspaces) {
         mutableStateOf(workspaces.firstOrNull()?.id.orEmpty())
     }
@@ -76,22 +72,29 @@ fun NewTaskSheet(
         workspaces.firstOrNull { it.id == selectedWorkspaceId }
     }
 
+    val readyProviders = remember(providers, selectedWorkspace) {
+        val matching = providers.filter { providerMatchesHost(it.id, selectedWorkspace?.sshHostId) }
+        matching.filter { it.status == ProviderStatus.Ready }.ifEmpty { matching }
+    }
+
     var selectedProviderId by remember(readyProviders, selectedWorkspace) {
         mutableStateOf(
-            selectedWorkspace?.defaultProvider
+            selectedWorkspace?.defaultProvider?.takeIf { id -> readyProviders.any { it.id == id } }
                 ?: readyProviders.firstOrNull()?.id.orEmpty(),
         )
     }
-    var selectedModelId by remember { mutableStateOf<String?>(selectedWorkspace?.defaultModel) }
-    var selectedEffort by remember { mutableStateOf<Effort?>(selectedWorkspace?.defaultEffort ?: Effort.Medium) }
-    var selectedPolicy by remember {
+    var selectedModelId by remember(selectedWorkspaceId, selectedProviderId) {
+        mutableStateOf(selectedWorkspace?.defaultModel?.takeIf { selectedProviderId == selectedWorkspace.defaultProvider })
+    }
+    var selectedEffort by remember(selectedWorkspaceId) { mutableStateOf<Effort?>(selectedWorkspace?.defaultEffort ?: Effort.Medium) }
+    var selectedPolicy by remember(selectedWorkspaceId) {
         mutableStateOf(selectedWorkspace?.defaultApprovalPolicy ?: ApprovalPolicy.Ask)
     }
-    var useWorktree by remember { mutableStateOf(selectedWorkspace?.defaultUseWorktree ?: false) }
-    var selectedBaseBranch by remember { mutableStateOf<String?>(null) }
+    var useWorktree by remember(selectedWorkspaceId) { mutableStateOf(selectedWorkspace?.defaultUseWorktree ?: false) }
+    var selectedBaseBranch by remember(selectedWorkspaceId) { mutableStateOf<String?>(null) }
     var prompt by remember { mutableStateOf("") }
 
-    LaunchedEffect(selectedProviderId) {
+    LaunchedEffect(selectedWorkspaceId, selectedProviderId) {
         if (selectedProviderId.isNotBlank()) {
             onLoadModels(selectedProviderId)
         }
@@ -103,21 +106,23 @@ fun NewTaskSheet(
         }
     }
 
-    LaunchedEffect(meta.models) {
-        if (meta.models.isNotEmpty() && meta.models.none { it.id == selectedModelId }) {
-            selectedModelId = meta.models.firstOrNull { it.isDefault }?.id ?: meta.models.first().id
+    val models = meta.models.takeIf { meta.modelProvider == selectedProviderId }.orEmpty()
+    val branchList = meta.branches.takeIf { meta.branchWorkspace == selectedWorkspaceId }
+    LaunchedEffect(models, selectedWorkspaceId, selectedProviderId) {
+        if (models.isNotEmpty() && models.none { it.id == selectedModelId }) {
+            selectedModelId = models.firstOrNull { it.isDefault }?.id ?: models.first().id
         }
     }
 
-    LaunchedEffect(meta.branches) {
-        val current = meta.branches?.current
+    LaunchedEffect(branchList, selectedWorkspaceId) {
+        val current = branchList?.current
         if (!current.isNullOrBlank() && selectedBaseBranch == null) {
             selectedBaseBranch = current
         }
     }
 
-    val activeModel = remember(meta.models, selectedModelId) {
-        meta.models.firstOrNull { it.id == selectedModelId }
+    val activeModel = remember(models, selectedModelId) {
+        models.firstOrNull { it.id == selectedModelId }
     }
     val availableEfforts = remember(activeModel) {
         activeModel?.efforts?.ifEmpty { Effort.entries } ?: Effort.entries
@@ -153,11 +158,11 @@ fun NewTaskSheet(
                         selected = ws.id == selectedWorkspaceId,
                         onClick = {
                             selectedWorkspaceId = ws.id
-                            ws.defaultProvider?.let { selectedProviderId = it }
-                            ws.defaultApprovalPolicy?.let { selectedPolicy = it }
-                            ws.defaultUseWorktree?.let { useWorktree = it }
                         },
-                        label = { Text(ws.name, fontSize = 12.sp) },
+                        label = {
+                            val scratch = ws.name == "__scratch__" || ws.id == "__scratch__"
+                            Text(if (scratch) stringResource(R.string.scratch_label) else ws.name, fontSize = 12.sp)
+                        },
                     )
                 }
             }
@@ -181,13 +186,13 @@ fun NewTaskSheet(
             }
 
             // Model selector
-            if (meta.models.isNotEmpty()) {
+            if (models.isNotEmpty()) {
                 SectionLabel(stringResource(R.string.new_task_model))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    meta.models.forEach { m ->
+                    models.forEach { m ->
                         FilterChip(
                             selected = m.id == selectedModelId,
                             onClick = { selectedModelId = m.id },
@@ -249,7 +254,7 @@ fun NewTaskSheet(
                     )
                 }
 
-                val branches = meta.branches?.branches.orEmpty()
+                val branches = branchList?.branches.orEmpty()
                 if (useWorktree && branches.isNotEmpty()) {
                     SectionLabel(stringResource(R.string.new_task_base_branch))
                     Row(
@@ -295,7 +300,7 @@ fun NewTaskSheet(
                         selectedEffort,
                         selectedPolicy,
                         useWorktree,
-                        selectedBaseBranch,
+                        selectedBaseBranch.takeIf { useWorktree },
                         prompt,
                     )
                 },
@@ -334,3 +339,6 @@ private fun SectionLabel(text: String) {
         fontWeight = FontWeight.Medium,
     )
 }
+
+internal fun providerMatchesHost(id: String, host: String?): Boolean =
+    if (host == null) !id.startsWith("ssh:") else id.startsWith("ssh:$host:")

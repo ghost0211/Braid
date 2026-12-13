@@ -378,6 +378,22 @@ class GatewayRepository(
     suspend fun listWorkspaceBranches(workspaceId: String): GitBranchList =
         currentClient.listWorkspaceBranches(workspaceId)
 
+    suspend fun patchTask(id: String, patch: TaskPatch) {
+        upsertTask(currentClient.patchTask(id, patch))
+    }
+
+    suspend fun deleteTask(id: String) {
+        currentClient.deleteTask(id)
+        if (_activeTaskId.value == id) closeActiveTask()
+        _tasks.update { list -> list.filterNot { it.id == id } }
+        _pendingQuestions.update { list -> list.filterNot { it.taskId == id } }
+        _pendingApprovals.update { list -> list.filterNot { it.taskId == id } }
+        catchUpMutex.withLock {
+            httpCursors.remove(id)
+            _transcripts.update { it - id }
+        }
+    }
+
     suspend fun createTask(input: CreateTaskInput): TaskRecord {
         val created = currentClient.createTask(input)
         upsertTask(created)
