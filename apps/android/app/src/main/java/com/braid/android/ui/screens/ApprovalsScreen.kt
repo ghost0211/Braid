@@ -1,5 +1,7 @@
 package com.braid.android.ui.screens
 
+import com.braid.android.data.protocol.*
+import com.braid.android.ui.components.QuestionCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +55,9 @@ import com.braid.android.ui.theme.BraidTheme
 @Composable
 fun ApprovalsScreen(
     approvals: List<PendingApproval>,
+    questions: List<PendingQuestion>,
+    error: String?,
+    onAnswer: (String, String, List<QuestionAnswer>, Boolean) -> Unit,
     submittingIds: Set<String>,
     onRespond: (taskId: String, requestId: String, optionId: String) -> Unit,
     onOpenTask: (String) -> Unit,
@@ -89,7 +94,7 @@ fun ApprovalsScreen(
             )
         },
     ) { innerPadding ->
-        if (approvals.isEmpty()) {
+        if (approvals.isEmpty() && questions.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -128,6 +133,20 @@ fun ApprovalsScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (error != null) item { Text(error, color = colors.statusError) }
+                items(questions, key = { "q/${it.taskId}/${it.requestId}" }) { q ->
+                    Column {
+                        androidx.compose.material3.TextButton(onClick = { onOpenTask(q.taskId) }) {
+                            Text(q.taskTitle + " · " + stringResource(R.string.approvals_open_conversation))
+                        }
+                        val card = com.braid.android.domain.TranscriptItem.QuestionCard(
+                            q.requestId, 0, q.itemId, null, q.title, q.mode, q.questions, ts = q.requestedAt,
+                        )
+                        QuestionCard(card, "${q.taskId}/${q.requestId}" in submittingIds) { answers, dismissed ->
+                            onAnswer(q.taskId, q.requestId, answers, dismissed)
+                        }
+                    }
+                }
                 items(approvals, key = { it.requestId }) { approval ->
                     ApprovalInboxCard(
                         approval = approval,

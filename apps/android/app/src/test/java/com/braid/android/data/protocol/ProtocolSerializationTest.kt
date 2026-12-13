@@ -185,26 +185,26 @@ class ProtocolSerializationTest {
 
     @Test
     fun taskEvent_unknownTypeDecodesSafelyWithoutCrashing() {
-        val questionRequestedWire = """
+        val futureQuestionWire = """
             {
               "taskId": "01JABC",
               "seq": 99,
               "ts": 1796905000123,
               "turnId": "t-1",
               "event": {
-                "type": "questionRequested",
+                "type": "futureQuestion",
                 "requestId": "q-1",
                 "questions": [{"id": "a", "prompt": "Choose mode"}]
               }
             }
         """.trimIndent()
 
-        val envelope = BraidJson.decodeFromString(TaskEventEnvelope.serializer(), questionRequestedWire)
+        val envelope = BraidJson.decodeFromString(TaskEventEnvelope.serializer(), futureQuestionWire)
         assertEquals("01JABC", envelope.taskId)
         assertEquals(99L, envelope.seq)
         assertTrue(envelope.event is TaskEvent.Unknown)
         val unknown = envelope.event as TaskEvent.Unknown
-        assertEquals("questionRequested", unknown.rawType)
+        assertEquals("futureQuestion", unknown.rawType)
         assertNotNull(unknown.rawPayload)
     }
 

@@ -1,5 +1,6 @@
 package com.braid.android.data.mock
 
+import com.braid.android.data.protocol.*
 import com.braid.android.data.network.GatewayApiException
 import com.braid.android.data.network.GatewayClient
 import com.braid.android.data.network.GatewayStreamSignal
@@ -89,6 +90,7 @@ class MockGatewayClient(
     private val modelsByProvider = mutableMapOf<String, List<ModelInfo>>()
     private val tasks = linkedMapOf<String, TaskRecord>()
     private val eventsByTask = mutableMapOf<String, MutableList<TaskEventEnvelope>>()
+    private val questions = mutableListOf<PendingQuestion>()
     private val pendingApprovals = linkedMapOf<String, PendingApproval>()
     private val diffsByTask = mutableMapOf<String, MutableMap<String, FileDiff>>()
     private val diffSummariesByTask = mutableMapOf<String, MutableList<FileDiffSummary>>()
@@ -262,6 +264,7 @@ class MockGatewayClient(
             runningJobs.remove(taskId)?.cancel()
             tasks.remove(taskId)
             eventsByTask.remove(taskId)
+            questions.removeAll { it.taskId == taskId }
             pendingApprovals.entries.removeAll { it.value.taskId == taskId }
         }
     }
@@ -364,6 +367,13 @@ class MockGatewayClient(
             existing.copy(effort = effort, updatedAt = System.currentTimeMillis()).also { tasks[taskId] = it }
         }
         emitTaskUpdated(updated)
+    }
+
+    override suspend fun listPendingQuestions() = mutex.withLock { questions.toList() }
+
+    override suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        mutex.withLock { check(questions.removeAll { it.taskId == taskId && it.requestId == requestId }) }
+        appendAndEmit(taskId, "turn-r1", TaskEvent.QuestionResolved(requestId, answers, dismissed))
     }
 
     override suspend fun listPendingApprovals(): List<PendingApproval> = mutex.withLock {
@@ -1138,6 +1148,23 @@ class MockGatewayClient(
                 event = TaskEvent.ContextUpdated(usedTokens = 24_800L, contextWindow = 256_000L),
             ),
         )
+
+        val sample = PendingQuestion(
+            t2.id, t2.title, t2.provider, "question-demo", "demo-scan", "扫码配置",
+            QuestionReplyMode.PromptReply,
+            listOf(
+                QuestionItem("camera", prompt = "选择摄像头", options = listOf(
+                    QuestionOption("rear", "后置", recommended = true), QuestionOption("front", "前置"),
+                )),
+                QuestionItem("formats", prompt = "支持格式", options = listOf(
+                    QuestionOption("qr", "QR"), QuestionOption("aztec", "Aztec"),
+                ), multiSelect = true, allowOther = true),
+            ), now,
+        )
+        questions.add(sample)
+        eventsByTask.getValue(t2.id).add(TaskEventEnvelope(t2.id, 5, now, "turn-r1",
+            TaskEvent.QuestionRequested(sample.requestId, sample.itemId, sample.title, sample.mode, sample.questions)))
+        tasks[t2.id] = t2.copy(lastEventSeq = 5)
 
         // Task 3: Idle (Completed)
         val t3 = TaskRecord(

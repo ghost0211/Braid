@@ -1,5 +1,6 @@
 package com.braid.android.ui
 
+import com.braid.android.data.protocol.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -449,6 +450,22 @@ class BraidViewModel(
     }
 
     // --- Approvals ---
+
+    fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        val key = "$taskId/$requestId"
+        if (key in _submittingApprovals.value) return
+        _submittingApprovals.update { it + key }
+        viewModelScope.launch {
+            _conversationError.value = null
+            try {
+                repository.respondQuestion(taskId, requestId, answers, dismissed)
+            } catch (e: Exception) {
+                _conversationError.value = e.message
+            } finally {
+                _submittingApprovals.update { it - key }
+            }
+        }
+    }
 
     fun respondApproval(taskId: String, requestId: String, optionId: String) {
         if (_submittingApprovals.value.contains(requestId)) return

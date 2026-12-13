@@ -31,7 +31,7 @@ fun buildConversationRows(
         if (group.isNotEmpty()) add(ConversationRow.ActivityGroup(group))
         group = mutableListOf()
     }
-    for (item in items) {
+    for (item in deduplicateQuestionFallbackItems(items)) {
         if (!isCollapsibleActivityItem(item) || density == ConversationDensity.DETAILED) {
             flush()
             add(ConversationRow.SingleItem(item))
@@ -72,3 +72,43 @@ fun summarizeActivityGroup(items: List<TranscriptItem>) = ActivitySummary(
     items.count { it is ToolCallItem && it.status == ToolStatus.Failed },
     items.groupingBy(::activityKind).eachCount(),
 )
+
+private val optionLine = Regex("""^\s*[-*+]\s*\[\d+]\s*(.+)$""")
+private val decoration = Regex("""(?i)[(（](recommended|推荐)[)）]|^\s*\d+[.)、]\s*|[*_`]""")
+private fun normalize(s: String) = s.replace(decoration, "").trim().lowercase().replace(Regex("\\s+"), " ")
+
+/** Only strip a matching tail. Preserve unrelated numbered examples and subsequent prose. */
+fun deduplicateQuestionFallbackItems(items: List<TranscriptItem>): List<TranscriptItem> {
+    val cards = items.filterIsInstance<QuestionCard>().groupBy { it.turnId }
+    if (cards.isEmpty()) return items
+    return items.mapNotNull { item ->
+        when (item) {
+            is ToolCallItem -> {
+                val title = item.title.trim().lowercase()
+                val ask = title in listOf("ask_question", "run ask_question", "askuserquestion") ||
+                    title.startsWith("askuserquestion:")
+                item.takeUnless { ask && cards[item.turnId]?.any { it.itemId == item.itemId } == true }
+            }
+            is AssistantMessage -> {
+                val questions = cards[item.turnId]?.flatMap { it.questions } ?: return@mapNotNull item
+                val prompts = questions.map { normalize(it.prompt) }
+                val labels = questions.flatMap { it.options }.map { normalize(it.label) }
+                val lines = item.text.lines()
+                var cut = lines.size
+                var matched = false
+                while (cut > 0) {
+                    val line = lines[cut - 1]
+                    val label = optionLine.matchEntire(line)?.groupValues?.get(1)
+                    if (label != null && normalize(label) in labels) matched = true
+                    else if (line.isNotBlank() && (!matched || normalize(line) !in prompts)) break
+                    cut--
+                }
+                if (!matched) item else lines.take(cut).joinToString("\n").trimEnd()
+                    .takeIf { it.isNotBlank() }?.let { item.copy(text = it) }
+            }
+            else -> item
+        }
+    }
+}
+
+fun inboxCount(approvals: Int, questions: Int) = approvals + questions

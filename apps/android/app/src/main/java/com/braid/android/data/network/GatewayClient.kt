@@ -1,5 +1,6 @@
 package com.braid.android.data.network
 
+import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.AdoptComparisonInput
 import com.braid.android.data.protocol.AdoptComparisonResult
 import com.braid.android.data.protocol.Comparison
@@ -75,6 +76,9 @@ interface GatewayClient {
     suspend fun setTaskEffort(taskId: String, effort: Effort?)
 
     // Approvals
+    suspend fun listPendingQuestions(): List<PendingQuestion>
+    suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean = false)
+
     suspend fun listPendingApprovals(): List<PendingApproval>
     suspend fun respondApproval(taskId: String, requestId: String, optionId: String)
 

@@ -4,7 +4,7 @@
 
     <!-- Navigation -->
     <string name="nav_tasks">Tasks</string>
-    <string name="nav_approvals">Approvals</string>
+    <string name="nav_approvals">Inbox</string>
     <string name="nav_settings">Settings</string>
 
     <!-- Connection Status -->
@@ -99,9 +99,9 @@
     <string name="conversation_effort_default">Default</string>
 
     <!-- Approvals -->
-    <string name="approvals_title">Approvals</string>
+    <string name="approvals_title">Approvals and questions</string>
     <string name="approvals_empty_title">All Clear</string>
-    <string name="approvals_empty_desc">No pending agent approvals right now.</string>
+    <string name="approvals_empty_desc">No pending approvals or questions.</string>
     <string name="approvals_open_conversation">View Conversation</string>
 
     <!-- Diff -->
@@ -174,4 +174,10 @@
     <string name="step_failed">%1$d failed</string>
     <string name="step_count">%1$d steps</string>
     <string name="step_current">Step %1$d · %2$s</string>
+    <string name="question_submit">Submit answers</string>
+    <string name="question_skip">Skip</string>
+    <string name="question_skipped">Questionnaire skipped</string>
+    <string name="question_other">Other</string>
+    <string name="question_recommended">Recommended</string>
+    <string name="question_no_images">Answer or skip the questionnaire before sending images.</string>
 </resources>

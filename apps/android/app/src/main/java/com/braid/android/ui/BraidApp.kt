@@ -78,6 +78,8 @@ fun BraidApp(
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
     val loading by viewModel.repository.loadingTaskIds.collectAsStateWithLifecycle()
+    val questions by viewModel.repository.pendingQuestions.collectAsStateWithLifecycle()
+    val inboxSize = com.braid.android.domain.inboxCount(pendingApprovals.size, questions.size)
     val transcripts by viewModel.transcripts.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -202,12 +204,12 @@ fun BraidApp(
                             icon = {
                                 BadgedBox(
                                     badge = {
-                                        if (pendingApprovals.isNotEmpty()) {
+                                        if (inboxSize > 0) {
                                             Badge(
                                                 containerColor = colors.statusApproval,
                                                 contentColor = colors.textOnAccent,
                                             ) {
-                                                Text(pendingApprovals.size.toString())
+                                                Text(inboxSize.toString())
                                             }
                                         }
                                     },
@@ -291,6 +293,9 @@ fun BraidApp(
                     composable(Routes.APPROVALS) {
                         ApprovalsScreen(
                             approvals = pendingApprovals,
+                            questions = questions,
+                            error = conversationError,
+                            onAnswer = viewModel::respondQuestion,
                             submittingIds = submittingApprovals,
                             onRespond = viewModel::respondApproval,
                             onOpenTask = { taskId ->
@@ -351,6 +356,9 @@ fun BraidApp(
                         ConversationScreen(
                             task = task,
                             transcript = transcript,
+                            taskId = taskId,
+                            onAnswer = viewModel::respondQuestion,
+                            pendingPrompt = questions.any { it.taskId == taskId && it.mode == com.braid.android.data.protocol.QuestionReplyMode.PromptReply },
                             density = preferences.density,
                             loading = taskId in loading || (taskId !in transcripts && conversationError == null),
                             availableModels = availableModels,

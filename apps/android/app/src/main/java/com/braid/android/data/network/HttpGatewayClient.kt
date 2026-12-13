@@ -1,5 +1,6 @@
 package com.braid.android.data.network
 
+import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.AdoptComparisonInput
 import com.braid.android.data.protocol.AdoptComparisonResult
 import com.braid.android.data.protocol.ApiErrorBody
@@ -305,6 +306,21 @@ class HttpGatewayClient(
             request = Request.Builder().url(url).post(body).build(),
             authenticated = true,
         )
+    }
+
+    override suspend fun listPendingQuestions(): List<PendingQuestion> = try {
+        val url = buildAuthUrl(listOf("api", "v1", "questions", "pending"))
+        executeJson(Request.Builder().url(url).get().build(), true, ListSerializer(PendingQuestion.serializer()))
+    } catch (e: GatewayApiException) {
+        if (e.httpStatus == 404 || e.httpStatus == 501) emptyList() else throw e
+    }
+
+    override suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        val url = buildAuthUrl(listOf("api", "v1", "tasks", taskId, "questions", requestId, "respond"))
+        val body = BraidJson.encodeToString(
+            RespondQuestionRequest.serializer(), RespondQuestionRequest(answers, dismissed),
+        ).toJsonBody()
+        executeNoContent(Request.Builder().url(url).post(body).build(), authenticated = true)
     }
 
     override suspend fun listPendingApprovals(): List<PendingApproval> {

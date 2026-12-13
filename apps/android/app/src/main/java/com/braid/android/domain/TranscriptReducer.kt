@@ -1,5 +1,6 @@
 package com.braid.android.domain
 
+import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.ContentBlock
 import com.braid.android.data.protocol.FileChangeKind
 import com.braid.android.data.protocol.FileLocation
@@ -109,6 +110,22 @@ sealed interface TranscriptItem {
         val isPending: Boolean get() = resolvedOptionId == null
     }
 
+    data class QuestionCard(
+        val requestId: String,
+        override val firstSeq: Long,
+        val itemId: String?,
+        val turnId: String?,
+        val title: String?,
+        val mode: QuestionReplyMode,
+        val questions: List<QuestionItem>,
+        val resolvedAnswers: List<QuestionAnswer>? = null,
+        val dismissed: Boolean = false,
+        override val ts: Long,
+    ) : TranscriptItem {
+        override val stableKey = "question-$requestId"
+        val isPending get() = resolvedAnswers == null && !dismissed
+    }
+
     data class TurnFooter(
         override val firstSeq: Long,
         val turnId: String,
@@ -142,6 +159,8 @@ sealed interface TranscriptItem {
 
 data class TranscriptState(
     val envelopesBySeq: PersistentMap<Long, TaskEventEnvelope> = persistentMapOf(),
+    val questionIndexById: PersistentMap<String, Int> = persistentHashMapOf(),
+    val questionByItem: PersistentMap<String, Int> = persistentHashMapOf(),
     val activeTurn: String? = null,
     val unfinished: PersistentSet<Int> = persistentSetOf(),
     val messageIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
@@ -188,6 +207,8 @@ object TranscriptReducer {
         append(TranscriptState(), envelopes.distinctBy { it.seq }.sortedBy { it.seq })
 
     private fun append(current: TranscriptState, batch: List<TaskEventEnvelope>): TranscriptState {
+        val questionIndexById = current.questionIndexById.builder()
+        val questionByItem = current.questionByItem.builder()
         val history = current.envelopesBySeq.builder()
         val items = current.items.builder()
         val unfinished = current.unfinished.builder()
@@ -385,6 +406,28 @@ object TranscriptReducer {
                     activePlan = ev.entries
                 }
 
+                is TaskEvent.QuestionRequested -> {
+                    if (ev.requestId in questionIndexById) continue
+                    val id = ev.itemId?.takeIf { it.isNotBlank() }
+                    val previous = id?.let { questionByItem[it] }
+                    val old = previous?.let { items[it] as TranscriptItem.QuestionCard }
+                    val replace = old != null && old.isPending && old.mode == QuestionReplyMode.PromptReply &&
+                        ev.mode == QuestionReplyMode.BlockingRpc
+                    val index = if (replace) checkNotNull(previous) else items.size
+                    val card = TranscriptItem.QuestionCard(ev.requestId, env.seq, id, turn, ev.title,
+                        ev.mode, ev.questions, ts = env.ts)
+                    if (replace) {
+                        questionIndexById.remove(checkNotNull(old).requestId)
+                        items[index] = card
+                    } else items.add(card)
+                    questionIndexById[ev.requestId] = index
+                    if (id != null) questionByItem[id] = index
+                }
+                is TaskEvent.QuestionResolved -> {
+                    val index = questionIndexById[ev.requestId] ?: continue
+                    val card = items[index] as TranscriptItem.QuestionCard
+                    if (card.isPending) items[index] = card.copy(resolvedAnswers = ev.answers, dismissed = ev.dismissed)
+                }
                 is TaskEvent.PermissionRequested -> {
                     val idx = permissionIndexById[null to ev.requestId]
                     val card = TranscriptItem.PermissionCard(
@@ -465,6 +508,8 @@ object TranscriptReducer {
             envelopesBySeq = history.build(),
             lastSeq = batch.lastOrNull()?.seq ?: current.lastSeq,
             items = items.build(),
+            questionIndexById = questionIndexById.build(),
+            questionByItem = questionByItem.build(),
             activeTurn = activeTurn,
             unfinished = unfinished.build(),
             messageIndexById = messageIndexById.build(),

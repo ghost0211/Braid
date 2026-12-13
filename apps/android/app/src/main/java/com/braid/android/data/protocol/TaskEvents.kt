@@ -177,8 +177,8 @@ data class TaskEventEnvelope(
 /**
  * Normalized task session event using internal discriminator `"type"` (`camelCase`).
  *
- * Covers all 21 variants in `crates/braid-protocol/src/events.rs` plus forward-compatible
- * [Unknown] so future events (such as WP-90 `questionRequested` / `questionResolved`) never crash.
+ * Covers known variants in `crates/braid-protocol/src/events.rs` plus forward-compatible
+ * [Unknown] so future events never crash.
  */
 @Serializable(with = TaskEventSerializer::class)
 sealed interface TaskEvent {
@@ -246,6 +246,22 @@ sealed interface TaskEvent {
 
     data class PlanUpdated(
         val entries: List<PlanEntry>,
+    ) : TaskEvent
+
+    @Serializable
+    data class QuestionRequested(
+        val requestId: String,
+        val itemId: String? = null,
+        val title: String? = null,
+        val mode: QuestionReplyMode,
+        val questions: List<QuestionItem>,
+    ) : TaskEvent
+
+    @Serializable
+    data class QuestionResolved(
+        val requestId: String,
+        val answers: List<QuestionAnswer>,
+        val dismissed: Boolean = false,
     ) : TaskEvent
 
     data class PermissionRequested(
@@ -393,6 +409,14 @@ object TaskEventSerializer : KSerializer<TaskEvent> {
                 put("entries", json.encodeToJsonElement(ListSerializer(PlanEntry.serializer()), value.entries))
             }
 
+            is TaskEvent.QuestionRequested -> buildJsonObject {
+                put("type", "questionRequested")
+                json.encodeToJsonElement(TaskEvent.QuestionRequested.serializer(), value).jsonObject.forEach { (key, element) -> put(key, element) }
+            }
+            is TaskEvent.QuestionResolved -> buildJsonObject {
+                put("type", "questionResolved")
+                json.encodeToJsonElement(TaskEvent.QuestionResolved.serializer(), value).jsonObject.forEach { (key, element) -> put(key, element) }
+            }
             is TaskEvent.PermissionRequested -> buildJsonObject {
                 put("type", "permissionRequested")
                 put("requestId", value.requestId)
@@ -563,6 +587,8 @@ object TaskEventSerializer : KSerializer<TaskEvent> {
                 } ?: emptyList(),
             )
 
+            "questionRequested" -> json.decodeFromJsonElement(TaskEvent.QuestionRequested.serializer(), obj)
+            "questionResolved" -> json.decodeFromJsonElement(TaskEvent.QuestionResolved.serializer(), obj)
             "permissionRequested" -> TaskEvent.PermissionRequested(
                 requestId = obj.str("requestId").orEmpty(),
                 itemId = obj.str("itemId"),

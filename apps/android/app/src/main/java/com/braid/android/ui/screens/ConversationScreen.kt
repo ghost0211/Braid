@@ -1,5 +1,7 @@
 package com.braid.android.ui.screens
 
+import com.braid.android.data.protocol.*
+import com.braid.android.ui.components.QuestionCard
 import com.braid.android.domain.*
 import com.braid.android.ui.components.ActivityGroupRow
 import com.braid.android.data.protocol.StopReason
@@ -119,6 +121,9 @@ import java.io.ByteArrayOutputStream
 fun ConversationScreen(
     task: TaskRecord?,
     transcript: TranscriptState,
+    taskId: String,
+    pendingPrompt: Boolean,
+    onAnswer: (String, String, List<QuestionAnswer>, Boolean) -> Unit,
     loading: Boolean,
     density: ConversationDensity,
     availableModels: List<ModelInfo>,
@@ -155,6 +160,9 @@ fun ConversationScreen(
 
     val active = task?.status in setOf(TaskStatus.Running, TaskStatus.Starting, TaskStatus.AwaitingApproval)
     val rows = remember(transcript.items, density) { buildConversationRows(transcript.items, density) }
+    val blockImage = pendingPrompt || transcript.items.any {
+        it is TranscriptItem.QuestionCard && it.isPending && it.mode == QuestionReplyMode.PromptReply
+    }
     // Smart sticky-to-bottom scroll tracking
     val isNearBottom by remember {
         derivedStateOf {
@@ -321,7 +329,8 @@ fun ConversationScreen(
             ComposerBar(
                 text = composerText,
                 onTextChange = { composerText = it },
-                supportsImages = supportsImages,
+                supportsImages = supportsImages && !blockImage,
+                blockImage = blockImage,
                 hasAttachedImage = attachedImage != null,
                 onAttachImageClick = {
                     imagePicker.launch(
@@ -337,7 +346,7 @@ fun ConversationScreen(
                             add(ContentBlock.Text(composerText.trim()))
                         }
                     }
-                    if (blocks.isNotEmpty()) {
+                    if (blocks.isNotEmpty() && !(blockImage && attachedImage != null)) {
                         onSendPrompt(blocks) {
                             composerText = ""
                             attachedImage = null
@@ -426,6 +435,9 @@ fun ConversationScreen(
                                 when (item) {
                                     is TranscriptItem.UserTurn -> UserTurnBubble(item)
                                     is TranscriptItem.AssistantMessage -> AssistantMessageCard(item, active)
+                                    is TranscriptItem.QuestionCard -> QuestionCard(item, "$taskId/${item.requestId}" in submittingApprovals) { answers, dismissed ->
+                                        onAnswer(taskId, item.requestId, answers, dismissed)
+                                    }
                                     is TranscriptItem.TurnFooter -> TurnFooter(item)
                                     is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item)
                                     is TranscriptItem.ToolCallItem -> ToolCallCollapsibleCard(item)
@@ -988,6 +1000,7 @@ private fun ComposerBar(
     onTextChange: (String) -> Unit,
     supportsImages: Boolean,
     hasAttachedImage: Boolean,
+    blockImage: Boolean,
     onAttachImageClick: () -> Unit,
     onClearImage: () -> Unit,
     isSending: Boolean,
@@ -1002,6 +1015,7 @@ private fun ComposerBar(
             .navigationBarsPadding(),
     ) {
         HorizontalDivider(color = colors.border)
+        if (blockImage) Text(stringResource(R.string.question_no_images), Modifier.padding(8.dp), color = colors.statusApproval)
         if (hasAttachedImage) {
             Row(
                 modifier = Modifier
@@ -1059,12 +1073,12 @@ private fun ComposerBar(
 
             IconButton(
                 onClick = onSend,
-                enabled = !isSending && (text.isNotBlank() || hasAttachedImage),
+                enabled = !isSending && !(blockImage && hasAttachedImage) && (text.isNotBlank() || hasAttachedImage),
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(
-                        if (!isSending && (text.isNotBlank() || hasAttachedImage)) colors.bgSend else colors.bgSubtle,
+                        if (!isSending && !(blockImage && hasAttachedImage) && (text.isNotBlank() || hasAttachedImage)) colors.bgSend else colors.bgSubtle,
                     ),
             ) {
                 if (isSending) {

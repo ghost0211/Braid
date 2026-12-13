@@ -1,5 +1,6 @@
 package com.braid.android.domain
 
+import com.braid.android.data.protocol.*
 import com.braid.android.data.mock.MockGatewayClient
 import com.braid.android.data.network.GatewayClient
 import com.braid.android.data.network.GatewayStreamSignal
@@ -98,6 +99,9 @@ class GatewayRepository(
     private val _providers = MutableStateFlow<List<ProviderInfo>>(emptyList())
     val providers: StateFlow<List<ProviderInfo>> = _providers.asStateFlow()
 
+    private val questionMutex = Mutex()
+    private val _pendingQuestions = MutableStateFlow<List<PendingQuestion>>(emptyList())
+    val pendingQuestions = _pendingQuestions.asStateFlow()
     private val _pendingApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
     val pendingApprovals: StateFlow<List<PendingApproval>> = _pendingApprovals.asStateFlow()
 
@@ -277,6 +281,7 @@ class GatewayRepository(
         try {
             coroutineScope {
                 val tasksDeferred = async { currentClient.listTasks() }
+                launch { refreshQuestions() }
                 val approvalsDeferred = async { currentClient.listPendingApprovals() }
                 val workspacesDeferred = async { currentClient.listWorkspaces() }
                 val providersDeferred = async { currentClient.listProviders() }
@@ -400,6 +405,24 @@ class GatewayRepository(
         _tasks.update { list -> list.map { if (it.id == taskId) it.copy(effort = effort) else it } }
     }
 
+    private suspend fun refreshQuestions() = questionMutex.withLock {
+        val list = currentClient.listPendingQuestions()
+        val blocking = list.filter { it.mode == QuestionReplyMode.BlockingRpc && !it.itemId.isNullOrBlank() }
+            .map { it.taskId to it.itemId }.toSet()
+        _pendingQuestions.value = list.filterNot {
+            it.mode == QuestionReplyMode.PromptReply && (it.taskId to it.itemId) in blocking
+        }.sortedByDescending { it.requestedAt }
+    }
+
+    suspend fun respondQuestion(taskId: String, requestId: String, answers: List<QuestionAnswer>, dismissed: Boolean) {
+        currentClient.respondQuestion(taskId, requestId, answers, dismissed)
+        questionMutex.withLock {
+            _pendingQuestions.update { list -> list.filterNot { it.taskId == taskId && it.requestId == requestId } }
+        }
+        runCatching { refreshQuestions() }
+        if (taskId in _transcripts.value) runCatching { catchUpTaskEvents(taskId) }
+    }
+
     suspend fun respondApproval(taskId: String, requestId: String, optionId: String) {
         currentClient.respondApproval(taskId, requestId, optionId)
         _pendingApprovals.update { list -> list.filterNot { it.requestId == requestId } }
@@ -499,6 +522,8 @@ class GatewayRepository(
                 }
                 // Refresh pending approvals if an approval event arrived.
                 when (env.event) {
+                    is TaskEvent.QuestionRequested, is TaskEvent.QuestionResolved ->
+                        scope.launch { runCatching { refreshQuestions() } }
                     is com.braid.android.data.protocol.TaskEvent.PermissionRequested,
                     is com.braid.android.data.protocol.TaskEvent.PermissionResolved,
                     -> scope.launch {
@@ -574,6 +599,7 @@ class GatewayRepository(
         _tasks.value = emptyList()
         _workspaces.value = emptyList()
         _providers.value = emptyList()
+        _pendingQuestions.value = emptyList()
         _pendingApprovals.value = emptyList()
         _transcripts.value = emptyMap()
         _activeTaskId.value = null

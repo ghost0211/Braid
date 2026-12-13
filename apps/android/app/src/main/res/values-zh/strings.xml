@@ -4,7 +4,7 @@
 
     <!-- 底部导航 -->
     <string name="nav_tasks">任务</string>
-    <string name="nav_approvals">审批</string>
+    <string name="nav_approvals">待办</string>
     <string name="nav_settings">设置</string>
 
     <!-- 连接状态 -->
@@ -99,9 +99,9 @@
     <string name="conversation_effort_default">默认</string>
 
     <!-- 审批收件箱 -->
-    <string name="approvals_title">审批</string>
+    <string name="approvals_title">审批与问卷</string>
     <string name="approvals_empty_title">暂无待审批</string>
-    <string name="approvals_empty_desc">所有 Agent 请求均已处理完毕。</string>
+    <string name="approvals_empty_desc">暂无待处理的审批或问卷。</string>
     <string name="approvals_open_conversation">查看会话</string>
 
     <!-- Diff 查看 -->
@@ -174,4 +174,10 @@
     <string name="step_failed">%1$d 项失败</string>
     <string name="step_count">已执行 %1$d 步</string>
     <string name="step_current">第 %1$d 步 · %2$s</string>
+    <string name="question_submit">提交答案</string>
+    <string name="question_skip">跳过</string>
+    <string name="question_skipped">已跳过问卷</string>
+    <string name="question_other">其他</string>
+    <string name="question_recommended">推荐</string>
+    <string name="question_no_images">请先回答或跳过问卷，期间无法发送图片。</string>
 </resources>

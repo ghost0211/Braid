@@ -33,6 +33,23 @@ class HttpGatewayClientTest {
     private var unauthorizedMessage: String? = null
     private var token: String? = "brd_live_test_token_123"
 
+    @Test
+    fun questionsAndLegacyFallback() = runBlocking {
+        server.enqueue(MockResponse().setBody("""[{"taskId":"t","taskTitle":"T","provider":"agy","requestId":"r","mode":"promptReply","questions":[],"requestedAt":1}]"""))
+        assertEquals("r", client.listPendingQuestions().single().requestId)
+        assertEquals("/api/v1/questions/pending", server.takeRequest().path)
+        server.enqueue(MockResponse().setResponseCode(204))
+        client.respondQuestion("t", "r", listOf(com.braid.android.data.protocol.QuestionAnswer("q", listOf("a"))))
+        val post = server.takeRequest()
+        assertEquals("POST", post.method)
+        assertEquals("/api/v1/tasks/t/questions/r/respond", post.path)
+        assertTrue(post.body.readUtf8().contains("selectedOptionIds"))
+        for (status in listOf(404, 501)) {
+            server.enqueue(MockResponse().setResponseCode(status))
+            assertTrue(client.listPendingQuestions().isEmpty())
+        }
+    }
+
     @Before
     fun setUp() {
         server = MockWebServer()
