@@ -11,7 +11,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import com.braid.android.R
-import com.braid.android.data.protocol.*
+import com.braid.android.data.protocol.QuestionAnswer
 import com.braid.android.domain.TranscriptItem
 import com.braid.android.ui.theme.BraidTheme
 
@@ -32,6 +32,7 @@ fun QuestionCard(
     val drafts = remember(card.requestId, card.isPending) { mutableStateMapOf<String, Draft>() }
     Surface(color = colors.bgPanel, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!card.isPending) Text(stringResource(R.string.question_answered), color = colors.statusDone)
             card.title?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary) }
             for (q in card.questions) {
                 q.header?.let { Text(it, color = colors.accent) }

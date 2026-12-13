@@ -1,7 +1,7 @@
 package com.braid.android.data.protocol
 
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 @Serializable
 data class HealthResponse(

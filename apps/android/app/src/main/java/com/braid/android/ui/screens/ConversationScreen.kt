@@ -1,26 +1,14 @@
 package com.braid.android.ui.screens
 
-import com.braid.android.data.protocol.*
-import com.braid.android.ui.components.QuestionCard
-import com.braid.android.domain.*
-import com.braid.android.ui.components.ActivityGroupRow
-import com.braid.android.data.protocol.StopReason
 import android.content.Context
 import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.braid.android.ui.components.CopyButton
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -57,12 +46,11 @@ import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,12 +73,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -98,6 +89,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.braid.android.R
 import com.braid.android.data.protocol.ContentBlock
 import com.braid.android.data.protocol.Effort
@@ -107,22 +100,31 @@ import com.braid.android.data.protocol.NoticeLevel
 import com.braid.android.data.protocol.PermissionKind
 import com.braid.android.data.protocol.PlanEntry
 import com.braid.android.data.protocol.PlanStatus
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionReplyMode
+import com.braid.android.data.protocol.StopReason
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.ToolOutput
 import com.braid.android.data.protocol.ToolStatus
+import com.braid.android.domain.ConversationDensity
+import com.braid.android.domain.ConversationRow
 import com.braid.android.domain.TranscriptItem
 import com.braid.android.domain.TranscriptState
+import com.braid.android.domain.buildConversationRows
+import com.braid.android.ui.components.ActivityGroupRow
+import com.braid.android.ui.components.CopyButton
 import com.braid.android.ui.components.MarkdownText
+import com.braid.android.ui.components.QuestionCard
 import com.braid.android.ui.components.TaskStatusDot
 import com.braid.android.ui.components.formatCompactTokens
 import com.braid.android.ui.components.formatDuration
 import com.braid.android.ui.components.taskStatusLabel
 import com.braid.android.ui.theme.BraidTheme
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -288,7 +290,7 @@ fun ConversationScreen(
             ComposerBar(
                 text = composerText,
                 onTextChange = { composerText = it },
-                supportsImages = supportsImages && !blockImage,
+                supportsImages = supportsImages && !blockImage && !loading,
                 blockImage = blockImage,
                 image = attachedImage,
                 controls = {
@@ -318,7 +320,7 @@ fun ConversationScreen(
                     )
                 },
                 onClearImage = { attachedImage = null },
-                isSending = isSending,
+                isSending = isSending || (loading && transcript.items.isEmpty()),
                 onSend = {
                     val blocks = buildList {
                         attachedImage?.let { add(it) }
@@ -419,7 +421,7 @@ fun ConversationScreen(
                                         onAnswer(taskId, item.requestId, answers, dismissed)
                                     }
                                     is TranscriptItem.TurnFooter -> TurnFooter(item)
-                                    is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item)
+                                    is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item, active)
                                     is TranscriptItem.ToolCallItem -> ToolCallCollapsibleCard(item)
                                     is TranscriptItem.FileChangeItem -> FileChangeCard(item) { onOpenDiff(item.path) }
                                     is TranscriptItem.PermissionCard -> InlinePermissionCard(
@@ -434,7 +436,7 @@ fun ConversationScreen(
                             }
                             when (row) {
                                 is ConversationRow.SingleItem -> render(row.item)
-                                is ConversationRow.ActivityGroup -> ActivityGroupRow(row.items, active, onOpenDiff, render)
+                                is ConversationRow.ActivityGroup -> ActivityGroupRow(row.items, active, onOpenDiff, details = render)
                             }
                         }
                         item(key = "bottom-anchor") { Spacer(Modifier.height(4.dp)) }
@@ -616,7 +618,7 @@ private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage, active: 
 }
 
 @Composable
-private fun ReasoningCollapsibleCard(item: TranscriptItem.ReasoningBlock) {
+private fun ReasoningCollapsibleCard(item: TranscriptItem.ReasoningBlock, active: Boolean) {
     val colors = BraidTheme.colors
     var expanded by remember { mutableStateOf(true) }
 
@@ -644,6 +646,8 @@ private fun ReasoningCollapsibleCard(item: TranscriptItem.ReasoningBlock) {
             Text(
                 text = if (item.done && item.durationMs != null) {
                     stringResource(R.string.conversation_thought_for, formatDuration(item.durationMs))
+                } else if (!active || item.done) {
+                    stringResource(R.string.step_think)
                 } else {
                     stringResource(R.string.conversation_thinking)
                 },
@@ -712,10 +716,10 @@ private fun ToolCallCollapsibleCard(item: TranscriptItem.ToolCallItem) {
             )
             Text(
                 text = when (item.status) {
-                    ToolStatus.Pending -> "pending"
-                    ToolStatus.InProgress -> "running"
-                    ToolStatus.Completed -> "completed"
-                    ToolStatus.Failed -> "failed"
+                    ToolStatus.Pending -> stringResource(R.string.step_pending)
+                    ToolStatus.InProgress -> stringResource(R.string.task_status_running)
+                    ToolStatus.Completed -> stringResource(R.string.step_completed)
+                    ToolStatus.Failed -> stringResource(R.string.task_status_failed)
                 },
                 color = statusColor,
                 fontSize = 11.sp,
@@ -1034,7 +1038,7 @@ private fun ComposerBar(
             if (supportsImages) {
                 IconButton(onClick = onAttachImageClick, enabled = !isSending) {
                     Icon(
-                        imageVector = Icons.Default.Image,
+                        imageVector = Icons.Default.Photo,
                         contentDescription = stringResource(R.string.conversation_attach_image),
                         tint = colors.textSecondary,
                     )

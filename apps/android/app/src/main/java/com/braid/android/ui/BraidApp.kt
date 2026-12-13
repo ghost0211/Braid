@@ -1,37 +1,27 @@
 package com.braid.android.ui
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -82,6 +72,7 @@ fun BraidApp(
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
+    val hydrated by viewModel.repository.hydratedTaskIds.collectAsStateWithLifecycle()
     val loading by viewModel.repository.loadingTaskIds.collectAsStateWithLifecycle()
     val questions by viewModel.repository.pendingQuestions.collectAsStateWithLifecycle()
     val inboxSize = com.braid.android.domain.inboxCount(pendingApprovals.size, questions.size)
@@ -184,13 +175,19 @@ fun BraidApp(
 
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val wide = maxWidth >= 720.dp
-            val selectedId = backStackEntry?.arguments?.getString("taskId")
+            val selectedTaskId = backStackEntry?.arguments?.getString("taskId")
             val taskRoute = currentRoute in setOf(Routes.TASKS, Routes.CONVERSATION, Routes.DIFF)
+            LaunchedEffect(currentRoute) {
+                if (currentRoute != null && currentRoute != Routes.CONVERSATION && currentRoute != Routes.DIFF) {
+                    viewModel.closeTask()
+                    if (currentRoute == Routes.APPROVALS) viewModel.refreshAll()
+                }
+            }
             val hits by viewModel.hits.collectAsStateWithLifecycle()
             val taskList: @Composable () -> Unit = {
                 TaskListScreen(
                     tasks = filteredTasks,
-                    selectedId = selectedId,
+                    selectedId = selectedTaskId,
                     wide = wide,
                     onPatch = viewModel::patchTask,
                     onDelete = { id ->
@@ -211,7 +208,7 @@ fun BraidApp(
                     onSearchQueryChange = viewModel::updateSearchQuery,
                     onRefresh = viewModel::refreshAll,
                     onOpenTask = { taskId ->
-                        if (taskId != selectedId || currentRoute == Routes.DIFF) {
+                        if (taskId != selectedTaskId || currentRoute == Routes.DIFF) {
                             navController.navigate(Routes.conversation(taskId)) {
                                 popUpTo(Routes.TASKS)
                                 launchSingleTop = true
@@ -390,7 +387,8 @@ fun BraidApp(
                         ) { entry ->
                             val taskId = entry.arguments?.getString("taskId").orEmpty()
                             val task = tasks.firstOrNull { it.id == taskId }
-                            val transcript = transcripts[taskId] ?: TranscriptState()
+                            val firstLoad = taskId !in hydrated && conversationError == null
+                            val transcript = if (firstLoad) TranscriptState() else transcripts[taskId] ?: TranscriptState()
                             val providerInfo = providers.firstOrNull { it.id == task?.provider }
                             val availableModels = task?.provider?.let { modelsCache[it] }.orEmpty()
 
@@ -402,21 +400,18 @@ fun BraidApp(
                                 task = task,
                                 transcript = transcript,
                                 wide = wide,
-                                onRefresh = viewModel::refreshAll,
+                                onRefresh = { viewModel.refreshConversation(taskId) },
                                 taskId = taskId,
                                 onAnswer = viewModel::respondQuestion,
                                 pendingPrompt = questions.any { it.taskId == taskId && it.mode == com.braid.android.data.protocol.QuestionReplyMode.PromptReply },
                                 density = preferences.density,
-                                loading = taskId in loading || (taskId !in transcripts && conversationError == null),
+                                loading = taskId in loading || firstLoad,
                                 availableModels = availableModels,
                                 supportsImages = providerInfo?.capabilities?.images ?: true,
                                 isSending = sendingTaskIds.contains(taskId),
                                 submittingApprovals = submittingApprovals,
                                 errorMessage = conversationError,
-                                onBack = {
-                                    viewModel.closeTask()
-                                    navController.popBackStack()
-                                },
+                                onBack = { navController.popBackStack() },
                                 onOpenDiff = { path ->
                                     viewModel.loadTaskDiff(taskId, path)
                                     navController.navigate(Routes.diff(taskId))

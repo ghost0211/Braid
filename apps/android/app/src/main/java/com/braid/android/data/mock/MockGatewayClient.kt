@@ -1,6 +1,5 @@
 package com.braid.android.data.mock
 
-import com.braid.android.data.protocol.*
 import com.braid.android.data.network.GatewayApiException
 import com.braid.android.data.network.GatewayClient
 import com.braid.android.data.network.GatewayStreamSignal
@@ -29,6 +28,7 @@ import com.braid.android.data.protocol.NoticeLevel
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.PermissionKind
 import com.braid.android.data.protocol.PermissionOption
 import com.braid.android.data.protocol.PlanEntry
@@ -36,6 +36,10 @@ import com.braid.android.data.protocol.PlanStatus
 import com.braid.android.data.protocol.ProviderCapabilities
 import com.braid.android.data.protocol.ProviderInfo
 import com.braid.android.data.protocol.ProviderStatus
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionItem
+import com.braid.android.data.protocol.QuestionOption
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptResponse
 import com.braid.android.data.protocol.StopReason
@@ -53,6 +57,7 @@ import com.braid.android.data.protocol.ToolStatus
 import com.braid.android.data.protocol.Workspace
 import com.braid.android.data.protocol.WorktreeInfo
 import com.braid.android.data.protocol.WsServerFrame
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,7 +71,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.UUID
 
 /**
  * Pure local in-memory mock gateway adhering strictly to `remote-gateway-v1`.

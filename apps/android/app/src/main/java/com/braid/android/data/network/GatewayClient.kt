@@ -1,6 +1,5 @@
 package com.braid.android.data.network
 
-import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.AdoptComparisonInput
 import com.braid.android.data.protocol.AdoptComparisonResult
 import com.braid.android.data.protocol.Comparison
@@ -19,7 +18,9 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptResponse
 import com.braid.android.data.protocol.TaskEventsPage

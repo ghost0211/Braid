@@ -194,6 +194,30 @@ class TranscriptReducerAndCatchUpTest {
     }
 
     @Test
+    fun wsBeforeFirstPageCannotSkipHistory() = runTest {
+        val ws = MutableSharedFlow<GatewayStreamSignal>(extraBufferCapacity = 8)
+        val client = object : GatewayClient by MockGatewayClient(backgroundScope) {
+            override fun eventStream(): Flow<GatewayStreamSignal> = ws
+            override fun connectStream() = Unit
+            override suspend fun getTaskEvents(taskId: String, afterSeq: Long, limit: Int): TaskEventsPage {
+                assertEquals(0L, afterSeq)
+                return TaskEventsPage(listOf(env(1, TaskEvent.MessageDelta("m", "prefix"))), 2, false)
+            }
+        }
+        val repo = GatewayRepository(InMemoryGatewayStorage(AppPreferences(mode = GatewayMode.MOCK)),
+            backgroundScope, mockClientFactory = { client })
+        repo.startIfReady()
+        testScheduler.runCurrent()
+        ws.emit(GatewayStreamSignal.Frame(WsServerFrame.TaskEvent(env(2, TaskEvent.MessageDone("m")))))
+        testScheduler.runCurrent()
+        assertEquals(2L, repo.transcripts.value["task-1"]?.lastSeq)
+        assertTrue(repo.hydratedTaskIds.value.isEmpty())
+        repo.catchUpTaskEvents("task-1")
+        assertTrue("task-1" in repo.hydratedTaskIds.value)
+        assertTrue((repo.transcripts.value.getValue("task-1").items.single() as TranscriptItem.AssistantMessage).done)
+    }
+
+    @Test
     fun terminalEventsCloseIncompleteItemsAndBackfillIsEquivalent() {
         val start = listOf(
             env(1, TaskEvent.MessageDelta("m", "first")),

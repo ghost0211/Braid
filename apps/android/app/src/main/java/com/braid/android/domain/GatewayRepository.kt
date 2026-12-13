@@ -1,6 +1,5 @@
 package com.braid.android.domain
 
-import com.braid.android.data.protocol.*
 import com.braid.android.data.mock.MockGatewayClient
 import com.braid.android.data.network.GatewayClient
 import com.braid.android.data.network.GatewayStreamSignal
@@ -20,8 +19,12 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.SearchHit
+import com.braid.android.data.protocol.TaskEvent
 import com.braid.android.data.protocol.TaskEventEnvelope
 import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
@@ -32,9 +35,9 @@ import com.braid.android.data.storage.GatewayMode
 import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.GatewayStorage
 import com.braid.android.data.storage.ThemePreference
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -127,6 +130,8 @@ class GatewayRepository(
     private val catchUpMutex = Mutex()
     private val _loading = MutableStateFlow<Set<String>>(emptySet())
     val loadingTaskIds = _loading.asStateFlow()
+    private val _hydrated = MutableStateFlow<Set<String>>(emptySet())
+    val hydratedTaskIds = _hydrated.asStateFlow()
     private val flights = mutableMapOf<String, Deferred<Unit>>()
     private val httpCursors = mutableMapOf<String, Long>()
 
@@ -142,6 +147,8 @@ class GatewayRepository(
     }
     private val bufferedEnvelopes = mutableMapOf<String, MutableList<TaskEventEnvelope>>()
     private var streamCollectorJob: Job? = null
+    @Volatile private var firstHello = true
+    @Volatile private var lastSyncNanos: Long? = null
 
     val currentClient: GatewayClient
         get() = if (_preferences.value.mode == GatewayMode.MOCK) mockClient else remoteClient
@@ -291,6 +298,7 @@ class GatewayRepository(
                 _workspaces.value = workspacesDeferred.await()
                 _providers.value = providersDeferred.await()
             }
+            lastSyncNanos = System.nanoTime()
             _lastError.value = null
             _activeTaskId.value?.let { taskId ->
                 catchUpTaskEvents(taskId)
@@ -354,6 +362,7 @@ class GatewayRepository(
                     map + (taskId to TranscriptReducer.merge(prev, fetched + buffer))
                 }
                 httpCursors[taskId] = cursor
+                _hydrated.update { it + taskId }
                 bufferedEnvelopes.remove(taskId)
             }
         } catch (e: UnauthorizedException) {
@@ -390,6 +399,7 @@ class GatewayRepository(
         _pendingApprovals.update { list -> list.filterNot { it.taskId == id } }
         catchUpMutex.withLock {
             httpCursors.remove(id)
+            _hydrated.update { it - id }
             _transcripts.update { it - id }
         }
     }
@@ -457,6 +467,8 @@ class GatewayRepository(
         currentClient.search(query, workspaceId)
 
     private fun activateCurrentClient() {
+        firstHello = true
+        lastSyncNanos = null
         streamCollectorJob?.cancel()
         val client = currentClient
         _connectionState.value = if (client.isMock) ConnectionState.Mock else ConnectionState.Connecting
@@ -516,8 +528,15 @@ class GatewayRepository(
                 } else {
                     ConnectionState.Connected(frame.hostName)
                 }
-                // Reconnect / initial handshake triggers full snapshot + afterSeq catch-up (§5.3)
-                scope.launch { runCatching { syncAll() } }
+                // A fast HTTP startup snapshot can finish before the first WS handshake.
+                // Every subsequent Hello still resyncs, even after a short disconnection.
+                val fresh = firstHello && lastSyncNanos?.let { System.nanoTime() - it < 1_000_000_000L } == true
+                firstHello = false
+                scope.launch {
+                    runCatching {
+                        if (fresh) _activeTaskId.value?.let { catchUpTaskEvents(it) } else syncAll()
+                    }
+                }
             }
 
             is WsServerFrame.TaskEvent -> {
@@ -568,6 +587,9 @@ class GatewayRepository(
 
             is WsServerFrame.Notification -> {
                 _notifications.tryEmit(frame.notification)
+                if (frame.notification.kind in setOf("question", "approval")) {
+                    scope.launch { runCatching { refreshQuestions() } }
+                }
                 if (frame.notification.kind == "approval") {
                     scope.launch {
                         runCatching {
@@ -611,7 +633,14 @@ class GatewayRepository(
     }
 
     private suspend fun clearInMemoryCache() {
-        catchUpMutex.withLock { httpCursors.clear() }
+        synchronized(flights) {
+            flights.values.toList().forEach { it.cancel() }
+            flights.clear()
+        }
+        catchUpMutex.withLock {
+            httpCursors.clear()
+            _hydrated.value = emptySet()
+        }
         _tasks.value = emptyList()
         _workspaces.value = emptyList()
         _providers.value = emptyList()

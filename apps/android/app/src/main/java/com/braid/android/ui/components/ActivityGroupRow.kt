@@ -15,8 +15,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.braid.android.R
-import com.braid.android.domain.*
+import com.braid.android.domain.ActivityKind
+import com.braid.android.domain.TranscriptItem
 import com.braid.android.domain.TranscriptItem.*
+import com.braid.android.domain.activityKind
+import com.braid.android.domain.summarizeActivityGroup
 import com.braid.android.ui.theme.BraidTheme
 
 private fun label(kind: ActivityKind) = when (kind) {
@@ -34,6 +37,7 @@ fun ActivityGroupRow(
     steps: List<TranscriptItem>,
     active: Boolean,
     onFile: (String) -> Unit,
+    child: Boolean = false,
     details: @Composable (TranscriptItem) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -49,11 +53,15 @@ fun ActivityGroupRow(
         val kind = stringResource(label(activityKind(current)))
         val target = when (current) {
             is ReasoningBlock -> when {
-                running -> stringResource(R.string.conversation_thinking)
+                running -> stringResource(R.string.step_ellipsis)
                 current.durationMs != null -> stringResource(R.string.conversation_thought_for, formatDuration(current.durationMs))
                 else -> kind
             }
-            is ToolCallItem -> "$kind · ${current.title}"
+            is ToolCallItem -> when {
+                !running -> "$kind · ${current.title}"
+                activityKind(current) == ActivityKind.COMMAND -> stringResource(R.string.step_execute, current.title)
+                else -> stringResource(R.string.step_active, "$kind · ${current.title}")
+            }
             is FileChangeItem -> "$kind · ${current.path}"
             is PermissionCard -> (if (current.byPolicy) stringResource(R.string.conversation_resolved_by_policy) else kind) + " · " + current.title
             else -> kind
@@ -77,9 +85,9 @@ fun ActivityGroupRow(
             Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = colors.textSecondary)
         }
         if (expanded) Column(Modifier.padding(start = 14.dp)) {
-            if (steps.size == 1) details(current)
+            if (child) details(current)
             else for (step in steps) key(step.stableKey) {
-                ActivityGroupRow(listOf(step), active, onFile, details)
+                ActivityGroupRow(listOf(step), active, onFile, child = true, details = details)
             }
         }
     }

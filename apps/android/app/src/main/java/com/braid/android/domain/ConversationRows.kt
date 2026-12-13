@@ -73,8 +73,8 @@ fun summarizeActivityGroup(items: List<TranscriptItem>) = ActivitySummary(
     items.groupingBy(::activityKind).eachCount(),
 )
 
-private val optionLine = Regex("""^\s*[-*+]\s*\[\d+]\s*(.+)$""")
-private val decoration = Regex("""(?i)[(（](recommended|推荐)[)）]|^\s*\d+[.)、]\s*|[*_`]""")
+private val optionLine = Regex("""^\s*(?:[-*•+]\s*)?\[\d+]\s*(.+)$""")
+private val decoration = Regex("""(?i)[(（](recommended|推荐)[)）]|^\s*(?:Q?\d+[.)、]|[-*•])\s*|[*_`]""")
 private fun normalize(s: String) = s.replace(decoration, "").trim().lowercase().replace(Regex("\\s+"), " ")
 
 /** Only strip a matching tail. Preserve unrelated numbered examples and subsequent prose. */

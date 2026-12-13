@@ -1,6 +1,5 @@
 package com.braid.android.domain
 
-import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.ContentBlock
 import com.braid.android.data.protocol.FileChangeKind
 import com.braid.android.data.protocol.FileLocation
@@ -9,6 +8,9 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.NoticeLevel
 import com.braid.android.data.protocol.PermissionOption
 import com.braid.android.data.protocol.PlanEntry
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.QuestionItem
+import com.braid.android.data.protocol.QuestionReplyMode
 import com.braid.android.data.protocol.StopReason
 import com.braid.android.data.protocol.TaskEvent
 import com.braid.android.data.protocol.TaskEventEnvelope
@@ -166,7 +168,7 @@ data class TranscriptState(
     val messageIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
     val reasoningIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
     val toolIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
-    val permissionIndexById: PersistentMap<Pair<String?, String>, Int> = persistentHashMapOf(),
+    val permissionIndexById: PersistentMap<String, Int> = persistentHashMapOf(),
 
     val lastSeq: Long = 0L,
     val items: PersistentList<TranscriptItem> = persistentListOf(),
@@ -197,7 +199,7 @@ object TranscriptReducer {
         val fresh = incoming.filter { it.seq !in current.envelopesBySeq }.distinctBy { it.seq }
         if (fresh.isEmpty()) return current
         if (fresh.any { it.seq <= current.lastSeq }) return reduce(current.envelopesBySeq.values + fresh)
-        val ordered = if (fresh.indices.drop(1).all { fresh[it-1].seq < fresh[it].seq }) fresh else fresh.sortedBy { it.seq }
+        val ordered = if ((1 until fresh.size).all { fresh[it - 1].seq < fresh[it].seq }) fresh else fresh.sortedBy { it.seq }
         return append(current, ordered)
     }
 
@@ -212,6 +214,8 @@ object TranscriptReducer {
         val history = current.envelopesBySeq.builder()
         val items = current.items.builder()
         val unfinished = current.unfinished.builder()
+        // Buffer chunks per changed row so replaying one long answer copies its prefix once.
+        val chunks = mutableMapOf<Int, StringBuilder>()
         var pendingPerms = current.pendingPermissions
         var activeTurn = current.activeTurn
         val messageIndexById = current.messageIndexById.builder()
@@ -241,7 +245,6 @@ object TranscriptReducer {
                     is TranscriptItem.AssistantMessage -> item.copy(done = true)
                     is TranscriptItem.ReasoningBlock -> item.copy(done = true)
                     is TranscriptItem.ToolCallItem -> item.copy(status = if (success) ToolStatus.Completed else ToolStatus.Failed)
-                    else -> continue
                 }
                 unfinished.remove(i)
             }
@@ -284,7 +287,7 @@ object TranscriptReducer {
                     val idx = messageIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.AssistantMessage
-                        items[idx] = existing.copy(text = existing.text + ev.text)
+                        chunks.getOrPut(idx) { StringBuilder(existing.text) }.append(ev.text)
                     } else {
                         unfinished.add(items.size)
                         messageIndexById[turn to ev.itemId] = items.size
@@ -312,7 +315,7 @@ object TranscriptReducer {
                     val idx = reasoningIndexById[turn to ev.itemId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.ReasoningBlock
-                        items[idx] = existing.copy(text = existing.text + ev.text)
+                        chunks.getOrPut(idx) { StringBuilder(existing.text) }.append(ev.text)
                     } else {
                         unfinished.add(items.size)
                         reasoningIndexById[turn to ev.itemId] = items.size
@@ -342,7 +345,7 @@ object TranscriptReducer {
                     unfinished.add(idx ?: items.size)
                     val preview = ev.input?.toString()
                     val newItem = TranscriptItem.ToolCallItem(
-                            turnId = turn,
+                        turnId = turn,
                         itemId = ev.itemId,
                         firstSeq = env.seq,
                         kind = ev.kind,
@@ -429,7 +432,7 @@ object TranscriptReducer {
                     if (card.isPending) items[index] = card.copy(resolvedAnswers = ev.answers, dismissed = ev.dismissed)
                 }
                 is TaskEvent.PermissionRequested -> {
-                    val idx = permissionIndexById[null to ev.requestId]
+                    val idx = permissionIndexById[ev.requestId]
                     val card = TranscriptItem.PermissionCard(
                         requestId = ev.requestId,
                         firstSeq = env.seq,
@@ -445,14 +448,14 @@ object TranscriptReducer {
                     if (idx != null) {
                         items[idx] = card
                     } else {
-                        permissionIndexById[null to ev.requestId] = items.size
+                        permissionIndexById[ev.requestId] = items.size
                         items += card
                     }
                 }
 
                 is TaskEvent.PermissionResolved -> {
                     pendingPerms = pendingPerms.filterNot { it.requestId == ev.requestId }
-                    val idx = permissionIndexById[null to ev.requestId]
+                    val idx = permissionIndexById[ev.requestId]
                     if (idx != null) {
                         val existing = items[idx] as TranscriptItem.PermissionCard
                         items[idx] = existing.copy(
@@ -504,6 +507,13 @@ object TranscriptReducer {
             }
         }
 
+        for ((index, text) in chunks) {
+            items[index] = when (val item = items[index]) {
+                is TranscriptItem.AssistantMessage -> item.copy(text = text.toString())
+                is TranscriptItem.ReasoningBlock -> item.copy(text = text.toString())
+                else -> error("Unexpected text row")
+            }
+        }
         return TranscriptState(
             envelopesBySeq = history.build(),
             lastSeq = batch.lastOrNull()?.seq ?: current.lastSeq,

@@ -1,15 +1,5 @@
 package com.braid.android.ui.components
 
-import androidx.compose.runtime.*
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.platform.LocalClipboardManager
-import com.braid.android.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -19,24 +9,34 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.braid.android.R
 import com.braid.android.ui.theme.BraidColors
 import com.braid.android.ui.theme.BraidTheme
+import kotlinx.coroutines.launch
 
 internal sealed interface MarkdownBlock {
     data class Paragraph(val text: String) : MarkdownBlock
@@ -368,7 +368,8 @@ private val markdownLink = Regex("""\[([^\]]+)]\(([^\s)]+)\)""")
 
 @Composable
 fun CopyButton(text: String) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -376,7 +377,12 @@ fun CopyButton(text: String) {
             copied = false
         }
     }
-    TextButton(onClick = { clipboard.setText(AnnotatedString(text)); copied = true }) {
+    TextButton(onClick = {
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(android.content.ClipData.newPlainText(null, text)))
+            copied = true
+        }
+    }) {
         Text(stringResource(if (copied) R.string.copy_done else R.string.copy_text), fontSize = 12.sp)
     }
 }

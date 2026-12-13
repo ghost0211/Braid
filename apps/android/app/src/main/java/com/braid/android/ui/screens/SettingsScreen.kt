@@ -1,6 +1,5 @@
 package com.braid.android.ui.screens
 
-import com.braid.android.domain.ConversationDensity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +49,7 @@ import com.braid.android.data.storage.GatewayMode
 import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.ThemePreference
 import com.braid.android.domain.ConnectionState
+import com.braid.android.domain.ConversationDensity
 import com.braid.android.ui.DiagnosticsUiState
 import com.braid.android.ui.components.ConnectionStatusPill
 import com.braid.android.ui.theme.BraidTheme

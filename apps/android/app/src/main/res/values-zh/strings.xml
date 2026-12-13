@@ -196,4 +196,11 @@
     <string name="scratch_label">自由会话</string>
     <string name="ssh_host">SSH</string>
     <string name="search_hits">全文检索结果</string>
+    <string name="step_pending">等待中</string>
+    <string name="step_completed">已完成</string>
+    <string name="step_execute">正在执行命令 · %1$s</string>
+    <string name="step_active">进行中 · %1$s</string>
+    <string name="step_ellipsis">正在思考…</string>
+    <string name="task_remote_name">SSH · %1$s</string>
+    <string name="question_answered">已作答</string>
 </resources>

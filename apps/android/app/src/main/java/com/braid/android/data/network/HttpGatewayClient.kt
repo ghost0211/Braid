@@ -1,6 +1,5 @@
 package com.braid.android.data.network
 
-import com.braid.android.data.protocol.*
 import com.braid.android.data.protocol.AdoptComparisonInput
 import com.braid.android.data.protocol.AdoptComparisonResult
 import com.braid.android.data.protocol.ApiErrorBody
@@ -22,8 +21,11 @@ import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PairExchangeRequest
 import com.braid.android.data.protocol.PairExchangeResponse
 import com.braid.android.data.protocol.PendingApproval
+import com.braid.android.data.protocol.PendingQuestion
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
 import com.braid.android.data.protocol.RespondApprovalRequest
+import com.braid.android.data.protocol.RespondQuestionRequest
 import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.SendPromptRequest
 import com.braid.android.data.protocol.SendPromptResponse
@@ -36,6 +38,10 @@ import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.Workspace
+import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -48,10 +54,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
 
 /**
  * OkHttp 4 implementation of the `remote-gateway-v1` REST + WebSocket contract.

@@ -1,8 +1,6 @@
 package com.braid.android.ui
 
-import com.braid.android.data.protocol.*
 import androidx.lifecycle.ViewModel
-import kotlinx.coroutines.isActive
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.braid.android.data.network.PairingUriParser
@@ -19,6 +17,9 @@ import com.braid.android.data.protocol.MeResponse
 import com.braid.android.data.protocol.ModelInfo
 import com.braid.android.data.protocol.PendingApproval
 import com.braid.android.data.protocol.ProviderInfo
+import com.braid.android.data.protocol.QuestionAnswer
+import com.braid.android.data.protocol.SearchHit
+import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.Workspace
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class TaskFilterTab {
@@ -441,6 +443,14 @@ class BraidViewModel(
                         _providerModelsCache.update { it + (task.provider to models) }
                     }
             }
+        }
+    }
+
+    fun refreshConversation(taskId: String) {
+        viewModelScope.launch {
+            _conversationError.value = null
+            runCatching { repository.catchUpTaskEvents(taskId) }
+                .onFailure { _conversationError.value = it.message }
         }
     }
 

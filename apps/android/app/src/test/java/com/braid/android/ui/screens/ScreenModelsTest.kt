@@ -12,7 +12,7 @@ class ScreenModelsTest {
         assertFalse(providerMatchesHost("ssh:ab:codex", "a"))
         assertFalse(providerMatchesHost("agy", "a"))
         assertNull(sshLabel("ssh://01M97EB0C39YBN3GB0MGPJND1H/repo"))
-        assertEquals("SSH · lab", sshLabel("ssh://user@lab:22/path"))
+        assertEquals("lab", sshLabel("ssh://user@lab:22/path"))
     }
 
     @Test

@@ -196,4 +196,11 @@
     <string name="scratch_label">Scratch</string>
     <string name="ssh_host">SSH</string>
     <string name="search_hits">Full-text matches</string>
+    <string name="step_pending">Pending</string>
+    <string name="step_completed">Completed</string>
+    <string name="step_execute">Running command · %1$s</string>
+    <string name="step_active">Running · %1$s</string>
+    <string name="step_ellipsis">Thinking…</string>
+    <string name="task_remote_name">SSH · %1$s</string>
+    <string name="question_answered">Answered</string>
 </resources>

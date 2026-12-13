@@ -1,8 +1,8 @@
 package com.braid.android.data.storage
 
-import com.braid.android.domain.ConversationDensity
 import android.content.Context
 import android.content.SharedPreferences
+import com.braid.android.domain.ConversationDensity
 
 enum class GatewayMode {
     REMOTE,
