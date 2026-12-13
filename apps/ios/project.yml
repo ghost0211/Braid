@@ -1,0 +1,71 @@
+name: Braid
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: zh-Hans
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  Braid:
+    type: application
+    platform: iOS
+    sources: [Braid]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.braid.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Braid/Info.plist
+      properties:
+        CFBundleDisplayName: Braid
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleURLTypes:
+          - CFBundleURLName: com.braid.ios.pair
+            CFBundleURLSchemes: [braid]
+        NSLocalNetworkUsageDescription: 连接你配对的 Braid 桌面网关，同步任务和会话。
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  BraidTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Braid
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.braid.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+  BraidUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Braid
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.braid.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Braid:
+    build:
+      targets:
+        Braid: all
+    test:
+      targets: [BraidTests, BraidUITests]
