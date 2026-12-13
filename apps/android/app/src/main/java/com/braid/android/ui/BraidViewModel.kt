@@ -26,6 +26,8 @@ import com.braid.android.data.protocol.Workspace
 import com.braid.android.data.storage.AppPreferences
 import com.braid.android.data.storage.GatewaySessionConfig
 import com.braid.android.data.storage.ThemePreference
+import com.braid.android.domain.SessionRecovery
+import com.braid.android.domain.sessionRecovery
 import com.braid.android.domain.ConnectionState
 import com.braid.android.domain.GatewayRepository
 import com.braid.android.domain.TranscriptState
@@ -125,10 +127,11 @@ class BraidViewModel(
                     TaskFilterTab.ALL -> true
                     TaskFilterTab.RUNNING -> task.status == TaskStatus.Running || task.status == TaskStatus.Starting
                     TaskFilterTab.APPROVAL -> task.status == TaskStatus.AwaitingApproval
-                    TaskFilterTab.IDLE -> task.status == TaskStatus.Idle
+                    TaskFilterTab.IDLE -> task.status == TaskStatus.Idle ||
+                        task.sessionRecovery() == SessionRecovery.AUTO_RESUME
                     TaskFilterTab.FAILED -> task.status == TaskStatus.Failed ||
                         task.status == TaskStatus.Cancelled ||
-                        task.status == TaskStatus.Disconnected
+                        task.sessionRecovery() == SessionRecovery.RECONNECT
                 }
             }
             .filter { task ->

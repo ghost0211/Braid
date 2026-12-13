@@ -53,6 +53,8 @@ import com.braid.android.data.protocol.SearchHit
 import com.braid.android.data.protocol.TaskPatch
 import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.Workspace
+import com.braid.android.domain.SessionRecovery
+import com.braid.android.domain.sessionRecovery
 import com.braid.android.domain.ConnectionState
 import com.braid.android.ui.TaskFilterTab
 import com.braid.android.ui.components.ConnectionStatusPill
@@ -373,7 +375,7 @@ private fun TaskCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             TaskActions(task, onPatch, onDelete)
-            TaskStatusDot(status = task.status)
+            TaskStatusDot(status = task.status, sleeping = task.sessionRecovery() == SessionRecovery.AUTO_RESUME)
             Text(
                 text = (if (task.pinned) "★ " else "") + task.title,
                 color = colors.textPrimary,

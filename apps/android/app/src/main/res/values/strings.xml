@@ -59,7 +59,7 @@
     <string name="task_status_running">Running</string>
     <string name="task_status_awaiting_approval">Awaiting Approval</string>
     <string name="task_status_failed">Failed</string>
-    <string name="task_status_cancelled">Cancelled</string>
+    <string name="task_status_cancelled">Stopped</string>
     <string name="task_status_disconnected">Disconnected</string>
 
     <!-- New Task -->
@@ -205,4 +205,7 @@
     <string name="step_ellipsis">Thinking…</string>
     <string name="task_remote_name">SSH · %1$s</string>
     <string name="question_answered">Answered</string>
+    <string name="task_status_sleeping">Sleeping</string>
+    <string name="conversation_reconnect">Reconnect</string>
+    <string name="conversation_resume_hint">Send to resume…</string>
 </resources>

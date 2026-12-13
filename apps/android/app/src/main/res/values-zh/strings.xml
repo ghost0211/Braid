@@ -59,7 +59,7 @@
     <string name="task_status_running">运行中</string>
     <string name="task_status_awaiting_approval">待审批</string>
     <string name="task_status_failed">失败</string>
-    <string name="task_status_cancelled">已取消</string>
+    <string name="task_status_cancelled">已停止</string>
     <string name="task_status_disconnected">已断开</string>
 
     <!-- 新建任务 -->
@@ -205,4 +205,7 @@
     <string name="step_ellipsis">正在思考…</string>
     <string name="task_remote_name">SSH · %1$s</string>
     <string name="question_answered">已作答</string>
+    <string name="task_status_sleeping">已休眠</string>
+    <string name="conversation_reconnect">重新连接</string>
+    <string name="conversation_resume_hint">发送消息即可恢复…</string>
 </resources>

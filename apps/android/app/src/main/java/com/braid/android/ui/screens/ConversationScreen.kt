@@ -107,6 +107,8 @@ import com.braid.android.data.protocol.TaskRecord
 import com.braid.android.data.protocol.TaskStatus
 import com.braid.android.data.protocol.ToolOutput
 import com.braid.android.data.protocol.ToolStatus
+import com.braid.android.domain.SessionRecovery
+import com.braid.android.domain.sessionRecovery
 import com.braid.android.domain.ConversationDensity
 import com.braid.android.domain.ConversationRow
 import com.braid.android.domain.TranscriptItem
@@ -170,6 +172,8 @@ fun ConversationScreen(
         }
     }
 
+    val recovery = task?.sessionRecovery(transcript) ?: SessionRecovery.NONE
+    val sleeping = recovery == SessionRecovery.AUTO_RESUME
     val active = task?.status in setOf(TaskStatus.Running, TaskStatus.Starting, TaskStatus.AwaitingApproval)
     val rows = remember(transcript.items, density) { buildConversationRows(transcript.items, density) }
     val blockImage = pendingPrompt || transcript.items.any {
@@ -236,10 +240,10 @@ fun ConversationScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                TaskStatusDot(status = task.status)
+                                TaskStatusDot(status = task.status, sleeping = sleeping)
                                 Text(
                                     text = buildString {
-                                        append(taskStatusLabel(task.status))
+                                        append(if (sleeping) stringResource(R.string.task_status_sleeping) else taskStatusLabel(task.status))
                                         val m = transcript.currentModel ?: task.model
                                         if (!m.isNullOrBlank()) append(" · $m")
                                     },
@@ -289,6 +293,7 @@ fun ConversationScreen(
         bottomBar = {
             ComposerBar(
                 text = composerText,
+                sleeping = sleeping,
                 onTextChange = { composerText = it },
                 supportsImages = supportsImages && !blockImage && !loading,
                 blockImage = blockImage,
@@ -302,14 +307,16 @@ fun ConversationScreen(
                             modifier = Modifier.weight(1f, fill = false),
                             label = { Text(label + (task?.effort?.let { " · $it" } ?: ""), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
-                        when (task?.status) {
-                            TaskStatus.Running, TaskStatus.Starting ->
+                        when {
+                            task?.status == TaskStatus.Running || task?.status == TaskStatus.Starting ->
                                 Button(onCancel, colors = ButtonDefaults.buttonColors(containerColor = colors.statusError)) {
                                     Icon(Icons.Default.Stop, null, Modifier.size(16.dp))
                                     Text(stringResource(R.string.conversation_cancel))
                                 }
-                            TaskStatus.Failed, TaskStatus.Cancelled, TaskStatus.Disconnected ->
-                                OutlinedButton(onRetry) { Text(stringResource(R.string.conversation_retry)) }
+                            recovery == SessionRecovery.RECONNECT && !loading ->
+                                OutlinedButton(onRetry, enabled = !isSending) { Text(stringResource(R.string.conversation_reconnect)) }
+                            recovery == SessionRecovery.RETRY ->
+                                OutlinedButton(onRetry, enabled = !isSending) { Text(stringResource(R.string.conversation_retry)) }
                             else -> Unit
                         }
                     }
@@ -986,6 +993,7 @@ private fun CodeScrollBox(text: String) {
 
 @Composable
 private fun ComposerBar(
+    sleeping: Boolean,
     text: String,
     onTextChange: (String) -> Unit,
     supportsImages: Boolean,
@@ -1048,7 +1056,7 @@ private fun ComposerBar(
             OutlinedTextField(
                 value = text,
                 onValueChange = onTextChange,
-                placeholder = { Text(stringResource(R.string.conversation_composer_hint), fontSize = 14.sp) },
+                placeholder = { Text(stringResource(if (sleeping) R.string.conversation_resume_hint else R.string.conversation_composer_hint), fontSize = 14.sp) },
                 maxLines = 4,
                 modifier = Modifier.weight(1f),
             )
