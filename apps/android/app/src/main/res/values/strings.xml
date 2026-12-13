@@ -153,4 +153,11 @@
     <string name="keepalive_notification_text">Listening for live events from %1$s</string>
     <string name="keepalive_notification_reconnecting">Reconnecting to %1$s…</string>
     <string name="keepalive_notification_stop">Disconnect</string>
+    <string name="turn_end">Completed</string>
+    <string name="turn_cancel">Cancelled</string>
+    <string name="turn_limit">Token limit reached</string>
+    <string name="turn_refused">Refused</string>
+    <string name="turn_error">Failed</string>
+    <string name="turn_time">%1$s · %2$.1fs</string>
+    <string name="turn_usage"> · %1$d → %2$d tokens</string>
 </resources>

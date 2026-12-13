@@ -77,6 +77,7 @@ fun BraidApp(
     val workspaces by viewModel.workspaces.collectAsStateWithLifecycle()
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val pendingApprovals by viewModel.pendingApprovals.collectAsStateWithLifecycle()
+    val loading by viewModel.repository.loadingTaskIds.collectAsStateWithLifecycle()
     val transcripts by viewModel.transcripts.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -123,7 +124,6 @@ fun BraidApp(
             if (initialOpenApprovals) {
                 navController.navigate(Routes.APPROVALS) { launchSingleTop = true }
             } else if (!initialTaskId.isNullOrBlank()) {
-                viewModel.openTask(initialTaskId)
                 navController.navigate(Routes.conversation(initialTaskId)) { launchSingleTop = true }
             }
         }
@@ -169,7 +169,6 @@ fun BraidApp(
                         promptText = prompt,
                     ) { created ->
                         showNewTaskSheet = false
-                        viewModel.openTask(created.id)
                         navController.navigate(Routes.conversation(created.id))
                     }
                 },
@@ -280,7 +279,6 @@ fun BraidApp(
                             onSearchQueryChange = viewModel::updateSearchQuery,
                             onRefresh = viewModel::refreshAll,
                             onOpenTask = { taskId ->
-                                viewModel.openTask(taskId)
                                 navController.navigate(Routes.conversation(taskId))
                             },
                             onNewTaskClick = { showNewTaskSheet = true },
@@ -296,7 +294,6 @@ fun BraidApp(
                             submittingIds = submittingApprovals,
                             onRespond = viewModel::respondApproval,
                             onOpenTask = { taskId ->
-                                viewModel.openTask(taskId)
                                 navController.navigate(Routes.conversation(taskId))
                             },
                             onRefresh = viewModel::refreshAll,
@@ -347,14 +344,13 @@ fun BraidApp(
                         val availableModels = task?.provider?.let { modelsCache[it] }.orEmpty()
 
                         LaunchedEffect(taskId) {
-                            if (taskId.isNotBlank()) {
-                                viewModel.openTask(taskId)
-                            }
+                            if (taskId.isNotBlank()) viewModel.openTask(taskId)
                         }
 
                         ConversationScreen(
                             task = task,
                             transcript = transcript,
+                            loading = taskId in loading || (taskId !in transcripts && conversationError == null),
                             availableModels = availableModels,
                             supportsImages = providerInfo?.capabilities?.images ?: true,
                             isSending = sendingTaskIds.contains(taskId),

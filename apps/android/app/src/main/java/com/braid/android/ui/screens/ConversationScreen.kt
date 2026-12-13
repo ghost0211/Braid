@@ -1,5 +1,6 @@
 package com.braid.android.ui.screens
 
+import com.braid.android.data.protocol.StopReason
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -116,6 +117,7 @@ import java.io.ByteArrayOutputStream
 fun ConversationScreen(
     task: TaskRecord?,
     transcript: TranscriptState,
+    loading: Boolean,
     availableModels: List<ModelInfo>,
     supportsImages: Boolean,
     isSending: Boolean,
@@ -401,7 +403,7 @@ fun ConversationScreen(
                             .padding(32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
+                        if (loading) CircularProgressIndicator() else Text(
                             text = stringResource(R.string.conversation_empty),
                             color = colors.textSecondary,
                             fontSize = 14.sp,
@@ -417,7 +419,8 @@ fun ConversationScreen(
                         items(transcript.items, key = { it.stableKey }) { item ->
                             when (item) {
                                 is TranscriptItem.UserTurn -> UserTurnBubble(item)
-                                is TranscriptItem.AssistantMessage -> AssistantMessageCard(item)
+                                is TranscriptItem.AssistantMessage -> AssistantMessageCard(item, task?.status in setOf(TaskStatus.Running, TaskStatus.Starting, TaskStatus.AwaitingApproval))
+                                is TranscriptItem.TurnFooter -> TurnFooter(item)
                                 is TranscriptItem.ReasoningBlock -> ReasoningCollapsibleCard(item)
                                 is TranscriptItem.ToolCallItem -> ToolCallCollapsibleCard(item)
                                 is TranscriptItem.FileChangeItem -> FileChangeCard(item, onOpenDiff)
@@ -574,7 +577,7 @@ private fun UserTurnBubble(item: TranscriptItem.UserTurn) {
 }
 
 @Composable
-private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage) {
+private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage, active: Boolean) {
     val colors = BraidTheme.colors
     Column(
         modifier = Modifier
@@ -583,7 +586,7 @@ private fun AssistantMessageCard(item: TranscriptItem.AssistantMessage) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         MarkdownText(markdown = item.text)
-        if (!item.done) {
+        if (active && !item.done) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1187,3 +1190,19 @@ private suspend fun encodeImageAttachment(context: Context, uri: Uri): ContentBl
             ContentBlock.Image(mimeType = "image/jpeg", dataBase64 = b64)
         }.getOrNull()
     }
+
+@Composable
+private fun TurnFooter(item: TranscriptItem.TurnFooter) {
+    val reason = when (item.stopReason) {
+        StopReason.EndTurn -> R.string.turn_end
+        StopReason.Cancelled -> R.string.turn_cancel
+        StopReason.MaxTokens -> R.string.turn_limit
+        StopReason.Refusal -> R.string.turn_refused
+        StopReason.Error -> R.string.turn_error
+    }
+    Text(
+        stringResource(R.string.turn_time, stringResource(reason), item.durationMs / 1000.0) +
+            (item.usage?.let { stringResource(R.string.turn_usage, it.input, it.output) } ?: ""),
+        color = BraidTheme.colors.textSecondary, fontSize = 12.sp,
+    )
+}

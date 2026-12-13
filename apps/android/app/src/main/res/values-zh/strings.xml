@@ -153,4 +153,11 @@
     <string name="keepalive_notification_text">正在实时监听 %1$s 的会话与审批</string>
     <string name="keepalive_notification_reconnecting">正在重连 %1$s…</string>
     <string name="keepalive_notification_stop">断开</string>
+    <string name="turn_end">本轮完成</string>
+    <string name="turn_cancel">已取消</string>
+    <string name="turn_limit">已截断</string>
+    <string name="turn_refused">已拒绝</string>
+    <string name="turn_error">本轮失败</string>
+    <string name="turn_time">%1$s · %2$.1f 秒</string>
+    <string name="turn_usage"> · %1$d → %2$d tokens</string>
 </resources>
