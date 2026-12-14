@@ -258,6 +258,113 @@ pub(crate) struct ResolvedTaskPath {
     pub relative_posix: String,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static ARTIFACT_TEST_HOME: PathBuf;
+}
+
+/// Local preview/open only. Mutations and diffs must always use resolve_task_path.
+pub(crate) async fn resolve_readonly_task_or_artifact_path(
+    cwd: &Path,
+    raw: &str,
+) -> Result<PathBuf> {
+    let denied = match resolve_task_path(cwd, raw).await {
+        Ok(path) => return Ok(path.absolute),
+        Err(err) => err,
+    };
+    if !Path::new(raw).is_absolute()
+        || raw.contains('\0')
+        || raw.split(['/', '\\']).any(|s| s == ".." || s == ".")
+    {
+        return Err(denied);
+    }
+    #[cfg(test)]
+    let home = ARTIFACT_TEST_HOME
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(std::env::home_dir);
+    #[cfg(not(test))]
+    let home = std::env::home_dir();
+    if let Some(home) = home
+        && let Some(path) = checked_artifact(&home, Path::new(raw)).await
+    {
+        return Ok(path);
+    }
+    Err(denied)
+}
+
+async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {
+    let root = [".gemini/antigravity-cli/brain", ".claude/plans"]
+        .into_iter()
+        .map(|dir| home.join(dir))
+        .find(|dir| path_starts_with(candidate, dir))?;
+    let candidate = strip_windows_verbatim(candidate.to_owned());
+    let tail = strip_root_components(&candidate, &root).ok()?;
+    if tail.is_empty()
+        || tail.iter().any(|part| {
+            let name = part.to_ascii_lowercase();
+            name.starts_with('.')
+                || name.ends_with([' ', '.'])
+                || name.contains([':', '\\'])
+                || [
+                    "auth",
+                    "token",
+                    "cred",
+                    "secret",
+                    "key",
+                    "password",
+                    "passwd",
+                    "cookie",
+                    "id_rsa",
+                    "id_ed25519",
+                    ".pem",
+                    ".env",
+                ]
+                .iter()
+                .any(|pattern| name.contains(pattern))
+        })
+        || !matches!(
+            candidate
+                .extension()?
+                .to_str()?
+                .to_ascii_lowercase()
+                .as_str(),
+            "md" | "txt" | "json" | "png" | "jpg" | "jpeg" | "webp" | "svg"
+        )
+    {
+        return None;
+    }
+
+    // Reject links even in the configured roots. Check real names again to
+    // prevent short-name aliases from bypassing hidden/credential checks.
+    let mut expected = tokio::fs::canonicalize(home).await.ok()?;
+    for component in root
+        .strip_prefix(home)
+        .ok()?
+        .iter()
+        .chain(tail.iter().map(std::ffi::OsStr::new))
+    {
+        expected.push(component);
+        let metadata = tokio::fs::symlink_metadata(&expected).await.ok()?;
+        if metadata.is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT
+            if metadata.file_attributes() & 0x402 != 0 {
+                return None;
+            }
+        }
+    }
+    let real = tokio::fs::canonicalize(&candidate).await.ok()?;
+    if !paths_equal(&real, &expected) || !tokio::fs::metadata(&real).await.ok()?.is_file() {
+        return None;
+    }
+    Some(strip_windows_verbatim(real))
+}
+
 /// Normalizes and validates `raw_path`, ensuring it stays strictly within `cwd`.
 ///
 /// Rejects empty strings, NUL bytes, parent directory (`..`) traversal, absolute paths

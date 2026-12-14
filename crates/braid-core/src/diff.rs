@@ -15,7 +15,10 @@ use tracing::warn;
 
 use crate::error::{BraidError, Result};
 use crate::event_bus::EventBus;
-use crate::support::{map_git_error, map_store_error, repo_relative_path, resolve_task_path};
+use crate::support::{
+    map_git_error, map_store_error, repo_relative_path, resolve_readonly_task_or_artifact_path,
+    resolve_task_path,
+};
 use crate::workspace_backend::{WorkspaceBackend, remote_file_relative, remote_repo_relative};
 
 /// Maximum file size (2 MiB) for inline text previews in `file_read`.
@@ -512,7 +515,7 @@ impl DiffService {
         })
     }
 
-    /// Reads a file confined within the task's working directory for preview.
+    /// Reads a file in the task workspace or a controlled local artifact directory for preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         let task = self.get_task(task_id).await?;
         if let WorkspaceBackend::Remote(ssh) =
@@ -527,20 +530,18 @@ impl DiffService {
                     BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
                 });
         }
-        let resolved = resolve_task_path(Path::new(&task.cwd), path).await?;
+        let resolved = resolve_readonly_task_or_artifact_path(Path::new(&task.cwd), path).await?;
 
-        let metadata = tokio::fs::metadata(&resolved.absolute)
-            .await
-            .map_err(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    BraidError::new(BraidError::NOT_FOUND, format!("File '{path}' not found"))
-                } else {
-                    BraidError::new(
-                        BraidError::INTERNAL,
-                        format!("Failed to inspect file '{path}': {err}"),
-                    )
-                }
-            })?;
+        let metadata = tokio::fs::metadata(&resolved).await.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                BraidError::new(BraidError::NOT_FOUND, format!("File '{path}' not found"))
+            } else {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("Failed to inspect file '{path}': {err}"),
+                )
+            }
+        })?;
 
         if metadata.is_dir() {
             return Err(BraidError::new(
@@ -550,7 +551,7 @@ impl DiffService {
         }
 
         let size = metadata.len();
-        if let Some(mime_type) = image_mime_type(&resolved.absolute) {
+        if let Some(mime_type) = image_mime_type(&resolved) {
             if size > MAX_IMAGE_PREVIEW_BYTES {
                 return Ok(FileReadResult {
                     text: None,
@@ -561,7 +562,7 @@ impl DiffService {
                 });
             }
 
-            let bytes = tokio::fs::read(&resolved.absolute).await.map_err(|err| {
+            let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
                 BraidError::new(
                     BraidError::INTERNAL,
                     format!("Failed to read file '{path}': {err}"),
@@ -607,14 +608,12 @@ impl DiffService {
         }
 
         if size > MAX_PREVIEW_BYTES {
-            let mut file = tokio::fs::File::open(&resolved.absolute)
-                .await
-                .map_err(|err| {
-                    BraidError::new(
-                        BraidError::INTERNAL,
-                        format!("Failed to open file '{path}': {err}"),
-                    )
-                })?;
+            let mut file = tokio::fs::File::open(&resolved).await.map_err(|err| {
+                BraidError::new(
+                    BraidError::INTERNAL,
+                    format!("Failed to open file '{path}': {err}"),
+                )
+            })?;
             let mut probe = vec![0u8; BINARY_SNIFF_BYTES];
             let read_len = file.read(&mut probe).await.map_err(|err| {
                 BraidError::new(
@@ -632,7 +631,7 @@ impl DiffService {
             });
         }
 
-        let bytes = tokio::fs::read(&resolved.absolute).await.map_err(|err| {
+        let bytes = tokio::fs::read(&resolved).await.map_err(|err| {
             BraidError::new(
                 BraidError::INTERNAL,
                 format!("Failed to read file '{path}': {err}"),
@@ -888,6 +887,82 @@ mod tests {
             encode_base64(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
             "iVBORw0KGgo="
         );
+    }
+
+    #[tokio::test]
+    async fn file_read_allows_only_controlled_artifacts_outside_cwd() {
+        let (dir, ws, core, id) = setup_task_workspace().await;
+        let home = dir.path().join("用户 home");
+        let brain = home.join(".gemini/antigravity-cli/brain/abc");
+        let plans = home.join(".claude/plans");
+        for folder in [&brain, &plans] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        crate::support::ARTIFACT_TEST_HOME
+            .scope(home, async {
+                for file in [brain.join("report.md"), plans.join("计划.md")] {
+                    std::fs::write(&file, "# OK").unwrap();
+                    let raw = file.to_str().unwrap();
+                    assert_eq!(
+                        core.file_read(&id, raw).await.unwrap().text.as_deref(),
+                        Some("# OK")
+                    );
+                    assert!(resolve_task_path(&ws, raw).await.is_err());
+                }
+                let denied = async |file: PathBuf| {
+                    let error = core
+                        .file_read(&id, file.to_str().unwrap())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.code, BraidError::INVALID_PATH);
+                };
+                for file in [
+                    ".system_generated/logs/transcript.jsonl",
+                    ".hidden/report.md",
+                    ".env.md",
+                    "auth.json",
+                    "token.txt",
+                    "mySecret.md",
+                    "credentials.png",
+                    "private-key.jpg",
+                    "notes.exe",
+                ] {
+                    let path = brain.join(file);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(&path, "fake").unwrap();
+                    denied(path).await;
+                }
+                denied(brain.join("../abc/report.md")).await;
+                denied("C:/Windows/win.ini".into()).await;
+                let outside = dir.path().join("fake-token.json");
+                std::fs::write(&outside, "fake").unwrap();
+                denied(outside.clone()).await;
+                let alias = brain.join("report.json");
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&outside, &alias).unwrap();
+                #[cfg(windows)]
+                if let Err(err) = std::os::windows::fs::symlink_file(&outside, &alias) {
+                    // Unprivileged Windows may disallow file symlinks. Exercise a directory junction.
+                    assert_eq!(err.raw_os_error(), Some(1314));
+                    let link = brain.join("linked");
+                    let target = dir.path().join("external");
+                    std::fs::create_dir(&target).unwrap();
+                    std::fs::write(target.join("report.json"), "fake").unwrap();
+                    assert!(
+                        std::process::Command::new("cmd")
+                            .args(["/d", "/c", "mklink", "/J"])
+                            .arg(&link)
+                            .arg(&target)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                    denied(link.join("report.json")).await;
+                    return;
+                }
+                denied(alias).await;
+            })
+            .await;
     }
 
     #[tokio::test]

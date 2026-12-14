@@ -21,7 +21,8 @@ use ulid::Ulid;
 use crate::error::{BraidError, Result};
 use crate::session::SessionManager;
 use crate::support::{
-    map_store_error, now_ms, paths_equal, resolve_task_path, strip_windows_verbatim,
+    map_store_error, now_ms, paths_equal, resolve_readonly_task_or_artifact_path,
+    strip_windows_verbatim,
 };
 
 /// Built-in hidden workspace ID used for project-free ("scratch") sessions.
@@ -566,7 +567,7 @@ impl WorkspaceService {
         }
         let cwd = Path::new(&task.cwd);
         let path = match path {
-            Some(path) => resolve_task_path(cwd, path).await?.absolute,
+            Some(path) => resolve_readonly_task_or_artifact_path(cwd, path).await?,
             None => cwd.to_owned(),
         };
         let metadata = tokio::fs::metadata(&path).await.map_err(|err| {

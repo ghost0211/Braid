@@ -1644,6 +1644,8 @@ export const zhCN = {
   "files.localListAria": "工作区文件列表",
   "files.emptyTitle": "从会话中点击文件路径即可在此预览",
   "files.loading": "读取文件",
+  "files.outsideWorkspace":
+    "无法读取文件。仅支持预览工作区内的文件和允许的 Agent 产物。",
   "files.readError": "无法读取文件：{error}",
   "files.binaryError": "二进制文件（{size}），不支持文本预览",
   "files.oversizedLimit": "文件超过预览上限（{size}）",

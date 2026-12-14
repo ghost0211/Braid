@@ -1735,6 +1735,8 @@ export const en: Record<MessageKey, string> = {
   "files.localListAria": "Workspace files",
   "files.emptyTitle": "Click any file path in chat to preview it here",
   "files.loading": "Reading file",
+  "files.outsideWorkspace":
+    "Preview is limited to workspace files and approved agent artifacts.",
   "files.readError": "Could not read file: {error}",
   "files.binaryError": "Binary file ({size}), text preview unavailable",
   "files.oversizedLimit": "File exceeds preview limit ({size})",
