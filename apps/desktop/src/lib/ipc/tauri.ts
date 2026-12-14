@@ -92,6 +92,10 @@ export const tauriApi: BraidApi = {
   workspaceRefreshGit: (workspaceId) =>
     invoke("workspace_refresh_git", { workspaceId }),
 
+  gatewayLocalMcpStatus: () => invoke("gateway_local_mcp_status"),
+  gatewayLocalMcpSetEnabled: (enabled) =>
+    invoke("gateway_local_mcp_set_enabled", { enabled }),
+  gatewayLocalMcpRotateToken: () => invoke("gateway_local_mcp_rotate_token"),
   gatewayStatus: () => invoke("gateway_status"),
   gatewayConfigGet: () => invoke("gateway_config_get"),
   gatewayConfigSet: (config) => invoke("gateway_config_set", { config }),

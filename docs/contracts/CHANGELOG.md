@@ -339,3 +339,9 @@
 
 - 为了区分用户保存的工作树目录和环境变量实际覆盖值，兼容新增只读命令 `settings_env_overrides() -> SettingsEnvOverrides`。返回 `worktreeRootOverride: string | null`，仅非空的 `BRAID_WORKTREE_DIR` 生效。Mock 默认返回 null。
 - 影响 WP-95 的协议导出、桌面命令桥、IPC 和高级设置。Settings 和数据库保持不变。
+
+## v1.29 · 2026-12-14 · WP-99 本机 MCP 与 CLI（兼容追加）
+
+为本机编排提供独立启停、轮换与接入配置，新增 `LocalMcpStatus`（enabled、running、baseUrl、cliPath），不返回凭据或哈希。
+新增 IPC `gateway_local_mcp_status()`、`gateway_local_mcp_set_enabled(enabled: bool)`、`gateway_local_mcp_rotate_token()`，均返回上述状态。
+影响 WP-99 的桌面设置、mock、协议生成物与嵌入式网关。既有移动端接口和 SQLite 结构保持不变。

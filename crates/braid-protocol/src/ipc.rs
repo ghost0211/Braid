@@ -1580,6 +1580,16 @@ impl Default for RemoteGatewayConfig {
     }
 }
 
+/// Local orchestration state (v1.29). Credentials never cross IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMcpStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub base_url: Option<String>,
+    pub cli_path: String,
+}
+
 /// Live runtime status snapshot for the embedded remote control gateway (v1.25).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

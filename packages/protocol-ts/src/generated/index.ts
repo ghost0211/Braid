@@ -44,6 +44,7 @@ export type { HandoffPreview } from "./HandoffPreview.js";
 export type { HandoffTaskInput } from "./HandoffTaskInput.js";
 export type { HandoffWorktreeMode } from "./HandoffWorktreeMode.js";
 export type { ImportExternalSessionInput } from "./ImportExternalSessionInput.js";
+export type { LocalMcpStatus } from "./LocalMcpStatus.js";
 export type { MergeStrategy } from "./MergeStrategy.js";
 export type { ModeInfo } from "./ModeInfo.js";
 export type { ModelInfo } from "./ModelInfo.js";
