@@ -95,6 +95,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         worktree::worktree_commit,
         worktree::worktree_prune,
         settings::settings_get,
+        settings::settings_env_overrides,
         settings::settings_set,
         diagnostics::diagnostics_raw_log,
         diagnostics::diagnostics_paths,

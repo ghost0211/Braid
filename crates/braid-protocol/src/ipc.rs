@@ -206,6 +206,14 @@ pub struct FileDiff {
     pub binary: bool,
 }
 
+/// Active process overrides, never persisted as user preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsEnvOverrides {
+    /// Non-empty BRAID_WORKTREE_DIR value, if set.
+    pub worktree_root_override: Option<String>,
+}
+
 /// Application-wide user settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

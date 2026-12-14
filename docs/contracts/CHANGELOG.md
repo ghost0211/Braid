@@ -334,3 +334,8 @@
   - `gateway_device_delete(deviceId?: string | null) -> number`（TS：`gatewayDeviceDelete`；传入 `deviceId` 时永久删除该单条记录并在其仍活跃时踢断 WS，传入 `null`/省略时一键清空全部已撤销的历史记录）。
 - **网关侧无破坏性增强（`braid-server`）**：`POST /api/v1/pair/exchange` 支持可选 `clientId` 并在缺省时按 `(platform, deviceName)` 复用已有设备记录、轮换 `tokenHash`、踢断旧 WS 并清理同设备遗留重复记录。
 - **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-server`、Tauri 命令桥接与前端 `lib/ipc`、`features/settings/RemoteGatewaySection` 及 i18n。均为向后兼容追加。
+
+## v1.28 · 2026-12-14 · WP-95
+
+- 为了区分用户保存的工作树目录和环境变量实际覆盖值，兼容新增只读命令 `settings_env_overrides() -> SettingsEnvOverrides`。返回 `worktreeRootOverride: string | null`，仅非空的 `BRAID_WORKTREE_DIR` 生效。Mock 默认返回 null。
+- 影响 WP-95 的协议导出、桌面命令桥、IPC 和高级设置。Settings 和数据库保持不变。

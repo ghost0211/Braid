@@ -960,7 +960,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const providerConfigs = loadPersistedProviderConfigs();
   const installedVersions = new Map<ProviderId, string>();
   const updatingProviders = new Set<ProviderId>();
-  let settings = loadPersistedSettings(seed.settings);
+  let settings = loadPersistedSettings({
+    ...seed.settings,
+    theme: "system",
+    maxConcurrentTasks: 0,
+  });
   const initialSchedules = createInitialMockSchedules(Date.now());
   const schedules = new Map<string, ScheduledTask>(
     initialSchedules.schedules.map((item) => [item.id, item]),
@@ -4213,6 +4217,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       };
     },
 
+    settingsEnvOverrides: async () => ({ worktreeRootOverride: null }),
     settingsGet: async () => structuredClone(settings),
 
     settingsSet: async (nextSettings) => {

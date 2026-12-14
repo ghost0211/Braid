@@ -22,3 +22,12 @@ pub(super) async fn settings_set(
     tray.set_close_to_tray(settings.close_to_tray);
     Ok(settings)
 }
+
+#[tauri::command]
+pub(super) fn settings_env_overrides() -> braid_protocol::SettingsEnvOverrides {
+    braid_protocol::SettingsEnvOverrides {
+        worktree_root_override: std::env::var_os("BRAID_WORKTREE_DIR")
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string_lossy().into_owned()),
+    }
+}
