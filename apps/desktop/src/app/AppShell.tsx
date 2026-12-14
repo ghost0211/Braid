@@ -25,7 +25,7 @@ import {
   Tabs,
   Tooltip,
 } from "../components/ui";
-import { ApprovalInbox } from "../features/approvals";
+import { ApprovalInbox, usePendingInboxCount } from "../features/approvals";
 import { isTaskRunning } from "../features/board/task-status";
 import { InfoPanel } from "../features/changes/InfoPanel";
 import { Composer, NewTaskView } from "../features/composer";
@@ -47,6 +47,7 @@ import {
   loadLayoutPrefs,
   saveLayoutPrefs,
 } from "../stores/layout-prefs";
+import { useQuestionsStore } from "../stores/questions";
 import { useSchedulesStore } from "../stores/schedules";
 import {
   subscribeSystemTheme,
@@ -54,12 +55,20 @@ import {
   useSettingsStore,
 } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
-import { type RightTab, useSelectedTask, useUiStore } from "../stores/ui";
+import {
+  isDesktopSidebarVisible,
+  isSidebarAutoCollapsedForView,
+  type RightTab,
+  useSelectedTask,
+  useUiStore,
+} from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
+import { isNarrowViewport, RIGHT_DRAWER_BREAKPOINT } from "./breakpoints";
 import { registerCommand } from "./commands";
 import { RIGHT_PANEL_TABS, RightPanelTabs } from "./RightPanelTabs";
 import { Titlebar } from "./Titlebar";
+import "./app-shell-polish.css";
 
 const ChangesPanel = lazy(() =>
   import("../features/changes/ChangesPanel").then((m) => ({
@@ -203,30 +212,45 @@ function RailThemeToggle() {
   );
 }
 
-function AppIconRail({ narrow }: { narrow: boolean }) {
+function AppIconRail({
+  narrow,
+  wideAutoCollapsed,
+}: {
+  narrow: boolean;
+  wideAutoCollapsed: boolean;
+}) {
   const t = useT();
   const view = useUiStore((state) => state.view);
   const selectedTaskId = useUiStore((state) => state.selectedTaskId);
   const selectedComparisonId = useUiStore(
     (state) => state.selectedComparisonId,
   );
+  const approvalInboxAnchor = useUiStore((state) => state.approvalInboxAnchor);
+  const setApprovalInboxAnchor = useUiStore(
+    (state) => state.setApprovalInboxAnchor,
+  );
   const setView = useUiStore((state) => state.setView);
   const openCompare = useUiStore((state) => state.openCompare);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const tasks = useTasksStore((state) => state.tasks);
   const comparisons = useCompareStore((state) => state.comparisons);
-  const pendingCount = useApprovalsStore((state) => state.pending.length);
+  const pendingCount = usePendingInboxCount();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
+  const railInboxOpen = inboxOpen && approvalInboxAnchor === "rail";
 
   useEffect(() => {
-    const disconnect = useApprovalsStore.getState().connect();
+    const disconnectApprovals = useApprovalsStore.getState().connect();
+    const disconnectQuestions = useQuestionsStore.getState().connect();
     const unregisterInbox = registerCommand({
       id: "approvals.inbox",
       title: zhCN["command.approvalsInbox"],
       titleKey: "command.approvalsInbox",
       keywords: commandSearchSynonyms.approvalsInbox,
-      run: () => useApprovalsStore.getState().setInboxOpen(true),
+      run: () => {
+        useUiStore.getState().setApprovalInboxAnchor("rail");
+        useApprovalsStore.getState().setInboxOpen(true);
+      },
     });
     const unregisterCompareOpen = registerCommand({
       id: "compare.open",
@@ -263,7 +287,8 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
       unregisterCompareNew();
       unregisterCompareOpen();
       unregisterInbox();
-      disconnect();
+      disconnectQuestions();
+      disconnectApprovals();
     };
   }, []);
 
@@ -366,7 +391,7 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
                   comparisons[0]?.id ??
                   null;
                 openCompare(defaultId);
-              } else if (narrow) {
+              } else if (narrow || wideAutoCollapsed) {
                 toggleSidebar();
               }
             }}
@@ -430,7 +455,13 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
           </button>
         </Tooltip>
 
-        <Popover.Root open={inboxOpen} onOpenChange={setInboxOpen}>
+        <Popover.Root
+          open={railInboxOpen}
+          onOpenChange={(open) => {
+            if (open) setApprovalInboxAnchor("rail");
+            setInboxOpen(open);
+          }}
+        >
           <Tooltip
             content={
               pendingCount > 0
@@ -448,11 +479,12 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
                     ? t("nav.approvalsCountAria", { count: pendingCount })
                     : t("nav.approvals")
                 }
-                data-active={inboxOpen || undefined}
+                data-count={pendingCount}
+                data-active={railInboxOpen || undefined}
               >
                 <Inbox
                   size={17}
-                  strokeWidth={inboxOpen ? 2.1 : 1.75}
+                  strokeWidth={railInboxOpen ? 2.1 : 1.75}
                   aria-hidden="true"
                 />
                 {pendingCount > 0 && (
@@ -468,6 +500,7 @@ function AppIconRail({ narrow }: { narrow: boolean }) {
             side="right"
             align="start"
             sideOffset={8}
+            data-inbox-anchor="rail"
             className="approval-inbox-popover"
             onOpenAutoFocus={(event) => event.preventDefault()}
           >
@@ -625,8 +658,8 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   }, [ipc]);
 
   const width = useSyncExternalStore(subscribeWidth, windowWidth);
-  const narrow = width < 860;
-  const drawer = width < 1200;
+  const narrow = isNarrowViewport(width);
+  const drawer = width < RIGHT_DRAWER_BREAKPOINT;
   const [sidebarWidth, setSidebarWidth] = useState(
     () => loadLayoutPrefs().sidebarWidth,
   );
@@ -647,6 +680,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     view,
     sidebarCollapsed,
     sidebarMobileOpen,
+    wideViewSidebarExpanded,
     rightPanelOpen,
     toggleRightPanel,
     toggleSidebar,
@@ -658,7 +692,12 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight =
     view === "main" && Boolean(task) && !isScratch && rightPanelOpen;
-  const showDesktopSidebar = !narrow && !sidebarCollapsed;
+  const wideAutoCollapsed =
+    isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded;
+  const showDesktopSidebar = isDesktopSidebarVisible(
+    { view, sidebarCollapsed, wideViewSidebarExpanded },
+    width,
+  );
   const showMobileSidebar = narrow && sidebarMobileOpen;
   const maxSidebar = Math.max(
     190,
@@ -692,9 +731,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
         data-narrow={narrow}
         data-mobile-sidebar={showMobileSidebar}
         data-sidebar-open={showDesktopSidebar}
+        data-wide-auto-collapsed={wideAutoCollapsed || undefined}
         data-drawer={drawer}
       >
-        <AppIconRail narrow={narrow} />
+        <AppIconRail narrow={narrow} wideAutoCollapsed={wideAutoCollapsed} />
         {showDesktopSidebar && (
           <div className="sidebar-frame" style={{ width: sidebar }}>
             {isSettings ? (

@@ -1,0 +1,56 @@
+/* WP-96 shell polish styles (isolated from styles/**; strictly uses tokens.css variables) */
+
+.titlebar-approval-alert[data-active="true"] {
+  background: color-mix(in srgb, var(--status-approval) 22%, transparent);
+}
+
+.titlebar-approval-alert--empty {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.titlebar-approval-alert--empty .titlebar-approval-dot {
+  background: var(--status-done);
+}
+
+.approval-inbox-popover--titlebar {
+  margin-top: 2px;
+}
+
+/* Compact non-truncating Agent badge for Compare and multi-Agent sidebar rows */
+.task-row-agent {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 76px;
+  height: 18px;
+  margin-inline-start: auto;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.task-row-agent[data-compare="true"] {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-subtle));
+  color: var(--text-primary);
+}
+
+.task-row-agent .ui-provider-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+}
+
+.task-row-agent-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

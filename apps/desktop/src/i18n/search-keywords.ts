@@ -406,7 +406,17 @@ export const settingsSearchSynonyms = {
 } as const;
 
 export const commandSearchSynonyms = {
-  approvalsInbox: ["approval", "inbox", "permission", "审批", "收件箱"],
+  approvalsInbox: [
+    "approval",
+    "inbox",
+    "permission",
+    "question",
+    "questionnaire",
+    "审批",
+    "收件箱",
+    "问卷",
+    "待处理",
+  ],
   compareOpen: ["compare", "arena", "diff", "side by side", "对比", "竞技场"],
   compareNew: ["compare", "new", "arena", "新建对比", "多 agent"],
   checkUpdates: ["update", "upgrade", "version", "更新", "升级"],

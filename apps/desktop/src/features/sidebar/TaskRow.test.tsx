@@ -9,6 +9,8 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useCompareStore } from "../../stores/compare";
+import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { SCRATCH_WORKSPACE_ID } from "../../stores/workspaces";
 import { TaskRow } from "./TaskRow";
@@ -38,6 +40,7 @@ const sampleTask: Task = {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  useCompareStore.setState({ comparisons: [], loading: false, ready: false });
   useTasksStore.setState(useTasksStore.getInitialState());
 });
 
@@ -98,4 +101,70 @@ test("requires confirmation before deleting and hides editor action for scratch 
     expect(useTasksStore.getState().tasks).toHaveLength(0),
   );
   expect(deleteSpy).toHaveBeenCalledWith(scratchTask.id);
+});
+
+test("displays distinct Agent badges on Compare tasks so identical truncated titles stay distinguishable", async () => {
+  await useProvidersStore.getState().load();
+  const cmpAgy: Task = {
+    ...sampleTask,
+    id: "task-cmp-agy-row",
+    title: "为登录流程补充 OTP 双因素校验 · Antigravity (agy)",
+    provider: "agy",
+    status: "idle",
+  };
+  const cmpCodex: Task = {
+    ...sampleTask,
+    id: "task-cmp-codex-row",
+    title: "为登录流程补充 OTP 双因素校验 · Codex",
+    provider: "codex",
+    status: "idle",
+  };
+  useCompareStore.setState({
+    ready: true,
+    loading: false,
+    comparisons: [
+      {
+        id: "cmp-1",
+        workspaceId: "ws-braid",
+        title: "为登录流程补充 OTP 双因素校验",
+        promptPreview: "补充 OTP",
+        baseBranch: "main",
+        useWorktree: true,
+        status: "active",
+        winnerTaskId: null,
+        createdAt: 1,
+        updatedAt: 2,
+        entries: [
+          {
+            taskId: cmpAgy.id,
+            position: 0,
+            label: "Antigravity (agy)",
+          },
+          {
+            taskId: cmpCodex.id,
+            position: 1,
+            label: "Codex",
+          },
+        ],
+      },
+    ],
+  });
+
+  render(
+    <TooltipProvider>
+      <TaskRow task={cmpAgy} selected={false} onSelect={() => undefined} />
+      <TaskRow task={cmpCodex} selected={false} onSelect={() => undefined} />
+    </TooltipProvider>,
+  );
+
+  const agyRow = screen.getByRole("button", { name: cmpAgy.title });
+  const codexRow = screen.getByRole("button", { name: cmpCodex.title });
+  expect(within(agyRow).getByText("agy")).toBeTruthy();
+  expect(
+    agyRow.querySelector('.ui-provider-dot[data-provider="agy"]'),
+  ).toBeTruthy();
+  expect(within(codexRow).getByText("Codex")).toBeTruthy();
+  expect(
+    codexRow.querySelector('.ui-provider-dot[data-provider="codex"]'),
+  ).toBeTruthy();
 });

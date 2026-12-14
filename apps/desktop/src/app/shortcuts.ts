@@ -2,9 +2,10 @@ import { groupTasks } from "../features/sidebar/task-groups";
 import { zhCN } from "../i18n";
 import { useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
-import { drawerMediaQuery, railMediaQuery, useUiStore } from "../stores/ui";
+import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
+import { DRAWER_MEDIA_QUERY, isNarrowViewport } from "./breakpoints";
 import { getCommands, registerCommand } from "./commands";
 
 const MODIFIER_ONLY_KEYS = new Set([
@@ -327,12 +328,12 @@ export function bindShortcuts() {
       if (
         ui.rightPanelOpen &&
         ui.view === "main" &&
-        window.matchMedia?.(drawerMediaQuery).matches
+        window.matchMedia?.(DRAWER_MEDIA_QUERY).matches
       ) {
         ui.toggleRightPanel();
         return;
       }
-      if (ui.sidebarMobileOpen && window.matchMedia?.(railMediaQuery).matches) {
+      if (ui.sidebarMobileOpen && isNarrowViewport()) {
         ui.toggleSidebar();
         return;
       }

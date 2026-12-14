@@ -8,6 +8,7 @@ import { commandSearchSynonyms } from "../../i18n/search-keywords";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useQuestionsStore } from "../../stores/questions";
 import { ApprovalInbox } from "./ApprovalInbox";
+import { usePendingInboxCount } from "./pending-count";
 import "./approvals.css";
 
 /**
@@ -16,12 +17,7 @@ import "./approvals.css";
  */
 export function ApprovalBadge() {
   const t = useT();
-  const approvalCount = useApprovalsStore((state) => state.pending.length);
-  const blockingQuestionCount = useQuestionsStore(
-    (state) =>
-      state.pending.filter((item) => item.mode === "blockingRpc").length,
-  );
-  const count = approvalCount + blockingQuestionCount;
+  const count = usePendingInboxCount();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
 

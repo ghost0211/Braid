@@ -234,7 +234,7 @@ export function WorkspaceRowMenu({
   const menuActions: MenuAction[] = [
     {
       kind: "item",
-      label: t("command.newTask"),
+      label: t("titlebar.file.newChat"),
       icon: Plus,
       run: () => newTask(workspace.id),
     },

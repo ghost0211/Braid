@@ -260,7 +260,7 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     const inlineTabs = within(tablist)
       .getAllByRole("tab")
       .map((el) => el.textContent);
-    expect(inlineTabs).toEqual(["Changes", "Artifacts", "Plan", "Files"]);
+    expect(inlineTabs).toEqual(["变更", "产物", "计划", "文件"]);
 
     const closeBtn = screen.getByRole("button", { name: "关闭右面板" });
     expect(closeBtn).toBeTruthy();
@@ -270,9 +270,9 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     fireEvent.click(moreBtn);
 
     const terminalItem = await screen.findByRole("menuitem", {
-      name: "Terminal",
+      name: "终端",
     });
-    const infoItem = screen.getByRole("menuitem", { name: "Info" });
+    const infoItem = screen.getByRole("menuitem", { name: "信息" });
     expect(terminalItem).toBeTruthy();
     expect(infoItem).toBeTruthy();
 
@@ -282,19 +282,19 @@ describe("RightPanelTabs interactive overflow behavior", () => {
       const nextTabs = within(tablist)
         .getAllByRole("tab")
         .map((el) => el.textContent);
-      expect(nextTabs).toEqual(["Changes", "Artifacts", "Plan", "Info"]);
+      expect(nextTabs).toEqual(["变更", "产物", "计划", "信息"]);
     });
     expect(
       within(tablist)
-        .getByRole("tab", { name: "Info" })
+        .getByRole("tab", { name: "信息" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
     // Re-opening overflow menu now contains Files and Terminal.
     fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
     fireEvent.click(moreBtn);
-    expect(await screen.findByRole("menuitem", { name: "Files" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Terminal" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "文件" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "终端" })).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
 
     // Widening toolbar restores all 6 tabs and removes the overflow button.
@@ -306,10 +306,20 @@ describe("RightPanelTabs interactive overflow behavior", () => {
       within(tablist)
         .getAllByRole("tab")
         .map((el) => el.textContent),
+    ).toEqual(["变更", "产物", "计划", "文件", "终端", "信息"]);
+
+    // Switching locale to English updates every tab label live.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      within(screen.getByRole("tablist", { name: "Task detail tabs" }))
+        .getAllByRole("tab")
+        .map((el) => el.textContent),
     ).toEqual(["Changes", "Artifacts", "Plan", "Files", "Terminal", "Info"]);
 
     // Close button stays pinned and clickable throughout.
-    fireEvent.click(screen.getByRole("button", { name: "关闭右面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close right panel" }));
     expect(onClosePanel).toHaveBeenCalledTimes(1);
   });
 
@@ -345,12 +355,12 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
     fireEvent.click(moreBtn);
 
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Info" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "信息" }));
 
     await waitFor(() => {
       expect(useUiStore.getState().rightTab).toBe("info");
       expect(
-        within(rightPanel).getByRole("tab", { name: "Info" }),
+        within(rightPanel).getByRole("tab", { name: "信息" }),
       ).toBeTruthy();
       expect(within(rightPanel).getByText("会话 ID")).toBeTruthy();
     });

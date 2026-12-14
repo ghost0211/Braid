@@ -301,13 +301,18 @@
   transition: background-color var(--motion-fast);
 }
 
-.branch-picker-option:hover:not(:disabled) {
+.branch-picker-option:hover:not(:disabled),
+.branch-picker-option[data-highlighted="true"]:not(:disabled) {
   background: var(--bg-hover);
 }
 
 .branch-picker-option[data-active="true"] {
   background: var(--bg-selected);
   font-weight: 500;
+}
+
+.branch-picker-option[data-highlighted="true"]:not(:disabled) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .branch-picker-option-icon {
@@ -1004,4 +1009,99 @@
   height: 24px;
   padding: 0 8px;
   font-size: 12px;
+}
+
+.new-task-quick-area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.new-task-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.new-task-quick-label {
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.new-task-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.new-task-quick-chips--centered {
+  justify-content: center;
+}
+
+.new-task-quick-chip,
+.new-task-starter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.3;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.new-task-quick-chip--muted,
+.new-task-starter-chip {
+  background: transparent;
+}
+
+.new-task-quick-chip > span,
+.new-task-starter-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-task-quick-chip > svg,
+.new-task-starter-chip > svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.new-task-quick-chip:disabled,
+.new-task-starter-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.new-task-quick-chip[data-active="true"] {
+  background: var(--bg-selected);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.new-task-quick-chip[data-active="true"] > svg {
+  color: var(--accent);
+}
+
+.new-task-quick-chip:hover:not(:disabled),
+.new-task-starter-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
 }

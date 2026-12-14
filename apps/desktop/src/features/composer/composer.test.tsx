@@ -1498,3 +1498,97 @@ test("automatically refreshes isGit for non-git workspaces in NewTaskView and un
     branchesSpy.mockRestore();
   }
 });
+
+test("WP-96: NewTaskView shows recent project quick chips and starter prompts, and BranchPicker supports full keyboard navigation with aria-controls", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  await useTasksStore.getState().load();
+  await api.workspaceGitCheckout("ws-braid", "main", false);
+  useUiStore.getState().openNewTask(null);
+
+  render(
+    <TooltipProvider>
+      <NewTaskView />
+    </TooltipProvider>,
+  );
+
+  // Recent projects section lets user pick a project directly from the empty state.
+  const recentProjects = screen.getByRole("region", { name: "最近项目" });
+  const braidChip = within(recentProjects).getByRole("button", {
+    name: "Braid",
+  });
+  expect(braidChip.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(braidChip);
+  await waitFor(() =>
+    expect(braidChip.getAttribute("aria-pressed")).toBe("true"),
+  );
+  expect(useUiStore.getState().newTaskWorkspaceId).toBe("ws-braid");
+
+  // Starter prompt chip prefills the composer draft.
+  const starters = screen.getByRole("region", { name: "常用起步提示" });
+  fireEvent.click(
+    within(starters).getByRole("button", { name: "梳理代码架构" }),
+  );
+  const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "描述任务",
+  });
+  expect(textarea.value).toContain("目录结构");
+
+  // BranchPicker exposes aria-controls, aria-activedescendant, and Arrow/Enter/Escape navigation.
+  const branchTrigger = await screen.findByRole(
+    "button",
+    { name: /选择分支，当前 main/ },
+    waitOptions,
+  );
+  fireEvent.click(branchTrigger);
+  const searchInput = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "搜索 Braid 分支" },
+    waitOptions,
+  );
+  const listbox = screen.getByRole("listbox", { name: "本地分支" });
+  expect(listbox.id).toBeTruthy();
+  expect(searchInput.getAttribute("aria-controls")).toBe(listbox.id);
+  expect(branchTrigger.getAttribute("aria-controls")).toBe(listbox.id);
+
+  const options = within(listbox).getAllByRole("option");
+  expect(options.length).toBeGreaterThanOrEqual(3);
+  expect(searchInput.getAttribute("aria-activedescendant")).toBe(options[0].id);
+
+  // ArrowDown moves highlight to the second option and Enter switches to it.
+  const secondBranch = options[1].textContent?.trim() ?? "";
+  expect(secondBranch).toBeTruthy();
+  expect(secondBranch).not.toBe("main");
+  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  expect(searchInput.getAttribute("aria-activedescendant")).toBe(options[1].id);
+  expect(options[1].dataset.highlighted).toBe("true");
+
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+  await waitFor(
+    () => expect(branchTrigger.textContent).toContain(secondBranch),
+    waitOptions,
+  );
+
+  // Reopen, test End/Home and Escape close.
+  fireEvent.click(branchTrigger);
+  const searchReopened = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "搜索 Braid 分支" },
+    waitOptions,
+  );
+  const reopenedOptions = within(
+    screen.getByRole("listbox", { name: "本地分支" }),
+  ).getAllByRole("option");
+  fireEvent.keyDown(searchReopened, { key: "End" });
+  expect(searchReopened.getAttribute("aria-activedescendant")).toBe(
+    reopenedOptions[reopenedOptions.length - 1].id,
+  );
+  fireEvent.keyDown(searchReopened, { key: "Home" });
+  expect(searchReopened.getAttribute("aria-activedescendant")).toBe(
+    reopenedOptions[0].id,
+  );
+  fireEvent.keyDown(searchReopened, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { name: "本地分支" })).toBeNull(),
+  );
+}, 20_000);

@@ -2875,8 +2875,8 @@ export function ConversationView({
           onJump={jumpToRow}
         />
       )}
-      {task.status === "disconnected" && (
-        <div className="conversation-session-banner">
+      {compact && task.status === "disconnected" && (
+        <div className="conversation-session-banner" role="status">
           {tr("composer.task.hibernated")}
         </div>
       )}

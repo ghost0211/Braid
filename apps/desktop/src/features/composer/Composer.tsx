@@ -342,7 +342,9 @@ function TaskComposer({ task }: { task: Task }) {
         </section>
       )}
       {task.status === "disconnected" && (
-        <div className="prompt-note">{t("composer.task.hibernated")}</div>
+        <div className="prompt-note" role="status">
+          {t("composer.task.hibernated")}
+        </div>
       )}
       {hasPendingPromptQuestion && (
         <div

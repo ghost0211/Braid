@@ -18,14 +18,14 @@ import {
   useState,
 } from "react";
 import { Button, Kbd, ProviderDot } from "../../components/ui";
-import { useT } from "../../i18n";
+import { useI18n, useT } from "../../i18n";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { type ApprovalDiffInfo, parseApprovalDetail } from "./detail";
 import {
-  fallbackOptionLabel,
   formatResolutionLabel,
+  localizeOptionLabel,
   matchApprovalShortcutEvent,
   shortcutHintsForOptions,
 } from "./shortcuts";
@@ -108,7 +108,7 @@ export function ApprovalCard({
   options,
   resolution,
 }: ApprovalCardProps) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const cardRef = useRef<HTMLElement>(null);
   const autoFocusedTokenRef = useRef<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
@@ -317,7 +317,7 @@ export function ApprovalCard({
           const shortcut = shortcutHints.get(option.id);
           const isPrimary = option.kind === "allowOnce";
           const isPendingThis = submittingOptionId === option.id;
-          const label = option.label.trim() || fallbackOptionLabel(option.kind);
+          const label = localizeOptionLabel(option, locale);
           return (
             <Button
               key={option.id}

@@ -1,6 +1,4 @@
 import {
-  Bell,
-  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
@@ -34,7 +32,6 @@ import {
   toast,
 } from "../../components/ui";
 import { useI18n, useT } from "../../i18n";
-import { useApprovalsStore } from "../../stores/approvals";
 import {
   clampScratchPaneHeight,
   DEFAULT_SCRATCH_PANE_HEIGHT,
@@ -97,7 +94,7 @@ function FilterMenuButton() {
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
         <DropdownMenu.Label className="ui-menu-label">
-          Provider
+          {t("sidebar.provider")}
         </DropdownMenu.Label>
         <DropdownMenu.RadioGroup
           value={filters.provider ?? ""}
@@ -202,9 +199,6 @@ export function Sidebar() {
   const schedules = useSchedulesStore((state) => state.schedules);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
-  const pendingCount = useApprovalsStore((state) => state.pending.length);
-  const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
-  const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
   const {
     view,
     selectedTaskId,
@@ -214,7 +208,6 @@ export function Sidebar() {
     toggleGroup,
     setSidebarFilters,
     setPaletteOpen,
-    openCreateScheduleDialog,
   } = useUiStore();
 
   const enabledScheduleCountByWorkspace = useMemo(() => {
@@ -540,12 +533,27 @@ export function Sidebar() {
       ? actions
       : undefined;
   }
-  function renderTask(task: (typeof tasks)[number], indented = false) {
+  function hasMultipleProviders(
+    groupTasksList: readonly (typeof tasks)[number][],
+  ) {
+    let first: string | undefined;
+    for (const item of groupTasksList) {
+      if (first === undefined) first = item.provider;
+      else if (item.provider !== first) return true;
+    }
+    return false;
+  }
+  function renderTask(
+    task: (typeof tasks)[number],
+    indented = false,
+    showAgentBadge = false,
+  ) {
     return (
       <TaskRow
         key={task.id}
         task={task}
         indented={indented}
+        showAgentBadge={showAgentBadge}
         selected={view === "main" && selectedTaskId === task.id}
         bulkActions={bulkActionsFor("task", task.id)}
         onSelect={(event) =>
@@ -564,20 +572,6 @@ export function Sidebar() {
       <div className="sidebar-head">
         <span className="sidebar-brand">Braid</span>
         <div className="sidebar-head-actions">
-          <IconButton
-            label={
-              pendingCount > 0
-                ? t("sidebar.notificationsCountAria", { count: pendingCount })
-                : t("sidebar.notificationsAria")
-            }
-            className="sidebar-head-icon"
-            onClick={() => setInboxOpen(!inboxOpen)}
-          >
-            <Bell size={15} aria-hidden="true" />
-            {pendingCount > 0 && (
-              <span className="sidebar-bell-dot" aria-hidden="true" />
-            )}
-          </IconButton>
           <IconButton
             id="braid-palette-trigger"
             label={t("sidebar.searchTriggerAria")}
@@ -599,15 +593,6 @@ export function Sidebar() {
         <span>{t("sidebar.newChat")}</span>
       </button>
 
-      <button
-        type="button"
-        className="sidebar-new-chat sidebar-new-task"
-        onClick={() => openCreateScheduleDialog()}
-      >
-        <CalendarClock size={15} aria-hidden="true" />
-        <span>{t("sidebar.newSchedule")}</span>
-      </button>
-
       <ScrollArea className="sidebar-projects-scroll">
         {pinnedGroup && (
           <section
@@ -617,7 +602,12 @@ export function Sidebar() {
             <div className="sidebar-section-header">
               <span>{t("sidebar.pinned")}</span>
             </div>
-            {pinnedGroup.tasks.map((task) => renderTask(task))}
+            {(() => {
+              const multi = hasMultipleProviders(pinnedGroup.tasks);
+              return pinnedGroup.tasks.map((task) =>
+                renderTask(task, false, multi),
+              );
+            })()}
           </section>
         )}
 
@@ -628,7 +618,7 @@ export function Sidebar() {
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <IconButton
-                  label={t("sidebar.addWorkspace")}
+                  label={t("sidebar.addProject")}
                   className="sidebar-section-icon"
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -717,7 +707,12 @@ export function Sidebar() {
               {expanded && (
                 <div className="sidebar-project-tasks">
                   {group.tasks.length ? (
-                    group.tasks.map((task) => renderTask(task, true))
+                    (() => {
+                      const multi = hasMultipleProviders(group.tasks);
+                      return group.tasks.map((task) =>
+                        renderTask(task, true, multi),
+                      );
+                    })()
                   ) : (
                     <div className="sidebar-project-empty">
                       {hasActiveFilter
@@ -805,7 +800,12 @@ export function Sidebar() {
               ref={scratchScrollRef}
             >
               <div className="sidebar-scratch-list">
-                {visibleScratchTasks.map((task) => renderTask(task, true))}
+                {(() => {
+                  const multi = hasMultipleProviders(visibleScratchTasks);
+                  return visibleScratchTasks.map((task) =>
+                    renderTask(task, true, multi),
+                  );
+                })()}
                 {hiddenScratchCount > 0 && (
                   <button
                     type="button"

@@ -207,6 +207,8 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
     expect(
       screen.getByRole("complementary", { name: "任务侧栏" }),
     ).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "变更" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "产物" })).toBeTruthy();
     assertAllIconButtonsAccessible(container);
 
     // Navigate to Settings -> General and switch language to English via the interactive Select.
@@ -236,6 +238,14 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
     expect(screen.getByRole("button", { name: "Board" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Compare" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Schedules" })).toBeTruthy();
+    assertAllIconButtonsAccessible(container);
+
+    // Return to Chat and confirm RightPanel tabs switched live to English.
+    fireEvent.click(screen.getByRole("button", { name: "Chat" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Changes" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Artifacts" })).toBeTruthy();
+    });
     assertAllIconButtonsAccessible(container);
   });
 
