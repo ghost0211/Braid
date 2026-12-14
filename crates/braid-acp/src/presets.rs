@@ -359,11 +359,7 @@ impl PresetAcpFlavor {
     }
 
     fn launch_for(&self, resolved: &ResolvedProgram, spec: Option<&SessionSpec>) -> AcpLaunch {
-        self.compose_launch(
-            resolved.program.clone(),
-            resolved.args_prefix.clone(),
-            spec,
-        )
+        self.compose_launch(resolved.program.clone(), resolved.args_prefix.clone(), spec)
     }
 
     /// Launch profile used when the CLI cannot be resolved.
@@ -400,11 +396,7 @@ impl PresetAcpFlavor {
                 }
             }
         }
-        AcpLaunch {
-            program,
-            args,
-            env,
-        }
+        AcpLaunch { program, args, env }
     }
 
     async fn read_version(&self, resolved: &ResolvedProgram) -> VersionProbe {
@@ -486,9 +478,7 @@ impl PresetAcpFlavor {
     }
 
     async fn models(&self, refresh: bool) -> Result<Vec<ModelInfo>> {
-        if !refresh
-            && let Some(models) = self.models.lock().clone()
-        {
+        if !refresh && let Some(models) = self.models.lock().clone() {
             return Ok(models);
         }
         let models = match self.discover_models().await {
@@ -684,7 +674,12 @@ impl AcpFlavor for PresetAcpFlavor {
     ) -> Result<()> {
         let config = self.config();
         let preset = config.spec();
-        if let Some(model) = spec.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(model) = spec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
             debug!(
                 provider_id = %preset.id,
                 session_id = %session_id,
@@ -740,7 +735,12 @@ impl AcpFlavor for PresetAcpFlavor {
             }
         }
 
-        if let Some(mode) = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(mode) = spec
+            .mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
             debug!(
                 provider_id = %preset.id,
                 session_id = %session_id,
@@ -807,7 +807,12 @@ pub fn effort_config_option(options: &[SessionConfigOption]) -> Option<&SessionC
     options.iter().find(|option| {
         matches!(
             normalize_key(option.effective_category()).as_str(),
-            "thoughtlevel" | "effort" | "reasoningeffort" | "reasoning" | "thinking" | "thinkinglevel"
+            "thoughtlevel"
+                | "effort"
+                | "reasoningeffort"
+                | "reasoning"
+                | "thinking"
+                | "thinkinglevel"
         )
     })
 }
@@ -915,14 +920,19 @@ pub fn parse_preset_version(stdout: &str, stderr: &str) -> Option<String> {
         .find(|line| !line.is_empty())?;
 
     for token in first_line.split_whitespace() {
-        let cleaned = token.trim_start_matches('v').trim_end_matches([',', '.', ';']);
+        let cleaned = token
+            .trim_start_matches('v')
+            .trim_end_matches([',', '.', ';']);
         if cleaned.chars().next().is_some_and(|c| c.is_ascii_digit()) {
             return Some(cleaned.to_string());
         }
     }
     // Only accept a non-numeric banner (for example `kimi-code (1.2.3)`) when it
     // actually carries a digit, otherwise users would see `Kimi Code` as a version.
-    first_line.chars().any(|c| c.is_ascii_digit()).then(|| first_line.to_string())
+    first_line
+        .chars()
+        .any(|c| c.is_ascii_digit())
+        .then(|| first_line.to_string())
 }
 
 /// Upper bound for reading a batch shim script.
@@ -983,12 +993,9 @@ pub fn search_path(command: &Path) -> Option<PathBuf> {
 
 /// Searches platform-standard install directories for a preset CLI.
 pub fn search_standard_dirs(binary: &str) -> Option<PathBuf> {
-    for candidate in standard_install_candidates(binary) {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    standard_install_candidates(binary)
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 /// Returns the platform-standard candidate paths for a preset CLI.
@@ -1000,15 +1007,15 @@ pub fn standard_install_candidates(binary: &str) -> Vec<PathBuf> {
             let npm_dir = PathBuf::from(appdata).join("npm");
             candidates.push(npm_dir.join(format!("{binary}.cmd")));
             candidates.push(npm_dir.join(format!("{binary}.exe")));
-            candidates.push(
-                npm_dir
-                    .join("node_modules")
-                    .join(format!("{binary}.exe")),
-            );
+            candidates.push(npm_dir.join("node_modules").join(format!("{binary}.exe")));
         }
         if let Some(local_appdata) = env::var_os("LOCALAPPDATA") {
             let base = PathBuf::from(local_appdata);
-            candidates.push(base.join("Programs").join(binary).join(format!("{binary}.exe")));
+            candidates.push(
+                base.join("Programs")
+                    .join(binary)
+                    .join(format!("{binary}.exe")),
+            );
             candidates.push(
                 base.join("Programs")
                     .join(binary)
@@ -1019,8 +1026,16 @@ pub fn standard_install_candidates(binary: &str) -> Vec<PathBuf> {
         }
         if let Some(profile) = env::var_os("USERPROFILE") {
             let home = PathBuf::from(profile);
-            candidates.push(home.join(".local").join("bin").join(format!("{binary}.exe")));
-            candidates.push(home.join(".local").join("bin").join(format!("{binary}.cmd")));
+            candidates.push(
+                home.join(".local")
+                    .join("bin")
+                    .join(format!("{binary}.exe")),
+            );
+            candidates.push(
+                home.join(".local")
+                    .join("bin")
+                    .join(format!("{binary}.cmd")),
+            );
             candidates.push(home.join(".bun").join("bin").join(format!("{binary}.exe")));
             candidates.push(
                 home.join("scoop")
@@ -1239,7 +1254,10 @@ mod tests {
             Some(Path::new("C:\\tools\\kimi\\kimi.cmd"))
         );
         assert_eq!(config.extra_args(), ["--log-level", "warn"]);
-        assert_eq!(config.env(), [("KIMI_HOME".to_string(), "C:\\data".to_string())]);
+        assert_eq!(
+            config.env(),
+            [("KIMI_HOME".to_string(), "C:\\data".to_string())]
+        );
         assert_eq!(config.process_mode(), ProcessMode::PerTask);
 
         let flavor = PresetAcpFlavor::new(config, AcpProcessPool::default());
@@ -1275,7 +1293,10 @@ mod tests {
             Some("1.2.3".into())
         );
         assert_eq!(parse_preset_version("v0.9.0", ""), Some("0.9.0".into()));
-        assert_eq!(parse_preset_version("", "mcode acp 2.0.1"), Some("2.0.1".into()));
+        assert_eq!(
+            parse_preset_version("", "mcode acp 2.0.1"),
+            Some("2.0.1".into())
+        );
         assert_eq!(parse_preset_version("", ""), None);
     }
 
@@ -1374,10 +1395,16 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
-            assert!(candidates
-                .iter()
-                .any(|path| path.ends_with(Path::new(".local/bin/kimi"))));
-            assert!(candidates.iter().any(|path| path.ends_with(".npm-global/bin/kimi")));
+            assert!(
+                candidates
+                    .iter()
+                    .any(|path| path.ends_with(Path::new(".local/bin/kimi")))
+            );
+            assert!(
+                candidates
+                    .iter()
+                    .any(|path| path.ends_with(".npm-global/bin/kimi"))
+            );
         }
     }
 
@@ -1457,11 +1484,13 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
 
     #[tokio::test]
     async fn probe_reports_not_installed_with_install_guidance() {
-        let provider = preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(
-            std::env::temp_dir()
-                .join("braid-wp104-missing")
-                .join("wp104-agent.cmd"),
-        ));
+        let provider = preset_acp_provider(
+            PresetAcpConfig::new(&TEST_PRESET).with_executable(
+                std::env::temp_dir()
+                    .join("braid-wp104-missing")
+                    .join("wp104-agent.cmd"),
+            ),
+        );
         let info = provider.probe().await;
         assert_eq!(info.id, "wp104-test");
         assert_eq!(info.display_name, "WP-104 Test Agent");
@@ -1480,7 +1509,8 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
             eprintln!("skipping: fake_agent binary is not built in this profile");
             return;
         };
-        let provider = preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
+        let provider =
+            preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
         let info = provider.probe().await;
         assert_eq!(info.status, ProviderStatus::Ready);
         assert_eq!(info.version.as_deref(), Some("0.1.0"));
@@ -1523,11 +1553,19 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
             eprintln!("skipping: fake_agent binary is not built in this profile");
             return;
         };
-        let provider = preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
+        let provider =
+            preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
         let models = provider.list_models().await.unwrap();
-        assert!(models.iter().any(|model| model.id == "fake-fast" && model.is_default));
+        assert!(
+            models
+                .iter()
+                .any(|model| model.id == "fake-fast" && model.is_default)
+        );
         assert!(models.iter().any(|model| model.id == "fake-smart"));
-        let smart = models.iter().find(|model| model.id == "fake-smart").unwrap();
+        let smart = models
+            .iter()
+            .find(|model| model.id == "fake-smart")
+            .unwrap();
         assert_eq!(smart.efforts, [Effort::Low, Effort::High]);
         assert_eq!(provider.list_models().await.unwrap(), models);
         assert_eq!(provider.list_models_fresh().await.unwrap(), models);
@@ -1555,7 +1593,8 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
             eprintln!("skipping: fake_agent binary is not built in this profile");
             return;
         };
-        let provider = preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
+        let provider =
+            preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
         let cwd = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let session = provider

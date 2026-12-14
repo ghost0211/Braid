@@ -18,9 +18,9 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use crate::{
-    AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider,
-    ProcessMode, ResolvedProgram, apply_effort, extract_models_from_setup,
-    is_optional_method_missing, resolve_runtime_program, standard_install_candidates,
+    AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider, ProcessMode,
+    ResolvedProgram, apply_effort, extract_models_from_setup, is_optional_method_missing,
+    resolve_runtime_program, standard_install_candidates,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -546,7 +546,10 @@ impl AcpFlavor for GenericAcpFlavor {
             let Some(resolved) = self.resolve_program() else {
                 return Ok(Vec::new());
             };
-            (self.launch_for(&resolved), cwd.unwrap_or(&temp).to_path_buf())
+            (
+                self.launch_for(&resolved),
+                cwd.unwrap_or(&temp).to_path_buf(),
+            )
         };
         let result = async {
             let lease = pool
@@ -576,29 +579,34 @@ impl AcpFlavor for GenericAcpFlavor {
     ) -> Result<()> {
         // 1. Model: prefer modern `session/set_config_option("model", ...)` and fall back to
         //    the legacy `session/set_model` method.
-        if let Some(model) = spec.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(model) = spec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
             debug!(
                 session_id = %session_id,
                 model,
                 "Configuring generic ACP session model"
             );
-            if let Err(error) = conn.set_model_default(session_id, model).await {
-                if !is_optional_method_missing(&error) {
-                    warn!(
-                        session_id = %session_id,
-                        model,
-                        %error,
-                        "Failed to configure generic ACP model; degrading to Notice"
-                    );
-                    conn.emit_notice(
-                        session_id,
-                        NoticeLevel::Warning,
-                        format!(
-                            "设置 {} 模型 `{model}` 失败，已保持默认模型：{error}",
-                            self.display_name()
-                        ),
-                    );
-                }
+            if let Err(error) = conn.set_model_default(session_id, model).await
+                && !is_optional_method_missing(&error)
+            {
+                warn!(
+                    session_id = %session_id,
+                    model,
+                    %error,
+                    "Failed to configure generic ACP model; degrading to Notice"
+                );
+                conn.emit_notice(
+                    session_id,
+                    NoticeLevel::Warning,
+                    format!(
+                        "设置 {} 模型 `{model}` 失败，已保持默认模型：{error}",
+                        self.display_name()
+                    ),
+                );
             }
         }
 
@@ -631,29 +639,34 @@ impl AcpFlavor for GenericAcpFlavor {
         }
 
         // 3. Mode: prefer `session/set_mode`, falling back to `session/set_config_option`.
-        if let Some(mode) = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        if let Some(mode) = spec
+            .mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
             debug!(
                 session_id = %session_id,
                 mode,
                 "Configuring generic ACP session mode"
             );
-            if let Err(error) = conn.set_mode_default(session_id, mode).await {
-                if !is_optional_method_missing(&error) {
-                    warn!(
-                        session_id = %session_id,
-                        mode,
-                        %error,
-                        "Failed to configure generic ACP mode; degrading to Notice"
-                    );
-                    conn.emit_notice(
-                        session_id,
-                        NoticeLevel::Warning,
-                        format!(
-                            "设置 {} 模式 `{mode}` 失败，已保持默认模式：{error}",
-                            self.display_name()
-                        ),
-                    );
-                }
+            if let Err(error) = conn.set_mode_default(session_id, mode).await
+                && !is_optional_method_missing(&error)
+            {
+                warn!(
+                    session_id = %session_id,
+                    mode,
+                    %error,
+                    "Failed to configure generic ACP mode; degrading to Notice"
+                );
+                conn.emit_notice(
+                    session_id,
+                    NoticeLevel::Warning,
+                    format!(
+                        "设置 {} 模式 `{mode}` 失败，已保持默认模式：{error}",
+                        self.display_name()
+                    ),
+                );
             }
         }
         Ok(())

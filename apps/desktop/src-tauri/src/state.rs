@@ -1710,9 +1710,7 @@ impl AppState {
         let claude_cfg = self.provider_config_get(CLAUDE_PROVIDER_ID).await?;
         let opencode_cfg = self.provider_config_get(OPENCODE_PROVIDER_ID).await?;
         let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
-        let kimi_cfg = self
-            .provider_config_get(kimi_preset::PROVIDER_ID)
-            .await?;
+        let kimi_cfg = self.provider_config_get(kimi_preset::PROVIDER_ID).await?;
         let minimax_cfg = self
             .provider_config_get(minimax_preset::PROVIDER_ID)
             .await?;
@@ -3702,7 +3700,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kimi_and_minimax_presets_register_persist_hot_reload_and_export_sanitized_diagnostics() {
+    async fn kimi_and_minimax_presets_register_persist_hot_reload_and_export_sanitized_diagnostics()
+    {
         let data_dir = tempfile::tempdir().unwrap();
         let store = Store::open_in(data_dir.path()).await.unwrap();
         let state = AppState::initialize(store.clone()).await.unwrap();
@@ -3815,7 +3814,11 @@ mod tests {
         state.run_shutdown().await;
 
         let restarted = AppState::initialize(store).await.unwrap();
-        assert!(!restarted.core().is_provider_enabled(kimi_preset::PROVIDER_ID));
+        assert!(
+            !restarted
+                .core()
+                .is_provider_enabled(kimi_preset::PROVIDER_ID)
+        );
         assert_eq!(
             restarted.kimi_provider.pool().config().process_mode,
             ProcessMode::PerTask
