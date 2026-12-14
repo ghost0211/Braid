@@ -1807,3 +1807,220 @@ test("WP-100: ReviewCommentsTray renders per-task summary, supports edit/delete/
     expect(screen.queryByRole("region", { name: "待发送代码批注" })).toBeNull(),
   );
 }, 25_000);
+
+function stubMockMicrophone() {
+  const stopTrack = vi.fn();
+  const mockStream = {
+    getTracks: () => [{ stop: stopTrack }],
+  } as unknown as MediaStream;
+  const getUserMedia = vi.fn().mockResolvedValue(mockStream);
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia },
+  });
+
+  let onProcess:
+    | ((event: {
+        inputBuffer: { getChannelData: (c: number) => Float32Array };
+      }) => void)
+    | null = null;
+
+  class StubAudioContext {
+    sampleRate = 16_000;
+    state = "running";
+    destination = {};
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect: vi.fn() };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 256,
+        smoothingTimeConstant: 0.65,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        getByteTimeDomainData: (arr: Uint8Array) => arr.fill(180),
+      };
+    }
+    createScriptProcessor() {
+      return {
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        set onaudioprocess(fn:
+          | ((event: {
+              inputBuffer: { getChannelData: (c: number) => Float32Array };
+            }) => void)
+          | null,) {
+          onProcess = fn;
+          // Emit an initial PCM chunk immediately once attached so quick stop() has valid audio.
+          if (fn) {
+            fn({
+              inputBuffer: {
+                getChannelData: () => new Float32Array(320).fill(0.2),
+              },
+            });
+          }
+        },
+        get onaudioprocess() {
+          return onProcess;
+        },
+      };
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    }
+    close = vi.fn().mockResolvedValue(undefined);
+  }
+
+  vi.stubGlobal("AudioContext", StubAudioContext);
+  return { getUserMedia, stopTrack };
+}
+
+test("Composer supports voice recording waveform, Esc cancel, transcription insertion preserving existing draft, and permission guidance", async () => {
+  const { stopTrack } = stubMockMicrophone();
+  await api.voiceConfigSet({
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: "zh",
+    whisperCliPath: null,
+    whisperModelPath: null,
+  });
+
+  const task = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "语音输入测试",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(task);
+  useUiStore.getState().selectTask(task.id);
+
+  const transcribeSpy = vi.spyOn(api, "voiceTranscribe").mockResolvedValue({
+    text: "请补充回归测试",
+    engine: "openaiApi",
+    durationMs: 95,
+    language: "zh",
+  });
+
+  try {
+    render(<App />);
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+    type(input, "前置草稿：");
+
+    // 1. Start recording -> waveform capsule + timer appear -> Esc cancels cleanly without transcribing.
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    expect(
+      await screen.findByRole("group", { name: "正在录音" }, waitOptions),
+    ).toBeTruthy();
+    expect(screen.getByText("00:00")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "正在录音" })).toBeNull(),
+    );
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("前置草稿：");
+
+    // 2. Record again -> click finish -> transcribes and inserts while preserving existing draft.
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("group", { name: "正在录音" }, waitOptions);
+    fireEvent.click(screen.getByRole("button", { name: "完成并转录" }));
+
+    await waitFor(() => {
+      expect(transcribeSpy).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("前置草稿：请补充回归测试");
+    }, waitOptions);
+
+    // Verify the sent audio payload starts with RIFF....WAVE.
+    const sentBase64 = transcribeSpy.mock.calls[0]?.[0]?.audioWavBase64 ?? "";
+    const decoded = atob(sentBase64);
+    expect(decoded.slice(0, 4)).toBe("RIFF");
+    expect(decoded.slice(8, 12)).toBe("WAVE");
+
+    // 3. Permission denied -> displays guidance banner & toast with "前往设置" action.
+    const denied = Object.assign(new Error("Denied"), {
+      name: "NotAllowedError",
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockRejectedValue(denied) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    const openSettingsBtn = await screen.findByRole(
+      "button",
+      { name: "前往设置" },
+      waitOptions,
+    );
+    expect(screen.getAllByText(/麦克风权限被拒绝/).length).toBeGreaterThan(0);
+    fireEvent.click(openSettingsBtn);
+    await waitFor(() => {
+      expect(useUiStore.getState().view).toBe("settings");
+      expect(useUiStore.getState().settingsCategory).toBe("general");
+    });
+  } finally {
+    transcribeSpy.mockRestore();
+    vi.unstubAllGlobals();
+  }
+}, 20_000);
+
+test("NewTaskView supports voice transcription preserving existing draft", async () => {
+  stubMockMicrophone();
+  await api.voiceConfigSet({
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: "en",
+    whisperCliPath: null,
+    whisperModelPath: null,
+  });
+
+  const transcribeSpy = vi.spyOn(api, "voiceTranscribe").mockResolvedValue({
+    text: "and verify edge cases",
+    engine: "openaiApi",
+    durationMs: 80,
+    language: "en",
+  });
+
+  try {
+    useUiStore.getState().openNewTask(null);
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "描述任务" },
+      waitOptions,
+    );
+    type(input, "Refactor voice module");
+
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("group", { name: "正在录音" }, waitOptions);
+    fireEvent.click(screen.getByRole("button", { name: "完成并转录" }));
+
+    await waitFor(() => {
+      expect(transcribeSpy).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("Refactor voice module and verify edge cases");
+    }, waitOptions);
+  } finally {
+    transcribeSpy.mockRestore();
+    vi.unstubAllGlobals();
+  }
+}, 20_000);

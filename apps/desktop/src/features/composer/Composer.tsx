@@ -41,7 +41,7 @@ import {
   usePendingQuestions,
   useTranscriptItems,
 } from "../../stores/transcript";
-import { useSelectedTask } from "../../stores/ui";
+import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { userMessageText } from "../conversation/turn-timeline";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
@@ -56,6 +56,11 @@ import {
 import { PromptEditor } from "./PromptEditor";
 import { emptyDraft, type PromptDraft, promptError } from "./prompt";
 import { ReviewCommentsTray } from "./ReviewCommentsTray";
+import {
+  VoiceInputButton,
+  type VoiceSelectionSnapshot,
+} from "./VoiceInputButton";
+import { insertTranscribedText } from "./voice-recorder";
 
 interface QueueEditorProps {
   item: QueuedPrompt;
@@ -134,6 +139,7 @@ function TaskComposer({ task }: { task: Task }) {
   const commandsPending = liveCommands.length === 0 && fallbackCommandsPending;
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [changingModel, setChangingModel] = useState(false);
   const [changingPolicy, setChangingPolicy] = useState(false);
   const [pendingEffort, setPendingEffort] = useState<{
@@ -288,6 +294,32 @@ function TaskComposer({ task }: { task: Task }) {
     }
   }
 
+  function handleVoiceTranscript(
+    text: string,
+    selection: VoiceSelectionSnapshot,
+  ) {
+    let nextCaret = 0;
+    useDraftsStore.getState().update(task.id, (current) => {
+      const merged = insertTranscribedText(
+        current.text,
+        text,
+        selection.start,
+        selection.end,
+      );
+      nextCaret = merged.caret;
+      return { ...current, text: merged.text };
+    });
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return;
+      inputEl.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
+
   const policyLabel = approvalLabels[task.approvalPolicy];
 
   return (
@@ -413,6 +445,25 @@ function TaskComposer({ task }: { task: Task }) {
           {error || t("composer.task.modelsLoadFailed")}
         </div>
       )}
+      {voiceError && (
+        <div className="voice-error-banner" role="status">
+          <span className="voice-error-banner-text">{voiceError}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            className="voice-error-banner-action"
+            onClick={() => useUiStore.getState().openSettings("general")}
+          >
+            {t("voice.openSettings")}
+          </Button>
+          <IconButton
+            label={t("voice.dismissError")}
+            onClick={() => setVoiceError(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </IconButton>
+        </div>
+      )}
       <ReviewCommentsTray
         taskId={task.id}
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
@@ -534,6 +585,11 @@ function TaskComposer({ task }: { task: Task }) {
               onSelectEffort={(nextEffort) =>
                 void handleSelectEffort(nextEffort)
               }
+            />
+            <VoiceInputButton
+              disabled={!editable || sendingDirect}
+              onTranscript={handleVoiceTranscript}
+              onVoiceError={setVoiceError}
             />
           </>
         }
