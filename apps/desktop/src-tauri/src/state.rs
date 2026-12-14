@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use braid_acp::{
-    AcpPoolConfig, GenericAcpConfig, GenericAcpProvider, ProcessMode, custom_acp_provider_id,
-    generic_acp_provider, validate_custom_acp_config, validate_custom_acp_id,
+    AcpPoolConfig, GenericAcpConfig, GenericAcpProvider, PresetAcpConfig, PresetAcpProvider,
+    PresetAcpSpec, ProcessMode, custom_acp_provider_id, generic_acp_provider, kimi as kimi_preset,
+    minimax as minimax_preset, preset_acp_provider, validate_custom_acp_config,
+    validate_custom_acp_id,
 };
 use braid_core::BraidCore;
 use braid_core::error::{BraidError, Result};
@@ -68,6 +70,8 @@ pub(crate) struct AppState {
     claude_provider: Arc<ClaudeProvider>,
     opencode_provider: Arc<OpenCodeProvider>,
     pi_provider: Arc<PiProvider>,
+    kimi_provider: Arc<PresetAcpProvider>,
+    minimax_provider: Arc<PresetAcpProvider>,
     provider_config_write: Mutex<()>,
     ssh_routing: RwLock<()>,
     ssh_providers: Mutex<HashMap<String, RemoteProviders>>,
@@ -328,6 +332,18 @@ impl AppState {
         let pi_config = load_provider_config(&store, PI_PROVIDER_ID).await?;
         let pi_provider = Arc::new(pi_provider_with_config(to_pi_settings(&pi_config)));
 
+        let kimi_config = load_provider_config(&store, kimi_preset::PROVIDER_ID).await?;
+        let kimi_provider = Arc::new(preset_acp_provider(to_preset_settings(
+            &kimi_config,
+            &kimi_preset::PRESET,
+        )));
+
+        let minimax_config = load_provider_config(&store, minimax_preset::PROVIDER_ID).await?;
+        let minimax_provider = Arc::new(preset_acp_provider(to_preset_settings(
+            &minimax_config,
+            &minimax_preset::PRESET,
+        )));
+
         let claude_config = load_provider_config(&store, CLAUDE_PROVIDER_ID).await?;
         let claude_provider = Arc::new(claude_provider_with_config(to_claude_settings(
             &claude_config,
@@ -339,11 +355,15 @@ impl AppState {
         core.register_provider(Arc::clone(&claude_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&opencode_provider) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&pi_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&kimi_provider) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&minimax_provider) as Arc<dyn Provider>);
         core.set_provider_enabled(AGY_PROVIDER_ID, agy_config.enabled);
         core.set_provider_enabled(CODEX_PROVIDER_ID, codex_config.enabled);
         core.set_provider_enabled(CLAUDE_PROVIDER_ID, claude_config.enabled);
         core.set_provider_enabled(OPENCODE_PROVIDER_ID, opencode_config.enabled);
         core.set_provider_enabled(PI_PROVIDER_ID, pi_config.enabled);
+        core.set_provider_enabled(kimi_preset::PROVIDER_ID, kimi_config.enabled);
+        core.set_provider_enabled(minimax_preset::PROVIDER_ID, minimax_config.enabled);
 
         let mut registered_providers = vec![
             AGY_PROVIDER_ID,
@@ -351,6 +371,8 @@ impl AppState {
             CLAUDE_PROVIDER_ID,
             OPENCODE_PROVIDER_ID,
             PI_PROVIDER_ID,
+            kimi_preset::PROVIDER_ID,
+            minimax_preset::PROVIDER_ID,
         ];
         if should_register_mock(&store).await {
             let mock = Arc::new(MockProvider::new());
@@ -475,6 +497,8 @@ impl AppState {
             agy_process_mode = ?agy_config.process_mode,
             codex_process_mode = ?codex_config.process_mode,
             opencode_process_mode = ?opencode_config.process_mode,
+            kimi_process_mode = ?kimi_config.process_mode,
+            minimax_process_mode = ?minimax_config.process_mode,
             "Braid desktop state initialized"
         );
 
@@ -497,6 +521,8 @@ impl AppState {
             claude_provider,
             opencode_provider,
             pi_provider,
+            kimi_provider,
+            minimax_provider,
             provider_config_write: Mutex::new(()),
             ssh_routing: RwLock::new(()),
             ssh_providers: Mutex::new(ssh_providers),
@@ -986,6 +1012,8 @@ impl AppState {
             LocalClaude,
             LocalOpenCode,
             LocalPi,
+            LocalKimi,
+            LocalMinimax,
             RemoteAgy {
                 provider: Arc<AgyProvider>,
                 ssh: Ssh,
@@ -1026,6 +1054,10 @@ impl AppState {
             LiveTarget::LocalOpenCode
         } else if id == PI_PROVIDER_ID {
             LiveTarget::LocalPi
+        } else if id == kimi_preset::PROVIDER_ID {
+            LiveTarget::LocalKimi
+        } else if id == minimax_preset::PROVIDER_ID {
+            LiveTarget::LocalMinimax
         } else if let Some((host_id, kind)) = parse_remote_provider_id(id) {
             let remote_entry = {
                 let providers = self.ssh_providers.lock().await;
@@ -1196,6 +1228,36 @@ impl AppState {
                         "Applied updated provider_configs to PiProvider"
                     );
                 }
+                LiveTarget::LocalKimi => {
+                    let preset = to_preset_settings(&sanitized, &kimi_preset::PRESET);
+                    let process_mode = preset.process_mode();
+                    self.kimi_provider.flavor().set_config(preset);
+                    self.kimi_provider.set_process_mode(process_mode);
+                    self.core
+                        .register_provider(Arc::clone(&self.kimi_provider) as Arc<dyn Provider>);
+                    info!(
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to Kimi Code preset provider"
+                    );
+                }
+                LiveTarget::LocalMinimax => {
+                    let preset = to_preset_settings(&sanitized, &minimax_preset::PRESET);
+                    let process_mode = preset.process_mode();
+                    self.minimax_provider.flavor().set_config(preset);
+                    self.minimax_provider.set_process_mode(process_mode);
+                    self.core
+                        .register_provider(Arc::clone(&self.minimax_provider) as Arc<dyn Provider>);
+                    info!(
+                        process_mode = ?sanitized.process_mode,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to MiniMax Code preset provider"
+                    );
+                }
                 LiveTarget::RemoteAgy { provider, ssh, .. } => {
                     let (flavor_cfg, pool_mode) = to_remote_agy_settings(
                         &sanitized,
@@ -1301,6 +1363,20 @@ impl AppState {
                     Ok(true) => {}
                     Err(err) => {
                         warn!(provider_id = id, error = %err, "Could not check whether Pi provider is idle")
+                    }
+                },
+                LiveTarget::LocalKimi => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.kimi_provider.shutdown_pool().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether Kimi Code provider pool is idle")
+                    }
+                },
+                LiveTarget::LocalMinimax => match self.core.has_live_provider_tasks(id).await {
+                    Ok(false) => self.minimax_provider.shutdown_pool().await,
+                    Ok(true) => {}
+                    Err(err) => {
+                        warn!(provider_id = id, error = %err, "Could not check whether MiniMax Code provider pool is idle")
                     }
                 },
                 LiveTarget::RemoteAgy { provider, .. } => {
@@ -1634,6 +1710,10 @@ impl AppState {
         let claude_cfg = self.provider_config_get(CLAUDE_PROVIDER_ID).await?;
         let opencode_cfg = self.provider_config_get(OPENCODE_PROVIDER_ID).await?;
         let pi_cfg = self.provider_config_get(PI_PROVIDER_ID).await?;
+        let kimi_cfg = self.provider_config_get(kimi_preset::PROVIDER_ID).await?;
+        let minimax_cfg = self
+            .provider_config_get(minimax_preset::PROVIDER_ID)
+            .await?;
         let mut custom_acp_summary = Vec::new();
         for definition in self.custom_acp_provider_list().await? {
             let id = custom_acp_registered_id(&definition);
@@ -1707,6 +1787,18 @@ impl AppState {
                 "hasCustomExecutable": pi_cfg.executable.is_some(),
                 "extraArgCount": pi_cfg.extra_args.len(),
                 "envEntryCount": pi_cfg.env.len(),
+            },
+            "kimiConfigSummary": {
+                "processMode": kimi_cfg.process_mode,
+                "hasCustomExecutable": kimi_cfg.executable.is_some(),
+                "extraArgCount": kimi_cfg.extra_args.len(),
+                "envEntryCount": kimi_cfg.env.len(),
+            },
+            "minimaxConfigSummary": {
+                "processMode": minimax_cfg.process_mode,
+                "hasCustomExecutable": minimax_cfg.executable.is_some(),
+                "extraArgCount": minimax_cfg.extra_args.len(),
+                "envEntryCount": minimax_cfg.env.len(),
             },
             "customAcpProviders": custom_acp_summary,
             "gateway": {
@@ -1799,6 +1891,8 @@ impl AppState {
                 self.claude_provider.shutdown_all(),
                 self.opencode_provider.shutdown_pool(),
                 self.pi_provider.shutdown_all(),
+                self.kimi_provider.shutdown_pool(),
+                self.minimax_provider.shutdown_pool(),
                 async {
                     let providers = self.custom_acp_providers.lock().await;
                     let mut drains = tokio::task::JoinSet::new();
@@ -2103,6 +2197,34 @@ pub(crate) fn to_codex_settings(config: &ProviderConfig) -> (CodexConfig, CodexP
         ProviderProcessMode::PerTask => CodexProcessMode::PerTask,
     };
     (codex, mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into [`PresetAcpConfig`] for a built-in ACP preset.
+pub(crate) fn to_preset_settings(
+    config: &ProviderConfig,
+    spec: &'static PresetAcpSpec,
+) -> PresetAcpConfig {
+    let mode = match config.process_mode {
+        ProviderProcessMode::Shared => ProcessMode::Shared,
+        ProviderProcessMode::PerTask => ProcessMode::PerTask,
+    };
+    let mut preset = PresetAcpConfig::new(spec).with_process_mode(mode);
+    if let Some(exe) = &config.executable {
+        preset = preset.with_executable(PathBuf::from(exe));
+    }
+    if !config.extra_args.is_empty() {
+        preset = preset.with_extra_args(config.extra_args.clone());
+    }
+    if !config.env.is_empty() {
+        preset = preset.with_env(
+            config
+                .env
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone()))
+                .collect(),
+        );
+    }
+    preset
 }
 
 /// Converts persisted [`ProviderConfig`] into [`OpenCodeConfig`] and [`ProcessMode`].
@@ -3573,6 +3695,137 @@ mod tests {
         assert_eq!(
             restarted.opencode_provider.pool().config().process_mode,
             ProcessMode::PerTask
+        );
+        restarted.run_shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn kimi_and_minimax_presets_register_persist_hot_reload_and_export_sanitized_diagnostics()
+    {
+        let data_dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(data_dir.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        for id in [kimi_preset::PROVIDER_ID, minimax_preset::PROVIDER_ID] {
+            assert!(state.core().registry().get(id).is_ok());
+            assert!(state.core().is_provider_enabled(id));
+        }
+        assert_eq!(state.kimi_provider.id(), "kimi");
+        assert_eq!(state.kimi_provider.display_name(), "Kimi Code");
+        assert_eq!(state.minimax_provider.id(), "minimax");
+        assert_eq!(state.minimax_provider.display_name(), "MiniMax Code");
+
+        let fake_exe = data_dir.path().join("missing-kimi").join("kimi.cmd");
+        let saved = state
+            .provider_config_set(
+                kimi_preset::PROVIDER_ID,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::PerTask,
+                    executable: Some(format!("  {}  ", fake_exe.display())),
+                    extra_args: vec![" --log-level ".into(), " warn ".into()],
+                    enabled: true,
+                    env: vec![ProviderEnvEntry {
+                        key: " KIMI_SECRET_TOKEN ".into(),
+                        value: "secret-kimi-val-104".into(),
+                    }],
+                    disabled_models: vec!["kimi-k2".into()],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.process_mode, ProviderProcessMode::PerTask);
+        assert_eq!(
+            state.kimi_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        let live = state.kimi_provider.flavor().config();
+        assert_eq!(live.executable(), Some(fake_exe.as_path()));
+        assert_eq!(live.extra_args(), ["--log-level", "warn"]);
+        assert_eq!(
+            live.env(),
+            [(
+                "KIMI_SECRET_TOKEN".to_string(),
+                "secret-kimi-val-104".to_string()
+            )]
+        );
+
+        let probe = state
+            .core()
+            .provider_probe(kimi_preset::PROVIDER_ID)
+            .await
+            .unwrap();
+        assert_eq!(probe.status, ProviderStatus::NotInstalled);
+        assert!(
+            probe
+                .status_detail
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Kimi Code"),
+            "install guidance must name the preset: {:?}",
+            probe.status_detail
+        );
+
+        // Hot reload MiniMax Code without a custom executable.
+        state
+            .provider_config_set(
+                minimax_preset::PROVIDER_ID,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::Shared,
+                    executable: None,
+                    extra_args: vec!["--debug".into()],
+                    enabled: true,
+                    env: vec![],
+                    disabled_models: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state.minimax_provider.flavor().config().extra_args(),
+            ["--debug"]
+        );
+
+        // Diagnostics expose only sanitized summaries: never env keys or values.
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains("secret-kimi-val-104"));
+        assert!(!exported.contains("KIMI_SECRET_TOKEN"));
+        let parsed: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(parsed["kimiConfigSummary"]["processMode"], "perTask");
+        assert_eq!(parsed["kimiConfigSummary"]["hasCustomExecutable"], true);
+        assert_eq!(parsed["kimiConfigSummary"]["extraArgCount"], 2);
+        assert_eq!(parsed["kimiConfigSummary"]["envEntryCount"], 1);
+        assert_eq!(parsed["minimaxConfigSummary"]["processMode"], "shared");
+        assert_eq!(parsed["minimaxConfigSummary"]["extraArgCount"], 1);
+        assert_eq!(parsed["minimaxConfigSummary"]["envEntryCount"], 0);
+
+        // Disable Kimi Code and verify the choice survives a restart.
+        state
+            .provider_config_set(
+                kimi_preset::PROVIDER_ID,
+                ProviderConfig {
+                    enabled: false,
+                    ..saved
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!state.core().is_provider_enabled(kimi_preset::PROVIDER_ID));
+        state.run_shutdown().await;
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(
+            !restarted
+                .core()
+                .is_provider_enabled(kimi_preset::PROVIDER_ID)
+        );
+        assert_eq!(
+            restarted.kimi_provider.pool().config().process_mode,
+            ProcessMode::PerTask
+        );
+        assert_eq!(
+            restarted.minimax_provider.flavor().config().extra_args(),
+            ["--debug"]
         );
         restarted.run_shutdown().await;
     }

@@ -107,6 +107,56 @@ test("requires confirmation before deleting and hides editor action for scratch 
   expect(deleteSpy).toHaveBeenCalledWith(scratchTask.id);
 });
 
+test("WP-104: Kimi Code and MiniMax Code render dedicated short labels and brand dots", () => {
+  const kimiTask: Task = {
+    ...sampleTask,
+    id: "task-kimi-row",
+    title: "国产 Coding Agent 对比 · Kimi",
+    provider: "kimi",
+    status: "idle",
+  };
+  const minimaxTask: Task = {
+    ...sampleTask,
+    id: "task-minimax-row",
+    title: "国产 Coding Agent 对比 · MiniMax",
+    provider: "minimax",
+    status: "idle",
+  };
+  const kimiAcpTask: Task = {
+    ...sampleTask,
+    id: "task-kimi-acp-row",
+    title: "自定义 ACP · Kimi",
+    provider: "acp:kimi",
+    status: "idle",
+  };
+
+  render(
+    <TooltipProvider>
+      <TaskRow task={kimiTask} selected={false} onSelect={() => undefined} />
+      <TaskRow task={minimaxTask} selected={false} onSelect={() => undefined} />
+      <TaskRow task={kimiAcpTask} selected={false} onSelect={() => undefined} />
+    </TooltipProvider>,
+  );
+
+  const kimiRow = screen.getByRole("button", { name: kimiTask.title });
+  expect(within(kimiRow).getByText("Kimi")).toBeTruthy();
+  expect(
+    kimiRow.querySelector('.ui-provider-dot[data-provider="kimi"]'),
+  ).toBeTruthy();
+
+  const minimaxRow = screen.getByRole("button", { name: minimaxTask.title });
+  expect(within(minimaxRow).getByText("MiniMax")).toBeTruthy();
+  expect(
+    minimaxRow.querySelector('.ui-provider-dot[data-provider="minimax"]'),
+  ).toBeTruthy();
+
+  const acpRow = screen.getByRole("button", { name: kimiAcpTask.title });
+  expect(within(acpRow).getByText("Kimi")).toBeTruthy();
+  expect(
+    acpRow.querySelector('.ui-provider-dot[data-provider="acp:kimi"]'),
+  ).toBeTruthy();
+});
+
 test("displays distinct Agent badges on Compare tasks so identical truncated titles stay distinguishable", async () => {
   await useProvidersStore.getState().load();
   const cmpAgy: Task = {

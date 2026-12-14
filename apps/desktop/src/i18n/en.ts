@@ -579,6 +579,14 @@ export const en: Record<MessageKey, string> = {
     "Install the Pi Agent CLI (@earendil-works/pi-coding-agent) and ensure `pi` is on PATH.",
   "settings.providers.guide.piLogin":
     "Run `pi auth` in a terminal or configure provider API key env vars, then click Recheck.",
+  "settings.providers.guide.kimiInstall":
+    "Install Kimi Code CLI (@moonshot-ai/kimi-code) first, for example `npm i -g @moonshot-ai/kimi-code` in PowerShell or via winget (Git Bash is required on Windows), then make sure `kimi` is on PATH.",
+  "settings.providers.guide.kimiLogin":
+    "Run `kimi` in a terminal and enter `/login` to authorize (or run `kimi acp --login`), then click Recheck.",
+  "settings.providers.guide.minimaxInstall":
+    "Install MiniMax Code CLI (@minimax-ai/code) first, for example `npm i -g @minimax-ai/code` in PowerShell, then make sure `mcode` is on PATH.",
+  "settings.providers.guide.minimaxLogin":
+    "Run `mcode login` in a terminal to sign in, then click Recheck.",
   "settings.providers.guide.mockInstall":
     "Built-in Mock Agent requires no installation.",
   "settings.providers.guide.mockLogin":
@@ -613,6 +621,17 @@ export const en: Record<MessageKey, string> = {
   "settings.customAcp.addTitle": "Add Custom ACP Agent",
   "settings.customAcp.dialogDesc":
     "Configure an ACP command that communicates over stdio, locally or on any configured SSH host.",
+  "settings.customAcp.presets.label": "Quick presets",
+  "settings.customAcp.presets.hint":
+    "Pick a preset to prefill the display name, slug, command and args. Works for local and SSH remote agents.",
+  "settings.customAcp.presets.apply": "Prefill with the {name} preset",
+  "settings.customAcp.presets.kimi": "Kimi Code",
+  "settings.customAcp.presets.kimiDesc": "kimi acp · official Moonshot CLI",
+  "settings.customAcp.presets.minimax": "MiniMax Code",
+  "settings.customAcp.presets.minimaxDesc": "mcode acp · official MiniMax CLI",
+  "settings.customAcp.presets.zcode": "ZCode / GLM community bridge",
+  "settings.customAcp.presets.zcodeDesc":
+    "zcode-acp · community GLM ACP bridge",
   "settings.customAcp.targetHost": "Target Host",
   "settings.customAcp.hostLocal": "Local machine",
   "settings.customAcp.hostLocalBadge": "Local",

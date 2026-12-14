@@ -2110,6 +2110,82 @@ test("WP-93: hides undetected built-in agents by default, graduates custom execu
   await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("pi"));
 });
 
+test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose official install/login guidance", async () => {
+  const idleCapabilities = {
+    loadSession: false,
+    setModel: false,
+    setMode: false,
+    images: false,
+    slashCommands: false,
+    plan: false,
+    usage: false,
+  };
+  useProvidersStore.setState(({ providers }) => ({
+    providers: [
+      ...providers,
+      {
+        id: "kimi",
+        displayName: "Kimi Code",
+        status: "notInstalled",
+        version: null,
+        executable: null,
+        capabilities: idleCapabilities,
+        statusDetail: null,
+      },
+      {
+        id: "minimax",
+        displayName: "MiniMax Code",
+        status: "notLoggedIn",
+        version: "1.0.0",
+        executable: "mcode",
+        capabilities: {
+          ...idleCapabilities,
+          loadSession: true,
+          setModel: true,
+          setMode: true,
+          slashCommands: true,
+        },
+        statusDetail: null,
+      },
+    ],
+  }));
+
+  renderSettings("providers");
+  const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+
+  // Detected-but-not-logged-in MiniMax Code is visible with the official login command.
+  fireEvent.click(within(agentRail).getByRole("tab", { name: /MiniMax Code/ }));
+  const minimaxCard = await screen.findByLabelText("MiniMax Code 配置卡片");
+  expect(
+    within(minimaxCard).getByText("mcode login", { selector: "code" }),
+  ).toBeTruthy();
+  expect(
+    within(minimaxCard).getByRole("button", {
+      name: "复制 MiniMax Code 登录命令",
+    }),
+  ).toBeTruthy();
+
+  // Undetected Kimi Code stays hidden behind the WP-93 collapsed micro-entry.
+  expect(
+    within(agentRail).queryByRole("tab", { name: /Kimi Code/ }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "其他内置 Agent (1)" }));
+  fireEvent.click(within(agentRail).getByRole("tab", { name: /Kimi Code/ }));
+  const kimiCard = await screen.findByLabelText("Kimi Code 配置卡片");
+  expect(within(kimiCard).getByText(/@moonshot-ai\/kimi-code/)).toBeTruthy();
+
+  // A configured executable graduates Kimi Code into the primary rail.
+  fireEvent.change(within(kimiCard).getByLabelText("自定义可执行路径"), {
+    target: { value: "C:\\tools\\kimi.cmd" },
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /其他内置 Agent/ })).toBeNull(),
+  );
+  expect(
+    within(agentRail).getByRole("tab", { name: /Kimi Code/ }),
+  ).toBeTruthy();
+});
+
 test("WP-93: top env tabs, keyboard nav, per-env agent selection memory, and custom ACP env binding with orphan fallback", async () => {
   vi.stubGlobal(
     "ResizeObserver",

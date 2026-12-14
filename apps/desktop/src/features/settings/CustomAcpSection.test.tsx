@@ -323,6 +323,155 @@ test("WP-85: binds a custom ACP agent to an SSH host, previews ssh:<host>:acp:<s
   ).toBe(false);
 });
 
+test("WP-104: preset chips prefill Kimi Code, MiniMax Code, and the ZCode/GLM bridge locally and over SSH", async () => {
+  const save = vi
+    .spyOn(api, "customAcpProviderSave")
+    .mockImplementation(mock.customAcpProviderSave);
+
+  await useSshHostsStore.getState().save({
+    id: "preset-box",
+    name: "Preset Box",
+    host: "preset-box.local",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev",
+    agyCommand: null,
+    codexCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+
+  render(
+    <TooltipProvider>
+      <CustomAcpDialog defaultSshHostId="preset-box" onClose={() => {}} />
+    </TooltipProvider>,
+  );
+
+  const remoteDialog = within(screen.getByRole("dialog"));
+  const presets = remoteDialog.getByRole("group", { name: "一键模板" });
+  expect(within(presets).getByText("ZCode / GLM 社区桥接")).toBeTruthy();
+
+  // Kimi Code template fills the form and keeps the SSH host binding intact.
+  fireEvent.click(
+    within(presets).getByRole("button", { name: "使用 Kimi Code 模板预填" }),
+  );
+  expect(remoteDialog.getByLabelText<HTMLInputElement>("展示名称").value).toBe(
+    "Kimi Code",
+  );
+  expect(remoteDialog.getByLabelText<HTMLInputElement>(/标识 Slug/).value).toBe(
+    "kimi",
+  );
+  expect(
+    remoteDialog.getByLabelText<HTMLInputElement>("可执行命令").value,
+  ).toBe("kimi");
+  expect(
+    remoteDialog.getByLabelText<HTMLTextAreaElement>("启动参数").value,
+  ).toBe("acp");
+  expect(remoteDialog.getByText("ssh:preset-box:acp:kimi")).toBeTruthy();
+
+  fireEvent.click(remoteDialog.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save).toHaveBeenLastCalledWith({
+    id: "kimi",
+    displayName: "Kimi Code",
+    command: "kimi",
+    args: ["acp"],
+    env: [],
+    enabled: true,
+    processMode: "shared",
+    sshHostId: "preset-box",
+  });
+
+  // Local MiniMax Code template.
+  cleanup();
+  render(
+    <TooltipProvider>
+      <CustomAcpDialog onClose={() => {}} />
+    </TooltipProvider>,
+  );
+  const localDialog = within(screen.getByRole("dialog"));
+  const localPresets = localDialog.getByRole("group", { name: "一键模板" });
+  fireEvent.click(
+    within(localPresets).getByRole("button", {
+      name: "使用 MiniMax Code 模板预填",
+    }),
+  );
+  expect(localDialog.getByLabelText<HTMLInputElement>("展示名称").value).toBe(
+    "MiniMax Code",
+  );
+  expect(localDialog.getByLabelText<HTMLInputElement>("可执行命令").value).toBe(
+    "mcode",
+  );
+  expect(localDialog.getByText("acp:minimax")).toBeTruthy();
+
+  fireEvent.click(localDialog.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      id: "minimax",
+      displayName: "MiniMax Code",
+      command: "mcode",
+      args: ["acp"],
+    }),
+  );
+  expect(save.mock.calls[1]?.[0]).not.toHaveProperty("sshHostId");
+
+  // Community GLM ACP bridge template prefills an empty arg list.
+  cleanup();
+  render(
+    <TooltipProvider>
+      <CustomAcpDialog onClose={() => {}} />
+    </TooltipProvider>,
+  );
+  const zcodeDialog = within(screen.getByRole("dialog"));
+  const zcodePresets = zcodeDialog.getByRole("group", { name: "一键模板" });
+  fireEvent.click(
+    within(zcodePresets).getByRole("button", {
+      name: "使用 ZCode / GLM 社区桥接 模板预填",
+    }),
+  );
+  expect(zcodeDialog.getByText("acp:zcode")).toBeTruthy();
+  expect(zcodeDialog.getByLabelText<HTMLInputElement>("可执行命令").value).toBe(
+    "zcode-acp",
+  );
+  expect(
+    zcodeDialog.getByLabelText<HTMLTextAreaElement>("启动参数").value,
+  ).toBe("");
+
+  fireEvent.click(zcodeDialog.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+  expect(save).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      id: "zcode",
+      command: "zcode-acp",
+      args: [],
+    }),
+  );
+
+  // Edit dialogs never overwrite an existing definition with a template.
+  cleanup();
+  render(
+    <TooltipProvider>
+      <CustomAcpDialog
+        config={{
+          id: "existing",
+          displayName: "Existing Agent",
+          command: "existing-cli",
+          args: ["acp"],
+          env: [],
+          processMode: "shared",
+          enabled: true,
+        }}
+        onClose={() => {}}
+      />
+    </TooltipProvider>,
+  );
+  expect(screen.queryByRole("group", { name: "一键模板" })).toBeNull();
+});
+
 test("WP-93: CustomAcpDialog pre-selects defaultSshHostId and notifies onSaved with the created agent", async () => {
   const save = vi
     .spyOn(api, "customAcpProviderSave")
