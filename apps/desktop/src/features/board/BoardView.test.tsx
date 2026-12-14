@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -6,9 +7,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { api } from "../../lib/ipc";
 import { useApprovalsStore } from "../../stores/approvals";
+import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -18,14 +20,18 @@ import { BoardView } from "./BoardView";
 afterEach(async () => {
   cleanup();
   localStorage.clear();
+  vi.restoreAllMocks();
   useApprovalsStore.getState().reset();
-  await useSettingsStore.getState().save({ defaultBoardView: "columns" });
+  await useSettingsStore
+    .getState()
+    .save({ defaultBoardView: "columns", locale: "zh-CN" });
 });
 
-test("shows all five mock columns and moves approved and stopped tasks through live updates", async () => {
+test("shows all five mock columns with localized actions & provider names and moves approved and stopped tasks through live updates", async () => {
   await Promise.all([
     useTasksStore.getState().load(),
     useWorkspacesStore.getState().load(),
+    useProvidersStore.getState().load(),
   ]);
   const stopTasks = useTasksStore.getState().connect();
   const stopApprovals = useApprovalsStore.getState().connect();
@@ -64,8 +70,26 @@ test("shows all five mock columns and moves approved and stopped tasks through l
     expect(failed.lastActivity).toBeTruthy();
     expect(column("失败").getByText(failed.lastActivity ?? "")).toBeTruthy();
 
+    // Provider filter shows readable display names instead of raw IDs.
+    const providerSelect = screen.getByLabelText("Agent 筛选");
+    expect(
+      within(providerSelect).getByRole("option", { name: "全部 Agent" }),
+    ).toBeTruthy();
+    expect(
+      within(providerSelect).getByRole("option", {
+        name: "Antigravity (agy)",
+      }),
+    ).toBeTruthy();
+    expect(
+      within(providerSelect).getByRole("option", { name: "Codex" }),
+    ).toBeTruthy();
+
+    // Approval card buttons are localized in Chinese ("允许" / "拒绝").
+    expect(
+      await column("待审批").findByRole("button", { name: /拒绝/ }),
+    ).toBeTruthy();
     fireEvent.click(
-      await column("待审批").findByRole("button", { name: /Allow/ }),
+      await column("待审批").findByRole("button", { name: /允许/ }),
     );
     await waitFor(() =>
       expect(
@@ -74,6 +98,10 @@ test("shows all five mock columns and moves approved and stopped tasks through l
           searchButton("运行数据库迁移预检脚本"),
         ),
       ).toBeTruthy(),
+    );
+    // Once approval column empties, it marks data-empty="true" so it narrows cleanly.
+    expect(screen.getByRole("region", { name: /待审批/ }).dataset.empty).toBe(
+      "true",
     );
     fireEvent.click(
       column("运行中").getByRole("button", {
@@ -89,10 +117,10 @@ test("shows all five mock columns and moves approved and stopped tasks through l
       ).toBeTruthy(),
     );
 
-    fireEvent.change(screen.getByLabelText("Workspace 筛选"), {
+    fireEvent.change(screen.getByLabelText("项目筛选"), {
       target: { value: "ws-erow-api" },
     });
-    fireEvent.change(screen.getByLabelText("Provider 筛选"), {
+    fireEvent.change(providerSelect, {
       target: { value: "codex" },
     });
     fireEvent.click(screen.getByRole("button", { name: "紧凑表格" }));
@@ -149,4 +177,39 @@ test("renders according to settings.defaultBoardView, writes back on toggle, and
       .getByRole("button", { name: "紧凑表格" })
       .getAttribute("aria-pressed"),
   ).toBe("true");
+});
+
+test("renders overall empty-state guidance with quick new chat action and horizontal scroll cues on narrow overflow", async () => {
+  await Promise.all([
+    useWorkspacesStore.getState().load(),
+    useProvidersStore.getState().load(),
+  ]);
+  useTasksStore.setState({ tasks: [], ready: true });
+  useUiStore.setState({ view: "board", selectedTaskId: null });
+
+  const { rerender } = render(<BoardView />);
+  expect(screen.getByText("当前没有进行中的任务")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "新建聊天" }));
+  expect(useUiStore.getState().view).toBe("newTask");
+
+  // Populate tasks and simulate horizontal column overflow at 1024px -> scroll hint & right scroll button appear.
+  await useTasksStore.getState().load();
+  const scrollWidthSpy = vi
+    .spyOn(HTMLElement.prototype, "scrollWidth", "get")
+    .mockReturnValue(1240);
+  const clientWidthSpy = vi
+    .spyOn(HTMLElement.prototype, "clientWidth", "get")
+    .mockReturnValue(920);
+  rerender(<BoardView />);
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  expect(await screen.findByText(/向右滑动查看其余状态列/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "向右滚动查看更多列" }),
+  ).toBeTruthy();
+
+  scrollWidthSpy.mockRestore();
+  clientWidthSpy.mockRestore();
 });

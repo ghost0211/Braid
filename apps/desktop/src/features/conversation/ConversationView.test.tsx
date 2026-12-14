@@ -19,6 +19,7 @@ import {
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
+import { Composer } from "../composer/Composer";
 import { AppearanceSection } from "../settings/AppearanceSection";
 import { filterSettingsCategories } from "../settings/SettingsNav";
 import { ConversationView } from "./ConversationView";
@@ -1983,5 +1984,41 @@ describe("WP-93 overlay auto-hiding ConversationScrollbar", () => {
     const scroll = screen.getByTestId("conversation-scroll");
     await waitFor(() => expect(scroll.scrollTop).toBe(600));
     expect(screen.queryByTestId("conversation-scrollbar")).toBeNull();
+  });
+});
+
+describe("WP-96 single hibernated session notice", () => {
+  test("renders the hibernated notice once when ConversationView and Composer are mounted together", () => {
+    seedTranscript(makeBaseEvents(), "disconnected");
+    useUiStore.setState({ selectedTaskId: TASK_ID, view: "main" });
+
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={TASK_ID} />
+        <Composer />
+      </TooltipProvider>,
+    );
+
+    const notices = screen.getAllByText("会话已休眠，发送消息将自动恢复。");
+    expect(notices).toHaveLength(1);
+    expect(container.querySelector(".conversation-session-banner")).toBeNull();
+    expect(notices[0].getAttribute("role")).toBe("status");
+  });
+
+  test("retains the hibernated banner in compact ConversationView without Composer", () => {
+    seedTranscript(makeBaseEvents(), "disconnected");
+    useUiStore.setState({ selectedTaskId: TASK_ID, view: "compare" });
+
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={TASK_ID} compact />
+      </TooltipProvider>,
+    );
+
+    const notices = screen.getAllByText("会话已休眠，发送消息将自动恢复。");
+    expect(notices).toHaveLength(1);
+    expect(
+      container.querySelector(".conversation-session-banner"),
+    ).toBeTruthy();
   });
 });

@@ -1,8 +1,22 @@
 import type { BoardViewMode, PendingApproval, Task } from "@braid/protocol-ts";
-import { Columns3, List, RotateCw, Square } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { reportError } from "../../app/actions";
-import { Button, ProviderDot, StatusIcon } from "../../components/ui";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  LayoutGrid,
+  List,
+  Plus,
+  RotateCw,
+  Square,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { newTask, reportError } from "../../app/actions";
+import {
+  Button,
+  EmptyState,
+  ProviderDot,
+  StatusIcon,
+} from "../../components/ui";
 import {
   formatDateTime,
   formatElapsedCompact,
@@ -12,6 +26,7 @@ import {
 } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useApprovalsStore } from "../../stores/approvals";
+import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -172,6 +187,7 @@ function DiffSummary({ task }: { task: Task }) {
 interface BoardTaskProps {
   task: Task;
   workspace: string;
+  providerName: string;
   requests: PendingApproval[];
   now: number;
 }
@@ -192,12 +208,18 @@ function TaskContext({
   );
 }
 
-function BoardCard({ task, workspace, requests, now }: BoardTaskProps) {
+function BoardCard({
+  task,
+  workspace,
+  providerName,
+  requests,
+  now,
+}: BoardTaskProps) {
   return (
     <article className="board-card" data-column={columnFor(task)}>
       <div className="board-card-top">
         <span className="board-provider">
-          <ProviderDot provider={task.provider} /> {task.provider}
+          <ProviderDot provider={task.provider} /> {providerName}
           {task.model && ` · ${task.model}`}
         </span>
         <TaskTime task={task} request={requests[0]} now={now} />
@@ -226,6 +248,7 @@ function BoardCard({ task, workspace, requests, now }: BoardTaskProps) {
 function BoardRow({
   task,
   workspace,
+  providerName,
   requests,
   now,
   column,
@@ -251,7 +274,7 @@ function BoardRow({
       </td>
       <td>
         <span className="board-provider">
-          <ProviderDot provider={task.provider} /> {task.provider}
+          <ProviderDot provider={task.provider} /> {providerName}
           {task.model && ` · ${task.model}`}
         </span>
       </td>
@@ -280,6 +303,7 @@ export function BoardView() {
   const tasks = useTasksStore((state) => state.tasks);
   const ready = useTasksStore((state) => state.ready);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const providerInfos = useProvidersStore((state) => state.providers);
   const pending = useApprovalsStore((state) => state.pending);
   const [workspaceFilter, setWorkspaceFilter] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
@@ -287,6 +311,11 @@ export function BoardView() {
     (state) => state.settings.defaultBoardView,
   );
   const [layout, setLayout] = useState<BoardViewMode>(defaultBoardView);
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const [scrollOverflow, setScrollOverflow] = useState({
+    left: false,
+    right: false,
+  });
   useEffect(() => {
     setLayout(defaultBoardView);
   }, [defaultBoardView]);
@@ -307,15 +336,25 @@ export function BoardView() {
   const workspaceNames = new Map(
     workspaces.map((workspace) => [workspace.id, workspace.name]),
   );
+  const providerNames = useMemo(
+    () =>
+      new Map(
+        providerInfos.map((info) => [info.id, info.displayName || info.id]),
+      ),
+    [providerInfos],
+  );
   const providers = [
     ...new Set(
       tasks.filter((task) => !task.archived).map((task) => task.provider),
     ),
-  ].sort();
+  ].sort((a, b) =>
+    (providerNames.get(a) ?? a).localeCompare(providerNames.get(b) ?? b),
+  );
   const workspaceId = workspaceNames.has(workspaceFilter)
     ? workspaceFilter
     : "";
   const provider = providers.includes(providerFilter) ? providerFilter : "";
+  const hasFilters = Boolean(workspaceId || provider);
   const grouped = useMemo(() => {
     const matches = tasks
       .filter(
@@ -330,6 +369,59 @@ export function BoardView() {
       tasks: matches.filter((task) => columnFor(task) === column.id),
     }));
   }, [tasks, workspaceId, provider]);
+  const totalVisibleTasks = grouped.reduce(
+    (sum, entry) => sum + entry.tasks.length,
+    0,
+  );
+
+  const updateScrollOverflow = useCallback(() => {
+    const node = columnsRef.current;
+    if (!node) {
+      setScrollOverflow((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev,
+      );
+      return;
+    }
+    const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth);
+    const left = node.scrollLeft > 4;
+    const right = maxScroll - node.scrollLeft > 4;
+    setScrollOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!ready || layout !== "columns" || totalVisibleTasks === 0) {
+      setScrollOverflow((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev,
+      );
+      return;
+    }
+    updateScrollOverflow();
+    const node = columnsRef.current;
+    if (!node) return;
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateScrollOverflow);
+      observer.observe(node);
+    }
+    window.addEventListener("resize", updateScrollOverflow);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateScrollOverflow);
+    };
+  }, [ready, layout, totalVisibleTasks, updateScrollOverflow]);
+
+  function scrollColumnsBy(delta: number) {
+    const node = columnsRef.current;
+    if (!node) return;
+    if (typeof node.scrollBy === "function") {
+      node.scrollBy({ left: delta, behavior: "smooth" });
+    } else {
+      node.scrollLeft += delta;
+    }
+    updateScrollOverflow();
+  }
 
   const requests = new Map<string, PendingApproval[]>();
   for (const request of pending) {
@@ -342,6 +434,7 @@ export function BoardView() {
     task,
     now,
     workspace: workspaceNames.get(task.workspaceId) ?? task.workspaceId,
+    providerName: providerNames.get(task.provider) ?? task.provider,
     requests: column.id === "approval" ? (requests.get(task.id) ?? []) : [],
   });
 
@@ -376,10 +469,10 @@ export function BoardView() {
           value={provider}
           onChange={(event) => setProviderFilter(event.target.value)}
         >
-          <option value="">{t("sidebar.allProviders")}</option>
+          <option value="">{t("board.allProviders")}</option>
           {providers.map((id) => (
             <option key={id} value={id}>
-              {id}
+              {providerNames.get(id) ?? id}
             </option>
           ))}
         </select>
@@ -404,29 +497,110 @@ export function BoardView() {
         <p className="board-empty" role="status">
           {t("board.loading")}
         </p>
-      ) : layout === "columns" ? (
-        <div className="board-columns">
-          {grouped.map(({ column, tasks: group }) => (
-            <section
-              key={column.id}
-              className="board-column"
-              aria-labelledby={`board-${column.id}`}
-            >
-              <h2 id={`board-${column.id}`}>
-                <StatusIcon
-                  status={column.status}
-                  unread={column.id === "unread"}
-                />
-                {t(column.labelKey)} <span>{group.length}</span>
-              </h2>
-              {group.length === 0 && (
-                <p className="board-empty">{t("board.emptyColumn")}</p>
+      ) : totalVisibleTasks === 0 ? (
+        <div className="board-empty-state">
+          <EmptyState
+            icon={<LayoutGrid size={24} aria-hidden="true" />}
+            title={
+              hasFilters
+                ? t("board.emptyFilteredTitle")
+                : t("board.emptyAllTitle")
+            }
+          >
+            <p>
+              {hasFilters
+                ? t("board.emptyFilteredDesc")
+                : t("board.emptyAllDesc")}
+            </p>
+            <div className="board-empty-actions">
+              {hasFilters && (
+                <Button
+                  onClick={() => {
+                    setWorkspaceFilter("");
+                    setProviderFilter("");
+                  }}
+                >
+                  {t("board.clearFilters")}
+                </Button>
               )}
-              {group.map((task) => (
-                <BoardCard key={task.id} {...propsFor(task, column)} />
+              <Button
+                variant="primary"
+                onClick={() => newTask(workspaceId || null)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                {t("board.emptyNewChat")}
+              </Button>
+            </div>
+          </EmptyState>
+        </div>
+      ) : layout === "columns" ? (
+        <div
+          className="board-columns-wrap"
+          data-overflow-left={scrollOverflow.left || undefined}
+          data-overflow-right={scrollOverflow.right || undefined}
+        >
+          {(scrollOverflow.left || scrollOverflow.right) && (
+            <div className="board-overflow-bar" role="status">
+              <span>{t("board.overflowHint")}</span>
+              <button
+                type="button"
+                className="board-overflow-table-btn"
+                onClick={() => handleLayoutChange("table")}
+              >
+                {t("board.switchToTableShort")}
+              </button>
+            </div>
+          )}
+          <div className="board-columns-stage">
+            {scrollOverflow.left && (
+              <button
+                type="button"
+                className="board-scroll-btn board-scroll-btn--left"
+                aria-label={t("board.scrollLeftAria")}
+                onClick={() => scrollColumnsBy(-240)}
+              >
+                <ChevronLeft size={16} aria-hidden="true" />
+              </button>
+            )}
+            <div
+              ref={columnsRef}
+              className="board-columns"
+              onScroll={updateScrollOverflow}
+            >
+              {grouped.map(({ column, tasks: group }) => (
+                <section
+                  key={column.id}
+                  className="board-column"
+                  data-empty={group.length === 0 || undefined}
+                  aria-labelledby={`board-${column.id}`}
+                >
+                  <h2 id={`board-${column.id}`}>
+                    <StatusIcon
+                      status={column.status}
+                      unread={column.id === "unread"}
+                    />
+                    {t(column.labelKey)} <span>{group.length}</span>
+                  </h2>
+                  {group.length === 0 && (
+                    <p className="board-empty">{t("board.emptyColumn")}</p>
+                  )}
+                  {group.map((task) => (
+                    <BoardCard key={task.id} {...propsFor(task, column)} />
+                  ))}
+                </section>
               ))}
-            </section>
-          ))}
+            </div>
+            {scrollOverflow.right && (
+              <button
+                type="button"
+                className="board-scroll-btn board-scroll-btn--right"
+                aria-label={t("board.scrollRightAria")}
+                onClick={() => scrollColumnsBy(240)}
+              >
+                <ChevronRight size={16} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="board-table-scroll">
@@ -449,13 +623,6 @@ export function BoardView() {
                     {...propsFor(task, column)}
                   />
                 )),
-              )}
-              {grouped.every(({ tasks: group }) => group.length === 0) && (
-                <tr>
-                  <td colSpan={7} className="board-empty">
-                    {t("board.emptyTable")}
-                  </td>
-                </tr>
               )}
             </tbody>
           </table>
