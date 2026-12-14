@@ -10,8 +10,10 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, State,
 };
+use axum::extract::{MatchedPath, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -69,7 +71,7 @@ impl GatewayAppState {
 }
 
 /// Builds the full HTTP + WebSocket Axum [`Router`] for `remote-gateway-v1`.
-pub(crate) fn build_router(state: GatewayAppState) -> Router {
+pub(crate) fn build_router(state: GatewayAppState, local_only: bool) -> Router {
     let large_body = DefaultBodyLimit::max(MAX_PROMPT_BODY_BYTES);
 
     Router::new()
@@ -144,7 +146,66 @@ pub(crate) fn build_router(state: GatewayAppState) -> Router {
         // WebSocket real-time stream
         .route("/ws/v1/events", get(ws::ws_events))
         .fallback(not_found_fallback)
+        .layer(from_fn_with_state(
+            (state.auth.clone(), local_only),
+            local_guard,
+        ))
         .with_state(state)
+}
+
+// Authenticate before extraction (including public routes and WS upgrades).
+// Never infer a peer from forwarding headers or fall back to localhost.
+#[derive(Clone)]
+struct LocalCaller;
+
+async fn local_guard(
+    State((auth, local_only)): State<(Arc<AuthService>, bool)>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let local = extract_bearer_token(request.headers())
+        .filter(|token| token.starts_with(crate::auth::LOCAL_PREFIX));
+    if local_only || local.is_some() {
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+        let route = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map(MatchedPath::as_str);
+        let allowed = matches!(
+            (request.method().as_str(), route),
+            (
+                "GET",
+                Some(
+                    "/api/v1/me"
+                        | "/api/v1/workspaces"
+                        | "/api/v1/providers"
+                        | "/api/v1/tasks"
+                        | "/api/v1/tasks/{taskId}"
+                        | "/api/v1/tasks/{taskId}/events"
+                        | "/api/v1/tasks/{taskId}/diff"
+                        | "/api/v1/tasks/{taskId}/diff/file"
+                        | "/api/v1/approvals/pending"
+                        | "/api/v1/questions/pending"
+                )
+            ) | (
+                "POST",
+                Some(
+                    "/api/v1/tasks"
+                        | "/api/v1/tasks/{taskId}/prompt"
+                        | "/api/v1/tasks/{taskId}/cancel"
+                )
+            )
+        );
+        if !allowed
+            || !local
+                .zip(peer)
+                .is_some_and(|(token, peer)| auth.accepts_local(token, peer.0.ip()))
+        {
+            return Err(ApiError::unauthorized("Invalid or revoked access token"));
+        }
+        request.extensions_mut().insert(LocalCaller);
+    }
+    Ok(next.run(request).await)
 }
 
 // -----------------------------------------------------------------------------
@@ -313,6 +374,13 @@ impl FromRequestParts<GatewayAppState> for RequireAuth {
             return Err(ApiError::unauthorized("Invalid or revoked access token"));
         };
 
+        if parts.extensions.get::<LocalCaller>().is_some() {
+            return Ok(Self(AuthenticatedDevice {
+                device_id: "local-mcp".into(),
+                device_name: "Braid CLI".into(),
+                platform: DevicePlatform::Desktop,
+            }));
+        }
         let Some(device) = state.auth.authenticate_bearer(token) else {
             return Err(ApiError::unauthorized("Invalid or revoked access token"));
         };

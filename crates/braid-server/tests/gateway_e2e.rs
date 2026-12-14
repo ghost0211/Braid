@@ -1836,3 +1836,308 @@ async fn device_online_presence_repair_reuse_and_delete_history_e2e() {
     gateway.stop().await.unwrap();
     core.shutdown().await;
 }
+
+fn local_secret(dir: &tempfile::TempDir) -> String {
+    let path = dir.path().join("data/local-mcp.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    data["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn local_token_rotation_revocation_and_listener_isolation() {
+    let (dir, core, gateway, url, _) = setup_gateway(10).await;
+    let client = TestClient;
+    let status = gateway.set_local_mcp_enabled(true).await.unwrap();
+    assert_eq!(status.base_url.as_deref(), Some(url.as_str()));
+    let token = local_secret(&dir);
+    assert!(!serde_json::to_string(&status).unwrap().contains(&token));
+    assert!(
+        !std::fs::read_to_string(gateway.auth().store().path())
+            .unwrap()
+            .contains(&token)
+    );
+    let route = format!("{url}/api/v1/workspaces");
+    assert_eq!(
+        client.get(&route, Some(&token)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post_empty(
+                &format!("{url}/api/v1/tasks/a/approvals/b/respond"),
+                Some(&token)
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    gateway.rotate_local_mcp_token().await.unwrap();
+    assert_eq!(
+        client.get(&route, Some(&token)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let rotated = local_secret(&dir);
+    assert_eq!(
+        client.get(&route, Some(&rotated)).await.status(),
+        StatusCode::OK
+    );
+    gateway.set_local_mcp_enabled(false).await.unwrap();
+    assert_eq!(
+        client.get(&route, Some(&rotated)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!dir.path().join("data/local-mcp.json").exists());
+    gateway.stop().await.unwrap();
+    let standalone = gateway.set_local_mcp_enabled(true).await.unwrap();
+    assert!(!gateway.status().running);
+    let url = standalone.base_url.unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let route = format!("{url}/api/v1/workspaces");
+    assert_eq!(
+        client.get(&route, Some(&local_secret(&dir))).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post_empty(&format!("{url}/api/v1/pair/exchange"), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    gateway.stop_local_mcp().await.unwrap();
+    assert!(!dir.path().join("data/local-mcp.json").exists());
+    core.shutdown().await;
+}
+
+fn braid_command(dir: &tempfile::TempDir) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_braid"));
+    command
+        .kill_on_drop(true)
+        .env_remove("BRAID_LOCAL_URL")
+        .env_remove("BRAID_LOCAL_TOKEN")
+        .env("BRAID_DATA_DIR", dir.path().join("data"));
+    command
+}
+
+async fn cli_json(dir: &tempfile::TempDir, args: &[&str]) -> Value {
+    let output = braid_command(dir)
+        .args(args)
+        .arg("--json")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn braid_cli_orchestrates_mock_and_rejects_invalid_arguments() {
+    let (dir, core, gateway, url, ws) = setup_gateway(10).await;
+    gateway.set_local_mcp_enabled(true).await.unwrap();
+    assert_eq!(cli_json(&dir, &["workspaces"]).await[0]["id"], ws);
+    assert!(cli_json(&dir, &["providers"]).await.is_array());
+    let task = cli_json(
+        &dir,
+        &[
+            "create",
+            "--workspace",
+            &ws,
+            "--provider",
+            "mock",
+            "--model",
+            "mock-fast",
+            "--effort",
+            "medium",
+            "--prompt",
+            "/mock basic-chat",
+        ],
+    )
+    .await;
+    let id = task["id"].as_str().unwrap();
+    let done = cli_json(&dir, &["wait", id, "--timeout", "10"]).await;
+    assert_eq!(done["status"], "idle");
+    assert!(!done["lastReply"].as_str().unwrap().is_empty());
+    assert_eq!(
+        cli_json(&dir, &["tasks", "--workspace", &ws, "--status", "idle"]).await[0]["id"],
+        id
+    );
+    assert_eq!(cli_json(&dir, &["status", id]).await["pendingQuestions"], 0);
+    // Freeze the status to test zero-timeout deterministically, without racing a fast mock.
+    for status in [TaskStatus::Running, TaskStatus::Idle] {
+        core.store()
+            .tasks()
+            .update_runtime(
+                id,
+                braid_store::TaskRuntimePatch {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot = cli_json(&dir, &["wait", id, "--timeout", "0"]).await;
+        assert_eq!(snapshot["timedOut"], status == TaskStatus::Running);
+        assert_eq!(snapshot["id"], id);
+    }
+    assert!(cli_json(&dir, &["diff", id]).await.is_array());
+    assert!(cli_json(&dir, &["prompt", id, "/mock permission"]).await["turnId"].is_string());
+    assert_eq!(cli_json(&dir, &["wait", id]).await["pendingApprovals"], 1);
+    assert_eq!(cli_json(&dir, &["cancel", id]).await["ok"], true);
+    let invalid = braid_command(&dir)
+        .args(["wait", id, "--timeout", "-1"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!invalid.status.success());
+    let env = braid_command(&dir)
+        .env("BRAID_LOCAL_URL", url)
+        .env("BRAID_LOCAL_TOKEN", local_secret(&dir))
+        .env("BRAID_DATA_DIR", dir.path().join("missing"))
+        .args(["--json", "workspaces"])
+        .output()
+        .await
+        .unwrap();
+    assert!(env.status.success());
+    gateway.stop_local_mcp().await.unwrap();
+    gateway.stop().await.unwrap();
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn braid_stdio_all_nine_tools_and_clean_json_rpc() {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (dir, core, gateway, _, ws) = setup_gateway(10).await;
+    gateway.set_local_mcp_enabled(true).await.unwrap();
+    let mut process = braid_command(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = process.stdin.take().unwrap();
+    let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
+    let mut seq = 0;
+    macro_rules! rpc {
+        ($method:expr,$params:expr) => {{
+            seq+=1;
+            let request = json!({"jsonrpc":"2.0","id":seq,"method":$method,"params":$params});
+            input.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+            let line = tokio::time::timeout(Duration::from_secs(15),lines.next_line()).await.unwrap().unwrap().unwrap();
+            assert!(!line.contains("brd_local_"));
+            let response:Value=serde_json::from_str(&line).unwrap();
+            assert_eq!(response["jsonrpc"],"2.0");
+            assert_eq!(response["id"],seq);
+            response
+        }};
+    }
+    macro_rules! call {
+        ($name:expr,$args:expr) => {{
+            let response=rpc!("tools/call",json!({"name":$name,"arguments":$args}));
+            assert_eq!(response["result"]["isError"],false,"{response}");
+            serde_json::from_str::<Value>(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }};
+    }
+    input.write_all(b"{bad json}\n").await.unwrap();
+    let parse_error: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(parse_error["error"]["code"], -32700);
+    assert!(parse_error["id"].is_null());
+    let init = rpc!("initialize", json!({"protocolVersion":"2025-06-18"}));
+    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    input
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .unwrap();
+    assert_eq!(rpc!("ping", json!({}))["result"], json!({}));
+    let listed = rpc!("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    for tool in tools {
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert!(tool["inputSchema"]["properties"].is_object());
+        assert!(tool["inputSchema"]["required"].is_array());
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+    }
+    assert_eq!(rpc!("unknown", json!({}))["error"]["code"], -32601);
+    assert_eq!(
+        rpc!(
+            "tools/call",
+            json!({"name":"braid_create_task","arguments":{}})
+        )["error"]["code"],
+        -32602
+    );
+    assert_eq!(call!("braid_list_workspaces", json!({}))[0]["id"], ws);
+    gateway.rotate_local_mcp_token().await.unwrap();
+    assert!(call!("braid_list_providers", json!({})).is_array());
+    let task = call!(
+        "braid_create_task",
+        json!({"workspaceId":ws,"provider":"mock","prompt":"/mock basic-chat"})
+    );
+    let id = task["id"].as_str().unwrap();
+    assert_eq!(task["approvalPolicy"], "ask");
+    let args = json!({"taskId":id});
+    let done = call!("braid_wait_task", json!({"taskId":id,"timeout":10}));
+    assert_eq!(done["timedOut"], false);
+    assert_eq!(done["status"], "idle");
+    assert_eq!(
+        call!("braid_list_tasks", json!({"workspaceId":ws}))[0]["id"],
+        id
+    );
+    let summary = call!("braid_get_task", args);
+    assert!(summary.get("events").is_none());
+    assert!(summary["lastReply"].is_string());
+    assert!(summary["diffStats"].is_object());
+    let path = "docs/说明 + &.md";
+    core.store()
+        .events()
+        .append(
+            id,
+            vec![(
+                None,
+                TaskEvent::FileChanged {
+                    item_id: "file".into(),
+                    path: path.into(),
+                    change: FileChangeKind::Modified,
+                    unified_diff: Some("@@ -1 +1 @@\n-old\n+new\n".into()),
+                },
+                1_796_905_000_000,
+            )],
+        )
+        .await
+        .unwrap();
+    assert_eq!(call!("braid_get_diff", args)[0]["path"], path);
+    assert!(
+        call!("braid_get_diff", json!({"taskId":id,"path":path}))["unified"]
+            .as_str()
+            .unwrap()
+            .contains("+new")
+    );
+    assert!(
+        call!(
+            "braid_send_prompt",
+            json!({"taskId":id,"prompt":"/mock questionnaire-blocking"})
+        )["turnId"]
+            .is_string()
+    );
+    assert_eq!(call!("braid_wait_task", args)["pendingQuestions"], 1);
+    assert_eq!(call!("braid_cancel_task", args)["ok"], true);
+    drop(input);
+    assert!(process.wait().await.unwrap().success());
+    assert!(lines.next_line().await.unwrap().is_none());
+    gateway.stop_local_mcp().await.unwrap();
+    gateway.stop().await.unwrap();
+    core.shutdown().await;
+}

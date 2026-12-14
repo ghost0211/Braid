@@ -24,6 +24,9 @@ use crate::pairing::{
 };
 use crate::state_store::GatewayStateStore;
 
+pub(crate) const LOCAL_PREFIX: &str = "brd_local_";
+pub(crate) const LOCAL_FILE: &str = "local-mcp.json";
+
 /// Prefix for issued permanent device access tokens (`remote-gateway-v1` §2.2).
 pub const ACCESS_TOKEN_PREFIX: &str = "brd_live_";
 
@@ -147,6 +150,7 @@ pub fn has_forbidden_token_query(uri: &Uri) -> bool {
 
 /// Coordinates pairing sessions, Bearer token authentication, and device revocation.
 pub struct AuthService {
+    local_hash: parking_lot::Mutex<Option<String>>,
     store: Arc<GatewayStateStore>,
     rate_limiter: PairExchangeRateLimiter,
     revocation_tx: broadcast::Sender<RevocationEvent>,
@@ -168,7 +172,37 @@ impl AuthService {
             store,
             rate_limiter,
             revocation_tx,
+            local_hash: Default::default(),
         }
+    }
+
+    pub(crate) fn rotate_local(&self, base_url: &str) -> Result<(), GatewayError> {
+        let token = generate_access_token().replacen(ACCESS_TOKEN_PREFIX, LOCAL_PREFIX, 1);
+        let mut hash = self.local_hash.lock();
+        crate::state_store::write_atomic(
+            &self.store.path().with_file_name(LOCAL_FILE),
+            &serde_json::json!({"baseUrl":base_url, "token":token}),
+        )?;
+        *hash = Some(hash_access_token(&token));
+        Ok(())
+    }
+
+    pub(crate) fn clear_local(&self) -> Result<(), GatewayError> {
+        let mut hash = self.local_hash.lock();
+        *hash = None;
+        match std::fs::remove_file(self.store.path().with_file_name(LOCAL_FILE)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn accepts_local(&self, token: &str, peer: IpAddr) -> bool {
+        peer.is_loopback()
+            && self
+                .local_hash
+                .lock()
+                .as_ref()
+                .is_some_and(|hash| constant_time_eq(hash, &hash_access_token(token)))
     }
 
     /// Returns a reference to the backing state store.

@@ -2317,6 +2317,17 @@
   gap: 14px;
 }
 
+.remote-mcp-config {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.remote-mcp-config code {
+  color: var(--text-secondary);
+  user-select: text;
+}
+
 .remote-status-desc {
   margin: -4px 0 0;
 }

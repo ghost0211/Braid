@@ -19,6 +19,7 @@ import type {
   FileReadResult,
   GitBranchList,
   GitStatus,
+  LocalMcpStatus,
   MergeStrategy,
   Notification,
   PendingApproval,
@@ -2367,6 +2368,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     hostName: null,
     allowLan: false,
   };
+  let localMcpEnabled = false;
+  function localMcpStatus(): LocalMcpStatus {
+    return {
+      enabled: localMcpEnabled,
+      running: localMcpEnabled,
+      baseUrl: localMcpEnabled ? "http://127.0.0.1:17433" : null,
+      cliPath: "braid",
+    };
+  }
   let mockGatewayRunning = true;
   let mockGatewayPairingSeq = 0;
   const mockGatewayDevices: RemoteGatewayDevice[] = [
@@ -3170,6 +3180,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(ws);
     },
 
+    gatewayLocalMcpStatus: async () => localMcpStatus(),
+    gatewayLocalMcpSetEnabled: async (enabled) => {
+      localMcpEnabled = enabled;
+      return localMcpStatus();
+    },
+    gatewayLocalMcpRotateToken: async () => {
+      if (!localMcpEnabled) throw new Error("Local MCP is disabled");
+      return localMcpStatus();
+    },
     gatewayStatus: async () => structuredClone(buildMockGatewayStatus()),
 
     gatewayConfigGet: async () => structuredClone(mockGatewayConfig),

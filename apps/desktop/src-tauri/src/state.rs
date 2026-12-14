@@ -19,7 +19,7 @@ use braid_core::ssh::{Ssh, map_ssh_error};
 use braid_git::Git;
 use braid_protocol::{
     CustomAcpProviderConfig, DiagnosticsDirTarget, DiagnosticsPaths, GatewayBindMode,
-    GatewayDevicePlatform, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
+    GatewayDevicePlatform, LocalMcpStatus, ProviderConfig, ProviderEnvEntry, ProviderProcessMode,
     ProviderUpdateResult, RemoteGatewayConfig, RemoteGatewayDevice, RemoteGatewayPairingTicket,
     RemoteGatewayStatus, SshHostConfig,
 };
@@ -454,6 +454,9 @@ impl AppState {
                 },
             )?,
         );
+        if let Err(err) = gateway.restore_local_mcp().await {
+            warn!(error = %err, "Failed to restore local MCP");
+        }
         if gateway.config().map(|cfg| cfg.enabled).unwrap_or(false) {
             let gateway_bg = Arc::clone(&gateway);
             tokio::spawn(async move {
@@ -524,6 +527,29 @@ impl AppState {
             .map(|cfg| cfg.enabled)
             .unwrap_or(false);
         to_protocol_gateway_status(self.gateway.status(), enabled)
+    }
+
+    pub(crate) fn local_mcp_status(&self) -> Result<LocalMcpStatus> {
+        self.gateway.local_mcp_status().map_err(map_gateway_error)
+    }
+
+    pub(crate) async fn local_mcp_set_enabled(&self, enabled: bool) -> Result<LocalMcpStatus> {
+        let _guard = self.gateway_control.lock().await;
+        if self.shutdown_started.load(Ordering::Acquire) {
+            return Err(BraidError::new(BraidError::CONFLICT, "Braid 正在退出。"));
+        }
+        self.gateway
+            .set_local_mcp_enabled(enabled)
+            .await
+            .map_err(map_gateway_error)
+    }
+
+    pub(crate) async fn local_mcp_rotate_token(&self) -> Result<LocalMcpStatus> {
+        let _guard = self.gateway_control.lock().await;
+        self.gateway
+            .rotate_local_mcp_token()
+            .await
+            .map_err(map_gateway_error)
     }
 
     /// Reads the persisted remote gateway configuration.
@@ -1733,6 +1759,12 @@ impl AppState {
     pub(crate) async fn run_shutdown(&self) {
         info!("Shutting down Braid desktop runtime (3s cap)");
 
+        {
+            let _guard = self.gateway_control.lock().await;
+            if let Err(err) = self.gateway.stop_local_mcp().await {
+                warn!(error = %err, "Failed to remove local MCP file");
+            }
+        }
         if tokio::time::timeout(GATEWAY_SHUTDOWN_TIMEOUT, self.gateway.stop())
             .await
             .is_err()
@@ -4015,8 +4047,17 @@ mod tests {
         assert!(!devices_json.contains(&exchanged.access_token));
 
         // 4. Diagnostics export includes sanitized gateway summary and ZERO sensitive leakage.
+        assert!(!state.local_mcp_status().unwrap().enabled);
+        let local = state.local_mcp_set_enabled(true).await.unwrap();
+        assert_eq!(local.base_url, started.base_url);
+        let local_file = data_dir.path().join("local-mcp.json");
+        let credentials: serde_json::Value =
+            serde_json::from_slice(&fs::read(&local_file).unwrap()).unwrap();
+        let secret = credentials["token"].as_str().unwrap();
+        assert!(!serde_json::to_string(&local).unwrap().contains(secret));
         let export_path = state.diagnostics_export().await.unwrap();
         let exported = fs::read_to_string(&export_path).unwrap();
+        assert!(!exported.contains(secret));
         assert!(!exported.contains(&exchanged.access_token));
         assert!(!exported.contains(&ticket.code));
         assert!(!exported.contains(&ticket.uri));
@@ -4121,7 +4162,10 @@ mod tests {
         state.run_shutdown().await;
         assert!(!state.gateway_status().running);
 
+        assert!(!local_file.exists());
         let rebooted = AppState::initialize(store).await.unwrap();
+        assert!(rebooted.local_mcp_status().unwrap().running);
+        assert!(!fs::read_to_string(&local_file).unwrap().contains(secret));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !rebooted.gateway_status().running {
             assert!(

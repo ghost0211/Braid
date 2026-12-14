@@ -794,6 +794,20 @@ export const zhCN = {
   "settings.advanced.resetOnboarding": "重置并进入",
 
   // Settings: Remote & Mobile Gateway
+  "settings.remote.mcpTitle": "本机 MCP 与 CLI 编排",
+  "settings.remote.mcpDesc":
+    "允许本机工具创建、追问和取消任务。仅接受回环连接，独立于远控开关。",
+  "settings.remote.mcpListening": "本机监听中",
+  "settings.remote.mcpStopped": "未监听",
+  "settings.remote.mcpRotate": "轮换本机令牌",
+  "settings.remote.mcpRotated": "旧令牌已失效。braid 会自动读取新令牌。",
+  "settings.remote.mcpConnect": "连接主控 Agent",
+  "settings.remote.mcpHint":
+    "在终端运行复制的命令，或将 JSON 合并到 MCP 配置。请确保客户端能找到 braid，并与桌面端使用同一数据目录。令牌由 braid 自动读取。",
+  "settings.remote.mcpCopy.claude": "复制 Claude Code 命令",
+  "settings.remote.mcpCopy.codex": "复制 Codex 命令",
+  "settings.remote.mcpCopy.json": "复制 Antigravity / 通用 JSON",
+  "settings.remote.mcpCopied": "已复制接入配置",
   "settings.remote.title": "远控与移动端",
   "settings.remote.subtitle":
     "在桌面端内嵌运行远控网关，通过 Tailscale 私有网络与 Braid 手机客户端实时查看进度、审批与续聊。",

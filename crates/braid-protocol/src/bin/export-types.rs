@@ -180,6 +180,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::GatewayBindMode,
         braid_protocol::GatewayDevicePlatform,
         braid_protocol::RemoteGatewayConfig,
+        braid_protocol::LocalMcpStatus,
         braid_protocol::RemoteGatewayStatus,
         braid_protocol::RemoteGatewayPairingTicket,
         braid_protocol::RemoteGatewayDevice,

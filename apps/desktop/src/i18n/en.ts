@@ -835,6 +835,21 @@ export const en: Record<MessageKey, string> = {
   "settings.advanced.resetOnboarding": "Reset & Launch",
 
   // Settings: Remote & Mobile Gateway
+  "settings.remote.mcpTitle": "Local MCP and CLI orchestration",
+  "settings.remote.mcpDesc":
+    "Allow local tools to create, prompt and cancel tasks. Only loopback connections are accepted, independently of remote access.",
+  "settings.remote.mcpListening": "Listening locally",
+  "settings.remote.mcpStopped": "Offline",
+  "settings.remote.mcpRotate": "Rotate local token",
+  "settings.remote.mcpRotated":
+    "Old token revoked. braid will read the new token automatically.",
+  "settings.remote.mcpConnect": "Connect an agent",
+  "settings.remote.mcpHint":
+    "Run the copied command in a terminal or merge the JSON into your MCP configuration. The client must be able to launch braid and use the desktop data directory. braid reads the token automatically.",
+  "settings.remote.mcpCopy.claude": "Copy Claude Code command",
+  "settings.remote.mcpCopy.codex": "Copy Codex command",
+  "settings.remote.mcpCopy.json": "Copy Antigravity / generic JSON",
+  "settings.remote.mcpCopied": "Connection configuration copied",
   "settings.remote.title": "Remote & Mobile",
   "settings.remote.subtitle":
     "Run the embedded remote gateway on this desktop so the Braid mobile app can monitor progress, approve actions, and continue chats over Tailscale.",

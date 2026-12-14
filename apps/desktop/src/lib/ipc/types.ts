@@ -23,6 +23,7 @@ import type {
   HandoffPreview,
   HandoffTaskInput,
   ImportExternalSessionInput,
+  LocalMcpStatus,
   MergeStrategy,
   ModelInfo,
   Notification,
@@ -136,6 +137,9 @@ export interface BraidApi {
   ): Promise<GitBranchList>;
   workspaceRefreshGit(workspaceId: WorkspaceId): Promise<Workspace>;
 
+  gatewayLocalMcpStatus(): Promise<LocalMcpStatus>;
+  gatewayLocalMcpSetEnabled(enabled: boolean): Promise<LocalMcpStatus>;
+  gatewayLocalMcpRotateToken(): Promise<LocalMcpStatus>;
   gatewayStatus(): Promise<RemoteGatewayStatus>;
   gatewayConfigGet(): Promise<RemoteGatewayConfig>;
   gatewayConfigSet(config: RemoteGatewayConfig): Promise<RemoteGatewayStatus>;
