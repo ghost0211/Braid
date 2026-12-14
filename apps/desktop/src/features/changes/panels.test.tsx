@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api, type BraidApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useReviewCommentsStore } from "../../stores/review-comments";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -47,6 +48,8 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   localStorage.clear();
+  useReviewCommentsStore.setState({ byTask: {} });
+  useReviewCommentsStore.persist.clearStorage();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await useSettingsStore.getState().save({ defaultDiffMode: "unified" });
@@ -668,5 +671,153 @@ describe("WP-20 Right Panel", () => {
       useWorkspacesStore.setState({ workspaces: prevWorkspaces });
       useTasksStore.setState({ tasks: prevTasks });
     }
+  });
+
+  test("WP-100: ChangesPanel supports adding, editing, deleting inline diff comments and shows file badges", async () => {
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().openRightPanel("changes");
+    });
+
+    renderWithUi(<ChangesPanel />);
+
+    const fileList = await screen.findByRole("list", { name: "改动文件列表" });
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer .cm-review-trigger"),
+      ).toBeTruthy();
+    });
+
+    // Click line 2 trigger -> opens InlineCommentBar; Esc cancels cleanly
+    fireEvent.click(
+      screen.getByRole("button", { name: "批注第 2 行", hidden: true }),
+    );
+    const commentBox = await screen.findByRole("textbox", {
+      name: "行内批注内容",
+    });
+    expect(
+      document.querySelector(".inline-comment-location")?.textContent,
+    ).toContain("src/auth/otp.ts:L2");
+    fireEvent.keyDown(commentBox, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "行内批注内容" })).toBeNull();
+
+    // Reopen and save with Ctrl+Enter
+    fireEvent.click(
+      screen.getByRole("button", { name: "批注第 2 行", hidden: true }),
+    );
+    const input = await screen.findByRole("textbox", { name: "行内批注内容" });
+    fireEvent.change(input, { target: { value: "使用常量定义 TTL" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(screen.getByText("使用常量定义 TTL")).toBeTruthy();
+      expect(
+        within(fileList).getByText("1", {
+          selector: ".changes-comment-badge span",
+        }),
+      ).toBeTruthy();
+    });
+
+    // Switch to split mode and add a comment on the old side
+    fireEvent.click(screen.getByRole("button", { name: "并排" }));
+    await waitFor(() => {
+      expect(
+        document.querySelectorAll(".diff-viewer .cm-mergeViewEditor").length,
+      ).toBe(2);
+    });
+    const leftEditor = document.querySelectorAll(
+      ".diff-viewer .cm-mergeViewEditor",
+    )[0];
+    const oldLine1 = leftEditor.querySelector<HTMLButtonElement>(
+      '.cm-review-trigger[data-line="1"]',
+    );
+    expect(oldLine1).toBeTruthy();
+    fireEvent.click(oldLine1 as HTMLButtonElement);
+    const oldInput = await screen.findByRole("textbox", {
+      name: "行内批注内容",
+    });
+    fireEvent.change(oldInput, { target: { value: "保留旧注释说明" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("保留旧注释说明")).toBeTruthy();
+      expect(screen.getByText("本文件批注 (2)")).toBeTruthy();
+    });
+
+    // Edit the first comment in FileCommentsList
+    const editButtons = screen.getAllByRole("button", { name: "编辑此批注" });
+    fireEvent.click(editButtons[0]);
+    const editInput = await screen.findByRole("textbox", {
+      name: "行内批注内容",
+    });
+    fireEvent.change(editInput, { target: { value: "改为读取环境变量 TTL" } });
+    fireEvent.click(screen.getByRole("button", { name: "更新批注" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("改为读取环境变量 TTL")).toBeTruthy();
+    });
+
+    // Delete one comment
+    const deleteButtons = screen.getAllByRole("button", { name: "删除此批注" });
+    fireEvent.click(deleteButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByText("本文件批注 (1)")).toBeTruthy();
+    });
+  });
+
+  test("WP-100: FilesPanel supports adding, editing, deleting inline CodeViewer comments and picker badge", async () => {
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore
+        .getState()
+        .openRightPanel("files", { path: "src/auth/login.ts" });
+    });
+
+    renderWithUi(<FilesPanel />);
+
+    await waitFor(() => {
+      expect(
+        document.querySelector(".code-viewer .cm-review-trigger"),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "批注第 3 行", hidden: true }),
+    );
+    const input = await screen.findByRole("textbox", { name: "行内批注内容" });
+    fireEvent.change(input, { target: { value: "补充空值校验" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("补充空值校验")).toBeTruthy();
+      expect(screen.getByText("本文件批注 (1)")).toBeTruthy();
+    });
+
+    // Open browse picker and verify comment badge is shown next to src/auth/login.ts
+    fireEvent.click(screen.getByRole("button", { name: "浏览" }));
+    const pickerList = await screen.findByRole("list", {
+      name: "工作区文件列表",
+    });
+    const loginItem = within(pickerList).getByRole("button", {
+      name: /src\/auth\/login\.ts/,
+    });
+    expect(within(loginItem).getByText("1")).toBeTruthy();
+
+    // Return to preview, edit, and delete comment
+    fireEvent.click(screen.getByRole("button", { name: "返回预览" }));
+    fireEvent.click(await screen.findByRole("button", { name: "编辑此批注" }));
+    const editBox = await screen.findByRole("textbox", {
+      name: "行内批注内容",
+    });
+    fireEvent.change(editBox, { target: { value: "补充空值与过期时间校验" } });
+    fireEvent.click(screen.getByRole("button", { name: "更新批注" }));
+    await waitFor(() => {
+      expect(screen.getByText("补充空值与过期时间校验")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "删除此批注" }));
+    await waitFor(() => {
+      expect(screen.queryByText("本文件批注 (1)")).toBeNull();
+    });
   });
 });

@@ -4,6 +4,11 @@ import type { DiffViewerProps } from "./DiffViewer";
 
 export type { CodeViewerProps } from "./CodeViewer";
 export type { DiffMode, DiffViewerProps } from "./DiffViewer";
+export type {
+  CodeCommentSide,
+  CodeLineCommentSummary,
+  CodeLineSelection,
+} from "./inline-comments";
 
 const Editor = lazy(() =>
   import("./CodeViewer").then((module) => ({ default: module.CodeViewer })),

@@ -13,6 +13,7 @@ import {
   ChevronUp,
   FileWarning,
   FolderSearch,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
@@ -28,6 +29,7 @@ import {
   Select,
   Skeleton,
   StatusIcon,
+  Tooltip,
   toast,
 } from "../../components/ui";
 import { useT } from "../../i18n";
@@ -36,6 +38,11 @@ import { useSettingsStore } from "../../stores/settings";
 import { useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import "./changes.css";
+import {
+  FileCommentsList,
+  InlineCommentBar,
+  useInlineComments,
+} from "./InlineCommentBar";
 import {
   ancestorDirIdsForFile,
   buildReviewFileTree,
@@ -104,6 +111,15 @@ function TaskReviewView({ task }: { task: Task }) {
   const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
     null,
   );
+  const inlineComments = useInlineComments(task.id, selectedPath);
+  const {
+    taskComments,
+    commentCounts,
+    fileComments,
+    commentDraft,
+    editingComment,
+    onCancel: cancelInlineComment,
+  } = inlineComments;
 
   const treeNodes = useMemo(() => buildReviewFileTree(summaries), [summaries]);
   const orderedFiles = useMemo(() => flattenTreeFiles(treeNodes), [treeNodes]);
@@ -344,6 +360,10 @@ function TaskReviewView({ task }: { task: Task }) {
         }
         if (useUiStore.getState().sidebarMobileOpen) return;
         event.preventDefault();
+        if (commentDraft !== null || editingComment !== null) {
+          cancelInlineComment();
+          return;
+        }
         setView("main");
         return;
       }
@@ -367,7 +387,15 @@ function TaskReviewView({ task }: { task: Task }) {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [revertTarget, selectRelativeFile, stepScope, setView]);
+  }, [
+    revertTarget,
+    commentDraft,
+    editingComment,
+    cancelInlineComment,
+    selectRelativeFile,
+    stepScope,
+    setView,
+  ]);
 
   const handleToggleDir = useCallback((dirId: string) => {
     setCollapsedDirs((prev) => {
@@ -393,6 +421,15 @@ function TaskReviewView({ task }: { task: Task }) {
     },
     [task.id, selectedPath],
   );
+
+  const handleReturnAndSendComments = useCallback(() => {
+    setView("main");
+    requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>("[data-braid-composer-input]")
+        ?.focus();
+    });
+  }, [setView]);
 
   const handleReverted = useCallback(
     (revertedPath: string) => {
@@ -480,9 +517,35 @@ function TaskReviewView({ task }: { task: Task }) {
               {selectedIndex + 1} / {orderedFiles.length}
             </span>
           )}
+          {taskComments.length > 0 && (
+            <span className="review-comments-pill">
+              <MessageSquare size={11} aria-hidden="true" />
+              <span>
+                {t("changes.commentPendingCount", {
+                  count: taskComments.length,
+                })}
+              </span>
+            </span>
+          )}
         </span>
 
         <div className="review-header-actions">
+          {taskComments.length > 0 && (
+            <Tooltip content={t("changes.commentBackAndSendTooltip")}>
+              <Button
+                variant="primary"
+                className="review-send-comments-btn"
+                onClick={handleReturnAndSendComments}
+              >
+                <MessageSquare size={13} aria-hidden="true" />
+                <span>
+                  {t("changes.commentBackAndSend", {
+                    count: taskComments.length,
+                  })}
+                </span>
+              </Button>
+            </Tooltip>
+          )}
           <fieldset
             className="changes-mode-toggle"
             aria-label={t("changes.diffModeAria")}
@@ -586,6 +649,7 @@ function TaskReviewView({ task }: { task: Task }) {
                 selectedPath={selectedPath}
                 revertDisabled={revertBlocked}
                 revertDisabledReason={disabledReason}
+                commentCounts={commentCounts}
                 onToggleDir={handleToggleDir}
                 onSelectFile={setSelectedPath}
                 onRequestRevert={setRevertTarget}
@@ -680,6 +744,20 @@ function TaskReviewView({ task }: { task: Task }) {
               </div>
             )}
 
+            <FileCommentsList
+              comments={fileComments}
+              editingId={editingComment?.id}
+              onEdit={inlineComments.onStartEdit}
+              onDelete={inlineComments.onDelete}
+            />
+            <InlineCommentBar
+              draft={commentDraft}
+              editing={editingComment}
+              onSaveNew={inlineComments.onSaveNew}
+              onSaveEdit={inlineComments.onSaveEdit}
+              onCancel={cancelInlineComment}
+            />
+
             <div className="review-diff-body">
               {diffLoading ? (
                 <div
@@ -723,6 +801,9 @@ function TaskReviewView({ task }: { task: Task }) {
                   new={fileDiff.newText ?? ""}
                   mode={diffMode}
                   path={fileDiff.path}
+                  comments={fileComments}
+                  onRequestComment={inlineComments.onRequestComment}
+                  onSelectComment={inlineComments.onSelectComment}
                 />
               ) : null}
             </div>

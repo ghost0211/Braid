@@ -41,6 +41,18 @@
   border-left: 1px solid var(--border);
 }
 
+.cm-review-gutter {
+  min-width: 20px;
+  background: var(--bg-code);
+}
+
+.cm-review-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+}
+
 .diff-viewer[data-mode="split"] .cm-lineNumbers .cm-gutterElement {
   min-width: 24px;
   padding-inline: 4px;
@@ -48,4 +60,104 @@
 
 .diff-viewer[data-mode="unified"] .cm-editor {
   min-width: 0;
+}
+
+/* Inline review comment gutter, line highlights, and selection action */
+
+.cm-review-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: var(--radius-chip);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast),
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.cm-review-trigger:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.cm-review-trigger[data-count] {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  opacity: 1;
+}
+
+.cm-review-trigger:focus-visible,
+.cm-review-gutter .cm-gutterElement:hover .cm-review-trigger {
+  opacity: 1;
+}
+
+.cm-review-trigger[data-count]:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  color: var(--text-on-accent);
+}
+
+.cm-line.cm-review-commented-line {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.cm-review-commented-gutter {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.code-viewer[data-commentable="true"] .cm-lineNumbers .cm-gutterElement,
+.diff-viewer[data-commentable="true"] .cm-lineNumbers .cm-gutterElement {
+  cursor: pointer;
+}
+
+.code-viewer[data-commentable="true"] .cm-lineNumbers .cm-gutterElement:hover,
+.diff-viewer[data-commentable="true"] .cm-lineNumbers .cm-gutterElement:hover {
+  color: var(--accent);
+}
+
+.diff-viewer[data-commentable="true"] .cm-deletedChunk .cm-deletedLine {
+  cursor: pointer;
+}
+
+.diff-viewer[data-commentable="true"] .cm-deletedChunk .cm-deletedLine:hover {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: -1px;
+}
+
+.code-selection-comment-bar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 6;
+  pointer-events: auto;
+}
+
+.code-selection-comment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--control-h-sm);
+  padding: 3px 9px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  box-shadow: var(--shadow-floating);
+  transition: background-color var(--motion-fast);
+}
+
+.code-selection-comment-btn:hover {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
 }

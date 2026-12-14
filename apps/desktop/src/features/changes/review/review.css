@@ -415,3 +415,21 @@
   color: var(--status-error);
   font-size: 12px;
 }
+
+.review-comments-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.review-send-comments-btn {
+  min-height: var(--control-h-sm);
+  padding: 2px 10px;
+  font-size: var(--text-sm);
+}

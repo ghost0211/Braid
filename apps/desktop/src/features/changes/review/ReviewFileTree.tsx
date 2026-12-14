@@ -1,5 +1,11 @@
 import type { FileDiffSummary } from "@braid/protocol-ts";
-import { ChevronRight, Folder, FolderOpen, RotateCcw } from "lucide-react";
+import {
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  MessageSquare,
+  RotateCcw,
+} from "lucide-react";
 import { useEffect, useRef } from "react";
 import { IconButton } from "../../../components/ui";
 import { useT } from "../../../i18n";
@@ -12,6 +18,7 @@ export interface ReviewFileTreeProps {
   selectedPath: string | null;
   revertDisabled: boolean;
   revertDisabledReason: string | null;
+  commentCounts?: ReadonlyMap<string, number>;
   onToggleDir: (dirId: string) => void;
   onSelectFile: (path: string) => void;
   onRequestRevert: (summary: FileDiffSummary) => void;
@@ -23,6 +30,7 @@ function DirBranch({
   selectedPath,
   revertDisabled,
   revertDisabledReason,
+  commentCounts,
   onToggleDir,
   onSelectFile,
   onRequestRevert,
@@ -32,6 +40,7 @@ function DirBranch({
   selectedPath: string | null;
   revertDisabled: boolean;
   revertDisabledReason: string | null;
+  commentCounts?: ReadonlyMap<string, number>;
   onToggleDir: (dirId: string) => void;
   onSelectFile: (path: string) => void;
   onRequestRevert: (summary: FileDiffSummary) => void;
@@ -81,6 +90,7 @@ function DirBranch({
                 selectedPath={selectedPath}
                 revertDisabled={revertDisabled}
                 revertDisabledReason={revertDisabledReason}
+                commentCounts={commentCounts}
                 onToggleDir={onToggleDir}
                 onSelectFile={onSelectFile}
                 onRequestRevert={onRequestRevert}
@@ -93,6 +103,7 @@ function DirBranch({
                   selectedPath !== null &&
                   normalizePath(selectedPath) === child.id
                 }
+                commentCount={commentCounts?.get(child.id) ?? 0}
                 revertDisabled={revertDisabled}
                 revertDisabledReason={revertDisabledReason}
                 onSelectFile={onSelectFile}
@@ -109,6 +120,7 @@ function DirBranch({
 function FileLeaf({
   node,
   selected,
+  commentCount,
   revertDisabled,
   revertDisabledReason,
   onSelectFile,
@@ -116,6 +128,7 @@ function FileLeaf({
 }: {
   node: ReviewFileNode;
   selected: boolean;
+  commentCount: number;
   revertDisabled: boolean;
   revertDisabledReason: string | null;
   onSelectFile: (path: string) => void;
@@ -159,6 +172,18 @@ function FileLeaf({
         </span>
         <span className="sr-only">{kind.label}</span>
         <span className="review-tree-file-name">{node.name}</span>
+        {commentCount > 0 && (
+          <span
+            className="changes-comment-badge"
+            title={t("changes.commentFileCountAria", { count: commentCount })}
+          >
+            <MessageSquare size={10} aria-hidden="true" />
+            <span>{commentCount}</span>
+            <span className="sr-only">
+              {t("changes.commentFileCountAria", { count: commentCount })}
+            </span>
+          </span>
+        )}
         <span className="changes-file-stats">
           {node.summary.binary ? (
             <span>{t("common.binary")}</span>
@@ -201,6 +226,7 @@ export function ReviewFileTree({
   selectedPath,
   revertDisabled,
   revertDisabledReason,
+  commentCounts,
   onToggleDir,
   onSelectFile,
   onRequestRevert,
@@ -217,6 +243,7 @@ export function ReviewFileTree({
             selectedPath={selectedPath}
             revertDisabled={revertDisabled}
             revertDisabledReason={revertDisabledReason}
+            commentCounts={commentCounts}
             onToggleDir={onToggleDir}
             onSelectFile={onSelectFile}
             onRequestRevert={onRequestRevert}
@@ -228,6 +255,7 @@ export function ReviewFileTree({
             selected={
               selectedPath !== null && normalizePath(selectedPath) === node.id
             }
+            commentCount={commentCounts?.get(node.id) ?? 0}
             revertDisabled={revertDisabled}
             revertDisabledReason={revertDisabledReason}
             onSelectFile={onSelectFile}
