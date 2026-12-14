@@ -30,6 +30,11 @@ import {
   type QueuedPrompt,
   useQueueStore,
 } from "../../stores/queue";
+import {
+  EMPTY_REVIEW_COMMENTS,
+  formatReviewCommentsForPrompt,
+  useReviewCommentsStore,
+} from "../../stores/review-comments";
 import { useTasksStore } from "../../stores/tasks";
 import {
   useAvailableCommands,
@@ -50,6 +55,7 @@ import {
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
 import { emptyDraft, type PromptDraft, promptError } from "./prompt";
+import { ReviewCommentsTray } from "./ReviewCommentsTray";
 
 interface QueueEditorProps {
   item: QueuedPrompt;
@@ -248,13 +254,33 @@ function TaskComposer({ task }: { task: Task }) {
       .getState()
       .tasks.find(({ id }) => id === task.id);
     if (store.direct[task.id]) return;
+
+    const pendingComments =
+      useReviewCommentsStore.getState().byTask[task.id] ??
+      EMPTY_REVIEW_COMMENTS;
+    const sentCommentIds = pendingComments.map((item) => item.id);
+    const commentsBlock = formatReviewCommentsForPrompt(pendingComments);
+    const mergedText = [next.text.trim(), commentsBlock]
+      .filter(Boolean)
+      .join("\n\n");
+    const effectiveDraft: PromptDraft = commentsBlock
+      ? { ...next, text: mergedText }
+      : next;
+
     setError("");
     try {
       const accepted =
         latest && canPrompt(latest.status) && !store.queues[task.id]
-          ? await store.sendDirect(task.id, next)
-          : store.enqueue(task.id, next);
-      if (accepted) useDraftsStore.getState().clear(task.id, next);
+          ? await store.sendDirect(task.id, effectiveDraft)
+          : store.enqueue(task.id, effectiveDraft);
+      if (accepted) {
+        useDraftsStore.getState().clear(task.id, next);
+        if (sentCommentIds.length > 0) {
+          useReviewCommentsStore
+            .getState()
+            .removeComments(task.id, sentCommentIds);
+        }
+      }
     } catch (failure) {
       setError(
         t("composer.task.sendMessageFailed", { error: promptError(failure) }),
@@ -387,6 +413,12 @@ function TaskComposer({ task }: { task: Task }) {
           {error || t("composer.task.modelsLoadFailed")}
         </div>
       )}
+      <ReviewCommentsTray
+        taskId={task.id}
+        disabled={!editable || changingModel || changingPolicy || sendingDirect}
+        sending={sendingDirect}
+        onSendComments={() => void submit(draft)}
+      />
       <PromptEditor
         label={t("composer.task.inputLabel")}
         placeholder={

@@ -11,6 +11,7 @@ import {
   FolderSearch,
   Info,
   Maximize2,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
@@ -30,6 +31,11 @@ import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTranscriptItems, useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
+import {
+  FileCommentsList,
+  InlineCommentBar,
+  useInlineComments,
+} from "./InlineCommentBar";
 import { useNonGitTask } from "./useNonGitTask";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
@@ -183,6 +189,8 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
     null,
   );
+  const inlineComments = useInlineComments(task.id, selectedPath);
+  const { commentCounts, fileComments } = inlineComments;
 
   // Apply openRightPanel("changes", { path, turnId }) payloads.
   useEffect(() => {
@@ -490,6 +498,8 @@ function TaskChangesPanel({ task }: { task: Task }) {
               const pathTitle = kind.from
                 ? `${kind.from} → ${item.path}`
                 : item.path;
+              const commentCount =
+                commentCounts.get(normalizePath(item.path)) ?? 0;
               return (
                 <li
                   key={item.path}
@@ -512,6 +522,22 @@ function TaskChangesPanel({ task }: { task: Task }) {
                     </span>
                     <span className="sr-only">{kind.label}</span>
                     <span className="changes-file-path">{item.path}</span>
+                    {commentCount > 0 && (
+                      <span
+                        className="changes-comment-badge"
+                        title={tr("changes.commentFileCountAria", {
+                          count: commentCount,
+                        })}
+                      >
+                        <MessageSquare size={10} aria-hidden="true" />
+                        <span>{commentCount}</span>
+                        <span className="sr-only">
+                          {tr("changes.commentFileCountAria", {
+                            count: commentCount,
+                          })}
+                        </span>
+                      </span>
+                    )}
                     <span className="changes-file-stats">
                       {item.binary ? (
                         <span>{tr("common.binary")}</span>
@@ -592,6 +618,19 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   )}
               </div>
             )}
+            <FileCommentsList
+              comments={fileComments}
+              editingId={inlineComments.editingComment?.id}
+              onEdit={inlineComments.onStartEdit}
+              onDelete={inlineComments.onDelete}
+            />
+            <InlineCommentBar
+              draft={inlineComments.commentDraft}
+              editing={inlineComments.editingComment}
+              onSaveNew={inlineComments.onSaveNew}
+              onSaveEdit={inlineComments.onSaveEdit}
+              onCancel={inlineComments.onCancel}
+            />
             <div className="changes-diff-body">
               {diffLoading ? (
                 <div
@@ -634,6 +673,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   <CodeViewer
                     text={fileDiff.newText ?? ""}
                     path={fileDiff.path}
+                    comments={fileComments}
+                    onRequestComment={inlineComments.onRequestComment}
+                    onSelectComment={inlineComments.onSelectComment}
                   />
                 </>
               ) : showOversizedDegrade && fileDiff ? (
@@ -657,6 +699,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   new={fileDiff.newText ?? ""}
                   mode={diffMode}
                   path={fileDiff.path}
+                  comments={fileComments}
+                  onRequestComment={inlineComments.onRequestComment}
+                  onSelectComment={inlineComments.onSelectComment}
                 />
               ) : null}
             </div>

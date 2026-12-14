@@ -11,6 +11,7 @@ import {
   FileWarning,
   FolderOpen,
   FolderSearch,
+  MessageSquare,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { CodeViewer } from "../../components/code";
@@ -23,8 +24,14 @@ import {
 } from "../../components/ui";
 import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
+import { normalizeReviewPath } from "../../stores/review-comments";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  FileCommentsList,
+  InlineCommentBar,
+  useInlineComments,
+} from "./InlineCommentBar";
 import "./changes.css";
 
 const OVERSIZED_FILE_BYTES = 1_500_000;
@@ -64,6 +71,8 @@ function TaskFilesPanel({ task }: { task: Task }) {
     denied: boolean;
   } | null>(null);
   const [forceLarge, setForceLarge] = useState(false);
+  const inlineComments = useInlineComments(task.id, activePath);
+  const { commentCounts, fileComments } = inlineComments;
 
   useEffect(() => {
     if (rightTab === "files" && payload?.path) {
@@ -295,21 +304,34 @@ function TaskFilesPanel({ task }: { task: Task }) {
               className="files-picker-list"
               aria-label={t("files.localListAria")}
             >
-              {workspaceFiles.map((filePath) => (
-                <li key={filePath}>
-                  <button
-                    type="button"
-                    className="files-picker-item"
-                    onClick={() => {
-                      setActivePath(filePath);
-                      setShowPicker(false);
-                    }}
-                  >
-                    <FileCode2 size={13} aria-hidden="true" />
-                    <span>{filePath}</span>
-                  </button>
-                </li>
-              ))}
+              {workspaceFiles.map((filePath) => {
+                const count =
+                  commentCounts.get(normalizeReviewPath(filePath)) ?? 0;
+                return (
+                  <li key={filePath}>
+                    <button
+                      type="button"
+                      className="files-picker-item"
+                      onClick={() => {
+                        setActivePath(filePath);
+                        setShowPicker(false);
+                      }}
+                    >
+                      <FileCode2 size={13} aria-hidden="true" />
+                      <span className="files-picker-item-path">{filePath}</span>
+                      {count > 0 && (
+                        <span className="changes-comment-badge">
+                          <MessageSquare size={10} aria-hidden="true" />
+                          <span>{count}</span>
+                          <span className="sr-only">
+                            {t("changes.commentFileCountAria", { count })}
+                          </span>
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <EmptyState
@@ -380,7 +402,28 @@ function TaskFilesPanel({ task }: { task: Task }) {
               </Button>
             </div>
           ) : result ? (
-            <CodeViewer path={activePath} text={result.text ?? ""} />
+            <>
+              <FileCommentsList
+                comments={fileComments}
+                editingId={inlineComments.editingComment?.id}
+                onEdit={inlineComments.onStartEdit}
+                onDelete={inlineComments.onDelete}
+              />
+              <InlineCommentBar
+                draft={inlineComments.commentDraft}
+                editing={inlineComments.editingComment}
+                onSaveNew={inlineComments.onSaveNew}
+                onSaveEdit={inlineComments.onSaveEdit}
+                onCancel={inlineComments.onCancel}
+              />
+              <CodeViewer
+                path={activePath}
+                text={result.text ?? ""}
+                comments={fileComments}
+                onRequestComment={inlineComments.onRequestComment}
+                onSelectComment={inlineComments.onSelectComment}
+              />
+            </>
           ) : null}
         </div>
       )}

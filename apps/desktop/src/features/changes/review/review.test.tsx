@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../../components/ui";
 import { api } from "../../../lib/ipc";
 import { useProvidersStore } from "../../../stores/providers";
+import { useReviewCommentsStore } from "../../../stores/review-comments";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTasksStore } from "../../../stores/tasks";
 import {
@@ -74,6 +75,8 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup();
   localStorage.clear();
+  useReviewCommentsStore.setState({ byTask: {} });
+  useReviewCommentsStore.persist.clearStorage();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await useSettingsStore.getState().save({ defaultDiffMode: "unified" });
@@ -736,5 +739,94 @@ describe("WP-35 ReviewView", () => {
         document.querySelector(".diff-viewer")?.getAttribute("data-mode"),
       ).toBe("unified");
     });
+  });
+
+  test("WP-100: ReviewView adds inline comments, updates tree badges, guards Esc, and returns to send", async () => {
+    const taskId = "task-idle-unread";
+    vi.spyOn(api, "diffTask").mockResolvedValue([
+      makeSummary("src/auth/login.ts", "modified", 6, 2),
+      makeSummary("src/auth/otp.ts", "added", 12, 0),
+    ]);
+    vi.spyOn(api, "diffFile").mockImplementation(async (_id, path) => ({
+      path,
+      oldText: "line 1\nline 2 old\n",
+      newText: "line 1\nline 2 new\nline 3 new\n",
+      unified: "",
+      binary: false,
+    }));
+
+    act(() => {
+      useUiStore.getState().selectTask(taskId);
+      useUiStore.getState().setView("review");
+    });
+
+    renderWithUi(<ReviewView />);
+
+    const tree = await screen.findByRole("list", { name: "改动文件树" });
+    await waitFor(() => {
+      expect(
+        document.querySelector(".diff-viewer .cm-review-trigger"),
+      ).toBeTruthy();
+    });
+
+    // Open InlineCommentBar -> Escape closes bar without exiting ReviewView
+    fireEvent.click(
+      screen.getByRole("button", { name: "批注第 2 行", hidden: true }),
+    );
+    await screen.findByRole("textbox", { name: "行内批注内容" });
+    const cancelBtn = screen.getByRole("button", { name: "取消" });
+    cancelBtn.focus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "行内批注内容" })).toBeNull();
+    expect(useUiStore.getState().view).toBe("review");
+
+    // Add comment on login.ts
+    fireEvent.click(
+      screen.getByRole("button", { name: "批注第 2 行", hidden: true }),
+    );
+    const input1 = await screen.findByRole("textbox", { name: "行内批注内容" });
+    fireEvent.change(input1, { target: { value: "这里需要处理空 token" } });
+    fireEvent.keyDown(input1, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(screen.getByText("1 条待发批注")).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "带着 1 条批注返回发送" }),
+      ).toBeTruthy();
+      const loginBtn = within(tree).getByRole("button", {
+        name: /login\.ts/,
+      });
+      expect(
+        within(loginBtn).getByText("1", {
+          selector: ".changes-comment-badge span",
+        }),
+      ).toBeTruthy();
+    });
+
+    // Switch to otp.ts and add second comment
+    fireEvent.click(within(tree).getByRole("button", { name: /otp\.ts/ }));
+    await waitFor(() => {
+      expect(document.querySelector(".review-diff-path")?.textContent).toBe(
+        "src/auth/otp.ts",
+      );
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "批注第 3 行", hidden: true }),
+    );
+    const input2 = await screen.findByRole("textbox", { name: "行内批注内容" });
+    fireEvent.change(input2, { target: { value: "补充单测覆盖" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("2 条待发批注")).toBeTruthy();
+      const sendBackBtn = screen.getByRole("button", {
+        name: "带着 2 条批注返回发送",
+      });
+      expect(sendBackBtn).toBeTruthy();
+      fireEvent.click(sendBackBtn);
+    });
+
+    expect(useUiStore.getState().view).toBe("main");
+    expect(useReviewCommentsStore.getState().byTask[taskId]).toHaveLength(2);
   });
 });
