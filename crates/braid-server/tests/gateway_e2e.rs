@@ -1836,3 +1836,83 @@ async fn device_online_presence_repair_reuse_and_delete_history_e2e() {
     gateway.stop().await.unwrap();
     core.shutdown().await;
 }
+
+fn local_secret(dir: &tempfile::TempDir) -> String {
+    let path = dir.path().join("data/local-mcp.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    data["token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn local_token_rotation_revocation_and_listener_isolation() {
+    let (dir, core, gateway, url, _) = setup_gateway(10).await;
+    let client = TestClient;
+    let status = gateway.set_local_mcp_enabled(true).await.unwrap();
+    assert_eq!(status.base_url.as_deref(), Some(url.as_str()));
+    let token = local_secret(&dir);
+    assert!(!serde_json::to_string(&status).unwrap().contains(&token));
+    assert!(
+        !std::fs::read_to_string(gateway.auth().store().path())
+            .unwrap()
+            .contains(&token)
+    );
+    let route = format!("{url}/api/v1/workspaces");
+    assert_eq!(
+        client.get(&route, Some(&token)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post_empty(
+                &format!("{url}/api/v1/tasks/a/approvals/b/respond"),
+                Some(&token)
+            )
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    gateway.rotate_local_mcp_token().await.unwrap();
+    assert_eq!(
+        client.get(&route, Some(&token)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let rotated = local_secret(&dir);
+    assert_eq!(
+        client.get(&route, Some(&rotated)).await.status(),
+        StatusCode::OK
+    );
+    gateway.set_local_mcp_enabled(false).await.unwrap();
+    assert_eq!(
+        client.get(&route, Some(&rotated)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!dir.path().join("data/local-mcp.json").exists());
+    gateway.stop().await.unwrap();
+    let standalone = gateway.set_local_mcp_enabled(true).await.unwrap();
+    assert!(!gateway.status().running);
+    let url = standalone.base_url.unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let route = format!("{url}/api/v1/workspaces");
+    assert_eq!(
+        client.get(&route, Some(&local_secret(&dir))).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        client
+            .post_empty(&format!("{url}/api/v1/pair/exchange"), None)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    gateway.stop_local_mcp().await.unwrap();
+    assert!(!dir.path().join("data/local-mcp.json").exists());
+    core.shutdown().await;
+}

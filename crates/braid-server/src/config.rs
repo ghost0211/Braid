@@ -262,6 +262,9 @@ impl fmt::Debug for PendingPairingRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedGatewayState {
+    /// Preference only. The live credential is never stored in this file.
+    #[serde(default)]
+    pub local_mcp_enabled: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -291,6 +294,7 @@ impl PersistedGatewayState {
     pub fn from_config(config: GatewayConfig) -> Self {
         let config = config.normalized();
         Self {
+            local_mcp_enabled: false,
             enabled: config.enabled,
             bind_mode: config.bind_mode,
             custom_bind_ip: config.custom_bind_ip,
