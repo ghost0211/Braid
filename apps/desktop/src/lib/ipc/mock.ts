@@ -5150,7 +5150,91 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       return estimateMockCycleTokens(sub, query, [...workspaces.values()]);
     },
+    workspaceProjectConfig: async (taskId) => {
+      const task = requireTask(taskId);
+      if (!task.worktree && taskId !== "task-idle-unread") return null;
+      return {
+        sha256: "a".repeat(64),
+        setupCommand: "pnpm install --frozen-lockfile",
+        dev: { command: "pnpm dev", previewUrl: "http://localhost:5173" },
+        checkCommand: "pnpm check",
+      };
+    },
+    workspaceRunScript: async (taskId, kind, sha256) => {
+      if ((await mockApi.workspaceProjectConfig(taskId))?.sha256 !== sha256)
+        throw makeError("conflict", "braid.json changed");
+      return kind === "setup"
+        ? {
+            exitCode: 0,
+            durationMs: 850,
+            output: "Packages installed",
+            truncated: false,
+          }
+        : {
+            exitCode: 1,
+            durationMs: 1310,
+            output: "FAIL tests/login.spec.ts — expected 200, received 401",
+            truncated: false,
+          };
+    },
+    taskGithubStatus: async (taskId) => {
+      const task = requireTask(taskId);
+      const pr = mockPrs.get(taskId);
+      const existing = taskId === "task-idle-unread" || Boolean(pr);
+      return {
+        target: {
+          repository: "demo/braid",
+          branch: task.worktree?.branch ?? "feature/login",
+          head: "ab12cd3".padEnd(40, "0"),
+        },
+        availability: existing ? "ready" : "noPr",
+        commits: mockPushed.has(taskId) ? [] : ["ab12cd3 Update login flow"],
+        title: pr?.title ?? (existing ? task.title : ""),
+        number: existing ? 42 : null,
+        url: existing ? "https://github.com/demo/braid/pull/42" : "",
+        draft: pr?.draft ?? false,
+        state: existing ? "OPEN" : "",
+        reviewDecision: existing ? "CHANGES_REQUESTED" : null,
+        checks: existing
+          ? [
+              { name: "Vitest", status: "FAILURE", runId: "123" },
+              { name: "Lint", status: "SUCCESS", runId: "124" },
+            ]
+          : [],
+        comments: existing
+          ? [
+              {
+                path: "src/auth/login.ts",
+                line: 14,
+                author: "reviewer",
+                body: "Handle expired sessions.",
+              },
+            ]
+          : [],
+        reviewsAvailable: existing,
+      };
+    },
+    taskGithubCheckLog: async (taskId, _target, runId) => {
+      requireTask(taskId);
+      return {
+        output: `Run ${runId} · FAIL login.spec.ts — received 401`,
+        truncated: false,
+      };
+    },
+    taskGitPush: async (taskId, target) => {
+      requireTask(taskId);
+      mockPushed.add(taskId);
+      return { branch: target.branch };
+    },
+    taskGithubCreatePr: async (taskId, input) => {
+      requireTask(taskId);
+      mockPrs.set(taskId, input);
+      return { url: "https://github.com/demo/braid/pull/42" };
+    },
   };
+
+  const mockPrs = new Map<string, import("@braid/protocol-ts").CreatePrInput>();
+  const mockPushed = new Set<string>();
 
   const usageCycles = new Map<string, MockUsageCycleRecord>();
   const usageCycleStorageKey = "braid:mock:usage-cycles";

@@ -71,6 +71,8 @@ describe("WP-20 Right Panel", () => {
     renderWithUi(<ChangesPanel />);
 
     const fileList = await screen.findByRole("list", { name: "改动文件列表" });
+    expect(await screen.findByRole("button", { name: "Setup" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /#42/ })).toBeTruthy();
     const rows = within(fileList).getAllByRole("listitem");
     expect(rows).toHaveLength(3);
     expect(fileList.textContent).toContain("src/auth/otp.ts");

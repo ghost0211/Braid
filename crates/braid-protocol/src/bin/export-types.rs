@@ -187,6 +187,20 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::UsageCycleStatus,
         braid_protocol::UsageCycleRecord,
         braid_protocol::UsageCycleTokenEstimateQuery,
+        braid_protocol::ProjectScriptKind,
+        braid_protocol::ProjectScriptDef,
+        braid_protocol::ProjectConfigInfo,
+        braid_protocol::ProjectScriptRunResult,
+        braid_protocol::WorktreeCopyReport,
+        braid_protocol::GitHubAvailability,
+        braid_protocol::GitBranchTarget,
+        braid_protocol::GitHubCheckRun,
+        braid_protocol::GitHubReviewComment,
+        braid_protocol::GitHubPrStatus,
+        braid_protocol::GitHubCheckLogResult,
+        braid_protocol::GitPushResult,
+        braid_protocol::CreatePrInput,
+        braid_protocol::CreatePrResult,
     );
 
     let mut index = String::from(GENERATED_HEADER);

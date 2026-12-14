@@ -8,6 +8,7 @@ mod diff;
 mod file;
 mod gateway;
 mod git;
+mod github;
 mod provider;
 mod question;
 mod schedules;
@@ -131,5 +132,11 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         usage::usage_cycle_save,
         usage::usage_cycle_delete,
         usage::usage_cycle_estimate_tokens,
+        worktree::workspace_project_config,
+        worktree::workspace_run_script,
+        github::task_github_status,
+        github::task_github_check_log,
+        github::task_git_push,
+        github::task_github_create_pr,
     ])
 }

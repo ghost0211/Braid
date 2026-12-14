@@ -345,3 +345,9 @@
 为本机编排提供独立启停、轮换与接入配置，新增 `LocalMcpStatus`（enabled、running、baseUrl、cliPath），不返回凭据或哈希。
 新增 IPC `gateway_local_mcp_status()`、`gateway_local_mcp_set_enabled(enabled: bool)`、`gateway_local_mcp_rotate_token()`，均返回上述状态。
 影响 WP-99 的桌面设置、mock、协议生成物与嵌入式网关。既有移动端接口和 SQLite 结构保持不变。
+
+## v1.30 · 2026-12-14 · WP-102 项目钩子与 GitHub 协作（兼容追加）
+
+为本地任务提供受控项目脚本、工作树文件复制、PR 与 CI 反馈，在独立 project_hooks 模块追加配置、执行结果、复制报告及 GitHub 状态、日志、推送与创建 PR 类型。
+新增按 taskId 定位的 workspace_project_config、workspace_run_script（仅 setup/check，校验配置 SHA-256）、task_github_status、task_github_check_log、task_git_push 和 task_github_create_pr（写操作确认后校验 origin、分支与 HEAD）。
+影响 WP-102 的协议导出、桌面命令、IPC、mock 和 Changes 面板。复用 WP-101 预览入口，既有字段、SQLite 与依赖保持不变。

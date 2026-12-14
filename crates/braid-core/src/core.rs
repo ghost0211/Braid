@@ -1013,6 +1013,110 @@ impl BraidCore {
         self.sessions.get_task(task_id).await
     }
 
+    // Use the source configuration even when braid.json itself is untracked.
+    async fn local_project(&self, id: &str) -> Result<(PathBuf, PathBuf)> {
+        let task = self.task_get(id).await?;
+        let ws = self
+            .store
+            .workspaces()
+            .get(&task.workspace_id)
+            .await
+            .map_err(map_store_error)?
+            .filter(|w| w.ssh_host_id.is_none() && !is_scratch_workspace_id(&w.id))
+            .ok_or_else(|| BraidError::new(BraidError::CONFLICT, "Local projects only"))?;
+        let mut root = PathBuf::from(ws.path);
+        if ws.is_git
+            && let Some(git) = &self.git
+        {
+            root = git.repo_root(&root).await.map_err(map_git_error)?;
+        }
+        let base = task
+            .worktree
+            .map(|wt| PathBuf::from(wt.path))
+            .unwrap_or_else(|| root.clone());
+        let path_error =
+            |e: std::io::Error| BraidError::new(BraidError::INVALID_PATH, e.to_string());
+        let cwd = tokio::fs::canonicalize(&task.cwd)
+            .await
+            .map_err(path_error)?;
+        if !cwd.starts_with(tokio::fs::canonicalize(base).await.map_err(path_error)?) {
+            return Err(BraidError::new(
+                BraidError::INVALID_PATH,
+                "Task directory outside project",
+            ));
+        }
+        Ok((root, PathBuf::from(task.cwd)))
+    }
+
+    /// Read the local project's configuration without executing it.
+    pub async fn workspace_project_config(
+        &self,
+        id: &str,
+    ) -> Result<Option<braid_protocol::ProjectConfigInfo>> {
+        let (root, _) = self.local_project(id).await?;
+        crate::project_config::info(&root).await
+    }
+
+    /// Run only a declared action matching the configuration reviewed by the user.
+    pub async fn workspace_run_script(
+        &self,
+        id: &str,
+        kind: braid_protocol::ProjectScriptKind,
+        sha256: &str,
+    ) -> Result<braid_protocol::ProjectScriptRunResult> {
+        let (root, cwd) = self.local_project(id).await?;
+        crate::project_config::run(&root, &cwd, kind, sha256).await
+    }
+
+    async fn local_github(&self, id: &str) -> Result<(&Git, PathBuf)> {
+        let (_, cwd) = self.local_project(id).await?;
+        let git = self
+            .git
+            .as_ref()
+            .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, "Git unavailable"))?;
+        Ok((git, cwd))
+    }
+
+    /// Inspect local GitHub and pull request state.
+    pub async fn task_github_status(
+        &self,
+        task_id: &str,
+    ) -> Result<braid_protocol::GitHubPrStatus> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        Ok(crate::github::status(git, &cwd).await)
+    }
+
+    /// Read the bounded failure log of an Actions run.
+    pub async fn task_github_check_log(
+        &self,
+        task_id: &str,
+        target: braid_protocol::GitBranchTarget,
+        run_id: String,
+    ) -> Result<braid_protocol::GitHubCheckLogResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::log(git, &cwd, &target, &run_id).await
+    }
+
+    /// Publish a branch after the user confirms the displayed snapshot.
+    pub async fn task_git_push(
+        &self,
+        task_id: &str,
+        target: braid_protocol::GitBranchTarget,
+    ) -> Result<braid_protocol::GitPushResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::push(git, &cwd, &target).await
+    }
+
+    /// Create a PR using the reviewed dialog fields.
+    pub async fn task_github_create_pr(
+        &self,
+        task_id: &str,
+        input: braid_protocol::CreatePrInput,
+    ) -> Result<braid_protocol::CreatePrResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::create(git, &cwd, &input).await
+    }
+
     /// Saves the initial prompt before launching its provider session in the background.
     pub async fn task_create(&self, input: CreateTaskInput) -> Result<Task> {
         self.registry.ensure_enabled(&input.provider)?;
