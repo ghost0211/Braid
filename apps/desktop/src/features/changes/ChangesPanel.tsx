@@ -30,10 +30,7 @@ import { api } from "../../lib/ipc";
 import { useSettingsStore } from "../../stores/settings";
 import { useTranscriptItems, useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
-import {
-  isScratchWorkspace,
-  useWorkspacesStore,
-} from "../../stores/workspaces";
+import { useNonGitTask } from "./useNonGitTask";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
 import {
@@ -144,13 +141,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const setView = useUiStore((s) => s.setView);
   const turns = useTurns(task.id);
   const transcriptItems = useTranscriptItems(task.id);
-  const workspace = useWorkspacesStore((s) =>
-    s.workspaces.find((ws) => ws.id === task.workspaceId),
-  );
-  const isNonGit = Boolean(
-    (workspace ? !workspace.isGit : isScratchWorkspace(task.workspaceId)) &&
-      !task.worktree,
-  );
+  const isNonGit = useNonGitTask(task);
   const fileChangedSignal = useMemo(() => {
     let count = 0;
     let maxSeq = 0;

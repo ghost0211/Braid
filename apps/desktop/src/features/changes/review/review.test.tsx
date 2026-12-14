@@ -462,6 +462,33 @@ describe("WP-35 ReviewView", () => {
     ).toBe("true");
   });
 
+  test("ReviewView blocks non-Git rollback in both toolbar and tree", async () => {
+    const { tasks } = useTasksStore.getState();
+    useTasksStore.setState({
+      tasks: tasks.map((task) => ({ ...task, worktree: null })),
+    });
+    const { workspaces } = useWorkspacesStore.getState();
+    useWorkspacesStore.setState({
+      workspaces: workspaces.map((ws) => ({ ...ws, isGit: false })),
+    });
+    try {
+      vi.spyOn(api, "diffTask").mockResolvedValue([
+        makeSummary("login.ts", "modified", 1, 1),
+      ]);
+      useUiStore.getState().selectTask("task-idle-unread");
+      renderWithUi(<ReviewView />);
+      await screen.findByRole("button", { name: /login\.ts/ });
+      const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+        name: /回滚/,
+      });
+      expect(buttons.length).toBeGreaterThanOrEqual(2);
+      for (const button of buttons) expect(button.disabled).toBe(true);
+    } finally {
+      useTasksStore.setState({ tasks });
+      useWorkspacesStore.setState({ workspaces });
+    }
+  });
+
   test("confirms revert in ReviewView, calls fileRevert, refreshes list, and advances selection", async () => {
     const taskId = "task-idle-unread";
     let currentFiles: FileDiffSummary[] = [

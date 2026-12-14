@@ -59,7 +59,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const [showPicker, setShowPicker] = useState(false);
   const [result, setResult] = useState<FileReadResult | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    message: string;
+    denied: boolean;
+  } | null>(null);
   const [forceLarge, setForceLarge] = useState(false);
 
   useEffect(() => {
@@ -128,7 +131,13 @@ function TaskFilesPanel({ task }: { task: Task }) {
       .catch((err) => {
         if (cancelled) return;
         setResult(null);
-        setError(errorMessage(err));
+        const message = errorMessage(err);
+        setError({
+          message,
+          denied:
+            err?.code === "invalid_path" ||
+            /path escapes workspace|invalid_path/i.test(message),
+        });
         setLoading(false);
       });
 
@@ -324,7 +333,25 @@ function TaskFilesPanel({ task }: { task: Task }) {
           ) : error ? (
             <div className="changes-degraded">
               <FileWarning size={20} aria-hidden="true" />
-              <span>{t("files.readError", { error })}</span>
+              {error.denied ? (
+                <>
+                  <span>{t("files.outsideWorkspace")}</span>
+                  <Button
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(activePath);
+                        toast(t("artifacts.copiedPath"));
+                      } catch {
+                        toast(t("common.copyFailed"), "error");
+                      }
+                    }}
+                  >
+                    {t("common.copyPath")}
+                  </Button>
+                </>
+              ) : (
+                <span>{t("files.readError", { error: error.message })}</span>
+              )}
               <code>{activePath}</code>
             </div>
           ) : result?.binary ? (

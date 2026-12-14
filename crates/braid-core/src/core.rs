@@ -553,14 +553,17 @@ impl BraidCore {
                 .entry(provider_id.to_owned())
                 .or_default(),
         );
-        let _update = single_flight
-            .try_lock()
-            .map_err(|_| BraidError::new(BraidError::CONFLICT, "正在更新中，请稍候。"))?;
+        let _update = single_flight.try_lock().map_err(|_| {
+            BraidError::new(
+                BraidError::CONFLICT,
+                "An update is already in progress. Please wait.",
+            )
+        })?;
         let active_error = || {
             BraidError::new(
                 BraidError::CONFLICT,
                 format!(
-                    "当前有运行中的 {} 任务，请等待完成或停止后再更新。",
+                    "Wait for running {} tasks to finish or stop them before updating.",
                     provider.display_name()
                 ),
             )
@@ -582,7 +585,7 @@ impl BraidCore {
         if previous.status == ProviderStatus::NotInstalled {
             return Err(BraidError::new(
                 BraidError::PROVIDER_UNAVAILABLE,
-                "请先安装此 Agent。",
+                "Install this agent first.",
             ));
         }
         self.hibernate_idle_provider_sessions(provider_id).await?;
@@ -700,8 +703,9 @@ impl BraidCore {
                 return provider_id.map(|_| {
                     Err(BraidError::new(
                         BraidError::PROVIDER_UNAVAILABLE,
-                        info.status_detail
-                            .unwrap_or_else(|| format!("{} 当前不可用", info.display_name)),
+                        info.status_detail.unwrap_or_else(|| {
+                            format!("{} is currently unavailable.", info.display_name)
+                        }),
                     ))
                 });
             }
@@ -917,7 +921,7 @@ impl BraidCore {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
                 format!(
-                    "工作区 '{}' 当前有运行中的非 worktree 任务（{}），为避免影响正在执行的 Agent，请等待任务结束或改用独立 Worktree。",
+                    "Workspace '{}' has active tasks ({}). Wait for them to finish or use a separate worktree.",
                     workspace.name, active.title
                 ),
             ));
@@ -935,7 +939,7 @@ impl BraidCore {
         if is_scratch_workspace_id(workspace_id) {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
-                "无项目自由会话不支持 Git 分支操作。",
+                "Git branch operations are unavailable in scratch sessions.",
             ));
         }
         let mut workspace = self
@@ -957,7 +961,7 @@ impl BraidCore {
             if !git.is_repo(Path::new(&workspace.path)).await {
                 return Err(BraidError::new(
                     BraidError::CONFLICT,
-                    format!("工作区 '{}' 不是 Git 仓库。", workspace.name),
+                    format!("Workspace '{}' is not a Git repository.", workspace.name),
                 ));
             }
             if let Ok(updated) = self
@@ -1152,7 +1156,7 @@ impl BraidCore {
         self.diffs.diff_file(task_id, path, scope).await
     }
 
-    /// Reads a file within the task's working directory (rejects path escapes with `invalid_path`).
+    /// Reads a workspace file or an approved local agent artifact for preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         self.diffs.file_read(task_id, path).await
     }
@@ -1186,7 +1190,7 @@ impl BraidCore {
         if self.sessions.has_shared_worktree(&task).await? {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
-                "此 Worktree 仍被其他任务使用，无法丢弃。",
+                "Cannot discard a worktree that other tasks are using.",
             ));
         }
         self.worktrees.discard(task_id, delete_branch).await
@@ -1216,10 +1220,28 @@ impl BraidCore {
 
     /// Persists application settings, wakes the scheduler if concurrency limits rose, and returns the saved value.
     pub async fn settings_set(&self, mut settings: Settings) -> Result<Settings> {
+        for (name, value, min, max) in [
+            ("fontSize", u32::from(settings.font_size), 11, 20),
+            ("maxConcurrentTasks", settings.max_concurrent_tasks, 0, 20),
+            ("idleReclaimMinutes", settings.idle_reclaim_minutes, 0, 1440),
+            (
+                "rawLogRetentionDays",
+                settings.raw_log_retention_days,
+                0,
+                3650,
+            ),
+        ] {
+            if !(min..=max).contains(&value) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    format!("{name} must be between {min} and {max} (received {value})."),
+                ));
+            }
+        }
         if let Some(raw) = settings.worktree_root.take() {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                crate::worktree::validate_worktree_root(trimmed)?;
+                crate::worktree::validate_worktree_root(trimmed).map_err(|_| BraidError::new(BraidError::INVALID_PATH, "Worktree root must be an absolute path without parent directory components."))?;
                 settings.worktree_root = Some(trimmed.to_owned());
             }
         }
@@ -1519,6 +1541,63 @@ mod tests {
         assert!(core.provider_usage(&id).await.unwrap().is_some());
         assert_eq!(provider.usage_queries.load(Ordering::Relaxed), 2);
         core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn settings_ranges_are_inclusive_and_invalid_patches_are_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = BraidCore::with_git(Store::open_in(dir.path()).await.unwrap(), None);
+        let base = core.settings_get().await.unwrap();
+        assert_eq!(base.raw_log_retention_days, 14);
+        assert_eq!(base.max_concurrent_tasks, 0);
+        for bad in [
+            Settings {
+                font_size: 10,
+                ..base.clone()
+            },
+            Settings {
+                font_size: 21,
+                ..base.clone()
+            },
+            Settings {
+                max_concurrent_tasks: 21,
+                ..base.clone()
+            },
+            Settings {
+                idle_reclaim_minutes: 1441,
+                ..base.clone()
+            },
+            Settings {
+                raw_log_retention_days: 3651,
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                core.settings_set(bad)
+                    .await
+                    .unwrap_err()
+                    .message
+                    .contains("between")
+            );
+            assert_eq!(core.settings_get().await.unwrap(), base);
+        }
+        core.settings_set(Settings {
+            font_size: 11,
+            idle_reclaim_minutes: 0,
+            raw_log_retention_days: 0,
+            ..base.clone()
+        })
+        .await
+        .unwrap();
+        core.settings_set(Settings {
+            font_size: 20,
+            max_concurrent_tasks: 20,
+            idle_reclaim_minutes: 1440,
+            raw_log_retention_days: 3650,
+            ..base
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

@@ -585,6 +585,9 @@ test("SettingsNav filters categories by keyword, jumps on Enter, and clears clea
   expect(useUiStore.getState().settingsCategory).toBe("appearance");
   expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
 
+  expect(
+    document.querySelector('[data-setting="theme"].settings-search-hit'),
+  ).toBeTruthy();
   // Keyword matching SSH remote hosts under Providers.
   fireEvent.change(search, { target: { value: "SSH" } });
   const providersBtn = within(nav).getByRole("button", { name: /Providers/ });
@@ -593,6 +596,9 @@ test("SettingsNav filters categories by keyword, jumps on Enter, and clears clea
   expect(useUiStore.getState().settingsCategory).toBe("providers");
   expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
 
+  expect(
+    document.querySelector('[data-setting="sshHosts"].settings-search-hit'),
+  ).toBeTruthy();
   // Keyword "代理" matches Providers env/proxy config; "日志" matches Advanced.
   fireEvent.change(search, { target: { value: "代理" } });
   expect(within(nav).getByRole("button", { name: /Providers/ })).toBeTruthy();
@@ -2241,4 +2247,39 @@ test("WP-93: empty detected environment shows clean guidance and one-click acces
   expect(
     await screen.findByLabelText("Antigravity (agy) 配置卡片"),
   ).toBeTruthy();
+});
+
+test("environment worktree override is displayed without saving it", async () => {
+  vi.spyOn(api, "settingsEnvOverrides").mockResolvedValue({
+    worktreeRootOverride: "D:/团队 工作树",
+  });
+  renderSettings("advanced");
+  await screen.findByText(/已被环境变量 BRAID_WORKTREE_DIR 覆盖/);
+  const field = screen.getByDisplayValue<HTMLInputElement>("D:/团队 工作树");
+  expect(field.readOnly).toBe(true);
+  expect(useSettingsStore.getState().settings.worktreeRoot).toBeNull();
+});
+
+test("editor saves only the latest draft on blur", async () => {
+  renderSettings("general");
+  const field = screen.getByLabelText("外部编辑器命令");
+  const write = vi.spyOn(api, "settingsSet");
+  for (const value of ["e", "ed", "edit"])
+    fireEvent.change(field, { target: { value } });
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0][0].externalEditor).toBe("edit");
+});
+
+test("retention only saves a completed day count", async () => {
+  renderSettings("advanced");
+  const field = screen.getByLabelText("原始协议日志保留天数");
+  const write = vi.spyOn(api, "settingsSet");
+  for (const value of ["3", "36", "365", "3650"])
+    fireEvent.change(field, { target: { value } });
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0][0].rawLogRetentionDays).toBe(3650);
 });

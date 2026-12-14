@@ -195,7 +195,11 @@ describe("WP-20 Right Panel", () => {
     act(() => {
       useUiStore.getState().openRightPanel("files", { path: "../secret.txt" });
     });
-    await screen.findByText(/无法读取文件/);
+    await screen.findByText(/仅支持预览工作区/);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    fireEvent.click(screen.getByRole("button", { name: "复制路径" }));
+    expect(writeText).toHaveBeenCalledWith("../secret.txt");
   });
 
   test("FilesPanel keeps the leaf visible and passes the full path to both file open targets", async () => {

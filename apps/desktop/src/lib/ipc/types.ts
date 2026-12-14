@@ -211,6 +211,10 @@ export interface BraidApi {
   worktreeCommit(taskId: TaskId, message: string): Promise<void>;
   worktreePrune(): Promise<WorktreePruneResult>;
 
+  /** Reads active environment overrides separately from persisted preferences. */
+  settingsEnvOverrides(): Promise<
+    import("@braid/protocol-ts").SettingsEnvOverrides
+  >;
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;
   appExit(): Promise<void>;

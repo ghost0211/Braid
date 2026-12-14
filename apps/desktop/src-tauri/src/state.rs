@@ -475,6 +475,18 @@ impl AppState {
             "Braid desktop state initialized"
         );
 
+        // Hold only a weak reference between sweeps so shutdown releases the database.
+        let cleanup_core = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+                let Some(core) = cleanup_core.upgrade() else {
+                    break;
+                };
+                cleanup_expired_raw_logs(core.store()).await;
+            }
+        });
+
         Ok(Self {
             core,
             agy_provider,
@@ -2188,7 +2200,7 @@ async fn ensure_dir(dir: &Path) -> Result<()> {
     })
 }
 
-async fn cleanup_expired_raw_logs(store: &Store) {
+pub(crate) async fn cleanup_expired_raw_logs(store: &Store) {
     let retention_days = match store.settings().get().await {
         Ok(settings) => settings.raw_log_retention_days,
         Err(_) => return,
@@ -2198,10 +2210,18 @@ async fn cleanup_expired_raw_logs(store: &Store) {
     }
 
     let raw_dir = store.paths().raw_logs();
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || purge_raw_logs(&raw_dir, retention_days)).await
+    {
+        warn!(%error, "Raw log cleanup task failed");
+    }
+}
+
+fn purge_raw_logs(raw_dir: &Path, retention_days: u32) {
     let max_age = Duration::from_secs(u64::from(retention_days) * 86_400);
     let now = SystemTime::now();
 
-    let Ok(entries) = fs::read_dir(&raw_dir) else {
+    let Ok(entries) = fs::read_dir(raw_dir) else {
         return;
     };
 
@@ -2214,6 +2234,9 @@ async fn cleanup_expired_raw_logs(store: &Store) {
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if !meta.is_file() {
+            continue;
+        }
         let Ok(modified) = meta.modified() else {
             continue;
         };
@@ -2271,6 +2294,32 @@ mod tests {
             enabled: true,
             ssh_host_id: None,
         }
+    }
+
+    #[tokio::test]
+    async fn retention_uses_latest_settings_and_only_removes_expired_raw_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let raw = store.paths().raw_logs();
+        fs::create_dir_all(&raw).unwrap();
+        let old = raw.join("old.jsonl");
+        for file in [&old, &raw.join("keep.txt")] {
+            fs::File::create(file)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(15 * 86400))
+                .unwrap();
+        }
+        fs::write(raw.join("new.jsonl"), "").unwrap();
+        let mut settings = store.settings().get().await.unwrap();
+        settings.raw_log_retention_days = 0;
+        store.settings().set(&settings).await.unwrap();
+        cleanup_expired_raw_logs(&store).await;
+        assert!(old.exists());
+        settings.raw_log_retention_days = 14;
+        store.settings().set(&settings).await.unwrap();
+        cleanup_expired_raw_logs(&store).await;
+        assert!(!old.exists());
+        assert!(raw.join("new.jsonl").exists() && raw.join("keep.txt").exists());
     }
 
     #[tokio::test]

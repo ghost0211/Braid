@@ -44,6 +44,7 @@ import {
 } from "./review/fileTree";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
 import { ReviewFileTree } from "./review/ReviewFileTree";
+import { useNonGitTask } from "./useNonGitTask";
 import "./review/review.css";
 import {
   consumeReviewEntryHint,
@@ -151,8 +152,11 @@ function TaskReviewView({ task }: { task: Task }) {
   const selectedSummary =
     selectedIndex >= 0 ? (orderedFiles[selectedIndex] ?? null) : null;
 
-  const revertBlocked = isTaskActiveForRevert(task.status);
-  const disabledReason = revertDisabledReason(task.status);
+  const isNonGit = useNonGitTask(task);
+  const revertBlocked = isNonGit || isTaskActiveForRevert(task.status);
+  const disabledReason = isNonGit
+    ? t("changes.nonGitRevertDisabled")
+    : revertDisabledReason(task.status);
 
   // Auto-refresh on TurnCompleted or FileChanged, throttled to once per 1s.
   const lastRefreshAtRef = useRef(0);

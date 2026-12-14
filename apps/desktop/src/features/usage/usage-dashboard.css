@@ -934,27 +934,13 @@
   gap: 6px;
 }
 
-.usage-native-select {
-  height: 28px;
+.quota-history-tools .ui-select,
+.quota-pagination-controls .ui-select {
   max-width: 220px;
-  padding: 0 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-control);
-  background: var(--bg-panel);
-  color: var(--text-primary);
-  font: inherit;
-  font-size: 12.5px;
 }
 
-.usage-sub-form .usage-native-select {
-  height: 32px;
+.usage-sub-form .ui-select {
   width: 100%;
-  max-width: none;
-}
-
-.usage-native-select:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 
 .quota-pagination {

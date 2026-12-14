@@ -53,6 +53,13 @@ function resetDashboardStore() {
   });
 }
 
+async function choose(label: string, name: string) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: label }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("option", { name }));
+}
+
 function renderView() {
   return render(
     <TooltipProvider>
@@ -80,7 +87,7 @@ async function waitForLedger() {
 
 function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
   const row = rows.find((item) =>
-    within(item).queryByRole("img", { name: `使用率 ${percent}%` }),
+    within(item).queryByRole("img", { name: `已用 ${percent}%` }),
   );
   if (!row) throw new Error(`no row with ${percent}% donut`);
   return row;
@@ -88,6 +95,7 @@ function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
 
 describe("UsageDashboardView quota cycle ledger", () => {
   beforeEach(async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     localStorage.clear();
     resetManualUsageRefreshState();
     resetDashboardStore();
@@ -207,9 +215,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     expect(within(historyTable()).getByText("手动归档")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "首页" }));
-    fireEvent.change(screen.getByLabelText("每页条数"), {
-      target: { value: "20" },
-    });
+    await choose("每页条数", "20 条");
     await waitFor(() =>
       expect(
         screen.getByText("第 1 / 1 页 · 显示 1-14 条，共 14 条"),
@@ -222,27 +228,19 @@ describe("UsageDashboardView quota cycle ledger", () => {
     renderView();
     await waitForLedger();
 
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "earlyReset" },
-    });
+    await choose("按原因筛选", "提前重置");
     await waitFor(() => expect(historyRows()).toHaveLength(3));
     for (const row of historyRows()) {
       expect(within(row).getByText("提前重置")).toBeTruthy();
     }
 
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("按订阅筛选", "ChatGPT Pro / Codex (5h window)");
     await waitFor(() => expect(historyRows()).toHaveLength(2));
 
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "" },
-    });
+    await choose("按原因筛选", "全部原因");
     await waitFor(() => expect(historyRows()).toHaveLength(8));
 
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(1));
     expect(within(historyTable()).getByText("Claude Code")).toBeTruthy();
   });
@@ -275,9 +273,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     });
     expect(fillBtn.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("关联订阅", "ChatGPT Pro / Codex (5h window)");
     expect(
       within(dialog).getByLabelText<HTMLInputElement>("供应商名称").value,
     ).toBe("Codex");
@@ -307,9 +303,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
       target: { value: "37" },
     });
-    expect(
-      within(dialog).getByRole("img", { name: "使用率 37%" }),
-    ).toBeTruthy();
+    expect(within(dialog).getByRole("img", { name: "已用 37%" })).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
       target: { value: "2.5M" },
     });
@@ -332,6 +326,12 @@ describe("UsageDashboardView quota cycle ledger", () => {
           fetchedAt: Date.now(),
           items: [
             {
+              label: "7d 限额",
+              usedPercent: 91,
+              resetsAt: null,
+              detail: null,
+            },
+            {
               label: "5h",
               usedPercent: 22,
               resetsAt: Date.now() + 2 * 3_600_000,
@@ -346,9 +346,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "录入周期" }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("关联订阅", "ChatGPT Pro / Codex (5h window)");
     const chip = within(dialog).getByRole("button", {
       name: "带入实时使用率 22%",
     });
@@ -405,18 +403,14 @@ describe("UsageDashboardView quota cycle ledger", () => {
       within(currentTable()).getAllByRole("img", { name: "使用率未填写" })
         .length,
     ).toBeGreaterThan(0);
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "earlyReset" },
-    });
+    await choose("按原因筛选", "提前重置");
     await waitFor(() => expect(historyRows()).toHaveLength(4));
     expect(
-      within(historyTable()).getByRole("img", { name: "使用率 37%" }),
+      within(historyTable()).getByRole("img", { name: "已用 37%" }),
     ).toBeTruthy();
 
     // Natural refresh without opening the next cycle.
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "" },
-    });
+    await choose("按原因筛选", "全部原因");
     const blank = within(currentTable())
       .getAllByRole("img", { name: "使用率未填写" })[0]
       .closest("tr");
@@ -448,9 +442,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     const startTotal = total();
 
     // Edit the unlinked manual Claude Code record.
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(1));
     fireEvent.click(
       within(historyRows()[0]).getByRole("button", { name: /^编辑额度周期/ }),
@@ -464,7 +456,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() =>
       expect(
-        within(historyTable()).getByRole("img", { name: "使用率 77%" }),
+        within(historyTable()).getByRole("img", { name: "已用 77%" }),
       ).toBeTruthy(),
     );
 
@@ -472,9 +464,9 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.click(screen.getByRole("button", { name: "补录历史周期" }));
     const addDialog = await screen.findByRole("dialog");
     expect(within(addDialog).getByText("补录历史周期")).toBeTruthy();
-    expect(
-      within(addDialog).getByLabelText<HTMLSelectElement>("周期状态").value,
-    ).toBe("manual");
+    expect(within(addDialog).getByLabelText("周期状态").textContent).toBe(
+      "手动归档",
+    );
     fireEvent.change(within(addDialog).getByLabelText("供应商名称"), {
       target: { value: "Gemini CLI" },
     });
@@ -486,15 +478,26 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await waitFor(() => expect(total()).toBe(startTotal + 1));
 
     // Delete the freshly added record again.
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(2));
     const gemini = historyRows().find((row) =>
       within(row).queryByText("Gemini CLI"),
     ) as HTMLElement;
     fireEvent.click(
       within(gemini).getByRole("button", { name: /^删除额度周期/ }),
+    );
+    const confirmation = await screen.findByRole("dialog", {
+      name: "删除额度周期？",
+    });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
+    expect(historyRows()).toHaveLength(2);
+    fireEvent.click(
+      within(gemini).getByRole("button", { name: /^删除额度周期/ }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "删除",
+      }),
     );
     await waitFor(() => expect(total()).toBe(startTotal));
     await waitFor(() => expect(historyRows()).toHaveLength(1));

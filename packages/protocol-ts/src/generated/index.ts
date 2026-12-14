@@ -80,6 +80,7 @@ export type { ScheduledTask } from "./ScheduledTask.js";
 export type { ScheduledTaskRun } from "./ScheduledTaskRun.js";
 export type { SearchHit } from "./SearchHit.js";
 export type { Settings } from "./Settings.js";
+export type { SettingsEnvOverrides } from "./SettingsEnvOverrides.js";
 export type { SlashCommand } from "./SlashCommand.js";
 export type { SshHostConfig } from "./SshHostConfig.js";
 export type { SshTestResult } from "./SshTestResult.js";

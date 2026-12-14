@@ -189,7 +189,11 @@ export function normalizeArtifactPath(
 
   if (/^file:/i.test(candidate)) {
     try {
+      // URL parsing collapses traversal components, including encoded ones.
+      if (decodeURIComponent(candidate).split(/[\\/]/).includes(".."))
+        return null;
       const parsed = new URL(candidate);
+      if (parsed.host) return null;
       candidate = decodeURIComponent(parsed.pathname).replace(
         /^\/([A-Za-z]:)/,
         "$1",
@@ -214,7 +218,25 @@ export function normalizeArtifactPath(
   if (isAbsolute) {
     if (taskCwd && taskCwd.trim().length > 0) {
       const rel = relativizeToCwd(candidate, taskCwd);
-      if (!rel) return null;
+      if (!rel) {
+        // Discovery only. Rust authenticates the home directory and real path.
+        const tail = candidate.match(
+          /\/(?:\.gemini\/antigravity-cli\/brain|\.claude\/plans)\/(.+)$/i,
+        )?.[1];
+        if (
+          !tail ||
+          candidate.split("/").includes("..") ||
+          tail
+            .split("/")
+            .some((part) =>
+              /^\.|[.: ]$|:|auth|token|cred|secret|key|password|passwd|cookie|id_rsa|id_ed25519|\.pem|\.env/i.test(
+                part,
+              ),
+            )
+        )
+          return null;
+        return /\.(md|png|jpe?g|webp|svg)$/i.test(tail) ? candidate : null;
+      }
       candidate = rel;
     } else if (candidate.split("/").includes("..")) {
       return null;
@@ -261,7 +283,15 @@ export function resolveRelativeArtifactPath(
     }
     stack.push(segment);
   }
-  return stack.length > 0 ? stack.join("/") : null;
+  if (!stack.length) return null;
+  const joined = stack.join("/");
+  if (baseFilePath.startsWith("/") || WINDOWS_DRIVE_RE.test(baseFilePath)) {
+    return normalizeArtifactPath(
+      baseFilePath.startsWith("/") ? `/${joined}` : joined,
+      taskCwd,
+    );
+  }
+  return joined;
 }
 
 /** Extracts candidate Markdown/image file paths referenced inside an Agent Markdown message. */

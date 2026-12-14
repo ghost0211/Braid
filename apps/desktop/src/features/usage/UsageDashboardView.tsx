@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Button,
   Chip,
+  Dialog,
   Input,
   ProviderDot,
   Skeleton,
@@ -27,6 +28,7 @@ import {
   ArchiveCycleDialog,
   CurrentCyclesSection,
   HistoryCyclesSection,
+  recordDisplayName,
 } from "./QuotaCycleSections";
 import {
   buildNextCycle,
@@ -320,6 +322,9 @@ export function UsageDashboardView() {
   );
   const [cycleDraft, setCycleDraft] = useState<UsageCycleRecord | null>(null);
   const [cycleHistoryMode, setCycleHistoryMode] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<UsageCycleRecord | null>(
+    null,
+  );
   const [archiveTarget, setArchiveTarget] = useState<UsageCycleRecord | null>(
     null,
   );
@@ -414,6 +419,7 @@ export function UsageDashboardView() {
   async function handleDeleteCycle(record: UsageCycleRecord) {
     try {
       await deleteCycle(record.id);
+      setDeleteTarget(null);
       toast(t("usage.cycle.toast.deleted"), "info");
     } catch (err) {
       toast(errorMessage(err, t("common.operationFailedRetry")), "error");
@@ -826,7 +832,7 @@ export function UsageDashboardView() {
             onDeleteSubscription={(sub) => void handleDeleteSubscription(sub)}
             onEditCycle={openEditCycle}
             onArchiveCycle={setArchiveTarget}
-            onDeleteCycle={(record) => void handleDeleteCycle(record)}
+            onDeleteCycle={setDeleteTarget}
             onSyncLive={(record, percent) =>
               void handleSyncLive(record, percent)
             }
@@ -837,7 +843,7 @@ export function UsageDashboardView() {
             subscriptions={subscriptions}
             onAddHistory={openAddHistory}
             onEditCycle={openEditCycle}
-            onDeleteCycle={(record) => void handleDeleteCycle(record)}
+            onDeleteCycle={setDeleteTarget}
           />
 
           {report && (
@@ -1112,6 +1118,40 @@ export function UsageDashboardView() {
         onEstimate={estimateCycleTokens}
       />
 
+      <Dialog.Root
+        open={!!deleteTarget}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null);
+        }}
+      >
+        <Dialog.Content className="usage-sub-dialog quota-archive-dialog">
+          <Dialog.Title className="usage-sub-dialog-title">
+            {t("usage.cycle.confirmTitle")}
+          </Dialog.Title>
+          <Dialog.Description className="usage-sub-dialog-desc">
+            {t("usage.cycle.confirmDelete", {
+              name: deleteTarget ? recordDisplayName(deleteTarget) : "",
+              date: deleteTarget
+                ? formatDateTime(deleteTarget.periodStartMs, undefined, locale)
+                : "",
+            })}
+          </Dialog.Description>
+          <div className="usage-sub-dialog-footer">
+            <Button onClick={() => setDeleteTarget(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={saving || !deleteTarget}
+              onClick={() =>
+                deleteTarget && void handleDeleteCycle(deleteTarget)
+              }
+            >
+              {t("common.delete")}
+            </Button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Root>
       <ArchiveCycleDialog
         open={archiveTarget !== null}
         record={archiveTarget}
