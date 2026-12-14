@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
 import {
   buildNextCycle,
+  cycleWindowHours,
   effectiveTokensFromTotals,
   formatCountdownParts,
   formatResetCountdown,
@@ -11,6 +12,7 @@ import {
   roundPercent,
   usageLevel,
 } from "./quota-cycle-utils";
+import { pickLiveQuotaItem } from "./usage-shared";
 
 afterEach(cleanup);
 
@@ -128,4 +130,27 @@ describe("QuotaUsageDonut", () => {
     expect(screen.getByText("—")).toBeTruthy();
     expect(document.querySelector(".quota-donut-arc")).toBeNull();
   });
+});
+
+test("quota sync matches 5h and weekly windows regardless of order and usage", () => {
+  const sub = {
+    providers: ["codex"],
+    includeRemote: false,
+  } as import("@braid/protocol-ts").UsageSubscription;
+  const items = ["Codex · 每周", "5h 限额"].map((label, i) => ({
+    label,
+    usedPercent: i ? 12 : 93,
+    resetsAt: null,
+    detail: null,
+  }));
+  const usage = { codex: { items, fetchedAt: 1 } };
+  expect(
+    pickLiveQuotaItem(sub, usage, cycleWindowHours(5 * 3600000, ""))?.percent,
+  ).toBe(12);
+  items.reverse();
+  expect(
+    pickLiveQuotaItem(sub, usage, cycleWindowHours(7 * 86400000, ""))?.percent,
+  ).toBe(93);
+  items.pop();
+  expect(pickLiveQuotaItem(sub, usage, 168)).toBeNull();
 });

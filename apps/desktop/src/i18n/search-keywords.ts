@@ -438,3 +438,12 @@ export const commandSearchSynonyms = {
     "仪表盘",
   ],
 } as const;
+
+/** Usage window labels come from provider snapshots in either language. */
+export const usageWindowPatterns = {
+  hours: /(?:^|[^\d.])(\d+)\s*(?:hours?\b|h\b|小时)/i,
+  days: /(?:^|[^\d.])(\d+)\s*(?:days?\b|d\b|天)/i,
+  minutes: /(?:^|[^\d.])(\d+)\s*(?:分钟|minutes?\b|min\b|m\b)/i,
+  weekly: /weekly|week\b|周|週/i,
+  short: /short.term|短期|主窗口/i,
+};

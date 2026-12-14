@@ -13,11 +13,13 @@ import {
   Dialog,
   IconButton,
   Input,
+  Select,
   Textarea,
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
 import {
+  cycleWindowHours,
   effectiveTokensFromTotals,
   formatTokensFull,
   fromDatetimeLocalValue,
@@ -138,14 +140,17 @@ export function QuotaCycleDialog({
     () => subscriptions.find((sub) => sub.id === subscriptionId) ?? null,
     [subscriptions, subscriptionId],
   );
-  const liveQuota = useMemo(
-    () => (linkedSub ? pickLiveQuotaItem(linkedSub, liveUsage) : null),
-    [linkedSub, liveUsage],
-  );
-
   const startMs = fromDatetimeLocalValue(start);
   const endMs = fromDatetimeLocalValue(end);
   const periodValid = startMs !== null && endMs !== null && endMs >= startMs;
+  const liveQuota =
+    linkedSub && periodValid && status === "active"
+      ? pickLiveQuotaItem(
+          linkedSub,
+          liveUsage,
+          cycleWindowHours(endMs - startMs, cycleLabel),
+        )
+      : null;
   const canFill = Boolean(linkedSub) && periodValid;
 
   const parsedPercent = percent.trim() === "" ? null : Number(percent);
@@ -323,22 +328,26 @@ export function QuotaCycleDialog({
 
         <form className="usage-sub-form" noValidate onSubmit={handleSubmit}>
           <div className="usage-sub-field">
-            <label htmlFor="quota-cycle-sub" className="usage-sub-field-label">
+            <span className="usage-sub-field-label">
               {t("usage.cycle.dialog.subscription")}
-            </label>
-            <select
-              id="quota-cycle-sub"
-              className="usage-native-select"
-              value={subscriptionId}
-              onChange={(event) => handleSubscriptionChange(event.target.value)}
-            >
-              <option value="">{t("usage.cycle.dialog.noSubscription")}</option>
-              {subscriptions.map((sub) => (
-                <option key={sub.id} value={sub.id}>
-                  {sub.name}
-                </option>
-              ))}
-            </select>
+            </span>
+            <Select
+              label={t("usage.cycle.dialog.subscription")}
+              value={subscriptionId || "__none__"}
+              onValueChange={(value) =>
+                handleSubscriptionChange(value === "__none__" ? "" : value)
+              }
+              options={[
+                {
+                  value: "__none__",
+                  label: t("usage.cycle.dialog.noSubscription"),
+                },
+                ...subscriptions.map((sub) => ({
+                  value: sub.id,
+                  label: sub.name,
+                })),
+              ]}
+            />
           </div>
 
           <div className="usage-sub-grid-2">
@@ -580,26 +589,20 @@ export function QuotaCycleDialog({
 
           <div className="usage-sub-grid-2">
             <div className="usage-sub-field">
-              <label
-                htmlFor="quota-cycle-status"
-                className="usage-sub-field-label"
-              >
+              <span className="usage-sub-field-label">
                 {t("usage.cycle.dialog.status")}
-              </label>
-              <select
-                id="quota-cycle-status"
-                className="usage-native-select"
+              </span>
+              <Select
+                label={t("usage.cycle.dialog.status")}
                 value={status}
-                onChange={(event) =>
-                  handleStatusChange(event.target.value as UsageCycleStatus)
+                onValueChange={(value) =>
+                  handleStatusChange(value as UsageCycleStatus)
                 }
-              >
-                {STATUS_ORDER.map((value) => (
-                  <option key={value} value={value}>
-                    {t(`usage.cycle.status.${value}`)}
-                  </option>
-                ))}
-              </select>
+                options={STATUS_ORDER.map((value) => ({
+                  value,
+                  label: t(`usage.cycle.status.${value}`),
+                }))}
+              />
             </div>
             {status !== "active" && (
               <div className="usage-sub-field">

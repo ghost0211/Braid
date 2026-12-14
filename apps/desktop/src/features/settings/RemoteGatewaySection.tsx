@@ -514,6 +514,7 @@ export function RemoteGatewaySection() {
             title={
               !isRunning ? t("settings.remote.pairNeedRunning") : undefined
             }
+            data-setting="remotePairing"
             onClick={handleOpenPairingDialog}
           >
             <QrCode size={14} aria-hidden="true" />
@@ -530,7 +531,10 @@ export function RemoteGatewaySection() {
       )}
 
       {/* Top status & enable card */}
-      <div className="provider-card remote-status-card">
+      <div
+        data-setting="remoteGateway"
+        className="provider-card remote-status-card"
+      >
         <div className="provider-card-header">
           <div className="provider-card-identity">
             <span
@@ -821,7 +825,7 @@ export function RemoteGatewaySection() {
       </div>
 
       {/* Paired devices list */}
-      <div className="settings-group">
+      <div data-setting="remoteDevices" className="settings-group">
         <div className="settings-row">
           <div className="settings-row-info">
             <h3 className="remote-subheading">

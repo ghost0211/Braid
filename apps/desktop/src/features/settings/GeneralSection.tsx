@@ -1,6 +1,6 @@
 import type { ApprovalPolicy, Effort, MergeStrategy } from "@braid/protocol-ts";
 import { Globe, ShieldAlert } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
 import {
@@ -94,9 +94,32 @@ export function GeneralSection() {
     String(settings.idleReclaimMinutes),
   );
 
+  const editorTimer = useRef<number | null>(null);
+  const pendingEditor = useRef<string | undefined>(undefined);
+  const flushEditor = () => {
+    if (editorTimer.current !== null) window.clearTimeout(editorTimer.current);
+    editorTimer.current = null;
+    const value = pendingEditor.current;
+    if (value === undefined) return;
+    pendingEditor.current = undefined;
+    void save({ externalEditor: value.trim() || null }).catch(reportError);
+  };
+
   useEffect(() => {
-    setEditorDraft(settings.externalEditor ?? "");
+    if (pendingEditor.current === undefined)
+      setEditorDraft(settings.externalEditor ?? "");
   }, [settings.externalEditor]);
+
+  useEffect(
+    () => () => {
+      if (editorTimer.current !== null)
+        window.clearTimeout(editorTimer.current);
+      const value = pendingEditor.current;
+      if (value !== undefined)
+        void save({ externalEditor: value.trim() || null }).catch(reportError);
+    },
+    [save],
+  );
 
   useEffect(() => {
     setConcurrencyDraft(String(settings.maxConcurrentTasks));
@@ -178,7 +201,7 @@ export function GeneralSection() {
         <legend className="settings-row-label">
           {t("settings.general.defaultsLegend")}
         </legend>
-        <div className="settings-row">
+        <div data-setting="defaultAgent" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.defaultAgent")}
@@ -202,7 +225,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="defaultModel" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.defaultModel")}
@@ -235,7 +258,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="defaultEffort" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.defaultEffort")}
@@ -264,7 +287,10 @@ export function GeneralSection() {
       </fieldset>
 
       <div className="settings-group">
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="defaultApproval"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.defaultApproval")}
@@ -315,7 +341,7 @@ export function GeneralSection() {
           )}
         </div>
 
-        <div className="settings-row">
+        <div data-setting="enterSend" className="settings-row">
           <div className="settings-row-info">
             <label className="settings-row-label" htmlFor="setting-enter-send">
               {t("settings.general.enterToSend")}
@@ -338,7 +364,7 @@ export function GeneralSection() {
       </div>
 
       <div className="settings-group">
-        <div className="settings-row">
+        <div data-setting="defaultWorktree" className="settings-row">
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -362,7 +388,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="defaultMergeStrategy" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.defaultMergeStrategy")}
@@ -388,7 +414,7 @@ export function GeneralSection() {
       </div>
 
       <div className="settings-group">
-        <div className="settings-row">
+        <div data-setting="closeWindow" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.general.closeWindow")}
@@ -412,7 +438,10 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="externalEditor"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -429,10 +458,14 @@ export function GeneralSection() {
               id="setting-external-editor"
               placeholder={t("settings.general.externalEditorPlaceholder")}
               value={editorDraft}
+              onBlur={flushEditor}
               onChange={(event) => {
                 const next = event.target.value;
                 setEditorDraft(next);
-                commit({ externalEditor: next.trim() || null });
+                pendingEditor.current = next;
+                if (editorTimer.current !== null)
+                  window.clearTimeout(editorTimer.current);
+                editorTimer.current = window.setTimeout(flushEditor, 400);
               }}
             />
             <div className="settings-preset-list">
@@ -445,11 +478,13 @@ export function GeneralSection() {
                 return (
                   <Button
                     key={preset.id}
+                    onMouseDown={(event) => event.preventDefault()}
                     variant={active ? "primary" : "default"}
                     className="settings-preset-btn"
                     onClick={() => {
                       setEditorDraft(preset.value ?? "");
-                      commit({ externalEditor: preset.value });
+                      pendingEditor.current = preset.value ?? "";
+                      flushEditor();
                     }}
                   >
                     {label}
@@ -460,7 +495,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="maxConcurrent" className="settings-row">
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -537,7 +572,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="idleReclaim" className="settings-row">
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -554,7 +589,7 @@ export function GeneralSection() {
               id="setting-idle-reclaim"
               type="number"
               min={0}
-              max={240}
+              max={1440}
               className="settings-number-input"
               value={reclaimDraft}
               onChange={(event) => {
@@ -562,13 +597,13 @@ export function GeneralSection() {
                 setReclaimDraft(raw);
                 const parsed = Number(raw);
                 if (raw !== "" && Number.isFinite(parsed)) {
-                  commit({ idleReclaimMinutes: clampInt(parsed, 0, 240) });
+                  commit({ idleReclaimMinutes: clampInt(parsed, 0, 1440) });
                 }
               }}
               onBlur={() => {
                 const parsed = Number(reclaimDraft);
                 const clamped = Number.isFinite(parsed)
-                  ? clampInt(parsed, 0, 240)
+                  ? clampInt(parsed, 0, 1440)
                   : settings.idleReclaimMinutes;
                 setReclaimDraft(String(clamped));
                 if (clamped !== settings.idleReclaimMinutes) {
@@ -582,7 +617,7 @@ export function GeneralSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="locale" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label settings-row-label--with-icon">
               <Globe

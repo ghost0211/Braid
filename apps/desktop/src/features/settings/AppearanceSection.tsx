@@ -127,7 +127,7 @@ export function AppearanceSection() {
   const save = useSettingsStore((state) => state.save);
 
   const updateFontSize = (next: number) => {
-    const clamped = Math.min(18, Math.max(11, Math.round(next)));
+    const clamped = Math.min(20, Math.max(11, Math.round(next)));
     void save({ fontSize: clamped }).catch(reportError);
   };
 
@@ -142,7 +142,10 @@ export function AppearanceSection() {
       </header>
 
       <div className="settings-group">
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="theme"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.appearance.theme")}
@@ -188,7 +191,10 @@ export function AppearanceSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="density"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.appearance.density")}
@@ -232,7 +238,10 @@ export function AppearanceSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="conversationDensity"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.appearance.conversationDensity")}
@@ -278,7 +287,10 @@ export function AppearanceSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="boardView"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.appearance.boardView")}
@@ -326,7 +338,10 @@ export function AppearanceSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="diffMode"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.appearance.diffMode")}
@@ -372,7 +387,10 @@ export function AppearanceSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="fontSize"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <label className="settings-row-label" htmlFor="setting-font-size">
               {t("settings.appearance.fontSize")}
@@ -396,7 +414,7 @@ export function AppearanceSection() {
                 id="setting-font-size"
                 type="range"
                 min={11}
-                max={18}
+                max={20}
                 step={1}
                 aria-label={t("settings.appearance.fontSize")}
                 className="settings-range"
@@ -405,7 +423,7 @@ export function AppearanceSection() {
               />
               <Button
                 aria-label={t("settings.appearance.increaseFont")}
-                disabled={settings.fontSize >= 18}
+                disabled={settings.fontSize >= 20}
                 onClick={() => updateFontSize(settings.fontSize + 1)}
               >
                 A+

@@ -137,6 +137,22 @@ function seedTranscriptContext(
   }));
 }
 
+test("context ring shows the threshold and a compact hint", () => {
+  seedTranscriptContext("threshold", {
+    usedTokens: 7500,
+    contextWindow: 10000,
+  });
+  render(
+    <TooltipProvider>
+      <ContextWindowRing taskId="threshold" />
+    </TooltipProvider>,
+  );
+  const button = screen.getByRole("button", { name: "上下文窗口 · 已用 75%" });
+  expect(button.textContent).toContain("75%");
+  fireEvent.click(button);
+  expect(screen.getByText(/compact/)).toBeTruthy();
+});
+
 test("shows OpenCode token usage when the context limit is unknown", () => {
   seedTranscriptContext("opencode-live", {
     usedTokens: 12_400,
@@ -716,6 +732,7 @@ test("AccountQuotaRing splits local and SSH host tabs, refreshes only active tab
   expect(
     screen.getByRole("tab", { name: "本机" }).getAttribute("aria-selected"),
   ).toBe("true");
+  expect(screen.getByText(/已用 12%/)).toBeTruthy();
   expect(screen.getByText("可用 88%")).toBeTruthy();
   const localBar = screen.getByRole<HTMLProgressElement>("progressbar", {
     name: "Gemini · 每周可用额度",

@@ -444,7 +444,7 @@ export const en: Record<MessageKey, string> = {
     "Side-by-side old/new comparison suited for thorough code reviews.",
   "settings.appearance.fontSize": "Base Font Size",
   "settings.appearance.fontSizeDesc":
-    "Current {size}px (default 13px, range 11–18px).",
+    "Current {size}px (default 13px, range 11–20px).",
   "settings.appearance.decreaseFont": "Decrease font size",
   "settings.appearance.increaseFont": "Increase font size",
   "settings.appearance.previewAria": "Live typography preview",
@@ -798,8 +798,9 @@ export const en: Record<MessageKey, string> = {
   "settings.advanced.savedWorktreeRoot": "Saved Worktree root: {path}",
   "settings.advanced.restoredWorktreeRoot": "Restored default Worktree root",
   "settings.advanced.logRetention": "Raw Protocol Log Retention (days)",
+  "settings.advanced.overridden": "Overridden by BRAID_WORKTREE_DIR",
   "settings.advanced.logRetentionDesc":
-    "Auto-cleanup period for logs/raw/*.jsonl. Set 0 to keep forever.",
+    "Keep logs/raw/*.jsonl for 14 days by default, or set 0 to keep forever. Cleanup runs at startup, every 6 hours and immediately when enabled or shortened.",
   "settings.advanced.unitDays": "days",
   "settings.advanced.retentionNever": "Keep forever",
   "settings.advanced.retentionDays": "{days} days",
@@ -2199,6 +2200,8 @@ export const en: Record<MessageKey, string> = {
     "Update check failed. Try again later or download manually from GitHub Releases.",
 
   // Usage & Context window
+  "usage.context.compact": "Use /compact to reduce context usage.",
+  "usage.quota.used": "{percent}% used",
   "usage.context.title": "Context Window",
   "usage.context.ariaStats": "Context Window · Token stats",
   "usage.context.ariaEmpty": "Context Window · No data",
@@ -2399,7 +2402,7 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.table.period": "Period",
   "usage.cycle.table.tokens": "TOKENS",
   "usage.cycle.table.effective": "Quota Cost",
-  "usage.cycle.table.usage": "Usage",
+  "usage.cycle.table.usage": "Used",
   "usage.cycle.table.reset": "Reset",
   "usage.cycle.table.endedAt": "Ended",
   "usage.cycle.table.reason": "Reason",
@@ -2426,6 +2429,9 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.action.addHistory": "Add History Cycle",
   "usage.cycle.action.edit": "Edit quota cycle {name}",
   "usage.cycle.action.archive": "Archive to history: {name}",
+  "usage.cycle.confirmTitle": "Delete quota cycle?",
+  "usage.cycle.confirmDelete":
+    "Permanently delete {name} starting {date}? This cannot be undone.",
   "usage.cycle.action.delete": "Delete quota cycle {name}",
   "usage.cycle.action.syncLive": "Sync current usage {percent}% ({name})",
   "usage.cycle.empty.currentTitle": "No current quota cycle yet",

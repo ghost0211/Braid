@@ -1114,7 +1114,7 @@ export function ProviderCard({
       </div>
 
       {!customAcp && detail && (
-        <div className="provider-detail-config">
+        <div className="provider-detail-config" data-setting="launchArgsEnv">
           <fieldset
             className="provider-detail-primary-form"
             disabled={updating}
@@ -2158,11 +2158,7 @@ export function ProvidersSection() {
           <h2 id="settings-providers-h">{t("settings.providers.title")}</h2>
           <p>{t("settings.providers.subtitle")}</p>
         </div>
-        <div className="providers-header-actions">
-          <Button onClick={() => setEditingHost(null)}>
-            <Plus size={13} aria-hidden="true" />
-            {t("settings.ssh.add")}
-          </Button>
+        <div className="providers-header-actions" data-setting="customAcp">
           <Button
             onClick={() =>
               setAcpDialog({
@@ -2194,6 +2190,7 @@ export function ProvidersSection() {
       <div className="providers-env-bar">
         <div
           className="providers-env-tabs"
+          data-setting="localProviders"
           role="tablist"
           aria-label={t("settings.providers.envTabsAria")}
         >
@@ -2269,6 +2266,8 @@ export function ProvidersSection() {
         <button
           type="button"
           className="providers-env-add"
+          data-setting="sshHosts"
+          aria-label={t("settings.ssh.add")}
           onClick={() => setEditingHost(null)}
         >
           <Plus size={13} aria-hidden="true" />

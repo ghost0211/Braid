@@ -1,5 +1,6 @@
 import type { ProviderUsage, UsageSubscription } from "@braid/protocol-ts";
 import { type Locale, t as translate } from "../../i18n";
+import { quotaWindowHours } from "./quota-cycle-utils";
 
 /** Strips an `ssh:<host>:` prefix so remote agents group with their local counterpart. */
 export function canonicalProviderId(provider: string): string {
@@ -136,18 +137,22 @@ export function findMatchingLiveQuotas(
   return matched;
 }
 
-/** Best live-quota item (highest `usedPercent`) for a subscription, if any. */
+/** Highest usage among matching windows. Never substitute another known period. */
 export function pickLiveQuotaItem(
   sub: UsageSubscription,
   usageByProvider: Record<string, ProviderUsage | null>,
+  hours: number | null,
 ): { percent: number; resetsAt: number | null } | null {
   let best: { percent: number; resetsAt: number | null } | null = null;
-  for (const { usage } of findMatchingLiveQuotas(sub, usageByProvider)) {
-    for (const item of usage.items) {
-      if (item.usedPercent === null || item.usedPercent === undefined) continue;
-      if (!best || item.usedPercent > best.percent) {
-        best = { percent: item.usedPercent, resetsAt: item.resetsAt ?? null };
-      }
+  const items = findMatchingLiveQuotas(sub, usageByProvider)
+    .flatMap(({ usage }) => usage.items)
+    .filter((item) => item.usedPercent !== null);
+  for (const item of items) {
+    const window = quotaWindowHours(item.label);
+    if (window === null ? items.length !== 1 : window !== hours) continue;
+    if (item.usedPercent === null || item.usedPercent === undefined) continue;
+    if (!best || item.usedPercent > best.percent) {
+      best = { percent: item.usedPercent, resetsAt: item.resetsAt ?? null };
     }
   }
   return best;

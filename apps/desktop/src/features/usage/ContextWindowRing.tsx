@@ -145,9 +145,19 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
         : t("usage.context.ariaEmpty")
       : t("usage.context.ariaUsed", { percent: formatPercentInteger(rawPct) });
 
+  const high = rawPct !== null && rawPct >= 75;
+  const precise = rawPct?.toFixed(2);
+  const tooltip =
+    rawPct === null
+      ? ariaLabel
+      : [
+          t("usage.context.ariaUsed", { percent: precise ?? "" }),
+          `${used} / ${windowSize} tokens`,
+          t("usage.context.compact"),
+        ].join(" · ");
   return (
     <Popover.Root>
-      <Tooltip content={ariaLabel} side="top">
+      <Tooltip content={tooltip} side="top">
         <Popover.Trigger asChild>
           <button
             type="button"
@@ -177,6 +187,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
                 transform="rotate(-90 8 8)"
               />
             </svg>
+            {high && <span aria-hidden="true">{Math.round(rawPct)}%</span>}
           </button>
         </Popover.Trigger>
       </Tooltip>
@@ -187,6 +198,7 @@ export function ContextWindowRing({ taskId }: { taskId?: string | null }) {
         className="context-window-popover"
       >
         <div className="context-window-title">{t("usage.context.title")}</div>
+        {high && <p>{t("usage.context.compact")}</p>}
         {!hasWindow && !hasUsage ? (
           <p className="context-window-empty">{t("usage.context.empty")}</p>
         ) : hasWindow ? (

@@ -3,7 +3,7 @@ import type {
   SshHostConfig,
   SshTestResult,
 } from "@braid/protocol-ts";
-import { CheckCircle2, Plus, Server, X, XCircle } from "lucide-react";
+import { CheckCircle2, Server, X, XCircle } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { ulid } from "ulid";
 import { reportError } from "../../app/actions";
@@ -12,7 +12,6 @@ import { type MessageKey, t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
-import { ProviderCard } from "./ProvidersSection";
 import { useProviderConfigsStore } from "./provider-meta";
 
 function newHost(): SshHostConfig {
@@ -409,11 +408,6 @@ export function fallbackRemoteProvider(
   };
 }
 
-interface ProbeControls {
-  onProbe: (id: string) => Promise<void>;
-  probingIds: Readonly<Record<string, boolean>>;
-}
-
 /** Compact single-line SSH host control strip shown inside an SSH environment tab. */
 export function SshHostBar({
   host,
@@ -562,125 +556,6 @@ export function SshHostBar({
           </div>
         </Dialog.Content>
       </Dialog.Root>
-    </section>
-  );
-}
-
-function HostCard({
-  host,
-  edit,
-  onProbe,
-  probingIds,
-}: ProbeControls & {
-  host: SshHostConfig;
-  edit: () => void;
-}) {
-  const providers = useProvidersStore((state) => state.providers);
-  const modelsByProvider = useProvidersStore((state) => state.modelsByProvider);
-  const loadingModels = useProvidersStore((state) => state.loadingModels);
-  const modelsFailed = useProvidersStore((state) => state.modelsFailed);
-  const loadModels = useProvidersStore((state) => state.loadModels);
-  const configs = useProviderConfigsStore((state) => state.configs);
-  const loadedConfigs = useProviderConfigsStore((state) => state.loaded);
-  const agentIds = useMemo(() => sshHostAgentIds(host.id), [host.id]);
-
-  useEffect(() => {
-    const missing = agentIds.filter((id) => !loadedConfigs[id]);
-    if (missing.length > 0) {
-      void useProviderConfigsStore.getState().loadConfigs(missing);
-    }
-  }, [agentIds, loadedConfigs]);
-
-  useEffect(() => {
-    if (!host.enabled) return;
-    for (const id of agentIds) {
-      const hasRegistered = providers.some((provider) => provider.id === id);
-      if (
-        !hasRegistered ||
-        !loadedConfigs[id] ||
-        !configs[id]?.enabled ||
-        modelsByProvider[id] !== undefined ||
-        loadingModels[id] ||
-        modelsFailed[id]
-      ) {
-        continue;
-      }
-      void loadModels(id).catch(() => undefined);
-    }
-  }, [
-    agentIds,
-    configs,
-    host.enabled,
-    loadModels,
-    loadedConfigs,
-    loadingModels,
-    modelsByProvider,
-    modelsFailed,
-    providers,
-  ]);
-
-  return (
-    <div className="provider-card ssh-host-card">
-      <SshHostBar host={host} edit={edit} onProbe={onProbe} />
-      <div className="ssh-agent-cards">
-        {SSH_BUILTIN_KINDS.map((kind) => {
-          const providerId = `ssh:${host.id}:${kind}`;
-          const provider =
-            providers.find(({ id }) => id === providerId) ??
-            fallbackRemoteProvider(host, kind);
-          return (
-            <ProviderCard
-              key={providerId}
-              provider={provider}
-              models={modelsByProvider[providerId] ?? null}
-              modelsLoading={Boolean(loadingModels[providerId])}
-              modelsFailed={Boolean(modelsFailed[providerId])}
-              probing={Boolean(probingIds[providerId])}
-              onProbe={onProbe}
-              onLoadModels={loadModels}
-              hostEnabled={host.enabled}
-              sshHost={host}
-              nested
-            />
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-export function SshHostsSection({ onProbe, probingIds }: ProbeControls) {
-  const tr = useT();
-  const hosts = useSshHostsStore((state) => state.hosts);
-  const [editing, setEditing] = useState<SshHostConfig | null>();
-  return (
-    <section className="ssh-hosts-section" aria-labelledby="ssh-hosts-heading">
-      <header className="settings-section-header settings-section-header--row">
-        <div>
-          <h2 id="ssh-hosts-heading">{tr("settings.ssh.heading")}</h2>
-          <p>{tr("settings.ssh.subtitle")}</p>
-        </div>
-        <Button onClick={() => setEditing(null)}>
-          <Plus size={14} aria-hidden="true" /> {tr("settings.ssh.add")}
-        </Button>
-      </header>
-      <div className="provider-card-list">
-        {hosts.length === 0 && (
-          <p className="settings-row-desc">{tr("settings.ssh.empty")}</p>
-        )}
-        {hosts.map((host) => (
-          <HostCard
-            key={host.id}
-            host={host}
-            edit={() => setEditing(host)}
-            onProbe={onProbe}
-            probingIds={probingIds}
-          />
-        ))}
-      </div>
-      {editing !== undefined && (
-        <HostEditor initial={editing} close={() => setEditing(undefined)} />
-      )}
     </section>
   );
 }

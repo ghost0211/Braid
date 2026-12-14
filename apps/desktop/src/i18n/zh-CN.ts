@@ -427,7 +427,7 @@ export const zhCN = {
     "左右分栏对照新旧内容，适合大段代码审阅。",
   "settings.appearance.fontSize": "基础字号",
   "settings.appearance.fontSizeDesc":
-    "当前 {size}px（默认 13px，支持 11–18px）。",
+    "当前 {size}px（默认 13px，支持 11–20px）。",
   "settings.appearance.decreaseFont": "减小字号",
   "settings.appearance.increaseFont": "增大字号",
   "settings.appearance.previewAria": "排版实时预览",
@@ -757,8 +757,9 @@ export const zhCN = {
   "settings.advanced.savedWorktreeRoot": "已保存 Worktree 根目录：{path}",
   "settings.advanced.restoredWorktreeRoot": "已恢复默认 Worktree 根目录",
   "settings.advanced.logRetention": "原始协议日志保留天数",
+  "settings.advanced.overridden": "已被环境变量 BRAID_WORKTREE_DIR 覆盖",
   "settings.advanced.logRetentionDesc":
-    "控制 logs/raw/*.jsonl 的自动清理周期，设为 0 表示永久保留（不自动删除）。",
+    "默认保留 14 天，设为 0 永久保留。启动时及每 6 小时清理过期的 logs/raw/*.jsonl，缩短保留期或启用清理后立即执行。",
   "settings.advanced.unitDays": "天",
   "settings.advanced.retentionNever": "不自动清理",
   "settings.advanced.retentionDays": "{days} 天",
@@ -2090,6 +2091,8 @@ export const zhCN = {
     "检查更新失败，请稍后重试或前往 GitHub Releases 手动下载。",
 
   // Usage & Context window
+  "usage.context.compact": "可使用 /compact 压缩上下文。",
+  "usage.quota.used": "已用 {percent}%",
   "usage.context.title": "上下文窗口",
   "usage.context.ariaStats": "上下文窗口 · Token 统计",
   "usage.context.ariaEmpty": "上下文窗口 · 暂无数据",
@@ -2285,7 +2288,7 @@ export const zhCN = {
   "usage.cycle.table.period": "周期区间",
   "usage.cycle.table.tokens": "TOKENS",
   "usage.cycle.table.effective": "额度成本",
-  "usage.cycle.table.usage": "使用率",
+  "usage.cycle.table.usage": "已用",
   "usage.cycle.table.reset": "重置",
   "usage.cycle.table.endedAt": "结束时间",
   "usage.cycle.table.reason": "原因",
@@ -2312,6 +2315,9 @@ export const zhCN = {
   "usage.cycle.action.addHistory": "补录历史周期",
   "usage.cycle.action.edit": "编辑额度周期 {name}",
   "usage.cycle.action.archive": "归档到历史：{name}",
+  "usage.cycle.confirmTitle": "删除额度周期？",
+  "usage.cycle.confirmDelete":
+    "将永久删除 {name}（开始于 {date}）的记录，此操作无法撤销。",
   "usage.cycle.action.delete": "删除额度周期 {name}",
   "usage.cycle.action.syncLive": "同步当前使用率 {percent}%（{name}）",
   "usage.cycle.empty.currentTitle": "尚无当前额度周期",

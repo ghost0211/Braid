@@ -295,6 +295,7 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
 export interface FilteredSettingsItem {
   category: SettingsCategoryMeta;
   matchedHint: string | null;
+  entryKey?: MessageKey;
   labelMatch: boolean;
 }
 
@@ -335,6 +336,7 @@ export function filterSettingsCategories(
     if (labelMatch || matchedEntry) {
       results.push({
         category,
+        entryKey: labelMatch ? undefined : matchedEntry?.labelKey,
         matchedHint: labelMatch
           ? null
           : matchedEntry
@@ -412,11 +414,20 @@ export function SettingsNav() {
     [filteredItems],
   );
 
+  const jumpTo = (category: SettingsCategory, entryKey?: MessageKey) => {
+    window.dispatchEvent(
+      new CustomEvent("braid:settings-jump", {
+        detail: entryKey?.split(".").at(-1),
+      }),
+    );
+    openSettings(category);
+  };
+
   const handleQuickJump = () => {
     if (filteredItems.length === 0) return;
     const target =
       filteredItems.find((item) => item.labelMatch) ?? filteredItems[0];
-    openSettings(target.category.id);
+    jumpTo(target.category.id, target.entryKey);
   };
 
   return (
@@ -511,7 +522,7 @@ export function SettingsNav() {
                 {tr(group.labelKey)}
               </div>
               <div className="settings-nav-list">
-                {group.items.map(({ category, matchedHint }) => {
+                {group.items.map(({ category, matchedHint, entryKey }) => {
                   const Icon = category.icon;
                   const active = settingsCategory === category.id;
                   return (
@@ -522,7 +533,7 @@ export function SettingsNav() {
                       data-active={active}
                       data-category-id={category.id}
                       aria-current={active ? "page" : undefined}
-                      onClick={() => openSettings(category.id)}
+                      onClick={() => jumpTo(category.id, entryKey)}
                     >
                       <Icon
                         size={15}
