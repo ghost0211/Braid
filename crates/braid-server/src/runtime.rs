@@ -1,5 +1,6 @@
 //! Embeddable [`RemoteGateway`] lifecycle manager for desktop (`WP-88`) and headless CLI.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ pub struct RemoteGateway {
     core: Arc<BraidCore>,
     auth: Arc<AuthService>,
     active_ws_connections: Arc<AtomicUsize>,
+    active_ws_by_device: Arc<SyncMutex<HashMap<String, usize>>>,
     lifecycle_lock: AsyncMutex<()>,
     running: SyncMutex<Option<RunningGateway>>,
 }
@@ -74,6 +76,7 @@ impl RemoteGateway {
             core,
             auth,
             active_ws_connections: Arc::new(AtomicUsize::new(0)),
+            active_ws_by_device: Arc::new(SyncMutex::new(HashMap::new())),
             lifecycle_lock: AsyncMutex::new(()),
             running: SyncMutex::new(None),
         }
@@ -157,6 +160,7 @@ impl RemoteGateway {
             auth: Arc::clone(&self.auth),
             host_name_override: normalized.host_name.clone(),
             active_ws_connections: Arc::clone(&self.active_ws_connections),
+            active_ws_by_device: Arc::clone(&self.active_ws_by_device),
             shutdown_rx: shutdown_rx.clone(),
         };
         let router = build_router(app_state);
@@ -327,9 +331,15 @@ impl RemoteGateway {
             .create_pairing(&base_url, ttl_secs, running_host.as_deref())
     }
 
-    /// Lists all paired devices (without exposing `token_hash`).
+    /// Lists all paired devices (without exposing `token_hash`), annotated with live WS presence.
     pub fn list_devices(&self) -> Result<Vec<PairedDeviceSummary>, GatewayError> {
-        self.auth.list_devices()
+        let mut devices = self.auth.list_devices()?;
+        let active_map = self.active_ws_by_device.lock();
+        for device in &mut devices {
+            device.online =
+                device.revoked_at.is_none() && active_map.get(&device.id).copied().unwrap_or(0) > 0;
+        }
+        Ok(devices)
     }
 
     /// Revokes one device by ID and kicks any active WebSocket connections for it with close code `4401`.
@@ -340,5 +350,15 @@ impl RemoteGateway {
     /// Revokes all active devices and kicks all active WebSocket connections with close code `4401`.
     pub fn revoke_all_devices(&self) -> Result<usize, GatewayError> {
         self.auth.revoke_all_devices()
+    }
+
+    /// Permanently removes one device record by ID (also kicking any active WS if still authorized).
+    pub fn delete_device(&self, device_id: &str) -> Result<bool, GatewayError> {
+        self.auth.delete_device(device_id)
+    }
+
+    /// Permanently removes all revoked historical device records.
+    pub fn clear_revoked_devices(&self) -> Result<usize, GatewayError> {
+        self.auth.clear_revoked_devices()
     }
 }

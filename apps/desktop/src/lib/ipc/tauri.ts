@@ -103,6 +103,8 @@ export const tauriApi: BraidApi = {
   gatewayDeviceList: () => invoke("gateway_device_list"),
   gatewayDeviceRevoke: (deviceId) =>
     invoke("gateway_device_revoke", { deviceId: deviceId ?? null }),
+  gatewayDeviceDelete: (deviceId) =>
+    invoke("gateway_device_delete", { deviceId: deviceId ?? null }),
 
   taskList: (filter) => invoke("task_list", { filter }),
   taskSearch: (query, workspaceId, limit) =>

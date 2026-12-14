@@ -2374,6 +2374,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       createdAt: Date.now() - 3 * MS_PER_DAY,
       lastSeenAt: Date.now() - 4 * MS_PER_MINUTE,
       revokedAt: null,
+      online: true,
     },
   ];
 
@@ -3241,16 +3242,37 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         if (target.revokedAt === null) {
           target.revokedAt = now;
         }
+        target.online = false;
         return 1;
       }
       let revoked = 0;
       for (const item of mockGatewayDevices) {
         if (item.revokedAt === null) {
           item.revokedAt = now;
+          item.online = false;
           revoked += 1;
         }
       }
       return revoked;
+    },
+
+    gatewayDeviceDelete: async (deviceId) => {
+      if (deviceId) {
+        const idx = mockGatewayDevices.findIndex(
+          (item) => item.id === deviceId,
+        );
+        if (idx < 0) return 0;
+        mockGatewayDevices.splice(idx, 1);
+        return 1;
+      }
+      let removed = 0;
+      for (let i = mockGatewayDevices.length - 1; i >= 0; i -= 1) {
+        if (mockGatewayDevices[i].revokedAt !== null) {
+          mockGatewayDevices.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
     },
 
     taskSearch: async (query, workspaceId, limit) =>

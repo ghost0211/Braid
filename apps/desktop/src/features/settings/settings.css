@@ -2601,6 +2601,9 @@
 }
 
 .remote-device-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
@@ -2609,9 +2612,21 @@
   color: var(--text-secondary);
 }
 
-.remote-device-status[data-active="true"] {
+.remote-device-status[data-state="online"] {
   background: var(--diff-add-bg);
   color: var(--status-done);
+}
+
+.remote-device-status[data-state="offline"] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.remote-device-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 .remote-device-meta {

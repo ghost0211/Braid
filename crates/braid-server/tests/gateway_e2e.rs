@@ -1749,3 +1749,90 @@ async fn interactive_questions_endpoints_cover_prompt_reply_blocking_rpc_and_not
     gateway.stop().await.unwrap();
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn device_online_presence_repair_reuse_and_delete_history_e2e() {
+    let (_dir, core, gateway, base_url, _ws_id) = setup_gateway(10).await;
+    let client = TestClient;
+
+    // 1. Pair device TB323FU: initially authorized but offline (no WS yet).
+    let (dev_id, token_v1) = pair_device(&client, &gateway, &base_url, "TB323FU").await;
+    let devices = gateway.list_devices().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].id, dev_id);
+    assert!(!devices[0].online);
+
+    // 2. Opening a live WS marks the device online.
+    let mut ws_v1 = connect_ws(&base_url, Some(&token_v1), None).await;
+    let hello = recv_ws_json(&mut ws_v1).await;
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["deviceId"], dev_id);
+
+    let devices_online = gateway.list_devices().unwrap();
+    assert!(devices_online[0].online);
+
+    // 3. Re-pairing the same device (simulating mobile app reinstall/update) reuses the same
+    //    device_id, invalidates token_v1, kicks ws_v1 with 4401, and does not create a duplicate.
+    let (dev_id_v2, token_v2) = pair_device(&client, &gateway, &base_url, "TB323FU").await;
+    assert_eq!(dev_id_v2, dev_id);
+    assert_ne!(token_v2, token_v1);
+
+    let close_code = loop {
+        match tokio::time::timeout(Duration::from_secs(3), ws_v1.next())
+            .await
+            .expect("old ws should close on token rotation")
+        {
+            Some(Ok(WsMessage::Close(Some(frame)))) => break u16::from(frame.code),
+            Some(Ok(_)) => continue,
+            other => panic!("expected Close(4401), got {other:?}"),
+        }
+    };
+    assert_eq!(close_code, WS_CLOSE_UNAUTHORIZED);
+    drop(ws_v1);
+
+    let old_me = client
+        .get(&format!("{base_url}/api/v1/me"), Some(&token_v1))
+        .await;
+    assert_eq!(old_me.status(), StatusCode::UNAUTHORIZED);
+
+    let new_me = client
+        .get(&format!("{base_url}/api/v1/me"), Some(&token_v2))
+        .await;
+    assert_eq!(new_me.status(), StatusCode::OK);
+
+    // Wait briefly for the dropped WS guard to decrement.
+    let mut became_offline = false;
+    for _ in 0..30 {
+        let list = gateway.list_devices().unwrap();
+        assert_eq!(list.len(), 1);
+        if !list[0].online {
+            became_offline = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        became_offline,
+        "device should return to offline after WS closes"
+    );
+
+    // 4. Pair a second device, revoke it, and verify clear_revoked_devices removes only history.
+    let (dev2_id, _token2) = pair_device(&client, &gateway, &base_url, "Seeker").await;
+    assert_eq!(gateway.list_devices().unwrap().len(), 2);
+    assert!(gateway.revoke_device(&dev2_id).unwrap());
+    assert_eq!(gateway.clear_revoked_devices().unwrap(), 1);
+    let remaining = gateway.list_devices().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, dev_id);
+
+    // 5. Deleting an active device removes it and rejects its token immediately.
+    assert!(gateway.delete_device(&dev_id).unwrap());
+    assert!(gateway.list_devices().unwrap().is_empty());
+    let deleted_me = client
+        .get(&format!("{base_url}/api/v1/me"), Some(&token_v2))
+        .await;
+    assert_eq!(deleted_me.status(), StatusCode::UNAUTHORIZED);
+
+    gateway.stop().await.unwrap();
+    core.shutdown().await;
+}

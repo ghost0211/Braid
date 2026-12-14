@@ -167,12 +167,13 @@ export function RemoteGatewaySection() {
   const [ticket, setTicket] = useState<RemoteGatewayPairingTicket | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Revoke confirmation dialogs
+  // Revoke & history cleanup state
   const [revokeTarget, setRevokeTarget] = useState<RemoteGatewayDevice | null>(
     null,
   );
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const syncDraftFromConfig = useCallback((cfg: RemoteGatewayConfig) => {
     setBindModeDraft(cfg.bindMode);
@@ -249,16 +250,24 @@ export function RemoteGatewaySection() {
   ]);
 
   const sortedDevices = useMemo(() => {
+    const rank = (device: RemoteGatewayDevice) => {
+      if (device.revokedAt !== null) return 2;
+      return device.online ? 0 : 1;
+    };
     return [...devices].sort((a, b) => {
-      const aRevoked = a.revokedAt !== null ? 1 : 0;
-      const bRevoked = b.revokedAt !== null ? 1 : 0;
-      if (aRevoked !== bRevoked) return aRevoked - bRevoked;
+      const rankDiff = rank(a) - rank(b);
+      if (rankDiff !== 0) return rankDiff;
       return b.lastSeenAt - a.lastSeenAt || b.createdAt - a.createdAt;
     });
   }, [devices]);
 
   const activeDevices = useMemo(
     () => devices.filter((device) => device.revokedAt === null),
+    [devices],
+  );
+
+  const revokedDevices = useMemo(
+    () => devices.filter((device) => device.revokedAt !== null),
     [devices],
   );
 
@@ -434,6 +443,34 @@ export function RemoteGatewaySection() {
       reportError(error);
     } finally {
       setRevoking(false);
+    }
+  };
+
+  const handleDeleteDevice = async (device: RemoteGatewayDevice) => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await api.gatewayDeviceDelete(device.id);
+      await loadAll({ syncDraft: false });
+      toast(t("settings.remote.deleteDeviceDone", { name: device.name }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleClearRevoked = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      const count = await api.gatewayDeviceDelete(null);
+      await loadAll({ syncDraft: false });
+      toast(t("settings.remote.clearRevokedDone", { count }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -794,16 +831,29 @@ export function RemoteGatewaySection() {
               {t("settings.remote.devicesSubtitle")}
             </span>
           </div>
-          {activeDevices.length > 0 && (
-            <div className="settings-row-control">
-              <Button
-                variant="danger"
-                aria-label={t("settings.remote.revokeAllAria")}
-                onClick={() => setRevokeAllOpen(true)}
-              >
-                <Trash2 size={13} aria-hidden="true" />
-                {t("settings.remote.revokeAll")}
-              </Button>
+          {(activeDevices.length > 0 || revokedDevices.length > 0) && (
+            <div className="settings-row-control settings-inline-actions">
+              {revokedDevices.length > 0 && (
+                <Button
+                  variant="ghost"
+                  disabled={deleting}
+                  aria-label={t("settings.remote.clearRevokedAria")}
+                  onClick={() => void handleClearRevoked()}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  {t("settings.remote.clearRevoked")}
+                </Button>
+              )}
+              {activeDevices.length > 0 && (
+                <Button
+                  variant="danger"
+                  aria-label={t("settings.remote.revokeAllAria")}
+                  onClick={() => setRevokeAllOpen(true)}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  {t("settings.remote.revokeAll")}
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -816,6 +866,11 @@ export function RemoteGatewaySection() {
           <div className="remote-device-list">
             {sortedDevices.map((device) => {
               const revoked = device.revokedAt !== null;
+              const statusState = revoked
+                ? "revoked"
+                : device.online
+                  ? "online"
+                  : "offline";
               return (
                 <article
                   key={device.id}
@@ -842,11 +897,19 @@ export function RemoteGatewaySection() {
                       )}
                       <span
                         className="remote-device-status"
-                        data-active={!revoked ? "true" : "false"}
+                        data-state={statusState}
                       >
-                        {revoked
+                        {statusState === "online" && (
+                          <span
+                            className="remote-device-status-dot"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {statusState === "revoked"
                           ? t("settings.remote.deviceStatusRevoked")
-                          : t("settings.remote.deviceStatusActive")}
+                          : statusState === "online"
+                            ? t("settings.remote.deviceStatusOnline")
+                            : t("settings.remote.deviceStatusOffline")}
                       </span>
                     </div>
                     <div className="remote-device-meta">
@@ -874,7 +937,7 @@ export function RemoteGatewaySection() {
                       </span>
                     </div>
                   </div>
-                  {!revoked && (
+                  {!revoked ? (
                     <Button
                       variant="ghost"
                       aria-label={t("settings.remote.revokeDeviceAria", {
@@ -883,6 +946,18 @@ export function RemoteGatewaySection() {
                       onClick={() => setRevokeTarget(device)}
                     >
                       {t("settings.remote.revokeDevice")}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      disabled={deleting}
+                      aria-label={t("settings.remote.deleteDeviceAria", {
+                        name: device.name,
+                      })}
+                      onClick={() => void handleDeleteDevice(device)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      {t("settings.remote.deleteDevice")}
                     </Button>
                   )}
                 </article>

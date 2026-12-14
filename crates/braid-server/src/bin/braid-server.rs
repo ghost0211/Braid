@@ -60,6 +60,15 @@ enum DevicesCommand {
         data_dir: Option<PathBuf>,
         json: bool,
     },
+    Remove {
+        device_id: String,
+        data_dir: Option<PathBuf>,
+        json: bool,
+    },
+    Prune {
+        data_dir: Option<PathBuf>,
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -299,6 +308,48 @@ fn cmd_devices(cmd: DevicesCommand) -> Result<()> {
             }
             Ok(())
         }
+        DevicesCommand::Remove {
+            device_id,
+            data_dir,
+            json,
+        } => {
+            let data_dir = resolve_data_dir(data_dir)?;
+            let store = Arc::new(GatewayStateStore::open(&data_dir)?);
+            let auth = AuthService::new(store);
+            let removed = auth.delete_device(&device_id)?;
+            if !removed {
+                bail!("device '{device_id}' not found");
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "removed": true,
+                        "deviceId": device_id,
+                    }))?
+                );
+            } else {
+                println!("Removed device {device_id}");
+            }
+            Ok(())
+        }
+        DevicesCommand::Prune { data_dir, json } => {
+            let data_dir = resolve_data_dir(data_dir)?;
+            let store = Arc::new(GatewayStateStore::open(&data_dir)?);
+            let auth = AuthService::new(store);
+            let count = auth.clear_revoked_devices()?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "removedCount": count,
+                    }))?
+                );
+            } else {
+                println!("Removed {count} revoked device(s).");
+            }
+            Ok(())
+        }
     }
 }
 
@@ -432,7 +483,9 @@ fn parse_pair_args(args: &[String]) -> Result<PairArgs> {
 
 fn parse_devices_args(args: &[String]) -> Result<DevicesCommand> {
     let Some(sub) = args.first() else {
-        bail!("expected `devices list`, `devices revoke <device-id>`, or `devices revoke-all`");
+        bail!(
+            "expected `devices list`, `devices revoke <device-id>`, `devices revoke-all`, `devices remove <device-id>`, or `devices prune`"
+        );
     };
     let rest = &args[1..];
     match sub.as_str() {
@@ -499,6 +552,53 @@ fn parse_devices_args(args: &[String]) -> Result<DevicesCommand> {
             }
             Ok(DevicesCommand::RevokeAll { data_dir, json })
         }
+        "remove" => {
+            let mut device_id = None;
+            let mut data_dir = None;
+            let mut json = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match flag_name(&rest[i]) {
+                    "--data-dir" => {
+                        data_dir = Some(PathBuf::from(take_value(rest, &mut i, "--data-dir")?));
+                    }
+                    "--json" => json = true,
+                    other if other.starts_with('-') => {
+                        bail!("unknown flag '{other}' for `devices remove`");
+                    }
+                    positional => {
+                        if device_id.is_some() {
+                            bail!("unexpected positional argument '{positional}'");
+                        }
+                        device_id = Some(positional.to_owned());
+                    }
+                }
+                i += 1;
+            }
+            let device_id = device_id
+                .ok_or_else(|| anyhow::anyhow!("missing <device-id> for `devices remove`"))?;
+            Ok(DevicesCommand::Remove {
+                device_id,
+                data_dir,
+                json,
+            })
+        }
+        "prune" => {
+            let mut data_dir = None;
+            let mut json = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match flag_name(&rest[i]) {
+                    "--data-dir" => {
+                        data_dir = Some(PathBuf::from(take_value(rest, &mut i, "--data-dir")?));
+                    }
+                    "--json" => json = true,
+                    other => bail!("unknown flag '{other}' for `devices prune`"),
+                }
+                i += 1;
+            }
+            Ok(DevicesCommand::Prune { data_dir, json })
+        }
         other => bail!("unknown `devices` subcommand '{other}'"),
     }
 }
@@ -514,6 +614,8 @@ USAGE:
   braid-server devices list [--data-dir <dir>] [--json]
   braid-server devices revoke <device-id> [--data-dir <dir>] [--json]
   braid-server devices revoke-all [--data-dir <dir>] [--json]
+  braid-server devices remove <device-id> [--data-dir <dir>] [--json]
+  braid-server devices prune [--data-dir <dir>] [--json]
 
 SERVE OPTIONS:
   --bind <tailscale|loopback|<ip>>  Bind mode or explicit IP (default: tailscale)

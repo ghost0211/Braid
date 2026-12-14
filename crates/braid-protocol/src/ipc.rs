@@ -1598,7 +1598,7 @@ impl std::fmt::Debug for RemoteGatewayPairingTicket {
     }
 }
 
-/// Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25).
+/// Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25; `online` added in v1.27).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteGatewayDevice {
@@ -1611,6 +1611,8 @@ pub struct RemoteGatewayDevice {
     pub last_seen_at: i64,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub online: bool,
 }
 
 #[cfg(test)]

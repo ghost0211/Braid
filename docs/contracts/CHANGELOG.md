@@ -322,3 +322,15 @@
   - `usage_cycle_delete(id: string) -> ()`（TS：`usageCycleDelete`）
   - `usage_cycle_estimate_tokens(query: UsageCycleTokenEstimateQuery) -> UsageTotals`（TS：`usageCycleEstimateTokens`）
 - **影响的工作包**：WP-82、WP-92、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `features/usage`。均为向后兼容追加。
+
+## v1.27 · 2026-12-14（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加远控设备实时在线状态与历史设备记录删除接口，不修改或删除任何既有类型、字段或命令语义，并保持与既有 Android / iOS 客户端 100% 线协议兼容。
+
+- **动机**：解决同一移动设备重装/换版重新扫码不断生成重复条目、离线旧授权仍标绿显示“活跃”、以及已撤销历史记录无法删除清理的问题。
+- **追加字段（`RemoteGatewayDevice`）**：
+  - `online: boolean`（Rust `online: bool`，`#[serde(default)]`，缺省为 `false`；表示当前是否有属于该设备的实时 WebSocket 连接在线）。
+- **新增 IPC Command**：
+  - `gateway_device_delete(deviceId?: string | null) -> number`（TS：`gatewayDeviceDelete`；传入 `deviceId` 时永久删除该单条记录并在其仍活跃时踢断 WS，传入 `null`/省略时一键清空全部已撤销的历史记录）。
+- **网关侧无破坏性增强（`braid-server`）**：`POST /api/v1/pair/exchange` 支持可选 `clientId` 并在缺省时按 `(platform, deviceName)` 复用已有设备记录、轮换 `tokenHash`、踢断旧 WS 并清理同设备遗留重复记录。
+- **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-server`、Tauri 命令桥接与前端 `lib/ipc`、`features/settings/RemoteGatewaySection` 及 i18n。均为向后兼容追加。

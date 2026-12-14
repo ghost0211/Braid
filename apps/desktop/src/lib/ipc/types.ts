@@ -145,6 +145,7 @@ export interface BraidApi {
   ): Promise<RemoteGatewayPairingTicket>;
   gatewayDeviceList(): Promise<RemoteGatewayDevice[]>;
   gatewayDeviceRevoke(deviceId?: string | null): Promise<number>;
+  gatewayDeviceDelete(deviceId?: string | null): Promise<number>;
 
   taskList(filter?: TaskFilter): Promise<Task[]>;
   taskSearch(

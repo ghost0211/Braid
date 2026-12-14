@@ -53,3 +53,11 @@ pub(super) async fn gateway_device_revoke(
 ) -> Result<u32> {
     state.gateway_device_revoke(device_id)
 }
+
+#[tauri::command]
+pub(super) async fn gateway_device_delete(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<u32> {
+    state.gateway_device_delete(device_id)
+}

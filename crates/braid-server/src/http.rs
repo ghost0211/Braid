@@ -1,5 +1,7 @@
 //! Axum HTTP REST API router implementing `docs/contracts/remote-gateway-v1.md` §3–§4.
 
+use parking_lot::Mutex as SyncMutex;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
@@ -45,6 +47,7 @@ pub(crate) struct GatewayAppState {
     pub auth: Arc<AuthService>,
     pub host_name_override: Option<String>,
     pub active_ws_connections: Arc<AtomicUsize>,
+    pub active_ws_by_device: Arc<SyncMutex<HashMap<String, usize>>>,
     pub shutdown_rx: watch::Receiver<bool>,
 }
 

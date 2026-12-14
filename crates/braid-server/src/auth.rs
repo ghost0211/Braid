@@ -1,6 +1,6 @@
 //! Bearer token generation, request authentication, pairing exchange, and device revocation.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -54,6 +54,9 @@ pub struct PairExchangeRequest {
     pub platform: DevicePlatform,
     #[serde(default)]
     pub app_version: Option<String>,
+    /// Optional client-supplied persistent identifier for re-pair deduplication.
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 impl fmt::Debug for PairExchangeRequest {
@@ -63,6 +66,7 @@ impl fmt::Debug for PairExchangeRequest {
             .field("device_name", &self.device_name)
             .field("platform", &self.platform)
             .field("app_version", &self.app_version)
+            .field("client_id", &self.client_id)
             .finish()
     }
 }
@@ -286,9 +290,21 @@ impl AuthService {
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
 
+        let client_id = req
+            .client_id
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        if let Some(ref cid) = client_id
+            && cid.chars().count() > 128
+        {
+            return Err(PairExchangeFailure::InvalidInput(
+                "clientId must be at most 128 characters".to_owned(),
+            ));
+        }
+
         let submitted_hash = sha256_hex(normalized_code.as_bytes());
         let now = now_ms();
-        let device_id = Ulid::generate().to_string();
+        let fallback_device_id = Ulid::generate().to_string();
         let access_token = generate_access_token();
         let token_hash = hash_access_token(&access_token);
 
@@ -308,28 +324,90 @@ impl AuthService {
             };
 
             state.pending_pairings.remove(idx);
-            state.devices.push(PairedDeviceRecord {
-                id: device_id.clone(),
-                name: device_name.clone(),
-                platform: req.platform,
-                app_version: app_version.clone(),
-                token_hash,
-                created_at: now,
-                last_seen_at: now,
-                revoked_at: None,
-            });
+
+            let matching_indices: Vec<usize> = state
+                .devices
+                .iter()
+                .enumerate()
+                .filter(|(_, existing)| {
+                    matches_same_device(existing, req.platform, &device_name, client_id.as_deref())
+                })
+                .map(|(i, _)| i)
+                .collect();
+
+            let (resolved_device_id, kicked_ids) = if matching_indices.is_empty() {
+                state.devices.push(PairedDeviceRecord {
+                    id: fallback_device_id.clone(),
+                    name: device_name.clone(),
+                    platform: req.platform,
+                    app_version: app_version.clone(),
+                    client_id: client_id.clone(),
+                    token_hash,
+                    created_at: now,
+                    last_seen_at: now,
+                    revoked_at: None,
+                });
+                (fallback_device_id.clone(), Vec::new())
+            } else {
+                // Reuse the most recently active matching record (or most recent revoked record),
+                // rotate its token hash, and drop superseded duplicate rows for the same device.
+                let survivor_idx = matching_indices
+                    .iter()
+                    .copied()
+                    .max_by_key(|&i| {
+                        let d = &state.devices[i];
+                        (d.is_active(), d.last_seen_at, d.created_at)
+                    })
+                    .expect("matching_indices is non-empty");
+
+                let kicked_ids: Vec<String> = matching_indices
+                    .iter()
+                    .filter(|&&i| state.devices[i].is_active())
+                    .map(|&i| state.devices[i].id.clone())
+                    .collect();
+
+                let survivor_id = {
+                    let survivor = &mut state.devices[survivor_idx];
+                    survivor.name = device_name.clone();
+                    survivor.platform = req.platform;
+                    survivor.app_version = app_version.clone();
+                    if client_id.is_some() {
+                        survivor.client_id = client_id.clone();
+                    }
+                    survivor.token_hash = token_hash;
+                    survivor.last_seen_at = now;
+                    survivor.revoked_at = None;
+                    survivor.id.clone()
+                };
+
+                for &dup_idx in matching_indices.iter().rev() {
+                    if dup_idx != survivor_idx {
+                        state.devices.remove(dup_idx);
+                    }
+                }
+
+                (survivor_id, kicked_ids)
+            };
+
             let host_name = state.config().effective_host_name();
-            Ok((Some(host_name), true))
+            Ok((Some((resolved_device_id, host_name, kicked_ids)), true))
         });
 
         match result {
-            Ok(Some(host_name)) => Ok(PairExchangeResponse {
-                device_id,
-                access_token,
-                host_name,
-                server_version: SERVER_VERSION.to_owned(),
-                protocol_version: PROTOCOL_VERSION.to_owned(),
-            }),
+            Ok(Some((device_id, host_name, kicked_ids))) => {
+                // Disconnect any live WS sessions still using rotated/superseded credentials
+                // before returning the newly issued token to the re-paired client.
+                for kicked in kicked_ids {
+                    let _ = self.revocation_tx.send(RevocationEvent::Device(kicked));
+                }
+                Ok(PairExchangeResponse {
+                    device_id,
+                    access_token,
+                    host_name,
+                    server_version: SERVER_VERSION.to_owned(),
+                    protocol_version: PROTOCOL_VERSION.to_owned(),
+                })
+            }
             Ok(None) => {
                 self.rate_limiter.record_failure(remote_ip);
                 Err(PairExchangeFailure::Unauthorized(
@@ -454,28 +532,80 @@ impl AuthService {
         Ok(revoked_count)
     }
 
-    /// Polls disk state for revocations performed by external processes (such as `braid-server devices revoke`)
-    /// and emits [`RevocationEvent`] notifications for any newly revoked or removed devices.
+    /// Permanently removes one device record by ID. If it was still active, also kicks
+    /// any live WebSocket connections for that device.
+    ///
+    /// Returns `Ok(true)` if the device existed and was removed, `Ok(false)` if unknown.
+    pub fn delete_device(&self, device_id: &str) -> Result<bool, GatewayError> {
+        let (removed, was_active) = self.store.update_if(|state| {
+            let Some(idx) = state.devices.iter().position(|d| d.id == device_id) else {
+                return Ok(((false, false), false));
+            };
+            let removed_rec = state.devices.remove(idx);
+            Ok(((true, removed_rec.is_active()), true))
+        })?;
+        if was_active {
+            let _ = self
+                .revocation_tx
+                .send(RevocationEvent::Device(device_id.to_owned()));
+        }
+        Ok(removed)
+    }
+
+    /// Permanently removes all revoked historical device records, keeping active devices intact.
+    ///
+    /// Returns the number of removed records.
+    pub fn clear_revoked_devices(&self) -> Result<usize, GatewayError> {
+        self.store.update_if(|state| {
+            let before = state.devices.len();
+            state.devices.retain(|d| d.is_active());
+            let removed = before.saturating_sub(state.devices.len());
+            Ok((removed, removed > 0))
+        })
+    }
+
+    /// Polls disk state for revocations or token rotations performed by external processes
+    /// (such as `braid-server devices revoke`) and emits [`RevocationEvent`] notifications.
     pub fn poll_external_revocations(&self) {
         let Ok(Some((previous, current))) = self.store.reload_diff() else {
             return;
         };
 
-        let current_active: HashSet<&str> = current
+        let current_active: HashMap<&str, &str> = current
             .devices
             .iter()
             .filter(|d| d.is_active())
-            .map(|d| d.id.as_str())
+            .map(|d| (d.id.as_str(), d.token_hash.as_str()))
             .collect();
 
         for prev in previous.devices.iter().filter(|d| d.is_active()) {
-            if !current_active.contains(prev.id.as_str()) {
+            let still_same_token = current_active
+                .get(prev.id.as_str())
+                .is_some_and(|curr_hash| constant_time_eq(curr_hash, &prev.token_hash));
+            if !still_same_token {
                 let _ = self
                     .revocation_tx
                     .send(RevocationEvent::Device(prev.id.clone()));
             }
         }
     }
+}
+
+fn matches_same_device(
+    existing: &PairedDeviceRecord,
+    platform: DevicePlatform,
+    device_name: &str,
+    client_id: Option<&str>,
+) -> bool {
+    if let Some(cid) = client_id {
+        if existing.client_id.as_deref() == Some(cid) {
+            return true;
+        }
+        if existing.client_id.is_some() {
+            return false;
+        }
+    }
+    existing.platform == platform && existing.name.trim().eq_ignore_ascii_case(device_name)
 }
 
 #[cfg(test)]
@@ -524,6 +654,7 @@ mod tests {
                     device_name: "Pixel 9 Pro".into(),
                     platform: DevicePlatform::Android,
                     app_version: Some("0.4.0".into()),
+                    client_id: None,
                 },
             )
             .unwrap();
@@ -545,6 +676,7 @@ mod tests {
                 device_name: "Second Phone".into(),
                 platform: DevicePlatform::Ios,
                 app_version: None,
+                client_id: None,
             },
         );
         assert!(matches!(replay, Err(PairExchangeFailure::Unauthorized(_))));
@@ -589,6 +721,7 @@ mod tests {
                     device_name: "Expired Test".into(),
                     platform: DevicePlatform::Android,
                     app_version: None,
+                    client_id: None,
                 },
             )
             .unwrap_err();
@@ -616,6 +749,7 @@ mod tests {
                         device_name: format!("Phone-{idx}"),
                         platform: DevicePlatform::Android,
                         app_version: None,
+                        client_id: None,
                     },
                 )
             }));
@@ -651,5 +785,183 @@ mod tests {
                 "expected forbidden query for {forbidden}"
             );
         }
+    }
+
+    #[test]
+    fn repairing_same_device_reuses_record_rotates_token_and_prunes_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, auth) = test_auth(&dir, 10);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let mut rev_rx = auth.subscribe_revocations();
+
+        // Seed legacy duplicate active + revoked rows for the same Android device.
+        let now = now_ms();
+        store
+            .update(|s| {
+                s.devices.push(PairedDeviceRecord {
+                    id: "legacy-revoked".into(),
+                    name: "TB323FU".into(),
+                    platform: DevicePlatform::Android,
+                    app_version: Some("0.3.9".into()),
+                    client_id: None,
+                    token_hash: hash_access_token("old-revoked"),
+                    created_at: now - 30_000,
+                    last_seen_at: now - 25_000,
+                    revoked_at: Some(now - 20_000),
+                });
+                s.devices.push(PairedDeviceRecord {
+                    id: "legacy-active-1".into(),
+                    name: "TB323FU".into(),
+                    platform: DevicePlatform::Android,
+                    app_version: Some("0.4.0".into()),
+                    client_id: None,
+                    token_hash: hash_access_token("old-active-1"),
+                    created_at: now - 15_000,
+                    last_seen_at: now - 10_000,
+                    revoked_at: None,
+                });
+                s.devices.push(PairedDeviceRecord {
+                    id: "legacy-active-2".into(),
+                    name: "tb323fu".into(),
+                    platform: DevicePlatform::Android,
+                    app_version: Some("0.4.0".into()),
+                    client_id: None,
+                    token_hash: hash_access_token("old-active-2"),
+                    created_at: now - 8_000,
+                    last_seen_at: now - 5_000,
+                    revoked_at: None,
+                });
+                s.devices.push(PairedDeviceRecord {
+                    id: "other-phone".into(),
+                    name: "iPhone".into(),
+                    platform: DevicePlatform::Ios,
+                    app_version: Some("0.4.0".into()),
+                    client_id: None,
+                    token_hash: hash_access_token("ios-token"),
+                    created_at: now - 5_000,
+                    last_seen_at: now - 2_000,
+                    revoked_at: None,
+                });
+                Ok(())
+            })
+            .unwrap();
+
+        // Re-pair TB323FU with a newer appVersion -> reuses most recent active ID, drops duplicates, rotates token.
+        let t1 = auth
+            .create_pairing("http://127.0.0.1:7433", Some(300), None)
+            .unwrap();
+        let res1 = auth
+            .exchange_pairing(
+                ip,
+                PairExchangeRequest {
+                    code: t1.code,
+                    device_name: "TB323FU".into(),
+                    platform: DevicePlatform::Android,
+                    app_version: Some("0.4.1".into()),
+                    client_id: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(res1.device_id, "legacy-active-2");
+        assert!(auth.authenticate_bearer("old-active-1").is_none());
+        assert!(auth.authenticate_bearer("old-active-2").is_none());
+        assert!(auth.authenticate_bearer(&res1.access_token).is_some());
+        assert!(auth.authenticate_bearer("ios-token").is_some());
+
+        let devices = auth.list_devices().unwrap();
+        assert_eq!(devices.len(), 2);
+        let tb = devices.iter().find(|d| d.id == "legacy-active-2").unwrap();
+        assert_eq!(tb.name, "TB323FU");
+        assert_eq!(tb.app_version.as_deref(), Some("0.4.1"));
+        assert!(tb.revoked_at.is_none());
+
+        // Both superseded active IDs receive revocation signals so old WS connections are kicked.
+        let mut kicked = Vec::new();
+        while let Ok(ev) = rev_rx.try_recv() {
+            kicked.push(ev);
+        }
+        assert!(kicked.contains(&RevocationEvent::Device("legacy-active-1".into())));
+        assert!(kicked.contains(&RevocationEvent::Device("legacy-active-2".into())));
+
+        // Distinct client_id keeps two same-name iOS devices separate.
+        let t2 = auth
+            .create_pairing("http://127.0.0.1:7433", Some(300), None)
+            .unwrap();
+        let ios_a = auth
+            .exchange_pairing(
+                ip,
+                PairExchangeRequest {
+                    code: t2.code,
+                    device_name: "iPhone".into(),
+                    platform: DevicePlatform::Ios,
+                    app_version: Some("0.4.1".into()),
+                    client_id: Some("ios-uid-a".into()),
+                },
+            )
+            .unwrap();
+        // Adopted the legacy iOS record without client_id.
+        assert_eq!(ios_a.device_id, "other-phone");
+
+        let t3 = auth
+            .create_pairing("http://127.0.0.1:7433", Some(300), None)
+            .unwrap();
+        let ios_b = auth
+            .exchange_pairing(
+                ip,
+                PairExchangeRequest {
+                    code: t3.code,
+                    device_name: "iPhone".into(),
+                    platform: DevicePlatform::Ios,
+                    app_version: Some("0.4.1".into()),
+                    client_id: Some("ios-uid-b".into()),
+                },
+            )
+            .unwrap();
+        assert_ne!(ios_b.device_id, ios_a.device_id);
+        assert_eq!(auth.list_devices().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn delete_and_clear_revoked_devices_preserve_active_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, auth) = test_auth(&dir, 10);
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+        let pair = |name: &str, platform: DevicePlatform| {
+            let t = auth
+                .create_pairing("http://127.0.0.1:7433", Some(300), None)
+                .unwrap();
+            auth.exchange_pairing(
+                ip,
+                PairExchangeRequest {
+                    code: t.code,
+                    device_name: name.into(),
+                    platform,
+                    app_version: Some("0.4.0".into()),
+                    client_id: None,
+                },
+            )
+            .unwrap()
+        };
+
+        let d1 = pair("Phone-1", DevicePlatform::Android);
+        let d2 = pair("Phone-2", DevicePlatform::Android);
+        let d3 = pair("iPhone", DevicePlatform::Ios);
+
+        assert!(auth.revoke_device(&d1.device_id).unwrap());
+        assert!(auth.revoke_device(&d2.device_id).unwrap());
+
+        // Single delete removes d1 only.
+        assert!(auth.delete_device(&d1.device_id).unwrap());
+        assert!(!auth.delete_device(&d1.device_id).unwrap());
+        assert_eq!(auth.list_devices().unwrap().len(), 2);
+
+        // Clear revoked removes d2, leaving active d3 intact.
+        assert_eq!(auth.clear_revoked_devices().unwrap(), 1);
+        assert_eq!(auth.clear_revoked_devices().unwrap(), 0);
+        let remaining = auth.list_devices().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, d3.device_id);
+        assert!(auth.authenticate_bearer(&d3.access_token).is_some());
     }
 }

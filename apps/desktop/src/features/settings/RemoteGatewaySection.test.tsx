@@ -312,7 +312,7 @@ test("opens QR pairing dialog with safe data-URL SVG image, copy buttons, and re
   ).toBeTruthy();
 });
 
-test("lists paired devices and supports single-device and revoke-all workflows", async () => {
+test("lists paired devices with online/offline/revoked status and supports revoke & delete history workflows", async () => {
   const now = Date.now();
   let devices: RemoteGatewayDevice[] = [
     {
@@ -323,6 +323,7 @@ test("lists paired devices and supports single-device and revoke-all workflows",
       createdAt: now - 86_400_000,
       lastSeenAt: now - 120_000,
       revokedAt: null,
+      online: true,
     },
     {
       id: "dev-2",
@@ -332,6 +333,7 @@ test("lists paired devices and supports single-device and revoke-all workflows",
       createdAt: now - 172_800_000,
       lastSeenAt: now - 300_000,
       revokedAt: null,
+      online: false,
     },
   ];
 
@@ -354,7 +356,7 @@ test("lists paired devices and supports single-device and revoke-all workflows",
     fallbackReason: null,
     hostName: "Workstation",
     pairedDeviceCount: devices.filter((d) => d.revokedAt === null).length,
-    activeWsConnections: 1,
+    activeWsConnections: devices.filter((d) => d.online).length,
   }));
   vi.spyOn(api, "gatewayDeviceList").mockImplementation(async () =>
     structuredClone(devices),
@@ -364,21 +366,39 @@ test("lists paired devices and supports single-device and revoke-all workflows",
     .mockImplementation(async (deviceId) => {
       if (deviceId) {
         devices = devices.map((d) =>
-          d.id === deviceId ? { ...d, revokedAt: Date.now() } : d,
+          d.id === deviceId
+            ? { ...d, revokedAt: Date.now(), online: false }
+            : d,
         );
         return 1;
       }
       const activeCount = devices.filter((d) => d.revokedAt === null).length;
       devices = devices.map((d) =>
-        d.revokedAt === null ? { ...d, revokedAt: Date.now() } : d,
+        d.revokedAt === null
+          ? { ...d, revokedAt: Date.now(), online: false }
+          : d,
       );
       return activeCount;
+    });
+  const deleteSpy = vi
+    .spyOn(api, "gatewayDeviceDelete")
+    .mockImplementation(async (deviceId) => {
+      if (deviceId) {
+        const before = devices.length;
+        devices = devices.filter((d) => d.id !== deviceId);
+        return before - devices.length;
+      }
+      const before = devices.length;
+      devices = devices.filter((d) => d.revokedAt === null);
+      return before - devices.length;
     });
 
   renderRemoteSection();
 
   expect(await screen.findByText("Pixel 9 Pro")).toBeTruthy();
   expect(screen.getByText("iPad Pro")).toBeTruthy();
+  expect(screen.getByText("在线")).toBeTruthy();
+  expect(screen.getByText("离线")).toBeTruthy();
 
   // Revoke single device
   fireEvent.click(screen.getByRole("button", { name: "撤销设备 Pixel 9 Pro" }));
@@ -398,7 +418,14 @@ test("lists paired devices and supports single-device and revoke-all workflows",
   );
   expect(screen.getByText("已撤销")).toBeTruthy();
 
-  // Revoke all remaining active devices
+  // Delete single revoked historical record
+  fireEvent.click(
+    screen.getByRole("button", { name: "删除历史设备记录 Pixel 9 Pro" }),
+  );
+  await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("dev-1"));
+  await waitFor(() => expect(screen.queryByText("Pixel 9 Pro")).toBeNull());
+
+  // Revoke remaining active device, then clear all revoked history
   fireEvent.click(screen.getByRole("button", { name: "撤销全部已配对设备" }));
   const confirmAll = await screen.findByRole("dialog", {
     name: "撤销全部已配对设备？",
@@ -414,4 +441,10 @@ test("lists paired devices and supports single-device and revoke-all workflows",
       screen.queryByRole("button", { name: "撤销全部已配对设备" }),
     ).toBeNull(),
   );
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "清除全部已撤销的历史设备记录" }),
+  );
+  await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(null));
+  await waitFor(() => expect(screen.queryByText("iPad Pro")).toBeNull());
 });

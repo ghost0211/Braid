@@ -637,6 +637,26 @@ impl AppState {
         }
     }
 
+    pub(crate) fn gateway_device_delete(&self, device_id: Option<String>) -> Result<u32> {
+        match device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => {
+                let removed = self.gateway.delete_device(id).map_err(map_gateway_error)?;
+                Ok(u32::from(removed))
+            }
+            None => {
+                let count = self
+                    .gateway
+                    .clear_revoked_devices()
+                    .map_err(map_gateway_error)?;
+                Ok(count.min(u32::MAX as usize) as u32)
+            }
+        }
+    }
+
     pub(crate) async fn lock_ssh_routing(&self) -> RwLockReadGuard<'_, ()> {
         self.ssh_routing.read().await
     }
@@ -1892,6 +1912,7 @@ fn to_protocol_gateway_device(device: PairedDeviceSummary) -> RemoteGatewayDevic
         created_at: device.created_at,
         last_seen_at: device.last_seen_at,
         revoked_at: device.revoked_at,
+        online: device.online,
     }
 }
 
@@ -3928,6 +3949,7 @@ mod tests {
                     device_name: "Pixel 9 WP88".into(),
                     platform: DevicePlatform::Android,
                     app_version: Some("0.4.0".into()),
+                    client_id: None,
                 },
             )
             .unwrap();
@@ -3938,6 +3960,7 @@ mod tests {
         assert_eq!(devices[0].name, "Pixel 9 WP88");
         assert_eq!(devices[0].platform, GatewayDevicePlatform::Android);
         assert!(devices[0].revoked_at.is_none());
+        assert!(!devices[0].online);
         let devices_json = serde_json::to_string(&devices).unwrap();
         assert!(!devices_json.contains("tokenHash"));
         assert!(!devices_json.contains(&exchanged.access_token));
@@ -3978,9 +4001,9 @@ mod tests {
         assert_eq!(state.gateway_status().paired_device_count, 0);
         assert!(state.gateway_device_list().unwrap()[0].revoked_at.is_some());
 
-        // Issue & pair second device, then test revoke-all.
+        // Issue & pair second device, then test revoke-all and deleting revoked history.
         let ticket2 = state.gateway_create_pairing(Some(300), None).await.unwrap();
-        let _ = state
+        let exchanged2 = state
             .gateway
             .auth()
             .exchange_pairing(
@@ -3990,12 +4013,33 @@ mod tests {
                     device_name: "iPad Mini".into(),
                     platform: DevicePlatform::Ios,
                     app_version: None,
+                    client_id: None,
                 },
             )
             .unwrap();
         assert_eq!(state.gateway_status().paired_device_count, 1);
         assert_eq!(state.gateway_device_revoke(None).unwrap(), 1);
         assert_eq!(state.gateway_status().paired_device_count, 0);
+
+        assert_eq!(
+            state
+                .gateway_device_delete(Some("unknown-device".into()))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            state
+                .gateway_device_delete(Some(exchanged.device_id.clone()))
+                .unwrap(),
+            1
+        );
+        assert_eq!(state.gateway_device_list().unwrap().len(), 1);
+        assert_eq!(
+            state.gateway_device_list().unwrap()[0].id,
+            exchanged2.device_id
+        );
+        assert_eq!(state.gateway_device_delete(None).unwrap(), 1);
+        assert!(state.gateway_device_list().unwrap().is_empty());
 
         // 6. Disabling stops the listener cleanly; shutdown also stops an active listener cleanly.
         let stopped = state

@@ -2,6 +2,6 @@
 import type { GatewayDevicePlatform } from "./GatewayDevicePlatform.js";
 
 /**
- * Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25).
+ * Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25; `online` added in v1.27).
  */
-export type RemoteGatewayDevice = { id: string, name: string, platform: GatewayDevicePlatform, appVersion: string | null, createdAt: number, lastSeenAt: number, revokedAt: number | null, };
+export type RemoteGatewayDevice = { id: string, name: string, platform: GatewayDevicePlatform, appVersion: string | null, createdAt: number, lastSeenAt: number, revokedAt: number | null, online: boolean, };

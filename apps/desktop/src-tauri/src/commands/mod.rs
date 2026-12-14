@@ -59,6 +59,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         gateway::gateway_create_pairing,
         gateway::gateway_device_list,
         gateway::gateway_device_revoke,
+        gateway::gateway_device_delete,
         task::task_list,
         task::task_get,
         task::task_create,
