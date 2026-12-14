@@ -1068,6 +1068,55 @@ impl BraidCore {
         crate::project_config::run(&root, &cwd, kind, sha256).await
     }
 
+    async fn local_github(&self, id: &str) -> Result<(&Git, PathBuf)> {
+        let (_, cwd) = self.local_project(id).await?;
+        let git = self
+            .git
+            .as_ref()
+            .ok_or_else(|| BraidError::new(BraidError::PROVIDER_UNAVAILABLE, "Git unavailable"))?;
+        Ok((git, cwd))
+    }
+
+    /// Inspect local GitHub and pull request state.
+    pub async fn task_github_status(
+        &self,
+        task_id: &str,
+    ) -> Result<braid_protocol::GitHubPrStatus> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        Ok(crate::github::status(git, &cwd).await)
+    }
+
+    /// Read the bounded failure log of an Actions run.
+    pub async fn task_github_check_log(
+        &self,
+        task_id: &str,
+        target: braid_protocol::GitBranchTarget,
+        run_id: String,
+    ) -> Result<braid_protocol::GitHubCheckLogResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::log(git, &cwd, &target, &run_id).await
+    }
+
+    /// Publish a branch after the user confirms the displayed snapshot.
+    pub async fn task_git_push(
+        &self,
+        task_id: &str,
+        target: braid_protocol::GitBranchTarget,
+    ) -> Result<braid_protocol::GitPushResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::push(git, &cwd, &target).await
+    }
+
+    /// Create a PR using the reviewed dialog fields.
+    pub async fn task_github_create_pr(
+        &self,
+        task_id: &str,
+        input: braid_protocol::CreatePrInput,
+    ) -> Result<braid_protocol::CreatePrResult> {
+        let (git, cwd) = self.local_github(task_id).await?;
+        crate::github::create(git, &cwd, &input).await
+    }
+
     /// Saves the initial prompt before launching its provider session in the background.
     pub async fn task_create(&self, input: CreateTaskInput) -> Result<Task> {
         self.registry.ensure_enabled(&input.provider)?;

@@ -6,6 +6,7 @@ pub mod core;
 pub mod diff;
 pub mod error;
 pub mod event_bus;
+mod github;
 mod handoff;
 pub mod lifecycle;
 pub mod process;
