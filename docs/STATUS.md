@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.4.1-W1` 审阅收口波次（WP-95、WP-96、WP-97）及远控设备管理优化（`v1.27`）、定时项目时钟文件夹图标已全部零冲突合入 `main`：覆盖受控 Agent 产物只读预览（`~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/`）、B1–B4 全量修复、设置默认值/范围校验/运行期日志清理/环境覆盖只读提示、壳层命名与双锚点收件箱、WCAG AA 对比度与设计 token 收敛、共享 `SecondarySidebar`/`DialogFooter` 与 `02-architecture.md`/`03-ui-design.md` 同步。待全量 `pnpm check` 通过后统一推送。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.5.0-W1` 四路并行工作包（WP-98、WP-99、WP-100、WP-101）及侧栏常显 Agent 标签优化已全部零冲突合入 `main`，并通过全量 `pnpm check` 回归（Biome 271 文件、TypeScript、Vitest 55 文件 426 用例、契约 `v1.29` 类型校对、Clippy 0 告警、Rust 538 通过 / 0 失败 / 23 忽略、`braid-desktop.exe` debug 构建）。本地 `main` 待用户确认后推送，准备规划并派发下一波次（Wave 2 / 国产 ACP 预设支持）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -98,6 +98,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-95 | 核心缺陷修复、Agent 产物安全预览与设置/用量收口 | v0.4.1-W1 | 已合并 | wp/95-core-fixes-artifacts-settings | 兼容追加契约 `v1.28`（`settings_env_overrides`，零迁移、零新增依赖）：受控只读白名单放行 `~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/` 常规文档与图片预览（严拒隐藏目录/凭据/symlink 逃逸）、B2 非 Git 审阅禁用回滚、B3 `session.rs` 消除静默丢弃并落盘失败发警告、B4 历史周期删除二次确认与 5h/周窗口精准匹配、额度口径与上下文圆环 >=75% 提示、设置默认值/范围校验/运行期 6h 日志清理/外部编辑器防抖/环境变量覆盖只读、移除重复 SSH 按钮与死组件、设置搜索高亮与用量下拉切换共享 Select |
 | WP-96 | 壳层命名入口去重、问卷收件箱连通与信息表达统一 | v0.4.1-W1 | 已合并 | wp/96-shell-ux-and-info-polish | 纯前端、零契约变更：修复 B1 在 `AppShell` 挂载 `useQuestionsStore.connect()` 并合算审批+阻塞问卷角标、实现 rail 与标题栏胶囊双锚点收件箱、移除侧栏冗余铃铛与撞名定时大按钮、`RightPanelTabs` 与看板全面 i18n、`Titlebar` 菜单去重、消除重复休眠提示、侧栏对比任务 Agent 标识、`NewTaskView` 最近项目与提示 chips、`BranchPicker` 键盘无障碍与宽视图（`<1360px`）自动收起侧栏 |
 | WP-97 | 设计系统 Token、对比度修正、公共组件收敛与架构/设计文档同步 | v0.4.1-W1 | 已合并 | wp/97-design-system-and-docs | 纯前端+文档、零契约变更：补齐 `tokens.css` 字号/控件高度/胶囊圆角/动效时长 token、深浅双主题 `--text-tertiary` 与浅色审批胶囊对比度全部 ≥ 4.5:1、完善 `prefers-reduced-motion` 与断点清理、抽离共享 `SecondarySidebar` 与 `Dialog size`/`DialogFooter`、Compare/Schedules 零原生 `<select>`、`TerminalPanel`/`CompareColumn` 方向键与 `aria-controls`、同步重写 `docs/03-ui-design.md` 与 `docs/02-architecture.md` 完整 23 项 Settings 清单 |
+| WP-98 | 会话内 `Ctrl+F` 搜索（穿透虚拟列表与折叠步骤） | v0.5.0-W1 | 已合并 | wp/98-conversation-find | 纯前端、零契约变更：拦截 `Ctrl+F` / `Cmd+F` 弹出悬浮查找条，字面量安全匹配穿透虚拟列表未挂载项与折叠步骤组并自动展开定位，结合 `<mark>` 与 CSS Custom Highlight API 标亮，支持 `Aa` 大小写、循环计数与切任务重置，新增 22 项单测 |
+| WP-99 | 轻量 `braid` CLI 与本地 MCP 编排服务 | v0.5.0-W1 | 已合并 | wp/99-braid-cli-mcp | 兼容追加契约 `v1.29`（`LocalMcpStatus` 与 3 个本机管理命令，零新增依赖、零迁移）：复用 `braid-server` 新增严格 `ConnectInfo` 回环限定本机控制令牌与 `braid` CLI / stdio MCP Server（9 工具），设置页提供开关、轮换与无明文令牌的一键复制配置片段，19 单测 + 10 集成测试通过 |
+| WP-100 | Diff 与文件行内评论（汇总后一键发给 Agent 返工） | v0.5.0-W1 | 已合并 | wp/100-inline-review-comments | 纯前端、零契约变更：按任务隔离的 `review-comments` 持久 store、CodeMirror 6 `CodeViewer` / `DiffViewer`（unified & split）行号 gutter 与多行选区批注扩展、文件树待发批注计数与 `Composer` 上方 `ReviewCommentsTray` 托盘，支持空正文一键发送与失败保留，万行 Diff 保持 < 70ms |
+| WP-101 | 右侧面板内置轻量浏览器预览（Preview） | v0.5.0-W1 | 已合并 | wp/101-embedded-browser-preview | 纯前端、零契约变更：右面板新增「预览 / Preview」标签与命令面板快捷入口，严格 `http:`/`https:` 白名单与智能补全、自动提取 transcript 本地服务地址芯片、四档视口预设缩放标尺、沙箱 `iframe` 与外部站点降级提示、按任务/项目记忆 URL 及 10 项专项单测 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
