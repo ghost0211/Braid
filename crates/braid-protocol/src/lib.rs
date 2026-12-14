@@ -7,3 +7,6 @@ mod ipc;
 pub use entities::*;
 pub use events::*;
 pub use ipc::*;
+
+mod project_hooks;
+pub use project_hooks::*;
