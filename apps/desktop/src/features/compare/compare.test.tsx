@@ -261,3 +261,89 @@ test("NewTaskView '多 Agent 对比' button navigates to CompareLauncher carryin
     expect(launcherInput.value).toBe("请把鉴权中间件改造成无状态 JWT");
   });
 }, 20_000);
+
+test("CompareColumn supports keyboard navigation for tabs and diff file listbox with aria-controls", async () => {
+  vi.spyOn(api, "diffTask").mockResolvedValue([
+    {
+      path: "src/auth/otp.ts",
+      change: "added",
+      additions: 24,
+      deletions: 0,
+      binary: false,
+    },
+    {
+      path: "src/auth/login.ts",
+      change: "modified",
+      additions: 12,
+      deletions: 4,
+      binary: false,
+    },
+    {
+      path: "src/auth/session.ts",
+      change: "modified",
+      additions: 6,
+      deletions: 2,
+      binary: false,
+    },
+  ]);
+  vi.spyOn(api, "diffFile").mockImplementation(async (_taskId, path) => ({
+    path,
+    oldText: "old",
+    newText: "new",
+    unified: "@@ -1 +1 @@\n-old\n+new",
+    binary: false,
+  }));
+
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "对比" }));
+
+  const colAgy = await screen.findByRole("region", {
+    name: "候选方案 Antigravity (agy)",
+  });
+  const chatTab = within(colAgy).getByRole("tab", { name: "对话" });
+  const diffTab = within(colAgy).getByRole("tab", { name: /^改动/ });
+  const tabpanel = within(colAgy).getByRole("tabpanel");
+
+  expect(chatTab.getAttribute("aria-controls")).toBe(tabpanel.id);
+  expect(diffTab.getAttribute("aria-controls")).toBe(tabpanel.id);
+  expect(chatTab.getAttribute("aria-selected")).toBe("true");
+  expect(tabpanel.getAttribute("aria-labelledby")).toBe(chatTab.id);
+
+  // ArrowRight switches from chat tab to diff tab and moves focus.
+  chatTab.focus();
+  fireEvent.keyDown(chatTab, { key: "ArrowRight" });
+  expect(diffTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(diffTab);
+  expect(tabpanel.getAttribute("aria-labelledby")).toBe(diffTab.id);
+
+  // Verify listbox keyboard navigation (ArrowDown / End / Home / ArrowUp).
+  const options = await within(colAgy).findAllByRole("option");
+  expect(options).toHaveLength(3);
+  expect(options[0].getAttribute("aria-selected")).toBe("true");
+  expect(
+    within(colAgy).getByRole("listbox").getAttribute("aria-controls"),
+  ).toBeTruthy();
+
+  options[0].focus();
+  fireEvent.keyDown(options[0], { key: "ArrowDown" });
+  expect(options[1].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(options[1]);
+
+  fireEvent.keyDown(options[1], { key: "End" });
+  expect(options[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(options[2]);
+
+  fireEvent.keyDown(options[2], { key: "Home" });
+  expect(options[0].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(options[0]);
+
+  fireEvent.keyDown(options[0], { key: "ArrowUp" });
+  expect(options[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(options[2]);
+
+  // Home on diff tab returns to chat tab.
+  diffTab.focus();
+  fireEvent.keyDown(diffTab, { key: "Home" });
+  expect(chatTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(chatTab);
+}, 20_000);

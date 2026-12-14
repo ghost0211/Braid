@@ -14,6 +14,8 @@ export {
 export {
   ContextMenu,
   Dialog,
+  DialogFooter,
+  type DialogSize,
   DropdownMenu,
   Popover,
   ScrollArea,
@@ -21,5 +23,11 @@ export {
   Tabs,
 } from "./overlays";
 export { ResizablePanels } from "./resizable-panels";
+export {
+  SecondarySidebar,
+  type SecondarySidebarActionProps,
+  type SecondarySidebarProps,
+  type SecondarySidebarSearchProps,
+} from "./SecondarySidebar";
 export { ProviderDot, StatusIcon, taskStatusLabels } from "./status";
 export { ToastViewport, toast } from "./toast";

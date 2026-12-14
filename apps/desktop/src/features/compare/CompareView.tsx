@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { type CSSProperties, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
-import { Button, Dialog, toast } from "../../components/ui";
+import { Button, Dialog, DialogFooter, toast } from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useCompareStore } from "../../stores/compare";
@@ -334,7 +334,7 @@ export function CompareView() {
           if (!discarding) setDiscardOpen(open);
         }}
       >
-        <Dialog.Content className="compare-dialog">
+        <Dialog.Content size="sm">
           <Dialog.Title className="ui-dialog-title">
             {t("compare.view.discardAllTitle")}
           </Dialog.Title>
@@ -356,7 +356,7 @@ export function CompareView() {
               </span>
             </label>
           </div>
-          <div className="compare-dialog-actions">
+          <DialogFooter>
             <Button
               variant="ghost"
               disabled={discarding}
@@ -373,7 +373,7 @@ export function CompareView() {
                 ? t("compare.view.discarding")
                 : t("compare.view.confirmDiscardAll")}
             </Button>
-          </div>
+          </DialogFooter>
         </Dialog.Content>
       </Dialog.Root>
     </div>

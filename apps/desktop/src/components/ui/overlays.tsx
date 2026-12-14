@@ -77,20 +77,37 @@ export const Popover = {
   ),
 };
 
+export type DialogSize = "sm" | "md" | "lg";
+
+/** Standardized right-aligned action bar for dialog modals. */
+export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      {...props}
+      className={clsx("dialog-actions", "ui-dialog-footer", className)}
+    />
+  );
+}
+
 export const Dialog = {
   ...RadixDialog,
   Content: ({
     className,
+    size,
     ...props
-  }: ComponentProps<typeof RadixDialog.Content>) => (
+  }: ComponentProps<typeof RadixDialog.Content> & {
+    size?: DialogSize;
+  }) => (
     <RadixDialog.Portal>
       <RadixDialog.Overlay className="ui-overlay" />
       <RadixDialog.Content
         {...props}
-        className={clsx("ui-dialog", className)}
+        data-size={size}
+        className={clsx("ui-dialog", size && `ui-dialog--${size}`, className)}
       />
     </RadixDialog.Portal>
   ),
+  Footer: DialogFooter,
 };
 
 export const Tabs = {
@@ -111,18 +128,28 @@ export const Tabs = {
 
 /** A labelled Radix select for flat options. */
 export function Select({
+  id,
   label,
   options,
   placeholder,
+  className,
+  contentClassName,
   ...props
 }: ComponentProps<typeof RadixSelect.Root> & {
+  id?: string;
   label: string;
   placeholder?: string;
+  className?: string;
+  contentClassName?: string;
   options: readonly { value: string; label: string }[];
 }) {
   return (
     <RadixSelect.Root {...props}>
-      <RadixSelect.Trigger className="ui-button ui-select" aria-label={label}>
+      <RadixSelect.Trigger
+        id={id}
+        className={clsx("ui-button ui-select", className)}
+        aria-label={label}
+      >
         <RadixSelect.Value placeholder={placeholder} />
         <RadixSelect.Icon asChild>
           <ChevronDown size={14} aria-hidden="true" />
@@ -130,7 +157,7 @@ export function Select({
       </RadixSelect.Trigger>
       <RadixSelect.Portal>
         <RadixSelect.Content
-          className="ui-menu"
+          className={clsx("ui-menu", contentClassName)}
           position="popper"
           sideOffset={4}
         >

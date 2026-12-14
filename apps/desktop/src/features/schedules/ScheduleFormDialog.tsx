@@ -9,8 +9,10 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Dialog,
+  DialogFooter,
   IconButton,
   Input,
+  Select,
   Switch,
   Textarea,
   toast,
@@ -46,6 +48,11 @@ const DEFAULT_EFFORTS: readonly Effort[] = [
   "xHigh",
   "max",
 ];
+
+const FREE_WORKSPACE_VALUE = "__free__";
+const AUTO_PROVIDER_VALUE = "__auto__";
+const DEFAULT_MODEL_VALUE = "__default__";
+const DEFAULT_EFFORT_VALUE = "__default__";
 
 function todayIsoWeekday(): number {
   const day = new Date().getDay();
@@ -188,6 +195,105 @@ function ScheduleFormDialogInner() {
       ? selectedModelInfo.efforts
       : DEFAULT_EFFORTS;
 
+  const workspaceSelectOptions = useMemo(
+    () => [
+      {
+        value: FREE_WORKSPACE_VALUE,
+        label: t("schedules.form.freeChatOption"),
+      },
+      ...activeWorkspaces.map((ws) => {
+        const hostName = ws.sshHostId
+          ? (hosts.find((h) => h.id === ws.sshHostId)?.name ?? ws.sshHostId)
+          : null;
+        return {
+          value: ws.id,
+          label: hostName ? `${ws.name} (SSH · ${hostName})` : ws.name,
+        };
+      }),
+    ],
+    [activeWorkspaces, hosts, t],
+  );
+
+  const repeatSelectOptions = useMemo(() => {
+    void t;
+    return repeatKindOptions.map((option) => ({
+      value: option.value,
+      label: option.label,
+    }));
+  }, [t]);
+
+  const notifySelectOptions = useMemo(() => {
+    void t;
+    return notifyModeOptions.map((option) => ({
+      value: option.value,
+      label: option.label,
+    }));
+  }, [t]);
+
+  const providerSelectOptions = useMemo(
+    () => [
+      {
+        value: AUTO_PROVIDER_VALUE,
+        label: t("schedules.form.autoDefault"),
+      },
+      ...compatibleProviders.map((item) => ({
+        value: item.id,
+        label: `${providerLabel(item)}${
+          item.status !== "ready" ? t("schedules.form.notReadySuffix") : ""
+        }`,
+      })),
+    ],
+    [compatibleProviders, t],
+  );
+
+  const modelSelectOptions = useMemo(
+    () => [
+      {
+        value: DEFAULT_MODEL_VALUE,
+        label: t("compare.launcher.defaultModel"),
+      },
+      ...models.map((item) => ({
+        value: item.id,
+        label: item.displayName,
+      })),
+    ],
+    [models, t],
+  );
+
+  const effortSelectOptions = useMemo(
+    () => [
+      { value: DEFAULT_EFFORT_VALUE, label: t("common.default") },
+      ...availableEfforts.map((level) => ({
+        value: level,
+        label: effortLabels[level],
+      })),
+    ],
+    [availableEfforts, t],
+  );
+
+  const approvalSelectOptions = useMemo(() => {
+    void t;
+    return scheduleApprovalOptions.map((option) => ({
+      value: option.value,
+      label: option.label,
+    }));
+  }, [t]);
+
+  const resolvedWorkspaceValue =
+    workspaceId && activeWorkspaces.some((ws) => ws.id === workspaceId)
+      ? workspaceId
+      : FREE_WORKSPACE_VALUE;
+  const resolvedProviderValue =
+    provider && compatibleProviders.some((item) => item.id === provider)
+      ? provider
+      : AUTO_PROVIDER_VALUE;
+  const resolvedModelValue =
+    model && models.some((item) => item.id === model)
+      ? model
+      : DEFAULT_MODEL_VALUE;
+  const resolvedEffortValue =
+    effort && availableEfforts.includes(effort) ? effort : DEFAULT_EFFORT_VALUE;
+
   const timezoneOffsetMinutes = -new Date().getTimezoneOffset();
   const timezoneLabel = formatTimezoneLabel(timezoneOffsetMinutes);
 
@@ -311,6 +417,7 @@ function ScheduleFormDialogInner() {
       }}
     >
       <Dialog.Content
+        size="md"
         className="schedule-dialog"
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
@@ -365,27 +472,18 @@ function ScheduleFormDialogInner() {
                 >
                   <span>{t("sidebar.projects")}</span>
                 </label>
-                <select
+                <Select
                   id="schedule-field-workspace"
                   className="schedule-form-select"
-                  value={workspaceId}
-                  onChange={(event) =>
-                    handleWorkspaceChange(event.target.value)
+                  label={t("sidebar.projects")}
+                  value={resolvedWorkspaceValue}
+                  options={workspaceSelectOptions}
+                  onValueChange={(value) =>
+                    handleWorkspaceChange(
+                      value === FREE_WORKSPACE_VALUE ? "" : value,
+                    )
                   }
-                >
-                  <option value="">{t("schedules.form.freeChatOption")}</option>
-                  {activeWorkspaces.map((ws) => {
-                    const hostName = ws.sshHostId
-                      ? (hosts.find((h) => h.id === ws.sshHostId)?.name ??
-                        ws.sshHostId)
-                      : null;
-                    return (
-                      <option key={ws.id} value={ws.id}>
-                        {hostName ? `${ws.name} (SSH · ${hostName})` : ws.name}
-                      </option>
-                    );
-                  })}
-                </select>
+                />
               </div>
 
               <div className="schedule-form-row">
@@ -395,20 +493,16 @@ function ScheduleFormDialogInner() {
                 >
                   <span>{t("schedules.form.repeat")}</span>
                 </label>
-                <select
+                <Select
                   id="schedule-field-repeat"
                   className="schedule-form-select"
+                  label={t("schedules.form.repeat")}
                   value={repeatKind}
-                  onChange={(event) =>
-                    setRepeatKind(event.target.value as ScheduleRepeatKind)
+                  options={repeatSelectOptions}
+                  onValueChange={(value) =>
+                    setRepeatKind(value as ScheduleRepeatKind)
                   }
-                >
-                  {repeatKindOptions.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
 
               {repeatKind === "weekly" && (
@@ -543,20 +637,16 @@ function ScheduleFormDialogInner() {
                   >
                     {t("schedules.form.notify")}
                   </label>
-                  <select
+                  <Select
                     id="schedule-field-notify"
                     className="schedule-form-select"
+                    label={t("schedules.form.notify")}
                     value={notifyMode}
-                    onChange={(event) =>
-                      setNotifyMode(event.target.value as ScheduleNotifyMode)
+                    options={notifySelectOptions}
+                    onValueChange={(value) =>
+                      setNotifyMode(value as ScheduleNotifyMode)
                     }
-                  >
-                    {notifyModeOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <div className="schedule-capsule-row">
@@ -577,24 +667,18 @@ function ScheduleFormDialogInner() {
                   >
                     Agent / Provider
                   </label>
-                  <select
+                  <Select
                     id="schedule-field-provider"
                     className="schedule-form-select"
-                    value={provider}
-                    onChange={(event) =>
-                      handleProviderChange(event.target.value)
+                    label="Agent / Provider"
+                    value={resolvedProviderValue}
+                    options={providerSelectOptions}
+                    onValueChange={(value) =>
+                      handleProviderChange(
+                        value === AUTO_PROVIDER_VALUE ? "" : value,
+                      )
                     }
-                  >
-                    <option value="">{t("schedules.form.autoDefault")}</option>
-                    {compatibleProviders.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {providerLabel(item)}
-                        {item.status !== "ready"
-                          ? t("schedules.form.notReadySuffix")
-                          : ""}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <div className="schedule-capsule-row">
@@ -604,21 +688,18 @@ function ScheduleFormDialogInner() {
                   >
                     {t("composer.modelPicker.model")}
                   </label>
-                  <select
+                  <Select
                     id="schedule-field-model"
                     className="schedule-form-select"
-                    value={model}
-                    onChange={(event) => handleModelChange(event.target.value)}
-                  >
-                    <option value="">
-                      {t("compare.launcher.defaultModel")}
-                    </option>
-                    {models.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.displayName}
-                      </option>
-                    ))}
-                  </select>
+                    label={t("composer.modelPicker.model")}
+                    value={resolvedModelValue}
+                    options={modelSelectOptions}
+                    onValueChange={(value) =>
+                      handleModelChange(
+                        value === DEFAULT_MODEL_VALUE ? "" : value,
+                      )
+                    }
+                  />
                 </div>
 
                 <div className="schedule-capsule-row">
@@ -628,21 +709,18 @@ function ScheduleFormDialogInner() {
                   >
                     {t("schedules.form.effort")}
                   </label>
-                  <select
+                  <Select
                     id="schedule-field-effort"
                     className="schedule-form-select"
-                    value={effort}
-                    onChange={(event) =>
-                      setEffort((event.target.value || "") as Effort | "")
+                    label={t("schedules.form.effort")}
+                    value={resolvedEffortValue}
+                    options={effortSelectOptions}
+                    onValueChange={(value) =>
+                      setEffort(
+                        value === DEFAULT_EFFORT_VALUE ? "" : (value as Effort),
+                      )
                     }
-                  >
-                    <option value="">{t("common.default")}</option>
-                    {availableEfforts.map((level) => (
-                      <option key={level} value={level}>
-                        {effortLabels[level]}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
 
                 <div className="schedule-capsule-row">
@@ -652,20 +730,16 @@ function ScheduleFormDialogInner() {
                   >
                     {t("compare.launcher.approvalLabel")}
                   </label>
-                  <select
+                  <Select
                     id="schedule-field-approval"
                     className="schedule-form-select"
+                    label={t("compare.launcher.approvalLabel")}
                     value={approvalPolicy}
-                    onChange={(event) =>
-                      setApprovalPolicy(event.target.value as ApprovalPolicy)
+                    options={approvalSelectOptions}
+                    onValueChange={(value) =>
+                      setApprovalPolicy(value as ApprovalPolicy)
                     }
-                  >
-                    {scheduleApprovalOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </div>
               </div>
             )}
@@ -677,7 +751,7 @@ function ScheduleFormDialogInner() {
             )}
           </div>
 
-          <div className="dialog-actions schedule-dialog-footer">
+          <DialogFooter className="schedule-dialog-footer">
             <Button variant="ghost" onClick={closeDialog}>
               {t("common.cancel")}
             </Button>
@@ -692,7 +766,7 @@ function ScheduleFormDialogInner() {
                   ? t("common.save")
                   : t("schedules.form.create")}
             </Button>
-          </div>
+          </DialogFooter>
         </form>
       </Dialog.Content>
     </Dialog.Root>

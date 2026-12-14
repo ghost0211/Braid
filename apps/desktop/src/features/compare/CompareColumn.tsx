@@ -16,7 +16,13 @@ import {
   MessageSquare,
   Square,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { reportError } from "../../app/actions";
 import { DiffViewer } from "../../components/code";
 import {
@@ -70,6 +76,8 @@ function CompareColumnDiff({ task }: { task: Task }) {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState<FileDiff | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
+  const optionRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const diffViewerId = useId();
 
   const refreshKey = `${task.id}:${task.lastEventSeq}:${task.diffStats.files}:${task.diffStats.additions}:${task.diffStats.deletions}`;
 
@@ -151,25 +159,56 @@ function CompareColumnDiff({ task }: { task: Task }) {
     );
   }
 
+  function handleOptionKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    if (summaries.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowDown") {
+      nextIndex = (index + 1) % summaries.length;
+    } else if (event.key === "ArrowUp") {
+      nextIndex = (index - 1 + summaries.length) % summaries.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = summaries.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextItem = summaries[nextIndex];
+    if (!nextItem) return;
+    setSelectedPath(nextItem.path);
+    optionRefs.current[nextItem.path]?.focus();
+  }
+
   return (
     <div className="compare-diff-pane">
       <div
         className="compare-diff-files"
         role="listbox"
         aria-label={t("compare.column.diffFilesAria")}
+        aria-controls={diffViewerId}
       >
-        {summaries.map((item) => {
+        {summaries.map((item, index) => {
           const letter = changeLetter(item.change);
           const selected = item.path === selectedPath;
           return (
             <button
               key={item.path}
+              ref={(node) => {
+                optionRefs.current[item.path] = node;
+              }}
               type="button"
               role="option"
               aria-selected={selected}
+              tabIndex={
+                selected || (selectedPath === null && index === 0) ? 0 : -1
+              }
               data-selected={selected || undefined}
               className="compare-diff-file-btn"
               onClick={() => setSelectedPath(item.path)}
+              onKeyDown={(event) => handleOptionKeyDown(event, index)}
             >
               <span className="compare-diff-letter" data-kind={letter}>
                 {letter}
@@ -186,7 +225,7 @@ function CompareColumnDiff({ task }: { task: Task }) {
         })}
       </div>
 
-      <div className="compare-diff-viewer-wrap">
+      <div id={diffViewerId} className="compare-diff-viewer-wrap">
         {loadingDiff ? (
           <Skeleton />
         ) : !fileDiff ? (
@@ -224,6 +263,30 @@ export function CompareColumn({
   const selectTask = useUiStore((state) => state.selectTask);
   const setView = useUiStore((state) => state.setView);
   const [stopping, setStopping] = useState(false);
+  const idPrefix = useId();
+  const chatTabRef = useRef<HTMLButtonElement>(null);
+  const diffTabRef = useRef<HTMLButtonElement>(null);
+  const chatTabId = `${idPrefix}-tab-chat`;
+  const diffTabId = `${idPrefix}-tab-diff`;
+  const panelId = `${idPrefix}-panel`;
+
+  function handleTabKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    current: CompareColumnTab,
+  ) {
+    let next: CompareColumnTab | null = null;
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      next = current === "chat" ? "diff" : "chat";
+    } else if (event.key === "Home") {
+      next = "chat";
+    } else if (event.key === "End") {
+      next = "diff";
+    }
+    if (!next) return;
+    event.preventDefault();
+    onTabChange(next);
+    (next === "chat" ? chatTabRef.current : diffTabRef.current)?.focus();
+  }
 
   const isWinner =
     comparison.status === "adopted" && comparison.winnerTaskId === entry.taskId;
@@ -357,28 +420,43 @@ export function CompareColumn({
         aria-label={t("compare.column.tabsAria", { label: entry.label })}
       >
         <button
+          ref={chatTabRef}
+          id={chatTabId}
           type="button"
           role="tab"
           aria-selected={tab === "chat"}
+          aria-controls={panelId}
+          tabIndex={tab === "chat" ? 0 : -1}
           className="compare-column-tab"
           onClick={() => onTabChange("chat")}
+          onKeyDown={(event) => handleTabKeyDown(event, "chat")}
         >
           <MessageSquare size={12} aria-hidden="true" />
           <span>{t("compare.column.tabChat")}</span>
         </button>
         <button
+          ref={diffTabRef}
+          id={diffTabId}
           type="button"
           role="tab"
           aria-selected={tab === "diff"}
+          aria-controls={panelId}
+          tabIndex={tab === "diff" ? 0 : -1}
           className="compare-column-tab"
           onClick={() => onTabChange("diff")}
+          onKeyDown={(event) => handleTabKeyDown(event, "diff")}
         >
           <FileDiffIcon size={12} aria-hidden="true" />
           <span>{t("compare.column.tabDiff", { count: diffCount })}</span>
         </button>
       </div>
 
-      <div className="compare-column-body">
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={tab === "chat" ? chatTabId : diffTabId}
+        className="compare-column-body"
+      >
         {!task ? (
           <div className="compare-diff-empty">
             {t("compare.column.taskMissing")}
