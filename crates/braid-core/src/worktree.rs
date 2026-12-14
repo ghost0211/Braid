@@ -191,7 +191,59 @@ impl WorktreeService {
             None => info.path.clone(),
         };
 
+        let target = PathBuf::from(&info.path);
+        let report = tokio::task::spawn_blocking(move || {
+            crate::project_config::copy_files(&repo_root, &target)
+        })
+        .await;
+        match report {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(report))) => {
+                let level = if report.rejected.is_empty() {
+                    NoticeLevel::Info
+                } else {
+                    NoticeLevel::Warning
+                };
+                self.copy_notice(
+                    task_id,
+                    level,
+                    format!(
+                        "worktree.copyFiles · 已复制 {}，缺失跳过 {:?}，拒绝 {:?}",
+                        report.copied, report.skipped, report.rejected
+                    ),
+                );
+            }
+            Ok(Err(err)) => self.copy_notice(task_id, NoticeLevel::Warning, err.message),
+            Err(err) => self.copy_notice(
+                task_id,
+                NoticeLevel::Warning,
+                format!("worktree.copyFiles: {err}"),
+            ),
+        }
         Ok(PreparedWorktree { info, cwd })
+    }
+
+    // Both session creation and handoff insert the task only after prepare_for_task returns.
+    // Wait for that row before publishing through the store-first event bus.
+    fn copy_notice(&self, task_id: &str, level: NoticeLevel, mut message: String) {
+        let bus = self.event_bus.clone();
+        let store = self.store.clone();
+        let id = task_id.to_owned();
+        message.truncate(message.floor_char_boundary(4096));
+        tokio::spawn(async move {
+            for delay in [10, 25, 50, 100, 250, 500, 1000, 2000, 4000, 8000] {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                if let Ok(Some(_)) = store.tasks().get(&id).await {
+                    if let Err(error) = bus
+                        .publish_immediate(id, None, TaskEvent::Notice { level, message })
+                        .await
+                    {
+                        warn!(%error,"Failed to publish worktree copy report");
+                    }
+                    return;
+                }
+            }
+        });
     }
 
     /// Rolls back a freshly prepared worktree if task creation fails before persisting.
@@ -1259,6 +1311,44 @@ mod tests {
             last_event_seq: 0,
             parent: None,
         }
+    }
+
+    #[tokio::test]
+    async fn project_config_copies_before_task_insert_and_publishes_notice() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("中文 仓库");
+        init_temp_git_repo(&repo);
+        std::fs::write(repo.join(".env"), "local").unwrap();
+        std::fs::write(repo.join("braid.json"),r#"{"worktree":{"copyFiles":[".env","missing"]},"scripts":{"setup":"mkdir unexpected"}}"#).unwrap();
+        let store = Store::open_in(temp.path().join("store")).await.unwrap();
+        let core = crate::BraidCore::with_worktree_root(
+            store.clone(),
+            Some(Git::detect().await.unwrap()),
+            temp.path().join("工作 树"),
+        );
+        let ws = core.workspace_add(repo.to_str().unwrap()).await.unwrap();
+        let id = "TASKCOPY0001";
+        let wt = core
+            .worktrees()
+            .prepare_for_task(&ws, id, None, None)
+            .await
+            .unwrap();
+        let cwd = Path::new(&wt.cwd);
+        assert_eq!(std::fs::read(cwd.join(".env")).unwrap(), b"local");
+        store
+            .tasks()
+            .insert(&make_task_record(id, &ws.id, &wt.cwd, Some(wt.info), false))
+            .await
+            .unwrap();
+        let config = core.workspace_project_config(id).await.unwrap().unwrap();
+        assert_eq!(config.setup_command.as_deref(), Some("mkdir unexpected"));
+        assert!(!cwd.join("unexpected").exists() && !repo.join("unexpected").exists());
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            loop {
+                if store.events().after(id,0,10).await.unwrap().iter().any(|e|matches!(&e.event,TaskEvent::Notice{message,..} if message.contains("已复制 1") && message.contains("missing"))) {break;}
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }).await.unwrap();
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ pub mod event_bus;
 mod handoff;
 pub mod lifecycle;
 pub mod process;
+mod project_config;
 pub mod provider;
 pub mod question;
 pub mod registry;
