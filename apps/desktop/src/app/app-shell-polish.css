@@ -17,7 +17,7 @@
   margin-top: 2px;
 }
 
-/* Compact non-truncating Agent badge for Compare and multi-Agent sidebar rows */
+/* Compact non-truncating Agent badge for sidebar task rows */
 .task-row-agent {
   display: inline-flex;
   flex: none;

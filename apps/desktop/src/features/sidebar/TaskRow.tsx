@@ -107,19 +107,17 @@ function formatShortAgentName(
   }
 }
 
-/** Minimal single-line sidebar row with subtle active status dot, compare/multi-agent badge, and hover/context menu. */
+/** Minimal single-line sidebar row with subtle active status dot, agent badge, and hover/context menu. */
 export function TaskRow({
   task,
   selected,
   indented = false,
-  showAgentBadge = false,
   onSelect,
   bulkActions,
 }: {
   task: Task;
   selected: boolean;
   indented?: boolean;
-  showAgentBadge?: boolean;
   onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
   bulkActions?: readonly BulkMenuAction[];
   now?: number;
@@ -142,20 +140,16 @@ export function TaskRow({
     return undefined;
   });
   const isCompareTask = compareEntryLabel !== undefined;
-  const agentBadge =
-    isCompareTask || showAgentBadge
-      ? {
-          ...formatShortAgentName(task.provider, providers, compareEntryLabel),
-          isCompare: isCompareTask,
-        }
-      : null;
-  const rowTooltip =
-    agentBadge && !task.title.includes(agentBadge.shortLabel)
-      ? tr("sidebar.task.compareAgentTitle", {
-          title: task.title,
-          agent: agentBadge.fullLabel,
-        })
-      : task.title;
+  const agentBadge = {
+    ...formatShortAgentName(task.provider, providers, compareEntryLabel),
+    isCompare: isCompareTask,
+  };
+  const rowTooltip = !task.title.includes(agentBadge.shortLabel)
+    ? tr("sidebar.task.compareAgentTitle", {
+        title: task.title,
+        agent: agentBadge.fullLabel,
+      })
+    : task.title;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const indicator = activeStatusIndicator(task);
   const isEditingInline = inlineTitle !== null;
@@ -304,19 +298,17 @@ export function TaskRow({
                   </span>
                 )}
                 <span className="task-row-title">{task.title}</span>
-                {agentBadge && (
-                  <span
-                    className="task-row-agent"
-                    data-compare={agentBadge.isCompare || undefined}
-                    data-provider={task.provider}
-                    title={agentBadge.fullLabel}
-                  >
-                    <ProviderDot provider={task.provider} />
-                    <span className="task-row-agent-label">
-                      {agentBadge.shortLabel}
-                    </span>
+                <span
+                  className="task-row-agent"
+                  data-compare={agentBadge.isCompare || undefined}
+                  data-provider={task.provider}
+                  title={agentBadge.fullLabel}
+                >
+                  <ProviderDot provider={task.provider} />
+                  <span className="task-row-agent-label">
+                    {agentBadge.shortLabel}
                   </span>
-                )}
+                </span>
               </button>
             )}
             <div className="task-row-actions">

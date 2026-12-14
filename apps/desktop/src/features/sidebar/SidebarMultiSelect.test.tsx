@@ -359,3 +359,18 @@ test("limits scratch selection to visible rows and reveals an older selected tas
   expect(heading.getAttribute("aria-expanded")).toBe("true");
   expect(loadLayoutPrefs().collapsedGroups).not.toContain(scratchGroupId);
 });
+
+test("always displays agent badges on sidebar rows even in single-provider groups", () => {
+  const pinnedTask: Task = {
+    ...tasks[0],
+    id: "pinned-1",
+    title: "置顶任务",
+    pinned: true,
+    provider: "codex",
+  };
+  setup([pinnedTask, ...tasks, scratchTasks[0]]);
+  expect(within(row("置顶任务")).getByText("Codex")).toBeTruthy();
+  expect(within(row("第一")).getByText("agy")).toBeTruthy();
+  expect(within(row("第四")).getByText("agy")).toBeTruthy();
+  expect(within(row("无项目 1")).getByText("agy")).toBeTruthy();
+});

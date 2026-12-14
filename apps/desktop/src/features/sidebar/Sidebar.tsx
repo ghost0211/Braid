@@ -533,27 +533,12 @@ export function Sidebar() {
       ? actions
       : undefined;
   }
-  function hasMultipleProviders(
-    groupTasksList: readonly (typeof tasks)[number][],
-  ) {
-    let first: string | undefined;
-    for (const item of groupTasksList) {
-      if (first === undefined) first = item.provider;
-      else if (item.provider !== first) return true;
-    }
-    return false;
-  }
-  function renderTask(
-    task: (typeof tasks)[number],
-    indented = false,
-    showAgentBadge = false,
-  ) {
+  function renderTask(task: (typeof tasks)[number], indented = false) {
     return (
       <TaskRow
         key={task.id}
         task={task}
         indented={indented}
-        showAgentBadge={showAgentBadge}
         selected={view === "main" && selectedTaskId === task.id}
         bulkActions={bulkActionsFor("task", task.id)}
         onSelect={(event) =>
@@ -602,12 +587,7 @@ export function Sidebar() {
             <div className="sidebar-section-header">
               <span>{t("sidebar.pinned")}</span>
             </div>
-            {(() => {
-              const multi = hasMultipleProviders(pinnedGroup.tasks);
-              return pinnedGroup.tasks.map((task) =>
-                renderTask(task, false, multi),
-              );
-            })()}
+            {pinnedGroup.tasks.map((task) => renderTask(task))}
           </section>
         )}
 
@@ -707,12 +687,7 @@ export function Sidebar() {
               {expanded && (
                 <div className="sidebar-project-tasks">
                   {group.tasks.length ? (
-                    (() => {
-                      const multi = hasMultipleProviders(group.tasks);
-                      return group.tasks.map((task) =>
-                        renderTask(task, true, multi),
-                      );
-                    })()
+                    group.tasks.map((task) => renderTask(task, true))
                   ) : (
                     <div className="sidebar-project-empty">
                       {hasActiveFilter
@@ -800,12 +775,7 @@ export function Sidebar() {
               ref={scratchScrollRef}
             >
               <div className="sidebar-scratch-list">
-                {(() => {
-                  const multi = hasMultipleProviders(visibleScratchTasks);
-                  return visibleScratchTasks.map((task) =>
-                    renderTask(task, true, multi),
-                  );
-                })()}
+                {visibleScratchTasks.map((task) => renderTask(task, true))}
                 {hiddenScratchCount > 0 && (
                   <button
                     type="button"

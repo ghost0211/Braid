@@ -44,7 +44,7 @@ afterEach(() => {
   useTasksStore.setState(useTasksStore.getInitialState());
 });
 
-test("renders minimalist row: active status dot only, no provider dot, timestamp, or diff noise", () => {
+test("renders minimalist row: active status dot and agent badge, without timestamp or diff noise", () => {
   const onSelect = vi.fn();
   const { rerender } = render(
     <TooltipProvider>
@@ -54,13 +54,16 @@ test("renders minimalist row: active status dot only, no provider dot, timestamp
   const button = screen.getByRole("button", { name: sampleTask.title });
   expect(button.getAttribute("aria-current")).toBe("true");
   expect(within(button).getByRole("img", { name: "运行中" })).toBeTruthy();
-  expect(within(button).queryByRole("img", { name: "agy" })).toBeNull();
+  expect(within(button).getByText("agy")).toBeTruthy();
+  expect(
+    button.querySelector('.ui-provider-dot[data-provider="agy"]'),
+  ).toBeTruthy();
   expect(within(button).queryByText("+128")).toBeNull();
   expect(within(button).queryByText("−41")).toBeNull();
   fireEvent.click(button);
   expect(onSelect).toHaveBeenCalledOnce();
 
-  // Idle read tasks stay completely clean without hollow circles or dots.
+  // Idle read tasks keep the agent badge without rendering an idle status icon.
   rerender(
     <TooltipProvider>
       <TaskRow
@@ -72,6 +75,7 @@ test("renders minimalist row: active status dot only, no provider dot, timestamp
   );
   const idleButton = screen.getByRole("button", { name: sampleTask.title });
   expect(within(idleButton).queryByRole("img")).toBeNull();
+  expect(within(idleButton).getByText("agy")).toBeTruthy();
 });
 
 test("requires confirmation before deleting and hides editor action for scratch tasks", async () => {
