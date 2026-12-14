@@ -303,23 +303,48 @@ pub struct FileDiff { pub path: String, pub old_text: Option<String>, pub new_te
                       pub unified: String, pub binary: bool }
 
 pub struct Settings {
-    pub theme: Theme,                 // System | Dark | Light
-    pub density: Density,             // Compact | Comfortable
-    pub font_size: u8,
-    pub enter_to_send: bool,
-    pub default_provider: Option<ProviderId>,
-    pub default_approval_policy: ApprovalPolicy,
-    pub max_concurrent_tasks: u32,
-    pub idle_reclaim_minutes: u32,
-    pub external_editor: Option<String>,   // 如 "code" / "antigravity"
-    pub raw_log_retention_days: u32,
-    pub locale: String,
+    pub theme: Theme,                                           // System | Dark | Light（默认 Dark）
+    pub density: Density,                                       // Compact | Comfortable（默认 Compact）
+    pub font_size: u8,                                          // 默认 13（UI 可调 11–18px）
+    pub enter_to_send: bool,                                    // 默认 true
+    pub default_provider: Option<ProviderId>,                   // 默认 None（自动选择）
+    pub default_approval_policy: ApprovalPolicy,                // 默认 Ask
+    pub max_concurrent_tasks: u32,                              // 默认 0（不限制）
+    pub idle_reclaim_minutes: u32,                              // 默认 30
+    pub external_editor: Option<String>,                        // 默认 None，如 "code" / "antigravity" / "cursor"
+    pub raw_log_retention_days: u32,                            // 默认 0（不自动清理）
+    pub locale: String,                                         // 默认 "zh-CN"（支持 "zh-CN" / "en"）
     #[serde(default)]
-    pub onboarded: bool,
+    pub onboarded: bool,                                        // 默认 false
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,                                    // 默认 true（关闭窗口最小化到托盘）
+    #[serde(default)]
+    pub conversation_density: ConversationDensity,              // Compact | Balanced | Detailed（默认 Compact）
+    #[serde(default)]
+    pub default_board_view: BoardViewMode,                      // Columns | Table（默认 Columns）
+    #[serde(default)]
+    pub default_diff_mode: DiffViewMode,                        // Unified | Split（默认 Unified）
+    #[serde(default)]
+    pub default_use_worktree: bool,                             // 默认 false
+    #[serde(default)]
+    pub default_merge_strategy: MergeStrategy,                  // NoFf | Squash（默认 NoFf）
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,                               // 默认 true
+    #[serde(default)]
+    pub default_model: Option<String>,                          // 默认 None（跟随 Agent 默认模型）
+    #[serde(default)]
+    pub default_effort: Option<Effort>,                         // 默认 None（跟随模型默认思考强度）
+    #[serde(default)]
+    pub worktree_root: Option<String>,                          // 默认 None（使用 %LOCALAPPDATA%\Braid\worktrees）
+    #[serde(default)]
+    pub custom_shortcuts: std::collections::BTreeMap<String, String>, // 默认空映射（commandId -> 快捷键）
 }
 
 pub enum Theme { System, Dark, Light }
 pub enum Density { Compact, Comfortable }
+pub enum ConversationDensity { Compact, Balanced, Detailed }
+pub enum BoardViewMode { Columns, Table }
+pub enum DiffViewMode { Unified, Split }
 
 pub struct TaskFilter {
     pub workspace_id: Option<WorkspaceId>,
@@ -354,6 +379,34 @@ pub struct Notification {
 ```
 
 `CreateTaskInput`、`TaskFilter` 和 `TaskPatch` 的可选字段支持省略或传 `null`。列表查询跳过未指定的筛选条件，元数据更新保持未指定的字段。`FileReadResult.text` 在没有文本预览时省略，`size` 为字节数。
+
+`Settings` 完整 23 个字段清单（对齐 `crates/braid-protocol/src/ipc.rs` 与 `crates/braid-store/src/settings.rs` 默认值；序列化均采用 `camelCase`，新增字段均带 `#[serde(default)]` 保证旧库向后兼容）：
+
+| # | Rust 字段 | JSON / TS 字段 | 类型 | 默认值（SQLite Store） | 说明 |
+|---|---|---|---|---|---|
+| 1 | `theme` | `theme` | `Theme` (`"system" \| "dark" \| "light"`) | `"dark"` | 界面外观主题 |
+| 2 | `density` | `density` | `Density` (`"compact" \| "comfortable"`) | `"compact"` | 侧栏与列表行密度（32px / 38px） |
+| 3 | `font_size` | `fontSize` | `u8` (`number`) | `13` | 基础字号（UI 可调 11–18px） |
+| 4 | `enter_to_send` | `enterToSend` | `bool` (`boolean`) | `true` | 按 Enter 直接发送，否则 Ctrl+Enter 发送 |
+| 5 | `default_provider` | `defaultProvider` | `Option<ProviderId>` (`string \| null`) | `null` | 全局默认 Agent，空时自动选用首个就绪 Provider |
+| 6 | `default_approval_policy` | `defaultApprovalPolicy` | `ApprovalPolicy` (`"ask" \| "autoEdit" \| "fullAuto"`) | `"ask"` | 新建任务与定时任务默认审批策略 |
+| 7 | `max_concurrent_tasks` | `maxConcurrentTasks` | `u32` (`number`) | `0` | 并发任务上限，`0` 表示不限制（UI 步进范围 0–20） |
+| 8 | `idle_reclaim_minutes` | `idleReclaimMinutes` | `u32` (`number`) | `30` | 空闲会话回收时间（分钟，0–240） |
+| 9 | `external_editor` | `externalEditor` | `Option<String>` (`string \| null`) | `null` | 外部编辑器命令（如 `"code"`、`"antigravity"`、`"cursor"`），空时使用系统默认 |
+| 10 | `raw_log_retention_days` | `rawLogRetentionDays` | `u32` (`number`) | `0` | 原始 JSON-RPC 日志保留天数，`0` 表示不自动清理 |
+| 11 | `locale` | `locale` | `String` (`string`) | `"zh-CN"` | 界面语言（`"zh-CN"` / `"en"`） |
+| 12 | `onboarded` | `onboarded` | `bool` (`boolean`) | `false` | 是否已完成首次启动引导 |
+| 13 | `close_to_tray` | `closeToTray` | `bool` (`boolean`) | `true` | 关闭主窗口时最小化到系统托盘（`false` 直接退出） |
+| 14 | `conversation_density` | `conversationDensity` | `ConversationDensity` (`"compact" \| "balanced" \| "detailed"`) | `"compact"` | 会话流中间步骤（思考/工具/命令）折叠与详略程度 |
+| 15 | `default_board_view` | `defaultBoardView` | `BoardViewMode` (`"columns" \| "table"`) | `"columns"` | 任务看板默认布局（分列 / 紧凑表格） |
+| 16 | `default_diff_mode` | `defaultDiffMode` | `DiffViewMode` (`"unified" \| "split"`) | `"unified"` | Diff 默认展示模式（统一 / 并排） |
+| 17 | `default_use_worktree` | `defaultUseWorktree` | `bool` (`boolean`) | `false` | 新建 Git 仓库任务时是否默认启用独立 worktree |
+| 18 | `default_merge_strategy` | `defaultMergeStrategy` | `MergeStrategy` (`"noFf" \| "squash"`) | `"noFf"` | worktree 合并与多 Agent 对比采纳时的默认合并策略 |
+| 19 | `auto_check_updates` | `autoCheckUpdates` | `bool` (`boolean`) | `true` | 启动时自动检查桌面端更新 |
+| 20 | `default_model` | `defaultModel` | `Option<String>` (`string \| null`) | `null` | 配合 `defaultProvider` 使用的默认模型 ID，空时跟随 Agent 默认 |
+| 21 | `default_effort` | `defaultEffort` | `Option<Effort>` (`Effort \| null`) | `null` | 默认思考强度（`low` / `medium` / `high` / `xHigh` / `max`），空时跟随模型默认 |
+| 22 | `worktree_root` | `worktreeRoot` | `Option<String>` (`string \| null`) | `null` | 自定义 worktree 根目录，空时默认 `%LOCALAPPDATA%\Braid\worktrees` |
+| 23 | `custom_shortcuts` | `customShortcuts` | `BTreeMap<String, String>` (`Record<string, string>`) | `{}` | 用户自定义快捷键覆盖映射（键为命令 ID，值为标准化快捷键字符串） |
 
 约定：
 - `item_id` 由适配器生成或复用 Provider 的 ID，保证同一任务内唯一。
