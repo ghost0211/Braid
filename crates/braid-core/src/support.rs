@@ -279,9 +279,15 @@ pub(crate) async fn resolve_readonly_task_or_artifact_path(
     let Some(home) = home else {
         return workspace.map(|path| path.absolute);
     };
+    let canonical_home = strip_windows_verbatim(
+        tokio::fs::canonicalize(&home)
+            .await
+            .unwrap_or_else(|_| home.clone()),
+    );
 
     // A user may open their whole home as a workspace. Don't let that or a
-    // link back into cwd exempt agent-private paths from the artifact checks.
+    // link back into cwd (or a Windows 8.3 short alias such as RUNNER~1 vs runneradmin)
+    // exempt agent-private paths from the artifact checks.
     let candidate = if Path::new(raw).is_absolute() {
         PathBuf::from(raw)
     } else if let Ok(path) = &workspace {
@@ -290,9 +296,13 @@ pub(crate) async fn resolve_readonly_task_or_artifact_path(
         return workspace.map(|path| path.absolute);
     };
     let private = |path: &Path| {
-        [".gemini", ".claude"]
-            .iter()
-            .any(|dir| path_starts_with(path, &home.join(dir)))
+        [home.as_path(), canonical_home.as_path()]
+            .into_iter()
+            .any(|base| {
+                [".gemini", ".claude"]
+                    .iter()
+                    .any(|dir| path_starts_with(path, &base.join(dir)))
+            })
     };
     let denied = match workspace {
         Ok(path) => {
@@ -313,14 +323,20 @@ pub(crate) async fn resolve_readonly_task_or_artifact_path(
     if raw.contains('\0') || raw.split(['/', '\\']).any(|s| s == ".." || s == ".") {
         return Err(denied);
     }
-    checked_artifact(&home, &candidate).await.ok_or(denied)
+    checked_artifact(&home, &canonical_home, &candidate)
+        .await
+        .ok_or(denied)
 }
 
-async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {
-    let root = [".gemini/antigravity-cli/brain", ".claude/plans"]
+async fn checked_artifact(home: &Path, canonical_home: &Path, candidate: &Path) -> Option<PathBuf> {
+    let (matched_home, root) = [home, canonical_home]
         .into_iter()
-        .map(|dir| home.join(dir))
-        .find(|dir| path_starts_with(candidate, dir))?;
+        .flat_map(|base| {
+            [".gemini/antigravity-cli/brain", ".claude/plans"]
+                .into_iter()
+                .map(move |dir| (base, base.join(dir)))
+        })
+        .find(|(_, dir)| path_starts_with(candidate, dir))?;
     let candidate = strip_windows_verbatim(candidate.to_owned());
     let tail = strip_root_components(&candidate, &root).ok()?;
     if tail.is_empty()
@@ -363,8 +379,8 @@ async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {
     // On Windows, configured dot-folder prefixes (`.gemini`, `.claude`) may legitimately
     // carry FILE_ATTRIBUTE_HIDDEN on some setups, so only reject reparse points on the
     // root prefix while enforcing both HIDDEN and REPARSE_POINT inside `tail`.
-    let mut expected = tokio::fs::canonicalize(home).await.ok()?;
-    let root_rel = root.strip_prefix(home).ok()?;
+    let mut expected = tokio::fs::canonicalize(canonical_home).await.ok()?;
+    let root_rel = root.strip_prefix(matched_home).ok()?;
     let root_depth = root_rel.components().count();
     for (idx, component) in root_rel
         .iter()
@@ -689,6 +705,62 @@ mod tests {
             &resolved.absolute,
             &long_root.join("Common Files")
         ));
+    }
+
+    #[tokio::test]
+    async fn artifact_guard_holds_when_home_path_uses_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("runneradmin-real");
+        let plans = real_home.join(".claude").join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let ok_plan = plans.join("plan.md");
+        std::fs::write(&ok_plan, "# OK").unwrap();
+        let canonical_ok_plan =
+            strip_windows_verbatim(tokio::fs::canonicalize(&ok_plan).await.unwrap());
+
+        let alias_home = dir.path().join("home-alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_home, &alias_home).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    alias_home.to_str().unwrap(),
+                    real_home.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+
+        let mut aliases = vec![alias_home];
+        #[cfg(windows)]
+        {
+            let short_alias = dir.path().join("RUNNER~1");
+            if short_alias.is_dir() {
+                aliases.push(short_alias);
+            }
+        }
+
+        for alias in aliases {
+            ARTIFACT_TEST_HOME
+                .scope(alias.clone(), async {
+                    assert!(
+                        resolve_readonly_task_or_artifact_path(&alias, ".claude/plans/secret.md")
+                            .await
+                            .is_err()
+                    );
+                    let allowed =
+                        resolve_readonly_task_or_artifact_path(&alias, ".claude/plans/plan.md")
+                            .await
+                            .unwrap();
+                    assert!(paths_equal(&allowed, &canonical_ok_plan));
+                })
+                .await;
+        }
     }
 
     #[test]
