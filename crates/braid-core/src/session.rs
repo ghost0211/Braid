@@ -64,6 +64,46 @@ struct PreparedStart {
 }
 
 impl SessionManager {
+    async fn report_persistence_failure(
+        &self,
+        task_id: &str,
+        operation: &str,
+        err: &(dyn std::fmt::Display + Sync),
+    ) {
+        warn!(%task_id, %operation, %err, "Task history could not be saved");
+        // A second write may succeed after a transient failure. Never recurse if the bus is down.
+        if let Err(err) = self
+            .event_bus
+            .publish_immediate(
+                task_id.to_owned(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Warning,
+                    message: format!("Could not save {operation}. Task history may be incomplete."),
+                },
+            )
+            .await
+        {
+            warn!(%task_id, %err, "Could not deliver task history warning");
+        }
+    }
+
+    async fn publish_best_effort(
+        &self,
+        task_id: TaskId,
+        turn_id: Option<TurnId>,
+        event: TaskEvent,
+    ) {
+        if let Err(err) = self
+            .event_bus
+            .publish_immediate(task_id.clone(), turn_id, event)
+            .await
+        {
+            self.report_persistence_failure(&task_id, "task event", &err)
+                .await;
+        }
+    }
+
     /// Creates a new session manager sharing core subsystems.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
@@ -124,7 +164,7 @@ impl SessionManager {
         after_seq: u64,
         limit: u32,
     ) -> Result<Vec<TaskEventEnvelope>> {
-        let _ = self.get_task(task_id).await?;
+        self.get_task(task_id).await?;
         self.store
             .events()
             .after(task_id, after_seq, limit)
@@ -891,18 +931,16 @@ impl SessionManager {
             let session = match provider.start(spec, sink).await {
                 Ok(session) => Arc::<dyn ProviderSession>::from(session),
                 Err(err) => {
-                    let _ = self
-                        .event_bus
-                        .publish_immediate(
-                            task_id.clone(),
-                            None,
-                            TaskEvent::Error {
-                                message: err.message.clone(),
-                                recoverable: true,
-                                raw: None,
-                            },
-                        )
-                        .await;
+                    self.publish_best_effort(
+                        task_id.clone(),
+                        None,
+                        TaskEvent::Error {
+                            message: err.message.clone(),
+                            recoverable: true,
+                            raw: None,
+                        },
+                    )
+                    .await;
                     return Err(err);
                 }
             };
@@ -951,7 +989,9 @@ impl SessionManager {
             Ok(envelopes) => envelopes,
             Err(error) => {
                 self.event_bus.remove_task_meta(&task_id);
-                let _ = self.store.tasks().delete(&task_id).await;
+                if let Err(err) = self.store.tasks().delete(&task_id).await {
+                    warn!(%task_id, %err, "Could not clean up incomplete task");
+                }
                 if let Some(wt) = &task.worktree {
                     self.worktrees.rollback_prepared(&workspace, wt).await;
                 }
@@ -1023,17 +1063,15 @@ impl SessionManager {
         };
         match self.scheduler.try_acquire_or_enqueue(queued_entry).await? {
             AcquireOutcome::Queued { ahead } => {
-                let _ = self
-                    .event_bus
-                    .publish_immediate(
-                        task_id.clone(),
-                        None,
-                        TaskEvent::Notice {
-                            level: NoticeLevel::Info,
-                            message: TaskScheduler::queue_notice_message(ahead),
-                        },
-                    )
-                    .await;
+                self.publish_best_effort(
+                    task_id.clone(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: TaskScheduler::queue_notice_message(ahead),
+                    },
+                )
+                .await;
                 let latest = self.get_task(task_id).await?;
                 self.event_bus.broadcast_task_updated(latest.clone());
                 Ok(latest)
@@ -1296,8 +1334,7 @@ impl SessionManager {
             let plain_reply = extract_plain_text_reply(&content);
             for (q, q_turn_id) in pending_prompt_questions {
                 let auto_answers = build_manual_text_answers(&q.questions, plain_reply.as_deref());
-                let _ = self
-                    .event_bus
+                self.event_bus
                     .publish_immediate(
                         task_id.to_owned(),
                         q_turn_id,
@@ -1363,17 +1400,15 @@ impl SessionManager {
                 Ok(turn_id)
             }
             AcquireOutcome::Queued { ahead } => {
-                let _ = self
-                    .event_bus
-                    .publish_immediate(
-                        task_id.to_owned(),
-                        None,
-                        TaskEvent::Notice {
-                            level: NoticeLevel::Info,
-                            message: TaskScheduler::queue_notice_message(ahead),
-                        },
-                    )
-                    .await;
+                self.publish_best_effort(
+                    task_id.to_owned(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message: TaskScheduler::queue_notice_message(ahead),
+                    },
+                )
+                .await;
                 let latest = self.get_task(task_id).await.unwrap_or(task);
                 self.event_bus.broadcast_task_updated(latest);
                 Ok(turn_id)
@@ -1418,11 +1453,17 @@ impl SessionManager {
         let envelope = match saved {
             Ok(mut envelopes) => envelopes.pop().expect("one saved prompt event"),
             Err(error) => {
-                let _ = self
+                self.report_persistence_failure(&task.id, "turn start", &error)
+                    .await;
+                if let Err(err) = self
                     .store
                     .turns()
                     .finish(turn_id, now_ms(), StopReason::Error, None)
-                    .await;
+                    .await
+                {
+                    self.report_persistence_failure(&task.id, "turn completion", &err)
+                        .await;
+                }
                 return Err(map_store_error(error));
             }
         };
@@ -1459,8 +1500,10 @@ impl SessionManager {
         self.event_bus.clear_active_turn(task_id);
         self.scheduler.release(task_id);
         let old_session = self.sessions.write().remove(task_id);
-        if let Some(session) = old_session {
-            let _ = session.shutdown().await;
+        if let Some(session) = old_session
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(%err, "Provider session shutdown failed");
         }
         self.event_bus.flush().await;
         self.lifecycle.record_turn_success(task_id);
@@ -1497,8 +1540,10 @@ impl SessionManager {
                     turn_id.or_else(|| prepared.as_ref().map(|start| start.turn_id.clone()));
                 // Tear down any orphaned live session so panics never leak idle subprocesses.
                 let old_session = sessions.sessions.write().remove(&task_id);
-                if let Some(session) = old_session {
-                    let _ = session.shutdown().await;
+                if let Some(session) = old_session
+                    && let Err(err) = session.shutdown().await
+                {
+                    warn!(%err, "Provider session shutdown failed");
                 }
                 sessions
                     .cleanup_failed_start(
@@ -1604,11 +1649,15 @@ impl SessionManager {
             } else {
                 StopReason::Error
             };
-            let _ = self
+            if let Err(err) = self
                 .store
                 .turns()
                 .finish(turn_id, now_ms(), reason, None)
-                .await;
+                .await
+            {
+                self.report_persistence_failure(task_id, "turn completion", &err)
+                    .await;
+            }
             self.event_bus.clear_prepared_turn(task_id, turn_id);
         }
         self.event_bus.clear_active_turn(task_id);
@@ -1629,18 +1678,16 @@ impl SessionManager {
             .await
             .is_ok_and(|task| task.status != TaskStatus::Failed)
         {
-            let _ = self
-                .event_bus
-                .publish_immediate(
-                    task_id.to_owned(),
-                    turn_id.map(str::to_owned),
-                    TaskEvent::Error {
-                        message: err.message,
-                        recoverable: true,
-                        raw: None,
-                    },
-                )
-                .await;
+            self.publish_best_effort(
+                task_id.to_owned(),
+                turn_id.map(str::to_owned),
+                TaskEvent::Error {
+                    message: err.message,
+                    recoverable: true,
+                    raw: None,
+                },
+            )
+            .await;
         }
     }
 
@@ -1673,8 +1720,10 @@ impl SessionManager {
             self.remove_prepared_start(task_id, &start.turn_id);
         }
         let session = self.sessions.write().remove(task_id);
-        if let Some(session) = session {
-            let _ = session.shutdown().await;
+        if let Some(session) = session
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(%err, "Provider session shutdown failed");
         }
         self.event_bus.clear_prepared_turn(task_id, &start.turn_id);
         self.event_bus
@@ -1690,17 +1739,15 @@ impl SessionManager {
             )
             .await?;
         if was_queued && !was_active {
-            let _ = self
-                .event_bus
-                .publish_immediate(
-                    task_id.to_owned(),
-                    None,
-                    TaskEvent::Notice {
-                        level: NoticeLevel::Info,
-                        message: "已取消排队。".into(),
-                    },
-                )
-                .await;
+            self.publish_best_effort(
+                task_id.to_owned(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: "已取消排队。".into(),
+                },
+            )
+            .await;
         }
         Ok(())
     }
@@ -1747,17 +1794,15 @@ impl SessionManager {
                 )
                 .await
                 .map_err(map_store_error)?;
-            let _ = self
-                .event_bus
-                .publish_immediate(
-                    task_id.to_owned(),
-                    None,
-                    TaskEvent::Notice {
-                        level: NoticeLevel::Info,
-                        message: "已取消排队。".into(),
-                    },
-                )
-                .await;
+            self.publish_best_effort(
+                task_id.to_owned(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: "已取消排队。".into(),
+                },
+            )
+            .await;
             let latest = self.get_task(task_id).await.unwrap_or(updated);
             self.event_bus.broadcast_task_updated(latest);
             return Ok(());
@@ -1785,8 +1830,10 @@ impl SessionManager {
                     error = %err,
                     "Live session cancel failed for active task; shutting down stale session and forcing Cancelled state"
                 );
-                let _ = self.sessions.write().remove(task_id);
-                let _ = session.shutdown().await;
+                self.sessions.write().remove(task_id);
+                if let Err(err) = session.shutdown().await {
+                    warn!(%err, "Provider session shutdown failed");
+                }
             }
         }
 
@@ -1841,7 +1888,7 @@ impl SessionManager {
     /// Forcefully stops any prepared, queued, or live provider session so a worktree can be
     /// cleanly discarded (especially on Windows where live child processes hold directory handles).
     pub(crate) async fn force_stop_for_cleanup(&self, task_id: &str) -> Result<Task> {
-        let _ = self.mark_prepared_cancelled(task_id);
+        self.mark_prepared_cancelled(task_id);
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
@@ -1854,7 +1901,9 @@ impl SessionManager {
 
         let old_session = self.sessions.write().remove(task_id);
         if let Some(session) = old_session {
-            let _ = session.cancel().await;
+            if let Err(err) = session.cancel().await {
+                warn!(%err, "Provider session cancel failed");
+            }
             if let Err(err) = session.shutdown().await {
                 warn!(
                     task_id = %task_id,
@@ -1921,7 +1970,7 @@ impl SessionManager {
         let task_lock = self.task_lock(task_id);
         let _guard = task_lock.lock().await;
 
-        let _ = self.get_task(task_id).await?;
+        self.get_task(task_id).await?;
         self.lifecycle.touch_activity(task_id);
         let live_session = self.sessions.read().get(task_id).cloned();
         if let Some(session) = live_session {
@@ -2035,9 +2084,7 @@ impl SessionManager {
             }
         }
         if archiving && let Some(wt) = &updated.worktree {
-            let _ = self
-                .event_bus
-                .publish_immediate(
+            self.publish_best_effort(
                     updated.id.clone(),
                     None,
                     TaskEvent::Notice {
@@ -2059,7 +2106,7 @@ impl SessionManager {
 
     /// Shuts down any live provider session, cleans up any attached worktree, clears in-memory state, and deletes the task.
     pub async fn delete_task(&self, task_id: &str) -> Result<()> {
-        let _ = self.mark_prepared_cancelled(task_id);
+        self.mark_prepared_cancelled(task_id);
         let task_lock = self.task_lock(task_id);
         let guard = task_lock.lock().await;
 
@@ -2118,23 +2165,23 @@ impl SessionManager {
         self.scheduler.release(task_id);
 
         let old_session = self.sessions.write().remove(task_id);
-        if let Some(old_session) = old_session {
-            let _ = old_session.shutdown().await;
+        if let Some(old_session) = old_session
+            && let Err(err) = old_session.shutdown().await
+        {
+            warn!(%err, "Provider session shutdown failed");
         }
 
-        let _ = self.reconnect_session(task, None).await?;
+        self.reconnect_session(task, None).await?;
 
-        let _ = self
-            .event_bus
-            .publish_immediate(
-                task_id.to_owned(),
-                None,
-                TaskEvent::Notice {
-                    level: NoticeLevel::Info,
-                    message: "会话已重新启动，可继续发送消息。".into(),
-                },
-            )
-            .await;
+        self.publish_best_effort(
+            task_id.to_owned(),
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: "会话已重新启动，可继续发送消息。".into(),
+            },
+        )
+        .await;
 
         let ready = self
             .store
@@ -2308,19 +2355,15 @@ impl SessionManager {
                 }
             };
 
-            let _ = self
-                .event_bus
-                .publish_immediate(
-                    task_id.clone(),
-                    None,
-                    TaskEvent::Notice {
-                        level: NoticeLevel::Info,
-                        message: SessionLifecycle::idle_reclaim_notice(
-                            settings.idle_reclaim_minutes,
-                        ),
-                    },
-                )
-                .await;
+            self.publish_best_effort(
+                task_id.clone(),
+                None,
+                TaskEvent::Notice {
+                    level: NoticeLevel::Info,
+                    message: SessionLifecycle::idle_reclaim_notice(settings.idle_reclaim_minutes),
+                },
+            )
+            .await;
 
             let latest = self.get_task(&task_id).await.unwrap_or(updated);
             self.event_bus.broadcast_task_updated(latest);
@@ -2338,7 +2381,7 @@ impl SessionManager {
         request_id: &str,
         option_id: &str,
     ) -> Result<()> {
-        let _ = self.get_task(task_id).await?;
+        self.get_task(task_id).await?;
         self.lifecycle.touch_activity(task_id);
 
         if !self.approvals.contains_pending(task_id, request_id) {
@@ -2403,7 +2446,7 @@ impl SessionManager {
         dismissed: bool,
     ) -> Result<()> {
         self.event_bus.flush().await;
-        let _ = self.get_task(task_id).await?;
+        self.get_task(task_id).await?;
         self.lifecycle.touch_activity(task_id);
 
         if let Some((pending, _)) = self.questions.get_pending(task_id, request_id)
@@ -2495,7 +2538,7 @@ impl SessionManager {
         };
 
         if dismissed {
-            let _ = self.questions.remove_pending(task_id, request_id);
+            self.questions.remove_pending(task_id, request_id);
             self.event_bus
                 .publish_immediate(
                     task_id.to_owned(),
@@ -2523,7 +2566,7 @@ impl SessionManager {
         let normalized = normalize_answers(&pending.questions, answers);
         let formatted_text = format_prompt_reply_answers(&pending.questions, &normalized)?;
 
-        let _ = self.questions.remove_pending(task_id, request_id);
+        self.questions.remove_pending(task_id, request_id);
         self.event_bus
             .publish_immediate(
                 task_id.to_owned(),
@@ -2549,7 +2592,7 @@ impl SessionManager {
 
     /// Returns the path of the task's raw JSON-RPC protocol log file.
     pub async fn diagnostics_raw_log(&self, task_id: &str) -> Result<String> {
-        let _ = self.get_task(task_id).await?;
+        self.get_task(task_id).await?;
         Ok(self.raw_log_path(task_id).to_string_lossy().into_owned())
     }
 
@@ -2590,24 +2633,24 @@ impl SessionManager {
             Ok(session) => Arc::<dyn ProviderSession>::from(session),
             Err(_) if cancelled() => return Ok(turn_id),
             Err(err) => {
-                let _ = self
-                    .event_bus
-                    .publish_immediate(
-                        task.id.clone(),
-                        None,
-                        TaskEvent::Error {
-                            message: err.message.clone(),
-                            recoverable: true,
-                            raw: None,
-                        },
-                    )
-                    .await;
+                self.publish_best_effort(
+                    task.id.clone(),
+                    None,
+                    TaskEvent::Error {
+                        message: err.message.clone(),
+                        recoverable: true,
+                        raw: None,
+                    },
+                )
+                .await;
                 return Err(err);
             }
         };
 
         if cancelled() {
-            let _ = session.shutdown().await;
+            if let Err(err) = session.shutdown().await {
+                warn!(%err, "Provider session shutdown failed");
+            }
             return Ok(turn_id);
         }
         let provider_session_id = session.provider_session_id().to_owned();
@@ -2713,8 +2756,10 @@ impl SessionManager {
     /// Shuts down a provider session that connected after its prepared turn was cancelled.
     async fn abort_prepared_session(&self, task_id: &str) {
         let session = self.sessions.write().remove(task_id);
-        if let Some(session) = session {
-            let _ = session.shutdown().await;
+        if let Some(session) = session
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(%err, "Provider session shutdown failed");
         }
     }
 
@@ -2774,7 +2819,9 @@ impl SessionManager {
                     Ok(session) => {
                         let session = Arc::<dyn ProviderSession>::from(session);
                         if cancelled() {
-                            let _ = session.shutdown().await;
+                            if let Err(err) = session.shutdown().await {
+                                warn!(%err, "Provider session shutdown failed");
+                            }
                             return Ok(starting);
                         }
                         (session, None)
@@ -2799,7 +2846,9 @@ impl SessionManager {
                             Ok(session) => {
                                 let session = Arc::<dyn ProviderSession>::from(session);
                                 if cancelled() {
-                                    let _ = session.shutdown().await;
+                                    if let Err(err) = session.shutdown().await {
+                                        warn!(%err, "Provider session shutdown failed");
+                                    }
                                     return Ok(starting);
                                 }
                                 (
@@ -2811,18 +2860,16 @@ impl SessionManager {
                                 if cancelled() {
                                     return Ok(starting);
                                 }
-                                let _ = self
-                                    .event_bus
-                                    .publish_immediate(
-                                        starting.id.clone(),
-                                        None,
-                                        TaskEvent::Error {
-                                            message: start_err.message.clone(),
-                                            recoverable: true,
-                                            raw: None,
-                                        },
-                                    )
-                                    .await;
+                                self.publish_best_effort(
+                                    starting.id.clone(),
+                                    None,
+                                    TaskEvent::Error {
+                                        message: start_err.message.clone(),
+                                        recoverable: true,
+                                        raw: None,
+                                    },
+                                )
+                                .await;
                                 return Err(start_err);
                             }
                         }
@@ -2838,7 +2885,9 @@ impl SessionManager {
                     Ok(session) => {
                         let session = Arc::<dyn ProviderSession>::from(session);
                         if cancelled() {
-                            let _ = session.shutdown().await;
+                            if let Err(err) = session.shutdown().await {
+                                warn!(%err, "Provider session shutdown failed");
+                            }
                             return Ok(starting);
                         }
                         let reason = if !supports_load_session {
@@ -2852,18 +2901,16 @@ impl SessionManager {
                         if cancelled() {
                             return Ok(starting);
                         }
-                        let _ = self
-                            .event_bus
-                            .publish_immediate(
-                                starting.id.clone(),
-                                None,
-                                TaskEvent::Error {
-                                    message: err.message.clone(),
-                                    recoverable: true,
-                                    raw: None,
-                                },
-                            )
-                            .await;
+                        self.publish_best_effort(
+                            starting.id.clone(),
+                            None,
+                            TaskEvent::Error {
+                                message: err.message.clone(),
+                                recoverable: true,
+                                raw: None,
+                            },
+                        )
+                        .await;
                         return Err(err);
                     }
                 }
@@ -2938,14 +2985,12 @@ impl SessionManager {
             };
 
             if let Some((level, message)) = notice {
-                let _ = self
-                    .event_bus
-                    .publish_immediate(
-                        starting.id.clone(),
-                        None,
-                        TaskEvent::Notice { level, message },
-                    )
-                    .await;
+                self.publish_best_effort(
+                    starting.id.clone(),
+                    None,
+                    TaskEvent::Notice { level, message },
+                )
+                .await;
             }
         }
 
@@ -3013,26 +3058,28 @@ impl SessionManager {
                 self.event_bus.clear_prepared_turn(&task.id, &turn_id);
                 return Ok(turn_id);
             }
-            let _ = self
+            if let Err(err) = self
                 .store
                 .turns()
                 .finish(&turn_id, now_ms(), StopReason::Error, None)
-                .await;
+                .await
+            {
+                self.report_persistence_failure(&task.id, "turn completion", &err)
+                    .await;
+            }
             if err.code == BraidError::PROVIDER_UNAVAILABLE {
                 self.sessions.write().remove(&task.id);
             }
-            let _ = self
-                .event_bus
-                .publish_immediate(
-                    task.id.clone(),
-                    Some(turn_id),
-                    TaskEvent::Error {
-                        message: err.message.clone(),
-                        recoverable: true,
-                        raw: None,
-                    },
-                )
-                .await;
+            self.publish_best_effort(
+                task.id.clone(),
+                Some(turn_id),
+                TaskEvent::Error {
+                    message: err.message.clone(),
+                    recoverable: true,
+                    raw: None,
+                },
+            )
+            .await;
             return Err(err);
         }
 
@@ -3154,17 +3201,15 @@ impl SessionManager {
             "同一目录已有非 worktree 任务正在运行（{names}{suffix}），并行修改可能互相覆盖且 diff 会混杂，建议为并行任务开启「独立 worktree」。"
         );
 
-        let _ = self
-            .event_bus
-            .publish_immediate(
-                task.id.clone(),
-                Some(turn_id.to_owned()),
-                TaskEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    message,
-                },
-            )
-            .await;
+        self.publish_best_effort(
+            task.id.clone(),
+            Some(turn_id.to_owned()),
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            },
+        )
+        .await;
     }
 
     pub(crate) fn task_lock(&self, task_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -3772,7 +3817,7 @@ mod tests {
             if status != TaskStatus::Idle {
                 let error = core.provider_update("codex").await.unwrap_err();
                 assert_eq!(error.code, BraidError::CONFLICT);
-                assert!(error.message.contains("当前有运行中"));
+                assert!(error.message.contains("Wait for running"));
             }
         }
         assert_eq!(provider.shutdowns.load(Ordering::SeqCst), 0);
@@ -3787,7 +3832,10 @@ mod tests {
             .unwrap();
         let duplicate = core.provider_update("codex").await.unwrap_err();
         assert_eq!(duplicate.code, BraidError::CONFLICT);
-        assert_eq!(duplicate.message, "正在更新中，请稍候。");
+        assert_eq!(
+            duplicate.message,
+            "An update is already in progress. Please wait."
+        );
         let blocked = core
             .task_prompt(&task.id, prompt_text("更新期间"))
             .await

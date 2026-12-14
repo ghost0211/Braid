@@ -18,7 +18,13 @@ pub(super) async fn settings_set(
     settings: Settings,
 ) -> Result<Settings> {
     let _save = tray.settings_write.lock().await;
+    let previous = state.core().settings_get().await?.raw_log_retention_days;
     let settings = state.core().settings_set(settings).await?;
+    let days = settings.raw_log_retention_days;
+    if days != 0 && (previous == 0 || days < previous) {
+        let store = state.core().store().clone();
+        tokio::spawn(async move { crate::state::cleanup_expired_raw_logs(&store).await });
+    }
     tray.set_close_to_tray(settings.close_to_tray);
     Ok(settings)
 }

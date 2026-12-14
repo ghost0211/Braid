@@ -11,7 +11,7 @@ use crate::{Database, Result, StoreError, json_column};
 
 fn defaults() -> Settings {
     Settings {
-        theme: Theme::Dark,
+        theme: Theme::System,
         density: Density::Compact,
         font_size: 13,
         enter_to_send: true,
@@ -20,7 +20,7 @@ fn defaults() -> Settings {
         max_concurrent_tasks: 0,
         idle_reclaim_minutes: 30,
         external_editor: None,
-        raw_log_retention_days: 0,
+        raw_log_retention_days: 14,
         locale: "zh-CN".into(),
         onboarded: false,
         close_to_tray: true,

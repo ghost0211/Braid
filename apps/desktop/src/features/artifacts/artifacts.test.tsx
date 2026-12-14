@@ -341,21 +341,19 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
         turnId: "t1",
         itemId: "msg",
         streaming: false,
-        text: "[Report](file:///" + path + ")",
+        text: `[Report](file:///${path})`,
       },
     ]);
     useUiStore.getState().selectTask(id);
     useUiStore.getState().openRightPanel("artifacts");
     vi.spyOn(api, "diffTask").mockResolvedValue([]);
-    const read = vi
-      .spyOn(api, "fileRead")
-      .mockResolvedValue({
-        text: "# Review",
-        binary: false,
-        size: 8,
-        dataBase64: null,
-        mimeType: null,
-      });
+    const read = vi.spyOn(api, "fileRead").mockResolvedValue({
+      text: "# Review",
+      binary: false,
+      size: 8,
+      dataBase64: null,
+      mimeType: null,
+    });
     renderWithUi(<ArtifactsPanel />);
     fireEvent.click(await screen.findByRole("button", { name: /report\.md/ }));
     await screen.findByRole("heading", { name: "Review" });
@@ -369,7 +367,7 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
     ]) {
       expect(
         normalizeArtifactPath(
-          "file:///home/test/.claude/plans/" + bad,
+          `file:///home/test/.claude/plans/${bad}`,
           "/repo",
         ),
       ).toBeNull();

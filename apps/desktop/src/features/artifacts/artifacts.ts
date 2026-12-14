@@ -287,7 +287,7 @@ export function resolveRelativeArtifactPath(
   const joined = stack.join("/");
   if (baseFilePath.startsWith("/") || WINDOWS_DRIVE_RE.test(baseFilePath)) {
     return normalizeArtifactPath(
-      baseFilePath.startsWith("/") ? "/" + joined : joined,
+      baseFilePath.startsWith("/") ? `/${joined}` : joined,
       taskCwd,
     );
   }
