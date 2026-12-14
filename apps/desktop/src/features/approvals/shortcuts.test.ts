@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { countUnifiedDiffLines, parseApprovalDetail } from "./detail";
 import {
   formatResolutionLabel,
+  localizeOptionLabel,
   matchApprovalShortcutEvent,
   resolveShortcutOption,
   shortcutHintsForOptions,
@@ -119,6 +120,33 @@ describe("approval shortcut mapping", () => {
       "已拒绝（总是）",
     );
     expect(formatResolutionLabel(fullOptions, "custom-id")).toBe("custom-id");
+  });
+
+  test("localizes standard Allow / Deny labels by locale while preserving custom labels", () => {
+    expect(
+      localizeOptionLabel({ kind: "allowOnce", label: "Allow" }, "zh-CN"),
+    ).toBe("允许");
+    expect(
+      localizeOptionLabel({ kind: "rejectOnce", label: "Deny" }, "zh-CN"),
+    ).toBe("拒绝");
+    expect(
+      localizeOptionLabel(
+        { kind: "allowAlways", label: "Always Allow" },
+        "zh-CN",
+      ),
+    ).toBe("总是允许");
+    expect(
+      localizeOptionLabel({ kind: "allowOnce", label: "Allow" }, "en"),
+    ).toBe("Allow");
+    expect(
+      localizeOptionLabel({ kind: "rejectOnce", label: "Deny" }, "en"),
+    ).toBe("Deny");
+    expect(
+      localizeOptionLabel(
+        { kind: "allowOnce", label: "Allow git status for session" },
+        "zh-CN",
+      ),
+    ).toBe("Allow git status for session");
   });
 });
 

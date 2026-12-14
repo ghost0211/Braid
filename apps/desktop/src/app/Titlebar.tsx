@@ -1,9 +1,7 @@
-import type { Theme } from "@braid/protocol-ts";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowDownToLine,
-  Check,
   ChevronLeft,
   ChevronRight,
   Menu,
@@ -16,18 +14,21 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DropdownMenu, IconButton, toast } from "../components/ui";
+import { DropdownMenu, IconButton, Popover, toast } from "../components/ui";
+import { ApprovalInbox, usePendingInboxCount } from "../features/approvals";
 import { openImportSessions } from "../features/import-sessions/import-sessions-state";
 import { useUpdaterStore } from "../features/updater";
-import { type MessageKey, t, useT } from "../i18n";
+import { t, useT } from "../i18n";
 import { api, isMockApi } from "../lib/ipc";
 import { useApprovalsStore } from "../stores/approvals";
-import { useSettingsStore } from "../stores/settings";
-import { railMediaQuery, useSelectedTask, useUiStore } from "../stores/ui";
+import {
+  isDesktopSidebarVisible,
+  useSelectedTask,
+  useUiStore,
+} from "../stores/ui";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
-
-const COMPACT_MENU_BREAKPOINT = 640;
+import { COMPACT_MENU_BREAKPOINT, isNarrowViewport } from "./breakpoints";
 
 type EditCommand = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
 
@@ -37,12 +38,6 @@ interface CapturedEditContext {
   selectionEnd: number | null;
   selectedText: string;
 }
-
-const themeOptions: readonly { value: Theme; labelKey: MessageKey }[] = [
-  { value: "system", labelKey: "theme.system" },
-  { value: "light", labelKey: "theme.light" },
-  { value: "dark", labelKey: "theme.dark" },
-];
 
 function subscribeViewport(notify: () => void) {
   window.addEventListener("resize", notify);
@@ -415,13 +410,18 @@ export function Titlebar() {
     getViewportWidth,
   );
   const compactMenus = viewportWidth < COMPACT_MENU_BREAKPOINT;
-  const narrowSidebar =
-    typeof window !== "undefined" &&
-    Boolean(window.matchMedia?.(railMediaQuery).matches);
+  const narrowSidebar = isNarrowViewport(viewportWidth);
 
   const view = useUiStore((state) => state.view);
   const sidebarCollapsed = useUiStore((state) => state.sidebarCollapsed);
   const sidebarMobileOpen = useUiStore((state) => state.sidebarMobileOpen);
+  const wideViewSidebarExpanded = useUiStore(
+    (state) => state.wideViewSidebarExpanded,
+  );
+  const approvalInboxAnchor = useUiStore((state) => state.approvalInboxAnchor);
+  const setApprovalInboxAnchor = useUiStore(
+    (state) => state.setApprovalInboxAnchor,
+  );
   const rightPanelOpen = useUiStore((state) => state.rightPanelOpen);
   const canGoBack = useUiStore((state) => state.canGoBack);
   const canGoForward = useUiStore((state) => state.canGoForward);
@@ -446,15 +446,20 @@ export function Titlebar() {
   );
   const canReview = Boolean(selectedTask) && !isScratch && hasTaskDiff;
 
-  const sidebarVisible = narrowSidebar ? sidebarMobileOpen : !sidebarCollapsed;
+  const sidebarVisible = narrowSidebar
+    ? sidebarMobileOpen
+    : isDesktopSidebarVisible(
+        { view, sidebarCollapsed, wideViewSidebarExpanded },
+        viewportWidth,
+      );
   const rightPanelVisible =
     view === "main" && canToggleRightPanel && rightPanelOpen;
 
-  const theme = useSettingsStore((state) => state.settings.theme);
-  const setTheme = useSettingsStore((state) => state.setTheme);
-
-  const pendingCount = useApprovalsStore((state) => state.pending.length);
+  const pendingCount = usePendingInboxCount();
+  const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
+  const titlebarInboxOpen = inboxOpen && approvalInboxAnchor === "titlebar";
+  const showApprovalPill = pendingCount > 0 || titlebarInboxOpen;
 
   const updaterStatus = useUpdaterStore((state) => state.status);
   const updateInfo = useUpdaterStore((state) => state.updateInfo);
@@ -547,12 +552,6 @@ export function Titlebar() {
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
         className="ui-menu-item"
-        onSelect={() => void checkForUpdates({ openDialog: true })}
-      >
-        <span>{tr("titlebar.file.checkUpdates")}</span>
-      </DropdownMenu.Item>
-      <DropdownMenu.Item
-        className="ui-menu-item"
         onSelect={() => void handleExportDiagnostics()}
       >
         <span>{tr("titlebar.file.exportDiagnostics")}</span>
@@ -609,14 +608,6 @@ export function Titlebar() {
         <span>{tr("titlebar.edit.selectAll")}</span>
         <MenuShortcut>Ctrl+A</MenuShortcut>
       </DropdownMenu.Item>
-      <DropdownMenu.Separator className="ui-menu-separator" />
-      <DropdownMenu.Item
-        className="ui-menu-item"
-        onSelect={() => setPaletteOpen(true)}
-      >
-        <span>{tr("titlebar.edit.globalSearch")}</span>
-        <MenuShortcut>Ctrl+K</MenuShortcut>
-      </DropdownMenu.Item>
     </>
   );
 
@@ -667,29 +658,6 @@ export function Titlebar() {
         <span>{tr("titlebar.view.palette")}</span>
         <MenuShortcut>Ctrl+K</MenuShortcut>
       </DropdownMenu.Item>
-      <DropdownMenu.Separator className="ui-menu-separator" />
-      <DropdownMenu.Label className="ui-menu-label">
-        {tr("titlebar.view.theme")}
-      </DropdownMenu.Label>
-      <DropdownMenu.RadioGroup
-        value={theme}
-        onValueChange={(next) =>
-          void setTheme(next as Theme).catch(reportError)
-        }
-      >
-        {themeOptions.map((option) => (
-          <DropdownMenu.RadioItem
-            key={option.value}
-            value={option.value}
-            className="ui-menu-item ui-menu-check"
-          >
-            <DropdownMenu.ItemIndicator>
-              <Check size={13} aria-hidden="true" />
-            </DropdownMenu.ItemIndicator>
-            <span>{tr(option.labelKey)}</span>
-          </DropdownMenu.RadioItem>
-        ))}
-      </DropdownMenu.RadioGroup>
     </>
   );
 
@@ -992,20 +960,55 @@ export function Titlebar() {
           </button>
         )}
 
-        {pendingCount > 0 && (
-          <button
-            type="button"
-            className="titlebar-approval-alert"
-            aria-label={tr("titlebar.approval.pillAria", {
-              count: pendingCount,
-            })}
-            title={tr("titlebar.approval.pill", { count: pendingCount })}
-            data-tauri-drag-region="false"
-            onClick={() => setInboxOpen(true)}
+        {showApprovalPill && (
+          <Popover.Root
+            open={titlebarInboxOpen}
+            onOpenChange={(open) => {
+              if (open) setApprovalInboxAnchor("titlebar");
+              setInboxOpen(open);
+            }}
           >
-            <span className="titlebar-approval-dot" aria-hidden="true" />
-            <span>{tr("titlebar.approval.pill", { count: pendingCount })}</span>
-          </button>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className={
+                  pendingCount > 0
+                    ? "titlebar-approval-alert"
+                    : "titlebar-approval-alert titlebar-approval-alert--empty"
+                }
+                aria-label={
+                  pendingCount > 0
+                    ? tr("titlebar.approval.pillAria", { count: pendingCount })
+                    : tr("approvals.badgeEmptyAria")
+                }
+                title={
+                  pendingCount > 0
+                    ? tr("titlebar.approval.pill", { count: pendingCount })
+                    : tr("approvals.badgeEmptyTitle")
+                }
+                data-count={pendingCount}
+                data-active={titlebarInboxOpen || undefined}
+                data-tauri-drag-region="false"
+              >
+                <span className="titlebar-approval-dot" aria-hidden="true" />
+                <span>
+                  {pendingCount > 0
+                    ? tr("titlebar.approval.pill", { count: pendingCount })
+                    : tr("approvals.badgeEmptyTitle")}
+                </span>
+              </button>
+            </Popover.Trigger>
+            <Popover.Content
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              data-inbox-anchor="titlebar"
+              className="approval-inbox-popover approval-inbox-popover--titlebar"
+              onOpenAutoFocus={(event) => event.preventDefault()}
+            >
+              <ApprovalInbox onClose={() => setInboxOpen(false)} />
+            </Popover.Content>
+          </Popover.Root>
         )}
       </div>
 

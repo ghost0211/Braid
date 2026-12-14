@@ -117,7 +117,7 @@ describe("ApprovalCard", () => {
     expect(screen.getByText("+newLine()")).toBeTruthy();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "在右侧 Changes 面板查看" }),
+      screen.getByRole("button", { name: "在右侧「变更」面板查看" }),
     );
     expect(useUiStore.getState().rightTab).toBe("changes");
     expect(useUiStore.getState().rightPanelPayload).toEqual({
