@@ -351,3 +351,21 @@
 为本地任务提供受控项目脚本、工作树文件复制、PR 与 CI 反馈，在独立 project_hooks 模块追加配置、执行结果、复制报告及 GitHub 状态、日志、推送与创建 PR 类型。
 新增按 taskId 定位的 workspace_project_config、workspace_run_script（仅 setup/check，校验配置 SHA-256）、task_github_status、task_github_check_log、task_git_push 和 task_github_create_pr（写操作确认后校验 origin、分支与 HEAD）。
 影响 WP-102 的协议导出、桌面命令、IPC、mock 和 Changes 面板。复用 WP-101 预览入口，既有字段、SQLite 与依赖保持不变。
+
+## v1.31 · 2026-12-14 · WP-103 语音输入（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/voice.rs`，为桌面端输入框与新建会话页提供语音录音转文字能力，零 SQLite 迁移、零新增第三方依赖，不修改 `Settings` 或任何既有类型与命令语义。
+
+- **动机**：支持在 `Composer` 与 `NewTaskView` 通过麦克风录音（16 kHz 单声道 WAV）并经 Rust 后端双引擎（OpenAI 兼容 `/v1/audio/transcriptions` 接口或可选本机离线 `whisper-cli`）完成语音转录；API Key 仅在运行时从指定环境变量读取，绝不落盘或回显。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `VoiceEngine`（`"openaiApi" | "whisperCli"`，默认 `"openaiApi"`）
+  - `VoiceConfig { enabled, engine, apiBaseUrl, apiModel, apiKeyEnv, language?, whisperCliPath?, whisperModelPath? }`（持久化于 SQLite `settings` 表独立 key `"voice_config"`）
+  - `VoiceProbeResult { ready, engine, summary, resolvedExecutable?, apiKeyEnvSet, modelExists, detail? }`
+  - `VoiceTranscribeInput { audioWavBase64, language?, prompt? }`
+  - `VoiceTranscribeResult { text, engine, durationMs, language? }`
+- **新增 IPC Commands**：
+  - `voice_config_get() -> VoiceConfig`（TS：`voiceConfigGet`）
+  - `voice_config_set(config: VoiceConfig) -> VoiceConfig`（TS：`voiceConfigSet`）
+  - `voice_probe(config?: VoiceConfig | null) -> VoiceProbeResult`（TS：`voiceProbe`）
+  - `voice_transcribe(input: VoiceTranscribeInput) -> VoiceTranscribeResult`（TS：`voiceTranscribe`）
+- **影响的工作包**：WP-103、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`、`features/{composer,settings}` 及 i18n。均为向后兼容追加。

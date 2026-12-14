@@ -245,6 +245,10 @@ export const tauriApi: BraidApi = {
   taskGitPush: (taskId, target) => invoke("task_git_push", { taskId, target }),
   taskGithubCreatePr: (taskId, input) =>
     invoke("task_github_create_pr", { taskId, input }),
+  voiceConfigGet: () => invoke("voice_config_get"),
+  voiceConfigSet: (config) => invoke("voice_config_set", { config }),
+  voiceProbe: (config) => invoke("voice_probe", { config: config ?? null }),
+  voiceTranscribe: (input) => invoke("voice_transcribe", { input }),
 };
 
 interface TauriDebugWindow extends Window {

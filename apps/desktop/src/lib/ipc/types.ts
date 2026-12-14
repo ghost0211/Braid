@@ -56,6 +56,10 @@ import type {
   TerminalId,
   TurnId,
   UpdateSchedulePatch,
+  VoiceConfig,
+  VoiceProbeResult,
+  VoiceTranscribeInput,
+  VoiceTranscribeResult,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -322,4 +326,8 @@ export interface BraidApi {
     taskId: TaskId,
     input: import("@braid/protocol-ts").CreatePrInput,
   ): Promise<import("@braid/protocol-ts").CreatePrResult>;
+  voiceConfigGet(): Promise<VoiceConfig>;
+  voiceConfigSet(config: VoiceConfig): Promise<VoiceConfig>;
+  voiceProbe(config?: VoiceConfig | null): Promise<VoiceProbeResult>;
+  voiceTranscribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult>;
 }

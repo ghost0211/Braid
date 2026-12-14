@@ -48,6 +48,10 @@ import type {
   TerminalId,
   TurnId,
   UpdateSchedulePatch,
+  VoiceConfig,
+  VoiceProbeResult,
+  VoiceTranscribeInput,
+  VoiceTranscribeResult,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -5231,10 +5235,46 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       mockPrs.set(taskId, input);
       return { url: "https://github.com/demo/braid/pull/42" };
     },
+    voiceConfigGet: async () => structuredClone(voiceConfig),
+    voiceConfigSet: async (input) => {
+      voiceConfig = normalizeMockVoiceConfig(input);
+      persistVoiceConfig();
+      return structuredClone(voiceConfig);
+    },
+    voiceProbe: async (candidate) =>
+      probeMockVoiceConfig(candidate ?? voiceConfig),
+    voiceTranscribe: async (input) => transcribeMockVoice(voiceConfig, input),
   };
 
   const mockPrs = new Map<string, import("@braid/protocol-ts").CreatePrInput>();
   const mockPushed = new Set<string>();
+
+  const voiceStorageKey = "braid:mock:voice-config";
+  let voiceConfig: VoiceConfig = defaultMockVoiceConfig();
+  if (import.meta.env?.MODE === "mock" && typeof localStorage !== "undefined") {
+    try {
+      const rawVoice = localStorage.getItem(voiceStorageKey);
+      if (rawVoice) {
+        voiceConfig = normalizeMockVoiceConfig(JSON.parse(rawVoice));
+      }
+    } catch {
+      // Ignore invalid browser preview state.
+    }
+  }
+
+  function persistVoiceConfig() {
+    if (
+      import.meta.env?.MODE !== "mock" ||
+      typeof localStorage === "undefined"
+    ) {
+      return;
+    }
+    try {
+      localStorage.setItem(voiceStorageKey, JSON.stringify(voiceConfig));
+    } catch {
+      // Ignore storage quota errors in private preview mode.
+    }
+  }
 
   const usageCycles = new Map<string, MockUsageCycleRecord>();
   const usageCycleStorageKey = "braid:mock:usage-cycles";
@@ -6640,5 +6680,203 @@ function buildMockUsageAnalyticsReport(
     daily,
     subscriptions: subSummaries,
     sources,
+  };
+}
+
+const VOICE_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VOICE_MAX_WAV_BYTES = 25 * 1024 * 1024;
+
+function defaultMockVoiceConfig(): VoiceConfig {
+  return {
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: null,
+    whisperCliPath: null,
+    whisperModelPath: null,
+  };
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeMockVoiceConfig(input: Partial<VoiceConfig>): VoiceConfig {
+  const defaults = defaultMockVoiceConfig();
+  const engine = input.engine === "whisperCli" ? "whisperCli" : "openaiApi";
+  const rawUrl = input.apiBaseUrl ?? defaults.apiBaseUrl;
+  const rawModel = input.apiModel ?? defaults.apiModel;
+  const rawEnv = input.apiKeyEnv ?? defaults.apiKeyEnv;
+
+  if (
+    hasControlChars(rawUrl) ||
+    hasControlChars(rawModel) ||
+    hasControlChars(rawEnv)
+  ) {
+    throw makeError(
+      "voice_invalid_config",
+      "Voice configuration fields must not contain control characters",
+    );
+  }
+
+  const apiBaseUrl = rawUrl.trim();
+  if (engine === "openaiApi" || apiBaseUrl.length > 0) {
+    if (!/^https?:\/\/[^\s/@]+/i.test(apiBaseUrl)) {
+      throw makeError(
+        "voice_invalid_config",
+        "apiBaseUrl must start with http:// or https://",
+      );
+    }
+  }
+
+  const apiModel = rawModel.trim();
+  if (engine === "openaiApi" && apiModel.length === 0) {
+    throw makeError(
+      "voice_invalid_config",
+      "apiModel must not be empty when using the OpenAI-compatible API engine",
+    );
+  }
+
+  const apiKeyEnv = rawEnv.trim();
+  if (apiKeyEnv.length > 0 && !VOICE_ENV_NAME_RE.test(apiKeyEnv)) {
+    throw makeError(
+      "voice_invalid_config",
+      "apiKeyEnv must be a valid environment variable name matching [A-Za-z_][A-Za-z0-9_]*",
+    );
+  }
+
+  const trimOpt = (value: string | null | undefined): string | null => {
+    const trimmed = (value ?? "").trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  return {
+    enabled: input.enabled ?? defaults.enabled,
+    engine,
+    apiBaseUrl,
+    apiModel,
+    apiKeyEnv,
+    language: trimOpt(input.language),
+    whisperCliPath: trimOpt(input.whisperCliPath),
+    whisperModelPath: trimOpt(input.whisperModelPath),
+  };
+}
+
+function probeMockVoiceConfig(input: Partial<VoiceConfig>): VoiceProbeResult {
+  let config: VoiceConfig;
+  try {
+    config = normalizeMockVoiceConfig(input);
+  } catch (err) {
+    const message =
+      err && typeof err === "object" && "message" in err
+        ? String((err as { message: unknown }).message)
+        : String(err);
+    return {
+      ready: false,
+      engine: input.engine === "whisperCli" ? "whisperCli" : "openaiApi",
+      summary: message,
+      resolvedExecutable: null,
+      apiKeyEnvSet: false,
+      modelExists: false,
+      detail: null,
+    };
+  }
+
+  if (config.engine === "openaiApi") {
+    if (!config.apiKeyEnv) {
+      return {
+        ready: true,
+        engine: "openaiApi",
+        summary: `Ready (${config.apiModel}, unauthenticated local endpoint)`,
+        resolvedExecutable: null,
+        apiKeyEnvSet: false,
+        modelExists: false,
+        detail: `${config.apiBaseUrl.replace(/\/+$/, "")}/audio/transcriptions`,
+      };
+    }
+    return {
+      ready: true,
+      engine: "openaiApi",
+      summary: `Ready (${config.apiModel})`,
+      resolvedExecutable: null,
+      apiKeyEnvSet: true,
+      modelExists: false,
+      detail: `${config.apiBaseUrl.replace(/\/+$/, "")}/audio/transcriptions`,
+    };
+  }
+
+  const resolvedExecutable =
+    config.whisperCliPath || "/usr/local/bin/whisper-cli";
+  const modelExists = Boolean(config.whisperModelPath);
+  return {
+    ready: modelExists,
+    engine: "whisperCli",
+    summary: modelExists
+      ? "Local whisper-cli and model are ready"
+      : "GGML model file was not found",
+    resolvedExecutable,
+    apiKeyEnvSet: false,
+    modelExists,
+    detail: modelExists
+      ? resolvedExecutable
+      : "Configure the absolute path to a downloaded ggml-*.bin model file.",
+  };
+}
+
+function transcribeMockVoice(
+  config: VoiceConfig,
+  input: VoiceTranscribeInput,
+): VoiceTranscribeResult {
+  if (!config.enabled) {
+    throw makeError("voice_disabled", "Voice input is disabled in settings");
+  }
+  const normalized = normalizeMockVoiceConfig(config);
+  const rawB64 = (input.audioWavBase64 ?? "").replace(/\s+/g, "");
+  if (!rawB64) {
+    throw makeError("voice_invalid_audio", "Audio payload is empty");
+  }
+  let binary: string;
+  try {
+    binary = atob(rawB64);
+  } catch {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload contains invalid Base64 characters",
+    );
+  }
+  if (binary.length > VOICE_MAX_WAV_BYTES) {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload exceeds maximum allowed size of 25 MiB",
+    );
+  }
+  if (
+    binary.length < 12 ||
+    binary.slice(0, 4) !== "RIFF" ||
+    binary.slice(8, 12) !== "WAVE"
+  ) {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload is not a valid WAV file (expected RIFF....WAVE header)",
+    );
+  }
+
+  const effectiveLang = (input.language ?? normalized.language ?? null) || null;
+  const text =
+    effectiveLang === "en"
+      ? "Please review the authentication middleware and add regression tests."
+      : "请帮我检查当前改动并补充对应的单元测试。";
+
+  return {
+    text,
+    engine: normalized.engine,
+    durationMs: 120,
+    language: effectiveLang,
   };
 }

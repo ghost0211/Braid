@@ -18,6 +18,7 @@ mod ssh;
 mod task;
 mod terminal;
 mod usage;
+mod voice;
 mod workspace;
 mod worktree;
 
@@ -138,5 +139,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         github::task_github_check_log,
         github::task_git_push,
         github::task_github_create_pr,
+        voice::voice_config_get,
+        voice::voice_config_set,
+        voice::voice_probe,
+        voice::voice_transcribe,
     ])
 }

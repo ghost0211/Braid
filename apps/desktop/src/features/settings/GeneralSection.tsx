@@ -18,6 +18,7 @@ import {
 } from "../composer/options";
 import { NotificationSettings } from "../notifications/NotificationSettings";
 import { providerStatusLabels } from "./provider-meta";
+import { VoiceSettingsSection } from "./VoiceSettingsSection";
 
 const AUTO_PROVIDER_VALUE = "__auto__";
 const FOLLOW_DEFAULT_VALUE = "__default__";
@@ -647,6 +648,7 @@ export function GeneralSection() {
         </div>
       </div>
       <NotificationSettings />
+      <VoiceSettingsSection />
     </section>
   );
 }

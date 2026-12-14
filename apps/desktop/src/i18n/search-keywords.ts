@@ -4,7 +4,25 @@
  * of the active UI locale.
  */
 export const settingsSearchSynonyms = {
-  catGeneral: ["general", "基础", "默认", "偏好", "preferences", "defaults"],
+  catGeneral: [
+    "general",
+    "基础",
+    "默认",
+    "偏好",
+    "preferences",
+    "defaults",
+    "语音",
+    "语音输入",
+    "麦克风",
+    "录音",
+    "转录",
+    "voice",
+    "microphone",
+    "dictation",
+    "whisper",
+    "stt",
+    "speech",
+  ],
   catAppearance: [
     "appearance",
     "视觉",

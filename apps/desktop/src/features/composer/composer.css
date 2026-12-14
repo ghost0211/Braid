@@ -1275,3 +1275,182 @@
   justify-content: flex-end;
   gap: 6px;
 }
+
+/* WP-103: Voice input button, live waveform capsule & error guidance banner */
+.voice-input-root {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.prompt-voice-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.prompt-voice-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.prompt-voice-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.voice-recorder-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  height: 28px;
+  padding: 0 5px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--status-error) 45%, var(--border));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--status-error) 10%, var(--bg-subtle));
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.voice-recorder-pill--transcribing {
+  padding: 0 10px;
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.voice-recording-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--status-error);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.voice-waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+}
+
+.voice-waveform-bar {
+  width: 2px;
+  min-height: 4px;
+  max-height: 16px;
+  border-radius: var(--radius-pill);
+  background: var(--status-error);
+  transition: height var(--motion-fast);
+}
+
+.voice-recording-timer {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.voice-pill-action {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.voice-pill-action--cancel {
+  color: var(--text-secondary);
+}
+
+.voice-pill-action--cancel:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.voice-pill-action--finish {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.voice-pill-action--finish:hover {
+  opacity: 0.9;
+}
+
+.voice-transcribing-spinner {
+  flex: none;
+  color: var(--accent);
+  animation: ui-spin var(--duration-spin) linear infinite;
+}
+
+.voice-transcribing-label {
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.voice-error-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--status-error) 38%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--diff-del-bg);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.new-task-input .voice-error-banner {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+.voice-error-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.voice-error-banner-action {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: var(--text-sm);
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-recording-dot,
+  .voice-transcribing-spinner {
+    animation: none;
+  }
+
+  .voice-waveform-bar {
+    transition: none;
+  }
+}

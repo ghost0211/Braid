@@ -2778,4 +2778,92 @@ export const en: Record<MessageKey, string> = {
   "github.fix": "Send CI failure to Agent",
   "github.respond": "Send reviews to Agent",
   "github.loading": "Loading GitHub status…",
+
+  // WP-103: Voice input (composer recording & dual-engine transcription settings)
+  "voice.startAria": "Voice input",
+  "voice.startTooltip": "Voice input (click to start recording)",
+  "voice.recordingGroupAria": "Recording audio",
+  "voice.recordingStatus": "Recording {duration}",
+  "voice.cancelAria": "Cancel recording",
+  "voice.cancelTooltip": "Cancel recording (Esc)",
+  "voice.finishAria": "Stop and transcribe",
+  "voice.finishTooltip": "Stop recording and transcribe",
+  "voice.transcribing": "Transcribing…",
+  "voice.transcribingAria": "Transcribing speech to text",
+  "voice.maxDurationReached":
+    "Reached the 180s maximum recording length. Transcribing automatically…",
+  "voice.emptyResult": "No speech detected in the recording",
+  "voice.openSettings": "Open Settings",
+  "voice.dismissError": "Dismiss voice error",
+  "voice.error.unsupported":
+    "Microphone recording is not supported in this environment.",
+  "voice.error.permissionDenied":
+    "Microphone permission was denied. Allow Braid to access your microphone in system settings, or check Voice Input settings.",
+  "voice.error.noDevice":
+    "No microphone device was found. Check your audio input device.",
+  "voice.error.emptyAudio":
+    "Recording was too short or captured no audio. Please try again.",
+  "voice.error.captureFailed": "Could not start microphone recording: {error}",
+  "voice.error.transcribeFailed":
+    "Voice transcription failed: {error} (check engine and environment settings in Settings -> General -> Voice Input)",
+  "voice.error.disabled":
+    "Voice input is disabled. Enable it in Settings -> General -> Voice Input.",
+
+  "settings.voice.title": "Voice Input",
+  "settings.voice.desc":
+    "Dictate prompts in the composer and New Chat view, transcribed by the backend and inserted into your draft.",
+  "settings.voice.enableLabel": "Enable voice input",
+  "settings.voice.engineLabel": "Transcription engine",
+  "settings.voice.engineDesc":
+    "Use any OpenAI-compatible transcription endpoint or local offline whisper-cli. Audio is encoded locally as 16 kHz mono WAV.",
+  "settings.voice.engineOpenaiTitle": "OpenAI-compatible API",
+  "settings.voice.engineOpenaiDesc":
+    "Works with OpenAI, Groq, SiliconFlow, or local Speaches / Faster-Whisper servers",
+  "settings.voice.engineWhisperTitle": "Local offline whisper-cli",
+  "settings.voice.engineWhisperDesc":
+    "Runs local whisper.cpp CLI with a GGML model fully offline",
+  "settings.voice.languageLabel": "Recognition language",
+  "settings.voice.languageDesc":
+    "Auto-detect works well for mixed speech; fixing a language can improve accuracy.",
+  "settings.voice.languageAuto": "Auto-detect",
+  "settings.voice.languageZh": "Chinese (zh)",
+  "settings.voice.languageEn": "English (en)",
+  "settings.voice.apiBaseUrlLabel": "API Base URL",
+  "settings.voice.apiBaseUrlDesc":
+    "Must use http:// or https://; /audio/transcriptions is appended automatically.",
+  "settings.voice.apiBaseUrlPlaceholder": "https://api.openai.com/v1",
+  "settings.voice.presetOpenai": "OpenAI",
+  "settings.voice.presetGroq": "Groq",
+  "settings.voice.presetSiliconflow": "SiliconFlow",
+  "settings.voice.presetLocal": "Local server",
+  "settings.voice.apiModelLabel": "Model name",
+  "settings.voice.apiModelPlaceholder": "whisper-1",
+  "settings.voice.apiKeyEnvLabel": "API Key env variable",
+  "settings.voice.apiKeyEnvDesc":
+    "Enter only the environment variable name (e.g. OPENAI_API_KEY), or leave blank for unauthenticated local servers. Braid never stores plaintext keys.",
+  "settings.voice.apiKeyEnvPlaceholder": "OPENAI_API_KEY",
+  "settings.voice.envBadgeSet": "Env var set",
+  "settings.voice.envBadgeMissing": "Env var not set",
+  "settings.voice.envBadgeNoAuth": "No auth",
+  "settings.voice.whisperCliLabel": "whisper-cli executable path",
+  "settings.voice.whisperCliDesc":
+    "Leave blank to auto-detect whisper-cli from PATH.",
+  "settings.voice.whisperCliPlaceholder":
+    "Leave blank to auto-detect whisper-cli in PATH",
+  "settings.voice.whisperModelLabel": "GGML model file path (.bin)",
+  "settings.voice.whisperModelDesc":
+    "Absolute path to a downloaded whisper.cpp model file (spaces and Unicode supported).",
+  "settings.voice.whisperModelPlaceholder": "e.g. /path/to/ggml-base.bin",
+  "settings.voice.modelBadgeFound": "Model found",
+  "settings.voice.modelBadgeMissing": "Model missing",
+  "settings.voice.saveBtn": "Save settings",
+  "settings.voice.saving": "Saving…",
+  "settings.voice.savedToast": "Voice input settings saved",
+  "settings.voice.probeBtn": "Check readiness",
+  "settings.voice.probing": "Checking…",
+  "settings.voice.probeReady": "Ready",
+  "settings.voice.probeNotReady": "Not ready",
+  "settings.voice.probeResolvedCli": "Detected: {path}",
+  "settings.voice.saveFailed": "Failed to save voice settings: {error}",
+  "settings.voice.probeFailed": "Failed to check voice readiness: {error}",
 };

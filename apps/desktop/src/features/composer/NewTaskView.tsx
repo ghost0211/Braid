@@ -7,10 +7,17 @@ import {
   MessageSquare,
   Server,
   Sparkles,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
-import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
+import {
+  Button,
+  DropdownMenu,
+  IconButton,
+  Switch,
+  Tooltip,
+} from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
@@ -42,6 +49,11 @@ import {
   type PromptDraft,
   promptError,
 } from "./prompt";
+import {
+  VoiceInputButton,
+  type VoiceSelectionSnapshot,
+} from "./VoiceInputButton";
+import { insertTranscribedText } from "./voice-recorder";
 
 // Enabled in WP-31: git workspaces can run tasks in an isolated worktree.
 const worktreeEnabled = true;
@@ -171,6 +183,7 @@ export function NewTaskView() {
   const creating = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<string>();
   const [modelId, setModelId] = useState<string>();
   const [effort, setEffort] = useState<Effort | null>();
@@ -342,6 +355,32 @@ export function NewTaskView() {
   }, [selectableWorkspaces, tasks, activeWorkspaceId]);
   const starters = workspace ? WORKSPACE_STARTERS : FREE_CHAT_STARTERS;
   const policyLabel = approvalLabels[policy];
+
+  function handleVoiceTranscript(
+    text: string,
+    selection: VoiceSelectionSnapshot,
+  ) {
+    let nextCaret = 0;
+    useDraftsStore.getState().update(draftId, (current) => {
+      const merged = insertTranscribedText(
+        current.text,
+        text,
+        selection.start,
+        selection.end,
+      );
+      nextCaret = merged.caret;
+      return { ...current, text: merged.text };
+    });
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return;
+      inputEl.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
 
   function applyStarterPrompt(promptKey: MessageKey) {
     const nextText = t(promptKey);
@@ -562,6 +601,11 @@ export function NewTaskView() {
                 onSelectModel={(nextModel) => setModelId(nextModel.id)}
                 onSelectEffort={setEffort}
               />
+              <VoiceInputButton
+                disabled={pending}
+                onTranscript={handleVoiceTranscript}
+                onVoiceError={setVoiceError}
+              />
             </>
           }
         />
@@ -595,6 +639,25 @@ export function NewTaskView() {
                     ? t("compare.launcher.noSshAgents")
                     : t("composer.newTask.noProvider")
                   : t("composer.newTask.modelsLoadFailed"))}
+          </div>
+        )}
+        {voiceError && (
+          <div className="voice-error-banner" role="status">
+            <span className="voice-error-banner-text">{voiceError}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              className="voice-error-banner-action"
+              onClick={() => useUiStore.getState().openSettings("general")}
+            >
+              {t("voice.openSettings")}
+            </Button>
+            <IconButton
+              label={t("voice.dismissError")}
+              onClick={() => setVoiceError(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </IconButton>
           </div>
         )}
         <div className="new-task-quick-area">
