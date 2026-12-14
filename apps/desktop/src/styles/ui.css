@@ -226,6 +226,17 @@ pre {
 .ui-provider-dot[data-provider*=":acp:"] {
   background: var(--p-acp);
 }
+/* First-party Kimi Code / MiniMax Code presets keep brand dots for `kimi`,
+   `*:kimi` (e.g. `ssh:host:kimi`) and `acp:kimi`. These rules stay after the
+   generic `acp:` rule so same-specificity `acp:kimi` resolves by source order. */
+.ui-provider-dot[data-provider="kimi"],
+.ui-provider-dot[data-provider$=":kimi"] {
+  background: var(--p-kimi);
+}
+.ui-provider-dot[data-provider="minimax"],
+.ui-provider-dot[data-provider$=":minimax"] {
+  background: var(--p-minimax);
+}
 .ui-provider-dot[data-muted] {
   background: var(--text-tertiary);
 }

@@ -84,7 +84,9 @@ function formatShortAgentName(
   const baseId = providerId.startsWith("ssh:")
     ? (providerId.split(":").at(-1) ?? providerId)
     : providerId;
-  switch (baseId) {
+  // `acp:<slug>` custom agents reuse first-party short names when the slug matches.
+  const agentId = baseId.startsWith("acp:") ? baseId.slice(4) : baseId;
+  switch (agentId) {
     case "agy":
       return { shortLabel: "agy", fullLabel };
     case "codex":
@@ -95,6 +97,10 @@ function formatShortAgentName(
       return { shortLabel: "OpenCode", fullLabel };
     case "pi":
       return { shortLabel: "Pi", fullLabel };
+    case "kimi":
+      return { shortLabel: "Kimi", fullLabel };
+    case "minimax":
+      return { shortLabel: "MiniMax", fullLabel };
     case "mock":
       return { shortLabel: "Mock", fullLabel };
     default: {

@@ -16,7 +16,7 @@ import {
   Textarea,
   toast,
 } from "../../components/ui";
-import { t, useT } from "../../i18n";
+import { type MessageKey, t, useT } from "../../i18n";
 import { useCustomAcpStore } from "../../stores/custom-acp";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
@@ -27,8 +27,57 @@ import {
   providerStatusLabels,
   useProviderConfigsStore,
 } from "./provider-meta";
+import "./acp-presets.css";
 
 const slugPattern = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+interface AcpPresetTemplate {
+  key: "kimi" | "minimax" | "zcode";
+  nameKey: MessageKey;
+  descKey: MessageKey;
+  /** Provider ID used by the brand dot token. */
+  dot: string;
+  slug: string;
+  command: string;
+  args: string[];
+}
+
+/**
+ * One-click templates for the "Add custom ACP agent" dialog.
+ *
+ * Templates only prefill the local form fields, so they work identically for
+ * local agents and agents bound to an SSH host (the SSH host selector is left
+ * untouched).
+ */
+const acpPresetTemplates: readonly AcpPresetTemplate[] = [
+  {
+    key: "kimi",
+    nameKey: "settings.customAcp.presets.kimi",
+    descKey: "settings.customAcp.presets.kimiDesc",
+    dot: "kimi",
+    slug: "kimi",
+    command: "kimi",
+    args: ["acp"],
+  },
+  {
+    key: "minimax",
+    nameKey: "settings.customAcp.presets.minimax",
+    descKey: "settings.customAcp.presets.minimaxDesc",
+    dot: "minimax",
+    slug: "minimax",
+    command: "mcode",
+    args: ["acp"],
+  },
+  {
+    key: "zcode",
+    nameKey: "settings.customAcp.presets.zcode",
+    descKey: "settings.customAcp.presets.zcodeDesc",
+    dot: "acp:zcode",
+    slug: "zcode",
+    command: "zcode-acp",
+    args: [],
+  },
+];
 
 type OpenDialog =
   | { kind: "add" }
@@ -103,6 +152,16 @@ export function CustomAcpDialog({
     ({ key, value }) => /[=\r\n\0]/.test(key) || value.includes("\0"),
   );
 
+  function applyPreset(preset: AcpPresetTemplate) {
+    setName(tr(preset.nameKey));
+    setSlug(preset.slug);
+    setManualSlug(true);
+    setCommand(preset.command);
+    setArgs(preset.args.join("\n"));
+    setSubmitted(false);
+    setError("");
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitted(true);
@@ -172,6 +231,37 @@ export function CustomAcpDialog({
           {tr("settings.customAcp.dialogDesc")}
         </Dialog.Description>
         <form onSubmit={(event) => void submit(event)}>
+          {!config && (
+            <fieldset
+              className="custom-acp-presets"
+              aria-label={tr("settings.customAcp.presets.label")}
+            >
+              <legend className="custom-acp-presets-label">
+                {tr("settings.customAcp.presets.label")}
+              </legend>
+              {acpPresetTemplates.map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  className="custom-acp-preset"
+                  data-preset={preset.key}
+                  title={tr(preset.descKey)}
+                  aria-label={tr("settings.customAcp.presets.apply", {
+                    name: tr(preset.nameKey),
+                  })}
+                  disabled={saving}
+                  onClick={() => applyPreset(preset)}
+                >
+                  <ProviderDot provider={preset.dot} />
+                  <span>{tr(preset.nameKey)}</span>
+                  <code>{preset.command}</code>
+                </button>
+              ))}
+              <span className="custom-acp-presets-hint">
+                {tr("settings.customAcp.presets.hint")}
+              </span>
+            </fieldset>
+          )}
           <fieldset className="custom-acp-form" disabled={saving}>
             <label className="provider-field" htmlFor="custom-acp-name">
               <span>{tr("settings.customAcp.displayName")}</span>

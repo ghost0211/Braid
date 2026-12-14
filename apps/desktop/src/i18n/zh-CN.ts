@@ -557,6 +557,14 @@ export const zhCN = {
     "请先安装 Pi Agent CLI（@earendil-works/pi-coding-agent）并确认 pi 在 PATH 中可用。",
   "settings.providers.guide.piLogin":
     "请在终端运行 pi auth 登录提供商或配置对应 API Key 环境变量，然后点击重新检测。",
+  "settings.providers.guide.kimiInstall":
+    "请先安装 Kimi Code CLI（@moonshot-ai/kimi-code），例如在 PowerShell 运行 npm i -g @moonshot-ai/kimi-code 或使用 winget 安装（Windows 需先准备好 Git Bash），并确认 kimi 在 PATH 中可用。",
+  "settings.providers.guide.kimiLogin":
+    "请在终端运行 kimi 后输入 /login 完成授权（也可运行 kimi acp --login），然后点击重新检测。",
+  "settings.providers.guide.minimaxInstall":
+    "请先安装 MiniMax Code CLI（@minimax-ai/code），例如在 PowerShell 运行 npm i -g @minimax-ai/code，并确认 mcode 在 PATH 中可用。",
+  "settings.providers.guide.minimaxLogin":
+    "请在终端运行 mcode login 完成登录，然后点击重新检测。",
   "settings.providers.guide.mockInstall": "内置 Mock Agent 无需额外安装。",
   "settings.providers.guide.mockLogin": "内置 Mock Agent 无需登录。",
   "settings.providers.guide.acpInstall":
@@ -588,6 +596,16 @@ export const zhCN = {
   "settings.customAcp.addTitle": "添加自定义 ACP Agent",
   "settings.customAcp.dialogDesc":
     "配置通过标准输入输出运行的 ACP 命令，支持本机或任意已配置的 SSH 远程主机。",
+  "settings.customAcp.presets.label": "一键模板",
+  "settings.customAcp.presets.hint":
+    "选择模板自动预填展示名、标识与启动参数，本机与 SSH 远端均适用。",
+  "settings.customAcp.presets.apply": "使用 {name} 模板预填",
+  "settings.customAcp.presets.kimi": "Kimi Code",
+  "settings.customAcp.presets.kimiDesc": "kimi acp · 官方 Moonshot CLI",
+  "settings.customAcp.presets.minimax": "MiniMax Code",
+  "settings.customAcp.presets.minimaxDesc": "mcode acp · 官方 MiniMax CLI",
+  "settings.customAcp.presets.zcode": "ZCode / GLM 社区桥接",
+  "settings.customAcp.presets.zcodeDesc": "zcode-acp · 社区 GLM ACP 桥接",
   "settings.customAcp.targetHost": "运行位置",
   "settings.customAcp.hostLocal": "本机（Local）",
   "settings.customAcp.hostLocalBadge": "本机",
