@@ -298,4 +298,28 @@ export interface BraidApi {
   usageCycleEstimateTokens(
     query: import("@braid/protocol-ts").UsageCycleTokenEstimateQuery,
   ): Promise<import("@braid/protocol-ts").UsageTotals>;
+  workspaceProjectConfig(
+    taskId: TaskId,
+  ): Promise<import("@braid/protocol-ts").ProjectConfigInfo | null>;
+  workspaceRunScript(
+    taskId: TaskId,
+    kind: import("@braid/protocol-ts").ProjectScriptKind,
+    sha256: string,
+  ): Promise<import("@braid/protocol-ts").ProjectScriptRunResult>;
+  taskGithubStatus(
+    taskId: TaskId,
+  ): Promise<import("@braid/protocol-ts").GitHubPrStatus>;
+  taskGithubCheckLog(
+    taskId: TaskId,
+    target: import("@braid/protocol-ts").GitBranchTarget,
+    runId: string,
+  ): Promise<import("@braid/protocol-ts").GitHubCheckLogResult>;
+  taskGitPush(
+    taskId: TaskId,
+    target: import("@braid/protocol-ts").GitBranchTarget,
+  ): Promise<import("@braid/protocol-ts").GitPushResult>;
+  taskGithubCreatePr(
+    taskId: TaskId,
+    input: import("@braid/protocol-ts").CreatePrInput,
+  ): Promise<import("@braid/protocol-ts").CreatePrResult>;
 }

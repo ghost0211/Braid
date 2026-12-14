@@ -235,6 +235,16 @@ export const tauriApi: BraidApi = {
   usageCycleDelete: (id) => invoke("usage_cycle_delete", { id }),
   usageCycleEstimateTokens: (query) =>
     invoke("usage_cycle_estimate_tokens", { query }),
+  workspaceProjectConfig: (taskId) =>
+    invoke("workspace_project_config", { taskId }),
+  workspaceRunScript: (taskId, kind, sha256) =>
+    invoke("workspace_run_script", { taskId, kind, sha256 }),
+  taskGithubStatus: (taskId) => invoke("task_github_status", { taskId }),
+  taskGithubCheckLog: (taskId, target, runId) =>
+    invoke("task_github_check_log", { taskId, target, runId }),
+  taskGitPush: (taskId, target) => invoke("task_git_push", { taskId, target }),
+  taskGithubCreatePr: (taskId, input) =>
+    invoke("task_github_create_pr", { taskId, input }),
 };
 
 interface TauriDebugWindow extends Window {

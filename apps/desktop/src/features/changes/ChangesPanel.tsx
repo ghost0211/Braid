@@ -32,10 +32,16 @@ import { useSettingsStore } from "../../stores/settings";
 import { useTranscriptItems, useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import { GitHubPrPanel } from "./GitHubPrPanel";
+import {
   FileCommentsList,
   InlineCommentBar,
   useInlineComments,
 } from "./InlineCommentBar";
+import { ProjectScriptsBar } from "./ProjectScriptsBar";
 import { useNonGitTask } from "./useNonGitTask";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
@@ -148,6 +154,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const turns = useTurns(task.id);
   const transcriptItems = useTranscriptItems(task.id);
   const isNonGit = useNonGitTask(task);
+  const workspace = useWorkspacesStore((s) =>
+    s.workspaces.find((w) => w.id === task.workspaceId),
+  );
   const fileChangedSignal = useMemo(() => {
     let count = 0;
     let maxSeq = 0;
@@ -186,6 +195,7 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const [diffError, setDiffError] = useState<string | null>(null);
   const [forceLargeDiff, setForceLargeDiff] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [gitRevision, setGitRevision] = useState(0);
   const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
     null,
   );
@@ -429,6 +439,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
   return (
     <section className="changes-panel" aria-label={tr("changes.panelAria")}>
+      {workspace &&
+        !workspace.sshHostId &&
+        !isScratchWorkspace(task.workspaceId) && (
+          <div className="changes-project" key={task.cwd}>
+            <ProjectScriptsBar task={task} />
+            {!isNonGit && <GitHubPrPanel key={gitRevision} task={task} />}
+          </div>
+        )}
       <div className="changes-toolbar">
         <Select
           label={tr("changes.scopeAria")}
@@ -711,7 +729,10 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
       <WorktreeBar
         task={task}
-        onAfterAction={() => setRefreshTick((value) => value + 1)}
+        onAfterAction={() => {
+          setRefreshTick((value) => value + 1);
+          setGitRevision((value) => value + 1);
+        }}
       />
       <RevertConfirmDialog
         task={task}
