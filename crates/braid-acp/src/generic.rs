@@ -10,16 +10,17 @@ use braid_core::error::{BraidError, Result};
 use braid_core::provider::SessionSpec;
 use braid_core::ssh::{Ssh, map_ssh_error, posix_quote, valid_absolute_path};
 use braid_protocol::{
-    CustomAcpProviderConfig, ModelInfo, ProviderCapabilities, ProviderId, ProviderInfo,
-    ProviderProcessMode, ProviderStatus, SlashCommand, TaskEvent,
+    CustomAcpProviderConfig, Effort, ModelInfo, NoticeLevel, ProviderCapabilities, ProviderId,
+    ProviderInfo, ProviderProcessMode, ProviderStatus, SlashCommand, TaskEvent,
 };
 use serde_json::Value;
 use tokio::sync::Mutex;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::{
     AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider,
-    JSONRPC_METHOD_NOT_FOUND, ProcessMode, extract_models_from_setup,
+    ProcessMode, ResolvedProgram, apply_effort, extract_models_from_setup,
+    is_optional_method_missing, resolve_runtime_program, standard_install_candidates,
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -251,10 +252,12 @@ impl GenericAcpProvider {
 }
 
 impl GenericAcpFlavor {
-    fn launch_for(&self, program: PathBuf) -> AcpLaunch {
+    fn launch_for(&self, resolved: &ResolvedProgram) -> AcpLaunch {
+        let mut args = resolved.args_prefix.clone();
+        args.extend(self.config.definition.args.iter().cloned());
         AcpLaunch {
-            program,
-            args: self.config.definition.args.clone(),
+            program: resolved.program.clone(),
+            args,
             env: self
                 .config
                 .definition
@@ -263,6 +266,11 @@ impl GenericAcpFlavor {
                 .map(|entry| (entry.key.clone(), entry.value.clone()))
                 .collect(),
         }
+    }
+
+    /// Resolves the configured command, unwrapping Windows npm `.cmd` shims.
+    fn resolve_program(&self) -> Option<ResolvedProgram> {
+        resolve_command(&self.config.definition.command).map(|path| resolve_runtime_program(&path))
     }
 
     fn launch_for_remote(
@@ -320,11 +328,11 @@ impl GenericAcpFlavor {
                 remote_cwd,
             )
         } else {
-            let Some(program) = resolve_command(&self.config.definition.command) else {
+            let Some(resolved) = self.resolve_program() else {
                 return Ok(Vec::new());
             };
             let cwd = env::temp_dir();
-            (self.launch_for(program), cwd.clone(), cwd)
+            (self.launch_for(&resolved), cwd.clone(), cwd)
         };
         let lease = self
             .pool
@@ -374,8 +382,10 @@ impl AcpFlavor for GenericAcpFlavor {
             return self.launch_for_remote(ssh, &spec.extra_args, &spec.env);
         }
         let command = &self.config.definition.command;
-        let mut launch =
-            self.launch_for(resolve_command(command).unwrap_or_else(|| command.into()));
+        let resolved = self
+            .resolve_program()
+            .unwrap_or_else(|| ResolvedProgram::new(PathBuf::from(command)));
+        let mut launch = self.launch_for(&resolved);
         launch.args.extend(spec.extra_args.iter().cloned());
         launch.env.extend(spec.env.iter().cloned());
         launch
@@ -427,14 +437,14 @@ impl AcpFlavor for GenericAcpFlavor {
                 }
             }
         } else {
-            let Some(program) = resolve_command(command) else {
+            let Some(resolved) = self.resolve_program() else {
                 info.status_detail = Some(format!(
                     "未找到可执行文件「{command}」，请确认已安装并在 PATH 中，或在设置中填写完整路径。"
                 ));
                 return info;
             };
-            info.executable = Some(program.to_string_lossy().into_owned());
-            self.launch_for(program)
+            info.executable = Some(resolved.display_path().to_string_lossy().into_owned());
+            self.launch_for(&resolved)
         };
 
         let pool = AcpProcessPool::new(AcpPoolConfig {
@@ -533,10 +543,10 @@ impl AcpFlavor for GenericAcpFlavor {
             };
             (self.launch_for_remote(ssh, &[], &[]), remote_cwd)
         } else {
-            let Some(program) = resolve_command(&self.config.definition.command) else {
+            let Some(resolved) = self.resolve_program() else {
                 return Ok(Vec::new());
             };
-            (self.launch_for(program), cwd.unwrap_or(&temp).to_path_buf())
+            (self.launch_for(&resolved), cwd.unwrap_or(&temp).to_path_buf())
         };
         let result = async {
             let lease = pool
@@ -564,13 +574,113 @@ impl AcpFlavor for GenericAcpFlavor {
         session_id: &str,
         spec: &SessionSpec,
     ) -> Result<()> {
-        if let Some(model) = &spec.model {
-            optional_method(conn.set_model(session_id, model).await, "session/set_model")?;
+        // 1. Model: prefer modern `session/set_config_option("model", ...)` and fall back to
+        //    the legacy `session/set_model` method.
+        if let Some(model) = spec.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            debug!(
+                session_id = %session_id,
+                model,
+                "Configuring generic ACP session model"
+            );
+            if let Err(error) = conn.set_model_default(session_id, model).await {
+                if !is_optional_method_missing(&error) {
+                    warn!(
+                        session_id = %session_id,
+                        model,
+                        %error,
+                        "Failed to configure generic ACP model; degrading to Notice"
+                    );
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!(
+                            "设置 {} 模型 `{model}` 失败，已保持默认模型：{error}",
+                            self.display_name()
+                        ),
+                    );
+                }
+            }
         }
-        if let Some(mode) = &spec.mode {
-            optional_method(conn.set_mode(session_id, mode).await, "session/set_mode")?;
+
+        // 2. Reasoning effort: only when the agent advertises `thought_level` / `effort`.
+        if let Some(effort) = spec.effort.as_ref() {
+            match apply_effort(conn, session_id, effort).await {
+                Ok(Some(value)) => debug!(
+                    session_id = %session_id,
+                    thought_level = %value,
+                    "Configured generic ACP thought_level"
+                ),
+                Ok(None) => {}
+                Err(error) if is_optional_method_missing(&error) => {}
+                Err(error) => {
+                    warn!(
+                        session_id = %session_id,
+                        %error,
+                        "Failed to configure generic ACP thought level; degrading to Notice"
+                    );
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!(
+                            "设置 {} 思考强度失败，已保持当前强度：{error}",
+                            self.display_name()
+                        ),
+                    );
+                }
+            }
+        }
+
+        // 3. Mode: prefer `session/set_mode`, falling back to `session/set_config_option`.
+        if let Some(mode) = spec.mode.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+            debug!(
+                session_id = %session_id,
+                mode,
+                "Configuring generic ACP session mode"
+            );
+            if let Err(error) = conn.set_mode_default(session_id, mode).await {
+                if !is_optional_method_missing(&error) {
+                    warn!(
+                        session_id = %session_id,
+                        mode,
+                        %error,
+                        "Failed to configure generic ACP mode; degrading to Notice"
+                    );
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!(
+                            "设置 {} 模式 `{mode}` 失败，已保持默认模式：{error}",
+                            self.display_name()
+                        ),
+                    );
+                }
+            }
         }
         Ok(())
+    }
+
+    async fn set_effort(
+        &self,
+        conn: &AcpConnection,
+        session_id: &str,
+        effort: Option<Effort>,
+    ) -> Result<()> {
+        let Some(effort) = effort else {
+            return Ok(());
+        };
+        match apply_effort(conn, session_id, &effort).await {
+            Ok(Some(value)) => {
+                debug!(
+                    session_id = %session_id,
+                    thought_level = %value,
+                    "Updated generic ACP thought_level"
+                );
+                Ok(())
+            }
+            Ok(None) => Ok(()),
+            Err(error) if is_optional_method_missing(&error) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {
@@ -578,58 +688,48 @@ impl AcpFlavor for GenericAcpFlavor {
     }
 }
 
-fn optional_method(result: Result<()>, method: &'static str) -> Result<()> {
-    match result {
-        Err(error)
-            if error
-                .message
-                .starts_with(&format!("JSON-RPC error ({JSONRPC_METHOD_NOT_FOUND}):")) =>
-        {
-            debug!(
-                method,
-                "ACP agent does not implement optional session method"
-            );
-            Ok(())
-        }
-        result => result,
-    }
-}
-
 fn resolve_command(command: &str) -> Option<PathBuf> {
     let command_path = Path::new(command);
     let candidates = executable_candidates(command_path);
-    let executable = |path: &Path| {
-        let meta = path.metadata().ok()?;
-        if !meta.is_file() {
-            return None;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 {
-                return None;
-            }
-        }
-        // Anchor relative paths before the child changes its working directory.
-        std::path::absolute(path).ok()
-    };
     if command.contains(['/', '\\']) || command_path.has_root() {
         return candidates
             .iter()
             .find_map(|path| executable(Path::new(path)));
     }
-    for dir in env::split_paths(&env::var_os("PATH")?) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        if let Some(path) = candidates
-            .iter()
-            .find_map(|name| executable(&dir.join(name)))
-        {
-            return Some(path);
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some(path) = candidates
+                .iter()
+                .find_map(|name| executable(&dir.join(name)))
+            {
+                return Some(path);
+            }
         }
     }
-    None
+    // npm global installs and platform-standard locations may not be on the PATH
+    // inherited by a GUI app launched from Explorer or a shortcut.
+    standard_install_candidates(command)
+        .iter()
+        .find_map(|path| executable(path))
+}
+
+fn executable(path: &Path) -> Option<PathBuf> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    // Anchor relative paths before the child changes its working directory.
+    std::path::absolute(path).ok()
 }
 
 fn executable_candidates(command: &Path) -> Vec<OsString> {
