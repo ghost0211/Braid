@@ -452,6 +452,21 @@ export const commandSearchSynonyms = {
     "周期",
     "仪表盘",
   ],
+  previewOpen: [
+    "preview",
+    "browser",
+    "web",
+    "localhost",
+    "dev server",
+    "port",
+    "iframe",
+    "responsive",
+    "预览",
+    "浏览器",
+    "网页",
+    "本地服务",
+    "端口",
+  ],
 } as const;
 
 /** Usage window labels come from provider snapshots in either language. */

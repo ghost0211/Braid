@@ -10,6 +10,7 @@ export const RIGHT_PANEL_TABS = [
   "artifacts",
   "plan",
   "files",
+  "preview",
   "terminal",
   "info",
 ] as const satisfies readonly RightTab[];
@@ -19,6 +20,7 @@ const RIGHT_TAB_LABEL_KEYS: Record<RightTab, MessageKey> = {
   artifacts: "rightPanel.tab.artifacts",
   plan: "rightPanel.tab.plan",
   files: "rightPanel.tab.files",
+  preview: "rightPanel.tab.preview",
   terminal: "rightPanel.tab.terminal",
   info: "rightPanel.tab.info",
 };
