@@ -2308,7 +2308,7 @@ export const zhCN = {
   "usage.cycle.reset.in": "{parts} 后重置",
   "usage.cycle.reset.expired": "已到期",
   "usage.cycle.tokens.tooltip": "输入 {input} · 缓存 {cached} · 输出 {output}",
-  "usage.cycle.donut.aria": "使用率 {percent}%",
+  "usage.cycle.donut.aria": "已用 {percent}%",
   "usage.cycle.donut.ariaEmpty": "使用率未填写",
   "usage.cycle.action.add": "录入周期",
   "usage.cycle.action.addFor": "为「{name}」录入当前周期",

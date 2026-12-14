@@ -2271,3 +2271,15 @@ test("editor saves only the latest draft on blur", async () => {
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
   expect(write.mock.calls[0][0].externalEditor).toBe("edit");
 });
+
+test("retention only saves a completed day count", async () => {
+  renderSettings("advanced");
+  const field = screen.getByLabelText("原始协议日志保留天数");
+  const write = vi.spyOn(api, "settingsSet");
+  for (const value of ["3", "36", "365", "3650"])
+    fireEvent.change(field, { target: { value } });
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0][0].rawLogRetentionDays).toBe(3650);
+});

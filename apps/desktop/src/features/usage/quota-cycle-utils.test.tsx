@@ -109,7 +109,7 @@ describe("quota cycle helpers", () => {
 describe("QuotaUsageDonut", () => {
   test("renders rounded percent, severity level, and bilingual aria label", () => {
     const { rerender } = render(<QuotaUsageDonut percent={94.6} />);
-    expect(screen.getByRole("img", { name: "使用率 95%" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "已用 95%" })).toBeTruthy();
     expect(screen.getByText("95%")).toBeTruthy();
     expect(
       document.querySelector('.quota-donut[data-level="danger"]'),

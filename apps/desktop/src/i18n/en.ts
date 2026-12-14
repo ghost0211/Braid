@@ -2422,7 +2422,7 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.reset.in": "Resets in {parts}",
   "usage.cycle.reset.expired": "Expired",
   "usage.cycle.tokens.tooltip": "In {input} · Cached {cached} · Out {output}",
-  "usage.cycle.donut.aria": "Usage {percent}%",
+  "usage.cycle.donut.aria": "{percent}% used",
   "usage.cycle.donut.ariaEmpty": "Usage not set",
   "usage.cycle.action.add": "Add Cycle",
   "usage.cycle.action.addFor": 'Add current cycle for "{name}"',

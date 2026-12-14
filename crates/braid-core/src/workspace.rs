@@ -552,7 +552,7 @@ impl WorkspaceService {
             })?
     }
 
-    /// Opens or reveals a validated local target relative to this task's actual cwd.
+    /// Opens or reveals a validated workspace target or approved local agent artifact.
     pub(crate) async fn open_task_file(
         &self,
         task: &Task,

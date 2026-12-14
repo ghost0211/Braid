@@ -1156,7 +1156,7 @@ impl BraidCore {
         self.diffs.diff_file(task_id, path, scope).await
     }
 
-    /// Reads a file within the task's working directory (rejects path escapes with `invalid_path`).
+    /// Reads a workspace file or an approved local agent artifact for preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         self.diffs.file_read(task_id, path).await
     }

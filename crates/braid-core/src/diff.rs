@@ -201,7 +201,7 @@ pub(crate) async fn restore_turn_files(git: &Git, cwd: &Path, turns: &[Turn]) ->
     .map_err(map_git_error)
 }
 
-/// Provides Git status, turn/task diffs, and cwd-confined file reading/reverting.
+/// Provides Git status, turn/task diffs, file previews and workspace-confined reverts.
 pub struct DiffService {
     store: Store,
     git: Option<Git>,
@@ -899,7 +899,7 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         crate::support::ARTIFACT_TEST_HOME
-            .scope(home, async {
+            .scope(home.clone(), async {
                 for file in [brain.join("report.md"), plans.join("计划.md")] {
                     std::fs::write(&file, "# OK").unwrap();
                     let raw = file.to_str().unwrap();
@@ -932,6 +932,19 @@ mod tests {
                     std::fs::write(&path, "fake").unwrap();
                     denied(path).await;
                 }
+                assert!(
+                    resolve_readonly_task_or_artifact_path(&home, ".claude/plans/secret.md")
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    resolve_readonly_task_or_artifact_path(
+                        &home,
+                        ".gemini/antigravity-cli/brain/abc/auth.json"
+                    )
+                    .await
+                    .is_err()
+                );
                 denied(brain.join("../abc/report.md")).await;
                 denied("C:/Windows/win.ini".into()).await;
                 let outside = dir.path().join("fake-token.json");

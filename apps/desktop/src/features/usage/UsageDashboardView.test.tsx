@@ -87,7 +87,7 @@ async function waitForLedger() {
 
 function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
   const row = rows.find((item) =>
-    within(item).queryByRole("img", { name: `使用率 ${percent}%` }),
+    within(item).queryByRole("img", { name: `已用 ${percent}%` }),
   );
   if (!row) throw new Error(`no row with ${percent}% donut`);
   return row;
@@ -303,9 +303,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
       target: { value: "37" },
     });
-    expect(
-      within(dialog).getByRole("img", { name: "使用率 37%" }),
-    ).toBeTruthy();
+    expect(within(dialog).getByRole("img", { name: "已用 37%" })).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
       target: { value: "2.5M" },
     });
@@ -408,7 +406,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await choose("按原因筛选", "提前重置");
     await waitFor(() => expect(historyRows()).toHaveLength(4));
     expect(
-      within(historyTable()).getByRole("img", { name: "使用率 37%" }),
+      within(historyTable()).getByRole("img", { name: "已用 37%" }),
     ).toBeTruthy();
 
     // Natural refresh without opening the next cycle.
@@ -458,7 +456,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() =>
       expect(
-        within(historyTable()).getByRole("img", { name: "使用率 77%" }),
+        within(historyTable()).getByRole("img", { name: "已用 77%" }),
       ).toBeTruthy(),
     );
 

@@ -268,16 +268,7 @@ pub(crate) async fn resolve_readonly_task_or_artifact_path(
     cwd: &Path,
     raw: &str,
 ) -> Result<PathBuf> {
-    let denied = match resolve_task_path(cwd, raw).await {
-        Ok(path) => return Ok(path.absolute),
-        Err(err) => err,
-    };
-    if !Path::new(raw).is_absolute()
-        || raw.contains('\0')
-        || raw.split(['/', '\\']).any(|s| s == ".." || s == ".")
-    {
-        return Err(denied);
-    }
+    let workspace = resolve_task_path(cwd, raw).await;
     #[cfg(test)]
     let home = ARTIFACT_TEST_HOME
         .try_with(Clone::clone)
@@ -285,12 +276,44 @@ pub(crate) async fn resolve_readonly_task_or_artifact_path(
         .or_else(std::env::home_dir);
     #[cfg(not(test))]
     let home = std::env::home_dir();
-    if let Some(home) = home
-        && let Some(path) = checked_artifact(&home, Path::new(raw)).await
-    {
-        return Ok(path);
+    let Some(home) = home else {
+        return workspace.map(|path| path.absolute);
+    };
+
+    // A user may open their whole home as a workspace. Don't let that or a
+    // link back into cwd exempt agent-private paths from the artifact checks.
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else if let Ok(path) = &workspace {
+        path.absolute.clone()
+    } else {
+        return workspace.map(|path| path.absolute);
+    };
+    let private = |path: &Path| {
+        [".gemini", ".claude"]
+            .iter()
+            .any(|dir| path_starts_with(path, &home.join(dir)))
+    };
+    let denied = match workspace {
+        Ok(path) => {
+            // Relative in-workspace paths retain their original spelling, even for links.
+            let real = tokio::fs::canonicalize(&path.absolute)
+                .await
+                .unwrap_or_else(|_| path.absolute.clone());
+            if !private(&candidate) && !private(&real) {
+                return Ok(path.absolute);
+            }
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                "Agent file is not an approved artifact",
+            )
+        }
+        Err(err) => err,
+    };
+    if raw.contains('\0') || raw.split(['/', '\\']).any(|s| s == ".." || s == ".") {
+        return Err(denied);
     }
-    Err(denied)
+    checked_artifact(&home, &candidate).await.ok_or(denied)
 }
 
 async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {

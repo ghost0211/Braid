@@ -63,31 +63,43 @@ struct PreparedStart {
     cancelled: AtomicBool,
 }
 
-impl SessionManager {
-    async fn report_persistence_failure(
-        &self,
-        task_id: &str,
-        operation: &str,
-        err: &(dyn std::fmt::Display + Sync),
-    ) {
-        warn!(%task_id, %operation, %err, "Task history could not be saved");
-        // A second write may succeed after a transient failure. Never recurse if the bus is down.
-        if let Err(err) = self
-            .event_bus
-            .publish_immediate(
-                task_id.to_owned(),
-                None,
-                TaskEvent::Notice {
-                    level: NoticeLevel::Warning,
-                    message: format!("Could not save {operation}. Task history may be incomplete."),
-                },
-            )
-            .await
-        {
-            warn!(%task_id, %err, "Could not deliver task history warning");
-        }
+async fn report_persistence_failure(
+    event_bus: &EventBus,
+    task_id: &str,
+    operation: &str,
+    err: &(dyn std::fmt::Display + Sync),
+) {
+    warn!(%task_id, %operation, %err, "Task history could not be saved");
+    // A second write may succeed after a transient failure. Never recurse if the bus is down.
+    if let Err(err) = event_bus
+        .publish_immediate(
+            task_id.to_owned(),
+            None,
+            TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: format!("Could not save {operation}. Task history may be incomplete."),
+            },
+        )
+        .await
+    {
+        warn!(%task_id, %err, "Could not deliver task history warning");
     }
+}
 
+// Cleanup must not mask the original provider error or leave it unreported.
+async fn finish_interrupted_turn(
+    store: &Store,
+    event_bus: &EventBus,
+    task_id: &str,
+    turn_id: &str,
+    reason: StopReason,
+) {
+    if let Err(err) = store.turns().finish(turn_id, now_ms(), reason, None).await {
+        report_persistence_failure(event_bus, task_id, "turn completion", &err).await;
+    }
+}
+
+impl SessionManager {
     async fn publish_best_effort(
         &self,
         task_id: TaskId,
@@ -99,8 +111,7 @@ impl SessionManager {
             .publish_immediate(task_id.clone(), turn_id, event)
             .await
         {
-            self.report_persistence_failure(&task_id, "task event", &err)
-                .await;
+            report_persistence_failure(&self.event_bus, &task_id, "task event", &err).await;
         }
     }
 
@@ -1453,17 +1464,15 @@ impl SessionManager {
         let envelope = match saved {
             Ok(mut envelopes) => envelopes.pop().expect("one saved prompt event"),
             Err(error) => {
-                self.report_persistence_failure(&task.id, "turn start", &error)
-                    .await;
-                if let Err(err) = self
-                    .store
-                    .turns()
-                    .finish(turn_id, now_ms(), StopReason::Error, None)
-                    .await
-                {
-                    self.report_persistence_failure(&task.id, "turn completion", &err)
-                        .await;
-                }
+                report_persistence_failure(&self.event_bus, &task.id, "turn start", &error).await;
+                finish_interrupted_turn(
+                    &self.store,
+                    &self.event_bus,
+                    &task.id,
+                    turn_id,
+                    StopReason::Error,
+                )
+                .await;
                 return Err(map_store_error(error));
             }
         };
@@ -1649,15 +1658,7 @@ impl SessionManager {
             } else {
                 StopReason::Error
             };
-            if let Err(err) = self
-                .store
-                .turns()
-                .finish(turn_id, now_ms(), reason, None)
-                .await
-            {
-                self.report_persistence_failure(task_id, "turn completion", &err)
-                    .await;
-            }
+            finish_interrupted_turn(&self.store, &self.event_bus, task_id, turn_id, reason).await;
             self.event_bus.clear_prepared_turn(task_id, turn_id);
         }
         self.event_bus.clear_active_turn(task_id);
@@ -1847,6 +1848,9 @@ impl SessionManager {
                 .turns()
                 .list_by_task(task_id)
                 .await
+                .inspect_err(
+                    |err| warn!(%task_id, %err, "Could not load unfinished turn during cancellation"),
+                )
                 .ok()
                 .and_then(|turns| turns.into_iter().rev().find(|t| t.ended_at.is_none()));
             if let Some(turn) = unfinished_turn {
@@ -2945,6 +2949,7 @@ impl SessionManager {
                 .lifecycle
                 .build_context_summary_excluding(&self.store, &starting.id, exclude_turn)
                 .await
+                .inspect_err(|err| warn!(task_id = %starting.id, %err, "Failed to summarize context for fallback"))
                 .ok()
                 .flatten()
                 .map(|(_, count)| count)
@@ -3058,15 +3063,14 @@ impl SessionManager {
                 self.event_bus.clear_prepared_turn(&task.id, &turn_id);
                 return Ok(turn_id);
             }
-            if let Err(err) = self
-                .store
-                .turns()
-                .finish(&turn_id, now_ms(), StopReason::Error, None)
-                .await
-            {
-                self.report_persistence_failure(&task.id, "turn completion", &err)
-                    .await;
-            }
+            finish_interrupted_turn(
+                &self.store,
+                &self.event_bus,
+                &task.id,
+                &turn_id,
+                StopReason::Error,
+            )
+            .await;
             if err.code == BraidError::PROVIDER_UNAVAILABLE {
                 self.sessions.write().remove(&task.id);
             }
@@ -3742,6 +3746,35 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn interrupted_turn_write_failure_publishes_one_warning() {
+        let (_dir, core, _provider, ws) = setup_test_core().await;
+        let task = create_edit_task(&core, ws, "codex").await;
+        finish_interrupted_turn(
+            core.store(),
+            core.event_bus(),
+            &task.id,
+            "missing-turn",
+            StopReason::Error,
+        )
+        .await;
+        let events = core
+            .task_events(&task.id, task.last_event_seq, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| {
+                    matches!(&e.event, TaskEvent::Notice {
+                        level: NoticeLevel::Warning, message
+                    } if message.contains("turn completion"))
+                })
+                .count(),
+            1
+        );
     }
 
     async fn wait_for_prompt(provider: &ControlledProvider, turn_id: &str) {
