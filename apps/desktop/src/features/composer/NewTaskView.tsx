@@ -349,12 +349,13 @@ export function NewTaskView() {
       ...current,
       text: nextText,
     }));
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
     window.requestAnimationFrame(() => {
-      const inputEl = document.querySelector<HTMLTextAreaElement>(
-        "[data-braid-composer-input]",
-      );
-      if (!inputEl) return;
-      inputEl.focus();
+      if (document.activeElement !== inputEl) return;
       const end = inputEl.value.length;
       inputEl.setSelectionRange(end, end);
     });

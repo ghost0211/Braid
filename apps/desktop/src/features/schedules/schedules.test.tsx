@@ -93,15 +93,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("opens ScheduleFormDialog directly from Sidebar '新建任务' below '新聊天'", async () => {
+test("removes colliding '新建任务' button from main Sidebar and opens ScheduleFormDialog from Schedules workspace", async () => {
   render(<App />);
 
   const sidebar = screen.getByRole("complementary", { name: "任务侧栏" });
-  const newChatBtn = within(sidebar).getByRole("button", { name: "新聊天" });
-  const newTaskBtn = within(sidebar).getByRole("button", { name: "新建任务" });
-  expect(newChatBtn.nextElementSibling).toBe(newTaskBtn);
+  expect(within(sidebar).getByRole("button", { name: "新聊天" })).toBeTruthy();
+  expect(
+    within(sidebar).queryByRole("button", { name: "新建任务" }),
+  ).toBeNull();
 
-  fireEvent.click(newTaskBtn);
+  // Switch to the dedicated Schedules workspace via the left icon rail.
+  fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+  const scheduleSidebar = await screen.findByRole("complementary", {
+    name: "定时任务侧栏",
+  });
+  fireEvent.click(
+    within(scheduleSidebar).getByRole("button", { name: "新建任务" }),
+  );
+
   const dialog = await screen.findByRole("dialog", { name: "设置定时任务" });
   expect(within(dialog).getByLabelText("任务说明")).toBeTruthy();
 

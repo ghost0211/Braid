@@ -548,7 +548,7 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
 
     renderWithUi(<AppShell ipc="mock" />);
 
-    const tab = await screen.findByRole("tab", { name: "Artifacts" });
+    const tab = await screen.findByRole("tab", { name: "产物" });
     expect(tab.getAttribute("data-state")).toBe("active");
 
     fireEvent.click(await screen.findByRole("button", { name: /README\.md/ }));

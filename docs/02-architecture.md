@@ -303,16 +303,16 @@ pub struct FileDiff { pub path: String, pub old_text: Option<String>, pub new_te
                       pub unified: String, pub binary: bool }
 
 pub struct Settings {
-    pub theme: Theme,                                           // System | Dark | Light（默认 Dark）
+    pub theme: Theme,                                           // System | Dark | Light（默认 System）
     pub density: Density,                                       // Compact | Comfortable（默认 Compact）
-    pub font_size: u8,                                          // 默认 13（UI 可调 11–18px）
+    pub font_size: u8,                                          // 默认 13（后端校验 11–20px）
     pub enter_to_send: bool,                                    // 默认 true
     pub default_provider: Option<ProviderId>,                   // 默认 None（自动选择）
     pub default_approval_policy: ApprovalPolicy,                // 默认 Ask
-    pub max_concurrent_tasks: u32,                              // 默认 0（不限制）
-    pub idle_reclaim_minutes: u32,                              // 默认 30
+    pub max_concurrent_tasks: u32,                              // 默认 0（不限制，后端校验 0–20）
+    pub idle_reclaim_minutes: u32,                              // 默认 30（后端校验 0–1440）
     pub external_editor: Option<String>,                        // 默认 None，如 "code" / "antigravity" / "cursor"
-    pub raw_log_retention_days: u32,                            // 默认 0（不自动清理）
+    pub raw_log_retention_days: u32,                            // 默认 14（0 表示永久保留，后端校验 0–3650，运行期每 6 小时清理）
     pub locale: String,                                         // 默认 "zh-CN"（支持 "zh-CN" / "en"）
     #[serde(default)]
     pub onboarded: bool,                                        // 默认 false
@@ -384,16 +384,16 @@ pub struct Notification {
 
 | # | Rust 字段 | JSON / TS 字段 | 类型 | 默认值（SQLite Store） | 说明 |
 |---|---|---|---|---|---|
-| 1 | `theme` | `theme` | `Theme` (`"system" \| "dark" \| "light"`) | `"dark"` | 界面外观主题 |
+| 1 | `theme` | `theme` | `Theme` (`"system" \| "dark" \| "light"`) | `"system"` | 界面外观主题（新用户默认跟随系统，保留老用户既有偏好） |
 | 2 | `density` | `density` | `Density` (`"compact" \| "comfortable"`) | `"compact"` | 侧栏与列表行密度（32px / 38px） |
-| 3 | `font_size` | `fontSize` | `u8` (`number`) | `13` | 基础字号（UI 可调 11–18px） |
+| 3 | `font_size` | `fontSize` | `u8` (`number`) | `13` | 基础字号（后端校验 11–20px） |
 | 4 | `enter_to_send` | `enterToSend` | `bool` (`boolean`) | `true` | 按 Enter 直接发送，否则 Ctrl+Enter 发送 |
 | 5 | `default_provider` | `defaultProvider` | `Option<ProviderId>` (`string \| null`) | `null` | 全局默认 Agent，空时自动选用首个就绪 Provider |
 | 6 | `default_approval_policy` | `defaultApprovalPolicy` | `ApprovalPolicy` (`"ask" \| "autoEdit" \| "fullAuto"`) | `"ask"` | 新建任务与定时任务默认审批策略 |
-| 7 | `max_concurrent_tasks` | `maxConcurrentTasks` | `u32` (`number`) | `0` | 并发任务上限，`0` 表示不限制（UI 步进范围 0–20） |
-| 8 | `idle_reclaim_minutes` | `idleReclaimMinutes` | `u32` (`number`) | `30` | 空闲会话回收时间（分钟，0–240） |
+| 7 | `max_concurrent_tasks` | `maxConcurrentTasks` | `u32` (`number`) | `0` | 并发任务上限，`0` 表示不限制（后端校验 0–20） |
+| 8 | `idle_reclaim_minutes` | `idleReclaimMinutes` | `u32` (`number`) | `30` | 空闲会话回收时间（分钟，后端校验 0–1440） |
 | 9 | `external_editor` | `externalEditor` | `Option<String>` (`string \| null`) | `null` | 外部编辑器命令（如 `"code"`、`"antigravity"`、`"cursor"`），空时使用系统默认 |
-| 10 | `raw_log_retention_days` | `rawLogRetentionDays` | `u32` (`number`) | `0` | 原始 JSON-RPC 日志保留天数，`0` 表示不自动清理 |
+| 10 | `raw_log_retention_days` | `rawLogRetentionDays` | `u32` (`number`) | `14` | 原始 JSON-RPC 日志保留天数，`0` 表示永久保留（后端校验 0–3650，运行期每 6 小时自动清理） |
 | 11 | `locale` | `locale` | `String` (`string`) | `"zh-CN"` | 界面语言（`"zh-CN"` / `"en"`） |
 | 12 | `onboarded` | `onboarded` | `bool` (`boolean`) | `false` | 是否已完成首次启动引导 |
 | 13 | `close_to_tray` | `closeToTray` | `bool` (`boolean`) | `true` | 关闭主窗口时最小化到系统托盘（`false` 直接退出） |

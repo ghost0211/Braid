@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.4.0` 全部工作包（WP-87 至 WP-94）均已合入 `main` 并通过全量 `pnpm check`（含 **WP-94** 原生 Android 客户端 39 项单测与 Y700 真机 Tailscale 联调：根治分页游标截断与“生成中…”假死、过程步骤默认聚合折叠、交互式问卷全链路与统一待办收件箱、Markdown/图片/滚底/平板双栏/主机区分与空闲休眠识别）。待确认推送并发布 `v0.4.0` 正式版（或 `v0.4.0-rc.4`）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.4.1-W1` 审阅收口波次（WP-95、WP-96、WP-97）及远控设备管理优化（`v1.27`）、定时项目时钟文件夹图标已全部零冲突合入 `main`：覆盖受控 Agent 产物只读预览（`~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/`）、B1–B4 全量修复、设置默认值/范围校验/运行期日志清理/环境覆盖只读提示、壳层命名与双锚点收件箱、WCAG AA 对比度与设计 token 收敛、共享 `SecondarySidebar`/`DialogFooter` 与 `02-architecture.md`/`03-ui-design.md` 同步。待全量 `pnpm check` 通过后统一推送。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -60,7 +60,7 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-63 | 体验精修与高频遗留项（圆点间距、权限可切换、步骤图标、图/文附件、搜索定位、定时终态、引导跳过） | M3-A | 已合并 | wp/63-timeline-search-schedule-polish | 契约 v1.11（TaskPatch.approvalPolicy），8 张验收图 + 权限热会话重置 + 定时异步终态追踪 |
 | WP-64 | OpenCode Provider（`opencode acp`） | M3-A | 已合并 | wp/64-provider-opencode | 复用 `braid-acp`，本机 `opencode v2.4.5` 真机 2/2 通过（12 模型、原生 fork、历史导入与清理） |
 | WP-65 | Pi Agent Provider（`pi --mode rpc`） | M3-A | 已合并 | wp/65-provider-pi | 原生 JSONL RPC 客户端，本机 `pi 1.8.0` 真机冒烟通过（18 模型、18 命令、实时工具流、审批与 clone fork） |
-| WP-40 | Claude Code 与通用 ACP | M3 | 暂缓 | | 用户明确暂不接入 Claude Code，优先支持 OpenCode（WP-64）与 Pi Agent（WP-65） |
+| WP-40 | Claude Code 与通用 ACP | M3 | 已替代 | wp/77, wp/86 | 通用自定义 ACP 已由 WP-77 落地，原生 Claude Code Provider 已由 WP-86 落地 |
 | WP-41 | 集成终端 | M3-B | 已合并 | wp/41-terminal | `portable-pty` / ConPTY + `@xterm/xterm` 右面板多标签终端，零契约变更，含 opener 外链、并发关闭与早期退出竞态加固 |
 | WP-42 | 跨 Agent 转交 | M3-B | 已合并 | wp/42-handoff | 契约 v1.12 `Task.parent` + 迁移 0007 + 可编辑交接摘要、Worktree 共享保护与双向谱系跳转 |
 | WP-43 | 产物面板 | M3-B | 已合并 | wp/43-artifacts | 契约 v1.13 `FileReadResult` 小图 base64 + 右面板 Markdown 渲染与图片缩放预览 |
@@ -95,13 +95,16 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-92 | 用量统计页去报销化与订阅额度周期台账 | v0.4.0-W2 | 已合并 | wp/92-usage-quota-cycles | 兼容追加契约 `v1.26`（零迁移、零新增依赖）：彻底移除报销凭证/报销截图模式/周期费用文案，新增「当前额度周期」与「历史周期」台账表格（SVG 圆环使用率、重置倒计时、自然刷新/提前重置/订阅结束/手动归档徽章、分页与从本地日志一键填充区间 Token），3 张 Edge 截图与 `main` 全量 `pnpm check` 通过 |
 | WP-93 | 会话区悬浮自动隐藏滚动条与 Providers 设置页高密度重构 | v0.4.0-W2 | 已合并 | wp/93-scrollbar-and-providers-ui | 纯前端、零契约变更、零迁移：会话页改为悬浮自动隐藏细滑块滚动条 `ConversationScrollbar`（静止隐藏、滚动或悬停右侧热区显现、支持拖拽且兼容 WP-81 跟随状态机）；Providers 设置页重构为顶部环境标签（本机 / 各 SSH 主机）+ 左侧 Agent 标签栏（默认彻底隐藏未检测内置项）+ 右侧高密度详情与默认展开双列模型网格，4 张 Edge 截图与 `main` 全量 `pnpm check` 通过 |
 | WP-94 | 原生 Android 客户端体验重构与核心缺陷修复 | v0.4.0-W3 | 已合并 | wp/94-android-overhaul | 零后端契约变更（仅 Android 增 `kotlinx-collections-immutable:0.5.2`）：根治 `GatewayRepository` 分页游标截断与并发单飞 + `TranscriptReducer` 持久化集合 O(K) 增量归约；落地 `ConversationRows` 默认折叠活动组与三档密度；打通交互式问卷与合并角标待办收件箱；升级 Markdown 表格/链接/图片缩略图/滚底与 Y700 `>=720dp` 宽屏双栏；补齐本机/SSH 主机图标与名称、Diff 共享横向滚动与行号、以及空闲休眠 vs 异常断开区分；Y700 真机 39/39 单测与 Debug APK 实测通过 |
+| WP-95 | 核心缺陷修复、Agent 产物安全预览与设置/用量收口 | v0.4.1-W1 | 已合并 | wp/95-core-fixes-artifacts-settings | 兼容追加契约 `v1.28`（`settings_env_overrides`，零迁移、零新增依赖）：受控只读白名单放行 `~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/` 常规文档与图片预览（严拒隐藏目录/凭据/symlink 逃逸）、B2 非 Git 审阅禁用回滚、B3 `session.rs` 消除静默丢弃并落盘失败发警告、B4 历史周期删除二次确认与 5h/周窗口精准匹配、额度口径与上下文圆环 >=75% 提示、设置默认值/范围校验/运行期 6h 日志清理/外部编辑器防抖/环境变量覆盖只读、移除重复 SSH 按钮与死组件、设置搜索高亮与用量下拉切换共享 Select |
+| WP-96 | 壳层命名入口去重、问卷收件箱连通与信息表达统一 | v0.4.1-W1 | 已合并 | wp/96-shell-ux-and-info-polish | 纯前端、零契约变更：修复 B1 在 `AppShell` 挂载 `useQuestionsStore.connect()` 并合算审批+阻塞问卷角标、实现 rail 与标题栏胶囊双锚点收件箱、移除侧栏冗余铃铛与撞名定时大按钮、`RightPanelTabs` 与看板全面 i18n、`Titlebar` 菜单去重、消除重复休眠提示、侧栏对比任务 Agent 标识、`NewTaskView` 最近项目与提示 chips、`BranchPicker` 键盘无障碍与宽视图（`<1360px`）自动收起侧栏 |
+| WP-97 | 设计系统 Token、对比度修正、公共组件收敛与架构/设计文档同步 | v0.4.1-W1 | 已合并 | wp/97-design-system-and-docs | 纯前端+文档、零契约变更：补齐 `tokens.css` 字号/控件高度/胶囊圆角/动效时长 token、深浅双主题 `--text-tertiary` 与浅色审批胶囊对比度全部 ≥ 4.5:1、完善 `prefers-reduced-motion` 与断点清理、抽离共享 `SecondarySidebar` 与 `Dialog size`/`DialogFooter`、Compare/Schedules 零原生 `<select>`、`TerminalPanel`/`CompareColumn` 方向键与 `aria-controls`、同步重写 `docs/03-ui-design.md` 与 `docs/02-architecture.md` 完整 23 项 Settings 清单 |
 | WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
 - WP-13 未登录态精确错误码待在干净未登录环境中补测一次并固化。
 - WP-30 ChatGPT 订阅账号真实 rate limit 窗口采样待在 OpenAI 订阅账号环境联调 WP-33 时补测（当前本机为自定义网关 `requiresOpenaiAuth=false`）。
-- WP-31 自定义 worktree 根目录持久化配置留待后续迭代（`worktree_prune` 与默认合并策略已在 WP-60 落地，当前可通过 `BRAID_WORKTREE_DIR` 覆盖根目录）。
+- WP-31 自定义 worktree 根目录持久化配置已在 WP-76 落地，`BRAID_WORKTREE_DIR` 环境变量覆盖只读提示已在 WP-95 补齐。
 - WP-32 Windows 系统通知横幅手动实点留待后续实机抽测（搜索结果按 `seq` 消息级滚动定位已在 WP-63 落地）。
 - WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
 - WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。

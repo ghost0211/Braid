@@ -17,6 +17,11 @@ import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 
 function stubDomApis() {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: 1440,
+  });
   vi.stubGlobal(
     "ResizeObserver",
     class {

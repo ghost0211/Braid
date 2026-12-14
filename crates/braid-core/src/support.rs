@@ -360,12 +360,16 @@ async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {
 
     // Reject links even in the configured roots. Check real names again to
     // prevent short-name aliases from bypassing hidden/credential checks.
+    // On Windows, configured dot-folder prefixes (`.gemini`, `.claude`) may legitimately
+    // carry FILE_ATTRIBUTE_HIDDEN on some setups, so only reject reparse points on the
+    // root prefix while enforcing both HIDDEN and REPARSE_POINT inside `tail`.
     let mut expected = tokio::fs::canonicalize(home).await.ok()?;
-    for component in root
-        .strip_prefix(home)
-        .ok()?
+    let root_rel = root.strip_prefix(home).ok()?;
+    let root_depth = root_rel.components().count();
+    for (idx, component) in root_rel
         .iter()
         .chain(tail.iter().map(std::ffi::OsStr::new))
+        .enumerate()
     {
         expected.push(component);
         let metadata = tokio::fs::symlink_metadata(&expected).await.ok()?;
@@ -375,8 +379,9 @@ async fn checked_artifact(home: &Path, candidate: &Path) -> Option<PathBuf> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            // FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT
-            if metadata.file_attributes() & 0x402 != 0 {
+            // FILE_ATTRIBUTE_REPARSE_POINT (0x400) everywhere; FILE_ATTRIBUTE_HIDDEN (0x2) inside `tail`.
+            let forbidden_mask = if idx < root_depth { 0x400 } else { 0x402 };
+            if metadata.file_attributes() & forbidden_mask != 0 {
                 return None;
             }
         }
