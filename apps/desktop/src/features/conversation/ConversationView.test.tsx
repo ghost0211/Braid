@@ -2022,3 +2022,463 @@ describe("WP-96 single hibernated session notice", () => {
     ).toBeTruthy();
   });
 });
+
+describe("WP-98 in-conversation find bar", () => {
+  const FIND_TASK_ID = "task-find-wp98";
+
+  function findEvent(
+    seq: number,
+    event: TaskEvent,
+    taskId = FIND_TASK_ID,
+    turnId = "turn-1",
+  ): TaskEventEnvelope {
+    return { taskId, turnId, seq, ts: 1_700_000_000_000 + seq, event };
+  }
+
+  function findTask(id: string, title = "会话内查找"): Task {
+    return { ...sampleTask, id, title, status: "idle" };
+  }
+
+  function seedFindTask(events: TaskEventEnvelope[], task: Task) {
+    const folded = applySequentialEvents(
+      createTranscriptState(task.id),
+      events,
+    );
+    useTasksStore.setState((state) => ({
+      tasks: [
+        ...state.tasks.filter(({ id }) => id !== task.id),
+        { ...task, lastEventSeq: folded.lastSeq },
+      ],
+      ready: true,
+    }));
+    useTranscriptStore.setState((state) => ({
+      tasks: {
+        ...state.tasks,
+        [task.id]: { ...folded, loading: false, ready: true, error: null },
+      },
+    }));
+  }
+
+  function findEvents(taskId = FIND_TASK_ID): TaskEventEnvelope[] {
+    return [
+      findEvent(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-1",
+          content: [{ text: { text: "第一轮 Needle alpha 提示" } }],
+        },
+        taskId,
+      ),
+      findEvent(
+        2,
+        {
+          type: "reasoningDelta",
+          itemId: "r-1",
+          text: "thinking about needle beta",
+        },
+        taskId,
+      ),
+      findEvent(
+        3,
+        { type: "reasoningDone", itemId: "r-1", durationMs: 900 },
+        taskId,
+      ),
+      findEvent(
+        4,
+        {
+          type: "toolCallStarted",
+          itemId: "t-1",
+          kind: "execute",
+          title: "pnpm test",
+          input: { CommandLine: "pnpm test" },
+          locations: [],
+        },
+        taskId,
+      ),
+      findEvent(
+        5,
+        {
+          type: "toolCallUpdated",
+          itemId: "t-1",
+          status: "completed",
+          title: null,
+          output: {
+            terminal: { output: "needle gamma output", exitCode: 0 },
+          },
+          locations: null,
+        },
+        taskId,
+      ),
+      findEvent(
+        6,
+        {
+          type: "messageDelta",
+          itemId: "m-1",
+          text: "Agent reply with needle delta",
+        },
+        taskId,
+      ),
+      findEvent(7, { type: "messageDone", itemId: "m-1" }, taskId),
+    ];
+  }
+
+  function openFindBar(): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", {
+      key: "f",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    return event;
+  }
+
+  function findInput(): HTMLInputElement {
+    return within(screen.getByTestId("conversation-find-bar")).getByRole(
+      "textbox",
+    ) as HTMLInputElement;
+  }
+
+  function countText(): string | null {
+    return screen.getByTestId("conversation-find-count").textContent;
+  }
+
+  test("Ctrl+F opens the bar, focuses the input, and Esc closes it with cleared highlights", async () => {
+    seedFindTask(findEvents(), findTask(FIND_TASK_ID));
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={FIND_TASK_ID} />
+      </TooltipProvider>,
+    );
+
+    const shortcut = openFindBar();
+    expect(shortcut.defaultPrevented).toBe(true);
+    const input = findInput();
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+    // Plain-text surfaces render <mark> hits; Markdown bodies are painted
+    // through the CSS Custom Highlight API instead.
+    expect(
+      container.querySelectorAll("mark.conversation-find-mark").length,
+    ).toBe(1);
+    expect(
+      container.querySelector('mark.conversation-find-mark[data-active="true"]')
+        ?.textContent,
+    ).toBe("Needle");
+
+    // Re-pressing the shortcut focuses and re-selects the existing query.
+    input.blur();
+    openFindBar();
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("conversation-find-bar")).toBeNull();
+    expect(
+      container.querySelectorAll("mark.conversation-find-mark"),
+    ).toHaveLength(0);
+    expect(input.getAttribute("aria-label")).toBeTruthy();
+  });
+
+  test("Enter / Shift+Enter cycle matches, auto-expand folded steps, and wrap around", async () => {
+    seedFindTask(findEvents(), findTask(FIND_TASK_ID));
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView taskId={FIND_TASK_ID} />
+      </TooltipProvider>,
+    );
+    openFindBar();
+    const input = findInput();
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+
+    const activeRow = () =>
+      container
+        .querySelector('.conversation-row-content[data-find-active="true"]')
+        ?.closest(".conversation-row")
+        ?.getAttribute("data-index");
+
+    expect(activeRow()).toBe("0");
+    const groupToggle = () =>
+      container.querySelector(".conversation-activity-group-toggle");
+    expect(groupToggle()?.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(countText()).toBe("2 / 4"));
+    expect(activeRow()).toBe("1");
+    await waitFor(() =>
+      expect(groupToggle()?.getAttribute("aria-expanded")).toBe("true"),
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/thinking about needle beta/)).toBeTruthy(),
+    );
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+    expect(activeRow()).toBe("0");
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    await waitFor(() => expect(countText()).toBe("4 / 4"));
+    expect(activeRow()).toBe("2");
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+    expect(activeRow()).toBe("0");
+
+    // The step buttons mirror the keyboard behaviour.
+    fireEvent.click(
+      screen.getByRole("button", { name: /上一个匹配|Previous match/ }),
+    );
+    await waitFor(() => expect(countText()).toBe("4 / 4"));
+    fireEvent.click(
+      screen.getByRole("button", { name: /下一个匹配|Next match/ }),
+    );
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+  });
+
+  test("toggles case sensitivity and matches CJK / regex metacharacters safely", async () => {
+    seedFindTask(findEvents(), findTask(FIND_TASK_ID));
+    render(
+      <TooltipProvider>
+        <ConversationView taskId={FIND_TASK_ID} />
+      </TooltipProvider>,
+    );
+    openFindBar();
+    const input = findInput();
+
+    fireEvent.change(input, { target: { value: "Needle" } });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+
+    const caseToggle = screen.getByRole("button", {
+      name: /区分大小写|Match case/,
+    });
+    expect(caseToggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(caseToggle);
+    expect(caseToggle.getAttribute("aria-pressed")).toBe("true");
+    await waitFor(() => expect(countText()).toBe("1 / 1"));
+
+    fireEvent.change(input, { target: { value: ".*+?[]()" } });
+    await waitFor(() => expect(countText()).toBe("0 / 0"));
+
+    fireEvent.change(input, { target: { value: "第一轮" } });
+    await waitFor(() => expect(countText()).toBe("1 / 1"));
+
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() => expect(countText()).toBe("0 / 0"));
+  });
+
+  test("finds hits in unmounted virtual rows and jumps away from the bottom", async () => {
+    const taskId = "task-find-virtual";
+    const events: TaskEventEnvelope[] = [];
+    let seq = 1;
+    for (let turn = 1; turn <= 40; turn += 1) {
+      const turnId = `turn-${turn}`;
+      const ts = 1_700_000_000_000 + turn * 60_000;
+      events.push({
+        taskId,
+        turnId,
+        seq: seq++,
+        ts,
+        event: {
+          type: "turnStarted",
+          turnId,
+          content: [{ text: { text: `第 ${turn} 轮问题` } }],
+        },
+      });
+      events.push({
+        taskId,
+        turnId,
+        seq: seq++,
+        ts: ts + 1000,
+        event: {
+          type: "messageDelta",
+          itemId: `msg-${turn}`,
+          text: `第 ${turn} 轮回答 needle-${turn}`,
+        },
+      });
+      events.push({
+        taskId,
+        turnId,
+        seq: seq++,
+        ts: ts + 1500,
+        event: { type: "messageDone", itemId: `msg-${turn}` },
+      });
+      events.push({
+        taskId,
+        turnId,
+        seq: seq++,
+        ts: ts + 2000,
+        event: {
+          type: "turnCompleted",
+          turnId,
+          stopReason: "endTurn",
+          usage: null,
+          durationMs: 2000,
+        },
+      });
+    }
+    seedFindTask(events, findTask(taskId, "长会话查找"));
+
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll") ? 9_000 : 900;
+      },
+    );
+    // jsdom has no layout, so virtual rows would all measure 0px and never
+    // virtualize; give them a stable measured height.
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+      function (this: HTMLElement) {
+        return this.classList.contains("conversation-scroll") ? 900 : 48;
+      },
+    );
+    // jsdom has no `Element.scrollTo`, so the virtualizer's scroll requests
+    // would be silent no-ops; forward them to `scrollTop` for assertions.
+    Object.defineProperty(Element.prototype, "scrollTo", {
+      configurable: true,
+      writable: true,
+      value(this: HTMLElement, options?: ScrollToOptions) {
+        this.scrollTop = options?.top ?? 0;
+      },
+    });
+
+    try {
+      const { container } = render(
+        <TooltipProvider>
+          <ConversationView taskId={taskId} />
+        </TooltipProvider>,
+      );
+      const scroll = screen.getByTestId("conversation-scroll");
+      await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(1_000));
+
+      // 40 hits were indexed from the whole loaded transcript.
+      openFindBar();
+      const input = findInput();
+      fireEvent.change(input, { target: { value: "needle" } });
+      await waitFor(() => expect(countText()).toBe("1 / 40"));
+
+      const active = container.querySelector(
+        '.conversation-row-content[data-find-active="true"]',
+      );
+      expect(active).not.toBeNull();
+      expect(
+        active?.closest(".conversation-row")?.getAttribute("data-index"),
+      ).toBe("1");
+      // The first hit is far above the bottom: the jump leaves auto-follow.
+      await waitFor(() => expect(scroll.scrollTop).toBeLessThan(500));
+      expect(
+        screen.queryByRole("button", { name: /回到底部|Jump to bottom/ }),
+      ).not.toBeNull();
+
+      // Jumping to the previous hit wraps to the last agent reply.
+      fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+      await waitFor(() => expect(countText()).toBe("40 / 40"));
+      await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(3_000));
+      // jsdom never emits scroll events for programmatic offsets; notify the
+      // virtualizer like a real browser would so the target row mounts.
+      fireEvent.scroll(scroll);
+      await waitFor(() => {
+        const activeContent = container.querySelector(
+          '.conversation-row-content[data-find-active="true"]',
+        );
+        expect(activeContent?.textContent).toContain("needle-40");
+      });
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollTo");
+    }
+  });
+
+  test("resets find state when switching tasks instead of leaking matches", async () => {
+    const taskA = "task-find-switch-a";
+    const taskB = "task-find-switch-b";
+    seedFindTask(findEvents(taskA), findTask(taskA, "任务 A"));
+    seedFindTask(
+      [
+        findEvent(
+          1,
+          {
+            type: "turnStarted",
+            turnId: "turn-1",
+            content: [{ text: { text: "haystack only text" } }],
+          },
+          taskB,
+        ),
+        findEvent(
+          2,
+          { type: "messageDelta", itemId: "m-b", text: "another reply" },
+          taskB,
+        ),
+        findEvent(3, { type: "messageDone", itemId: "m-b" }, taskB),
+      ],
+      findTask(taskB, "任务 B"),
+    );
+
+    const { container, rerender } = render(
+      <TooltipProvider>
+        <ConversationView taskId={taskA} />
+      </TooltipProvider>,
+    );
+    openFindBar();
+    const input = findInput();
+    fireEvent.change(input, { target: { value: "needle" } });
+    await waitFor(() => expect(countText()).toBe("1 / 4"));
+    expect(
+      container.querySelectorAll("mark.conversation-find-mark").length,
+    ).toBeGreaterThan(0);
+
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={taskB} />
+      </TooltipProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId("conversation-find-bar")).toBeNull(),
+    );
+    expect(
+      container.querySelectorAll("mark.conversation-find-mark"),
+    ).toHaveLength(0);
+
+    openFindBar();
+    const nextInput = findInput();
+    expect(nextInput.value).toBe("");
+    fireEvent.change(nextInput, { target: { value: "needle" } });
+    await waitFor(() => expect(countText()).toBe("0 / 0"));
+    fireEvent.change(nextInput, { target: { value: "haystack" } });
+    await waitFor(() => expect(countText()).toBe("1 / 1"));
+  });
+
+  test("leaves Ctrl+F alone for compact views and open modal dialogs", () => {
+    seedFindTask(findEvents(), findTask(FIND_TASK_ID));
+    const { rerender } = render(
+      <TooltipProvider>
+        <ConversationView taskId={FIND_TASK_ID} compact />
+      </TooltipProvider>,
+    );
+    expect(openFindBar().defaultPrevented).toBe(false);
+    expect(screen.queryByTestId("conversation-find-bar")).toBeNull();
+
+    rerender(
+      <TooltipProvider>
+        <ConversationView taskId={FIND_TASK_ID} />
+      </TooltipProvider>,
+    );
+
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      expect(openFindBar().defaultPrevented).toBe(false);
+      expect(screen.queryByTestId("conversation-find-bar")).toBeNull();
+    } finally {
+      dialog.remove();
+    }
+
+    expect(openFindBar().defaultPrevented).toBe(true);
+    expect(screen.getByTestId("conversation-find-bar")).toBeTruthy();
+  });
+});
