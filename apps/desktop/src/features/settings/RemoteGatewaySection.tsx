@@ -1,6 +1,7 @@
 import type {
   GatewayBindMode,
   GatewayDevicePlatform,
+  LocalMcpStatus,
   RemoteGatewayConfig,
   RemoteGatewayDevice,
   RemoteGatewayPairingTicket,
@@ -132,6 +133,132 @@ function qrSvgToDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+function mcpSnippets(path: string) {
+  // Quote paths for PowerShell on Windows and POSIX shells elsewhere.
+  const windows = /^[a-z]:\\|^\\\\/i.test(path);
+  const command =
+    path === "braid"
+      ? path
+      : `'${path.replaceAll("'", windows ? "''" : "'\\''")}'`;
+  return {
+    claude: `claude mcp add braid -- ${command} mcp`,
+    codex: `codex mcp add braid -- ${command} mcp`,
+    json: JSON.stringify(
+      { mcpServers: { braid: { command: path, args: ["mcp"] } } },
+      null,
+      2,
+    ),
+  };
+}
+
+function LocalMcpCard({
+  status,
+  onChange,
+  disabled,
+}: {
+  status: LocalMcpStatus | null;
+  onChange: (status: LocalMcpStatus) => void;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const snippets = mcpSnippets(status?.cliPath ?? "braid");
+
+  const update = async (enabled?: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (enabled === undefined) {
+        onChange(await api.gatewayLocalMcpRotateToken());
+        toast(t("settings.remote.mcpRotated"));
+      } else {
+        onChange(await api.gatewayLocalMcpSetEnabled(enabled));
+      }
+    } catch (error) {
+      reportError(error);
+      // A failed write may still have revoked the in-memory credential.
+      await api.gatewayLocalMcpStatus().then(onChange, reportError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (text: string) => {
+    if (await copyTextToClipboard(text)) toast(t("settings.remote.mcpCopied"));
+    else toast(t("common.copyFailed"), "error");
+  };
+
+  return (
+    <div className="provider-card remote-status-card">
+      <div className="provider-card-header">
+        <div className="provider-card-identity">
+          <span
+            className="remote-status-pill"
+            data-running={Boolean(status?.running)}
+            aria-live="polite"
+          >
+            <span className="remote-status-dot" aria-hidden="true" />
+            {busy
+              ? t("settings.remote.statusStarting")
+              : status?.running
+                ? t("settings.remote.mcpListening")
+                : t("settings.remote.mcpStopped")}
+          </span>
+          <label className="provider-card-name" htmlFor="setting-local-mcp">
+            {t("settings.remote.mcpTitle")}
+          </label>
+        </div>
+        <Switch
+          id="setting-local-mcp"
+          aria-label={t("settings.remote.mcpTitle")}
+          checked={status?.enabled ?? false}
+          disabled={disabled || busy || !status}
+          onCheckedChange={(checked) => void update(checked)}
+        />
+      </div>
+      <p className="settings-row-desc remote-status-desc">
+        {t("settings.remote.mcpDesc")}
+      </p>
+      {status?.enabled && (
+        <>
+          <div className="settings-inline-actions">
+            {status.baseUrl && <code>{status.baseUrl}</code>}
+            <Button
+              variant="ghost"
+              disabled={disabled || busy || !status.running}
+              onClick={() => void update()}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              {t("settings.remote.mcpRotate")}
+            </Button>
+          </div>
+          <div className="remote-mcp-config">
+            <span className="settings-row-label">
+              {t("settings.remote.mcpConnect")}
+            </span>
+            <code>{status.cliPath} mcp</code>
+            <span className="settings-row-desc">
+              {t("settings.remote.mcpHint")}
+            </span>
+            <div className="settings-inline-actions">
+              {(["claude", "codex", "json"] as const).map((target) => (
+                <Button
+                  key={target}
+                  disabled={busy || !status.running}
+                  onClick={() => void copy(snippets[target])}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  {t(`settings.remote.mcpCopy.${target}`)}
+                </Button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Remote gateway configuration, live status, QR pairing modal, and paired device management. */
 export function RemoteGatewaySection() {
   const { locale, t } = useI18n();
@@ -139,6 +266,7 @@ export function RemoteGatewaySection() {
   const saveSettings = useSettingsStore((state) => state.save);
   const openSettings = useUiStore((state) => state.openSettings);
 
+  const [localMcp, setLocalMcp] = useState<LocalMcpStatus | null>(null);
   const [status, setStatus] = useState<RemoteGatewayStatus | null>(null);
   const [config, setConfig] = useState<RemoteGatewayConfig>(
     DEFAULT_GATEWAY_CONFIG,
@@ -187,11 +315,14 @@ export function RemoteGatewaySection() {
   const loadAll = useCallback(
     async (options?: { syncDraft?: boolean }) => {
       try {
-        const [nextStatus, nextConfig, nextDevices] = await Promise.all([
-          api.gatewayStatus(),
-          api.gatewayConfigGet(),
-          api.gatewayDeviceList(),
-        ]);
+        const [nextStatus, nextConfig, nextDevices, nextLocal] =
+          await Promise.all([
+            api.gatewayStatus(),
+            api.gatewayConfigGet(),
+            api.gatewayDeviceList(),
+            api.gatewayLocalMcpStatus(),
+          ]);
+        setLocalMcp(nextLocal);
         setStatus(nextStatus);
         setConfig(nextConfig);
         setDevices(nextDevices);
@@ -283,7 +414,11 @@ export function RemoteGatewaySection() {
       const nextStatus = await api.gatewayConfigSet(nextConfig);
       setConfig(nextConfig);
       setStatus(nextStatus);
-      const nextDevices = await api.gatewayDeviceList();
+      const [nextDevices, nextLocal] = await Promise.all([
+        api.gatewayDeviceList(),
+        api.gatewayLocalMcpStatus(),
+      ]);
+      setLocalMcp(nextLocal);
       setDevices(nextDevices);
       toast(
         checked
@@ -352,7 +487,11 @@ export function RemoteGatewaySection() {
       setConfig(nextConfig);
       setStatus(nextStatus);
       syncDraftFromConfig(nextConfig);
-      const nextDevices = await api.gatewayDeviceList();
+      const [nextDevices, nextLocal] = await Promise.all([
+        api.gatewayDeviceList(),
+        api.gatewayLocalMcpStatus(),
+      ]);
+      setLocalMcp(nextLocal);
       setDevices(nextDevices);
       toast(t("settings.remote.savedToast"));
     } catch (error) {
@@ -653,6 +792,12 @@ export function RemoteGatewaySection() {
           </div>
         )}
       </div>
+
+      <LocalMcpCard
+        status={localMcp}
+        onChange={setLocalMcp}
+        disabled={loading || toggling || savingConfig || refreshing}
+      />
 
       {/* Network & port settings */}
       <div className="settings-group">

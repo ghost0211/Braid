@@ -303,6 +303,11 @@ export const settingsSearchSynonyms = {
     "host",
   ],
   entryRemoteGateway: [
+    "mcp",
+    "cli",
+    "本机编排",
+    "本机令牌",
+    "orchestration",
     "远控",
     "远控网关",
     "网关",

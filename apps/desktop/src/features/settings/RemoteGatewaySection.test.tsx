@@ -448,3 +448,63 @@ test("lists paired devices with online/offline/revoked status and supports revok
   await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(null));
   await waitFor(() => expect(screen.queryByText("iPad Pro")).toBeNull());
 });
+
+test("local MCP toggles independently, rotates and copies only executable arguments", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  const cliPath = "C:\\工作 目录\\Braid\\braid.exe";
+  const off = { enabled: false, running: false, baseUrl: null, cliPath };
+  const on = {
+    ...off,
+    enabled: true,
+    running: true,
+    baseUrl: "http://127.0.0.1:18220",
+  };
+  vi.spyOn(api, "gatewayLocalMcpStatus").mockResolvedValue(off);
+  const toggleMcp = vi
+    .spyOn(api, "gatewayLocalMcpSetEnabled")
+    .mockImplementation(async (enabled) => (enabled ? on : off));
+  const rotate = vi
+    .spyOn(api, "gatewayLocalMcpRotateToken")
+    .mockResolvedValue(on);
+  const remote = vi.spyOn(api, "gatewayConfigSet");
+  renderRemoteSection();
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", {
+    name: "本机 MCP 与 CLI 编排",
+  });
+  await waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(await screen.findByText(on.baseUrl)).toBeTruthy();
+  expect(toggleMcp).toHaveBeenCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "轮换本机令牌" }));
+  await screen.findByText(/旧令牌已失效/);
+  expect(rotate).toHaveBeenCalledOnce();
+  for (const name of [
+    "复制 Claude Code 命令",
+    "复制 Codex 命令",
+    "复制 Antigravity / 通用 JSON",
+  ]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+  }
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+  expect(writeText.mock.calls[0][0]).toBe(
+    `claude mcp add braid -- '${cliPath}' mcp`,
+  );
+  expect(writeText.mock.calls[1][0]).toBe(
+    `codex mcp add braid -- '${cliPath}' mcp`,
+  );
+  expect(JSON.parse(writeText.mock.calls[2][0])).toEqual({
+    mcpServers: { braid: { command: cliPath, args: ["mcp"] } },
+  });
+  for (const [text] of writeText.mock.calls) {
+    expect(text).not.toMatch(/token|brd_local_|127\.0\.0\.1/i);
+  }
+  fireEvent.click(toggle);
+  await waitFor(() => expect(screen.queryByText(on.baseUrl)).toBeNull());
+  expect(toggleMcp).toHaveBeenLastCalledWith(false);
+  expect(remote).not.toHaveBeenCalled();
+});
