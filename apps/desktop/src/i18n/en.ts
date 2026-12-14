@@ -1027,6 +1027,7 @@ export const en: Record<MessageKey, string> = {
   "sidebar.workspace.remove": "Remove Project",
   "sidebar.workspace.moreActions": "More actions for {name}",
   "sidebar.workspace.newTaskIn": "New task in {name}",
+  "sidebar.workspace.activeSchedulesHint": "{count} active scheduled task(s)",
   "sidebar.workspace.editTitle": "Edit Project",
   "sidebar.workspace.editDesc":
     "Customize project name and per-project defaults for Agent, model, effort, approval policy, and Worktree (unspecified options follow global defaults).",

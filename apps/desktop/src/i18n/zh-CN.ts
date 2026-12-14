@@ -976,6 +976,7 @@ export const zhCN = {
   "sidebar.workspace.remove": "移除项目",
   "sidebar.workspace.moreActions": "{name} 更多操作",
   "sidebar.workspace.newTaskIn": "在 {name} 新建任务",
+  "sidebar.workspace.activeSchedulesHint": "含 {count} 个启用中的定时任务",
   "sidebar.workspace.editTitle": "编辑项目",
   "sidebar.workspace.editDesc":
     "修改项目名称与新建会话时的默认 Agent、模型、思考档位、审批策略及 Worktree 偏好（未指定项自动跟随全局默认）。",

@@ -6,7 +6,6 @@ import {
   ChevronRight,
   ChevronUp,
   Folder,
-  FolderOpen,
   ListFilter,
   Plus,
   Search,
@@ -45,10 +44,12 @@ import {
   saveLayoutPrefs,
 } from "../../stores/layout-prefs";
 import { useProvidersStore } from "../../stores/providers";
+import { useSchedulesStore } from "../../stores/schedules";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { ProjectFolderIcon } from "./FolderIcons";
 import {
   type BulkMenuAction,
   hasSelectionModifier,
@@ -198,6 +199,7 @@ export function Sidebar() {
     moved: boolean;
   } | null>(null);
   const hosts = useSshHostsStore((state) => state.hosts);
+  const schedules = useSchedulesStore((state) => state.schedules);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
   const pendingCount = useApprovalsStore((state) => state.pending.length);
@@ -214,6 +216,18 @@ export function Sidebar() {
     setPaletteOpen,
     openCreateScheduleDialog,
   } = useUiStore();
+
+  const enabledScheduleCountByWorkspace = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const schedule of schedules) {
+      if (!schedule.enabled || !schedule.workspaceId) continue;
+      counts.set(
+        schedule.workspaceId,
+        (counts.get(schedule.workspaceId) ?? 0) + 1,
+      );
+    }
+    return counts;
+  }, [schedules]);
 
   const groups = useMemo(
     () => groupTasks(tasks, workspaces, sidebarFilters, locale),
@@ -661,7 +675,9 @@ export function Sidebar() {
           const sshHostId = group.workspace?.sshHostId;
           const hostName =
             hosts.find(({ id }) => id === sshHostId)?.name ?? sshHostId;
-          const FolderIcon = expanded ? FolderOpen : Folder;
+          const activeScheduleCount = group.workspace
+            ? (enabledScheduleCountByWorkspace.get(group.workspace.id) ?? 0)
+            : 0;
           return (
             <section
               key={group.id}
@@ -673,6 +689,7 @@ export function Sidebar() {
                   workspace={group.workspace}
                   expanded={expanded}
                   hostName={hostName ?? undefined}
+                  activeScheduleCount={activeScheduleCount}
                   bulkActions={bulkActionsFor("workspace", group.id)}
                   onToggle={(event) =>
                     activateRow("workspace", group.id, event, () =>
@@ -692,7 +709,7 @@ export function Sidebar() {
                       toggleGroup(group.id);
                     }}
                   >
-                    <FolderIcon size={14} aria-hidden="true" />
+                    <ProjectFolderIcon expanded={expanded} size={14} />
                     <span className="sidebar-project-name">{group.label}</span>
                   </button>
                 </div>
