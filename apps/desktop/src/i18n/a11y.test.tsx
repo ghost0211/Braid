@@ -12,6 +12,7 @@ import { AppShell } from "../app/AppShell";
 import { StatusIcon, ToastViewport, TooltipProvider } from "../components/ui";
 import { BoardView } from "../features/board/BoardView";
 import { CompareSidebar, CompareView } from "../features/compare";
+import { PreviewPanel, resetPreviewMemory } from "../features/preview";
 import { SettingsNav, SettingsView } from "../features/settings";
 import { TaskRow } from "../features/sidebar/TaskRow";
 import { createSeedState } from "../lib/ipc/mock/seed";
@@ -209,6 +210,7 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
     ).toBeTruthy();
     expect(screen.getByRole("tab", { name: "变更" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "产物" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "预览" })).toBeTruthy();
     assertAllIconButtonsAccessible(container);
 
     // Navigate to Settings -> General and switch language to English via the interactive Select.
@@ -245,8 +247,50 @@ describe("Rendered accessibility and live zh-CN / en switching", () => {
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "Changes" })).toBeTruthy();
       expect(screen.getByRole("tab", { name: "Artifacts" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Preview" })).toBeTruthy();
     });
     assertAllIconButtonsAccessible(container);
+  });
+
+  test("PreviewPanel renders accessible controls in both zh-CN and en across empty and external preview states", async () => {
+    resetPreviewMemory(true);
+    const previewRender = render(
+      <TooltipProvider>
+        <PreviewPanel />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByRole("region", { name: "内置浏览器预览" })).toBeTruthy();
+    const addressInput = screen.getByRole("textbox", { name: "预览地址栏" });
+    assertAllIconButtonsAccessible(previewRender.container);
+
+    // Load an external HTTPS URL to expose the anti-embedding notice and dismiss button too.
+    fireEvent.change(addressInput, {
+      target: { value: "https://example.com" },
+    });
+    fireEvent.submit(addressInput.closest("form") as HTMLFormElement);
+    expect(screen.getByRole("status")).toBeTruthy();
+    assertAllIconButtonsAccessible(previewRender.container);
+
+    // Switch live to English and verify all accessible labels update.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      screen.getByRole("region", { name: "Embedded browser preview" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("textbox", { name: "Preview address bar" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("group", { name: "Preview viewport presets" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Open in external browser" }),
+    ).toBeTruthy();
+    assertAllIconButtonsAccessible(previewRender.container);
+    previewRender.unmount();
+    resetPreviewMemory(true);
   });
 
   test("Settings, Board, and Compare views render cleanly in English with accessible icon buttons and non-color statuses", async () => {

@@ -62,9 +62,14 @@ export type RightTab =
   | "artifacts"
   | "plan"
   | "files"
+  | "preview"
   | "terminal"
   | "info";
-export type RightPanelPayload = { path?: string; turnId?: string };
+export type RightPanelPayload = {
+  path?: string;
+  turnId?: string;
+  url?: string;
+};
 export type SettingsSection =
   | "general"
   | "appearance"

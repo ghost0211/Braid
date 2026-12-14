@@ -24,6 +24,7 @@ import {
   Skeleton,
   Tabs,
   Tooltip,
+  toast,
 } from "../components/ui";
 import { ApprovalInbox, usePendingInboxCount } from "../features/approvals";
 import { isTaskRunning } from "../features/board/task-status";
@@ -37,7 +38,7 @@ import { Sidebar } from "../features/sidebar";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
-import { useT, zhCN } from "../i18n";
+import { t as translate, useT, zhCN } from "../i18n";
 import { commandSearchSynonyms } from "../i18n/search-keywords";
 import { useApprovalsStore } from "../stores/approvals";
 import { useCompareStore } from "../stores/compare";
@@ -133,6 +134,11 @@ const TerminalPanel = lazy(() =>
     default: m.TerminalPanel,
   })),
 );
+const PreviewPanel = lazy(() =>
+  import("../features/preview/PreviewPanel").then((m) => ({
+    default: m.PreviewPanel,
+  })),
+);
 const UsageDashboardView = lazy(() =>
   import("../features/usage/UsageDashboardView").then((m) => ({
     default: m.UsageDashboardView,
@@ -157,6 +163,7 @@ const rightContent = {
   artifacts: ArtifactsPanel,
   plan: PlanPanel,
   files: FilesPanel,
+  preview: PreviewPanel,
   terminal: TerminalPanel,
   info: InfoPanel,
 };
@@ -282,7 +289,35 @@ function AppIconRail({
       keywords: commandSearchSynonyms.usageOpen,
       run: () => useUiStore.getState().openUsage(),
     });
+    const unregisterPreviewOpen = registerCommand({
+      id: "preview.open",
+      title: zhCN["preview.command.open"],
+      titleKey: "preview.command.open",
+      keywords: commandSearchSynonyms.previewOpen,
+      run: () => {
+        const ui = useUiStore.getState();
+        const { tasks } = useTasksStore.getState();
+        const current = ui.selectedTaskId
+          ? tasks.find((item) => item.id === ui.selectedTaskId)
+          : undefined;
+        if (!current || isScratchWorkspace(current.workspaceId)) {
+          const fallbackTask = tasks.find(
+            (item) => !item.archived && !isScratchWorkspace(item.workspaceId),
+          );
+          if (fallbackTask) {
+            ui.selectTask(fallbackTask.id);
+          } else {
+            toast(translate("preview.command.noTask"), "info");
+            return;
+          }
+        } else if (ui.view !== "main") {
+          ui.setView("main");
+        }
+        useUiStore.getState().openRightPanel("preview");
+      },
+    });
     return () => {
+      unregisterPreviewOpen();
       unregisterUsageOpen();
       unregisterCompareNew();
       unregisterCompareOpen();

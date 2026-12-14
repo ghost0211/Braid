@@ -150,6 +150,7 @@ export const zhCN = {
   "rightPanel.tab.artifacts": "产物",
   "rightPanel.tab.plan": "计划",
   "rightPanel.tab.files": "文件",
+  "rightPanel.tab.preview": "预览",
   "rightPanel.tab.terminal": "终端",
   "rightPanel.tab.info": "信息",
 
@@ -2491,4 +2492,51 @@ export const zhCN = {
   "settings.providers.enableHostNow": "立即启用主机",
   "settings.providers.dismissResult": "关闭连接测试结果",
   "settings.providers.sshDetectedNone": "未检测到内置 Agent",
+
+  // WP-101: Embedded browser preview panel
+  "preview.command.open": "打开浏览器预览",
+  "preview.command.noTask": "请先选择一个项目任务后再打开浏览器预览",
+  "preview.panelAria": "内置浏览器预览",
+  "preview.nav.aria": "预览导航控制",
+  "preview.nav.back": "后退",
+  "preview.nav.forward": "前进",
+  "preview.nav.refresh": "刷新页面",
+  "preview.nav.copyUrl": "复制当前地址",
+  "preview.nav.openExternal": "在外部浏览器打开",
+  "preview.nav.copied": "已复制预览地址",
+  "preview.nav.openExternalFailed": "无法在外部浏览器打开：{error}",
+  "preview.address.aria": "预览地址栏",
+  "preview.address.placeholder": "输入地址，例如 localhost:3000 或 https://…",
+  "preview.address.go": "前往",
+  "preview.viewport.groupAria": "预览视口预设",
+  "preview.viewport.auto": "自适应视口 (100%)",
+  "preview.viewport.desktop": "桌面视口 (1280px)",
+  "preview.viewport.tablet": "平板视口 (768px)",
+  "preview.viewport.mobile": "手机视口 (390px)",
+  "preview.viewport.rulerAuto": "自适应 · 100%",
+  "preview.viewport.rulerFixed": "{width}px",
+  "preview.viewport.rulerScaled": "{width}px · {percent}%",
+  "preview.detected.aria": "本任务检测到的本地服务",
+  "preview.detected.label": "本地服务",
+  "preview.detected.chipTitle": "预览 {url}",
+  "preview.error.empty": "请输入要预览的网址。",
+  "preview.error.blockedProtocol":
+    "已阻止不安全的协议 {protocol}，仅允许 http:// 与 https:// 地址。",
+  "preview.error.invalidUrl":
+    "网址格式无效，请输入如 localhost:3000 或 https://example.com 的地址。",
+  "preview.embedNotice.text":
+    "部分外部站点因 X-Frame-Options 或 CSP 策略禁止内嵌，若页面空白请在外部浏览器打开。",
+  "preview.embedNotice.open": "外部打开",
+  "preview.embedNotice.dismiss": "关闭内嵌提示",
+  "preview.loadError.title": "页面未能加载",
+  "preview.loadError.desc":
+    "目标服务可能尚未启动，或该站点禁止在 iframe 中嵌入预览。",
+  "preview.loading": "正在加载预览…",
+  "preview.iframeTitle": "网页预览：{url}",
+  "preview.empty.title": "内置浏览器预览",
+  "preview.empty.desc":
+    "在上方输入本地开发地址（如 localhost:3000）或公网 HTTPS 链接，实时检查桌面、平板与手机布局。",
+  "preview.empty.detectedHeading": "从当前任务检测到以下本地服务",
+  "preview.empty.noDetectedHint":
+    "当 Agent 在任务中启动本地服务并输出 localhost / 127.0.0.1 地址后，快捷入口会自动出现在这里。",
 } as const;

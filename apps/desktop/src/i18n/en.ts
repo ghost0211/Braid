@@ -153,6 +153,7 @@ export const en: Record<MessageKey, string> = {
   "rightPanel.tab.artifacts": "Artifacts",
   "rightPanel.tab.plan": "Plan",
   "rightPanel.tab.files": "Files",
+  "rightPanel.tab.preview": "Preview",
   "rightPanel.tab.terminal": "Terminal",
   "rightPanel.tab.info": "Info",
 
@@ -2610,4 +2611,53 @@ export const en: Record<MessageKey, string> = {
   "settings.providers.enableHostNow": "Enable Host",
   "settings.providers.dismissResult": "Dismiss connection test result",
   "settings.providers.sshDetectedNone": "No built-in Agents detected",
+
+  // WP-101: Embedded browser preview panel
+  "preview.command.open": "Open Browser Preview",
+  "preview.command.noTask":
+    "Select a workspace task before opening Browser Preview",
+  "preview.panelAria": "Embedded browser preview",
+  "preview.nav.aria": "Preview navigation controls",
+  "preview.nav.back": "Back",
+  "preview.nav.forward": "Forward",
+  "preview.nav.refresh": "Refresh page",
+  "preview.nav.copyUrl": "Copy current URL",
+  "preview.nav.openExternal": "Open in external browser",
+  "preview.nav.copied": "Preview URL copied",
+  "preview.nav.openExternalFailed":
+    "Could not open in external browser: {error}",
+  "preview.address.aria": "Preview address bar",
+  "preview.address.placeholder": "Enter URL, e.g. localhost:3000 or https://…",
+  "preview.address.go": "Go",
+  "preview.viewport.groupAria": "Preview viewport presets",
+  "preview.viewport.auto": "Auto viewport (100%)",
+  "preview.viewport.desktop": "Desktop viewport (1280px)",
+  "preview.viewport.tablet": "Tablet viewport (768px)",
+  "preview.viewport.mobile": "Mobile viewport (390px)",
+  "preview.viewport.rulerAuto": "Auto · 100%",
+  "preview.viewport.rulerFixed": "{width}px",
+  "preview.viewport.rulerScaled": "{width}px · {percent}%",
+  "preview.detected.aria": "Detected local servers in this task",
+  "preview.detected.label": "Local",
+  "preview.detected.chipTitle": "Preview {url}",
+  "preview.error.empty": "Enter a URL to preview.",
+  "preview.error.blockedProtocol":
+    "Blocked unsafe protocol {protocol}. Only http:// and https:// URLs are allowed.",
+  "preview.error.invalidUrl":
+    "Invalid URL format. Try localhost:3000 or https://example.com.",
+  "preview.embedNotice.text":
+    "Some external sites block embedding via X-Frame-Options or CSP. Open externally if the preview stays blank.",
+  "preview.embedNotice.open": "Open externally",
+  "preview.embedNotice.dismiss": "Dismiss embedding notice",
+  "preview.loadError.title": "Page could not be loaded",
+  "preview.loadError.desc":
+    "The target server may not be running yet, or the site blocks iframe embedding.",
+  "preview.loading": "Loading preview…",
+  "preview.iframeTitle": "Web preview: {url}",
+  "preview.empty.title": "Browser Preview",
+  "preview.empty.desc":
+    "Enter a local dev server URL (such as localhost:3000) or an HTTPS link above to inspect desktop, tablet, and mobile layouts.",
+  "preview.empty.detectedHeading": "Local servers detected in this task",
+  "preview.empty.noDetectedHint":
+    "When an agent starts a dev server and logs a localhost or 127.0.0.1 URL, quick-open chips will appear here automatically.",
 };

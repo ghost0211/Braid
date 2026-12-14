@@ -11,6 +11,7 @@ import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { addWorkspace } from "./app/actions";
+import { resetPreviewMemory } from "./features/preview";
 import { useUpdaterStore } from "./features/updater";
 import { api } from "./lib/ipc";
 import { useApprovalsStore } from "./stores/approvals";
@@ -34,6 +35,7 @@ afterEach(() => {
   });
   useUiStore.getState().resetNavigationHistory();
   cleanup();
+  resetPreviewMemory(true);
   localStorage.clear();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
@@ -73,7 +75,23 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
   expect(
     screen.getByRole("tab", { name: "变更" }).getAttribute("aria-selected"),
   ).toBe("true");
+  expect(screen.getByRole("tab", { name: "预览" })).not.toBeNull();
   expect(screen.getByRole("tab", { name: "终端" })).not.toBeNull();
+
+  act(() =>
+    useUiStore
+      .getState()
+      .openRightPanel("preview", { url: "http://localhost:5173" }),
+  );
+  await waitFor(
+    () =>
+      expect(
+        screen
+          .getByTitle("网页预览：http://localhost:5173/")
+          .getAttribute("src"),
+      ).toBe("http://localhost:5173/"),
+    { timeout: 5000 },
+  );
 
   act(() =>
     useUiStore
