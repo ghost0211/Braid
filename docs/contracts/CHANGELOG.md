@@ -345,3 +345,21 @@
 为本机编排提供独立启停、轮换与接入配置，新增 `LocalMcpStatus`（enabled、running、baseUrl、cliPath），不返回凭据或哈希。
 新增 IPC `gateway_local_mcp_status()`、`gateway_local_mcp_set_enabled(enabled: bool)`、`gateway_local_mcp_rotate_token()`，均返回上述状态。
 影响 WP-99 的桌面设置、mock、协议生成物与嵌入式网关。既有移动端接口和 SQLite 结构保持不变。
+
+## v1.31 · 2026-12-14 · WP-103 语音输入（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/voice.rs`，为桌面端输入框与新建会话页提供语音录音转文字能力，零 SQLite 迁移、零新增第三方依赖，不修改 `Settings` 或任何既有类型与命令语义。
+
+- **动机**：支持在 `Composer` 与 `NewTaskView` 通过麦克风录音（16 kHz 单声道 WAV）并经 Rust 后端双引擎（OpenAI 兼容 `/v1/audio/transcriptions` 接口或可选本机离线 `whisper-cli`）完成语音转录；API Key 仅在运行时从指定环境变量读取，绝不落盘或回显。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `VoiceEngine`（`"openaiApi" | "whisperCli"`，默认 `"openaiApi"`）
+  - `VoiceConfig { enabled, engine, apiBaseUrl, apiModel, apiKeyEnv, language?, whisperCliPath?, whisperModelPath? }`（持久化于 SQLite `settings` 表独立 key `"voice_config"`）
+  - `VoiceProbeResult { ready, engine, summary, resolvedExecutable?, apiKeyEnvSet, modelExists, detail? }`
+  - `VoiceTranscribeInput { audioWavBase64, language?, prompt? }`
+  - `VoiceTranscribeResult { text, engine, durationMs, language? }`
+- **新增 IPC Commands**：
+  - `voice_config_get() -> VoiceConfig`（TS：`voiceConfigGet`）
+  - `voice_config_set(config: VoiceConfig) -> VoiceConfig`（TS：`voiceConfigSet`）
+  - `voice_probe(config?: VoiceConfig | null) -> VoiceProbeResult`（TS：`voiceProbe`）
+  - `voice_transcribe(input: VoiceTranscribeInput) -> VoiceTranscribeResult`（TS：`voiceTranscribe`）
+- **影响的工作包**：WP-103、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`、`features/{composer,settings}` 及 i18n。均为向后兼容追加。

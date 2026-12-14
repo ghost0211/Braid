@@ -187,6 +187,11 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::UsageCycleStatus,
         braid_protocol::UsageCycleRecord,
         braid_protocol::UsageCycleTokenEstimateQuery,
+        braid_protocol::VoiceEngine,
+        braid_protocol::VoiceConfig,
+        braid_protocol::VoiceProbeResult,
+        braid_protocol::VoiceTranscribeInput,
+        braid_protocol::VoiceTranscribeResult,
     );
 
     let mut index = String::from(GENERATED_HEADER);
