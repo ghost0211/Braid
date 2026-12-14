@@ -1974,6 +1974,23 @@ async fn braid_cli_orchestrates_mock_and_rejects_invalid_arguments() {
         id
     );
     assert_eq!(cli_json(&dir, &["status", id]).await["pendingQuestions"], 0);
+    // Freeze the status to test zero-timeout deterministically, without racing a fast mock.
+    for status in [TaskStatus::Running, TaskStatus::Idle] {
+        core.store()
+            .tasks()
+            .update_runtime(
+                id,
+                braid_store::TaskRuntimePatch {
+                    status: Some(status.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let snapshot = cli_json(&dir, &["wait", id, "--timeout", "0"]).await;
+        assert_eq!(snapshot["timedOut"], status == TaskStatus::Running);
+        assert_eq!(snapshot["id"], id);
+    }
     assert!(cli_json(&dir, &["diff", id]).await.is_array());
     assert!(cli_json(&dir, &["prompt", id, "/mock permission"]).await["turnId"].is_string());
     assert_eq!(cli_json(&dir, &["wait", id]).await["pendingApprovals"], 1);
@@ -2033,6 +2050,11 @@ async fn braid_stdio_all_nine_tools_and_clean_json_rpc() {
             serde_json::from_str::<Value>(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         }};
     }
+    input.write_all(b"{bad json}\n").await.unwrap();
+    let parse_error: Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(parse_error["error"]["code"], -32700);
+    assert!(parse_error["id"].is_null());
     let init = rpc!("initialize", json!({"protocolVersion":"2025-06-18"}));
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
     input

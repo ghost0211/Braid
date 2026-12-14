@@ -141,7 +141,12 @@ impl RemoteGateway {
         let (addr, listener) = match remote {
             Some(addr) if addr.ip().is_loopback() => (addr, None),
             Some(addr) if addr.ip().is_unspecified() => {
-                (SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port())), None)
+                let ip = if addr.is_ipv6() {
+                    IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                };
+                (SocketAddr::new(ip, addr.port()), None)
             }
             _ => {
                 let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, remote.map_or(0, |a| a.port())));
@@ -372,13 +377,16 @@ impl RemoteGateway {
     /// Gracefully stops the HTTP/WS listener and closes active WebSocket streams.
     pub async fn stop(&self) -> Result<(), GatewayError> {
         let _guard = self.lifecycle_lock.lock().await;
-        if self
+        let shared = self
             .local
             .lock()
             .as_ref()
-            .is_some_and(|endpoint| endpoint.listener.is_none())
-        {
-            self.attach_local(None).await?;
+            .is_some_and(|endpoint| endpoint.listener.is_none());
+        if shared && let Err(err) = self.attach_local(None).await {
+            // Failure to rebind local MCP must never keep remote access open.
+            self.local.lock().take();
+            let _ = self.auth.clear_local();
+            warn!(error = %err, "Local MCP stopped when remote gateway closed");
         }
         let running = self.running.lock().take();
         let Some(running) = running else {

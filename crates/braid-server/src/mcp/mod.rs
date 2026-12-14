@@ -103,10 +103,11 @@ async fn dispatch(request: Value) -> Option<Value> {
     }
     let result = match request["method"].as_str()? {
         "initialize" => {
-            let version = match params["protocolVersion"].as_str() {
-                Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")) => v,
-                _ => "2025-11-25",
-            };
+            const SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+            let version = params["protocolVersion"]
+                .as_str()
+                .filter(|version| SUPPORTED.contains(version))
+                .unwrap_or(SUPPORTED[0]);
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"braid","version":crate::SERVER_VERSION}})
         }

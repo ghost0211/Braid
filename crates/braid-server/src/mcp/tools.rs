@@ -214,13 +214,18 @@ fn pending(items: &Value, id: &str) -> usize {
 async fn snapshot(route: &str, id: &str, wait: Option<Duration>) -> Result<Value> {
     let start = Instant::now();
     loop {
-        let (mut task, approvals, questions) = tokio::try_join!(
-            get(route),
-            get("approvals/pending"),
-            get("questions/pending")
-        )?;
+        // Core enqueues before publishing awaitingApproval. Read status first
+        // so an earlier queue snapshot cannot hide the new approval/question.
+        let mut task = get(route).await?;
+        let (approvals, questions) =
+            tokio::try_join!(get("approvals/pending"), get("questions/pending"))?;
         let approvals = pending(&approvals, id);
         let questions = pending(&questions, id);
+        if (approvals > 0 || questions > 0)
+            && matches!(task["status"].as_str(), Some("running" | "starting"))
+        {
+            task = get(route).await?;
+        }
         let busy = matches!(task["status"].as_str(), Some("running" | "starting"))
             && approvals == 0
             && questions == 0;
