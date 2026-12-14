@@ -6,7 +6,12 @@ import {
   SquareTerminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
 import { EmptyState, IconButton } from "../../components/ui";
 import { useT, zhCN } from "../../i18n";
 import { useSelectedTask } from "../../stores/ui";
@@ -56,6 +61,7 @@ export function TerminalPanel() {
   const selectTab = useTerminalStore((state) => state.selectTab);
   const closeTab = useTerminalStore((state) => state.closeTab);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const activeId = entry?.activeId ?? null;
   const setHost = useCallback((node: HTMLDivElement | null) => {
     hostRef.current?.removeEventListener("keydown", stopGlobalShortcuts);
@@ -147,6 +153,33 @@ export function TerminalPanel() {
     );
   }
 
+  const currentTaskId = taskId;
+  const panelId = `terminal-tabpanel-${currentTaskId}`;
+  const tabs = entry.tabs;
+
+  function handleTabKeyDown(
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) {
+    if (tabs.length === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % tabs.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = tabs.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = tabs[nextIndex];
+    if (!nextTab) return;
+    selectTab(currentTaskId, nextTab.id);
+    tabRefs.current[nextTab.id]?.focus();
+  }
+
   return (
     <section className="terminal-panel" aria-label={t("terminal.panelAria")}>
       <div className="terminal-toolbar">
@@ -155,14 +188,20 @@ export function TerminalPanel() {
           role="tablist"
           aria-label={t("terminal.tabsAria")}
         >
-          {entry.tabs.map((tab) => {
+          {tabs.map((tab, index) => {
             const active = tab.id === activeId;
             return (
               <button
                 key={tab.id}
+                ref={(node) => {
+                  tabRefs.current[tab.id] = node;
+                }}
+                id={`terminal-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={panelId}
+                tabIndex={active ? 0 : -1}
                 className="terminal-tab"
                 data-active={active || undefined}
                 title={tab.title}
@@ -170,6 +209,7 @@ export function TerminalPanel() {
                   selectTab(taskId, tab.id);
                   focusTerminal(tab.id);
                 }}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
               >
                 {tab.title}
               </button>
@@ -204,7 +244,14 @@ export function TerminalPanel() {
           </IconButton>
         </div>
       </div>
-      <div className="terminal-host" ref={setHost} data-terminal-host="" />
+      <div
+        id={panelId}
+        role="tabpanel"
+        aria-labelledby={activeId ? `terminal-tab-${activeId}` : undefined}
+        className="terminal-host"
+        ref={setHost}
+        data-terminal-host=""
+      />
     </section>
   );
 }

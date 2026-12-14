@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import {
   Button,
   Dialog,
+  DialogFooter,
   ProviderDot,
   Select,
   toast,
@@ -132,7 +133,7 @@ export function AdoptWinnerDialog({
         if (!submitting) onOpenChange(next);
       }}
     >
-      <Dialog.Content className="compare-dialog">
+      <Dialog.Content size="md">
         <Dialog.Title className="ui-dialog-title">
           {t("compare.adopt.title")}
         </Dialog.Title>
@@ -258,7 +259,7 @@ export function AdoptWinnerDialog({
           </div>
         )}
 
-        <div className="compare-dialog-actions">
+        <DialogFooter>
           <Button
             variant="ghost"
             disabled={submitting}
@@ -284,7 +285,7 @@ export function AdoptWinnerDialog({
                   : t("compare.adopt.confirm")}
             </span>
           </Button>
-        </div>
+        </DialogFooter>
       </Dialog.Content>
     </Dialog.Root>
   );

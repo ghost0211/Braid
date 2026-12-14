@@ -55,14 +55,17 @@
 .terminal-tab {
   flex: none;
   max-width: 148px;
-  height: 24px;
+  height: var(--control-h-sm);
   padding: 0 9px;
   overflow: hidden;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
   border-radius: var(--radius-chip);
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
 }
 
 .terminal-tab:hover {
@@ -121,7 +124,7 @@
 
 .terminal-xterm .xterm-viewport::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .terminal-xterm .xterm-viewport::-webkit-scrollbar-track {
