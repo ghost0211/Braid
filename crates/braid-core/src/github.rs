@@ -79,7 +79,11 @@ impl Cli for Gh {
 }
 
 fn run_id(link: &str, repo: &str) -> Option<String> {
-    let path = link.strip_prefix(&format!("https://github.com/{repo}/actions/runs/"))?;
+    let link = link.to_ascii_lowercase();
+    let path = link.strip_prefix(&format!(
+        "https://github.com/{}/actions/runs/",
+        repo.to_ascii_lowercase()
+    ))?;
     let id = path.split(['/', '?', '#']).next()?;
     valid_id(id).then(|| id.to_owned())
 }
@@ -335,7 +339,11 @@ pub(crate) async fn create(git: &Git, cwd: &Path, input: &CreatePrInput) -> Resu
         })?;
     let url = reply.stdout.trim();
     if !url
-        .strip_prefix(&format!("https://github.com/{repo}/pull/"))
+        .to_ascii_lowercase()
+        .strip_prefix(&format!(
+            "https://github.com/{}/pull/",
+            repo.to_ascii_lowercase()
+        ))
         .is_some_and(valid_id)
     {
         return Err(error(
@@ -354,15 +362,35 @@ mod tests {
     impl Cli for FakeGh {
         async fn call(&self, cwd: &Path, args: &[&str]) -> io::Result<Reply> {
             assert!(cwd.ends_with("中文 项目"));
-            let stdout=match args {
-                ["auth",..] if self.0==Availability::MissingCli=>return Err(io::ErrorKind::NotFound.into()),
-                ["auth",..]=>String::new(),
-                ["pr","list",..] if self.0==Availability::NoPr=>"[]".into(),
-                ["pr","list",..] if self.0==Availability::Unavailable=>"invalid".into(),
-                ["pr","list",..]=>r#"[{"number":23,"title":"验证","state":"OPEN","isDraft":true,"reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[{"name":"lint","conclusion":"FAILURE","detailsUrl":"https://github.com/demo/test/actions/runs/123/job/4"},{"context":"build","state":"PENDING"}]}]"#.into(),
-                ["api","graphql",..]=>r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":true},{"isResolved":false,"path":"src/x","line":42,"comments":{"nodes":[{"author":{"login":"dev"},"body":"fix this"}]}}]}}}}}"#.into(),
-                ["run","view","123","--log-failed","--repo","demo/test"]=>format!("{}\nAuthorization: Bearer sample\nghp_sample\nfailed","中".repeat(5000)),
-                _=>panic!("unexpected command {args:?}")
+            let stdout = match args {
+                ["auth", ..] if self.0 == Availability::MissingCli => {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+                ["auth", ..] => String::new(),
+                ["pr", "list", ..] if self.0 == Availability::NoPr => "[]".into(),
+                ["pr", "list", ..] if self.0 == Availability::Unavailable => "invalid".into(),
+                ["pr", "list", "--repo", "demo/test", "--head", "feature", ..] => r#"[{
+                    "number":23,"title":"验证","state":"OPEN","isDraft":true,
+                    "reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[
+                        {"name":"lint","conclusion":"FAILURE",
+                         "detailsUrl":"https://github.com/Demo/Test/actions/runs/123/job/4"},
+                        {"context":"build","state":"PENDING"}
+                    ]
+                }]"#
+                .into(),
+                ["api", "graphql", ..] => r#"{"data":{"repository":{"pullRequest":{
+                    "reviewThreads":{"nodes":[{"isResolved":true},
+                        {"isResolved":false,"path":"src/x","line":42,"comments":{
+                            "nodes":[{"author":{"login":"dev"},"body":"fix this"}]
+                        }}
+                    ]}
+                }}}}"#
+                    .into(),
+                ["run", "view", "123", "--log-failed", "--repo", "demo/test"] => format!(
+                    "{}\nAuthorization: Bearer sample\nghp_sample\nAPI_KEY = sample\nfailed",
+                    "中".repeat(5000)
+                ),
+                _ => panic!("unexpected command {args:?}"),
             };
             Ok(Reply {
                 ok: self.0 != Availability::SignedOut,

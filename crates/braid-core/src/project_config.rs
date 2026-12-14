@@ -73,9 +73,9 @@ fn command(text: Option<String>) -> Result<Option<String>> {
     let Some(text) = text.filter(|s| !s.trim().is_empty()) else {
         return Ok(None);
     };
-    if text.chars().any(char::is_control) {
-        return Err(invalid("expected a single line command"));
-    }
+    // Dev is typed into a PTY. Enforce the same single-command grammar here
+    // as for the two commands which use the managed process runner.
+    argv(&text)?;
     Ok(Some(text.trim().to_owned()))
 }
 
@@ -153,6 +153,7 @@ fn copy_one(source: &Path, dest: &Path, name: &str) -> io::Result<bool> {
     for part in &parts {
         let lower = part.to_ascii_lowercase();
         if part.is_empty()
+            || matches!(*part, "." | "..")
             || part.ends_with(['.', ' '])
             || part.contains(':')
             || part.chars().any(char::is_control)
@@ -275,8 +276,14 @@ pub(crate) fn redact(text: &str) -> String {
     text.lines()
         .map(|line| {
             let lower = line.to_ascii_lowercase();
+            let compact = lower.replace([' ', '\t', '"', '\''], "");
             if [
                 "authorization:",
+                "authorization=",
+                "api_key=",
+                "api_key:",
+                "api-key:",
+                "apikey=",
                 "token=",
                 "token:",
                 "password=",
@@ -290,10 +297,10 @@ pub(crate) fn redact(text: &str) -> String {
                 "ghr_",
                 "github_pat_",
                 "bearer ",
-                "://",
             ]
             .iter()
-            .any(|s| lower.contains(s) && (*s != "://" || lower.contains('@')))
+            .any(|s| lower.contains(s) || compact.contains(s))
+                || (lower.contains("://") && lower.contains('@'))
             {
                 "[redacted]"
             } else {
@@ -355,31 +362,39 @@ pub(crate) async fn run(
         ProjectScriptKind::Check => (config.check_command, 600),
     };
     let args = argv(&command.ok_or_else(|| invalid("script not configured"))?)?;
+    execute(cwd, args, Duration::from_secs(seconds)).await
+}
+
+async fn execute(
+    cwd: &Path,
+    args: Vec<String>,
+    timeout: Duration,
+) -> Result<ProjectScriptRunResult> {
     #[cfg(windows)]
-    let (program, args) = (
-        "cmd.exe",
-        ["/D", "/V:OFF", "/S", "/C"]
+    let args = if args[0].to_ascii_lowercase().ends_with(".exe") {
+        args
+    } else {
+        ["cmd.exe", "/D", "/V:OFF", "/S", "/C"]
             .map(String::from)
             .into_iter()
             .chain(args)
-            .collect::<Vec<_>>(),
-    );
-    #[cfg(not(windows))]
-    let (program, args) = (&args[0], &args[1..]);
+            .collect()
+    };
+    let (program, args) = args.split_first().unwrap();
     let start = Instant::now();
-    let mut child = spawn_agent(program, &args, cwd, &[])?;
+    let mut child = spawn_agent(program, args, cwd, &[])?;
     drop(child.take_stdin());
     let stdout = child.take_stdout().unwrap();
-    let completed = tokio::time::timeout(Duration::from_secs(seconds), async {
+    let completed = tokio::time::timeout(timeout, async {
         tokio::try_join!(child.wait(), tail(stdout, LOG_LIMIT * 2))
     })
     .await;
-    if completed.is_err() {
+    let Ok(completed) = completed else {
         child.kill_tree().await.map_err(invalid)?;
         return Err(invalid("script timed out"));
-    }
+    };
     child.shutdown(Duration::ZERO).await.map_err(invalid)?;
-    let (status, (bytes, truncated)) = completed.unwrap().map_err(invalid)?;
+    let (status, (bytes, truncated)) = completed.map_err(invalid)?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
     let stderr = child.recent_stderr();
     if !stderr.is_empty() {
@@ -431,6 +446,7 @@ mod tests {
             "{",
             r#"{"scripts":{"dev":88}}"#,
             r#"{"scripts":{"dev":"hello\nexit"}}"#,
+            r#"{"scripts":{"dev":"pnpm dev && other"}}"#,
         ] {
             fs::write(&path, bad).unwrap();
             assert!(read(root).unwrap_err().message.contains("braid.json"));
@@ -501,14 +517,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timeout_stops_the_managed_command() {
+        let dir = project();
+        #[cfg(windows)]
+        let command = "powershell.exe -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30";
+        #[cfg(unix)]
+        let command = "sleep 30";
+        let error = execute(
+            dir.path(),
+            argv(command).unwrap(),
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.contains("timed out"));
+    }
+
+    #[tokio::test]
     async fn script_hash_exit_code_and_tail() {
         let dir = project();
         let root = dir.path();
-        fs::write(root.join("out.txt"), format!("{}end", "x".repeat(32000))).unwrap();
+        fs::write(
+            root.join("输出 文件.txt"),
+            format!("{}end", "x".repeat(32000)),
+        )
+        .unwrap();
         #[cfg(windows)]
-        let scripts = r#"{"scripts":{"check":"exit /b 7","setup":"type out.txt"}}"#;
+        let scripts = r#"{"scripts":{"check":"exit /b 7","setup":"type '输出 文件.txt'"}}"#;
         #[cfg(unix)]
-        let scripts = r#"{"scripts":{"check":"false","setup":"cat out.txt"}}"#;
+        let scripts = r#"{"scripts":{"check":"false","setup":"cat '输出 文件.txt'"}}"#;
         fs::write(root.join("braid.json"), scripts).unwrap();
         let hash = info(root).await.unwrap().unwrap().sha256;
         let r = run(root, root, ProjectScriptKind::Setup, &hash)
