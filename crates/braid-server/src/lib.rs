@@ -10,6 +10,7 @@ pub mod auth;
 pub mod bootstrap;
 pub mod config;
 pub mod http;
+pub mod mcp;
 pub mod pairing;
 pub mod runtime;
 pub mod state_store;
