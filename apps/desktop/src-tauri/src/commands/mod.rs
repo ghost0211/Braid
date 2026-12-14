@@ -17,6 +17,7 @@ mod ssh;
 mod task;
 mod terminal;
 mod usage;
+mod voice;
 mod workspace;
 mod worktree;
 
@@ -131,5 +132,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         usage::usage_cycle_save,
         usage::usage_cycle_delete,
         usage::usage_cycle_estimate_tokens,
+        voice::voice_config_get,
+        voice::voice_config_set,
+        voice::voice_probe,
+        voice::voice_transcribe,
     ])
 }

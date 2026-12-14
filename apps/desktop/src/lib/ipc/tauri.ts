@@ -235,6 +235,10 @@ export const tauriApi: BraidApi = {
   usageCycleDelete: (id) => invoke("usage_cycle_delete", { id }),
   usageCycleEstimateTokens: (query) =>
     invoke("usage_cycle_estimate_tokens", { query }),
+  voiceConfigGet: () => invoke("voice_config_get"),
+  voiceConfigSet: (config) => invoke("voice_config_set", { config }),
+  voiceProbe: (config) => invoke("voice_probe", { config: config ?? null }),
+  voiceTranscribe: (input) => invoke("voice_transcribe", { input }),
 };
 
 interface TauriDebugWindow extends Window {
