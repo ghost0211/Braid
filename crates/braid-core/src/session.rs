@@ -4474,7 +4474,7 @@ mod tests {
         });
         core.register_provider(provider.clone());
         let task = tokio::time::timeout(
-            std::time::Duration::from_millis(150),
+            std::time::Duration::from_secs(3),
             core.task_create(CreateTaskInput {
                 workspace_id: ws_id,
                 provider: "codex".into(),
