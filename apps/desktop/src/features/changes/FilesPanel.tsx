@@ -13,20 +13,29 @@ import {
   FolderSearch,
   MessageSquare,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { CodeViewer } from "../../components/code";
+import { Markdown } from "../../components/markdown";
 import {
   Button,
   EmptyState,
   IconButton,
+  ScrollArea,
   Skeleton,
   toast,
 } from "../../components/ui";
 import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
-import { normalizeReviewPath } from "../../stores/review-comments";
+import {
+  normalizeReviewPath,
+  type ReviewComment,
+} from "../../stores/review-comments";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  normalizeArtifactPath,
+  resolveRelativeArtifactPath,
+} from "../artifacts/artifacts";
 import {
   FileCommentsList,
   InlineCommentBar,
@@ -35,6 +44,12 @@ import {
 import "./changes.css";
 
 const OVERSIZED_FILE_BYTES = 1_500_000;
+
+function isMarkdownFile(filePath: string | null): boolean {
+  if (!filePath) return false;
+  const cleaned = filePath.replace(/[#?].*$/, "").trim();
+  return /\.(?:md|markdown|mdx)$/i.test(cleaned);
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -71,8 +86,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
     denied: boolean;
   } | null>(null);
   const [forceLarge, setForceLarge] = useState(false);
+  const [mdMode, setMdMode] = useState<"rendered" | "source">("rendered");
   const inlineComments = useInlineComments(task.id, activePath);
   const { commentCounts, fileComments } = inlineComments;
+  const isMarkdown = isMarkdownFile(activePath);
 
   useEffect(() => {
     if (rightTab === "files" && payload?.path) {
@@ -129,6 +146,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
     setLoading(true);
     setError(null);
     setForceLarge(false);
+    setMdMode("rendered");
 
     void api
       .fileRead(task.id, activePath)
@@ -173,6 +191,41 @@ function TaskFilesPanel({ task }: { task: Task }) {
       .taskOpenFile(task.id, activePath, target)
       .catch((err) => toast(errorMessage(err), "error"));
   };
+
+  const resolveMarkdownPath = useCallback(
+    (hrefPath: string) =>
+      (activePath
+        ? resolveRelativeArtifactPath(activePath, hrefPath, task.cwd)
+        : null) ??
+      normalizeArtifactPath(hrefPath, task.cwd) ??
+      hrefPath,
+    [activePath, task.cwd],
+  );
+
+  const handleOpenMarkdownRef = useCallback(
+    (hrefPath: string) => {
+      setActivePath(resolveMarkdownPath(hrefPath));
+      setShowPicker(false);
+    },
+    [resolveMarkdownPath],
+  );
+
+  const handleOpenMarkdownExternal = useCallback(
+    (hrefPath: string) => {
+      void api
+        .taskOpenFile(task.id, resolveMarkdownPath(hrefPath), "editor")
+        .catch((err) => toast(errorMessage(err), "error"));
+    },
+    [resolveMarkdownPath, task.id],
+  );
+
+  const handleStartEditComment = useCallback(
+    (comment: ReviewComment) => {
+      setMdMode("source");
+      inlineComments.onStartEdit(comment);
+    },
+    [inlineComments.onStartEdit],
+  );
 
   const oversized =
     result !== null &&
@@ -220,6 +273,27 @@ function TaskFilesPanel({ task }: { task: Task }) {
             })
           )}
         </nav>
+        {isMarkdown && !showPicker && activePath && (
+          <fieldset
+            className="files-mode-toggle"
+            aria-label={t("artifacts.previewModeAria")}
+          >
+            <button
+              type="button"
+              aria-pressed={mdMode === "rendered"}
+              onClick={() => setMdMode("rendered")}
+            >
+              {t("artifacts.modeRendered")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={mdMode === "source"}
+              onClick={() => setMdMode("source")}
+            >
+              {t("artifacts.modeSource")}
+            </button>
+          </fieldset>
+        )}
         {(sshHostId || workspaceFiles.length > 0) && (
           <IconButton
             label={showPicker ? t("files.backToPreview") : t("files.browse")}
@@ -406,7 +480,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
               <FileCommentsList
                 comments={fileComments}
                 editingId={inlineComments.editingComment?.id}
-                onEdit={inlineComments.onStartEdit}
+                onEdit={handleStartEditComment}
                 onDelete={inlineComments.onDelete}
               />
               <InlineCommentBar
@@ -416,13 +490,28 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 onSaveEdit={inlineComments.onSaveEdit}
                 onCancel={inlineComments.onCancel}
               />
-              <CodeViewer
-                path={activePath}
-                text={result.text ?? ""}
-                comments={fileComments}
-                onRequestComment={inlineComments.onRequestComment}
-                onSelectComment={inlineComments.onSelectComment}
-              />
+              {isMarkdown && mdMode === "rendered" ? (
+                <ScrollArea className="files-md-scroll">
+                  <div className="files-md-content">
+                    <Markdown
+                      onOpenFile={handleOpenMarkdownRef}
+                      onOpenExternal={
+                        sshHostId ? undefined : handleOpenMarkdownExternal
+                      }
+                    >
+                      {result.text ?? ""}
+                    </Markdown>
+                  </div>
+                </ScrollArea>
+              ) : (
+                <CodeViewer
+                  path={activePath}
+                  text={result.text ?? ""}
+                  comments={fileComments}
+                  onRequestComment={inlineComments.onRequestComment}
+                  onSelectComment={inlineComments.onSelectComment}
+                />
+              )}
             </>
           ) : null}
         </div>
@@ -431,7 +520,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
   );
 }
 
-/** Right-panel Files tab: read-only CodeMirror preview with breadcrumb and editor launch. */
+/** Right-panel Files tab: read-only CodeMirror and Markdown preview with breadcrumb and editor launch. */
 export function FilesPanel() {
   const t = useT();
   const task = useSelectedTask();

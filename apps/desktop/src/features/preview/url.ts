@@ -3,6 +3,81 @@ import type { TranscriptItem } from "../../stores/transcript";
 
 export type PreviewUrlErrorCode = "empty" | "blockedProtocol" | "invalidUrl";
 
+/** Controls whether web links & project dev previews open in the built-in Preview tab or system browser. */
+export type LinkOpenMode = "localPreview" | "alwaysPreview" | "system";
+
+export const DEFAULT_LINK_OPEN_MODE: LinkOpenMode = "localPreview";
+
+export const LINK_OPEN_MODE_STORAGE_KEY = "braid.preview.linkOpenMode.v1";
+const VALID_LINK_OPEN_MODES = new Set<LinkOpenMode>([
+  "localPreview",
+  "alwaysPreview",
+  "system",
+]);
+let linkOpenModeCache: LinkOpenMode | null = null;
+const linkOpenModeListeners = new Set<() => void>();
+
+/** Normalizes arbitrary persisted input into a supported {@link LinkOpenMode}. */
+export function normalizeLinkOpenMode(value: unknown): LinkOpenMode {
+  return typeof value === "string" &&
+    VALID_LINK_OPEN_MODES.has(value as LinkOpenMode)
+    ? (value as LinkOpenMode)
+    : DEFAULT_LINK_OPEN_MODE;
+}
+
+/** Reads the persisted web-link open preference (defaults to `"localPreview"`). */
+export function getLinkOpenMode(): LinkOpenMode {
+  if (linkOpenModeCache) return linkOpenModeCache;
+  if (typeof window === "undefined" || typeof localStorage === "undefined") {
+    linkOpenModeCache = DEFAULT_LINK_OPEN_MODE;
+    return linkOpenModeCache;
+  }
+  try {
+    linkOpenModeCache = normalizeLinkOpenMode(
+      localStorage.getItem(LINK_OPEN_MODE_STORAGE_KEY),
+    );
+  } catch {
+    linkOpenModeCache = DEFAULT_LINK_OPEN_MODE;
+  }
+  return linkOpenModeCache;
+}
+
+/** Updates and persists the web-link open preference and notifies subscribers. */
+export function setLinkOpenMode(mode: LinkOpenMode): void {
+  const normalized = normalizeLinkOpenMode(mode);
+  linkOpenModeCache = normalized;
+  if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(LINK_OPEN_MODE_STORAGE_KEY, normalized);
+    } catch {
+      // Ignore storage quota or security errors; memory cache stays intact.
+    }
+  }
+  for (const listener of linkOpenModeListeners) {
+    listener();
+  }
+}
+
+/** Subscribes to changes in the persisted {@link LinkOpenMode} preference. */
+export function subscribeLinkOpenMode(listener: () => void): () => void {
+  linkOpenModeListeners.add(listener);
+  return () => {
+    linkOpenModeListeners.delete(listener);
+  };
+}
+
+/** Returns true when `rawUrl` should open in the built-in Preview panel under `mode`. */
+export function shouldOpenInPreview(
+  rawUrl: string,
+  mode: LinkOpenMode = getLinkOpenMode(),
+): boolean {
+  const normalized = normalizePreviewUrl(rawUrl);
+  if (!normalized.ok) return false;
+  if (mode === "alwaysPreview") return true;
+  if (mode === "localPreview") return normalized.isLocal;
+  return false;
+}
+
 export type NormalizePreviewUrlResult =
   | { ok: true; url: string; parsed: URL; isLocal: boolean }
   | { ok: false; error: PreviewUrlErrorCode; protocol?: string };
@@ -319,6 +394,28 @@ export async function openExternalPreviewUrl(rawUrl: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Opens an HTTP(S) link according to the user's {@link LinkOpenMode} preference:
+ * routes to the built-in Preview panel when enabled and `openInPreview` is available,
+ * otherwise falls back to the system default browser.
+ */
+export async function openWebLink(
+  rawUrl: string,
+  options?: {
+    openInPreview?: (url: string) => void;
+    mode?: LinkOpenMode;
+  },
+): Promise<boolean> {
+  const normalized = normalizePreviewUrl(rawUrl);
+  if (!normalized.ok) return false;
+  const mode = options?.mode ?? getLinkOpenMode();
+  if (options?.openInPreview && shouldOpenInPreview(normalized.url, mode)) {
+    options.openInPreview(normalized.url);
+    return true;
+  }
+  return openExternalPreviewUrl(normalized.url);
+}
+
 function stripTrailingPunctuation(raw: string): string {
   return raw.replace(/[.,;:!?)'"\]}>]+$/g, "");
 }
@@ -594,6 +691,7 @@ export function setTaskPreviewHistory(
 /** Resets in-memory preview caches (and optionally localStorage) for tests. */
 export function resetPreviewMemory(clearStorage = true): void {
   memoryCache = null;
+  linkOpenModeCache = null;
   sessionHistoryByTask.clear();
   if (
     clearStorage &&
@@ -602,8 +700,12 @@ export function resetPreviewMemory(clearStorage = true): void {
   ) {
     try {
       localStorage.removeItem(PREVIEW_MEMORY_STORAGE_KEY);
+      localStorage.removeItem(LINK_OPEN_MODE_STORAGE_KEY);
     } catch {
       // Ignore storage access errors in restricted environments.
     }
+  }
+  for (const listener of linkOpenModeListeners) {
+    listener();
   }
 }

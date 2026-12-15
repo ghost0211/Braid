@@ -15,7 +15,9 @@ import ReactMarkdown, {
   defaultUrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { openWebLink } from "../../features/preview/url";
 import { t, useT } from "../../i18n";
+import { useUiStore } from "../../stores/ui";
 import { IconButton, Skeleton, toast } from "../ui";
 import { highlightCode, type MarkdownTheme } from "./highlight";
 import "./markdown.css";
@@ -373,6 +375,28 @@ export function Markdown({
         }
         if (href && /^file:/i.test(href)) {
           return <span>{linkChildren}</span>;
+        }
+        if (href && /^https?:\/\//i.test(href)) {
+          return (
+            <a
+              {...props}
+              href={href}
+              target="_blank"
+              rel="noreferrer noopener"
+              onClick={(event) => {
+                props.onClick?.(event);
+                if (event.defaultPrevented) return;
+                event.preventDefault();
+                const openInPreview = useUiStore.getState().selectedTaskId
+                  ? (url: string) =>
+                      useUiStore.getState().openRightPanel("preview", { url })
+                  : undefined;
+                void openWebLink(href, { openInPreview });
+              }}
+            >
+              {linkChildren}
+            </a>
+          );
         }
         return (
           <a {...props} href={href} target="_blank" rel="noreferrer noopener">

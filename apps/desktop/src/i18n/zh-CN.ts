@@ -305,6 +305,7 @@ export const zhCN = {
   "settings.nav.entry.defaultWorktree": "新建 Git 任务默认启用 Worktree",
   "settings.nav.entry.defaultMergeStrategy": "Worktree 默认合并策略",
   "settings.nav.entry.externalEditor": "外部编辑器命令",
+  "settings.nav.entry.linkOpenMode": "网页链接打开方式",
   "settings.nav.entry.maxConcurrent": "并发任务上限",
   "settings.nav.entry.idleReclaim": "空闲回收时间",
   "settings.nav.entry.locale": "界面语言",
@@ -376,6 +377,12 @@ export const zhCN = {
   "settings.general.externalEditorPlaceholder":
     "例如 code、antigravity 或完整可执行路径",
   "settings.general.editorSystemDefault": "系统默认",
+  "settings.general.linkOpenMode": "网页链接打开方式",
+  "settings.general.linkOpenModeDesc":
+    "控制点击会话、终端与项目预览中的网页链接时，使用右侧内置预览还是系统默认浏览器。",
+  "settings.general.linkOpenLocalPreview": "仅本地地址用内置预览（默认）",
+  "settings.general.linkOpenAlwaysPreview": "总是使用内置预览",
+  "settings.general.linkOpenSystem": "总是使用系统默认浏览器",
   "settings.general.maxConcurrent": "并发任务上限",
   "settings.general.maxConcurrentDesc":
     "同时处于运行状态的任务最大数量（0–20），设为 0 表示不限制并发，超出后新任务自动排队。",

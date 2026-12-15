@@ -1,8 +1,9 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { useUiStore } from "../../stores/ui";
+import { openWebLink } from "../preview/url";
 
 export interface XtermCallbacks {
   onData(data: string): void;
@@ -38,26 +39,17 @@ const FALLBACK_THEME = {
 const FALLBACK_FONT = '"Cascadia Code", "JetBrains Mono", Consolas, monospace';
 
 /**
- * Opens a terminal link in the system browser. Only HTTP(S) URLs are allowed;
- * the Tauri opener plugin avoids WebView2's unstyled `window.open` popups.
+ * Opens a terminal HTTP(S) link using the user's configured link-opening preference
+ * (built-in Preview panel or system browser via the Tauri opener plugin).
  */
 function openTerminalLink(event: MouseEvent, uri: string) {
   event.preventDefault();
-  let url: URL;
-  try {
-    url = new URL(uri);
-  } catch {
-    return;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return;
-
-  if (isTauri()) {
-    void invoke("plugin:opener|open_url", { url: url.href }).catch((error) => {
-      console.error("Could not open terminal link", error);
-    });
-    return;
-  }
-  window.open(url.href, "_blank", "noopener,noreferrer");
+  const openInPreview = useUiStore.getState().selectedTaskId
+    ? (url: string) => useUiStore.getState().openRightPanel("preview", { url })
+    : undefined;
+  void openWebLink(uri, { openInPreview }).catch((error) => {
+    console.error("Could not open terminal link", error);
+  });
 }
 
 function token(

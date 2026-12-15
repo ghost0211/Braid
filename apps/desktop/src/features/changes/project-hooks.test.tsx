@@ -10,6 +10,7 @@ import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { createSeedState } from "../../lib/ipc/mock/seed";
 import { useUiStore } from "../../stores/ui";
+import { resetPreviewMemory, setLinkOpenMode } from "../preview/url";
 import { resetTerminalStore } from "../terminal/store";
 import { GitHubPrPanel } from "./GitHubPrPanel";
 import { ProjectScriptsBar } from "./ProjectScriptsBar";
@@ -50,6 +51,8 @@ function github(selected = task) {
 }
 afterEach(() => {
   cleanup();
+  resetPreviewMemory(true);
+  localStorage.clear();
   resetTerminalStore();
   vi.restoreAllMocks();
   useUiStore.setState({ rightTab: "changes", rightPanelPayload: undefined });
@@ -100,8 +103,19 @@ test("dev opens a managed task terminal and preview uses the WP-101 payload", as
   await click("打开预览");
   expect(useUiStore.getState()).toMatchObject({
     rightTab: "preview",
-    rightPanelPayload: { url: "http://localhost:5173" },
+    rightPanelPayload: { url: "http://localhost:5173/" },
   });
+
+  const externalOpen = vi.spyOn(window, "open").mockReturnValue(null);
+  useUiStore.setState({ rightTab: "changes", rightPanelPayload: undefined });
+  setLinkOpenMode("system");
+  await click("打开预览");
+  expect(useUiStore.getState().rightTab).toBe("changes");
+  expect(externalOpen).toHaveBeenCalledWith(
+    "http://localhost:5173/",
+    "_blank",
+    "noopener,noreferrer",
+  );
 });
 
 test("check failure sends the command, exit code and output only on request", async () => {

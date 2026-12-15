@@ -1,6 +1,6 @@
 # Braid 界面设计说明
 
-> 版本：v1.0（已对齐当前实现基线）　更新日期：2026-12-14
+> 版本：v1.1（已对齐 `v0.5.0` / `v0.5.1` 实现基线）　更新日期：2026-12-15
 > 静态早期原型：[ui/mockup.html](./ui/mockup.html)（仅作历史视觉参考，一切布局、页面、Token 与组件约定以本文及源码为准）。
 
 ## 1. 设计原则
@@ -8,7 +8,7 @@
 1. **像 Codex 桌面版一样管任务，像 Antigravity 一样看会话。** 最左侧是 48px 单色图标导轨（Icon Rail），其旁为按视图切换的主/二级侧栏，主内容区与右面板以圆角帧呈现，层次清晰。
 2. **高信息密度与克制视觉。** 默认字号 `--text-base`（13px）/ `--text-md`（14px），侧栏紧凑行高 32px（舒适 38px），留白克制，不做松散的"大卡片聊天应用"风格。
 3. **键盘优先与无障碍完备。** 所有高频操作提供快捷键（支持用户自定义录制覆盖），`Ctrl+K` 可直达命令与搜索；自绘 Tab / Listbox 完整支持方向键与 `Home`/`End` 导航及 `aria-controls` / `aria-selected`。
-4. **Provider 无差别体验。** agy、Codex、Claude、OpenCode、Pi、自定义 ACP 与 SSH 远程 Agent 仅通过色点与标签区分，布局、审批、对比与定时任务交互完全一致。
+4. **Provider 无差别体验。** agy、Codex、Claude、OpenCode、Pi、Kimi Code、MiniMax Code、自定义 ACP 与 SSH 远程 Agent 仅通过色点与标签区分（侧栏会话行常显 Agent 标签与品牌色点），布局、审批、问卷、对比与定时任务交互完全一致。
 5. **状态一眼可见且不依赖单一颜色。** 运行中、待审批、未读完成、失败等状态同时通过图标形状、文字语义与颜色表达，并满足 WCAG AA（>= 4.5:1）对比度红线。
 
 ## 2. 整体布局与响应式断点
@@ -87,16 +87,17 @@ Tauri 桌面窗口强制 `minWidth: 720`、`minHeight: 520`（见 `apps/desktop/
 
 ### 4.3 会话头部、会话流与输入框
 - **会话头部（`ConversationHeader`）**：任务标题（支持双击重命名）、Provider·模型胶囊、模式/审批策略标识（`FullAuto` 红色警示）、分支/worktree 胶囊、停止/编辑器打开/右面板切换/更多（转交 handoff、查看原始日志、删除）。
-- **会话流（`ConversationView`）**：虚拟列表渲染用户消息、agent Markdown 流式输出（含代码高亮、一键复制与 Mermaid 图表）、可折叠思考过程、工具调用与命令输出、文件改动行、计划卡片、内嵌审批卡片与交互提问卡片；支持三种会话信息密度（`compact` / `balanced` / `detailed`）。
-- **输入框（`Composer` & `NewTaskView`）**：自适应多行输入，支持 `@` 文件引用、`/` 斜杠命令、拖拽或粘贴图片附件、消息排队、分支/worktree 开关；新建任务页额外提供"多 Agent 对比"一键携带草稿跳转入口。
+- **会话流（`ConversationView`）**：虚拟列表渲染用户消息、agent Markdown 流式输出（含代码高亮、一键复制与 Mermaid 图表）、可折叠思考过程、工具调用与命令输出、文件改动行、计划卡片、内嵌审批卡片与交互提问卡片（`QuestionCard`）；支持三种会话信息密度（`compact` / `balanced` / `detailed`）、悬浮自动隐藏滚动条、手风琴式轮次时间轴，以及拦截 `Ctrl+F` / `Cmd+F` 的悬浮查找条（穿透虚拟列表与折叠步骤组并支持 `Aa` 大小写与 `<mark>` / CSS Custom Highlight API 高亮）。
+- **输入框（`Composer` & `NewTaskView`）**：自适应多行输入，支持 `@` 文件引用、`/` 斜杠命令、拖拽或粘贴图片附件、消息排队、分支/worktree 开关、麦克风语音输入（`VoiceInputButton`，实时波形与 16 kHz WAV 编码）以及输入框上方的行内批注汇总托盘（`ReviewCommentsTray`，一键将 Diff/文件批注结构化回传返工）；新建任务页额外提供"多 Agent 对比"一键携带草稿跳转入口。
 
 ### 4.4 右面板（`app/RightPanelTabs.tsx`）
-Tab 顺序固定为：**Changes · Artifacts · Plan · Files · Terminal · Info**。工具栏内置 `ResizeObserver` 宽度测量：窄面板时自动将放不下的 Tab 收纳到末尾 `⋯` 溢出菜单，同时保证当前激活 Tab 与关闭按钮始终可见。
+Tab 顺序固定为：**Changes · Artifacts · Plan · Files · Preview · Terminal · Info**。工具栏内置 `ResizeObserver` 宽度测量：窄面板时自动将放不下的 Tab 收纳到末尾 `⋯` 溢出菜单，同时保证当前激活 Tab 与关闭按钮始终可见。
 
-- **Changes**：整任务 / 单轮 diff 切换、文件树与统一/并排 diff 预览、单文件回滚、全屏审阅入口、worktree 操作条（提交 / 合并 / 丢弃）。
-- **Artifacts**：任务产物清单与富媒体预览（图片灯箱、Markdown/代码/表格预览）。
+- **Changes**：整任务 / 单轮 diff 切换、文件树与统一/并排 diff 预览（支持行号 gutter 与多行选区行内评论批注）、单文件回滚、全屏审阅入口、worktree 操作条（提交 / 合并 / 丢弃）、`braid.json` 受控 `setup`/`dev`/`check` 项目脚本（`dev` 联动 Preview 标签），以及基于本机 `git` + `gh` 的 GitHub PR/CI 状态与失败日志/评审意见一键回喂（Push 与建 PR 经人工确认弹窗执行）。
+- **Artifacts**：任务产物清单与富媒体预览（图片灯箱、Markdown/代码/表格预览，含受控 Agent 产物白名单只读预览）。
 - **Plan**：当前计划 checklist，与会话流计划卡片同源同步。
-- **Files**：只读文件预览（CodeMirror 6），响应会话流路径点击。
+- **Files**：只读文件预览，响应会话流路径点击；普通代码文件使用 CodeMirror 6（支持行内评论批注），`.md`/`.markdown`/`.mdx` 文件默认以 GFM Markdown 渲染（含表格、代码高亮与 Mermaid 图表）并提供「渲染 / 源码」切换。
+- **Preview**：内置轻量浏览器预览（`features/preview/`），严格 `http:`/`https:` 协议白名单、四档视口预设（桌面/平板/手机/自适应）、自动提取会话中本地服务地址芯片、按任务/项目记忆 URL 及防嵌入站点一键外部打开降级；支持在「设置 - 通用」中配置网页链接打开方式（仅本地地址用内置预览 / 总是使用内置预览 / 总是使用系统默认浏览器），统一作用于会话 Markdown、集成终端与 `braid.json` `dev.previewUrl` 链接点击。
 - **Terminal**：多 Tab 集成终端（xterm.js + portable-pty），支持新建/清屏/关闭、完整键盘 Tab 导航（`ArrowLeft`/`ArrowRight`/`Home`/`End` + `aria-controls`）及 SSH 远程任务护栏提示。
 - **Info**：Provider、模型、上下文窗口占比、会话 ID、cwd、累计 token 与原始日志快捷入口。
 
@@ -110,7 +111,8 @@ Tab 顺序固定为：**Changes · Artifacts · Plan · Files · Terminal · Inf
   - 详情页：启停开关、下次执行倒计时与时区显示、立即运行、编辑、删除及运行历史列表（可一键跳转到对应会话）。
   - `ScheduleFormDialog`：使用 `<Dialog.Content size="md">`、`<DialogFooter>` 与全套组件库 `<Select />`（零原生 `<select>`），支持每日/工作日/每周/每小时/自定义间隔/单次执行及可折叠高级项。
 - **用量统计与额度周期台账（`UsageDashboardView`）**：时间范围切换与多源统计汇总、按 Provider 每日堆叠柱状图、订阅计划配置（`SubscriptionDialog`）、当前周期与历史周期额度台账（`QuotaCycleSections` / `QuotaCycleDialog` / 归档弹窗），支持复制 Markdown 摘要与导出 CSV。
-- **设置 - 远控与移动端（`RemoteGatewaySection`）**：远控网关启停与绑定模式（Tailscale / 本机回环 / 自定义 IP）、监听端口与主机名、移动端扫码配对二维码及倒计时、已配对设备列表（按 Android / iOS / 桌面分类）与撤销授权。
+- **设置 - 远控与移动端（`RemoteGatewaySection`）**：远控网关启停与绑定模式（Tailscale / 本机回环 / 自定义 IP）、监听端口与主机名、移动端扫码配对二维码及倒计时、已配对设备列表（按 Android / iOS / 桌面分类）与撤销授权；同时提供本机回环 MCP 与 `braid` CLI 编排开关、令牌轮换与无明文令牌的一键复制配置片段（Claude Code / Codex / Antigravity）。
+- **设置 - 通用与语音输入（`GeneralSection` / `VoiceSettingsSection`）**：除语言、默认 Agent/模型/档位、并发上限、Worktree 根目录、外部编辑器、网页链接打开方式（内置浏览器预览 / 系统默认浏览器）与自动更新外，包含双引擎语音转录配置（OpenAI 兼容端点 + 环境变量密钥名 / 离线 `whisper-cli` 路径与 GGML 模型）及就绪探测。
 - **导入历史会话（`ImportSessionsDialog`）**：扫描本地各 Agent 原生会话记录，按 Provider/关键词筛选，自动匹配或新建 Workspace 导入为 Braid 任务。
 
 ## 5. 视觉规范（Design Tokens）
@@ -160,6 +162,8 @@ Provider 色标（仅用于 7px `ProviderDot`、图表图例与小图标，不�
 | `--p-claude` | `#d97757` | `#d97757` | Claude Code |
 | `--p-opencode` | `#22c1dc` | `#0891b2` | OpenCode |
 | `--p-pi` | `#e0a82e` | `#c78b12` | Pi |
+| `--p-kimi` | `#6366f1` | `#4f46e5` | Kimi Code |
+| `--p-minimax` | `#f43f5e` | `#e11d48` | MiniMax Code |
 | `--p-acp` | `#a78bfa` | `#a78bfa` | 自定义 / 通用 ACP |
 
 #### WCAG AA 对比度红线（自动化单测强制校验）
@@ -254,6 +258,7 @@ Provider 色标（仅用于 7px `ProviderDot`、图表图例与小图标，不�
 | `Ctrl+Alt+B` | `shell.right-panel` | 折叠 / 展开右面板 |
 | `Ctrl+Shift+B` | `shell.board` | 打开任务看板 |
 | `Ctrl+Shift+R` | `shell.review` | 全屏审阅当前任务改动 |
+| `Ctrl+F` | 会话查找 | 打开会话内自研查找条（穿透虚拟列表与折叠步骤，`Enter` / `Shift+Enter` 跳转，`Esc` 关闭） |
 | `Ctrl+L` | `shell.composer` | 聚焦会话输入框 |
 | `Ctrl+,` | `shell.settings` | 打开设置 |
 | `Ctrl+1…9` | 内置导航 | 切换到侧栏第 N 个可见任务 |
@@ -318,4 +323,4 @@ Provider 色标（仅用于 7px `ProviderDot`、图表图例与小图标，不�
 | 设置外观 | 深色 / 浅色 / 跟随系统 | Dark / Light / System | `theme.dark/light/system` |
 | 设置外观 | 紧凑 / 舒适 | Compact / Comfortable | `Density` |
 | 设置外观 | 紧凑 / 均衡 / 详细 | Compact / Balanced / Detailed | `ConversationDensity` |
-| 右面板标签 | Changes / Artifacts / Plan / Files / Terminal / Info | Changes / Artifacts / Plan / Files / Terminal / Info | 保持英文短标签，确保窄面板可读性 |
+| 右面板标签 | Changes / Artifacts / Plan / Files / Preview / Terminal / Info | Changes / Artifacts / Plan / Files / Preview / Terminal / Info | 保持英文短标签，确保窄面板可读性 |

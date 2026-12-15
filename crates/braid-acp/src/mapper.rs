@@ -889,9 +889,10 @@ pub fn build_elicitation_response(
     })
 }
 
-/// Fallback mapper for custom ACP agents that initiate questionnaires via a
-/// `tool_call` update (`name == "ask_question" | "AskUserQuestion"`) carrying
-/// `rawInput.questions` or `args.questions` instead of standard `elicitation/create`.
+/// Fallback mapper for custom and preset ACP agents that initiate questionnaires via
+/// a `tool_call` update (`ask_question` / `AskUserQuestion` / `ask_user_question` /
+/// `question` in `name`, `title`, or `_meta`) carrying `rawInput.questions` or
+/// `args.questions` instead of standard `elicitation/create`.
 ///
 /// Only maps `sessionUpdate == "tool_call"` frames to prevent duplicate events on
 /// subsequent `tool_call_update` frames.
@@ -899,10 +900,17 @@ pub fn map_ask_question_tool_call(update: &Value) -> Vec<TaskEvent> {
     if update.get("sessionUpdate").and_then(Value::as_str) != Some("tool_call") {
         return Vec::new();
     }
-    if !matches!(
-        update.get("name").and_then(Value::as_str),
-        Some("ask_question" | "AskUserQuestion")
-    ) {
+    let matches_tool = [
+        update.get("name"),
+        update.get("title"),
+        update.pointer("/_meta/toolName"),
+        update.pointer("/_meta/name"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str)
+    .any(is_ask_question_tool_name);
+    if !matches_tool {
         return Vec::new();
     }
 
@@ -1553,6 +1561,18 @@ fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
     &digits[first_non_zero..]
 }
 
+fn is_ask_question_tool_name(raw: &str) -> bool {
+    let normalized: String = raw
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        normalized.as_str(),
+        "askquestion" | "askuserquestion" | "question"
+    )
+}
+
 fn parse_ask_question_option(index: usize, raw: &Value) -> Option<QuestionOption> {
     if let Some(text) = raw.as_str() {
         let trimmed = text.trim();
@@ -1572,6 +1592,7 @@ fn parse_ask_question_option(index: usize, raw: &Value) -> Option<QuestionOption
     let raw_label = obj
         .get("label")
         .or_else(|| obj.get("title"))
+        .or_else(|| obj.get("value"))
         .and_then(Value::as_str)?
         .trim();
     if raw_label.is_empty() {
@@ -1585,6 +1606,7 @@ fn parse_ask_question_option(index: usize, raw: &Value) -> Option<QuestionOption
         || label_recommended;
     let id = obj
         .get("id")
+        .or_else(|| obj.get("value"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2306,6 +2328,42 @@ mod tests {
             "rawInput": raw["rawInput"]
         });
         assert!(map_ask_question_tool_call(&update_frame).is_empty());
+
+        // Standard ACP `tool_call` frames may omit `name` and identify the tool
+        // via `title` or snake_case `_meta.toolName` (`ask_user_question`).
+        let title_only = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "tc_kimi_1",
+            "title": "Ask User Question",
+            "_meta": { "toolName": "ask_user_question" },
+            "rawInput": {
+                "questions": [
+                    {
+                        "question": "使用哪种语言版本？",
+                        "options": [
+                            { "value": "rust", "label": "Rust" },
+                            { "value": "ts" }
+                        ]
+                    }
+                ]
+            }
+        });
+        let title_events = map_ask_question_tool_call(&title_only);
+        assert_eq!(title_events.len(), 1);
+        assert!(matches!(
+            &title_events[0],
+            TaskEvent::QuestionRequested {
+                request_id,
+                mode: QuestionReplyMode::PromptReply,
+                questions,
+                ..
+            } if request_id == "tc_kimi_1"
+                && questions.len() == 1
+                && questions[0].options[0].id == "rust"
+                && questions[0].options[0].label == "Rust"
+                && questions[0].options[1].id == "ts"
+                && questions[0].options[1].label == "ts"
+        ));
     }
 
     #[test]

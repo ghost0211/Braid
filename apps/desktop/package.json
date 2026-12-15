@@ -8,7 +8,7 @@
     "dev:vite": "vite",
     "dev:web": "vite --mode mock",
     "build": "tauri build --no-bundle",
-    "build:bundle": "tauri build --bundles nsis",
+    "build:bundle": "node ../../scripts/build-bundle.mjs --bundles nsis",
     "build:web": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

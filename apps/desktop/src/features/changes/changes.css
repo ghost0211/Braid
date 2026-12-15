@@ -38,8 +38,10 @@
   white-space: nowrap;
 }
 
-.changes-mode-toggle {
+.changes-mode-toggle,
+.files-mode-toggle {
   display: inline-flex;
+  flex: none;
   margin: 0;
   padding: 0;
   border: 1px solid var(--border);
@@ -47,21 +49,26 @@
   overflow: hidden;
 }
 
-.changes-mode-toggle button {
+.changes-mode-toggle button,
+.files-mode-toggle button {
   padding: 2px 8px;
   min-height: 22px;
   font-size: 11px;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
-.changes-mode-toggle button:hover {
+.changes-mode-toggle button:hover,
+.files-mode-toggle button:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.changes-mode-toggle button[aria-pressed="true"] {
+.changes-mode-toggle button[aria-pressed="true"],
+.files-mode-toggle button[aria-pressed="true"] {
   background: var(--bg-selected);
   color: var(--text-primary);
+  font-weight: 500;
 }
 
 .changes-review-btn {
@@ -377,6 +384,42 @@
 .files-content .code-viewer {
   flex: 1;
   min-height: 0;
+}
+
+.files-md-scroll {
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+}
+
+.files-md-content {
+  padding: 14px 16px 20px;
+  min-width: 0;
+}
+
+.files-md-content .markdown {
+  font-size: 13px;
+}
+
+.files-md-content .markdown h1 {
+  font-size: 18px;
+}
+
+.files-md-content .markdown h2 {
+  font-size: 15.5px;
+}
+
+.files-md-content .markdown h3 {
+  font-size: 14px;
+}
+
+.files-md-content .markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
 }
 
 .files-picker {

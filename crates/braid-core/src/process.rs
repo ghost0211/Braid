@@ -1,9 +1,11 @@
 //! Managed agent child process spawning and process-tree cleanup.
 //!
 //! On Windows, child processes are launched with `CREATE_NO_WINDOW` and attached
-//! to a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. When an
-//! [`AgentProcess`] (and all clones of its [`ProcessTreeHandle`]) is dropped or
-//! terminated, or if Braid exits unexpectedly, the entire process tree (including
+//! to a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. On
+//! Unix, child processes start in their own process group (`process_group(0)`)
+//! and signal `-pgid` on termination or drop. When an [`AgentProcess`] (and all
+//! clones of its [`ProcessTreeHandle`]) is dropped or terminated, or if Braid
+//! exits unexpectedly on Windows, the entire process tree (including
 //! `conhost.exe` and spawned MCP/worker subprocesses) is terminated.
 
 use std::collections::VecDeque;
@@ -82,7 +84,7 @@ impl StderrBuffer {
 ///
 /// Calling [`Self::terminate`] kills the entire process tree immediately.
 /// Dropping the last clone also terminates the tree on Windows via
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and on Unix via `SIGKILL` to `-pgid`.
 #[derive(Clone)]
 pub struct ProcessTreeHandle {
     inner: Arc<ProcessTreeInner>,
@@ -92,6 +94,33 @@ struct ProcessTreeInner {
     pid: Option<u32>,
     #[cfg(windows)]
     job: Mutex<Option<win_job::JobObject>>,
+    #[cfg(unix)]
+    terminated: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(unix)]
+fn kill_unix_process_group(pid: u32) {
+    // `--` is mandatory on Linux util-linux `kill` so the negative `-<pgid>`
+    // argument is not parsed as an option flag.
+    let _ = std::process::Command::new("kill")
+        .args(["-s", "KILL", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(unix)]
+impl Drop for ProcessTreeInner {
+    fn drop(&mut self) {
+        if !self
+            .terminated
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+            && let Some(pid) = self.pid
+        {
+            kill_unix_process_group(pid);
+        }
+    }
 }
 
 impl ProcessTreeHandle {
@@ -116,13 +145,13 @@ impl ProcessTreeHandle {
         }
         #[cfg(unix)]
         {
-            if let Some(pid) = self.inner.pid {
-                let _ = std::process::Command::new("kill")
-                    .args(["-KILL", &format!("-{pid}")])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+            if !self
+                .inner
+                .terminated
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+                && let Some(pid) = self.inner.pid
+            {
+                kill_unix_process_group(pid);
             }
             Ok(())
         }
@@ -134,23 +163,29 @@ impl ProcessTreeHandle {
 }
 
 /// Decomposed pieces of a spawned [`AgentProcess`].
+///
+/// `tree` is declared before `child` so that dropping the struct terminates the
+/// process group before `child` can be reaped and its PID recycled.
 pub struct AgentProcessParts {
     pub pid: Option<u32>,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
-    pub child: Child,
     pub tree: ProcessTreeHandle,
+    pub child: Child,
     pub stderr: StderrBuffer,
     pub stderr_task: Option<JoinHandle<()>>,
 }
 
 /// A running agent child process with piped stdio, stderr tracing, and tree cleanup.
+///
+/// `tree` is declared before `child` so implicit drop kills the process group
+/// before `child` is reaped.
 pub struct AgentProcess {
     pid: Option<u32>,
     stdin: Option<ChildStdin>,
     stdout: Option<ChildStdout>,
-    child: Child,
     tree: ProcessTreeHandle,
+    child: Child,
     stderr: StderrBuffer,
     stderr_task: Option<JoinHandle<()>>,
 }
@@ -361,6 +396,8 @@ pub fn spawn_agent_with_options(options: &SpawnOptions) -> Result<AgentProcess> 
             pid,
             #[cfg(windows)]
             job: Mutex::new(Some(job)),
+            #[cfg(unix)]
+            terminated: std::sync::atomic::AtomicBool::new(false),
         }),
     };
 
@@ -508,7 +545,7 @@ mod win_job {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     #[tokio::test]
@@ -735,6 +772,155 @@ Start-Sleep -Seconds 120
         assert!(
             gone,
             "drop did not kill root ({root_pid}) and grandchild ({grandchild_pid})"
+        );
+    }
+
+    #[cfg(unix)]
+    fn unix_pid_alive(pid: u32) -> bool {
+        let Ok(output) = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+        else {
+            return false;
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let stat = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stat.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('Z')
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_process_group_kills_entire_process_tree_including_grandchild() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+sleep 120 &
+grandchild=$!
+echo "stderr-probe-line" >&2
+echo "GRANDCHILD=$grandchild"
+sleep 120
+"#;
+        let args = vec!["-c".to_string(), script.to_string()];
+        let mut proc = spawn_agent("/bin/sh", &args, dir.path(), &[]).unwrap();
+        let root_pid = proc.pid().expect("child pid");
+        let stdout = proc.take_stdout().expect("stdout");
+        let mut lines = BufReader::new(stdout).lines();
+
+        let first = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("grandchild pid line within timeout")
+            .expect("read stdout")
+            .expect("stdout line");
+        let grandchild_pid: u32 = first
+            .trim()
+            .strip_prefix("GRANDCHILD=")
+            .expect("GRANDCHILD prefix")
+            .parse()
+            .expect("numeric grandchild pid");
+
+        assert!(unix_pid_alive(root_pid), "root process should be alive");
+        assert!(
+            unix_pid_alive(grandchild_pid),
+            "grandchild process should be alive"
+        );
+
+        let mut stderr_seen = false;
+        for _ in 0..20 {
+            if proc
+                .recent_stderr()
+                .iter()
+                .any(|line| line.contains("stderr-probe-line"))
+            {
+                stderr_seen = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            stderr_seen,
+            "expected stderr capture, got {:?}",
+            proc.recent_stderr()
+        );
+
+        proc.kill_tree().await.unwrap();
+        drop(lines);
+        drop(proc);
+
+        let mut all_gone = false;
+        for _ in 0..40 {
+            if !unix_pid_alive(root_pid) && !unix_pid_alive(grandchild_pid) {
+                all_gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            all_gone,
+            "root ({root_pid}) or grandchild ({grandchild_pid}) survived Unix kill_tree"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dropping_agent_process_without_explicit_kill_reclaims_unix_process_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let cjk_cwd = dir.path().join("测试 空间 alpha");
+        std::fs::create_dir_all(&cjk_cwd).unwrap();
+
+        let script = r#"
+sleep 120 &
+grandchild=$!
+printf 'GRANDCHILD=%s|ENV_KEEP=%s|ENV_REMOVED=%s\n' "$grandchild" "$BRAID_KEEP" "${BRAID_DROP_TEST:-}"
+sleep 120
+"#;
+        let options = SpawnOptions::new(
+            "/bin/sh",
+            vec!["-c".to_string(), script.to_string()],
+            &cjk_cwd,
+            vec![("BRAID_KEEP".to_string(), "ok".to_string())],
+        )
+        .with_env_remove(vec!["BRAID_DROP_TEST".to_string()]);
+
+        let mut proc = spawn_agent_with_options(&options).unwrap();
+        let root_pid = proc.pid().expect("root pid");
+        let stdout = proc.take_stdout().expect("stdout");
+        let mut lines = BufReader::new(stdout).lines();
+
+        let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("stdout within timeout")
+            .expect("read line")
+            .expect("some line");
+        assert!(line.contains("ENV_KEEP=ok"), "unexpected line: {line}");
+        assert!(line.contains("ENV_REMOVED="), "unexpected env line: {line}");
+        let grandchild_pid: u32 = line
+            .split('|')
+            .next()
+            .and_then(|part| part.strip_prefix("GRANDCHILD="))
+            .expect("GRANDCHILD prefix")
+            .parse()
+            .expect("grandchild pid");
+
+        assert!(unix_pid_alive(root_pid));
+        assert!(unix_pid_alive(grandchild_pid));
+
+        // Drop without calling kill_tree/shutdown: ProcessTreeInner::drop must kill -pgid.
+        drop(lines);
+        drop(proc);
+
+        let mut gone = false;
+        for _ in 0..40 {
+            if !unix_pid_alive(root_pid) && !unix_pid_alive(grandchild_pid) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            gone,
+            "drop did not kill Unix root ({root_pid}) and grandchild ({grandchild_pid})"
         );
     }
 }

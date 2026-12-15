@@ -1187,7 +1187,7 @@ mod tests {
     use std::fs;
 
     use braid_core::provider::{EventSink, Provider, SinkMessage};
-    use braid_protocol::{ApprovalPolicy, ContentBlock};
+    use braid_protocol::{ApprovalPolicy, ContentBlock, QuestionAnswer, QuestionReplyMode};
     use serde_json::json;
     use tokio::sync::mpsc;
     use tokio::time::timeout;
@@ -1651,6 +1651,139 @@ ELSE (\r\n  SET \"_prog=node\"\r\n)\r\nendLocal & \"%_prog%\" \"%dp0%\\node_modu
             reply.contains("thought=high"),
             "runtime effort switching must reach the agent: {reply}"
         );
+        session.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fake_agent_preset_supports_elicitation_and_ask_question_fallback() {
+        let Some(agent) = fake_agent_path() else {
+            eprintln!("skipping: fake_agent binary is not built in this profile");
+            return;
+        };
+        let provider =
+            preset_acp_provider(PresetAcpConfig::new(&TEST_PRESET).with_executable(agent));
+        let cwd = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = provider
+            .start(
+                SessionSpec {
+                    task_id: "wp104-question-task".into(),
+                    cwd: cwd.path().to_path_buf(),
+                    model: None,
+                    mode: None,
+                    effort: None,
+                    approval_policy: ApprovalPolicy::Ask,
+                    extra_args: Vec::new(),
+                    env: Vec::new(),
+                    raw_log_path: cwd.path().join("wp104-questions.jsonl"),
+                },
+                EventSink::new("wp104-question-task".into(), tx),
+            )
+            .await
+            .unwrap();
+
+        // 1. Standard ACP `elicitation/create` roundtrip (BlockingRpc).
+        session
+            .prompt(
+                "t-elicit".into(),
+                vec![ContentBlock::Text {
+                    text: "elicitation_form".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let request_id = timeout(Duration::from_secs(10), async {
+            while let Some(message) = rx.recv().await {
+                if let TaskEvent::QuestionRequested {
+                    request_id,
+                    mode: QuestionReplyMode::BlockingRpc,
+                    questions,
+                    ..
+                } = message.event
+                {
+                    assert_eq!(questions.len(), 4);
+                    return request_id;
+                }
+            }
+            panic!("expected BlockingRpc QuestionRequested from preset ACP provider");
+        })
+        .await
+        .expect("timed out waiting for elicitation/create");
+
+        session
+            .respond_question(
+                &request_id,
+                vec![
+                    QuestionAnswer {
+                        question_id: "env".into(),
+                        selected_option_ids: vec!["prod".into()],
+                        selected_labels: vec!["Production".into()],
+                        custom_text: None,
+                    },
+                    QuestionAnswer {
+                        question_id: "checks".into(),
+                        selected_option_ids: vec!["lint".into(), "test".into()],
+                        selected_labels: vec!["代码检查".into(), "单元测试".into()],
+                        custom_text: None,
+                    },
+                    QuestionAnswer {
+                        question_id: "retries".into(),
+                        selected_option_ids: Vec::new(),
+                        selected_labels: Vec::new(),
+                        custom_text: Some("2".into()),
+                    },
+                    QuestionAnswer {
+                        question_id: "dry_run".into(),
+                        selected_option_ids: vec!["true".into()],
+                        selected_labels: vec!["是".into()],
+                        custom_text: None,
+                    },
+                ],
+                false,
+            )
+            .await
+            .unwrap();
+
+        let reply = collect_turn(&mut rx).await;
+        assert!(reply.contains("accept"), "reply was: {reply}");
+        assert!(reply.contains("prod"), "reply was: {reply}");
+
+        // 2. Fallback `AskUserQuestion` tool_call mapping (PromptReply).
+        session
+            .prompt(
+                "t-fallback".into(),
+                vec![ContentBlock::Text {
+                    text: "ask_question_fallback".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let mut fallback_seen = 0usize;
+        timeout(Duration::from_secs(10), async {
+            while let Some(message) = rx.recv().await {
+                match message.event {
+                    TaskEvent::QuestionRequested {
+                        request_id,
+                        mode: QuestionReplyMode::PromptReply,
+                        questions,
+                        ..
+                    } => {
+                        assert_eq!(request_id, "call_ask_fallback_1");
+                        assert_eq!(questions.len(), 1);
+                        fallback_seen += 1;
+                    }
+                    TaskEvent::TurnCompleted { .. } => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for AskUserQuestion fallback turn");
+        assert_eq!(
+            fallback_seen, 1,
+            "fallback AskUserQuestion must emit exactly once per tool call"
+        );
+
         session.shutdown().await.unwrap();
     }
 }

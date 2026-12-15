@@ -1,6 +1,6 @@
 import type { ApprovalPolicy, Effort, MergeStrategy } from "@braid/protocol-ts";
 import { Globe, ShieldAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { reportError } from "../../app/actions";
 import { Button, Input, Select, Switch } from "../../components/ui";
 import {
@@ -17,6 +17,13 @@ import {
   useProviderModels,
 } from "../composer/options";
 import { NotificationSettings } from "../notifications/NotificationSettings";
+import {
+  getLinkOpenMode,
+  type LinkOpenMode,
+  normalizeLinkOpenMode,
+  setLinkOpenMode,
+  subscribeLinkOpenMode,
+} from "../preview/url";
 import { providerStatusLabels } from "./provider-meta";
 import { VoiceSettingsSection } from "./VoiceSettingsSection";
 
@@ -70,6 +77,24 @@ const editorPresets: readonly {
   { id: "cursor", label: "Cursor", value: "cursor" },
 ];
 
+const linkOpenModeOptions: readonly {
+  value: LinkOpenMode;
+  labelKey: MessageKey;
+}[] = [
+  {
+    value: "localPreview",
+    labelKey: "settings.general.linkOpenLocalPreview",
+  },
+  {
+    value: "alwaysPreview",
+    labelKey: "settings.general.linkOpenAlwaysPreview",
+  },
+  {
+    value: "system",
+    labelKey: "settings.general.linkOpenSystem",
+  },
+];
+
 const localeOptions: readonly { value: Locale; labelKey: MessageKey }[] = [
   { value: "zh-CN", labelKey: "common.language.zhCN" },
   { value: "en", labelKey: "common.language.en" },
@@ -84,6 +109,11 @@ export function GeneralSection() {
   const t = useT();
   const settings = useSettingsStore((state) => state.settings);
   const save = useSettingsStore((state) => state.save);
+  const linkOpenMode = useSyncExternalStore(
+    subscribeLinkOpenMode,
+    getLinkOpenMode,
+    getLinkOpenMode,
+  );
   const providers = useProvidersStore((state) => state.providers);
   const { models } = useProviderModels(settings.defaultProvider ?? undefined);
 
@@ -493,6 +523,30 @@ export function GeneralSection() {
                 );
               })}
             </div>
+          </div>
+        </div>
+
+        <div data-setting="linkOpenMode" className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-label">
+              {t("settings.general.linkOpenMode")}
+            </span>
+            <span className="settings-row-desc">
+              {t("settings.general.linkOpenModeDesc")}
+            </span>
+          </div>
+          <div className="settings-row-control">
+            <Select
+              label={t("settings.general.linkOpenMode")}
+              value={linkOpenMode}
+              options={linkOpenModeOptions.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
+              onValueChange={(value) =>
+                setLinkOpenMode(normalizeLinkOpenMode(value))
+              }
+            />
           </div>
         </div>
 

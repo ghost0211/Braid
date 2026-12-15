@@ -312,6 +312,7 @@ export const en: Record<MessageKey, string> = {
   "settings.nav.entry.defaultWorktree": "Enable Worktree for New Git Tasks",
   "settings.nav.entry.defaultMergeStrategy": "Default Worktree Merge Strategy",
   "settings.nav.entry.externalEditor": "External Editor Command",
+  "settings.nav.entry.linkOpenMode": "Web Link Opening",
   "settings.nav.entry.maxConcurrent": "Max Concurrent Tasks",
   "settings.nav.entry.idleReclaim": "Idle Reclaim Timeout",
   "settings.nav.entry.locale": "Interface Language",
@@ -387,6 +388,13 @@ export const en: Record<MessageKey, string> = {
   "settings.general.externalEditorPlaceholder":
     "e.g. code, antigravity, or full executable path",
   "settings.general.editorSystemDefault": "System Default",
+  "settings.general.linkOpenMode": "Web Link Opening",
+  "settings.general.linkOpenModeDesc":
+    "Choose whether clicking web links in chat, terminal, and project scripts opens the built-in Preview tab or your system browser.",
+  "settings.general.linkOpenLocalPreview":
+    "Built-in preview for local URLs (default)",
+  "settings.general.linkOpenAlwaysPreview": "Always use built-in preview",
+  "settings.general.linkOpenSystem": "Always use system browser",
   "settings.general.maxConcurrent": "Max Concurrent Tasks",
   "settings.general.maxConcurrentDesc":
     "Maximum simultaneously running tasks (0–20). Set 0 for unlimited; extra tasks queue automatically.",

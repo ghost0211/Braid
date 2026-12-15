@@ -17,6 +17,7 @@ import {
 import { t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useUiStore } from "../../stores/ui";
+import { openWebLink } from "../preview/url";
 
 /** Pass reviewed output as data, keeping external content distinct from instructions. */
 export async function sendForRepair(
@@ -139,7 +140,14 @@ export function ProjectScriptsBar({ task }: { task: Task }) {
             variant="ghost"
             title={url}
             onClick={() =>
-              useUiStore.getState().openRightPanel("preview", { url })
+              void openWebLink(url, {
+                openInPreview: (targetUrl) =>
+                  useUiStore
+                    .getState()
+                    .openRightPanel("preview", { url: targetUrl }),
+              }).catch((err) =>
+                setError(err instanceof Error ? err.message : String(err)),
+              )
             }
           >
             {tr("projectHooks.preview")}

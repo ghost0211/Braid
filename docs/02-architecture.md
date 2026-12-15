@@ -1,7 +1,7 @@
 # Braid 技术架构与接口契约
 
-> 第 4～6 节契约 v1　日期 2026-12-04
-> 本文是多会话并行开发的**共同契约**。第 4、5、6 节的类型与接口在 M0 冻结，修改需走第 10 节的变更流程。
+> 第 4～6 节基础契约 v1 冻结于 2026-12-04，截至 `v0.5.0` 已兼容演进至 **v1.31**（全部追加字段、事件与命令记录见 [docs/contracts/CHANGELOG.md](./contracts/CHANGELOG.md)，远控线协议见 [docs/contracts/remote-gateway-v1.md](./contracts/remote-gateway-v1.md)）。
+> 本文是多会话并行开发的**共同契约**，任何契约变更须遵守第 10 节流程。
 
 ## 1. 技术选型
 
@@ -64,30 +64,37 @@ Braid/
 ├─ docs/                          # 需求、架构、UI、计划、任务卡、handoff
 ├─ fixtures/sessions/*.jsonl      # 录制的会话事件，供 Mock Provider 回放
 ├─ crates/
-│  ├─ braid-protocol/             # 领域模型 + 事件 + IPC DTO（契约，M0 冻结）
-│  ├─ braid-store/                # SQLite 持久化
-│  ├─ braid-core/                 # SessionManager、Registry、ApprovalBroker、EventBus、Provider trait
-│  ├─ braid-acp/                  # 通用 ACP 客户端（JSON-RPC over stdio）
+│  ├─ braid-protocol/             # 领域模型 + 事件 + IPC DTO（契约 v1.31，含 project_hooks / voice）
+│  ├─ braid-store/                # SQLite 持久化（rusqlite bundled，WAL + FTS5）
+│  ├─ braid-core/                 # SessionManager、Registry、ApprovalBroker、EventBus、Provider trait、SSH、project_config、github、voice
+│  ├─ braid-acp/                  # 通用 ACP 客户端（JSON-RPC over stdio、elicitation/create、GenericAcpFlavor、PresetAcpFlavor）
 │  ├─ braid-provider-mock/        # 回放 fixtures 的假 Provider
-│  ├─ braid-provider-agy/
-│  ├─ braid-provider-codex/
-│  ├─ braid-provider-claude/
-│  ├─ braid-git/                  # git status、快照、diff、worktree
-│  └─ braid-pty/                  # 终端（M3）
-├─ apps/desktop/
-│  ├─ src-tauri/                  # Tauri 主 crate，只做装配与 commands 桥接
-│  └─ src/
-│     ├─ app/                     # 应用壳、路由、布局、快捷键注册
-│     ├─ components/ui/           # 通用基础组件（Button、Popover、Tabs…）
-│     ├─ components/markdown/     # Markdown 渲染器（WP-16）
-│     ├─ components/code/         # CodeMirror 查看器与 diff（WP-20）
-│     ├─ features/
-│     │  ├─ sidebar/  conversation/  composer/  approvals/
-│     │  ├─ changes/  board/  settings/  onboarding/
-│     │  ├─ palette/  terminal/  artifacts/  plan/
-│     ├─ lib/ipc/                 # IPC 客户端，含 mock 实现
-│     ├─ stores/                  # Zustand stores
-│     └─ styles/tokens.css        # 设计 token
+│  ├─ braid-provider-agy/         # Antigravity (agy acp)
+│  ├─ braid-provider-codex/       # OpenAI Codex (codex app-server)
+│  ├─ braid-provider-claude/      # Claude Code (原生 stream-json)
+│  ├─ braid-provider-opencode/    # OpenCode (opencode acp)
+│  ├─ braid-provider-pi/          # Pi Agent (pi --mode rpc)
+│  ├─ braid-git/                  # git status、快照、diff、worktree、GitHub origin/push 校验
+│  ├─ braid-pty/                  # 集成终端（portable-pty）
+│  └─ braid-server/               # 远控 HTTP/WS 网关 + 独立无头 CLI (`braid-server`) + 本机编排 CLI / stdio MCP (`braid`)
+├─ apps/
+│  ├─ android/                    # 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3，对接 remote-gateway-v1）
+│  └─ desktop/
+│     ├─ src-tauri/               # Tauri 主 crate，装配所有 Provider、RemoteGateway 与 commands 桥接
+│     └─ src/
+│        ├─ app/                  # 应用壳、路由、布局、快捷键注册、右面板溢出收拢
+│        ├─ components/ui/        # 通用基础组件（Button、Dialog、SecondarySidebar、Select、Popover、Tabs…）
+│        ├─ components/markdown/  # Markdown 渲染器（Shiki + Mermaid）
+│        ├─ components/code/      # CodeMirror 6 查看器、diff 与行内审阅批注
+│        ├─ features/
+│        │  ├─ sidebar/  conversation/  composer/  approvals/
+│        │  ├─ changes/  board/  compare/  schedules/  usage/
+│        │  ├─ settings/  onboarding/  import-sessions/  handoff/
+│        │  ├─ palette/  terminal/  artifacts/  plan/  preview/
+│        ├─ i18n/                 # 中英文双语词典与静态/无障碍门禁测试
+│        ├─ lib/ipc/              # IPC 客户端，含 mock 实现
+│        ├─ stores/               # Zustand stores
+│        └─ styles/tokens.css     # 设计 token
 └─ packages/protocol-ts/          # ts-rs 生成的 TS 类型（生成物，禁止手改）
 ```
 
@@ -102,7 +109,7 @@ Braid/
 ### 4.1 基础实体
 
 ```rust
-pub type ProviderId = String;      // "agy" | "codex" | "claude" | "mock" | "acp:<name>"
+pub type ProviderId = String;      // "agy" | "codex" | "claude" | "opencode" | "pi" | "kimi" | "minimax" | "mock" | "acp:<slug>" | "ssh:<host>:<kind>"
 pub type WorkspaceId = String;
 pub type TaskId = String;
 pub type TurnId = String;
@@ -650,9 +657,11 @@ git write-tree        # 输出 tree hash，存入 turns.baseline_tree / end_tree
 
 ## 9. 安全
 
-- Tauri capabilities 只开放 Braid 自定义 commands 与必要的 dialog、notification、opener 插件，不开放通用 shell 与 fs 插件给前端。
-- 所有带 path 的 command 在 Rust 侧做规范化并校验位于 Workspace 或其 worktree 内。
-- 不读写任何 agent 的凭据文件；登录统一引导用户在终端运行 CLI 自己的登录命令。
+- Tauri capabilities 只开放 Braid 自定义 commands 与必要的 dialog、notification、opener、process、updater、window-state 插件，不开放通用 shell 与 fs 插件给前端。
+- 所有带 path 的 command 在 Rust 侧做规范化并校验位于 Workspace 或其 worktree 内（只读产物白名单仅受控放行 `~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/` 常规文档/图片，严拒隐藏文件、symlink/重解析点逃逸与凭据文件）。
+- 不读写任何 agent 的凭据文件；登录统一引导用户在终端运行 CLI 自己的登录命令；语音转录 API Key 仅运行时从用户指定环境变量读取并脱敏。
+- 本机 MCP 令牌仅接受真实 socket `ConnectInfo` 回环来源（`127.0.0.1` / `::1`），严禁出现在 `LocalMcpStatus`、前端复制片段、日志或诊断导出中。
+- 新建 worktree 仅按 `braid.json` 安全拷贝 `worktree.copyFiles`，绝不静默执行 `scripts.setup`；GitHub Push 与 Create PR 始终经人工显式确认；受管子进程树在 Windows 上由 Job Object、在 Unix 上由独立进程组（`process_group(0)` + `kill -s KILL -- -<pgid>` 及 `Drop` 守卫）回收。
 - FullAuto 模式在 UI 中常驻红色标识。
 
 ## 10. 契约变更流程

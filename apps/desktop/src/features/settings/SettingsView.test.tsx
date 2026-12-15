@@ -28,6 +28,7 @@ import { useUiStore } from "../../stores/ui";
 import { ModelEffortPicker } from "../composer/ModelEffortPicker";
 import { useProviderModels } from "../composer/options";
 import { CommandPalette } from "../palette/CommandPalette";
+import { getLinkOpenMode, resetPreviewMemory } from "../preview/url";
 import {
   resetUpdaterAdapter,
   setUpdaterAdapter,
@@ -39,6 +40,7 @@ let unbindAppearance: (() => void) | undefined;
 
 beforeEach(async () => {
   localStorage.clear();
+  resetPreviewMemory(true);
   HTMLElement.prototype.scrollIntoView = vi.fn();
   useProviderConfigsStore.getState().resetAll();
   useProvidersStore.getState().clearModelsCache();
@@ -91,6 +93,7 @@ afterEach(() => {
   unbindAppearance?.();
   unbindAppearance = undefined;
   cleanup();
+  resetPreviewMemory(true);
   localStorage.clear();
   resetUpdaterAdapter();
   useUpdaterStore.getState().reset();
@@ -2019,10 +2022,10 @@ test("WP-85: SSH host tab exposes all four built-in agents including OpenCode wi
 }, 15_000);
 
 test("WP-93: hides undetected built-in agents by default, graduates custom executable overrides, and preserves disabled installed agents", async () => {
-  // Inject two undetected local built-in agents (one enabled, one disabled) without custom paths.
+  // Replace seeded undetected built-ins with two deterministic fixtures (one enabled, one disabled).
   useProvidersStore.setState(({ providers }) => ({
     providers: [
-      ...providers,
+      ...providers.filter((p) => p.id !== "kimi" && p.id !== "minimax"),
       {
         id: "opencode",
         displayName: "OpenCode",
@@ -2111,45 +2114,27 @@ test("WP-93: hides undetected built-in agents by default, graduates custom execu
 });
 
 test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose official install/login guidance", async () => {
-  const idleCapabilities = {
-    loadSession: false,
-    setModel: false,
-    setMode: false,
-    images: false,
-    slashCommands: false,
-    plan: false,
-    usage: false,
-  };
+  // Seeded mock starts with both Kimi Code and MiniMax Code undetected; mark MiniMax
+  // as detected-but-not-logged-in to verify both folded and login-guidance states.
   useProvidersStore.setState(({ providers }) => ({
-    providers: [
-      ...providers,
-      {
-        id: "kimi",
-        displayName: "Kimi Code",
-        status: "notInstalled",
-        version: null,
-        executable: null,
-        capabilities: idleCapabilities,
-        statusDetail: null,
-      },
-      {
-        id: "minimax",
-        displayName: "MiniMax Code",
-        status: "notLoggedIn",
-        version: "1.0.0",
-        executable: "mcode",
-        capabilities: {
-          ...idleCapabilities,
-          loadSession: true,
-          setModel: true,
-          setMode: true,
-          slashCommands: true,
-        },
-        statusDetail: null,
-      },
-    ],
+    providers: providers.map((provider) =>
+      provider.id === "minimax"
+        ? {
+            ...provider,
+            status: "notLoggedIn",
+            version: "1.0.0",
+            executable: "mcode",
+            capabilities: {
+              ...provider.capabilities,
+              loadSession: true,
+              setModel: true,
+              setMode: true,
+              slashCommands: true,
+            },
+          }
+        : provider,
+    ),
   }));
-
   renderSettings("providers");
   const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
 
@@ -2358,4 +2343,30 @@ test("retention only saves a completed day count", async () => {
   fireEvent.blur(field);
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
   expect(write.mock.calls[0][0].rawLogRetentionDays).toBe(3650);
+});
+
+test("general settings link open mode selector persists and is searchable in SettingsNav", async () => {
+  renderSettings("general", { withNav: true });
+
+  const search = screen.getByRole("searchbox", { name: "搜索设置" });
+  fireEvent.change(search, { target: { value: "内置浏览器" } });
+  expect(
+    await screen.findByRole("button", { name: /网页链接打开方式/ }),
+  ).toBeTruthy();
+
+  const trigger = screen.getByRole("combobox", { name: "网页链接打开方式" });
+  expect(trigger.textContent).toContain("仅本地地址用内置预览（默认）");
+  expect(getLinkOpenMode()).toBe("localPreview");
+
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(
+    await screen.findByRole("option", { name: "总是使用系统默认浏览器" }),
+  );
+  expect(getLinkOpenMode()).toBe("system");
+
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(
+    await screen.findByRole("option", { name: "总是使用内置预览" }),
+  );
+  expect(getLinkOpenMode()).toBe("alwaysPreview");
 });

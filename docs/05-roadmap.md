@@ -9,7 +9,7 @@
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
 | **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷、用量周期台账与审阅全量收口 | 冻结 `docs/contracts/remote-gateway-v1.md`；WP-87~WP-97 全部合入 `main`（含远控网关与设备去重/在线/清除 v1.27、原生 Android 端完整体验重构、全 Agent 交互式问卷、用量周期台账、受控 Agent 产物预览、WCAG AA 对比度与设计系统收敛） | 已发布（2026-12-14） |
-| **v0.5.0** | 轻量 CLI/MCP 编排与高频工程体验升级（替代重型 DAG 引擎） | Wave 1（WP-98 会话内 `Ctrl+F`、WP-99 轻量 `braid` CLI 与本地 MCP 编排服务、WP-100 Diff/文件行内评论回传、WP-101 内置轻量浏览器预览）+ Wave 2（WP-102 Worktree 自动钩子/`braid.json` 脚本与 GitHub CI/PR 失败日志一键回喂、WP-103 语音输入、WP-104 通用 ACP 预设底座 + Kimi Code / MiniMax Code 一等内置支持） | 已全部合入 `main`（待发版收口） |
+| **v0.5.0 / v0.5.1** | 轻量 CLI/MCP 编排、高频工程体验升级与分发收口（替代重型 DAG 引擎） | Wave 1（WP-98 会话内 `Ctrl+F`、WP-99 轻量 `braid` CLI 与本地 MCP 编排服务、WP-100 Diff/文件行内评论回传、WP-101 内置轻量浏览器预览）+ Wave 2（WP-102 Worktree 自动钩子/`braid.json` 脚本与 GitHub CI/PR 失败日志一键回喂、WP-103 语音输入、WP-104 通用 ACP 预设底座 + Kimi Code / MiniMax Code 一等内置支持）+ v0.5.1 收口（Ubuntu CI、Unix 进程树回收实机修复与测试、`braid.exe` 随包分发、Kimi/MiniMax 问卷回退加固与 mock 种子、全套文档同步） | `v0.5.0` 已发布（2026-12-14）；`v0.5.1` 收口中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 
 ---

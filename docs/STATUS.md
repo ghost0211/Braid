@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.0` 全部两个波次（Wave 1：WP-98、WP-99、WP-100、WP-101；Wave 2：WP-102、WP-103、WP-104）及侧栏常显 Agent 标签优化均已合入 `main`，契约演进至 `v1.31`，并通过全量 `pnpm check` 回归（Biome 281 文件、TypeScript、Vitest 58 文件 450 用例、契约 `v1.31` 类型校对、Clippy 0 告警、Rust 575 通过 / 0 失败 / 23 忽略、`braid-desktop.exe` debug 构建）。本地 `main` 待用户确认后推送至远端，随后协调与开发工作流将迁移至 Ubuntu 环境推进（见 `docs/handoff/COORDINATOR.md`）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.5.1` 收口完成待发版，Windows + Ubuntu 双端 CI 均已建立并全绿（`bc7240f`）。本轮收口包括：`braid.exe` CLI / 本机 MCP 随 Windows NSIS 安装包与便携 ZIP 同目录分发、修复 Linux Unix 进程组（`kill -s KILL -- -<pgid>` + `Drop`）回收缺陷并补齐实机测试、加固 Kimi / MiniMax ACP 问卷回退映射与端到端回归测试、补齐 `kimi`/`minimax` mock 种子、在「设置 - 通用」新增网页链接打开方式配置（内置预览 / 系统默认浏览器）、为右面板「文件」标签新增 Markdown 渲染与源码切换，并同步 `README` / `02-architecture.md` / `03-ui-design.md` / `release.md`。契约基线维持 `v1.31`（零破坏性变更、零迁移）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -114,6 +114,6 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 - WP-31 自定义 worktree 根目录持久化配置已在 WP-76 落地，`BRAID_WORKTREE_DIR` 环境变量覆盖只读提示已在 WP-95 补齐。
 - WP-32 Windows 系统通知横幅手动实点留待后续实机抽测（搜索结果按 `seq` 消息级滚动定位已在 WP-63 落地）。
 - WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
-- WP-12 的 Unix/macOS 子进程回收只做了编译支持，待 M4（WP-52）实机验证。
+- WP-12 的 Unix 子进程树回收（`process_group(0)` + `kill -s KILL -- -<pgid>` 与 `Drop` 自动回收）已在 Ubuntu 实机测试验证通过；macOS 实机验证仍待 M4（WP-52）在 MacBook 补齐。
 - WP-19 千文件快照与摘要、Vite 首屏拆包与 mock 剔除、5 并发会话并发退出以及 Edge 60 Hz 虚拟滚动基准（57.45 FPS）均已在 WP-51 收口并记录于 `docs/perf.md`。
 - WP-68 已默认关闭 ACP 历史回放临时日志写入，历史遗留在 `%TEMP%\braid-acp-history\` 中的旧文件可按需手工清理。

@@ -822,4 +822,84 @@ describe("WP-20 Right Panel", () => {
       expect(screen.queryByText("本文件批注 (1)")).toBeNull();
     });
   });
+
+  test("FilesPanel renders Markdown files with preview/source toggle and relative link navigation", async () => {
+    const mdText = [
+      "# 慢 SQL 治理方案",
+      "",
+      "| 属性 | 内容 |",
+      "| --- | --- |",
+      "| 实例 | `192.168.10.209:3306` |",
+      "",
+      "参考 [配套脚本](./02_index.md)。",
+    ].join("\n");
+    const otherMdText = "## 配套索引脚本\n\n已就绪。";
+    const fileRead = vi
+      .spyOn(api, "fileRead")
+      .mockImplementation(async (_taskId, path) => {
+        if (path === "docs/04_plan.md") {
+          return {
+            path,
+            size: mdText.length,
+            binary: false,
+            text: mdText,
+          };
+        }
+        if (path === "docs/02_index.md") {
+          return {
+            path,
+            size: otherMdText.length,
+            binary: false,
+            text: otherMdText,
+          };
+        }
+        return { path, size: 10, binary: false, text: "plain text" };
+      });
+
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore
+        .getState()
+        .openRightPanel("files", { path: "docs/04_plan.md" });
+    });
+
+    renderWithUi(<FilesPanel />);
+
+    // Defaults to rendered Markdown preview (heading + GFM table, no CodeViewer).
+    expect(
+      await screen.findByRole("heading", { name: "慢 SQL 治理方案" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+    expect(document.querySelector(".code-viewer")).toBeNull();
+
+    const previewBtn = screen.getByRole("button", { name: "渲染" });
+    const sourceBtn = screen.getByRole("button", { name: "源码" });
+    expect(previewBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(sourceBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Switching to source mounts CodeViewer with raw Markdown text.
+    fireEvent.click(sourceBtn);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".code-viewer .cm-content")?.textContent,
+      ).toContain("# 慢 SQL 治理方案");
+    });
+    expect(sourceBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Switching back to preview restores rendered Markdown.
+    fireEvent.click(previewBtn);
+    expect(
+      await screen.findByRole("heading", { name: "慢 SQL 治理方案" }),
+    ).toBeTruthy();
+
+    // Clicking a relative Markdown link resolves against the current folder and renders it.
+    fireEvent.click(screen.getByRole("button", { name: "配套脚本" }));
+    expect(
+      await screen.findByRole("heading", { name: "配套索引脚本" }),
+    ).toBeTruthy();
+    expect(fileRead).toHaveBeenCalledWith(
+      "task-idle-unread",
+      "docs/02_index.md",
+    );
+  });
 });

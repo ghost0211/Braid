@@ -1,10 +1,25 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+  resetPreviewMemory,
+  setLinkOpenMode,
+} from "../../features/preview/url";
+import { useUiStore } from "../../stores/ui";
 import { TooltipProvider } from "../ui";
 import { CodeBlock, Markdown } from "./Markdown";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetPreviewMemory(true);
+  localStorage.clear();
+  useUiStore.setState({
+    selectedTaskId: null,
+    rightTab: "changes",
+    rightPanelPayload: undefined,
+  });
+  vi.restoreAllMocks();
+});
 
 function renderWithProvider(children: ReactNode) {
   return render(<TooltipProvider>{children}</TooltipProvider>);
@@ -80,5 +95,61 @@ const value = 1;
     fireEvent.click(screen.getByRole("button", { name: "math.js" }));
     fireEvent.click(screen.getByRole("button", { name: "readme" }));
     expect(opened).toEqual(["C:/work/repo/src/math.js", "README.md"]);
+  });
+
+  test("routes http(s) links according to the linkOpenMode preference", () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    useUiStore.setState({
+      selectedTaskId: "task-1",
+      rightTab: "changes",
+      rightPanelPayload: undefined,
+    });
+
+    renderWithProvider(
+      <Markdown>
+        {
+          "Open [Local Dev](http://localhost:5173/app) or [Docs](https://example.com/docs)."
+        }
+      </Markdown>,
+    );
+
+    const localLink = screen.getByRole("link", { name: "Local Dev" });
+    const docsLink = screen.getByRole("link", { name: "Docs" });
+
+    // Default localPreview: local -> built-in Preview, external -> system browser
+    fireEvent.click(localLink);
+    expect(useUiStore.getState()).toMatchObject({
+      rightTab: "preview",
+      rightPanelPayload: { url: "http://localhost:5173/app" },
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(docsLink);
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.com/docs",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // alwaysPreview: external -> built-in Preview
+    openSpy.mockClear();
+    setLinkOpenMode("alwaysPreview");
+    fireEvent.click(docsLink);
+    expect(useUiStore.getState()).toMatchObject({
+      rightTab: "preview",
+      rightPanelPayload: { url: "https://example.com/docs" },
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // system: local -> system browser
+    useUiStore.setState({ rightTab: "changes", rightPanelPayload: undefined });
+    setLinkOpenMode("system");
+    fireEvent.click(localLink);
+    expect(useUiStore.getState().rightTab).toBe("changes");
+    expect(openSpy).toHaveBeenCalledWith(
+      "http://localhost:5173/app",
+      "_blank",
+      "noopener,noreferrer",
+    );
   });
 });

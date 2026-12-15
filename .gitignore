@@ -3,6 +3,7 @@ dist/
 coverage/
 target/
 apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/bin/
 *.tsbuildinfo
 .env.local
 .env.*.local

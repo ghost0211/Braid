@@ -143,6 +143,10 @@ export const settingsCategories: readonly SettingsCategoryMeta[] = [
         settingsSearchSynonyms.entryExternalEditor,
       ),
       makeEntry(
+        "settings.nav.entry.linkOpenMode",
+        settingsSearchSynonyms.entryLinkOpenMode,
+      ),
+      makeEntry(
         "settings.nav.entry.maxConcurrent",
         settingsSearchSynonyms.entryMaxConcurrent,
       ),

@@ -114,6 +114,40 @@ export function createSeedState(): SeedState {
       statusDetail: "请在终端运行 `claude login` 完成登录后重新检测。",
     },
     {
+      id: "kimi",
+      displayName: "Kimi Code",
+      status: "notInstalled",
+      version: null,
+      executable: null,
+      capabilities: {
+        loadSession: false,
+        setModel: false,
+        setMode: false,
+        images: false,
+        slashCommands: false,
+        plan: false,
+        usage: false,
+      },
+      statusDetail: null,
+    },
+    {
+      id: "minimax",
+      displayName: "MiniMax Code",
+      status: "notInstalled",
+      version: null,
+      executable: null,
+      capabilities: {
+        loadSession: false,
+        setModel: false,
+        setMode: false,
+        images: false,
+        slashCommands: false,
+        plan: false,
+        usage: false,
+      },
+      statusDetail: null,
+    },
+    {
       id: "mock",
       displayName: "Mock Agent",
       status: "ready",
@@ -193,6 +227,34 @@ export function createSeedState(): SeedState {
         isDefault: false,
       },
     ],
+    kimi: [
+      {
+        id: "kimi-k2.5",
+        displayName: "Kimi K2.5",
+        efforts: ["low", "medium", "high"],
+        isDefault: true,
+      },
+      {
+        id: "kimi-k2-thinking",
+        displayName: "Kimi K2 Thinking",
+        efforts: ["low", "high"],
+        isDefault: false,
+      },
+    ],
+    minimax: [
+      {
+        id: "MiniMax-M2.5",
+        displayName: "MiniMax M2.5",
+        efforts: ["low", "medium", "high"],
+        isDefault: true,
+      },
+      {
+        id: "MiniMax-M2.5-highspeed",
+        displayName: "MiniMax M2.5 Highspeed",
+        efforts: [],
+        isDefault: false,
+      },
+    ],
     mock: [
       {
         id: "mock-fast",
@@ -244,6 +306,8 @@ export function createSeedState(): SeedState {
     agy: defaultModes,
     codex: [defaultModes[0]],
     claude: defaultModes,
+    kimi: defaultModes,
+    minimax: defaultModes,
     mock: defaultModes,
   };
 
@@ -283,6 +347,8 @@ export function createSeedState(): SeedState {
     },
     codex: null,
     claude: null,
+    kimi: null,
+    minimax: null,
     mock: {
       items: [
         {
@@ -426,6 +492,8 @@ export function createSeedState(): SeedState {
       },
     ],
     claude: commands,
+    kimi: commands,
+    minimax: commands,
     mock: commands,
   };
 

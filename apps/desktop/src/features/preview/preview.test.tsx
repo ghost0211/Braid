@@ -25,13 +25,18 @@ import {
   extractLocalPreviewUrls,
   extractLocalUrlsFromText,
   formatPreviewChipLabel,
+  getLinkOpenMode,
   getRememberedPreviewUrl,
+  LINK_OPEN_MODE_STORAGE_KEY,
   normalizePreviewUrl,
   openExternalPreviewUrl,
+  openWebLink,
   PREVIEW_IFRAME_SANDBOX,
   PreviewPanel,
   rememberPreviewUrl,
   resetPreviewMemory,
+  setLinkOpenMode,
+  shouldOpenInPreview,
 } from "./index";
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => {
@@ -315,6 +320,123 @@ describe("openExternalPreviewUrl", () => {
     expect(invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
       url: "https://example.com/app",
     });
+  });
+});
+
+describe("linkOpenMode preference & openWebLink routing", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetPreviewMemory(true);
+  });
+
+  afterEach(() => {
+    resetPreviewMemory(true);
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  test("defaults to localPreview, persists changes, and evaluates shouldOpenInPreview per mode", () => {
+    expect(getLinkOpenMode()).toBe("localPreview");
+
+    expect(
+      shouldOpenInPreview("http://localhost:5173/app", "localPreview"),
+    ).toBe(true);
+    expect(shouldOpenInPreview("http://127.0.0.1:8080/", "localPreview")).toBe(
+      true,
+    );
+    expect(
+      shouldOpenInPreview("https://example.com/docs", "localPreview"),
+    ).toBe(false);
+
+    expect(shouldOpenInPreview("http://localhost:5173/", "alwaysPreview")).toBe(
+      true,
+    );
+    expect(
+      shouldOpenInPreview("https://example.com/docs", "alwaysPreview"),
+    ).toBe(true);
+
+    expect(shouldOpenInPreview("http://localhost:5173/", "system")).toBe(false);
+    expect(shouldOpenInPreview("https://example.com/docs", "system")).toBe(
+      false,
+    );
+    expect(shouldOpenInPreview("javascript:alert(1)", "alwaysPreview")).toBe(
+      false,
+    );
+
+    setLinkOpenMode("alwaysPreview");
+    expect(getLinkOpenMode()).toBe("alwaysPreview");
+    expect(localStorage.getItem(LINK_OPEN_MODE_STORAGE_KEY)).toBe(
+      "alwaysPreview",
+    );
+
+    resetPreviewMemory(false);
+    expect(getLinkOpenMode()).toBe("alwaysPreview");
+  });
+
+  test("openWebLink routes to built-in Preview or system browser based on mode and callback availability", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    const previewSpy = vi.fn();
+
+    // Default localPreview: local -> preview, external -> system
+    expect(
+      await openWebLink("http://localhost:5173/demo", {
+        openInPreview: previewSpy,
+      }),
+    ).toBe(true);
+    expect(previewSpy).toHaveBeenCalledWith("http://localhost:5173/demo");
+    expect(openSpy).not.toHaveBeenCalled();
+
+    expect(
+      await openWebLink("https://example.com/guide", {
+        openInPreview: previewSpy,
+      }),
+    ).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.com/guide",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // alwaysPreview: external -> preview when callback is present, else falls back to system
+    previewSpy.mockClear();
+    openSpy.mockClear();
+    setLinkOpenMode("alwaysPreview");
+    expect(
+      await openWebLink("https://example.com/guide", {
+        openInPreview: previewSpy,
+      }),
+    ).toBe(true);
+    expect(previewSpy).toHaveBeenCalledWith("https://example.com/guide");
+    expect(openSpy).not.toHaveBeenCalled();
+
+    expect(await openWebLink("https://example.com/guide")).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith(
+      "https://example.com/guide",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // system: local -> system
+    previewSpy.mockClear();
+    openSpy.mockClear();
+    setLinkOpenMode("system");
+    expect(
+      await openWebLink("http://localhost:5173", { openInPreview: previewSpy }),
+    ).toBe(true);
+    expect(previewSpy).not.toHaveBeenCalled();
+    expect(openSpy).toHaveBeenCalledWith(
+      "http://localhost:5173/",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // Unsafe scheme is rejected in all modes
+    expect(
+      await openWebLink("javascript:alert(1)", {
+        openInPreview: previewSpy,
+        mode: "alwaysPreview",
+      }),
+    ).toBe(false);
   });
 });
 
