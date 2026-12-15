@@ -336,7 +336,7 @@ jobs:
             ""
             "- **应用内自动更新**：已安装 Braid ``v0.1.0-alpha.2`` 及以上 NSIS 版本时，可在标题栏「帮助 → 检查更新…」一键检测签名更新并覆盖升级；也支持自动检测预发布滚动清单。"
             "- **未签名 SmartScreen 提示**：当前版本尚未接入商业代码签名证书，首次运行安装包或可执行文件时若出现「Windows 已保护你的电脑」，请点击 **更多信息** → **仍要运行**。"
-            "- **每用户免管理员安装（随包内置 `braid.exe`）**：推荐下载 ``$setupFileName``，默认安装到当前用户目录（``%LOCALAPPDATA%\Braid``），无需管理员权限；也可直接解压 ``$portableZipName`` 运行 ``braid-desktop.exe``。两个包均在同目录附带 ``braid.exe``（本机 CLI 与 MCP 编排服务），在「设置 → 远控与移动端」启用本机 MCP 后可一键复制客户端配置。"
+            "- **每用户免管理员安装（随包内置 ``braid.exe``）**：推荐下载 ``$setupFileName``，默认安装到当前用户目录（``%LOCALAPPDATA%\Braid``），无需管理员权限；也可直接解压 ``$portableZipName`` 运行 ``braid-desktop.exe``。两个包均在同目录附带 ``braid.exe``（本机 CLI 与 MCP 编排服务），在「设置 → 远控与移动端」启用本机 MCP 后可一键复制客户端配置。"
             "- **升级保留历史数据**：任务记录、工作区与日志保存在 ``%APPDATA%\Braid\``，覆盖安装升级不会清空历史数据（如需隔离环境，可设置环境变量 ``BRAID_DATA_DIR``）。"
             "- **运行前置条件**：Braid 负责本地并行编排外部 Coding Agent，请先在本机安装并登录任一受支持的 CLI（``agy`` / ``codex`` / ``claude`` / ``opencode`` / ``pi`` / ``kimi`` / ``mcode`` 等），且确保系统具备 WebView2 Runtime（Windows 11 默认内置）。"
             "- **校验文件完整性**：下载后可对照 ``SHA256SUMS.txt`` 使用 ``certutil -hashfile <文件名> SHA256`` 或 PowerShell ``Get-FileHash`` 核对。"

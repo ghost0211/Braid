@@ -282,15 +282,23 @@
 
 .changes-degraded {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
   gap: 10px;
   flex: 1;
+  min-width: 0;
   padding: 20px;
   text-align: center;
   color: var(--text-secondary);
   background: var(--bg-panel);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.changes-degraded > * {
+  max-width: 100%;
+  min-width: 0;
 }
 
 .changes-degraded code {
@@ -375,6 +383,7 @@
 
 .files-content {
   flex: 1;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;

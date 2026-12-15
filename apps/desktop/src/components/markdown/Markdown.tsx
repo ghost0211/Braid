@@ -264,6 +264,15 @@ function transformMarkdownUrl(url: string, key: string): string {
   return defaultUrlTransform(url);
 }
 
+function safeDecodeUriComponent(value: string): string {
+  if (!/%[0-9A-Fa-f]{2}/.test(value)) return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function pathFromHref(href: string | undefined): string | null {
   if (!href) return null;
   if (href.startsWith("file:")) {
@@ -274,13 +283,16 @@ function pathFromHref(href: string | undefined): string | null {
       return null;
     }
   }
+  const hasScheme =
+    /^[A-Za-z][A-Za-z0-9+.-]*:/.test(href) && !/^[A-Za-z]:[\\/]/.test(href);
   if (
     !href.includes("://") &&
+    !hasScheme &&
     !href.startsWith("#") &&
     !/\s/.test(href) &&
     /\.[A-Za-z0-9]+(?:[#?].*)?$/.test(href)
   )
-    return href.replace(/[#?].*$/, "");
+    return safeDecodeUriComponent(href.replace(/[#?].*$/, ""));
   return null;
 }
 

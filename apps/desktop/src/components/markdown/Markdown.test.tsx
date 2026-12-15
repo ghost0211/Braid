@@ -97,6 +97,27 @@ const value = 1;
     expect(opened).toEqual(["C:/work/repo/src/math.js", "README.md"]);
   });
 
+  test("decodes percent-encoded Chinese and space relative file links without matching non-file schemes", () => {
+    const opened: string[] = [];
+    renderWithProvider(
+      <Markdown onOpenFile={(path) => opened.push(path)}>
+        {
+          "查看 [完整评审意见](./评审意见_04_智慧食堂开发库慢SQL治理方案.md)、[已编码链接](./%E8%AF%84%E5%AE%A1%20%E6%96%87%E6%A1%A3.md#L12) 与 [邮件](mailto:dev@example.com)。"
+        }
+      </Markdown>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "完整评审意见" }));
+    fireEvent.click(screen.getByRole("button", { name: "已编码链接" }));
+    expect(opened).toEqual([
+      "./评审意见_04_智慧食堂开发库慢SQL治理方案.md",
+      "./评审 文档.md",
+    ]);
+    expect(
+      screen.getByRole("link", { name: "邮件" }).getAttribute("href"),
+    ).toBe("mailto:dev@example.com");
+  });
+
   test("routes http(s) links according to the linkOpenMode preference", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     useUiStore.setState({
