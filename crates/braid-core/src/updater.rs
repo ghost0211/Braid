@@ -287,11 +287,34 @@ async fn run_update_with_timeout(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<Option<String>> {
-    let output = tokio::time::timeout(timeout, command.output())
+    let output = tokio::time::timeout(timeout, run_command_output(command))
         .await
         .map_err(|_| update_error(format!("{name} 更新超时。")))?
         .map_err(|error| update_error(format!("无法启动 {name} 更新命令：{error}")))?;
     update_output(name, output)
+}
+
+#[cfg(unix)]
+async fn run_command_output(command: &mut Command) -> std::io::Result<Output> {
+    let mut busy_retries = 0u8;
+    loop {
+        match command.output().await {
+            // On Linux, spawning a freshly written executable can transiently
+            // fail with ETXTBSY if another thread concurrently forks.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && busy_retries < 10 =>
+            {
+                busy_retries += 1;
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn run_command_output(command: &mut Command) -> std::io::Result<Output> {
+    command.output().await
 }
 
 /// Summarizes a local or SSH update, preserving the tail of stdout and stderr.

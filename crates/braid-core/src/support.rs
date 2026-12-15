@@ -381,12 +381,15 @@ async fn checked_artifact(home: &Path, canonical_home: &Path, candidate: &Path) 
     // root prefix while enforcing both HIDDEN and REPARSE_POINT inside `tail`.
     let mut expected = tokio::fs::canonicalize(canonical_home).await.ok()?;
     let root_rel = root.strip_prefix(matched_home).ok()?;
+    #[cfg(windows)]
     let root_depth = root_rel.components().count();
     for (idx, component) in root_rel
         .iter()
         .chain(tail.iter().map(std::ffi::OsStr::new))
         .enumerate()
     {
+        #[cfg(not(windows))]
+        let _ = idx;
         expected.push(component);
         let metadata = tokio::fs::symlink_metadata(&expected).await.ok()?;
         if metadata.is_symlink() {
@@ -736,6 +739,7 @@ mod tests {
             assert!(status.success(), "mklink /J failed");
         }
 
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut aliases = vec![alias_home];
         #[cfg(windows)]
         {

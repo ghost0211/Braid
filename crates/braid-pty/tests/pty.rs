@@ -12,17 +12,22 @@ use braid_pty::PtyManager;
 const WAIT: Duration = Duration::from_secs(15);
 static SHELL_OVERRIDE: Once = Once::new();
 
-/// Pin the integration tests to the always-present Windows command shell.
+/// Pin the integration tests to a predictable non-fancy platform shell.
 ///
-/// The task card explicitly accepts `powershell` *or* `cmd`; `cmd.exe` avoids
-/// PSReadLine's terminal cursor-position queries, which a headless test harness
-/// cannot answer. The platform-shell resolution itself is covered by unit tests.
-fn use_cmd_shell() {
+/// On Windows, the task card explicitly accepts `powershell` *or* `cmd`;
+/// `cmd.exe` avoids PSReadLine's terminal cursor-position queries, which a
+/// headless test harness cannot answer. On Unix, `/bin/sh` avoids interactive
+/// shell init scripts. Platform-shell resolution itself is covered by unit tests.
+fn use_test_shell() {
     SHELL_OVERRIDE.call_once(|| {
+        #[cfg(windows)]
+        let shell = "cmd.exe";
+        #[cfg(not(windows))]
+        let shell = "/bin/sh";
         // SAFETY: all tests in this binary call this before spawning a shell,
         // and no other thread reads the variable during the write.
         unsafe {
-            std::env::set_var("BRAID_TERMINAL_SHELL", "cmd.exe");
+            std::env::set_var("BRAID_TERMINAL_SHELL", shell);
         }
     });
 }
@@ -168,7 +173,7 @@ fn chinese_cwd() -> tempfile::TempDir {
 
 #[test]
 fn conpty_round_trip_supports_chinese_resize_and_close() {
-    use_cmd_shell();
+    use_test_shell();
     let directory = chinese_cwd();
     let cwd = directory.path().join("Braid 终端 目录");
     let output = Output::default();
@@ -253,7 +258,7 @@ fn default_shell_supports_chinese_round_trip() {
 
 #[test]
 fn close_for_task_and_close_all_leave_zero_processes() {
-    use_cmd_shell();
+    use_test_shell();
     let directory = chinese_cwd();
     let cwd = directory.path().join("Braid 终端 目录");
     let manager = PtyManager::new();
@@ -296,7 +301,7 @@ fn close_for_task_and_close_all_leave_zero_processes() {
 
 #[test]
 fn naturally_exited_shell_is_removed_and_announces_exit() {
-    use_cmd_shell();
+    use_test_shell();
     let directory = chinese_cwd();
     let cwd = directory.path().join("Braid 终端 目录");
     let output = Output::default();

@@ -576,10 +576,9 @@ fn find_program(name: &str) -> Option<PathBuf> {
     }
 
     let path_var = std::env::var_os("PATH")?;
-    let has_extension = path.extension().is_some();
 
     #[cfg(windows)]
-    let extensions: Vec<String> = if has_extension {
+    let extensions: Vec<String> = if path.extension().is_some() {
         vec![String::new()]
     } else {
         let raw = std::env::var_os("PATHEXT")

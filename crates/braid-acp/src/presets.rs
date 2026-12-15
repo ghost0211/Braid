@@ -936,6 +936,7 @@ pub fn parse_preset_version(stdout: &str, stderr: &str) -> Option<String> {
 }
 
 /// Upper bound for reading a batch shim script.
+#[cfg(windows)]
 const SHIM_READ_LIMIT: u64 = 64 * 1024;
 
 /// Resolves a discovered CLI path, unwrapping npm `.cmd` shims on Windows.
@@ -1182,6 +1183,7 @@ fn node_executable(shim_dir: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use std::fs;
 
     use braid_core::provider::{EventSink, Provider, SinkMessage};

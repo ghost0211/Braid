@@ -1239,7 +1239,11 @@ mod tests {
 
     #[test]
     fn builds_repo_bucket_and_task_slug_with_chinese_and_spaces() {
-        let bucket = repo_bucket_name(Path::new(r"D:\proj\中文 项目 repo"));
+        #[cfg(windows)]
+        let repo_path = Path::new(r"D:\proj\中文 项目 repo");
+        #[cfg(not(windows))]
+        let repo_path = Path::new("/proj/中文 项目 repo");
+        let bucket = repo_bucket_name(repo_path);
         assert!(bucket.starts_with("中文-项目-repo-"));
         assert_eq!(bucket.rsplit('-').next().unwrap().len(), 8);
 

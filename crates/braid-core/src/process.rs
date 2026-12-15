@@ -508,6 +508,7 @@ mod win_job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     #[tokio::test]
