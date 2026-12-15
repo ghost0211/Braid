@@ -902,4 +902,72 @@ describe("WP-20 Right Panel", () => {
       "docs/02_index.md",
     );
   });
+
+  test("FilesPanel auto-resolves unique bare filenames in subdirectories and lists multiple matches", async () => {
+    const sqlText = "SELECT 1 AS jiulong_ok;";
+    const openSpy = vi.spyOn(api, "taskOpenFile").mockResolvedValue();
+    vi.spyOn(api, "workspaceSearchFiles").mockImplementation(
+      async (_wsId, query) => {
+        if (query === "V1.0.0.20261214_1__JiulongAuditFullInit.sql") {
+          return ["sql/V1.0.0.20261214_1__JiulongAuditFullInit.sql"];
+        }
+        if (query === "index.ts") {
+          return ["src/a/index.ts", "src/b/index.ts"];
+        }
+        return [];
+      },
+    );
+    vi.spyOn(api, "fileRead").mockImplementation(async (_taskId, path) => {
+      if (path === "sql/V1.0.0.20261214_1__JiulongAuditFullInit.sql") {
+        return { path, size: sqlText.length, binary: false, text: sqlText };
+      }
+      if (path === "src/b/index.ts") {
+        return {
+          path,
+          size: 20,
+          binary: false,
+          text: "export const b = 2;",
+        };
+      }
+      throw { code: "not_found", message: `File '${path}' not found` };
+    });
+
+    // 1. Unique bare filename auto-redirects to sql/... and updates editor target.
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().openRightPanel("files", {
+        path: "V1.0.0.20261214_1__JiulongAuditFullInit.sql",
+      });
+    });
+
+    renderWithUi(<FilesPanel />);
+    await waitFor(() => {
+      expect(
+        document.querySelector(".code-viewer .cm-content")?.textContent,
+      ).toContain("SELECT 1 AS jiulong_ok;");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "在编辑器打开" }));
+    expect(openSpy).toHaveBeenCalledWith(
+      "task-idle-unread",
+      "sql/V1.0.0.20261214_1__JiulongAuditFullInit.sql",
+      "editor",
+    );
+
+    // 2. Multiple matching subdirectories present clickable candidates.
+    act(() => {
+      useUiStore.getState().openRightPanel("files", { path: "index.ts" });
+    });
+    const list = await screen.findByRole("list", { name: "同名候选文件列表" });
+    expect(
+      within(list).getByRole("button", { name: "src/a/index.ts" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(list).getByRole("button", { name: "src/b/index.ts" }),
+    );
+    await waitFor(() => {
+      expect(
+        document.querySelector(".code-viewer .cm-content")?.textContent,
+      ).toContain("export const b = 2;");
+    });
+  });
 });

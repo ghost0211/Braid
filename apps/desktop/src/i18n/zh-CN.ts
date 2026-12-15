@@ -1775,6 +1775,8 @@ export const zhCN = {
   "files.outsideWorkspace":
     "无法读取文件。仅支持预览工作区内的文件和允许的 Agent 产物。",
   "files.readError": "无法读取文件：{error}",
+  "files.matchingCandidates": "在工作区子目录中找到同名文件，点击打开：",
+  "files.matchingCandidatesAria": "同名候选文件列表",
   "files.binaryError": "二进制文件（{size}），不支持文本预览",
   "files.oversizedLimit": "文件超过预览上限（{size}）",
   "files.oversizedDelay": "文件较大（{size}），已延迟渲染以免卡顿",

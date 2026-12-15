@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.2` 发版中，Windows + Ubuntu 双端 CI 均已建立并全绿（`3d55747`）。近期更新包括：`braid.exe` CLI / 本机 MCP 随 Windows NSIS 安装包与便携 ZIP 同目录分发、修复 Linux Unix 进程组（`kill -s KILL -- -<pgid>` + `Drop`）回收缺陷并补齐实机测试、加固 Kimi / MiniMax ACP 问卷回退映射与端到端回归测试、补齐 `kimi`/`minimax` mock 种子、在「设置 - 通用」新增网页链接打开方式配置（内置预览 / 系统默认浏览器）、为右面板「文件」标签新增 Markdown 渲染与源码切换、修复 Markdown 中文/空格相对路径链接未 URL 解码与错误提示溢出问题，并同步 `README` / `02-architecture.md` / `03-ui-design.md` / `release.md`。契约基线维持 `v1.31`（零破坏性变更、零迁移）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.5.3` 发版中，Windows + Ubuntu 双端 CI 均已建立并全绿（`daf6c58`）。近期更新包括：`braid.exe` CLI / 本机 MCP 随 Windows NSIS 安装包与便携 ZIP 同目录分发、修复 Linux Unix 进程组回收缺陷、加固 Kimi / MiniMax ACP 问卷映射、新增网页链接打开方式配置、右面板「文件」标签支持 Markdown 渲染切换与纯文件名自动定位子目录、修复 Markdown 中文/空格链接未解码及 Pi/Claude 回收恢复后跨轮 `item_id` 撞号问题，并同步核心文档。契约基线维持 `v1.31`（零破坏性变更、零迁移）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 

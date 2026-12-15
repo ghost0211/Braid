@@ -30,12 +30,14 @@ import {
   normalizeReviewPath,
   type ReviewComment,
 } from "../../stores/review-comments";
+import { useTranscriptStore } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
 import {
   normalizeArtifactPath,
   resolveRelativeArtifactPath,
 } from "../artifacts/artifacts";
+import { relativeWorkspacePath } from "../conversation/rows";
 import {
   FileCommentsList,
   InlineCommentBar,
@@ -49,6 +51,73 @@ function isMarkdownFile(filePath: string | null): boolean {
   if (!filePath) return false;
   const cleaned = filePath.replace(/[#?].*$/, "").trim();
   return /\.(?:md|markdown|mdx)$/i.test(cleaned);
+}
+
+function extractBareFilename(filePath: string): string | null {
+  const cleaned = filePath.trim().replace(/^(?:\.\/)+/, "");
+  if (
+    !cleaned ||
+    cleaned === "." ||
+    cleaned === ".." ||
+    /[\\/]/.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function pathLeaf(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf("/");
+  return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+function collectTranscriptMatchingPaths(
+  taskId: string,
+  taskCwd: string,
+  bareFilename: string,
+): string[] {
+  const items = useTranscriptStore.getState().tasks[taskId]?.items;
+  if (!items || items.length === 0) return [];
+  const target = bareFilename.toLowerCase();
+  const rawCandidates: string[] = [];
+
+  for (const item of items) {
+    if (item.kind === "file") {
+      rawCandidates.push(item.path);
+    } else if (item.kind === "tool") {
+      for (const loc of item.locations) {
+        rawCandidates.push(loc.path);
+      }
+    } else if (item.kind === "agent") {
+      for (const match of item.text.matchAll(/`([^`\r\n]+)`/g)) {
+        const candidate = match[1].trim();
+        if (/[\\/]/.test(candidate)) rawCandidates.push(candidate);
+      }
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawCandidates) {
+    const rel = relativeWorkspacePath(taskCwd, raw);
+    if (
+      !rel ||
+      rel.startsWith("../") ||
+      rel.startsWith("/") ||
+      /^[A-Za-z]:\//.test(rel) ||
+      !rel.includes("/")
+    ) {
+      continue;
+    }
+    if (pathLeaf(rel).toLowerCase() !== target) continue;
+    const key = rel.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(rel);
+    }
+  }
+  return out;
 }
 
 function formatBytes(bytes: number): string {
@@ -84,6 +153,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const [error, setError] = useState<{
     message: string;
     denied: boolean;
+    candidates?: string[];
   } | null>(null);
   const [forceLarge, setForceLarge] = useState(false);
   const [mdMode, setMdMode] = useState<"rendered" | "source">("rendered");
@@ -155,23 +225,74 @@ function TaskFilesPanel({ task }: { task: Task }) {
         setResult(res);
         setLoading(false);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (cancelled) return;
         setResult(null);
         const message = errorMessage(err);
-        setError({
-          message,
-          denied:
-            err?.code === "invalid_path" ||
-            /path escapes workspace|invalid_path/i.test(message),
-        });
+        const denied =
+          err?.code === "invalid_path" ||
+          /path escapes workspace|invalid_path/i.test(message);
+        const notFound =
+          err?.code === "not_found" ||
+          /not found|no such file|os error 2/i.test(message);
+        const bare =
+          !denied && notFound ? extractBareFilename(activePath) : null;
+
+        if (bare) {
+          const targetLower = bare.toLowerCase();
+          const transcriptMatches = collectTranscriptMatchingPaths(
+            task.id,
+            task.cwd,
+            bare,
+          );
+          let searchMatches: string[] = [];
+          try {
+            const searched = await api.workspaceSearchFiles(
+              task.workspaceId,
+              bare,
+              25,
+            );
+            searchMatches = searched
+              .map((p) => p.replace(/\\/g, "/"))
+              .filter(
+                (p) =>
+                  p.includes("/") && pathLeaf(p).toLowerCase() === targetLower,
+              );
+          } catch {
+            searchMatches = [];
+          }
+          if (cancelled) return;
+
+          const deduped: string[] = [];
+          const seen = new Set<string>();
+          for (const candidate of [...transcriptMatches, ...searchMatches]) {
+            const key = candidate.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              deduped.push(candidate);
+            }
+          }
+
+          if (deduped.length === 1) {
+            setActivePath(deduped[0]);
+            return;
+          }
+          if (deduped.length > 1) {
+            setError({ message, denied: false, candidates: deduped });
+            setLoading(false);
+            return;
+          }
+        }
+
+        if (cancelled) return;
+        setError({ message, denied });
         setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [task.id, activePath]);
+  }, [task.id, task.cwd, task.workspaceId, activePath]);
 
   const segments = useMemo(() => {
     if (!activePath) return [];
@@ -449,6 +570,35 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 <span>{t("files.readError", { error: error.message })}</span>
               )}
               <code>{activePath}</code>
+              {error.candidates && error.candidates.length > 0 && (
+                <div className="files-candidates">
+                  <span className="files-candidates-label">
+                    {t("files.matchingCandidates")}
+                  </span>
+                  <ul
+                    className="files-candidates-list"
+                    aria-label={t("files.matchingCandidatesAria")}
+                  >
+                    {error.candidates.map((candidate) => (
+                      <li key={candidate}>
+                        <button
+                          type="button"
+                          className="files-picker-item"
+                          onClick={() => {
+                            setActivePath(candidate);
+                            setShowPicker(false);
+                          }}
+                        >
+                          <FileCode2 size={13} aria-hidden="true" />
+                          <span className="files-picker-item-path">
+                            {candidate}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           ) : result?.binary ? (
             <div className="changes-degraded">

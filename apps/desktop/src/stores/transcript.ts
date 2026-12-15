@@ -294,6 +294,14 @@ function lastTurnId(state: TranscriptState): string | null {
   return state.turns.at(-1)?.id ?? null;
 }
 
+function turnScopedItemId(
+  prefix: "agent" | "reasoning" | "tool" | "file",
+  turnId: string | null,
+  itemId: string,
+): string {
+  return turnId ? `${prefix}:${turnId}:${itemId}` : `${prefix}:${itemId}`;
+}
+
 function appendOrReplace(
   state: TranscriptState,
   key: string,
@@ -419,6 +427,9 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "turnStarted": {
+      if (lastTurnId(state) && lastTurnId(state) !== event.turnId) {
+        finalizeStreaming(state, "completed");
+      }
       // A subsequent user turn implicitly settles any still-pending PromptReply questionnaires.
       resolvePendingQuestionsByMode(state, "promptReply", (q) => ({
         answers: implicitPromptReplyAnswers(q.questions, event.content),
@@ -506,7 +517,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "messageDelta": {
-      const id = `agent:${event.itemId}`;
+      const id = turnScopedItemId("agent", turnId, event.itemId);
       const existingIndex = state.index[id];
       const existing =
         existingIndex === undefined ? undefined : state.items[existingIndex];
@@ -525,7 +536,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "messageDone": {
-      const id = `agent:${event.itemId}`;
+      const id = turnScopedItemId("agent", turnId, event.itemId);
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "agent") {
@@ -539,7 +550,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "reasoningDelta": {
-      const id = `reasoning:${event.itemId}`;
+      const id = turnScopedItemId("reasoning", turnId, event.itemId);
       const existingIndex = state.index[id];
       const existing =
         existingIndex === undefined ? undefined : state.items[existingIndex];
@@ -561,7 +572,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "reasoningDone": {
-      const id = `reasoning:${event.itemId}`;
+      const id = turnScopedItemId("reasoning", turnId, event.itemId);
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "reasoning") {
@@ -576,7 +587,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "toolCallStarted": {
-      const id = `tool:${event.itemId}`;
+      const id = turnScopedItemId("tool", turnId, event.itemId);
       const item: TranscriptToolItem = {
         ...base,
         id,
@@ -594,7 +605,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "toolCallUpdated": {
-      const id = `tool:${event.itemId}`;
+      const id = turnScopedItemId("tool", turnId, event.itemId);
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "tool") {
@@ -619,7 +630,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "fileChanged": {
-      const id = `file:${event.itemId}`;
+      const id = turnScopedItemId("file", turnId, event.itemId);
       const item: TranscriptFileItem = {
         ...base,
         id,

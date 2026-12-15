@@ -1873,6 +1873,9 @@ export const en: Record<MessageKey, string> = {
   "files.outsideWorkspace":
     "Preview is limited to workspace files and approved agent artifacts.",
   "files.readError": "Could not read file: {error}",
+  "files.matchingCandidates":
+    "Found matching files in workspace subdirectories:",
+  "files.matchingCandidatesAria": "Matching candidate files",
   "files.binaryError": "Binary file ({size}), text preview unavailable",
   "files.oversizedLimit": "File exceeds preview limit ({size})",
   "files.oversizedDelay":

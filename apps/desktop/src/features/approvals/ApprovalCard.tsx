@@ -128,9 +128,25 @@ export function ApprovalCard({
     if (!itemId) return undefined;
     const taskState = state.tasks[taskId];
     if (!taskState) return undefined;
+    const permIndex = taskState.index[`permission:${requestId}`];
+    const permTurnId =
+      permIndex === undefined
+        ? null
+        : (taskState.items[permIndex]?.turnId ?? null);
+    if (permTurnId) {
+      const scopedIndex = taskState.index[`tool:${permTurnId}:${itemId}`];
+      const scoped =
+        scopedIndex === undefined ? undefined : taskState.items[scopedIndex];
+      if (scoped?.kind === "tool") return scoped;
+    }
     const index = taskState.index[`tool:${itemId}`];
     const candidate = index === undefined ? undefined : taskState.items[index];
-    return candidate?.kind === "tool" ? candidate : undefined;
+    if (candidate?.kind === "tool") return candidate;
+    for (let i = taskState.items.length - 1; i >= 0; i -= 1) {
+      const item = taskState.items[i];
+      if (item.kind === "tool" && item.itemId === itemId) return item;
+    }
+    return undefined;
   });
 
   const earliestTranscriptRequestId = useTranscriptStore(

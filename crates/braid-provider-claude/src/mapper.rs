@@ -272,6 +272,7 @@ pub struct MappedSystemInit {
 
 /// Pure-function state machine mapping Claude Code JSONL frames for one session.
 pub struct ClaudeMapper {
+    instance_id: String,
     message_seq: u64,
     current_message_id: Option<String>,
     open_text_items: HashMap<usize, String>,
@@ -311,6 +312,7 @@ impl ClaudeMapper {
     /// Creates a fresh [`ClaudeMapper`].
     pub fn new() -> Self {
         Self {
+            instance_id: Ulid::generate().to_string(),
             message_seq: 0,
             current_message_id: None,
             open_text_items: HashMap::new(),
@@ -557,7 +559,7 @@ impl ClaudeMapper {
             && let Some(text) = parsed.result.as_deref().filter(|s| !s.is_empty())
         {
             self.message_seq += 1;
-            let item_id = format!("claude-msg-{}-0", self.message_seq);
+            let item_id = format!("claude-msg-{}-{}-0", self.instance_id, self.message_seq);
             self.emitted_any_text_in_turn = true;
             events.push(TaskEvent::MessageDelta {
                 item_id: item_id.clone(),
@@ -704,7 +706,12 @@ impl ClaudeMapper {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string)
-                            .unwrap_or_else(|| format!("claude-tool-{}-{index}", self.message_seq));
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "claude-tool-{}-{}-{index}",
+                                    self.instance_id, self.message_seq
+                                )
+                            });
                         let name = block
                             .get("name")
                             .and_then(Value::as_str)
@@ -889,7 +896,10 @@ impl ClaudeMapper {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                         {
-                            let item_id = format!("claude-think-{}-{idx}", self.message_seq);
+                            let item_id = format!(
+                                "claude-think-{}-{}-{idx}",
+                                self.instance_id, self.message_seq
+                            );
                             self.streamed_thinking_indices.insert(idx);
                             self.closed_thinking_indices.insert(idx);
                             events.push(TaskEvent::ReasoningDelta {
@@ -914,7 +924,10 @@ impl ClaudeMapper {
                                 .and_then(Value::as_str)
                                 .filter(|s| !s.is_empty())
                         {
-                            let item_id = format!("claude-msg-{}-{idx}", self.message_seq);
+                            let item_id = format!(
+                                "claude-msg-{}-{}-{idx}",
+                                self.instance_id, self.message_seq
+                            );
                             self.streamed_text_indices.insert(idx);
                             self.closed_text_indices.insert(idx);
                             self.emitted_any_text_in_turn = true;
@@ -1190,17 +1203,19 @@ impl ClaudeMapper {
 
     fn next_text_item_id(&mut self, index: usize) -> String {
         let seq = self.message_seq;
+        let instance_id = &self.instance_id;
         self.open_text_items
             .entry(index)
-            .or_insert_with(|| format!("claude-msg-{seq}-{index}"))
+            .or_insert_with(|| format!("claude-msg-{instance_id}-{seq}-{index}"))
             .clone()
     }
 
     fn next_thinking_item_id(&mut self, index: usize) -> String {
         let seq = self.message_seq;
+        let instance_id = &self.instance_id;
         self.open_thinking_items
             .entry(index)
-            .or_insert_with(|| format!("claude-think-{seq}-{index}"))
+            .or_insert_with(|| format!("claude-think-{instance_id}-{seq}-{index}"))
             .clone()
     }
 
@@ -2119,5 +2134,53 @@ mod tests {
             strip_claude_recommended_tag("本地构建 (Recommended)"),
             ("本地构建".to_string(), true)
         );
+    }
+
+    #[test]
+    fn fresh_claude_mappers_generate_distinct_item_ids_across_session_resume() {
+        let mut first = ClaudeMapper::new();
+        let mut second = ClaudeMapper::new();
+
+        let thinking = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "thinking_delta", "thinking": "plan" }
+            }
+        });
+        let text = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "content_block_delta",
+                "index": 1,
+                "delta": { "type": "text_delta", "text": "hello" }
+            }
+        });
+
+        let first_think = first.map_frame("stream_event", &thinking);
+        let second_think = second.map_frame("stream_event", &thinking);
+        let first_think_id = match &first_think[0] {
+            TaskEvent::ReasoningDelta { item_id, .. } => item_id.clone(),
+            other => panic!("expected ReasoningDelta, got {other:?}"),
+        };
+        let second_think_id = match &second_think[0] {
+            TaskEvent::ReasoningDelta { item_id, .. } => item_id.clone(),
+            other => panic!("expected ReasoningDelta, got {other:?}"),
+        };
+        assert_ne!(first_think_id, second_think_id);
+
+        let first_text = first.map_frame("stream_event", &text);
+        let second_text = second.map_frame("stream_event", &text);
+        let first_msg_id = first_text.iter().find_map(|ev| match ev {
+            TaskEvent::MessageDelta { item_id, .. } => Some(item_id.clone()),
+            _ => None,
+        });
+        let second_msg_id = second_text.iter().find_map(|ev| match ev {
+            TaskEvent::MessageDelta { item_id, .. } => Some(item_id.clone()),
+            _ => None,
+        });
+        assert!(first_msg_id.is_some());
+        assert_ne!(first_msg_id, second_msg_id);
     }
 }
