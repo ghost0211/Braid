@@ -2160,8 +2160,12 @@ export function ConversationView({
     [items, task?.status],
   );
   const turns = useMemo(() => extractTurnAnchors(rows, locale), [rows, locale]);
+  const viewRootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollbarSyncRef = useRef<(() => void) | null>(null);
+  const markReadInFlightRef = useRef<string | null>(null);
+  const uiView = useUiStore((state) => state.view);
+  const selectedTaskId = useUiStore((state) => state.selectedTaskId);
   const activeTaskRef = useRef<string | undefined>(undefined);
   const activeTaskIdRef = useRef<string | undefined>(undefined);
   activeTaskIdRef.current = activeTaskId;
@@ -2929,6 +2933,79 @@ export function ConversationView({
 
   useEffect(() => clearFindDomHighlights, []);
 
+  const taskUnread = task?.unread ?? false;
+  const taskUpdatedAt = task?.updatedAt ?? 0;
+  const taskLastEventSeq = task?.lastEventSeq ?? 0;
+  const isActivePrimaryConversation =
+    !compact &&
+    Boolean(activeTaskId) &&
+    uiView === "main" &&
+    selectedTaskId === activeTaskId;
+
+  const markActiveTaskRead = useCallback(() => {
+    if (!activeTaskId || !isActivePrimaryConversation) return;
+    const latest = useTasksStore
+      .getState()
+      .tasks.find((item) => item.id === activeTaskId);
+    if (!latest?.unread) return;
+    const token = `${activeTaskId}:${latest.updatedAt}:${latest.lastEventSeq}`;
+    if (markReadInFlightRef.current === token) return;
+    markReadInFlightRef.current = token;
+    void useTasksStore
+      .getState()
+      .update(activeTaskId, { unread: false })
+      .catch(() => undefined)
+      .finally(() => {
+        if (markReadInFlightRef.current === token) {
+          markReadInFlightRef.current = null;
+        }
+      });
+  }, [activeTaskId, isActivePrimaryConversation]);
+
+  // Auto-mark the currently viewed conversation as read when focused in the
+  // foreground, or as soon as the user returns focus or interacts with it.
+  useEffect(() => {
+    void taskUpdatedAt;
+    void taskLastEventSeq;
+    if (!isActivePrimaryConversation || !taskUnread) return;
+
+    const markIfForeground = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        markActiveTaskRead();
+      }
+    };
+    markIfForeground();
+
+    const markOnInteract = () => {
+      if (document.visibilityState === "visible") {
+        markActiveTaskRead();
+      }
+    };
+
+    window.addEventListener("focus", markIfForeground);
+    document.addEventListener("visibilitychange", markIfForeground);
+    const root = viewRootRef.current;
+    root?.addEventListener("wheel", markOnInteract, { passive: true });
+    root?.addEventListener("pointerdown", markOnInteract, { passive: true });
+    root?.addEventListener("touchstart", markOnInteract, { passive: true });
+    root?.addEventListener("keydown", markOnInteract);
+
+    return () => {
+      window.removeEventListener("focus", markIfForeground);
+      document.removeEventListener("visibilitychange", markIfForeground);
+      root?.removeEventListener("wheel", markOnInteract);
+      root?.removeEventListener("pointerdown", markOnInteract);
+      root?.removeEventListener("touchstart", markOnInteract);
+      root?.removeEventListener("keydown", markOnInteract);
+    };
+  }, [
+    isActivePrimaryConversation,
+    markActiveTaskRead,
+    taskLastEventSeq,
+    taskUnread,
+    taskUpdatedAt,
+  ]);
+
   const closeFindBar = useCallback(() => {
     setFindOpen(false);
     setFindQuery("");
@@ -3041,6 +3118,7 @@ export function ConversationView({
 
   return (
     <div
+      ref={viewRootRef}
       className="conversation-view"
       data-task-id={task.id}
       data-density={conversationDensity}

@@ -2482,3 +2482,166 @@ describe("WP-98 in-conversation find bar", () => {
     expect(screen.getByTestId("conversation-find-bar")).toBeTruthy();
   });
 });
+
+describe("ConversationView auto-mark-read", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useSettingsStore.setState((state) => ({
+      ...state,
+      ready: true,
+      settings: {
+        ...state.settings,
+        locale: "zh-CN",
+        conversationDensity: "compact",
+      },
+    }));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function seedReadTask(task: Task) {
+    useTasksStore.setState({ tasks: [task], ready: true });
+    useUiStore.setState({
+      view: "main",
+      selectedTaskId: task.id,
+      pendingScrollTarget: null,
+    });
+    const transcript = applySequentialEvents(
+      { ...createTranscriptState(task.id), ready: true },
+      makeBaseEvents().map((env) => ({ ...env, taskId: task.id })),
+    );
+    useTranscriptStore.setState({ tasks: { [task.id]: transcript } });
+  }
+
+  test("marks the active conversation read immediately when focused in the foreground", async () => {
+    const unreadTask: Task = {
+      ...sampleTask,
+      id: "task-auto-read-fg",
+      status: "idle",
+      unread: false,
+    };
+    seedReadTask(unreadTask);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const updateSpy = vi
+      .spyOn(api, "taskUpdate")
+      .mockImplementation(async (id, patch) => ({
+        ...unreadTask,
+        id,
+        unread: patch.unread ?? false,
+        updatedAt: unreadTask.updatedAt + 2,
+      }));
+
+    render(
+      <TooltipProvider>
+        <ConversationView />
+      </TooltipProvider>,
+    );
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // Task completes while the user is actively viewing it in a focused window.
+    act(() => {
+      useTasksStore.getState().upsert({
+        ...unreadTask,
+        unread: true,
+        updatedAt: unreadTask.updatedAt + 1,
+      });
+    });
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith("task-auto-read-fg", {
+        unread: false,
+      });
+    });
+    expect(useTasksStore.getState().tasks[0]?.unread).toBe(false);
+  });
+
+  test("keeps unread while unfocused and marks read on wheel interaction or window focus", async () => {
+    const taskId = "task-auto-read-bg";
+    const baseTask: Task = {
+      ...sampleTask,
+      id: taskId,
+      status: "idle",
+      unread: true,
+    };
+    seedReadTask(baseTask);
+    let focused = false;
+    vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+    const updateSpy = vi
+      .spyOn(api, "taskUpdate")
+      .mockImplementation(async (id, patch) => ({
+        ...baseTask,
+        id,
+        unread: patch.unread ?? false,
+        updatedAt: baseTask.updatedAt + 10,
+      }));
+
+    const { container } = render(
+      <TooltipProvider>
+        <ConversationView />
+      </TooltipProvider>,
+    );
+
+    // Programmatic scroll while unfocused must NOT clear the unread dot.
+    const scroller = screen.getByTestId("conversation-scroll");
+    fireEvent.scroll(scroller);
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // User wheeling over the conversation clears unread immediately.
+    const root = container.querySelector(".conversation-view") as HTMLElement;
+    fireEvent.wheel(root);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(taskId, { unread: false });
+    });
+
+    // Next turn finishes while unfocused again; returning window focus clears unread.
+    updateSpy.mockClear();
+    act(() => {
+      useTasksStore.getState().upsert({
+        ...baseTask,
+        unread: true,
+        updatedAt: baseTask.updatedAt + 20,
+        lastEventSeq: baseTask.lastEventSeq + 1,
+      });
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    focused = true;
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(taskId, { unread: false });
+    });
+  });
+
+  test("does not auto-mark-read in compact compare columns or non-main views", () => {
+    const taskId = "task-auto-read-guard";
+    const unreadTask: Task = {
+      ...sampleTask,
+      id: taskId,
+      status: "idle",
+      unread: true,
+    };
+    seedReadTask(unreadTask);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const updateSpy = vi.spyOn(api, "taskUpdate");
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ConversationView taskId={taskId} compact />
+      </TooltipProvider>,
+    );
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      useUiStore.setState({ view: "board" });
+    });
+    rerender(
+      <TooltipProvider>
+        <ConversationView />
+      </TooltipProvider>,
+    );
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
+});
