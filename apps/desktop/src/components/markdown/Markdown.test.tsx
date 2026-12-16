@@ -118,6 +118,29 @@ const value = 1;
     ).toBe("mailto:dev@example.com");
   });
 
+  test("opens Windows drive-letter Markdown links in Files instead of stripping them to empty external hrefs", () => {
+    const opened: string[] = [];
+    renderWithProvider(
+      <Markdown onOpenFile={(path) => opened.push(path)}>
+        {
+          "[打开 AR01658218 借工专项核查 SQL](D:/proj/浦东数据稽核/deliverables/AR01658218_R060_借工只读核查.sql) 与 [第 12 行](C:/work/repo/src/app.ts:12) 以及 [无效协议](javascript:alert(1))"
+        }
+      </Markdown>,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "打开 AR01658218 借工专项核查 SQL" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "第 12 行" }));
+    expect(opened).toEqual([
+      "D:/proj/浦东数据稽核/deliverables/AR01658218_R060_借工只读核查.sql",
+      "C:/work/repo/src/app.ts",
+    ]);
+    // Sanitized empty hrefs must never render an <a href=""> that opens tauri.localhost.
+    expect(screen.queryByRole("link", { name: "无效协议" })).toBeNull();
+    expect(screen.getByText("无效协议")).toBeTruthy();
+  });
+
   test("routes http(s) links according to the linkOpenMode preference", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     useUiStore.setState({

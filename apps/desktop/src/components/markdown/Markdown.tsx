@@ -260,7 +260,9 @@ function extractFence(node: ReactNode): {
 }
 
 function transformMarkdownUrl(url: string, key: string): string {
-  if (key === "href" && /^file:/i.test(url)) return url;
+  if (key === "href" && (/^file:/i.test(url) || /^[A-Za-z]:[\\/]/.test(url))) {
+    return url;
+  }
   return defaultUrlTransform(url);
 }
 
@@ -273,7 +275,10 @@ function safeDecodeUriComponent(value: string): string {
   }
 }
 
-function pathFromHref(href: string | undefined): string | null {
+function pathFromHref(
+  href: string | undefined,
+  allowLineSuffix = false,
+): string | null {
   if (!href) return null;
   if (href.startsWith("file:")) {
     try {
@@ -289,10 +294,20 @@ function pathFromHref(href: string | undefined): string | null {
     !href.includes("://") &&
     !hasScheme &&
     !href.startsWith("#") &&
-    !/\s/.test(href) &&
-    /\.[A-Za-z0-9]+(?:[#?].*)?$/.test(href)
-  )
-    return safeDecodeUriComponent(href.replace(/[#?].*$/, ""));
+    !/\s/.test(href)
+  ) {
+    const stripped = href.replace(/[#?].*$/, "");
+    const withoutLine = allowLineSuffix
+      ? stripped.replace(/:\d+(?::\d+)?$/, "")
+      : stripped;
+    const extPattern =
+      allowLineSuffix && withoutLine !== stripped
+        ? /\.[A-Za-z][A-Za-z0-9]*$/
+        : /\.[A-Za-z0-9]+$/;
+    if (extPattern.test(withoutLine)) {
+      return safeDecodeUriComponent(withoutLine);
+    }
+  }
   return null;
 }
 
@@ -372,7 +387,7 @@ export function Markdown({
         );
       },
       a({ href, children: linkChildren, node: _node, ...props }) {
-        const path = pathFromHref(href);
+        const path = pathFromHref(href, true);
         if (path && onOpenFile) {
           return (
             <PathButton
@@ -385,7 +400,7 @@ export function Markdown({
             </PathButton>
           );
         }
-        if (href && /^file:/i.test(href)) {
+        if (!href || /^file:/i.test(href) || /^[A-Za-z]:[\\/]/.test(href)) {
           return <span>{linkChildren}</span>;
         }
         if (href && /^https?:\/\//i.test(href)) {
