@@ -194,4 +194,27 @@ describe("Design system tokens, WCAG AA contrast, reduced motion, and breakpoint
     expect(shellCss).toContain("@media (width < 1180px)");
     expect(shellCss).toContain("@media (width >= 1440px)");
   });
+
+  test("ui.css stacks menus and popovers above dialog modals", async () => {
+    const uiCss = await readLocalText("../../styles/ui.css");
+    const readZ = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = uiCss.match(
+        new RegExp(`${escaped}[^{]*\\{[^}]*z-index:\\s*(\\d+)`, "m"),
+      );
+      expect(match, `missing z-index for ${selector}`).not.toBeNull();
+      return Number(match?.[1]);
+    };
+
+    const overlayZ = readZ(".ui-overlay");
+    const dialogZ = readZ(".ui-dialog");
+    const menuZ = readZ(".ui-menu,\n.ui-popover");
+    const toastZ = readZ(".ui-toast-viewport");
+    const tooltipZ = readZ(".ui-tooltip");
+
+    expect(dialogZ).toBeGreaterThan(overlayZ);
+    expect(menuZ).toBeGreaterThan(dialogZ);
+    expect(toastZ).toBeGreaterThan(menuZ);
+    expect(tooltipZ).toBeGreaterThan(toastZ);
+  });
 });

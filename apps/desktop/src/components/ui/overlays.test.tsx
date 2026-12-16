@@ -127,6 +127,31 @@ test("Select forwards id and className and updates value via keyboard/option cli
   expect(onValueChange).toHaveBeenCalledWith("weekly");
 });
 
+test("Select inside an open Dialog updates value on option click", async () => {
+  const onValueChange = vi.fn();
+  render(
+    <Dialog.Root open>
+      <Dialog.Content aria-describedby={undefined}>
+        <Dialog.Title>编辑周期</Dialog.Title>
+        <Select
+          label="周期状态"
+          value="active"
+          onValueChange={onValueChange}
+          options={[
+            { value: "active", label: "当前周期" },
+            { value: "manual", label: "手动归档" },
+          ]}
+        />
+      </Dialog.Content>
+    </Dialog.Root>,
+  );
+
+  const trigger = screen.getByRole("combobox", { name: "周期状态" });
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "手动归档" }));
+  expect(onValueChange).toHaveBeenCalledWith("manual");
+});
+
 function SecondarySidebarHarness({
   items,
   onTitleClick,

@@ -254,13 +254,16 @@ pre {
 .ui-menu,
 .ui-popover {
   position: relative;
-  z-index: 50;
+  z-index: 70;
   outline: none;
 }
 .ui-menu {
   min-width: 172px;
   max-height: min(
-    var(--radix-dropdown-menu-content-available-height, 100vh),
+    var(
+      --radix-select-content-available-height,
+      var(--radix-dropdown-menu-content-available-height, 100vh)
+    ),
     460px
   );
   overflow-y: auto;
