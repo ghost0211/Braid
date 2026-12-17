@@ -2571,6 +2571,11 @@ export const en: Record<MessageKey, string> = {
     "Permanently delete {name} starting {date}? This cannot be undone.",
   "usage.cycle.action.delete": "Delete quota cycle {name}",
   "usage.cycle.action.syncLive": "Sync current usage {percent}% ({name})",
+  "usage.cycle.action.syncAll": "Sync Current Cycles",
+  "usage.cycle.action.syncingAll": "Syncing cycles…",
+  "usage.cycle.action.syncCycle": "Sync quota, period & tokens ({name})",
+  "usage.cycle.action.syncCycleWithLive":
+    "Sync all info (live {percent}%, {name})",
   "usage.cycle.empty.currentTitle": "No current quota cycle yet",
   "usage.cycle.empty.currentDesc":
     "Record the quota cycle a subscription is currently in to track usage, tokens, and the reset countdown.",
@@ -2595,6 +2600,11 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.toast.archived": "Archived to cycle history",
   "usage.cycle.toast.tokensFilled": "Tokens filled from local logs",
   "usage.cycle.toast.liveSynced": "Current usage synced",
+  "usage.cycle.toast.cycleSynced": "Synced cycle quota, period, and tokens",
+  "usage.cycle.toast.allSynced":
+    "Synced quota, period, and tokens for {count} current cycle(s)",
+  "usage.cycle.toast.noLinkedCycles":
+    "No subscription-linked current cycles to sync",
   "usage.cycle.dialog.addTitle": "Add Quota Cycle",
   "usage.cycle.dialog.addHistoryTitle": "Add History Cycle",
   "usage.cycle.dialog.editTitle": "Edit Quota Cycle",
@@ -2626,7 +2636,12 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.dialog.fillDisabledHint":
     "Available after linking a subscription and confirming the period",
   "usage.cycle.dialog.fillFailed": "Failed to read local logs: {error}",
+  "usage.cycle.dialog.autoFetchAll": "Auto-fill All Cycle Info",
+  "usage.cycle.dialog.autoFetching": "Fetching live quota & local tokens…",
+  "usage.cycle.dialog.autoFetchHint":
+    "Refreshes live usage, reset window, and local log tokens",
   "usage.cycle.dialog.liveChip": "Use live usage {percent}%",
+  "usage.cycle.dialog.liveChipBucket": "Use {bucket} {percent}%",
   "usage.cycle.dialog.status": "Cycle Status",
   "usage.cycle.dialog.endedAt": "Ended At",
   "usage.cycle.dialog.note": "Note (Optional)",

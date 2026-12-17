@@ -927,6 +927,7 @@
   border-color: var(--status-running);
 }
 
+.quota-section-tools,
 .quota-history-tools {
   display: flex;
   flex-wrap: wrap;
@@ -980,12 +981,21 @@
 
 .quota-cycle-percent-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px 12px;
 }
 
 .quota-cycle-percent-row .ui-input {
   width: 120px;
+}
+
+.quota-live-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .quota-live-chip {
@@ -993,6 +1003,7 @@
   border-color: var(--accent);
 }
 
+.quota-cycle-autofetch-row,
 .quota-cycle-fill-row {
   display: flex;
   flex-wrap: wrap;

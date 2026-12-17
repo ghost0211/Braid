@@ -12,7 +12,12 @@ import {
   roundPercent,
   usageLevel,
 } from "./quota-cycle-utils";
-import { pickLiveQuotaItem } from "./usage-shared";
+import {
+  applyCycleTokenEstimate,
+  findLiveQuotaCandidates,
+  pickLiveQuotaItem,
+  resolveLiveCycleWindow,
+} from "./usage-shared";
 
 afterEach(cleanup);
 
@@ -153,4 +158,138 @@ test("quota sync matches 5h and weekly windows regardless of order and usage", (
   ).toBe(93);
   items.pop();
   expect(pickLiveQuotaItem(sub, usage, 168)).toBeNull();
+});
+
+test("agy live quota prefers native Gemini bucket over higher third-party Claude/GPT usage", () => {
+  const agySub = {
+    id: "sub-agy-ultra",
+    name: "Google AI Ultra (Antigravity)",
+    providers: ["agy"],
+    includeRemote: true,
+    modelPatterns: [],
+  } as unknown as import("@braid/protocol-ts").UsageSubscription;
+  const geminiReset = Date.UTC(2026, 11, 20, 4, 56);
+  const claudeReset = Date.UTC(2026, 11, 18, 1, 42);
+  const usage = {
+    agy: {
+      fetchedAt: Date.UTC(2026, 11, 17, 7, 56),
+      items: [
+        {
+          label: "Gemini Models · 每周",
+          usedPercent: 40,
+          resetsAt: geminiReset,
+          detail: null,
+        },
+        {
+          label: "Gemini Models · 5 小时",
+          usedPercent: 2,
+          resetsAt: Date.UTC(2026, 11, 17, 11, 35),
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · 每周",
+          usedPercent: 85.6,
+          resetsAt: claudeReset,
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · 5 小时",
+          usedPercent: 0,
+          resetsAt: null,
+          detail: null,
+        },
+      ],
+    },
+  };
+
+  const candidates = findLiveQuotaCandidates(agySub, usage, 168);
+  expect(candidates.map((c) => [c.bucketLabel, c.percent])).toEqual([
+    ["Gemini Models", 40],
+    ["Claude and GPT models", 85.6],
+  ]);
+
+  const picked = pickLiveQuotaItem(agySub, usage, 168);
+  expect(picked?.percent).toBe(40);
+  expect(picked?.resetsAt).toBe(geminiReset);
+
+  // Aligning the cycle window shifts both start and end to the official weekly span.
+  const aligned = resolveLiveCycleWindow(
+    picked as NonNullable<typeof picked>,
+    168,
+    Date.UTC(2026, 11, 10, 0, 0),
+    Date.UTC(2026, 11, 17, 0, 0),
+  );
+  expect(aligned).toEqual({
+    startMs: geminiReset - 168 * 3_600_000,
+    endMs: geminiReset,
+  });
+
+  // Explicit Claude/GPT subscription or cycle hint still targets the third-party bucket.
+  const claudePicked = pickLiveQuotaItem(agySub, usage, 168, {
+    hintText: "Antigravity Claude / GPT 周",
+  });
+  expect(claudePicked?.percent).toBe(85.6);
+  expect(claudePicked?.resetsAt).toBe(claudeReset);
+});
+
+test("applyCycleTokenEstimate preserves manual tokens only when unchanged period has zero local logs", () => {
+  const base = {
+    periodStartMs: 1_000_000,
+    periodEndMs: 1_000_000 + 5 * 3_600_000,
+    tokensTotal: 5_000_000,
+    tokensEffective: 1_200_000,
+    tokensInput: null,
+    tokensCached: null,
+    tokensOutput: null,
+  };
+  const emptyTotals = {
+    inputTokens: 0,
+    cachedTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    turnCount: 0,
+    taskCount: 0,
+    activeDays: 0,
+    totalDurationMs: 0,
+  };
+  expect(
+    applyCycleTokenEstimate(
+      base,
+      { startMs: base.periodStartMs, endMs: base.periodEndMs },
+      emptyTotals,
+    ).tokensTotal,
+  ).toBe(5_000_000);
+
+  // Shifted period or non-zero local logs overwrite with fresh numbers.
+  expect(
+    applyCycleTokenEstimate(
+      base,
+      {
+        startMs: base.periodStartMs + 3_600_000,
+        endMs: base.periodEndMs + 3_600_000,
+      },
+      emptyTotals,
+    ).tokensTotal,
+  ).toBe(0);
+  expect(
+    applyCycleTokenEstimate(
+      base,
+      { startMs: base.periodStartMs, endMs: base.periodEndMs },
+      {
+        ...emptyTotals,
+        inputTokens: 1_000_000,
+        cachedTokens: 600_000,
+        outputTokens: 100_000,
+        totalTokens: 1_100_000,
+        turnCount: 4,
+      },
+    ),
+  ).toMatchObject({
+    tokensTotal: 1_100_000,
+    tokensEffective: 500_000,
+    tokensInput: 1_000_000,
+    tokensCached: 600_000,
+    tokensOutput: 100_000,
+  });
 });

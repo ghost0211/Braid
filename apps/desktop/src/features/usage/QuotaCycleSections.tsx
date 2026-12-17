@@ -38,6 +38,7 @@ import {
   paginate,
 } from "./quota-cycle-utils";
 import {
+  cycleMatchHintText,
   cycleShortLabel,
   formatCycleLabel,
   pickLiveQuotaItem,
@@ -150,6 +151,8 @@ export interface CurrentCyclesSectionProps {
   subscriptions: readonly UsageSubscription[];
   liveUsage: Record<string, ProviderUsage | null>;
   nowMs: number;
+  syncingAll?: boolean;
+  syncingCycleIds?: ReadonlySet<string>;
   onAddCycle: (sub?: UsageSubscription) => void;
   onAddSubscription: () => void;
   onEditSubscription: (sub: UsageSubscription) => void;
@@ -157,7 +160,8 @@ export interface CurrentCyclesSectionProps {
   onEditCycle: (record: UsageCycleRecord) => void;
   onArchiveCycle: (record: UsageCycleRecord) => void;
   onDeleteCycle: (record: UsageCycleRecord) => void;
-  onSyncLive: (record: UsageCycleRecord, percent: number) => void;
+  onSyncCycle: (record: UsageCycleRecord) => void;
+  onSyncAllCycles: () => void;
 }
 
 /** "Current quota cycles" block: subscription chips plus the active-cycle table. */
@@ -166,6 +170,8 @@ export function CurrentCyclesSection({
   subscriptions,
   liveUsage,
   nowMs,
+  syncingAll = false,
+  syncingCycleIds,
   onAddCycle,
   onAddSubscription,
   onEditSubscription,
@@ -173,9 +179,19 @@ export function CurrentCyclesSection({
   onEditCycle,
   onArchiveCycle,
   onDeleteCycle,
-  onSyncLive,
+  onSyncCycle,
+  onSyncAllCycles,
 }: CurrentCyclesSectionProps) {
   const { locale, t } = useI18n();
+  const hasLinkedCycle = useMemo(
+    () =>
+      cycles.some(
+        (record) =>
+          Boolean(record.subscriptionId) &&
+          subscriptions.some((sub) => sub.id === record.subscriptionId),
+      ),
+    [cycles, subscriptions],
+  );
 
   return (
     <section className="usage-section">
@@ -184,6 +200,25 @@ export function CurrentCyclesSection({
           <h2>{t("usage.cycle.section.current")}</h2>
           <p>{t("usage.cycle.section.currentHint")}</p>
         </div>
+        {cycles.length > 0 && (
+          <div className="quota-section-tools">
+            <Button
+              disabled={syncingAll || !hasLinkedCycle}
+              onClick={onSyncAllCycles}
+            >
+              <RefreshCw
+                size={13}
+                className={syncingAll ? "account-quota-spin" : undefined}
+                aria-hidden="true"
+              />
+              <span>
+                {syncingAll
+                  ? t("usage.cycle.action.syncingAll")
+                  : t("usage.cycle.action.syncAll")}
+              </span>
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="quota-sub-strip">
@@ -312,12 +347,19 @@ export function CurrentCyclesSection({
                         record.periodEndMs - record.periodStartMs,
                         record.cycleLabel ?? "",
                       ),
+                      {
+                        hintText: cycleMatchHintText(record),
+                        preferredResetsAt: record.periodEndMs,
+                      },
                     )
                   : null;
                 const liveDiffers =
                   live !== null &&
                   Math.round(live.percent * 10) !==
                     Math.round((record.usedPercent ?? -1) * 10);
+                const isSyncingRow = Boolean(
+                  syncingAll || syncingCycleIds?.has(record.id),
+                );
                 return (
                   <tr key={record.id} data-testid="current-cycle-row">
                     <CycleIdentityCells
@@ -344,19 +386,30 @@ export function CurrentCyclesSection({
                     </td>
                     <td className="quota-col-actions">
                       <div className="quota-row-actions">
-                        {liveDiffers && live && (
+                        {sub && (
                           <IconButton
-                            label={t("usage.cycle.action.syncLive", {
-                              percent: formatNumber(
-                                Math.round(live.percent * 10) / 10,
-                                { maximumFractionDigits: 1 },
-                                locale,
-                              ),
-                              name,
-                            })}
-                            onClick={() => onSyncLive(record, live.percent)}
+                            disabled={isSyncingRow}
+                            label={
+                              liveDiffers && live
+                                ? t("usage.cycle.action.syncCycleWithLive", {
+                                    percent: formatNumber(
+                                      Math.round(live.percent * 10) / 10,
+                                      { maximumFractionDigits: 1 },
+                                      locale,
+                                    ),
+                                    name,
+                                  })
+                                : t("usage.cycle.action.syncCycle", { name })
+                            }
+                            onClick={() => onSyncCycle(record)}
                           >
-                            <RefreshCw size={13} aria-hidden="true" />
+                            <RefreshCw
+                              size={13}
+                              className={
+                                isSyncingRow ? "account-quota-spin" : undefined
+                              }
+                              aria-hidden="true"
+                            />
                           </IconButton>
                         )}
                         <IconButton

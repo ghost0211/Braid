@@ -1,4 +1,5 @@
 import type {
+  ProviderUsage,
   UsageCycleRecord,
   UsageDailyPoint,
   UsageSubscription,
@@ -32,6 +33,7 @@ import {
 } from "./QuotaCycleSections";
 import {
   buildNextCycle,
+  cycleWindowHours,
   draftFromSubscription,
   MS_PER_MINUTE,
 } from "./quota-cycle-utils";
@@ -45,9 +47,14 @@ import {
   formatSourceLabel,
 } from "./usage-export";
 import {
+  applyCycleTokenEstimate,
+  cycleMatchHintText,
   cycleShortLabel,
   formatProviderName,
+  pickLiveQuotaItem,
   providerColorVar,
+  providerIdsForSubscription,
+  resolveLiveCycleWindow,
   subscriptionProviderLabel,
 } from "./usage-shared";
 import { useManualProviderUsageRefresh } from "./useProviderUsageRefresh";
@@ -309,8 +316,16 @@ export function UsageDashboardView() {
   } = useUsageAnalyticsStore();
 
   const usageByProvider = useProvidersStore((state) => state.usage);
-  const { refreshing: syncingQuota, refreshAll } =
-    useManualProviderUsageRefresh();
+  const {
+    refreshing: syncingQuota,
+    refreshAll,
+    refreshFor,
+  } = useManualProviderUsageRefresh();
+
+  const [syncingAllCycles, setSyncingAllCycles] = useState(false);
+  const [syncingCycleIds, setSyncingCycleIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
 
   const [subDialogOpen, setSubDialogOpen] = useState(false);
   const [editingSub, setEditingSub] = useState<UsageSubscription | null>(null);
@@ -426,15 +441,133 @@ export function UsageDashboardView() {
     }
   }
 
-  async function handleSyncLive(record: UsageCycleRecord, percent: number) {
+  async function handleRefreshLiveForSubscription(
+    sub: UsageSubscription,
+  ): Promise<Record<string, ProviderUsage | null>> {
+    const allProviders = useProvidersStore.getState().providers;
+    const targetIds = providerIdsForSubscription(sub, allProviders);
+    if (targetIds.length > 0) {
+      await refreshFor(targetIds, `cycle-sub:${sub.id}`);
+    }
+    return useProvidersStore.getState().usage;
+  }
+
+  async function syncSingleCycleRecord(
+    record: UsageCycleRecord,
+    sub: UsageSubscription,
+    usageSnapshot: Record<string, ProviderUsage | null>,
+  ): Promise<UsageCycleRecord> {
+    const windowHours = cycleWindowHours(
+      record.periodEndMs - record.periodStartMs,
+      record.cycleLabel ?? "",
+    );
+    const live = pickLiveQuotaItem(sub, usageSnapshot, windowHours, {
+      hintText: cycleMatchHintText(record),
+      preferredResetsAt: record.periodEndMs,
+    });
+    const nextWindow = live
+      ? resolveLiveCycleWindow(
+          live,
+          windowHours,
+          record.periodStartMs,
+          record.periodEndMs,
+        )
+      : { startMs: record.periodStartMs, endMs: record.periodEndMs };
+    const nextUsedPercent = live
+      ? Math.min(100, Math.max(0, Math.round(live.percent * 10) / 10))
+      : (record.usedPercent ?? null);
+
+    const totals = await estimateCycleTokens({
+      subscriptionId: sub.id,
+      fromMs: nextWindow.startMs,
+      toMs: nextWindow.endMs,
+      includeExternalLogs: true,
+    });
+    const tokenFields = applyCycleTokenEstimate(record, nextWindow, totals);
+
+    return saveCycle({
+      ...record,
+      periodStartMs: nextWindow.startMs,
+      periodEndMs: nextWindow.endMs,
+      usedPercent: nextUsedPercent,
+      tokensTotal: tokenFields.tokensTotal,
+      tokensEffective: tokenFields.tokensEffective,
+      tokensInput: tokenFields.tokensInput,
+      tokensCached: tokenFields.tokensCached,
+      tokensOutput: tokenFields.tokensOutput,
+    });
+  }
+
+  async function handleSyncCycle(record: UsageCycleRecord) {
+    const sub = subscriptions.find((item) => item.id === record.subscriptionId);
+    if (!sub) return;
+    setSyncingCycleIds((prev) => {
+      const next = new Set(prev);
+      next.add(record.id);
+      return next;
+    });
     try {
-      await saveCycle({
-        ...record,
-        usedPercent: Math.min(100, Math.max(0, Math.round(percent * 10) / 10)),
-      });
-      toast(t("usage.cycle.toast.liveSynced"), "info");
+      const freshUsage = await handleRefreshLiveForSubscription(sub);
+      await syncSingleCycleRecord(record, sub, freshUsage);
+      toast(t("usage.cycle.toast.cycleSynced"), "info");
     } catch (err) {
       toast(errorMessage(err, t("common.operationFailedRetry")), "error");
+    } finally {
+      setSyncingCycleIds((prev) => {
+        if (!prev.has(record.id)) return prev;
+        const next = new Set(prev);
+        next.delete(record.id);
+        return next;
+      });
+    }
+  }
+
+  async function syncAllCurrentCycles(announceEmptyAsQuotaOnly: boolean) {
+    if (syncingAllCycles) return;
+    setSyncingAllCycles(true);
+    try {
+      await refreshAll();
+      const freshUsage = useProvidersStore.getState().usage;
+      const targets = currentCycles
+        .map((record) => ({
+          record,
+          sub: subscriptions.find((item) => item.id === record.subscriptionId),
+        }))
+        .filter(
+          (
+            entry,
+          ): entry is { record: UsageCycleRecord; sub: UsageSubscription } =>
+            Boolean(entry.sub),
+        );
+      if (targets.length === 0) {
+        toast(
+          t(
+            announceEmptyAsQuotaOnly
+              ? "usage.dashboard.toast.quotaSynced"
+              : "usage.cycle.toast.noLinkedCycles",
+          ),
+          "info",
+        );
+        return;
+      }
+      let synced = 0;
+      for (const { record, sub } of targets) {
+        try {
+          await syncSingleCycleRecord(record, sub, freshUsage);
+          synced += 1;
+        } catch {
+          // Continue syncing remaining cycles if one subscription fails.
+        }
+      }
+      if (synced > 0) {
+        toast(t("usage.cycle.toast.allSynced", { count: synced }), "info");
+      } else {
+        toast(t("common.operationFailedRetry"), "error");
+      }
+    } catch {
+      toast(t("common.operationFailedRetry"), "error");
+    } finally {
+      setSyncingAllCycles(false);
     }
   }
 
@@ -475,12 +608,7 @@ export function UsageDashboardView() {
   }
 
   async function handleSyncQuota() {
-    try {
-      await refreshAll();
-      toast(t("usage.dashboard.toast.quotaSynced"), "info");
-    } catch {
-      toast(t("common.operationFailedRetry"), "error");
-    }
+    await syncAllCurrentCycles(true);
   }
 
   async function handleCopyMarkdown() {
@@ -576,16 +704,20 @@ export function UsageDashboardView() {
 
           <div className="usage-header-actions">
             <Button
-              disabled={syncingQuota}
+              disabled={syncingQuota || syncingAllCycles}
               onClick={() => void handleSyncQuota()}
             >
               <RefreshCw
                 size={13}
-                className={syncingQuota ? "account-quota-spin" : undefined}
+                className={
+                  syncingQuota || syncingAllCycles
+                    ? "account-quota-spin"
+                    : undefined
+                }
                 aria-hidden="true"
               />
               <span>
-                {syncingQuota
+                {syncingQuota || syncingAllCycles
                   ? t("usage.dashboard.action.syncingQuota")
                   : t("usage.dashboard.action.syncQuota")}
               </span>
@@ -826,6 +958,8 @@ export function UsageDashboardView() {
             subscriptions={subscriptions}
             liveUsage={usageByProvider}
             nowMs={nowMs}
+            syncingAll={syncingQuota || syncingAllCycles}
+            syncingCycleIds={syncingCycleIds}
             onAddCycle={openAddCycle}
             onAddSubscription={() => openAddSubscription(null)}
             onEditSubscription={openEditSubscription}
@@ -833,9 +967,8 @@ export function UsageDashboardView() {
             onEditCycle={openEditCycle}
             onArchiveCycle={setArchiveTarget}
             onDeleteCycle={setDeleteTarget}
-            onSyncLive={(record, percent) =>
-              void handleSyncLive(record, percent)
-            }
+            onSyncCycle={(record) => void handleSyncCycle(record)}
+            onSyncAllCycles={() => void syncAllCurrentCycles(false)}
           />
 
           <HistoryCyclesSection
@@ -1116,6 +1249,7 @@ export function UsageDashboardView() {
         onOpenChange={setCycleDialogOpen}
         onSave={handleSaveCycle}
         onEstimate={estimateCycleTokens}
+        onRefreshLive={handleRefreshLiveForSubscription}
       />
 
       <Dialog.Root

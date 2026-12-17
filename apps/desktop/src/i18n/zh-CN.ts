@@ -2449,6 +2449,11 @@ export const zhCN = {
     "将永久删除 {name}（开始于 {date}）的记录，此操作无法撤销。",
   "usage.cycle.action.delete": "删除额度周期 {name}",
   "usage.cycle.action.syncLive": "同步当前使用率 {percent}%（{name}）",
+  "usage.cycle.action.syncAll": "一键同步当前周期",
+  "usage.cycle.action.syncingAll": "正在同步当前周期…",
+  "usage.cycle.action.syncCycle": "一键同步全部信息（{name}）",
+  "usage.cycle.action.syncCycleWithLive":
+    "一键同步全部信息（实时 {percent}%，{name}）",
   "usage.cycle.empty.currentTitle": "尚无当前额度周期",
   "usage.cycle.empty.currentDesc":
     "录入订阅当前所处的额度周期，即可追踪使用率、Token 与重置倒计时。",
@@ -2473,6 +2478,10 @@ export const zhCN = {
   "usage.cycle.toast.archived": "已归档到历史周期",
   "usage.cycle.toast.tokensFilled": "已从本地日志填充 Token",
   "usage.cycle.toast.liveSynced": "已同步当前使用率",
+  "usage.cycle.toast.cycleSynced": "已同步该周期的实时额度、时间与 Token",
+  "usage.cycle.toast.allSynced":
+    "已同步 {count} 个当前周期的实时额度、时间与 Token",
+  "usage.cycle.toast.noLinkedCycles": "当前没有关联订阅的周期可同步",
   "usage.cycle.dialog.addTitle": "录入额度周期",
   "usage.cycle.dialog.addHistoryTitle": "补录历史周期",
   "usage.cycle.dialog.editTitle": "编辑额度周期",
@@ -2503,7 +2512,12 @@ export const zhCN = {
   "usage.cycle.dialog.filling": "正在读取本地日志…",
   "usage.cycle.dialog.fillDisabledHint": "关联订阅并确认起止时间后可用",
   "usage.cycle.dialog.fillFailed": "读取本地日志失败：{error}",
+  "usage.cycle.dialog.autoFetchAll": "一键自动获取全部信息",
+  "usage.cycle.dialog.autoFetching": "正在获取实时额度与本地 Token…",
+  "usage.cycle.dialog.autoFetchHint":
+    "自动刷新实时使用率、重置时间与本地 Token",
   "usage.cycle.dialog.liveChip": "带入实时使用率 {percent}%",
+  "usage.cycle.dialog.liveChipBucket": "带入 {bucket} {percent}%",
   "usage.cycle.dialog.status": "周期状态",
   "usage.cycle.dialog.endedAt": "结束时间",
   "usage.cycle.dialog.note": "备注（可选）",

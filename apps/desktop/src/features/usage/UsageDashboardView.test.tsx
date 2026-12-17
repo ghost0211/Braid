@@ -648,4 +648,144 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.click(jumpBtn);
     expect(useUiStore.getState().view).toBe("usage");
   });
+
+  test("one-click sync updates agy weekly cycle with Gemini quota (not Claude/GPT), reset window, and local tokens", async () => {
+    const geminiReset = Date.now() + 2 * 86_400_000 + 21 * 3_600_000;
+    const claudeReset = Date.now() + 17 * 3_600_000;
+    const agyUsage = {
+      fetchedAt: Date.now(),
+      items: [
+        {
+          label: "Gemini Models · 每周",
+          usedPercent: 40,
+          resetsAt: geminiReset,
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · 每周",
+          usedPercent: 85.6,
+          resetsAt: claudeReset,
+          detail: null,
+        },
+      ],
+    };
+    vi.spyOn(api, "providerUsage").mockImplementation(async (id) =>
+      id === "agy" ? agyUsage : null,
+    );
+    const estimateSpy = vi
+      .spyOn(api, "usageCycleEstimateTokens")
+      .mockResolvedValue({
+        inputTokens: 420_000_000,
+        cachedTokens: 400_000_000,
+        outputTokens: 5_523_169,
+        reasoningTokens: 0,
+        totalTokens: 425_070_803,
+        turnCount: 88,
+        taskCount: 15,
+        activeDays: 4,
+        totalDurationMs: 120_000,
+      });
+
+    // Seed an active weekly Antigravity cycle with stale period, usage, and zero tokens.
+    const staleStart = Date.now() - 6 * 86_400_000;
+    const staleEnd = staleStart + 7 * 86_400_000;
+    await api.usageCycleSave({
+      id: "cyc-agy-week-live",
+      subscriptionId: "sub-agy-ultra",
+      providerLabel: "Antigravity",
+      accountLabel: "personal",
+      cycleLabel: "周",
+      periodStartMs: staleStart,
+      periodEndMs: staleEnd,
+      usedPercent: 12,
+      tokensTotal: 0,
+      tokensEffective: null,
+      status: "active",
+      endedAtMs: null,
+      note: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+
+    try {
+      renderView();
+      await waitForLedger();
+
+      // 1. Per-row one-click sync fetches Gemini (40%), aligns period to geminiReset, and fills tokens.
+      const agyWeekRow = rowWithDonut(currentRows(), 12);
+      fireEvent.click(
+        within(agyWeekRow).getByRole("button", {
+          name: /^一键同步全部信息/,
+        }),
+      );
+
+      await waitFor(() => {
+        const updated = useUsageAnalyticsStore
+          .getState()
+          .cycles.find((c) => c.id === "cyc-agy-week-live");
+        expect(updated?.usedPercent).toBe(40);
+        expect(updated?.periodEndMs).toBe(geminiReset);
+        expect(updated?.periodStartMs).toBe(geminiReset - 168 * 3_600_000);
+        expect(updated?.tokensTotal).toBe(425_070_803);
+        expect(updated?.tokensEffective).toBe(25_523_169);
+      });
+      expect(estimateSpy).toHaveBeenCalledWith({
+        subscriptionId: "sub-agy-ultra",
+        fromMs: geminiReset - 168 * 3_600_000,
+        toMs: geminiReset,
+        includeExternalLogs: true,
+      });
+
+      // 2. Opening the edit dialog shows labeled chips for both Gemini and Claude/GPT (Gemini first)
+      //    plus a one-click auto-fetch all button.
+      const syncedRow = rowWithDonut(currentRows(), 40);
+      fireEvent.click(
+        within(syncedRow).getByRole("button", { name: /^编辑额度周期/ }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByRole("button", { name: "带入 Gemini Models 40%" }),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", {
+          name: "带入 Claude and GPT models 85.6%",
+        }),
+      ).toBeTruthy();
+
+      // Clear fields manually, then click one-click auto-fetch all inside the dialog.
+      fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
+        target: { value: "" },
+      });
+      fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
+        target: { value: "" },
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "一键自动获取全部信息" }),
+      );
+      await waitFor(() => {
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>("使用率 %").value,
+        ).toBe("40");
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>("总 Tokens").value,
+        ).toBe("425070803");
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>(
+            "额度成本 Tokens（可选）",
+          ).value,
+        ).toBe("25523169");
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      // 3. Section-level one-click sync refreshes all linked current cycles at once.
+      estimateSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "一键同步当前周期" }));
+      await waitFor(() => {
+        expect(estimateSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+      });
+    } finally {
+      await api.usageCycleDelete("cyc-agy-week-live").catch(() => undefined);
+    }
+  });
 });
