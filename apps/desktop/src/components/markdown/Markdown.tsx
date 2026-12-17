@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, LoaderCircle } from "lucide-react";
+import { Check, ChevronDown, Copy, FileText, LoaderCircle } from "lucide-react";
 import {
   Children,
   isValidElement,
@@ -259,8 +259,194 @@ function extractFence(node: ReactNode): {
   };
 }
 
+const BRAID_FILE_SCHEME = "braid-file:";
+const CODEX_FILE_CITATION_RE =
+  /:{1,2}codex-file-citation(?:\[([^\]]*)\])?\{([^{}\r\n]+)\}/g;
+const DIRECTIVE_ATTR_RE =
+  /([A-Za-z_][\w-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s}]+))/g;
+
+function unescapeDirectiveAttr(value: string): string {
+  return value.replace(/\\(["'\\])/g, "$1");
+}
+
+function normalizeCitationPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^file:/i.test(trimmed)) {
+    try {
+      const parsed = decodeURIComponent(new URL(trimmed).pathname);
+      return parsed.replace(/^\/([A-Za-z]:)/, "$1");
+    } catch {
+      return trimmed.replace(/\\/g, "/");
+    }
+  }
+  return trimmed.replace(/\\/g, "/");
+}
+
+function basenameFromPath(normalizedPath: string): string {
+  const clean = normalizedPath.replace(/\/+$/, "");
+  const slash = clean.lastIndexOf("/");
+  return slash >= 0 && slash + 1 < clean.length
+    ? clean.slice(slash + 1)
+    : clean;
+}
+
+function escapeMarkdownLinkLabel(label: string): string {
+  return label.replace(/[\\[\]*_`~<>]/g, "\\$&");
+}
+
+function replaceCodexFileCitationsInPlainText(text: string): string {
+  if (!text.includes("codex-file-citation")) return text;
+  return text.replace(
+    CODEX_FILE_CITATION_RE,
+    (fullMatch, bracketLabel: string | undefined, rawAttrs: string) => {
+      const attrs: Record<string, string> = {};
+      DIRECTIVE_ATTR_RE.lastIndex = 0;
+      for (const match of rawAttrs.matchAll(DIRECTIVE_ATTR_RE)) {
+        const key = match[1].toLowerCase();
+        const rawValue = match[2] ?? match[3] ?? match[4] ?? "";
+        attrs[key] = unescapeDirectiveAttr(rawValue);
+      }
+      const rawPath = attrs.path?.trim();
+      if (!rawPath) return fullMatch;
+
+      const normalizedPath = normalizeCitationPath(rawPath);
+      if (!normalizedPath) return fullMatch;
+
+      const lineSuffix = (() => {
+        const start = attrs.start_line ?? attrs.startline;
+        const end = attrs.end_line ?? attrs.endline;
+        if (start && end && end !== start) return `:${start}-${end}`;
+        if (start) return `:${start}`;
+        if (attrs.line) return `:${attrs.line}`;
+        if (attrs.lines) return `:${attrs.lines}`;
+        return "";
+      })();
+
+      const baseLabel =
+        bracketLabel?.trim() ||
+        attrs.label?.trim() ||
+        attrs.title?.trim() ||
+        basenameFromPath(normalizedPath);
+      const displayLabel =
+        lineSuffix && !baseLabel.endsWith(lineSuffix)
+          ? `${baseLabel}${lineSuffix}`
+          : baseLabel;
+
+      return `[${escapeMarkdownLinkLabel(displayLabel)}](${BRAID_FILE_SCHEME}${encodeURIComponent(normalizedPath)})`;
+    },
+  );
+}
+
+function preprocessInlineOutsideCode(chunk: string): string {
+  if (!chunk.includes("codex-file-citation")) return chunk;
+  let out = "";
+  let i = 0;
+  let plainStart = 0;
+
+  while (i < chunk.length) {
+    if (chunk[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    let tickLen = 1;
+    while (i + tickLen < chunk.length && chunk[i + tickLen] === "`") {
+      tickLen += 1;
+    }
+    let closeIndex = -1;
+    let scan = i + tickLen;
+    while (scan < chunk.length) {
+      if (chunk[scan] !== "`") {
+        scan += 1;
+        continue;
+      }
+      let runLen = 1;
+      while (scan + runLen < chunk.length && chunk[scan + runLen] === "`") {
+        runLen += 1;
+      }
+      if (runLen === tickLen) {
+        closeIndex = scan + runLen;
+        break;
+      }
+      scan += runLen;
+    }
+
+    if (closeIndex !== -1) {
+      if (i > plainStart) {
+        out += replaceCodexFileCitationsInPlainText(chunk.slice(plainStart, i));
+      }
+      out += chunk.slice(i, closeIndex);
+      i = closeIndex;
+      plainStart = closeIndex;
+    } else {
+      i += tickLen;
+    }
+  }
+
+  if (plainStart < chunk.length) {
+    out += replaceCodexFileCitationsInPlainText(chunk.slice(plainStart));
+  }
+  return out;
+}
+
+/**
+ * Rewrites Codex `:codex-file-citation{path="..."}` directives outside code fences
+ * and inline code spans into clickable Markdown file-citation links.
+ */
+export function preprocessMarkdownDirectives(source: string): string {
+  if (!source.includes("codex-file-citation")) return source;
+  const lines = source.split(/(\r?\n)/);
+  let out = "";
+  let plainBuffer = "";
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  const flushPlain = () => {
+    if (!plainBuffer) return;
+    out += preprocessInlineOutsideCode(plainBuffer);
+    plainBuffer = "";
+  };
+
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i] ?? "";
+    const eol = lines[i + 1] ?? "";
+    if (fenceChar === null) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (
+        openMatch &&
+        (openMatch[1][0] === "~" || !openMatch[2].includes("`"))
+      ) {
+        flushPlain();
+        fenceChar = openMatch[1][0] as "`" | "~";
+        fenceLen = openMatch[1].length;
+        out += line + eol;
+      } else {
+        plainBuffer += line + eol;
+      }
+    } else {
+      out += line + eol;
+      const closeMatch = /^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+
+  flushPlain();
+  return out;
+}
+
 function transformMarkdownUrl(url: string, key: string): string {
-  if (key === "href" && (/^file:/i.test(url) || /^[A-Za-z]:[\\/]/.test(url))) {
+  if (
+    key === "href" &&
+    (/^braid-file:/i.test(url) ||
+      /^file:/i.test(url) ||
+      /^[A-Za-z]:[\\/]/.test(url))
+  ) {
     return url;
   }
   return defaultUrlTransform(url);
@@ -358,6 +544,11 @@ export function Markdown({
   onOpenExternal,
   compact = false,
 }: MarkdownProps) {
+  const processedChildren = useMemo(
+    () => preprocessMarkdownDirectives(children),
+    [children],
+  );
+
   const components = useMemo<Components>(() => {
     const open = (path: string) => onOpenFile?.(path);
     return {
@@ -387,6 +578,30 @@ export function Markdown({
         );
       },
       a({ href, children: linkChildren, node: _node, ...props }) {
+        if (href && /^braid-file:/i.test(href)) {
+          const citedPath = safeDecodeUriComponent(
+            href.slice(BRAID_FILE_SCHEME.length),
+          );
+          if (citedPath && onOpenFile) {
+            return (
+              <PathButton
+                path={citedPath}
+                className="md-file-citation md-path"
+                onOpen={open}
+                onOpenExternal={onOpenExternal}
+              >
+                <FileText size={13} aria-hidden="true" />
+                <span>{linkChildren}</span>
+              </PathButton>
+            );
+          }
+          return (
+            <span className="md-file-citation" title={citedPath || undefined}>
+              <FileText size={13} aria-hidden="true" />
+              <span>{linkChildren}</span>
+            </span>
+          );
+        }
         const path = pathFromHref(href, true);
         if (path && onOpenFile) {
           return (
@@ -443,7 +658,7 @@ export function Markdown({
         components={components}
         urlTransform={transformMarkdownUrl}
       >
-        {children}
+        {processedChildren}
       </ReactMarkdown>
     </div>
   );

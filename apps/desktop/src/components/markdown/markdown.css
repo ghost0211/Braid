@@ -102,6 +102,36 @@
   color: var(--accent);
   font: inherit;
 }
+.markdown .md-file-citation {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font: 12.5px / 1.5 var(--font-mono);
+  text-align: left;
+  vertical-align: baseline;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast),
+    color var(--motion-fast);
+}
+.markdown .md-file-citation svg {
+  flex: none;
+  color: var(--accent);
+}
+.markdown button.md-file-citation {
+  cursor: pointer;
+}
+.markdown button.md-file-citation:hover {
+  background: var(--bg-hover);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .markdown .md-task-checkbox {
   margin: 0 6px 0 0;
   vertical-align: middle;

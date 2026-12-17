@@ -141,6 +141,63 @@ const value = 1;
     expect(screen.getByText("无效协议")).toBeTruthy();
   });
 
+  test("renders Codex file-citation directives as clickable file chips outside code blocks", () => {
+    const opened: string[] = [];
+    renderWithProvider(
+      <Markdown onOpenFile={(path) => opened.push(path)}>
+        {`已完成《新平台日志与流水表分区及归档策略方案》v0.1 评审稿。
+
+**PDF 版，适合内部评审和传阅**
+
+:codex-file-citation{path="D:/proj/新平台开发/output/pdf/新平台日志与流水表分区及归档策略方案_v0.1.pdf" purpose="output"}
+
+**Markdown 版，方便后续修订和纳入开发规范**
+
+::codex-file-citation{path="D:/proj/新平台开发/docs/设计评估/新平台日志与流水表分区及归档策略方案_v0.1.md" purpose="output"}
+
+支持带空格、自定义标签与行号：:codex-file-citation[核心配置]{path="D:\\proj\\My Folder\\Dockerfile" start_line="10" end_line="20"}
+
+行内代码保留原样：\`:codex-file-citation{path="D:/proj/ignored.md" purpose="output"}\`
+
+\`\`\`markdown
+:codex-file-citation{path="D:/proj/codeblock.md" purpose="output"}
+\`\`\`
+`}
+      </Markdown>,
+    );
+
+    const pdfBtn = screen.getByRole("button", {
+      name: "新平台日志与流水表分区及归档策略方案_v0.1.pdf",
+    });
+    const mdBtn = screen.getByRole("button", {
+      name: "新平台日志与流水表分区及归档策略方案_v0.1.md",
+    });
+    const labeledBtn = screen.getByRole("button", {
+      name: "核心配置:10-20",
+    });
+
+    fireEvent.click(pdfBtn);
+    fireEvent.click(mdBtn);
+    fireEvent.click(labeledBtn);
+    expect(opened).toEqual([
+      "D:/proj/新平台开发/output/pdf/新平台日志与流水表分区及归档策略方案_v0.1.pdf",
+      "D:/proj/新平台开发/docs/设计评估/新平台日志与流水表分区及归档策略方案_v0.1.md",
+      "D:/proj/My Folder/Dockerfile",
+    ]);
+
+    // Raw directive text inside inline code and fenced code blocks stays untouched.
+    expect(
+      screen.getByText(
+        ':codex-file-citation{path="D:/proj/ignored.md" purpose="output"}',
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        ':codex-file-citation{path="D:/proj/codeblock.md" purpose="output"}',
+      ),
+    ).toBeTruthy();
+  });
+
   test("routes http(s) links according to the linkOpenMode preference", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     useUiStore.setState({
