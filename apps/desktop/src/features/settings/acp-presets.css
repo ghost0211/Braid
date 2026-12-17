@@ -1,0 +1,78 @@
+/* WP-104: one-click ACP preset chips in the custom ACP dialog. */
+
+.custom-acp-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.custom-acp-presets legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.custom-acp-presets-label {
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  letter-spacing: 0.02em;
+}
+
+.custom-acp-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.custom-acp-preset:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.custom-acp-preset code {
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.custom-acp-preset:hover:not(:disabled) code {
+  color: var(--text-secondary);
+}
+
+.custom-acp-presets-hint {
+  flex-basis: 100%;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+
+@media (width < 520px) {
+  .custom-acp-preset code {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .custom-acp-preset {
+    transition: none;
+  }
+}

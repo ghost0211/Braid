@@ -8,10 +8,15 @@ export {
   parseApprovalDetail,
 } from "./detail";
 export {
+  countBlockingQuestions,
+  usePendingInboxCount,
+} from "./pending-count";
+export {
   type ApprovalShortcutKey,
   fallbackOptionLabel,
   formatResolutionLabel,
   isEditableTarget,
+  localizeOptionLabel,
   matchApprovalShortcutEvent,
   resolveShortcutOption,
   shortcutHintsForOptions,

@@ -19,6 +19,7 @@ import type {
   FileReadResult,
   GitBranchList,
   GitStatus,
+  LocalMcpStatus,
   MergeStrategy,
   Notification,
   PendingApproval,
@@ -47,6 +48,10 @@ import type {
   TerminalId,
   TurnId,
   UpdateSchedulePatch,
+  VoiceConfig,
+  VoiceProbeResult,
+  VoiceTranscribeInput,
+  VoiceTranscribeResult,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -960,7 +965,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const providerConfigs = loadPersistedProviderConfigs();
   const installedVersions = new Map<ProviderId, string>();
   const updatingProviders = new Set<ProviderId>();
-  let settings = loadPersistedSettings(seed.settings);
+  let settings = loadPersistedSettings({
+    ...seed.settings,
+    theme: "system",
+    maxConcurrentTasks: 0,
+  });
   const initialSchedules = createInitialMockSchedules(Date.now());
   const schedules = new Map<string, ScheduledTask>(
     initialSchedules.schedules.map((item) => [item.id, item]),
@@ -2363,6 +2372,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     hostName: null,
     allowLan: false,
   };
+  let localMcpEnabled = false;
+  function localMcpStatus(): LocalMcpStatus {
+    return {
+      enabled: localMcpEnabled,
+      running: localMcpEnabled,
+      baseUrl: localMcpEnabled ? "http://127.0.0.1:17433" : null,
+      cliPath: "braid",
+    };
+  }
   let mockGatewayRunning = true;
   let mockGatewayPairingSeq = 0;
   const mockGatewayDevices: RemoteGatewayDevice[] = [
@@ -2374,6 +2392,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       createdAt: Date.now() - 3 * MS_PER_DAY,
       lastSeenAt: Date.now() - 4 * MS_PER_MINUTE,
       revokedAt: null,
+      online: true,
     },
   ];
 
@@ -3165,6 +3184,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(ws);
     },
 
+    gatewayLocalMcpStatus: async () => localMcpStatus(),
+    gatewayLocalMcpSetEnabled: async (enabled) => {
+      localMcpEnabled = enabled;
+      return localMcpStatus();
+    },
+    gatewayLocalMcpRotateToken: async () => {
+      if (!localMcpEnabled) throw new Error("Local MCP is disabled");
+      return localMcpStatus();
+    },
     gatewayStatus: async () => structuredClone(buildMockGatewayStatus()),
 
     gatewayConfigGet: async () => structuredClone(mockGatewayConfig),
@@ -3241,16 +3269,37 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         if (target.revokedAt === null) {
           target.revokedAt = now;
         }
+        target.online = false;
         return 1;
       }
       let revoked = 0;
       for (const item of mockGatewayDevices) {
         if (item.revokedAt === null) {
           item.revokedAt = now;
+          item.online = false;
           revoked += 1;
         }
       }
       return revoked;
+    },
+
+    gatewayDeviceDelete: async (deviceId) => {
+      if (deviceId) {
+        const idx = mockGatewayDevices.findIndex(
+          (item) => item.id === deviceId,
+        );
+        if (idx < 0) return 0;
+        mockGatewayDevices.splice(idx, 1);
+        return 1;
+      }
+      let removed = 0;
+      for (let i = mockGatewayDevices.length - 1; i >= 0; i -= 1) {
+        if (mockGatewayDevices[i].revokedAt !== null) {
+          mockGatewayDevices.splice(i, 1);
+          removed += 1;
+        }
+      }
+      return removed;
     },
 
     taskSearch: async (query, workspaceId, limit) =>
@@ -4191,6 +4240,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       };
     },
 
+    settingsEnvOverrides: async () => ({ worktreeRootOverride: null }),
     settingsGet: async () => structuredClone(settings),
 
     settingsSet: async (nextSettings) => {
@@ -5104,7 +5154,127 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       return estimateMockCycleTokens(sub, query, [...workspaces.values()]);
     },
+    workspaceProjectConfig: async (taskId) => {
+      const task = requireTask(taskId);
+      if (!task.worktree && taskId !== "task-idle-unread") return null;
+      return {
+        sha256: "a".repeat(64),
+        setupCommand: "pnpm install --frozen-lockfile",
+        dev: { command: "pnpm dev", previewUrl: "http://localhost:5173" },
+        checkCommand: "pnpm check",
+      };
+    },
+    workspaceRunScript: async (taskId, kind, sha256) => {
+      if ((await mockApi.workspaceProjectConfig(taskId))?.sha256 !== sha256)
+        throw makeError("conflict", "braid.json changed");
+      return kind === "setup"
+        ? {
+            exitCode: 0,
+            durationMs: 850,
+            output: "Packages installed",
+            truncated: false,
+          }
+        : {
+            exitCode: 1,
+            durationMs: 1310,
+            output: "FAIL tests/login.spec.ts — expected 200, received 401",
+            truncated: false,
+          };
+    },
+    taskGithubStatus: async (taskId) => {
+      const task = requireTask(taskId);
+      const pr = mockPrs.get(taskId);
+      const existing = taskId === "task-idle-unread" || Boolean(pr);
+      return {
+        target: {
+          repository: "demo/braid",
+          branch: task.worktree?.branch ?? "feature/login",
+          head: "ab12cd3".padEnd(40, "0"),
+        },
+        availability: existing ? "ready" : "noPr",
+        commits: mockPushed.has(taskId) ? [] : ["ab12cd3 Update login flow"],
+        title: pr?.title ?? (existing ? task.title : ""),
+        number: existing ? 42 : null,
+        url: existing ? "https://github.com/demo/braid/pull/42" : "",
+        draft: pr?.draft ?? false,
+        state: existing ? "OPEN" : "",
+        reviewDecision: existing ? "CHANGES_REQUESTED" : null,
+        checks: existing
+          ? [
+              { name: "Vitest", status: "FAILURE", runId: "123" },
+              { name: "Lint", status: "SUCCESS", runId: "124" },
+            ]
+          : [],
+        comments: existing
+          ? [
+              {
+                path: "src/auth/login.ts",
+                line: 14,
+                author: "reviewer",
+                body: "Handle expired sessions.",
+              },
+            ]
+          : [],
+        reviewsAvailable: existing,
+      };
+    },
+    taskGithubCheckLog: async (taskId, _target, runId) => {
+      requireTask(taskId);
+      return {
+        output: `Run ${runId} · FAIL login.spec.ts — received 401`,
+        truncated: false,
+      };
+    },
+    taskGitPush: async (taskId, target) => {
+      requireTask(taskId);
+      mockPushed.add(taskId);
+      return { branch: target.branch };
+    },
+    taskGithubCreatePr: async (taskId, input) => {
+      requireTask(taskId);
+      mockPrs.set(taskId, input);
+      return { url: "https://github.com/demo/braid/pull/42" };
+    },
+    voiceConfigGet: async () => structuredClone(voiceConfig),
+    voiceConfigSet: async (input) => {
+      voiceConfig = normalizeMockVoiceConfig(input);
+      persistVoiceConfig();
+      return structuredClone(voiceConfig);
+    },
+    voiceProbe: async (candidate) =>
+      probeMockVoiceConfig(candidate ?? voiceConfig),
+    voiceTranscribe: async (input) => transcribeMockVoice(voiceConfig, input),
   };
+
+  const mockPrs = new Map<string, import("@braid/protocol-ts").CreatePrInput>();
+  const mockPushed = new Set<string>();
+
+  const voiceStorageKey = "braid:mock:voice-config";
+  let voiceConfig: VoiceConfig = defaultMockVoiceConfig();
+  if (import.meta.env?.MODE === "mock" && typeof localStorage !== "undefined") {
+    try {
+      const rawVoice = localStorage.getItem(voiceStorageKey);
+      if (rawVoice) {
+        voiceConfig = normalizeMockVoiceConfig(JSON.parse(rawVoice));
+      }
+    } catch {
+      // Ignore invalid browser preview state.
+    }
+  }
+
+  function persistVoiceConfig() {
+    if (
+      import.meta.env?.MODE !== "mock" ||
+      typeof localStorage === "undefined"
+    ) {
+      return;
+    }
+    try {
+      localStorage.setItem(voiceStorageKey, JSON.stringify(voiceConfig));
+    } catch {
+      // Ignore storage quota errors in private preview mode.
+    }
+  }
 
   const usageCycles = new Map<string, MockUsageCycleRecord>();
   const usageCycleStorageKey = "braid:mock:usage-cycles";
@@ -6510,5 +6680,203 @@ function buildMockUsageAnalyticsReport(
     daily,
     subscriptions: subSummaries,
     sources,
+  };
+}
+
+const VOICE_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VOICE_MAX_WAV_BYTES = 25 * 1024 * 1024;
+
+function defaultMockVoiceConfig(): VoiceConfig {
+  return {
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: null,
+    whisperCliPath: null,
+    whisperModelPath: null,
+  };
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function normalizeMockVoiceConfig(input: Partial<VoiceConfig>): VoiceConfig {
+  const defaults = defaultMockVoiceConfig();
+  const engine = input.engine === "whisperCli" ? "whisperCli" : "openaiApi";
+  const rawUrl = input.apiBaseUrl ?? defaults.apiBaseUrl;
+  const rawModel = input.apiModel ?? defaults.apiModel;
+  const rawEnv = input.apiKeyEnv ?? defaults.apiKeyEnv;
+
+  if (
+    hasControlChars(rawUrl) ||
+    hasControlChars(rawModel) ||
+    hasControlChars(rawEnv)
+  ) {
+    throw makeError(
+      "voice_invalid_config",
+      "Voice configuration fields must not contain control characters",
+    );
+  }
+
+  const apiBaseUrl = rawUrl.trim();
+  if (engine === "openaiApi" || apiBaseUrl.length > 0) {
+    if (!/^https?:\/\/[^\s/@]+/i.test(apiBaseUrl)) {
+      throw makeError(
+        "voice_invalid_config",
+        "apiBaseUrl must start with http:// or https://",
+      );
+    }
+  }
+
+  const apiModel = rawModel.trim();
+  if (engine === "openaiApi" && apiModel.length === 0) {
+    throw makeError(
+      "voice_invalid_config",
+      "apiModel must not be empty when using the OpenAI-compatible API engine",
+    );
+  }
+
+  const apiKeyEnv = rawEnv.trim();
+  if (apiKeyEnv.length > 0 && !VOICE_ENV_NAME_RE.test(apiKeyEnv)) {
+    throw makeError(
+      "voice_invalid_config",
+      "apiKeyEnv must be a valid environment variable name matching [A-Za-z_][A-Za-z0-9_]*",
+    );
+  }
+
+  const trimOpt = (value: string | null | undefined): string | null => {
+    const trimmed = (value ?? "").trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  return {
+    enabled: input.enabled ?? defaults.enabled,
+    engine,
+    apiBaseUrl,
+    apiModel,
+    apiKeyEnv,
+    language: trimOpt(input.language),
+    whisperCliPath: trimOpt(input.whisperCliPath),
+    whisperModelPath: trimOpt(input.whisperModelPath),
+  };
+}
+
+function probeMockVoiceConfig(input: Partial<VoiceConfig>): VoiceProbeResult {
+  let config: VoiceConfig;
+  try {
+    config = normalizeMockVoiceConfig(input);
+  } catch (err) {
+    const message =
+      err && typeof err === "object" && "message" in err
+        ? String((err as { message: unknown }).message)
+        : String(err);
+    return {
+      ready: false,
+      engine: input.engine === "whisperCli" ? "whisperCli" : "openaiApi",
+      summary: message,
+      resolvedExecutable: null,
+      apiKeyEnvSet: false,
+      modelExists: false,
+      detail: null,
+    };
+  }
+
+  if (config.engine === "openaiApi") {
+    if (!config.apiKeyEnv) {
+      return {
+        ready: true,
+        engine: "openaiApi",
+        summary: `Ready (${config.apiModel}, unauthenticated local endpoint)`,
+        resolvedExecutable: null,
+        apiKeyEnvSet: false,
+        modelExists: false,
+        detail: `${config.apiBaseUrl.replace(/\/+$/, "")}/audio/transcriptions`,
+      };
+    }
+    return {
+      ready: true,
+      engine: "openaiApi",
+      summary: `Ready (${config.apiModel})`,
+      resolvedExecutable: null,
+      apiKeyEnvSet: true,
+      modelExists: false,
+      detail: `${config.apiBaseUrl.replace(/\/+$/, "")}/audio/transcriptions`,
+    };
+  }
+
+  const resolvedExecutable =
+    config.whisperCliPath || "/usr/local/bin/whisper-cli";
+  const modelExists = Boolean(config.whisperModelPath);
+  return {
+    ready: modelExists,
+    engine: "whisperCli",
+    summary: modelExists
+      ? "Local whisper-cli and model are ready"
+      : "GGML model file was not found",
+    resolvedExecutable,
+    apiKeyEnvSet: false,
+    modelExists,
+    detail: modelExists
+      ? resolvedExecutable
+      : "Configure the absolute path to a downloaded ggml-*.bin model file.",
+  };
+}
+
+function transcribeMockVoice(
+  config: VoiceConfig,
+  input: VoiceTranscribeInput,
+): VoiceTranscribeResult {
+  if (!config.enabled) {
+    throw makeError("voice_disabled", "Voice input is disabled in settings");
+  }
+  const normalized = normalizeMockVoiceConfig(config);
+  const rawB64 = (input.audioWavBase64 ?? "").replace(/\s+/g, "");
+  if (!rawB64) {
+    throw makeError("voice_invalid_audio", "Audio payload is empty");
+  }
+  let binary: string;
+  try {
+    binary = atob(rawB64);
+  } catch {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload contains invalid Base64 characters",
+    );
+  }
+  if (binary.length > VOICE_MAX_WAV_BYTES) {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload exceeds maximum allowed size of 25 MiB",
+    );
+  }
+  if (
+    binary.length < 12 ||
+    binary.slice(0, 4) !== "RIFF" ||
+    binary.slice(8, 12) !== "WAVE"
+  ) {
+    throw makeError(
+      "voice_invalid_audio",
+      "Audio payload is not a valid WAV file (expected RIFF....WAVE header)",
+    );
+  }
+
+  const effectiveLang = (input.language ?? normalized.language ?? null) || null;
+  const text =
+    effectiveLang === "en"
+      ? "Please review the authentication middleware and add regression tests."
+      : "请帮我检查当前改动并补充对应的单元测试。";
+
+  return {
+    text,
+    engine: normalized.engine,
+    durationMs: 120,
+    language: effectiveLang,
   };
 }

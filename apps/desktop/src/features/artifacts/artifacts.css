@@ -507,15 +507,23 @@
 
 .artifacts-degraded {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: center;
   gap: 10px;
   flex: 1;
+  min-width: 0;
   padding: 24px 18px;
   text-align: center;
   color: var(--text-secondary);
   background: var(--bg-panel);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.artifacts-degraded > * {
+  max-width: 100%;
+  min-width: 0;
 }
 
 .artifacts-degraded code {

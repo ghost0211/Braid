@@ -163,6 +163,22 @@ function builtinGuide(providerId: string): ProviderGuide | null {
         defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\pi.cmd",
         defaultVersion: "1.8.0",
       };
+    case "kimi":
+      return {
+        loginCommand: "kimi",
+        installHint: t("settings.providers.guide.kimiInstall"),
+        loginHint: t("settings.providers.guide.kimiLogin"),
+        defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\kimi.cmd",
+        defaultVersion: "1.2.0",
+      };
+    case "minimax":
+      return {
+        loginCommand: "mcode login",
+        installHint: t("settings.providers.guide.minimaxInstall"),
+        loginHint: t("settings.providers.guide.minimaxLogin"),
+        defaultExecutable: "C:\\Users\\demo\\AppData\\Roaming\\npm\\mcode.cmd",
+        defaultVersion: "1.0.0",
+      };
     case "mock":
       return {
         loginCommand: "mock",

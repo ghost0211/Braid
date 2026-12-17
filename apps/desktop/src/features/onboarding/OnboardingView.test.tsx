@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
@@ -186,7 +187,15 @@ test("completes three-step onboarding in mock mode and does not reappear after r
   expect(screen.getByText("Claude Code")).toBeTruthy();
   expect(await screen.findByText("claude login")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: "复制登录命令" }));
+  const claudeRow = document.querySelector<HTMLElement>(
+    '[data-provider-id="claude"]',
+  );
+  expect(claudeRow).not.toBeNull();
+  fireEvent.click(
+    within(claudeRow as HTMLElement).getByRole("button", {
+      name: "复制登录命令",
+    }),
+  );
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("claude login"));
 
   fireEvent.click(screen.getByRole("button", { name: "下一步" }));

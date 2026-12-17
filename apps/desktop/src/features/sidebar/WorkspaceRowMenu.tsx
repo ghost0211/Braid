@@ -10,7 +10,6 @@ import {
   Copy,
   Ellipsis,
   ExternalLink,
-  Folder,
   FolderOpen,
   Pencil,
   Pin,
@@ -44,6 +43,7 @@ import {
   useProviderModels,
 } from "../composer/options";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import { ProjectFolderIcon } from "./FolderIcons";
 import type { BulkMenuAction } from "./multi-select";
 import { BulkContextItems } from "./TaskRow";
 
@@ -62,6 +62,7 @@ interface WorkspaceRowMenuProps {
   workspace: Workspace;
   expanded: boolean;
   hostName?: string;
+  activeScheduleCount?: number;
   onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
   bulkActions?: readonly BulkMenuAction[];
 }
@@ -103,6 +104,7 @@ export function WorkspaceRowMenu({
   workspace,
   expanded,
   hostName,
+  activeScheduleCount = 0,
   onToggle,
   bulkActions,
 }: WorkspaceRowMenuProps) {
@@ -140,7 +142,13 @@ export function WorkspaceRowMenu({
   const tasks = useTasksStore((state) => state.tasks);
 
   const isRemote = Boolean(workspace.sshHostId);
-  const FolderIcon = expanded ? FolderOpen : Folder;
+  const hasActiveSchedules = activeScheduleCount > 0;
+  const baseTitle = workspace.sshHostId
+    ? `${hostName} · ${workspace.path}`
+    : workspace.path;
+  const projectTitle = hasActiveSchedules
+    ? `${baseTitle} · ${t("sidebar.workspace.activeSchedulesHint", { count: activeScheduleCount })}`
+    : baseTitle;
   const activeTaskCount = tasks.filter(
     (task) =>
       task.workspaceId === workspace.id &&
@@ -226,7 +234,7 @@ export function WorkspaceRowMenu({
   const menuActions: MenuAction[] = [
     {
       kind: "item",
-      label: t("command.newTask"),
+      label: t("titlebar.file.newChat"),
       icon: Plus,
       run: () => newTask(workspace.id),
     },
@@ -399,6 +407,7 @@ export function WorkspaceRowMenu({
             className="sidebar-project-row"
             data-pinned={workspace.pinned || undefined}
             data-archived={workspace.archived || undefined}
+            data-scheduled={hasActiveSchedules || undefined}
             data-bulk-selected={Boolean(bulkActions) || undefined}
             data-workspace-id={workspace.id}
           >
@@ -407,14 +416,14 @@ export function WorkspaceRowMenu({
               className="sidebar-project-toggle"
               aria-expanded={expanded}
               aria-pressed={bulkActions ? true : undefined}
-              title={
-                workspace.sshHostId
-                  ? `${hostName} · ${workspace.path}`
-                  : workspace.path
-              }
+              title={projectTitle}
               onClick={onToggle}
             >
-              <FolderIcon size={14} aria-hidden="true" />
+              <ProjectFolderIcon
+                expanded={expanded}
+                scheduled={hasActiveSchedules}
+                size={14}
+              />
               <span className="sidebar-project-name">{workspace.name}</span>
               {workspace.pinned && (
                 <Pin

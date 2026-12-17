@@ -4,7 +4,25 @@
  * of the active UI locale.
  */
 export const settingsSearchSynonyms = {
-  catGeneral: ["general", "基础", "默认", "偏好", "preferences", "defaults"],
+  catGeneral: [
+    "general",
+    "基础",
+    "默认",
+    "偏好",
+    "preferences",
+    "defaults",
+    "语音",
+    "语音输入",
+    "麦克风",
+    "录音",
+    "转录",
+    "voice",
+    "microphone",
+    "dictation",
+    "whisper",
+    "stt",
+    "speech",
+  ],
   catAppearance: [
     "appearance",
     "视觉",
@@ -147,6 +165,20 @@ export const settingsSearchSynonyms = {
     "code",
     "cursor",
     "antigravity",
+  ],
+  entryLinkOpenMode: [
+    "浏览器",
+    "内置浏览器",
+    "内置预览",
+    "系统浏览器",
+    "链接",
+    "网页",
+    "localhost",
+    "browser",
+    "preview",
+    "link",
+    "url",
+    "system",
   ],
   entryMaxConcurrent: ["并发", "上限", "排队", "concurrent", "queue", "任务数"],
   entryIdleReclaim: [
@@ -303,6 +335,11 @@ export const settingsSearchSynonyms = {
     "host",
   ],
   entryRemoteGateway: [
+    "mcp",
+    "cli",
+    "本机编排",
+    "本机令牌",
+    "orchestration",
     "远控",
     "远控网关",
     "网关",
@@ -406,7 +443,17 @@ export const settingsSearchSynonyms = {
 } as const;
 
 export const commandSearchSynonyms = {
-  approvalsInbox: ["approval", "inbox", "permission", "审批", "收件箱"],
+  approvalsInbox: [
+    "approval",
+    "inbox",
+    "permission",
+    "question",
+    "questionnaire",
+    "审批",
+    "收件箱",
+    "问卷",
+    "待处理",
+  ],
   compareOpen: ["compare", "arena", "diff", "side by side", "对比", "竞技场"],
   compareNew: ["compare", "new", "arena", "新建对比", "多 agent"],
   checkUpdates: ["update", "upgrade", "version", "更新", "升级"],
@@ -437,4 +484,28 @@ export const commandSearchSynonyms = {
     "周期",
     "仪表盘",
   ],
+  previewOpen: [
+    "preview",
+    "browser",
+    "web",
+    "localhost",
+    "dev server",
+    "port",
+    "iframe",
+    "responsive",
+    "预览",
+    "浏览器",
+    "网页",
+    "本地服务",
+    "端口",
+  ],
 } as const;
+
+/** Usage window labels come from provider snapshots in either language. */
+export const usageWindowPatterns = {
+  hours: /(?:^|[^\d.])(\d+)\s*(?:hours?\b|h\b|小时)/i,
+  days: /(?:^|[^\d.])(\d+)\s*(?:days?\b|d\b|天)/i,
+  minutes: /(?:^|[^\d.])(\d+)\s*(?:分钟|minutes?\b|min\b|m\b)/i,
+  weekly: /weekly|week\b|周|週/i,
+  short: /short.term|短期|主窗口/i,
+};

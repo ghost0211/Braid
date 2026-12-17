@@ -11,12 +11,16 @@
 //! - Per-task raw JSONL wire logging (`{"dir":"in|out","ts":...,"msg":...}`)
 //! - Pure [`AcpMapper`] with Windows path normalization, workspace-filtered unified
 //!   diffs, and slash-command deduplication
+//! - Data-driven first-party presets ([`presets`]) for Kimi Code / MiniMax Code with
+//!   modern `configOptions` (model, mode, thought level) and Windows npm `.cmd`
+//!   shim unwrapping
 
 pub mod error;
 pub mod generic;
 pub mod mapper;
 pub mod path;
 pub mod pool;
+pub mod presets;
 pub mod provider;
 pub mod raw_log;
 pub mod transport;
@@ -39,6 +43,13 @@ pub use path::{normalize_acp_path, percent_decode_utf8, workspace_relative_path}
 pub use pool::{
     AcpConnection, AcpLaunch, AcpPoolConfig, AcpProcessPool, ConnectionLease, DEFAULT_IDLE_TIMEOUT,
     DEFAULT_REQUEST_TIMEOUT, DEFAULT_SHUTDOWN_GRACE, PoolKey, ProcessMode,
+};
+pub use presets::{
+    BUILTIN_PRESETS, PresetAcpConfig, PresetAcpFlavor, PresetAcpProvider, PresetAcpSpec,
+    ResolvedProgram, apply_effort, effort_config_option, effort_option_value, find_preset_program,
+    is_optional_method_missing, kimi, looks_like_auth_failure, minimax, parse_preset_version,
+    preset_acp_provider, preset_acp_provider_with_config, preset_spec, resolve_runtime_program,
+    search_path, search_standard_dirs, standard_install_candidates,
 };
 pub use provider::{AcpFlavor, AcpProvider, AcpSession};
 pub use raw_log::{LogDirection, LogTarget, RawLogRouter};

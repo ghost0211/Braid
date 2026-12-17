@@ -1,0 +1,180 @@
+/* Shared secondary sidebar layout (CompareSidebar, ScheduleSidebar, etc.) */
+.ui-secondary-sidebar {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  background: var(--bg-sidebar);
+}
+
+.ui-secondary-sidebar-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--toolbar-height);
+  padding: 0 10px 0 14px;
+}
+
+.ui-secondary-sidebar-title {
+  margin: 0;
+  padding: 0;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: left;
+  transition: color var(--motion-fast);
+}
+
+button.ui-secondary-sidebar-title:hover {
+  color: var(--accent);
+}
+
+.ui-secondary-sidebar-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ui-secondary-sidebar-icon-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  color: var(--text-secondary);
+}
+
+.ui-secondary-sidebar-icon-btn[data-active="true"] {
+  background: var(--bg-selected);
+  color: var(--accent);
+}
+
+.ui-secondary-sidebar-search-wrap {
+  padding: 0 8px 8px;
+}
+
+.ui-secondary-sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--control-h-md);
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+}
+
+.ui-secondary-sidebar-search:focus-within {
+  border-color: var(--accent);
+}
+
+.ui-secondary-sidebar-search:has(
+  .ui-secondary-sidebar-search-input:focus-visible
+) {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.ui-secondary-sidebar-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  outline: none;
+}
+
+.ui-secondary-sidebar-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-pill);
+  color: var(--text-tertiary);
+}
+
+.ui-secondary-sidebar-search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ui-secondary-sidebar-create {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin: 0 8px 6px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  color: var(--text-primary);
+  font-size: var(--text-base);
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+
+.ui-secondary-sidebar-create:hover {
+  background: var(--bg-hover);
+}
+
+.ui-secondary-sidebar-create > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.ui-secondary-sidebar-create--elevated {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.ui-secondary-sidebar-create--elevated:hover {
+  border-color: var(--border-strong);
+}
+
+.ui-secondary-sidebar-create--elevated > svg {
+  color: var(--accent);
+}
+
+.ui-secondary-sidebar-list {
+  flex: 1;
+  min-height: 0;
+}
+
+.ui-secondary-sidebar-list .ui-scroll-viewport {
+  padding: 2px 8px 16px;
+}
+
+:where(.ui-secondary-sidebar-list) .ui-scroll-viewport > div {
+  table-layout: fixed;
+  width: 100%;
+}
+
+.ui-secondary-sidebar-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  width: 100%;
+  min-height: 100%;
+}
+
+.ui-secondary-sidebar-empty {
+  margin: 24px 10px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.ui-secondary-sidebar-footer {
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+}

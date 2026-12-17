@@ -329,6 +329,54 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
     expect(diffSpy).toHaveBeenCalledTimes(2);
   });
 
+  test("renders a controlled file URL from an agent message", async () => {
+    const id = "task-idle-unread";
+    const path = "C:/Users/Test/.gemini/antigravity-cli/brain/abc/report.md";
+    seedTranscript(id, [
+      {
+        id: "agent:1",
+        kind: "agent",
+        seq: 1,
+        ts: 1000,
+        turnId: "t1",
+        itemId: "msg",
+        streaming: false,
+        text: `[Report](file:///${path})`,
+      },
+    ]);
+    useUiStore.getState().selectTask(id);
+    useUiStore.getState().openRightPanel("artifacts");
+    vi.spyOn(api, "diffTask").mockResolvedValue([]);
+    const read = vi.spyOn(api, "fileRead").mockResolvedValue({
+      text: "# Review",
+      binary: false,
+      size: 8,
+      dataBase64: null,
+      mimeType: null,
+    });
+    renderWithUi(<ArtifactsPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /report\.md/ }));
+    await screen.findByRole("heading", { name: "Review" });
+    expect(read).toHaveBeenCalledWith(id, path);
+    for (const bad of [
+      ".system_generated/a.md",
+      "access-token.md",
+      "%2e%2e/a.md",
+      "key.png",
+      "a.exe",
+    ]) {
+      expect(
+        normalizeArtifactPath(
+          `file:///home/test/.claude/plans/${bad}`,
+          "/repo",
+        ),
+      ).toBeNull();
+    }
+    expect(
+      normalizeArtifactPath("/home/test/.claude/plans/a.png", "/repo"),
+    ).toBe("/home/test/.claude/plans/a.png");
+  });
+
   test("filters by type, previews Markdown with source toggle, and opens image zoom + lightbox", async () => {
     const taskId = "task-idle-unread";
     seedTranscript(taskId, [
@@ -500,7 +548,7 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
 
     renderWithUi(<AppShell ipc="mock" />);
 
-    const tab = await screen.findByRole("tab", { name: "Artifacts" });
+    const tab = await screen.findByRole("tab", { name: "产物" });
     expect(tab.getAttribute("data-state")).toBe("active");
 
     fireEvent.click(await screen.findByRole("button", { name: /README\.md/ }));

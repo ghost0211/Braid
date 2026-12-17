@@ -170,6 +170,9 @@ pub struct PairedDeviceRecord {
     pub platform: DevicePlatform,
     #[serde(default)]
     pub app_version: Option<String>,
+    /// Optional client-generated stable identifier for deduplicating re-pairs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     /// Lowercase hex `SHA-256(accessToken)`.
     pub token_hash: String,
     pub created_at: i64,
@@ -185,6 +188,7 @@ impl fmt::Debug for PairedDeviceRecord {
             .field("name", &self.name)
             .field("platform", &self.platform)
             .field("app_version", &self.app_version)
+            .field("client_id", &self.client_id)
             .field("token_hash", &"<redacted>")
             .field("created_at", &self.created_at)
             .field("last_seen_at", &self.last_seen_at)
@@ -213,6 +217,8 @@ pub struct PairedDeviceSummary {
     pub last_seen_at: i64,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub online: bool,
 }
 
 impl From<&PairedDeviceRecord> for PairedDeviceSummary {
@@ -225,6 +231,7 @@ impl From<&PairedDeviceRecord> for PairedDeviceSummary {
             created_at: record.created_at,
             last_seen_at: record.last_seen_at,
             revoked_at: record.revoked_at,
+            online: false,
         }
     }
 }
@@ -255,6 +262,9 @@ impl fmt::Debug for PendingPairingRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistedGatewayState {
+    /// Preference only. The live credential is never stored in this file.
+    #[serde(default)]
+    pub local_mcp_enabled: bool,
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
@@ -284,6 +294,7 @@ impl PersistedGatewayState {
     pub fn from_config(config: GatewayConfig) -> Self {
         let config = config.normalized();
         Self {
+            local_mcp_enabled: false,
             enabled: config.enabled,
             bind_mode: config.bind_mode,
             custom_bind_ip: config.custom_bind_ip,

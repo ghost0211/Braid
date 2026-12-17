@@ -11,6 +11,7 @@ import {
   FolderSearch,
   Info,
   Maximize2,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
@@ -34,6 +35,14 @@ import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { GitHubPrPanel } from "./GitHubPrPanel";
+import {
+  FileCommentsList,
+  InlineCommentBar,
+  useInlineComments,
+} from "./InlineCommentBar";
+import { ProjectScriptsBar } from "./ProjectScriptsBar";
+import { useNonGitTask } from "./useNonGitTask";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
 import {
@@ -144,12 +153,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const setView = useUiStore((s) => s.setView);
   const turns = useTurns(task.id);
   const transcriptItems = useTranscriptItems(task.id);
+  const isNonGit = useNonGitTask(task);
   const workspace = useWorkspacesStore((s) =>
-    s.workspaces.find((ws) => ws.id === task.workspaceId),
-  );
-  const isNonGit = Boolean(
-    (workspace ? !workspace.isGit : isScratchWorkspace(task.workspaceId)) &&
-      !task.worktree,
+    s.workspaces.find((w) => w.id === task.workspaceId),
   );
   const fileChangedSignal = useMemo(() => {
     let count = 0;
@@ -189,9 +195,12 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const [diffError, setDiffError] = useState<string | null>(null);
   const [forceLargeDiff, setForceLargeDiff] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [gitRevision, setGitRevision] = useState(0);
   const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
     null,
   );
+  const inlineComments = useInlineComments(task.id, selectedPath);
+  const { commentCounts, fileComments } = inlineComments;
 
   // Apply openRightPanel("changes", { path, turnId }) payloads.
   useEffect(() => {
@@ -430,6 +439,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
   return (
     <section className="changes-panel" aria-label={tr("changes.panelAria")}>
+      {workspace &&
+        !workspace.sshHostId &&
+        !isScratchWorkspace(task.workspaceId) && (
+          <div className="changes-project" key={task.cwd}>
+            <ProjectScriptsBar task={task} />
+            {!isNonGit && <GitHubPrPanel key={gitRevision} task={task} />}
+          </div>
+        )}
       <div className="changes-toolbar">
         <Select
           label={tr("changes.scopeAria")}
@@ -499,6 +516,8 @@ function TaskChangesPanel({ task }: { task: Task }) {
               const pathTitle = kind.from
                 ? `${kind.from} → ${item.path}`
                 : item.path;
+              const commentCount =
+                commentCounts.get(normalizePath(item.path)) ?? 0;
               return (
                 <li
                   key={item.path}
@@ -521,6 +540,22 @@ function TaskChangesPanel({ task }: { task: Task }) {
                     </span>
                     <span className="sr-only">{kind.label}</span>
                     <span className="changes-file-path">{item.path}</span>
+                    {commentCount > 0 && (
+                      <span
+                        className="changes-comment-badge"
+                        title={tr("changes.commentFileCountAria", {
+                          count: commentCount,
+                        })}
+                      >
+                        <MessageSquare size={10} aria-hidden="true" />
+                        <span>{commentCount}</span>
+                        <span className="sr-only">
+                          {tr("changes.commentFileCountAria", {
+                            count: commentCount,
+                          })}
+                        </span>
+                      </span>
+                    )}
                     <span className="changes-file-stats">
                       {item.binary ? (
                         <span>{tr("common.binary")}</span>
@@ -601,6 +636,19 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   )}
               </div>
             )}
+            <FileCommentsList
+              comments={fileComments}
+              editingId={inlineComments.editingComment?.id}
+              onEdit={inlineComments.onStartEdit}
+              onDelete={inlineComments.onDelete}
+            />
+            <InlineCommentBar
+              draft={inlineComments.commentDraft}
+              editing={inlineComments.editingComment}
+              onSaveNew={inlineComments.onSaveNew}
+              onSaveEdit={inlineComments.onSaveEdit}
+              onCancel={inlineComments.onCancel}
+            />
             <div className="changes-diff-body">
               {diffLoading ? (
                 <div
@@ -643,6 +691,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   <CodeViewer
                     text={fileDiff.newText ?? ""}
                     path={fileDiff.path}
+                    comments={fileComments}
+                    onRequestComment={inlineComments.onRequestComment}
+                    onSelectComment={inlineComments.onSelectComment}
                   />
                 </>
               ) : showOversizedDegrade && fileDiff ? (
@@ -666,6 +717,9 @@ function TaskChangesPanel({ task }: { task: Task }) {
                   new={fileDiff.newText ?? ""}
                   mode={diffMode}
                   path={fileDiff.path}
+                  comments={fileComments}
+                  onRequestComment={inlineComments.onRequestComment}
+                  onSelectComment={inlineComments.onSelectComment}
                 />
               ) : null}
             </div>
@@ -675,7 +729,10 @@ function TaskChangesPanel({ task }: { task: Task }) {
 
       <WorktreeBar
         task={task}
-        onAfterAction={() => setRefreshTick((value) => value + 1)}
+        onAfterAction={() => {
+          setRefreshTick((value) => value + 1);
+          setGitRevision((value) => value + 1);
+        }}
       />
       <RevertConfirmDialog
         task={task}

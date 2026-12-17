@@ -206,6 +206,13 @@ pub struct FileDiff {
     pub binary: bool,
 }
 
+/// Active BRAID_WORKTREE_DIR value or null. Never persisted as a preference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsEnvOverrides {
+    pub worktree_root_override: Option<String>,
+}
+
 /// Application-wide user settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1125,6 +1132,21 @@ mod compare_tests {
     }
 
     #[test]
+    fn settings_env_overrides_use_nullable_camel_case_without_changing_settings() {
+        for worktree_root_override in [None, Some("D:/工作 树".to_owned())] {
+            let wire = json!({"worktreeRootOverride":worktree_root_override});
+            let overrides = SettingsEnvOverrides {
+                worktree_root_override,
+            };
+            assert_eq!(serde_json::to_value(&overrides).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<SettingsEnvOverrides>(wire).unwrap(),
+                overrides
+            );
+        }
+    }
+
+    #[test]
     fn v118_workspace_patch_and_settings_backward_compatible_roundtrip() {
         // Legacy Workspace JSON missing the 4 new default fields deserializes cleanly.
         let legacy_ws_json = json!({
@@ -1558,6 +1580,16 @@ impl Default for RemoteGatewayConfig {
     }
 }
 
+/// Local orchestration state (v1.29). Credentials never cross IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMcpStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub base_url: Option<String>,
+    pub cli_path: String,
+}
+
 /// Live runtime status snapshot for the embedded remote control gateway (v1.25).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1598,7 +1630,7 @@ impl std::fmt::Debug for RemoteGatewayPairingTicket {
     }
 }
 
-/// Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25).
+/// Safe public metadata of a paired remote device (never exposes `tokenHash`) (v1.25; `online` added in v1.27).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteGatewayDevice {
@@ -1611,6 +1643,8 @@ pub struct RemoteGatewayDevice {
     pub last_seen_at: i64,
     #[serde(default)]
     pub revoked_at: Option<i64>,
+    #[serde(default)]
+    pub online: bool,
 }
 
 #[cfg(test)]

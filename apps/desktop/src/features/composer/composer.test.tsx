@@ -14,6 +14,7 @@ import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
+import { useReviewCommentsStore } from "../../stores/review-comments";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -40,6 +41,8 @@ afterEach(() => {
   clearProviderModelsCache();
   useDraftsStore.setState({ drafts: {} });
   useDraftsStore.persist.clearStorage();
+  useReviewCommentsStore.setState({ byTask: {} });
+  useReviewCommentsStore.persist.clearStorage();
 });
 
 function type(input: HTMLElement, value: string) {
@@ -1498,3 +1501,526 @@ test("automatically refreshes isGit for non-git workspaces in NewTaskView and un
     branchesSpy.mockRestore();
   }
 });
+
+test("WP-96: NewTaskView shows recent project quick chips and starter prompts, and BranchPicker supports full keyboard navigation with aria-controls", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  await useTasksStore.getState().load();
+  await api.workspaceGitCheckout("ws-braid", "main", false);
+  useUiStore.getState().openNewTask(null);
+
+  render(
+    <TooltipProvider>
+      <NewTaskView />
+    </TooltipProvider>,
+  );
+
+  // Recent projects section lets user pick a project directly from the empty state.
+  const recentProjects = screen.getByRole("region", { name: "最近项目" });
+  const braidChip = within(recentProjects).getByRole("button", {
+    name: "Braid",
+  });
+  expect(braidChip.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(braidChip);
+  await waitFor(() =>
+    expect(braidChip.getAttribute("aria-pressed")).toBe("true"),
+  );
+  expect(useUiStore.getState().newTaskWorkspaceId).toBe("ws-braid");
+
+  // Starter prompt chip prefills the composer draft.
+  const starters = screen.getByRole("region", { name: "常用起步提示" });
+  fireEvent.click(
+    within(starters).getByRole("button", { name: "梳理代码架构" }),
+  );
+  const textarea = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "描述任务",
+  });
+  expect(textarea.value).toContain("目录结构");
+
+  // BranchPicker exposes aria-controls, aria-activedescendant, and Arrow/Enter/Escape navigation.
+  const branchTrigger = await screen.findByRole(
+    "button",
+    { name: /选择分支，当前 main/ },
+    waitOptions,
+  );
+  fireEvent.click(branchTrigger);
+  const searchInput = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "搜索 Braid 分支" },
+    waitOptions,
+  );
+  const listbox = screen.getByRole("listbox", { name: "本地分支" });
+  expect(listbox.id).toBeTruthy();
+  expect(searchInput.getAttribute("aria-controls")).toBe(listbox.id);
+  expect(branchTrigger.getAttribute("aria-controls")).toBe(listbox.id);
+
+  const options = within(listbox).getAllByRole("option");
+  expect(options.length).toBeGreaterThanOrEqual(3);
+  expect(searchInput.getAttribute("aria-activedescendant")).toBe(options[0].id);
+
+  // ArrowDown moves highlight to the second option and Enter switches to it.
+  const secondBranch = options[1].textContent?.trim() ?? "";
+  expect(secondBranch).toBeTruthy();
+  expect(secondBranch).not.toBe("main");
+  fireEvent.keyDown(searchInput, { key: "ArrowDown" });
+  expect(searchInput.getAttribute("aria-activedescendant")).toBe(options[1].id);
+  expect(options[1].dataset.highlighted).toBe("true");
+
+  fireEvent.keyDown(searchInput, { key: "Enter" });
+  await waitFor(
+    () => expect(branchTrigger.textContent).toContain(secondBranch),
+    waitOptions,
+  );
+
+  // Reopen, test End/Home and Escape close.
+  fireEvent.click(branchTrigger);
+  const searchReopened = await screen.findByRole<HTMLInputElement>(
+    "textbox",
+    { name: "搜索 Braid 分支" },
+    waitOptions,
+  );
+  const reopenedOptions = within(
+    screen.getByRole("listbox", { name: "本地分支" }),
+  ).getAllByRole("option");
+  fireEvent.keyDown(searchReopened, { key: "End" });
+  expect(searchReopened.getAttribute("aria-activedescendant")).toBe(
+    reopenedOptions[reopenedOptions.length - 1].id,
+  );
+  fireEvent.keyDown(searchReopened, { key: "Home" });
+  expect(searchReopened.getAttribute("aria-activedescendant")).toBe(
+    reopenedOptions[0].id,
+  );
+  fireEvent.keyDown(searchReopened, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("listbox", { name: "本地分支" })).toBeNull(),
+  );
+}, 20_000);
+
+test("WP-100: ReviewCommentsTray renders per-task summary, supports edit/delete/clear, sends structured prompt even when input is empty, and preserves on failure", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+
+  const taskA = await api.taskCreate({
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "批注回传测试 A",
+    initialPrompt: [],
+  });
+  const taskB = await api.taskCreate({
+    workspaceId: "ws-braid",
+    provider: "agy",
+    model: "gemini-4-neon",
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "批注回传测试 B",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(taskA);
+  useTasksStore.getState().upsert(taskB);
+
+  const commentStore = useReviewCommentsStore.getState();
+  const c1 = commentStore.addComment({
+    taskId: taskA.id,
+    filePath: "src/auth/login.ts",
+    startLine: 12,
+    endLine: 15,
+    side: "new",
+    snippet: "if (!token) return false;",
+    body: "Throw UnauthorizedError",
+  });
+  commentStore.addComment({
+    taskId: taskA.id,
+    filePath: "src/auth/otp.ts",
+    startLine: 8,
+    endLine: 8,
+    side: "old",
+    snippet: "const ttl = 60;",
+    body: "Keep 120s TTL",
+  });
+
+  act(() => {
+    useUiStore.getState().selectTask(taskA.id);
+    useUiStore.getState().setView("main");
+  });
+
+  render(<App />);
+
+  // 1. Task A shows compact ReviewCommentsTray with 2 comments across 2 files
+  const tray = await screen.findByRole(
+    "region",
+    { name: "待发送代码批注" },
+    waitOptions,
+  );
+  expect(tray.textContent).toContain("2 条代码批注 · 涉及 2 个文件");
+
+  // 2. Task B has no comments -> tray is hidden (task isolation)
+  act(() => {
+    useUiStore.getState().selectTask(taskB.id);
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "待发送代码批注" })).toBeNull(),
+  );
+
+  // Switch back to Task A
+  act(() => {
+    useUiStore.getState().selectTask(taskA.id);
+  });
+  const trayA = await screen.findByRole(
+    "region",
+    { name: "待发送代码批注" },
+    waitOptions,
+  );
+
+  // 3. Expand tray -> edit first comment -> delete second comment -> test clear all -> re-add for send
+  fireEvent.click(
+    within(trayA).getByRole("button", { name: "展开或收起代码批注列表" }),
+  );
+  expect(within(trayA).getByText("Throw UnauthorizedError")).toBeTruthy();
+  expect(within(trayA).getByText("Keep 120s TTL")).toBeTruthy();
+
+  fireEvent.click(
+    within(trayA).getByRole("button", {
+      name: "编辑批注 src/auth/login.ts:L12-L15",
+    }),
+  );
+  const editArea = within(trayA).getByRole("textbox", {
+    name: "编辑批注 src/auth/login.ts:L12-L15",
+  });
+  fireEvent.change(editArea, {
+    target: { value: "Throw explicit AuthError" },
+  });
+  fireEvent.keyDown(editArea, { key: "Enter", ctrlKey: true });
+  await waitFor(() =>
+    expect(within(trayA).getByText("Throw explicit AuthError")).toBeTruthy(),
+  );
+
+  fireEvent.click(
+    within(trayA).getByRole("button", {
+      name: "删除批注 src/auth/otp.ts:L8",
+    }),
+  );
+  await waitFor(() =>
+    expect(trayA.textContent).toContain("1 条代码批注 · 涉及 1 个文件"),
+  );
+
+  // 4. Failure on taskPrompt preserves pending comments in tray
+  const promptSpy = vi
+    .spyOn(api, "taskPrompt")
+    .mockRejectedValueOnce(new Error("RPC failure"));
+  fireEvent.click(
+    within(trayA).getByRole("button", { name: "将 1 条代码批注发送给 Agent" }),
+  );
+  await screen.findByText(/无法发送消息/, {}, waitOptions);
+  expect(useReviewCommentsStore.getState().byTask[taskA.id]).toHaveLength(1);
+
+  // 5. Send comments with EMPTY composer text -> succeeds & clears tray
+  promptSpy.mockRestore();
+  const promptSuccessSpy = vi.spyOn(api, "taskPrompt");
+  fireEvent.click(
+    within(trayA).getByRole("button", { name: "将 1 条代码批注发送给 Agent" }),
+  );
+  await waitFor(() => {
+    expect(promptSuccessSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "待发送代码批注" })).toBeNull();
+  }, waitOptions);
+
+  const sentBlocks1 = promptSuccessSpy.mock.calls[0]?.[1];
+  const sentFirstBlock = sentBlocks1?.[0];
+  const sentFirstText =
+    sentFirstBlock && "text" in sentFirstBlock ? sentFirstBlock.text.text : "";
+  expect(sentFirstText).toContain("### `src/auth/login.ts`");
+  expect(sentFirstText).toContain("L12-L15");
+  expect(sentFirstText).toContain("if (!token) return false;");
+  expect(sentFirstText).toContain("Throw explicit AuthError");
+  promptSuccessSpy.mockRestore();
+
+  // Wait until taskA returns to idle before second prompt
+  await waitFor(
+    async () => expect((await api.taskGet(taskA.id)).status).toBe("idle"),
+    waitOptions,
+  );
+  act(() => {
+    const latest = useTasksStore
+      .getState()
+      .tasks.find((t) => t.id === taskA.id);
+    if (latest) useTasksStore.getState().upsert({ ...latest, status: "idle" });
+  });
+
+  // 6. Add comment + type summary in Composer -> normal send merges both & clears both
+  useReviewCommentsStore.getState().addComment({
+    taskId: taskA.id,
+    filePath: "src/auth/otp.ts",
+    startLine: 20,
+    endLine: 22,
+    side: "new",
+    snippet: "return generateOtp();",
+    body: "Add rate limit",
+  });
+  await screen.findByRole("region", { name: "待发送代码批注" }, waitOptions);
+
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "继续输入",
+  });
+  type(input, "请按批注返工并补测试");
+  const mergeSpy = vi.spyOn(api, "taskPrompt");
+  fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
+
+  await waitFor(() => {
+    expect(mergeSpy).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("");
+    expect(screen.queryByRole("region", { name: "待发送代码批注" })).toBeNull();
+  }, waitOptions);
+
+  const mergedBlock = mergeSpy.mock.calls[0]?.[1]?.[0];
+  const mergedPayload =
+    mergedBlock && "text" in mergedBlock ? mergedBlock.text.text : "";
+  expect(mergedPayload).toContain("请按批注返工并补测试");
+  expect(mergedPayload).toContain("### `src/auth/otp.ts`");
+  expect(mergedPayload).toContain("L20-L22");
+  expect(mergedPayload).toContain("Add rate limit");
+  mergeSpy.mockRestore();
+
+  // 7. Clear button removes all pending comments for the task without sending
+  useReviewCommentsStore.getState().addComment({
+    taskId: taskA.id,
+    filePath: c1.filePath,
+    startLine: 1,
+    endLine: 1,
+    side: "file",
+    snippet: "line 1",
+    body: "Temp comment",
+  });
+  const trayBeforeClear = await screen.findByRole(
+    "region",
+    { name: "待发送代码批注" },
+    waitOptions,
+  );
+  fireEvent.click(
+    within(trayBeforeClear).getByRole("button", {
+      name: "清空全部待发代码批注",
+    }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "待发送代码批注" })).toBeNull(),
+  );
+}, 25_000);
+
+function stubMockMicrophone() {
+  const stopTrack = vi.fn();
+  const mockStream = {
+    getTracks: () => [{ stop: stopTrack }],
+  } as unknown as MediaStream;
+  const getUserMedia = vi.fn().mockResolvedValue(mockStream);
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: { getUserMedia },
+  });
+
+  let onProcess:
+    | ((event: {
+        inputBuffer: { getChannelData: (c: number) => Float32Array };
+      }) => void)
+    | null = null;
+
+  class StubAudioContext {
+    sampleRate = 16_000;
+    state = "running";
+    destination = {};
+    createMediaStreamSource() {
+      return { connect: vi.fn(), disconnect: vi.fn() };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 256,
+        smoothingTimeConstant: 0.65,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        getByteTimeDomainData: (arr: Uint8Array) => arr.fill(180),
+      };
+    }
+    createScriptProcessor() {
+      return {
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        set onaudioprocess(fn:
+          | ((event: {
+              inputBuffer: { getChannelData: (c: number) => Float32Array };
+            }) => void)
+          | null,) {
+          onProcess = fn;
+          // Emit an initial PCM chunk immediately once attached so quick stop() has valid audio.
+          if (fn) {
+            fn({
+              inputBuffer: {
+                getChannelData: () => new Float32Array(320).fill(0.2),
+              },
+            });
+          }
+        },
+        get onaudioprocess() {
+          return onProcess;
+        },
+      };
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+    }
+    close = vi.fn().mockResolvedValue(undefined);
+  }
+
+  vi.stubGlobal("AudioContext", StubAudioContext);
+  return { getUserMedia, stopTrack };
+}
+
+test("Composer supports voice recording waveform, Esc cancel, transcription insertion preserving existing draft, and permission guidance", async () => {
+  const { stopTrack } = stubMockMicrophone();
+  await api.voiceConfigSet({
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: "zh",
+    whisperCliPath: null,
+    whisperModelPath: null,
+  });
+
+  const task = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "语音输入测试",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(task);
+  useUiStore.getState().selectTask(task.id);
+
+  const transcribeSpy = vi.spyOn(api, "voiceTranscribe").mockResolvedValue({
+    text: "请补充回归测试",
+    engine: "openaiApi",
+    durationMs: 95,
+    language: "zh",
+  });
+
+  try {
+    render(<App />);
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+    type(input, "前置草稿：");
+
+    // 1. Start recording -> waveform capsule + timer appear -> Esc cancels cleanly without transcribing.
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    expect(
+      await screen.findByRole("group", { name: "正在录音" }, waitOptions),
+    ).toBeTruthy();
+    expect(screen.getByText("00:00")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("group", { name: "正在录音" })).toBeNull(),
+    );
+    expect(transcribeSpy).not.toHaveBeenCalled();
+    expect(stopTrack).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("前置草稿：");
+
+    // 2. Record again -> click finish -> transcribes and inserts while preserving existing draft.
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("group", { name: "正在录音" }, waitOptions);
+    fireEvent.click(screen.getByRole("button", { name: "完成并转录" }));
+
+    await waitFor(() => {
+      expect(transcribeSpy).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("前置草稿：请补充回归测试");
+    }, waitOptions);
+
+    // Verify the sent audio payload starts with RIFF....WAVE.
+    const sentBase64 = transcribeSpy.mock.calls[0]?.[0]?.audioWavBase64 ?? "";
+    const decoded = atob(sentBase64);
+    expect(decoded.slice(0, 4)).toBe("RIFF");
+    expect(decoded.slice(8, 12)).toBe("WAVE");
+
+    // 3. Permission denied -> displays guidance banner & toast with "前往设置" action.
+    const denied = Object.assign(new Error("Denied"), {
+      name: "NotAllowedError",
+    });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn().mockRejectedValue(denied) },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    const openSettingsBtn = await screen.findByRole(
+      "button",
+      { name: "前往设置" },
+      waitOptions,
+    );
+    expect(screen.getAllByText(/麦克风权限被拒绝/).length).toBeGreaterThan(0);
+    fireEvent.click(openSettingsBtn);
+    await waitFor(() => {
+      expect(useUiStore.getState().view).toBe("settings");
+      expect(useUiStore.getState().settingsCategory).toBe("general");
+    });
+  } finally {
+    transcribeSpy.mockRestore();
+    vi.unstubAllGlobals();
+  }
+}, 20_000);
+
+test("NewTaskView supports voice transcription preserving existing draft", async () => {
+  stubMockMicrophone();
+  await api.voiceConfigSet({
+    enabled: true,
+    engine: "openaiApi",
+    apiBaseUrl: "https://api.openai.com/v1",
+    apiModel: "whisper-1",
+    apiKeyEnv: "OPENAI_API_KEY",
+    language: "en",
+    whisperCliPath: null,
+    whisperModelPath: null,
+  });
+
+  const transcribeSpy = vi.spyOn(api, "voiceTranscribe").mockResolvedValue({
+    text: "and verify edge cases",
+    engine: "openaiApi",
+    durationMs: 80,
+    language: "en",
+  });
+
+  try {
+    useUiStore.getState().openNewTask(null);
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "描述任务" },
+      waitOptions,
+    );
+    type(input, "Refactor voice module");
+
+    fireEvent.click(screen.getByRole("button", { name: "语音输入" }));
+    await screen.findByRole("group", { name: "正在录音" }, waitOptions);
+    fireEvent.click(screen.getByRole("button", { name: "完成并转录" }));
+
+    await waitFor(() => {
+      expect(transcribeSpy).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("Refactor voice module and verify edge cases");
+    }, waitOptions);
+  } finally {
+    transcribeSpy.mockRestore();
+    vi.unstubAllGlobals();
+  }
+}, 20_000);

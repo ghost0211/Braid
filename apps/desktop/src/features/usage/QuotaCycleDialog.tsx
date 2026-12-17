@@ -6,18 +6,20 @@ import type {
   UsageSubscription,
   UsageTotals,
 } from "@braid/protocol-ts";
-import { Sparkles, X } from "lucide-react";
+import { RefreshCw, Sparkles, X } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   Button,
   Dialog,
   IconButton,
   Input,
+  Select,
   Textarea,
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
 import {
+  cycleWindowHours,
   effectiveTokensFromTotals,
   formatTokensFull,
   fromDatetimeLocalValue,
@@ -27,8 +29,13 @@ import {
   toDatetimeLocalValue,
 } from "./quota-cycle-utils";
 import {
+  applyCycleTokenEstimate,
+  cycleMatchHintText,
   cycleShortLabel,
+  findLiveQuotaCandidates,
+  type LiveQuotaCandidate,
   pickLiveQuotaItem,
+  resolveLiveCycleWindow,
   subscriptionProviderLabel,
 } from "./usage-shared";
 
@@ -54,6 +61,9 @@ export interface QuotaCycleDialogProps {
   onOpenChange: (open: boolean) => void;
   onSave: (record: UsageCycleRecord) => Promise<void>;
   onEstimate: (query: UsageCycleTokenEstimateQuery) => Promise<UsageTotals>;
+  onRefreshLive?: (
+    sub: UsageSubscription,
+  ) => Promise<Record<string, ProviderUsage | null>>;
 }
 
 interface Breakdown {
@@ -80,6 +90,7 @@ export function QuotaCycleDialog({
   onOpenChange,
   onSave,
   onEstimate,
+  onRefreshLive,
 }: QuotaCycleDialogProps) {
   const { locale, t } = useI18n();
 
@@ -98,6 +109,7 @@ export function QuotaCycleDialog({
   const [note, setNote] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [filling, setFilling] = useState(false);
+  const [autoFetching, setAutoFetching] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -105,6 +117,7 @@ export function QuotaCycleDialog({
     const source = editing ?? draft;
     setFormError(null);
     setFilling(false);
+    setAutoFetching(false);
     setSubscriptionId(source?.subscriptionId ?? "");
     setProvider(source?.providerLabel ?? "");
     setAccount(source?.accountLabel ?? "");
@@ -138,14 +151,24 @@ export function QuotaCycleDialog({
     () => subscriptions.find((sub) => sub.id === subscriptionId) ?? null,
     [subscriptions, subscriptionId],
   );
-  const liveQuota = useMemo(
-    () => (linkedSub ? pickLiveQuotaItem(linkedSub, liveUsage) : null),
-    [linkedSub, liveUsage],
-  );
-
   const startMs = fromDatetimeLocalValue(start);
   const endMs = fromDatetimeLocalValue(end);
   const periodValid = startMs !== null && endMs !== null && endMs >= startMs;
+  const windowHours = periodValid
+    ? cycleWindowHours(endMs - startMs, cycleLabel)
+    : null;
+  const matchHintText = cycleMatchHintText({
+    providerLabel: provider,
+    cycleLabel,
+    note,
+  });
+  const liveCandidates =
+    linkedSub && periodValid && status === "active"
+      ? findLiveQuotaCandidates(linkedSub, liveUsage, windowHours, {
+          hintText: matchHintText,
+          preferredResetsAt: endMs,
+        })
+      : [];
   const canFill = Boolean(linkedSub) && periodValid;
 
   const parsedPercent = percent.trim() === "" ? null : Number(percent);
@@ -224,11 +247,96 @@ export function QuotaCycleDialog({
     }
   }
 
-  function handleApplyLive() {
-    if (!liveQuota) return;
-    setPercent(String(Math.round(liveQuota.percent * 10) / 10));
-    if (liveQuota.resetsAt !== null && liveQuota.resetsAt > (startMs ?? 0)) {
-      setEnd(toDatetimeLocalValue(liveQuota.resetsAt));
+  function handleApplyLive(candidate: LiveQuotaCandidate) {
+    setPercent(String(Math.round(candidate.percent * 10) / 10));
+    if (startMs !== null && endMs !== null) {
+      const nextWindow = resolveLiveCycleWindow(
+        candidate,
+        windowHours,
+        startMs,
+        endMs,
+      );
+      if (nextWindow.startMs !== startMs || nextWindow.endMs !== endMs) {
+        setStart(toDatetimeLocalValue(nextWindow.startMs));
+        setEnd(toDatetimeLocalValue(nextWindow.endMs));
+      }
+    }
+  }
+
+  async function handleAutoFetchAll() {
+    if (!linkedSub || startMs === null || endMs === null) return;
+    setAutoFetching(true);
+    setFormError(null);
+    try {
+      let latestUsage = liveUsage;
+      if (onRefreshLive) {
+        try {
+          latestUsage = await onRefreshLive(linkedSub);
+        } catch {
+          // Keep current live snapshot if provider CLI fails; local log estimate still runs below.
+        }
+      }
+
+      const matched = pickLiveQuotaItem(linkedSub, latestUsage, windowHours, {
+        hintText: matchHintText,
+        preferredResetsAt: endMs,
+      });
+
+      let nextStartMs = startMs;
+      let nextEndMs = endMs;
+      if (matched) {
+        setPercent(String(Math.round(matched.percent * 10) / 10));
+        const resolved = resolveLiveCycleWindow(
+          matched,
+          windowHours,
+          startMs,
+          endMs,
+        );
+        nextStartMs = resolved.startMs;
+        nextEndMs = resolved.endMs;
+        if (nextStartMs !== startMs || nextEndMs !== endMs) {
+          setStart(toDatetimeLocalValue(nextStartMs));
+          setEnd(toDatetimeLocalValue(nextEndMs));
+        }
+      }
+
+      const totals = await onEstimate({
+        subscriptionId: linkedSub.id,
+        fromMs: nextStartMs,
+        toMs: nextEndMs,
+        includeExternalLogs: true,
+      });
+      const merged = applyCycleTokenEstimate(
+        {
+          periodStartMs: startMs,
+          periodEndMs: endMs,
+          tokensTotal: parsedTotal ?? 0,
+          tokensEffective: parsedEffective,
+          tokensInput: breakdown.input,
+          tokensCached: breakdown.cached,
+          tokensOutput: breakdown.output,
+        },
+        { startMs: nextStartMs, endMs: nextEndMs },
+        totals,
+      );
+      setTokensTotal(String(merged.tokensTotal));
+      setTokensEffective(optionalNumberText(merged.tokensEffective));
+      setBreakdown({
+        input: merged.tokensInput,
+        cached: merged.tokensCached,
+        output: merged.tokensOutput,
+      });
+    } catch (err) {
+      setFormError(
+        t("usage.cycle.dialog.fillFailed", {
+          error:
+            err && typeof err === "object" && "message" in err
+              ? String((err as { message: unknown }).message)
+              : String(err),
+        }),
+      );
+    } finally {
+      setAutoFetching(false);
     }
   }
 
@@ -323,23 +431,52 @@ export function QuotaCycleDialog({
 
         <form className="usage-sub-form" noValidate onSubmit={handleSubmit}>
           <div className="usage-sub-field">
-            <label htmlFor="quota-cycle-sub" className="usage-sub-field-label">
+            <span className="usage-sub-field-label">
               {t("usage.cycle.dialog.subscription")}
-            </label>
-            <select
-              id="quota-cycle-sub"
-              className="usage-native-select"
-              value={subscriptionId}
-              onChange={(event) => handleSubscriptionChange(event.target.value)}
-            >
-              <option value="">{t("usage.cycle.dialog.noSubscription")}</option>
-              {subscriptions.map((sub) => (
-                <option key={sub.id} value={sub.id}>
-                  {sub.name}
-                </option>
-              ))}
-            </select>
+            </span>
+            <Select
+              label={t("usage.cycle.dialog.subscription")}
+              value={subscriptionId || "__none__"}
+              onValueChange={(value) =>
+                handleSubscriptionChange(value === "__none__" ? "" : value)
+              }
+              options={[
+                {
+                  value: "__none__",
+                  label: t("usage.cycle.dialog.noSubscription"),
+                },
+                ...subscriptions.map((sub) => ({
+                  value: sub.id,
+                  label: sub.name,
+                })),
+              ]}
+            />
           </div>
+
+          {status === "active" && (
+            <div className="quota-cycle-autofetch-row">
+              <Button
+                disabled={!canFill || autoFetching || filling}
+                onClick={() => void handleAutoFetchAll()}
+              >
+                <RefreshCw
+                  size={13}
+                  className={autoFetching ? "account-quota-spin" : undefined}
+                  aria-hidden="true"
+                />
+                <span>
+                  {autoFetching
+                    ? t("usage.cycle.dialog.autoFetching")
+                    : t("usage.cycle.dialog.autoFetchAll")}
+                </span>
+              </Button>
+              <span className="quota-cycle-hint">
+                {canFill
+                  ? t("usage.cycle.dialog.autoFetchHint")
+                  : t("usage.cycle.dialog.fillDisabledHint")}
+              </span>
+            </div>
+          )}
 
           <div className="usage-sub-grid-2">
             <div className="usage-sub-field">
@@ -473,20 +610,40 @@ export function QuotaCycleDialog({
                 onChange={(event) => setPercent(event.target.value)}
               />
               <QuotaUsageDonut percent={previewPercent} size={44} />
-              {liveQuota && (
-                <button
-                  type="button"
-                  className="usage-preset-chip quota-live-chip"
-                  onClick={handleApplyLive}
-                >
-                  {t("usage.cycle.dialog.liveChip", {
-                    percent: formatNumber(
-                      Math.round(liveQuota.percent * 10) / 10,
+              {liveCandidates.length > 0 && (
+                <div className="quota-live-chips">
+                  {liveCandidates.map((candidate, index) => {
+                    const formattedPercent = formatNumber(
+                      Math.round(candidate.percent * 10) / 10,
                       { maximumFractionDigits: 1 },
                       locale,
-                    ),
+                    );
+                    const chipLabel =
+                      liveCandidates.length === 1
+                        ? t("usage.cycle.dialog.liveChip", {
+                            percent: formattedPercent,
+                          })
+                        : t("usage.cycle.dialog.liveChipBucket", {
+                            bucket: candidate.bucketLabel,
+                            percent: formattedPercent,
+                          });
+                    return (
+                      <button
+                        key={`${candidate.providerId}:${candidate.label}`}
+                        type="button"
+                        className={
+                          index === 0
+                            ? "usage-preset-chip quota-live-chip"
+                            : "usage-preset-chip"
+                        }
+                        title={candidate.label}
+                        onClick={() => handleApplyLive(candidate)}
+                      >
+                        {chipLabel}
+                      </button>
+                    );
                   })}
-                </button>
+                </div>
               )}
             </div>
           </div>
@@ -561,7 +718,7 @@ export function QuotaCycleDialog({
 
           <div className="quota-cycle-fill-row">
             <Button
-              disabled={!canFill || filling}
+              disabled={!canFill || filling || autoFetching}
               onClick={() => void handleFillTokens()}
             >
               <Sparkles size={13} aria-hidden="true" />
@@ -580,26 +737,20 @@ export function QuotaCycleDialog({
 
           <div className="usage-sub-grid-2">
             <div className="usage-sub-field">
-              <label
-                htmlFor="quota-cycle-status"
-                className="usage-sub-field-label"
-              >
+              <span className="usage-sub-field-label">
                 {t("usage.cycle.dialog.status")}
-              </label>
-              <select
-                id="quota-cycle-status"
-                className="usage-native-select"
+              </span>
+              <Select
+                label={t("usage.cycle.dialog.status")}
                 value={status}
-                onChange={(event) =>
-                  handleStatusChange(event.target.value as UsageCycleStatus)
+                onValueChange={(value) =>
+                  handleStatusChange(value as UsageCycleStatus)
                 }
-              >
-                {STATUS_ORDER.map((value) => (
-                  <option key={value} value={value}>
-                    {t(`usage.cycle.status.${value}`)}
-                  </option>
-                ))}
-              </select>
+                options={STATUS_ORDER.map((value) => ({
+                  value,
+                  label: t(`usage.cycle.status.${value}`),
+                }))}
+              />
             </div>
             {status !== "active" && (
               <div className="usage-sub-field">

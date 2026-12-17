@@ -23,6 +23,7 @@ import type {
   HandoffPreview,
   HandoffTaskInput,
   ImportExternalSessionInput,
+  LocalMcpStatus,
   MergeStrategy,
   ModelInfo,
   Notification,
@@ -55,6 +56,10 @@ import type {
   TerminalId,
   TurnId,
   UpdateSchedulePatch,
+  VoiceConfig,
+  VoiceProbeResult,
+  VoiceTranscribeInput,
+  VoiceTranscribeResult,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -136,6 +141,9 @@ export interface BraidApi {
   ): Promise<GitBranchList>;
   workspaceRefreshGit(workspaceId: WorkspaceId): Promise<Workspace>;
 
+  gatewayLocalMcpStatus(): Promise<LocalMcpStatus>;
+  gatewayLocalMcpSetEnabled(enabled: boolean): Promise<LocalMcpStatus>;
+  gatewayLocalMcpRotateToken(): Promise<LocalMcpStatus>;
   gatewayStatus(): Promise<RemoteGatewayStatus>;
   gatewayConfigGet(): Promise<RemoteGatewayConfig>;
   gatewayConfigSet(config: RemoteGatewayConfig): Promise<RemoteGatewayStatus>;
@@ -145,6 +153,7 @@ export interface BraidApi {
   ): Promise<RemoteGatewayPairingTicket>;
   gatewayDeviceList(): Promise<RemoteGatewayDevice[]>;
   gatewayDeviceRevoke(deviceId?: string | null): Promise<number>;
+  gatewayDeviceDelete(deviceId?: string | null): Promise<number>;
 
   taskList(filter?: TaskFilter): Promise<Task[]>;
   taskSearch(
@@ -210,6 +219,10 @@ export interface BraidApi {
   worktreeCommit(taskId: TaskId, message: string): Promise<void>;
   worktreePrune(): Promise<WorktreePruneResult>;
 
+  /** Reads active environment overrides separately from persisted preferences. */
+  settingsEnvOverrides(): Promise<
+    import("@braid/protocol-ts").SettingsEnvOverrides
+  >;
   settingsGet(): Promise<Settings>;
   settingsSet(settings: Settings): Promise<Settings>;
   appExit(): Promise<void>;
@@ -289,4 +302,32 @@ export interface BraidApi {
   usageCycleEstimateTokens(
     query: import("@braid/protocol-ts").UsageCycleTokenEstimateQuery,
   ): Promise<import("@braid/protocol-ts").UsageTotals>;
+  workspaceProjectConfig(
+    taskId: TaskId,
+  ): Promise<import("@braid/protocol-ts").ProjectConfigInfo | null>;
+  workspaceRunScript(
+    taskId: TaskId,
+    kind: import("@braid/protocol-ts").ProjectScriptKind,
+    sha256: string,
+  ): Promise<import("@braid/protocol-ts").ProjectScriptRunResult>;
+  taskGithubStatus(
+    taskId: TaskId,
+  ): Promise<import("@braid/protocol-ts").GitHubPrStatus>;
+  taskGithubCheckLog(
+    taskId: TaskId,
+    target: import("@braid/protocol-ts").GitBranchTarget,
+    runId: string,
+  ): Promise<import("@braid/protocol-ts").GitHubCheckLogResult>;
+  taskGitPush(
+    taskId: TaskId,
+    target: import("@braid/protocol-ts").GitBranchTarget,
+  ): Promise<import("@braid/protocol-ts").GitPushResult>;
+  taskGithubCreatePr(
+    taskId: TaskId,
+    input: import("@braid/protocol-ts").CreatePrInput,
+  ): Promise<import("@braid/protocol-ts").CreatePrResult>;
+  voiceConfigGet(): Promise<VoiceConfig>;
+  voiceConfigSet(config: VoiceConfig): Promise<VoiceConfig>;
+  voiceProbe(config?: VoiceConfig | null): Promise<VoiceProbeResult>;
+  voiceTranscribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult>;
 }

@@ -35,6 +35,10 @@
 | v0.2.1 | 7（收口完成） | WP-80 ~ WP-86 | 已全部合入 `main` 并发布正式版 `v0.2.1`（2026-12-10，覆盖契约 v1.20–v1.23，含用量报销仪表盘、SSH 远程 Pi/OpenCode/自定义 ACP、侧栏上下隔离与原生 Claude Code Provider） |
 | v0.4.0-W1 | 3（零冲突并行） | WP-87、WP-89、WP-90 | 全部三路（WP-87 `braid-server`、WP-89 原生 Android 客户端、WP-90 交互式问卷与 `-32602` 防损，契约 `v1.24`）均已零冲突合入 `main` 并通过全量回归 |
 | v0.4.0-W2 | 4（零冲突并行） | WP-88、WP-91、WP-92、WP-93 | 全部四路（WP-88 契约 `v1.25`、WP-91 全 Agent 问卷与 Pi 刹停/`/reload`+`/compact`、WP-92 用量统计页去报销化与订阅额度周期台账契约 `v1.26`、WP-93 会话悬浮滚动条与 Providers 高密度重构）均已合入 `main` 并通过全量回归 |
+| v0.4.0-W3 | 1 | WP-94 | 原生 Android 客户端体验重构与核心缺陷修复（Y700 Termux 本地执行），已合入 `main` 并通过全量回归 |
+| v0.4.1-W1 | 3（零冲突并行） | WP-95、WP-96、WP-97 | 已全部零冲突合入 `main` 并发布 `v0.4.0` 正式版（2026-12-14） |
+| v0.5.0-W1 | 4（零冲突并行） | WP-98、WP-99、WP-100、WP-101 | 已全部零冲突合入 `main` 并通过全量 `pnpm check`（55 文件 426 前端用例 + 538 Rust 用例） |
+| v0.5.0-W2 | 3（并行） | WP-102、WP-103、WP-104 | 已全部合入 `main` 并通过全量 `pnpm check`（58 文件 450 前端用例 + 575 Rust 用例；契约 `v1.30` / `v1.31`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -122,6 +126,17 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-91 | `d:\proj\Braid-wp91` | `wp/91-universal-agent-questionnaires` |
 | WP-92 | `d:\proj\Braid-wp92` | `wp/92-usage-quota-cycles` |
 | WP-93 | `d:\proj\Braid-wp93` | `wp/93-scrollbar-and-providers-ui` |
+| WP-94 | Y700 Termux `~/workspace/Braid` | `wp/94-android-overhaul` |
+| WP-95 | `d:\proj\Braid-wp95` | `wp/95-core-fixes-artifacts-settings` |
+| WP-96 | `d:\proj\Braid-wp96` | `wp/96-shell-ux-and-info-polish` |
+| WP-97 | `d:\proj\Braid-wp97` | `wp/97-design-system-and-docs` |
+| WP-98 | `d:\proj\Braid-wp98` | `wp/98-conversation-find` |
+| WP-99 | `d:\proj\Braid-wp99` | `wp/99-braid-cli-mcp` |
+| WP-100 | `d:\proj\Braid-wp100` | `wp/100-inline-review-comments` |
+| WP-101 | `d:\proj\Braid-wp101` | `wp/101-embedded-browser-preview` |
+| WP-102 | `d:\proj\Braid-wp102` | `wp/102-worktree-hooks-and-github-ci` |
+| WP-103 | `d:\proj\Braid-wp103` | `wp/103-voice-input` |
+| WP-104 | `d:\proj\Braid-wp104` | `wp/104-acp-presets-kimi-minimax` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2137,4 +2152,230 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 2. P0-2 过程步骤默认折叠：移植桌面端 rows.ts 落地 domain/ConversationRows.kt + 三档会话信息密度（默认 COMPACT 精简，持久化进设置页），连续的思考/工具/改动/已处理审批聚合成单行默认折叠的 ActivityGroupRow（失败工具仅标红提示、不再默认展开炸屏），展开后子步骤也保持单行按需点开。
 3. P0-3 交互式问卷全链路：补齐 QuestionRequested/QuestionResolved/PendingQuestion 线模型与 /api/v1/questions/pending、/respond 路由（旧版 501 降级）、同 itemId BlockingRpc 覆盖 PromptReply 去重、QuestionCard 交互组件（单选/多选/其他/密码/已答锁定）与待答 PromptReply 禁图防损提示，并升级 ApprovalsScreen 为合并角标的“审批与问卷”统一待办收件箱。
 4. P1 体验与平板大屏重构：MarkdownText 支持 GFM 表格/链接/删除线/分隔线/H1-H6/嵌套列表/代码块一键复制；用户图片附件真实 Base64 缩略图与点击看大图；LazyColumn 尾部哨兵精准滚底、消息复制、Composer 内嵌模型/档位胶囊与明显停止按钮；BraidApp 在宽屏（>= 720dp，覆盖 Y700 横屏）启用 NavigationRail + 列表/会话双栏布局；TaskList 隐藏原始 26 位 sshHostId ULID、支持下拉刷新/分组折叠/任务操作菜单/全文检索；NewTaskSheet 按工作区主机过滤 Agent 并重置分支草稿；DiffScreen 改为共享横向滚动并加行号槽；中英文 strings.xml 同步补齐。
+```
+
+---
+
+## v0.4.1-W1 全面审阅缺陷与体验收口（WP-95 / WP-96 / WP-97，三路零冲突并行）
+
+> 已基于本地最新 `main` 创建三路专用 git worktree，彼此在业务代码文件 100% 零交集，可同时在 Braid 中混用不同 Agent 并行推进，全部验收合入后再统一推送。
+
+### WP-95 核心缺陷修复、Agent 产物安全预览与设置/用量收口（工作区 `d:\proj\Braid-wp95`）
+
+```text
+你负责 Braid 项目的工作包 WP-95（核心缺陷 B2/B3/B4、受控 Agent 产物目录只读安全预览、以及设置项校验/运行期日志清理/UI 收口）。
+当前工作区是该工作包专用的 git worktree，分支 wp/95-core-fixes-artifacts-settings，与 WP-96、WP-97 在全部业务代码文件 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）与 docs/tasks/WP-95-core-fixes-artifacts-settings.md。
+2. 查看关键源码：
+   - 后端安全与核心：crates/braid-core/src/{support.rs, diff.rs, workspace.rs, session.rs, core.rs, lifecycle.rs}、crates/braid-store/src/settings.rs、apps/desktop/src-tauri/src/{state.rs, commands/settings.rs}
+   - 前端业务域：apps/desktop/src/stores/settings.ts、apps/desktop/src/features/changes/{ReviewView.tsx, ChangesPanel.tsx, FilesPanel.tsx}、apps/desktop/src/features/artifacts/{artifacts.ts, ArtifactsPanel.tsx}、apps/desktop/src/features/usage/**、apps/desktop/src/features/settings/{GeneralSection.tsx, ProvidersSection.tsx, SshHostsSection.tsx, SettingsNav.tsx, SettingsView.tsx}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 如需暴露 BRAID_WORKTREE_DIR 环境变量覆盖状态，由本包独占兼容追加契约 v1.28（同步执行 pnpm gen:types 与更新 docs/contracts/CHANGELOG.md）；严禁破坏性变更，零 SQLite 迁移，零新增 Cargo/npm 依赖。
+- 严格遵守文件边界：只修改 Rust 后端（braid-core/braid-store/braid-protocol/src-tauri）、lib/ipc、stores/settings.ts、features/{changes,artifacts,usage,settings}/** 与 i18n 本包对应分区；严禁修改 docs/STATUS.md、docs/02-architecture.md、docs/03-ui-design.md、apps/desktop/src/app/**、stores/ui.ts、styles/**、components/ui/**、features/{approvals,sidebar,conversation,composer,board,compare,schedules,terminal}/** 与 i18n/a11y.test.tsx。
+- 安全红线：受控产物只读白名单仅放行 ~/.gemini/antigravity-cli/brain/ 与 ~/.claude/plans/ 下的常规文档与图片，显式拒绝 .system_generated、隐藏文件、symlink 逃逸及任何凭据/密钥文件，绝不放宽写/回滚路径校验。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准并补充 Rust 与 Vitest 单测，运行 pnpm check 全绿，写 docs/handoff/WP-95.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-96 壳层命名入口去重、问卷收件箱连通与信息表达统一（工作区 `d:\proj\Braid-wp96`）
+
+```text
+你负责 Braid 项目的工作包 WP-96（纯前端壳层与交互收口：修复 B1 审批收件箱漏接 questions store 与双锚点定位、主侧栏与标题栏菜单去重、RightPanelTabs 与看板全面 i18n、消除重复休眠提示、对比任务侧栏 Agent 标识、NewTaskView 空状态快捷入口、BranchPicker 键盘无障碍与宽视图窄窗自动收起侧栏）。
+当前工作区是该工作包专用的 git worktree，分支 wp/96-shell-ux-and-info-polish，零契约变更、零 Rust 改动、零新增依赖，与 WP-95、WP-97 在全部业务代码文件 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-96-shell-ux-and-info-polish.md。
+2. 查看关键源码：
+   - 壳层与收件箱：apps/desktop/src/app/{AppShell.tsx, Titlebar.tsx, RightPanelTabs.tsx, commands.ts}、apps/desktop/src/stores/ui.ts、apps/desktop/src/features/approvals/{ApprovalBadge.tsx, ApprovalInbox.tsx}
+   - 侧栏/会话/输入框/看板：apps/desktop/src/features/sidebar/{Sidebar.tsx, TaskRow.tsx}、apps/desktop/src/features/conversation/ConversationView.tsx、apps/desktop/src/features/composer/{Composer.tsx, NewTaskView.tsx, BranchPicker.tsx}、apps/desktop/src/features/board/{BoardView.tsx, board.css}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改 apps/desktop/src/app/**、App.test.tsx、stores/ui.ts、features/{approvals,sidebar,conversation,composer,board}/**、i18n/{zh-CN,en,search-keywords}.ts 本包专属分区与 i18n/a11y.test.tsx；任何新增的壳层样式写入 apps/desktop/src/app/app-shell-polish.css，严禁修改 apps/desktop/src/styles/**！
+- 严禁修改 docs/STATUS.md、docs/02-architecture.md、docs/03-ui-design.md、任何 Rust/协议/依赖文件、lib/ipc/**、stores/settings.ts、components/ui/** 与 features/{changes,artifacts,usage,settings,compare,schedules,terminal}/**。
+- 颜色严格使用 tokens.css token；严禁破坏 WP-81 会话滚动与 WP-93 悬浮滚动条逻辑；严格通过 i18n.test.ts 与 a11y.test.tsx。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准并更新/新增 Vitest 单测，运行 pnpm check 全绿，写 docs/handoff/WP-96.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-97 设计系统 Token、对比度修正、公共组件收敛与文档同步（工作区 `d:\proj\Braid-wp97`）
+
+```text
+你负责 Braid 项目的工作包 WP-97（设计系统收敛与权威文档同步：补齐 tokens.css 字号/控件高度/胶囊圆角 token、修正深浅双主题 --text-tertiary 与浅色审批胶囊对比度达标 WCAG AA >= 4.5:1、完善 prefers-reduced-motion 与 shell.css 断点、抽离共享 SecondarySidebar 与 Dialog size/Footer、替换 Compare 与 Schedules 原生 select、补齐 TerminalPanel 与 CompareColumn 键盘无障碍、并同步更新 docs/03-ui-design.md 与 docs/02-architecture.md Settings 清单）。
+当前工作区是该工作包专用的 git worktree，分支 wp/97-design-system-and-docs，零契约变更、零 Rust 改动、零新增依赖，与 WP-95、WP-96 在全部业务代码文件 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/02-architecture.md 与 docs/tasks/WP-97-design-system-and-docs.md。
+2. 查看关键源码：
+   - 样式与组件库：apps/desktop/src/styles/{tokens.css, global.css, shell.css}、apps/desktop/src/components/ui/{overlays.tsx, controls.tsx, index.ts}
+   - 业务模块：apps/desktop/src/features/compare/**、apps/desktop/src/features/schedules/**、apps/desktop/src/features/terminal/**
+   - 架构核对（只读）：crates/braid-protocol/src/ipc.rs（核对完整 23 个 Settings 字段）
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改 apps/desktop/src/styles/**、apps/desktop/src/components/ui/**、apps/desktop/src/features/{compare,schedules,terminal}/**、i18n/{zh-CN,en}.ts 本包专属分区（如需）、docs/03-ui-design.md、docs/02-architecture.md 与 docs/handoff/WP-97.md。
+- 严禁修改 docs/STATUS.md、任何 Rust/协议/依赖文件、lib/ipc/**、stores/**、app/**、App.test.tsx、i18n/a11y.test.tsx 与 features/{changes,artifacts,usage,settings,approvals,sidebar,conversation,composer,board}/**。
+- Dialog 新增的 size 与 DialogFooter 必须 100% 向后兼容既有弹窗调用方；所有对比度修正需在 handoff 中附精确色值与对比度计算结果。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后逐条自测验收标准并补充 Vitest 单测，运行 pnpm check 全绿，写 docs/handoff/WP-97.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+---
+
+## v0.5.0-W1 轻量 CLI/MCP 编排与高频体验四路并行（WP-98 / WP-99 / WP-100 / WP-101）
+
+> 已基于最新 `main`（`v0.4.0` 正式版后）创建四路专用 git worktree，四包在全部业务源码文件 100% 零交集，可同时在 Braid 中混用不同 Agent 并行推进；Wave 1 全部合入后再开启 Wave 2（WP-102 Worktree 钩子/GitHub CI 回喂、WP-103 语音输入）。
+
+### WP-98 会话内 `Ctrl+F` 搜索（工作区 `d:\proj\Braid-wp98`）
+
+```text
+你负责 Braid 项目的工作包 WP-98（纯前端：会话内自研 Ctrl+F 查找条，替代 WebView2 原生页内查找，支持穿透虚拟列表全量搜索已加载消息、自动展开命中的折叠步骤组、i / N 计数、Enter/Shift+Enter 跳转、Esc 关闭、大小写敏感切换与高亮）。
+当前工作区是该工作包专用的 git worktree，分支 wp/98-conversation-find，零契约变更、零 Rust 改动、零新增依赖，与 WP-99、WP-100、WP-101 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-98-conversation-find.md。
+2. 查看关键源码：apps/desktop/src/features/conversation/{ConversationView.tsx, rows.ts, ConversationScrollbar.tsx, conversation.css, ConversationView.test.tsx}。
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 apps/desktop/src/features/conversation/**、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 conversation.* 分区）与 docs/handoff/WP-98.md。
+- 严禁修改 docs/STATUS.md、docs/02-architecture.md、docs/03-ui-design.md、docs/05-roadmap.md、任何 Rust/协议/依赖文件、app/**、stores/**、styles/**、components/**、lib/ipc/** 与其他 feature 目录。
+- 严禁破坏既有 WP-81 滚动跟随/恢复逻辑与 WP-93 悬浮滚动条；严格复用 tokens.css 变量；保证 i18n.test.ts、a11y.test.tsx 与既有会话单测全部零回归。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 find.test.ts 与 ConversationView.test.tsx 完整单测，运行 pnpm check 全绿，写 docs/handoff/WP-98.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-99 轻量 `braid` CLI 与本地 MCP 编排服务（工作区 `d:\proj\Braid-wp99`）
+
+```text
+你负责 Braid 项目的工作包 WP-99（复用 braid-server 实现仅限 127.0.0.1 回环来源的本机受控令牌、新增 braid 二进制提供 CLI 子命令与标准 JSON-RPC 2.0 stdio MCP Server 暴露 9 个编排工具、并在设置页 RemoteGatewaySection 增加本机 MCP 开关、令牌轮换与一键复制 Antigravity/Claude/Codex 配置片段）。
+当前工作区是该工作包专用的 git worktree，分支 wp/99-braid-cli-mcp，兼容追加契约 v1.29（零 SQLite 迁移、零新增外部依赖，可引用根 Cargo.toml 已锁定的 reqwest.workspace = true），与 WP-98、WP-100、WP-101 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/contracts/remote-gateway-v1.md 与 docs/tasks/WP-99-braid-cli-mcp.md。
+2. 查看关键源码：
+   - 服务端与桥接：crates/braid-server/{Cargo.toml, src/lib.rs, src/auth.rs, src/config.rs, src/http.rs, src/runtime.rs, src/state_store.rs, tests/gateway_e2e.rs}、apps/desktop/src-tauri/src/{state.rs, commands/gateway.rs, commands/mod.rs}
+   - 协议与设置页：crates/braid-protocol/src/{ipc.rs, bin/export-types.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/settings/{RemoteGatewaySection.tsx, RemoteGatewaySection.test.tsx, settings.css}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改 crates/braid-server/**、crates/braid-protocol/**、packages/protocol-ts/**（执行 pnpm gen:types）、docs/contracts/CHANGELOG.md、apps/desktop/src-tauri/src/{state.rs, commands/gateway.rs, commands/mod.rs}、apps/desktop/src/lib/ipc/**、apps/desktop/src/features/settings/{RemoteGatewaySection.tsx, RemoteGatewaySection.test.tsx, settings.css}、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}（仅 settings.remote.* 分区）与 docs/handoff/WP-99.md。
+- 严禁修改根 Cargo.toml / Cargo.lock / package.json / pnpm-lock.yaml、docs/STATUS.md、docs/02-05 文档、crates/braid-{core,store,acp,provider-*}/**、apps/desktop/src/{app,stores,styles,components}/** 与其他 feature 目录。
+- 安全红线：本机 MCP 令牌仅接受 IpAddr::is_loopback() 来源（非回环 IP 必返 401）；严禁在 LocalMcpStatus、前端配置片段、日志或 diagnostics_export 暴露任何令牌明文；braid mcp 的 stdout 只能输出纯净 JSON-RPC 2.0 行（日志全部走 stderr）。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 braid-server 端到端 MCP/CLI 与非回环拒绝测试及 RemoteGatewaySection.test.tsx 测试，运行 pnpm check 全绿，写 docs/handoff/WP-99.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-100 Diff 与文件行内评论一键回传（工作区 `d:\proj\Braid-wp100`）
+
+```text
+你负责 Braid 项目的工作包 WP-100（纯前端：在 DiffViewer、CodeViewer、ChangesPanel、ReviewView 与 FilesPanel 支持按行或选区添加行内审阅批注，新增按任务隔离的 stores/review-comments.ts，并在 Composer 上方以 ReviewCommentsTray 紧凑汇总，支持编辑/删除/清空及一键结构化回传给 Agent 返工）。
+当前工作区是该工作包专用的 git worktree，分支 wp/100-inline-review-comments，零契约变更、零 Rust 改动、零新增依赖，与 WP-98、WP-99、WP-101 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-100-inline-review-comments.md。
+2. 查看关键源码：
+   - 代码视图：apps/desktop/src/components/code/{DiffViewer.tsx, CodeViewer.tsx, code.css, code.test.tsx}
+   - 审阅与文件：apps/desktop/src/features/changes/{ChangesPanel.tsx, FilesPanel.tsx, ReviewView.tsx, changes.css, panels.test.tsx, review/ReviewFileTree.tsx, review/review.css, review/review.test.tsx}
+   - 输入框：apps/desktop/src/features/composer/{Composer.tsx, composer.css, composer.test.tsx}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 apps/desktop/src/stores/review-comments{.ts,.test.ts}、apps/desktop/src/components/code/**、apps/desktop/src/features/changes/**、apps/desktop/src/features/composer/{ReviewCommentsTray.tsx, Composer.tsx, composer.css, composer.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 changes.* 与 composer.* 分区）与 docs/handoff/WP-100.md。
+- 严禁修改 docs/STATUS.md、docs/02-05 文档、任何 Rust/协议/依赖文件、app/**、styles/**、components/ui/**、lib/ipc/**、features/composer/{NewTaskView.tsx, BranchPicker.tsx} 与其他 feature 目录。
+- 保持 DiffViewer/CodeViewer 原有 props 100% 向后兼容且万行 Diff 性能测试仍 < 500ms；颜色字号严格使用 tokens.css token。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 review-comments.test.ts、code.test.tsx、panels.test.tsx、review.test.tsx 与 composer.test.tsx 完整测试，运行 pnpm check 全绿，写 docs/handoff/WP-100.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-101 右侧面板内置轻量浏览器预览（工作区 `d:\proj\Braid-wp101`）
+
+```text
+你负责 Braid 项目的工作包 WP-101（纯前端：在右面板新增「预览 / Preview」标签页 PreviewPanel，支持安全地址栏协议白名单、前进/后退/刷新、桌面/平板/手机/自适应四档视口预设、自动从当前任务 transcript 提取 localhost/127.0.0.1 服务地址快捷芯片、按任务/项目记忆 URL 及防嵌入站点一键外部浏览器打开降级）。
+当前工作区是该工作包专用的 git worktree，分支 wp/101-embedded-browser-preview，零契约变更、零 Rust 改动、零新增依赖，与 WP-98、WP-99、WP-100 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-101-embedded-browser-preview.md。
+2. 查看关键源码：apps/desktop/src/stores/ui.ts、apps/desktop/src/app/{RightPanelTabs.tsx, RightPanelTabs.test.tsx, AppShell.tsx, commands.ts}、apps/desktop/src/App.test.tsx、apps/desktop/src/i18n/a11y.test.tsx。
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 apps/desktop/src/features/preview/**、apps/desktop/src/stores/ui.ts、apps/desktop/src/app/{RightPanelTabs.tsx, RightPanelTabs.test.tsx, AppShell.tsx, commands.ts}、apps/desktop/src/App.test.tsx、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}（仅 rightPanel.tab.preview 与 preview.* 分区）、apps/desktop/src/i18n/a11y.test.tsx 与 docs/handoff/WP-101.md。
+- 严禁修改 docs/STATUS.md、docs/02-05 文档、任何 Rust/协议/依赖文件、styles/**、components/**、lib/ipc/** 与其他 feature 目录。
+- 安全红线：normalizePreviewUrl 必须严格拒绝 javascript:/file:/data:/blob:/vbscript:/tauri:/asset: 等协议，iframe 设置安全 sandbox 与 referrerPolicy="no-referrer"；严格复用 tokens.css 变量。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 preview.test.tsx 并同步 RightPanelTabs.test.tsx / App.test.tsx / a11y.test.tsx，运行 pnpm check 全绿，写 docs/handoff/WP-101.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+---
+
+## v0.5.0-W2 工程闭环、语音输入与国产 ACP 预设三路并行（WP-102 / WP-103 / WP-104）
+
+> 已基于 `main`（Wave 1 合入后）创建三路专用 git worktree，三包在全部业务源码文件 100% 零交集（仅 WP-102 与 WP-103 在协议/命令/IPC/i18n 公共注册点做末尾追加，WP-104 零契约变更），可同时在 Braid 中并行推进。
+
+### WP-102 Worktree 钩子、`braid.json` 脚本与 GitHub CI/PR 一键回喂（工作区 `d:\proj\Braid-wp102`）
+
+```text
+你负责 Braid 项目的工作包 WP-102（Worktree 自动拷贝 copyFiles、braid.json 项目脚本 setup/dev/check 与 WP-101 预览联动、以及基于本机 git+gh 的 GitHub PR/CI 状态展示、失败日志一键回喂 Agent 修复和显式人工确认 Push/Create PR）。
+当前工作区是该工作包专用的 git worktree，分支 wp/102-worktree-hooks-and-github-ci，兼容追加契约 v1.30（新增独立协议模块 crates/braid-protocol/src/project_hooks.rs，零 SQLite 迁移、零新增外部依赖），与 WP-103、WP-104 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/handoff/WP-101.md 与 docs/tasks/WP-102-worktree-hooks-and-github-ci.md。
+2. 查看关键源码：
+   - Rust：crates/braid-git/src/{git.rs, worktree.rs}、crates/braid-core/src/{worktree.rs, core.rs, lib.rs}、apps/desktop/src-tauri/src/commands/{worktree.rs, mod.rs}
+   - 协议与前端：crates/braid-protocol/src/{lib.rs, bin/export-types.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/changes/{ChangesPanel.tsx, WorktreeBar.tsx, worktree.css, changes.css}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 crates/braid-protocol/src/{project_hooks.rs, lib.rs, bin/export-types.rs}、packages/protocol-ts/**（执行 pnpm gen:types）、docs/contracts/CHANGELOG.md、crates/braid-git/**、crates/braid-core/src/{project_config.rs, github.rs, worktree.rs, core.rs, lib.rs}、apps/desktop/src-tauri/src/commands/{worktree.rs, github.rs, mod.rs}、apps/desktop/src/lib/ipc/**、apps/desktop/src/features/changes/**、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 changes.*/projectHooks.*/github.* 分区）与 docs/handoff/WP-102.md。
+- 严禁修改根 Cargo.toml / Cargo.lock / package.json / pnpm-lock.yaml、docs/STATUS.md、docs/02-05 文档、crates/braid-{store,acp,provider-*,server}/**、crates/braid-core/src/voice.rs、src-tauri/src/state.rs、commands/voice.rs 与 features/{composer,settings,sidebar,conversation,preview,board,compare,schedules,terminal,usage,approvals,artifacts}/**。
+- 安全红线：worktree.copyFiles 严禁绝对路径/.. /.git/symlink 逃逸且单文件 <= 10 MiB；新建 worktree 时严禁未经用户确认静默执行 scripts.setup；Push 与 Create PR 必须经过显式人工确认弹窗后才执行；所有外部命令走参数数组严禁拼 shell 字符串。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 Rust 与 Vitest 完整单测（含中文/空格路径与假 gh 降级测试），运行 pnpm check 全绿，写 docs/handoff/WP-102.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-103 语音输入双引擎（工作区 `d:\proj\Braid-wp103`）
+
+```text
+你负责 Braid 项目的工作包 WP-103（在 Composer 与 NewTaskView 新增麦克风录音、实时波形与 16 kHz 单声道 WAV 编码，并实现 Rust 侧「OpenAI 兼容 /v1/audio/transcriptions 接口 + 可选本机离线 whisper-cli」双引擎转录与 GeneralSection 下的语音设置区块）。
+当前工作区是该工作包专用的 git worktree，分支 wp/103-voice-input，兼容追加契约 v1.31（新增独立协议模块 crates/braid-protocol/src/voice.rs，复用 settings KV 表存 voice_config，零 SQLite 迁移、零新增外部依赖，复用 braid-core 已锁定的 reqwest），与 WP-102、WP-104 业务源码 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-103-voice-input.md。
+2. 查看关键源码：
+   - Rust：crates/braid-store/src/{custom_acp.rs, lib.rs}、crates/braid-core/{Cargo.toml, src/lib.rs}、apps/desktop/src-tauri/src/commands/mod.rs
+   - 协议与前端：crates/braid-protocol/src/{lib.rs, bin/export-types.rs}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/composer/{Composer.tsx, NewTaskView.tsx, composer.css, composer.test.tsx}、apps/desktop/src/features/settings/GeneralSection.tsx
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 crates/braid-protocol/src/{voice.rs, lib.rs, bin/export-types.rs}、packages/protocol-ts/**（执行 pnpm gen:types）、docs/contracts/CHANGELOG.md、crates/braid-store/src/{voice.rs, lib.rs}、crates/braid-core/src/{voice.rs, lib.rs}、apps/desktop/src-tauri/src/commands/{voice.rs, mod.rs}、apps/desktop/src/lib/ipc/**、apps/desktop/src/features/composer/{voice-recorder.ts, voice-recorder.test.ts, VoiceInputButton.tsx, Composer.tsx, NewTaskView.tsx, composer.css, composer.test.tsx}、apps/desktop/src/features/settings/{GeneralSection.tsx, VoiceSettingsSection.tsx, VoiceSettingsSection.test.tsx, voice-settings.css}、apps/desktop/src/i18n/{zh-CN.ts, en.ts, search-keywords.ts}（仅 voice.* 与 settings.voice.* 分区）与 docs/handoff/WP-103.md。
+- 严禁修改根 Cargo.toml / Cargo.lock / package.json / pnpm-lock.yaml、docs/STATUS.md、docs/02-05 文档、crates/braid-protocol/src/ipc.rs（Settings 结构体不改）、crates/braid-{git,acp,provider-*,server}/**、crates/braid-core/src/{core.rs, worktree.rs}、src-tauri/src/state.rs、features/settings/{ProvidersSection.tsx, CustomAcpSection.*, provider-meta.ts, SettingsView.test.tsx, settings.css} 与其他 feature 目录。
+- 安全红线：API Key 仅在运行时从用户指定的环境变量读取，严禁落盘明文密钥、严禁在 IPC/日志/错误信息回显密钥；WAV 校验魔数且 <= 25 MiB；whisper-cli 临时音频文件必须用 RAII Drop 守卫无条件清理且 Windows 设置 CREATE_NO_WINDOW。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 braid-store / braid-core 回环模拟与桩脚本测试、voice-recorder.test.ts、composer.test.tsx 与 VoiceSettingsSection.test.tsx，运行 pnpm check 全绿，写 docs/handoff/WP-103.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+### WP-104 通用 ACP 预设底座与 Kimi Code / MiniMax Code 一等支持（工作区 `d:\proj\Braid-wp104`）
+
+```text
+你负责 Braid 项目的工作包 WP-104（升级 crates/braid-acp 通用层走现代 configOptions 模型/模式/思考强度配置与 Windows .cmd shim 安全解包，新增数据驱动 PresetAcpFlavor 抽象，注册 Kimi Code [kimi acp] 与 MiniMax Code [mcode acp] 为一等内置 Provider，并在自定义 ACP 弹窗补充一键快捷模板）。
+当前工作区是该工作包专用的 git worktree，分支 wp/104-acp-presets-kimi-minimax，零契约变更、零 SQLite 迁移、零新增外部依赖，与 WP-102、WP-103 在全部业务源码文件 100% 零交集。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 5 节）、docs/03-ui-design.md 与 docs/tasks/WP-104-acp-presets-kimi-minimax.md。
+2. 查看关键源码：
+   - Rust：crates/braid-acp/src/{generic.rs, pool.rs, provider.rs, lib.rs}、crates/braid-provider-opencode/src/{probe.rs, launch.rs}（只读参考 Windows .cmd shim 解包）、apps/desktop/src-tauri/src/state.rs
+   - 前端：apps/desktop/src/styles/{tokens.css, ui.css}、apps/desktop/src/features/settings/{provider-meta.ts, ProvidersSection.tsx, CustomAcpSection.tsx, CustomAcpSection.test.tsx, SettingsView.test.tsx}、apps/desktop/src/features/sidebar/{TaskRow.tsx, TaskRow.test.tsx}
+3. 读完任务卡和相关源码后，不要先输出复述文本等待，直接通过工具开始修改代码连续推进实现。
+
+规则：
+- 严格文件边界：只修改/新增 crates/braid-acp/src/{presets.rs, generic.rs, lib.rs}、apps/desktop/src-tauri/src/state.rs、apps/desktop/src/styles/{tokens.css, ui.css}、apps/desktop/src/features/settings/{provider-meta.ts, ProvidersSection.tsx, CustomAcpSection.tsx, CustomAcpSection.test.tsx, SettingsView.test.tsx, acp-presets.css}、apps/desktop/src/features/sidebar/{TaskRow.tsx, TaskRow.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 settings.providers.guide.{kimi*,minimax*} 与 settings.customAcp.presets.* 分区）与 docs/handoff/WP-104.md。
+- 严禁修改根 Cargo.toml / Cargo.lock / package.json / pnpm-lock.yaml、docs/STATUS.md、docs/02-05 文档、crates/braid-{protocol,core,store,git,server,provider-*}/**、packages/protocol-ts/**、docs/contracts/**、src-tauri/src/commands/**、apps/desktop/src/lib/ipc/**、features/settings/{GeneralSection.tsx, VoiceSettingsSection.*, RemoteGatewaySection.*, settings.css} 与其他 feature 目录。
+- 安全红线：严禁读取任何外部 Agent 凭据文件；state.rs 诊断导出仅保留脱敏摘要（kimiConfigSummary / minimaxConfigSummary），绝不输出 env 键值；未检测到 kimi/mcode 时复用 WP-93 默认隐藏机制不污染设置页；真机测试必须标 #[ignore]。
+- 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
+- 完成后补充 braid-acp 协议/预设/shim 单测、state.rs 注册/热重载/脱敏单测、TaskRow.test.tsx、CustomAcpSection.test.tsx 与 SettingsView.test.tsx，运行 pnpm check 全绿，写 docs/handoff/WP-104.md，最后汇报分支名、验收结果摘要和遗留问题。
 ```

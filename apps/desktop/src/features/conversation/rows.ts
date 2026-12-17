@@ -75,7 +75,8 @@ export function relativeWorkspacePath(cwd: string, path: string): string {
   cleanPath = cleanPath
     .replace(/[#?].*$/, "")
     .replace(/\\/g, "/")
-    .replace(/^\/([A-Za-z]:\/)/, "$1");
+    .replace(/^\/([A-Za-z]:\/)/, "$1")
+    .replace(/^(?:\.\/)+/, "");
   const cleanCwd = cwd
     .trim()
     .replace(/\\/g, "/")

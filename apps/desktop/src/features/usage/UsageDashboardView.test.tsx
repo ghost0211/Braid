@@ -53,6 +53,13 @@ function resetDashboardStore() {
   });
 }
 
+async function choose(label: string, name: string) {
+  fireEvent.keyDown(screen.getByRole("combobox", { name: label }), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByRole("option", { name }));
+}
+
 function renderView() {
   return render(
     <TooltipProvider>
@@ -80,7 +87,7 @@ async function waitForLedger() {
 
 function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
   const row = rows.find((item) =>
-    within(item).queryByRole("img", { name: `使用率 ${percent}%` }),
+    within(item).queryByRole("img", { name: `已用 ${percent}%` }),
   );
   if (!row) throw new Error(`no row with ${percent}% donut`);
   return row;
@@ -88,6 +95,7 @@ function rowWithDonut(rows: HTMLElement[], percent: number): HTMLElement {
 
 describe("UsageDashboardView quota cycle ledger", () => {
   beforeEach(async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
     localStorage.clear();
     resetManualUsageRefreshState();
     resetDashboardStore();
@@ -207,9 +215,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     expect(within(historyTable()).getByText("手动归档")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "首页" }));
-    fireEvent.change(screen.getByLabelText("每页条数"), {
-      target: { value: "20" },
-    });
+    await choose("每页条数", "20 条");
     await waitFor(() =>
       expect(
         screen.getByText("第 1 / 1 页 · 显示 1-14 条，共 14 条"),
@@ -222,27 +228,19 @@ describe("UsageDashboardView quota cycle ledger", () => {
     renderView();
     await waitForLedger();
 
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "earlyReset" },
-    });
+    await choose("按原因筛选", "提前重置");
     await waitFor(() => expect(historyRows()).toHaveLength(3));
     for (const row of historyRows()) {
       expect(within(row).getByText("提前重置")).toBeTruthy();
     }
 
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("按订阅筛选", "ChatGPT Pro / Codex (5h window)");
     await waitFor(() => expect(historyRows()).toHaveLength(2));
 
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "" },
-    });
+    await choose("按原因筛选", "全部原因");
     await waitFor(() => expect(historyRows()).toHaveLength(8));
 
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(1));
     expect(within(historyTable()).getByText("Claude Code")).toBeTruthy();
   });
@@ -275,9 +273,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     });
     expect(fillBtn.hasAttribute("disabled")).toBe(true);
 
-    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("关联订阅", "ChatGPT Pro / Codex (5h window)");
     expect(
       within(dialog).getByLabelText<HTMLInputElement>("供应商名称").value,
     ).toBe("Codex");
@@ -307,9 +303,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
       target: { value: "37" },
     });
-    expect(
-      within(dialog).getByRole("img", { name: "使用率 37%" }),
-    ).toBeTruthy();
+    expect(within(dialog).getByRole("img", { name: "已用 37%" })).toBeTruthy();
     fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
       target: { value: "2.5M" },
     });
@@ -332,6 +326,12 @@ describe("UsageDashboardView quota cycle ledger", () => {
           fetchedAt: Date.now(),
           items: [
             {
+              label: "7d 限额",
+              usedPercent: 91,
+              resetsAt: null,
+              detail: null,
+            },
+            {
               label: "5h",
               usedPercent: 22,
               resetsAt: Date.now() + 2 * 3_600_000,
@@ -346,9 +346,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "录入周期" }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.change(within(dialog).getByLabelText("关联订阅"), {
-      target: { value: "sub-codex-5h" },
-    });
+    await choose("关联订阅", "ChatGPT Pro / Codex (5h window)");
     const chip = within(dialog).getByRole("button", {
       name: "带入实时使用率 22%",
     });
@@ -405,18 +403,14 @@ describe("UsageDashboardView quota cycle ledger", () => {
       within(currentTable()).getAllByRole("img", { name: "使用率未填写" })
         .length,
     ).toBeGreaterThan(0);
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "earlyReset" },
-    });
+    await choose("按原因筛选", "提前重置");
     await waitFor(() => expect(historyRows()).toHaveLength(4));
     expect(
-      within(historyTable()).getByRole("img", { name: "使用率 37%" }),
+      within(historyTable()).getByRole("img", { name: "已用 37%" }),
     ).toBeTruthy();
 
     // Natural refresh without opening the next cycle.
-    fireEvent.change(screen.getByLabelText("按原因筛选"), {
-      target: { value: "" },
-    });
+    await choose("按原因筛选", "全部原因");
     const blank = within(currentTable())
       .getAllByRole("img", { name: "使用率未填写" })[0]
       .closest("tr");
@@ -448,9 +442,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     const startTotal = total();
 
     // Edit the unlinked manual Claude Code record.
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(1));
     fireEvent.click(
       within(historyRows()[0]).getByRole("button", { name: /^编辑额度周期/ }),
@@ -464,7 +456,7 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() =>
       expect(
-        within(historyTable()).getByRole("img", { name: "使用率 77%" }),
+        within(historyTable()).getByRole("img", { name: "已用 77%" }),
       ).toBeTruthy(),
     );
 
@@ -472,9 +464,9 @@ describe("UsageDashboardView quota cycle ledger", () => {
     fireEvent.click(screen.getByRole("button", { name: "补录历史周期" }));
     const addDialog = await screen.findByRole("dialog");
     expect(within(addDialog).getByText("补录历史周期")).toBeTruthy();
-    expect(
-      within(addDialog).getByLabelText<HTMLSelectElement>("周期状态").value,
-    ).toBe("manual");
+    expect(within(addDialog).getByLabelText("周期状态").textContent).toBe(
+      "手动归档",
+    );
     fireEvent.change(within(addDialog).getByLabelText("供应商名称"), {
       target: { value: "Gemini CLI" },
     });
@@ -486,15 +478,26 @@ describe("UsageDashboardView quota cycle ledger", () => {
     await waitFor(() => expect(total()).toBe(startTotal + 1));
 
     // Delete the freshly added record again.
-    fireEvent.change(screen.getByLabelText("按订阅筛选"), {
-      target: { value: "__unlinked__" },
-    });
+    await choose("按订阅筛选", "未关联订阅");
     await waitFor(() => expect(historyRows()).toHaveLength(2));
     const gemini = historyRows().find((row) =>
       within(row).queryByText("Gemini CLI"),
     ) as HTMLElement;
     fireEvent.click(
       within(gemini).getByRole("button", { name: /^删除额度周期/ }),
+    );
+    const confirmation = await screen.findByRole("dialog", {
+      name: "删除额度周期？",
+    });
+    fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
+    expect(historyRows()).toHaveLength(2);
+    fireEvent.click(
+      within(gemini).getByRole("button", { name: /^删除额度周期/ }),
+    );
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "删除",
+      }),
     );
     await waitFor(() => expect(total()).toBe(startTotal));
     await waitFor(() => expect(historyRows()).toHaveLength(1));
@@ -644,5 +647,145 @@ describe("UsageDashboardView quota cycle ledger", () => {
     const jumpBtn = screen.getByRole("button", { name: "查看完整用量仪表盘" });
     fireEvent.click(jumpBtn);
     expect(useUiStore.getState().view).toBe("usage");
+  });
+
+  test("one-click sync updates agy weekly cycle with Gemini quota (not Claude/GPT), reset window, and local tokens", async () => {
+    const geminiReset = Date.now() + 2 * 86_400_000 + 21 * 3_600_000;
+    const claudeReset = Date.now() + 17 * 3_600_000;
+    const agyUsage = {
+      fetchedAt: Date.now(),
+      items: [
+        {
+          label: "Gemini Models · 每周",
+          usedPercent: 40,
+          resetsAt: geminiReset,
+          detail: null,
+        },
+        {
+          label: "Claude and GPT models · 每周",
+          usedPercent: 85.6,
+          resetsAt: claudeReset,
+          detail: null,
+        },
+      ],
+    };
+    vi.spyOn(api, "providerUsage").mockImplementation(async (id) =>
+      id === "agy" ? agyUsage : null,
+    );
+    const estimateSpy = vi
+      .spyOn(api, "usageCycleEstimateTokens")
+      .mockResolvedValue({
+        inputTokens: 420_000_000,
+        cachedTokens: 400_000_000,
+        outputTokens: 5_523_169,
+        reasoningTokens: 0,
+        totalTokens: 425_070_803,
+        turnCount: 88,
+        taskCount: 15,
+        activeDays: 4,
+        totalDurationMs: 120_000,
+      });
+
+    // Seed an active weekly Antigravity cycle with stale period, usage, and zero tokens.
+    const staleStart = Date.now() - 6 * 86_400_000;
+    const staleEnd = staleStart + 7 * 86_400_000;
+    await api.usageCycleSave({
+      id: "cyc-agy-week-live",
+      subscriptionId: "sub-agy-ultra",
+      providerLabel: "Antigravity",
+      accountLabel: "personal",
+      cycleLabel: "周",
+      periodStartMs: staleStart,
+      periodEndMs: staleEnd,
+      usedPercent: 12,
+      tokensTotal: 0,
+      tokensEffective: null,
+      status: "active",
+      endedAtMs: null,
+      note: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+
+    try {
+      renderView();
+      await waitForLedger();
+
+      // 1. Per-row one-click sync fetches Gemini (40%), aligns period to geminiReset, and fills tokens.
+      const agyWeekRow = rowWithDonut(currentRows(), 12);
+      fireEvent.click(
+        within(agyWeekRow).getByRole("button", {
+          name: /^一键同步全部信息/,
+        }),
+      );
+
+      await waitFor(() => {
+        const updated = useUsageAnalyticsStore
+          .getState()
+          .cycles.find((c) => c.id === "cyc-agy-week-live");
+        expect(updated?.usedPercent).toBe(40);
+        expect(updated?.periodEndMs).toBe(geminiReset);
+        expect(updated?.periodStartMs).toBe(geminiReset - 168 * 3_600_000);
+        expect(updated?.tokensTotal).toBe(425_070_803);
+        expect(updated?.tokensEffective).toBe(25_523_169);
+      });
+      expect(estimateSpy).toHaveBeenCalledWith({
+        subscriptionId: "sub-agy-ultra",
+        fromMs: geminiReset - 168 * 3_600_000,
+        toMs: geminiReset,
+        includeExternalLogs: true,
+      });
+
+      // 2. Opening the edit dialog shows labeled chips for both Gemini and Claude/GPT (Gemini first)
+      //    plus a one-click auto-fetch all button.
+      const syncedRow = rowWithDonut(currentRows(), 40);
+      fireEvent.click(
+        within(syncedRow).getByRole("button", { name: /^编辑额度周期/ }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByRole("button", { name: "带入 Gemini Models 40%" }),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByRole("button", {
+          name: "带入 Claude and GPT models 85.6%",
+        }),
+      ).toBeTruthy();
+
+      // Clear fields manually, then click one-click auto-fetch all inside the dialog.
+      fireEvent.change(within(dialog).getByLabelText("使用率 %"), {
+        target: { value: "" },
+      });
+      fireEvent.change(within(dialog).getByLabelText("总 Tokens"), {
+        target: { value: "" },
+      });
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "一键自动获取全部信息" }),
+      );
+      await waitFor(() => {
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>("使用率 %").value,
+        ).toBe("40");
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>("总 Tokens").value,
+        ).toBe("425070803");
+        expect(
+          within(dialog).getByLabelText<HTMLInputElement>(
+            "额度成本 Tokens（可选）",
+          ).value,
+        ).toBe("25523169");
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      // 3. Section-level one-click sync refreshes all linked current cycles at once.
+      estimateSpy.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: "一键同步当前周期" }));
+      await waitFor(() => {
+        expect(estimateSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+      });
+    } finally {
+      await api.usageCycleDelete("cyc-agy-week-live").catch(() => undefined);
+    }
   });
 });

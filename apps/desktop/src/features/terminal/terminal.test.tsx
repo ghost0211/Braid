@@ -217,3 +217,43 @@ test("renders a retry state when the shell cannot be opened", async () => {
   expect(screen.getByText(SSH_TERMINAL_UNSUPPORTED)).not.toBeNull();
   expect(screen.getByRole("button", { name: /重试/ })).not.toBeNull();
 });
+
+test("supports keyboard tab navigation (ArrowRight/ArrowLeft/Home/End) and wires aria-controls to tabpanel", async () => {
+  renderPanel();
+
+  const tab1 = await screen.findByRole("tab", { name: "终端 1" });
+  fireEvent.click(screen.getByRole("button", { name: "新建终端" }));
+  const tab2 = await screen.findByRole("tab", { name: "终端 2" });
+  fireEvent.click(screen.getByRole("button", { name: "新建终端" }));
+  const tab3 = await screen.findByRole("tab", { name: "终端 3" });
+
+  const tabpanel = screen.getByRole("tabpanel");
+  expect(tab1.getAttribute("aria-controls")).toBe(tabpanel.id);
+  expect(tab2.getAttribute("aria-controls")).toBe(tabpanel.id);
+  expect(tab3.getAttribute("aria-controls")).toBe(tabpanel.id);
+  expect(tab3.getAttribute("aria-selected")).toBe("true");
+  expect(tab3.tabIndex).toBe(0);
+  expect(tab1.tabIndex).toBe(-1);
+  expect(tabpanel.getAttribute("aria-labelledby")).toBe(tab3.id);
+
+  // ArrowRight wraps from last tab to first tab and moves focus.
+  tab3.focus();
+  fireEvent.keyDown(tab3, { key: "ArrowRight" });
+  expect(tab1.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(tab1);
+  expect(tabpanel.getAttribute("aria-labelledby")).toBe(tab1.id);
+
+  // ArrowLeft wraps back to last tab.
+  fireEvent.keyDown(tab1, { key: "ArrowLeft" });
+  expect(tab3.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(tab3);
+
+  // Home jumps to first tab; End jumps to last tab.
+  fireEvent.keyDown(tab3, { key: "Home" });
+  expect(tab1.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(tab1);
+
+  fireEvent.keyDown(tab1, { key: "End" });
+  expect(tab3.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(tab3);
+});

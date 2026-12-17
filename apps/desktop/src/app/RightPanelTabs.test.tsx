@@ -27,6 +27,7 @@ const TAB_WIDTHS: Record<RightTab, number> = {
   artifacts: 66,
   plan: 40,
   files: 42,
+  preview: 58,
   terminal: 66,
   info: 38,
 };
@@ -46,12 +47,12 @@ function makeRect(width: number, height = 32): DOMRect {
 }
 
 describe("computeVisibleRightTabs", () => {
-  test("shows all 6 tabs with empty overflow when width is sufficient", () => {
-    // Total tabs width with 2px gap: 68+66+40+42+66+38 + 5*2 = 330px
+  test("shows all 7 tabs with empty overflow when width is sufficient", () => {
+    // Total tabs width with 2px gap: 68+66+40+42+58+66+38 + 6*2 = 390px
     const result = computeVisibleRightTabs(
       RIGHT_PANEL_TABS,
       TAB_WIDTHS,
-      360,
+      420,
       28,
       "changes",
       2,
@@ -87,7 +88,7 @@ describe("computeVisibleRightTabs", () => {
   test("collapses overflowing trailing tabs at narrow panel widths (~330px)", () => {
     // 330px panel -> availableWidth ~280px, overflow budget = 280 - 28 - 2 = 250px
     // changes(68) + 2 + artifacts(66) + 2 + plan(40) + 2 + files(42) = 222px <= 250px
-    // + terminal(66) -> 290px > 250px
+    // + preview(58) -> 282px > 250px
     const result = computeVisibleRightTabs(
       RIGHT_PANEL_TABS,
       TAB_WIDTHS,
@@ -98,7 +99,7 @@ describe("computeVisibleRightTabs", () => {
     );
     expect(result).toEqual({
       visibleTabs: ["changes", "artifacts", "plan", "files"],
-      overflowTabs: ["terminal", "info"],
+      overflowTabs: ["preview", "terminal", "info"],
     });
   });
 
@@ -116,7 +117,22 @@ describe("computeVisibleRightTabs", () => {
     );
     expect(infoActive).toEqual({
       visibleTabs: ["changes", "artifacts", "plan", "info"],
-      overflowTabs: ["files", "terminal"],
+      overflowTabs: ["files", "preview", "terminal"],
+    });
+
+    // Preview active tab ("preview", 58px):
+    // changes + artifacts + plan + preview = 68+2+66+2+40+2+58 = 238 <= 250
+    const previewActive = computeVisibleRightTabs(
+      RIGHT_PANEL_TABS,
+      TAB_WIDTHS,
+      280,
+      28,
+      "preview",
+      2,
+    );
+    expect(previewActive).toEqual({
+      visibleTabs: ["changes", "artifacts", "plan", "preview"],
+      overflowTabs: ["files", "terminal", "info"],
     });
 
     // Wider active tab ("terminal", 66px):
@@ -131,7 +147,7 @@ describe("computeVisibleRightTabs", () => {
     );
     expect(terminalActive).toEqual({
       visibleTabs: ["changes", "artifacts", "plan", "terminal"],
-      overflowTabs: ["files", "info"],
+      overflowTabs: ["files", "preview", "info"],
     });
   });
 
@@ -146,13 +162,20 @@ describe("computeVisibleRightTabs", () => {
     );
     expect(extreme).toEqual({
       visibleTabs: ["info"],
-      overflowTabs: ["changes", "artifacts", "plan", "files", "terminal"],
+      overflowTabs: [
+        "changes",
+        "artifacts",
+        "plan",
+        "files",
+        "preview",
+        "terminal",
+      ],
     });
 
     const restored = computeVisibleRightTabs(
       RIGHT_PANEL_TABS,
       TAB_WIDTHS,
-      340,
+      410,
       28,
       "info",
       2,
@@ -260,7 +283,7 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     const inlineTabs = within(tablist)
       .getAllByRole("tab")
       .map((el) => el.textContent);
-    expect(inlineTabs).toEqual(["Changes", "Artifacts", "Plan", "Files"]);
+    expect(inlineTabs).toEqual(["变更", "产物", "计划", "文件"]);
 
     const closeBtn = screen.getByRole("button", { name: "关闭右面板" });
     expect(closeBtn).toBeTruthy();
@@ -269,10 +292,14 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
     fireEvent.click(moreBtn);
 
-    const terminalItem = await screen.findByRole("menuitem", {
-      name: "Terminal",
+    const previewItem = await screen.findByRole("menuitem", {
+      name: "预览",
     });
-    const infoItem = screen.getByRole("menuitem", { name: "Info" });
+    const terminalItem = screen.getByRole("menuitem", {
+      name: "终端",
+    });
+    const infoItem = screen.getByRole("menuitem", { name: "信息" });
+    expect(previewItem).toBeTruthy();
     expect(terminalItem).toBeTruthy();
     expect(infoItem).toBeTruthy();
 
@@ -282,23 +309,24 @@ describe("RightPanelTabs interactive overflow behavior", () => {
       const nextTabs = within(tablist)
         .getAllByRole("tab")
         .map((el) => el.textContent);
-      expect(nextTabs).toEqual(["Changes", "Artifacts", "Plan", "Info"]);
+      expect(nextTabs).toEqual(["变更", "产物", "计划", "信息"]);
     });
     expect(
       within(tablist)
-        .getByRole("tab", { name: "Info" })
+        .getByRole("tab", { name: "信息" })
         .getAttribute("aria-selected"),
     ).toBe("true");
 
-    // Re-opening overflow menu now contains Files and Terminal.
+    // Re-opening overflow menu now contains Files, Preview, and Terminal.
     fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
     fireEvent.click(moreBtn);
-    expect(await screen.findByRole("menuitem", { name: "Files" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Terminal" })).toBeTruthy();
+    expect(await screen.findByRole("menuitem", { name: "文件" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "预览" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "终端" })).toBeTruthy();
     fireEvent.keyDown(document, { key: "Escape" });
 
-    // Widening toolbar restores all 6 tabs and removes the overflow button.
-    triggerResize(420);
+    // Widening toolbar restores all 7 tabs and removes the overflow button.
+    triggerResize(460);
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "更多面板标签" })).toBeNull();
     });
@@ -306,10 +334,28 @@ describe("RightPanelTabs interactive overflow behavior", () => {
       within(tablist)
         .getAllByRole("tab")
         .map((el) => el.textContent),
-    ).toEqual(["Changes", "Artifacts", "Plan", "Files", "Terminal", "Info"]);
+    ).toEqual(["变更", "产物", "计划", "文件", "预览", "终端", "信息"]);
+
+    // Switching locale to English updates every tab label live.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      within(screen.getByRole("tablist", { name: "Task detail tabs" }))
+        .getAllByRole("tab")
+        .map((el) => el.textContent),
+    ).toEqual([
+      "Changes",
+      "Artifacts",
+      "Plan",
+      "Files",
+      "Preview",
+      "Terminal",
+      "Info",
+    ]);
 
     // Close button stays pinned and clickable throughout.
-    fireEvent.click(screen.getByRole("button", { name: "关闭右面板" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close right panel" }));
     expect(onClosePanel).toHaveBeenCalledTimes(1);
   });
 
@@ -345,12 +391,12 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
     fireEvent.click(moreBtn);
 
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Info" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "信息" }));
 
     await waitFor(() => {
       expect(useUiStore.getState().rightTab).toBe("info");
       expect(
-        within(rightPanel).getByRole("tab", { name: "Info" }),
+        within(rightPanel).getByRole("tab", { name: "信息" }),
       ).toBeTruthy();
       expect(within(rightPanel).getByText("会话 ID")).toBeTruthy();
     });
@@ -361,6 +407,51 @@ describe("RightPanelTabs interactive overflow behavior", () => {
     fireEvent.click(closeBtn);
     await waitFor(() => {
       expect(useUiStore.getState().rightPanelOpen).toBe(false);
+    });
+  });
+
+  test("selecting Preview from overflow menu inside AppShell mounts PreviewPanel", async () => {
+    const seed = createSeedState();
+    useWorkspacesStore.setState({
+      workspaces: structuredClone(seed.workspaces),
+      activeWorkspaceId: seed.workspaces[0]?.id ?? null,
+    });
+    useTasksStore.setState({
+      tasks: structuredClone(seed.tasks),
+      ready: true,
+    });
+    await useProvidersStore.getState().load();
+    useUiStore.setState({
+      view: "main",
+      selectedTaskId: seed.tasks[0]?.id ?? null,
+      rightPanelOpen: true,
+      rightTab: "changes",
+    });
+
+    toolbarWidth = 312;
+    render(
+      <TooltipProvider>
+        <AppShell ipc="mock" />
+      </TooltipProvider>,
+    );
+
+    const rightPanel = screen.getByRole("complementary", { name: "任务详情" });
+    const moreBtn = within(rightPanel).getByRole("button", {
+      name: "更多面板标签",
+    });
+    fireEvent.pointerDown(moreBtn, { button: 0, ctrlKey: false });
+    fireEvent.click(moreBtn);
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: "预览" }));
+
+    await waitFor(() => {
+      expect(useUiStore.getState().rightTab).toBe("preview");
+      expect(
+        within(rightPanel).getByRole("tab", { name: "预览" }),
+      ).toBeTruthy();
+      expect(
+        within(rightPanel).getByRole("textbox", { name: "预览地址栏" }),
+      ).toBeTruthy();
     });
   });
 });

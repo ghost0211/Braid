@@ -2317,6 +2317,17 @@
   gap: 14px;
 }
 
+.remote-mcp-config {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.remote-mcp-config code {
+  color: var(--text-secondary);
+  user-select: text;
+}
+
 .remote-status-desc {
   margin: -4px 0 0;
 }
@@ -2601,6 +2612,9 @@
 }
 
 .remote-device-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
@@ -2609,9 +2623,21 @@
   color: var(--text-secondary);
 }
 
-.remote-device-status[data-active="true"] {
+.remote-device-status[data-state="online"] {
   background: var(--diff-add-bg);
   color: var(--status-done);
+}
+
+.remote-device-status[data-state="offline"] {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.remote-device-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
 }
 
 .remote-device-meta {
@@ -2873,4 +2899,18 @@
   .provider-detail-pane .provider-models-list {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.settings-env-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.settings-search-hit {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-hover);
 }

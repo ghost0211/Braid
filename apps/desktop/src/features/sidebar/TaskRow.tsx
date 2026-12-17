@@ -1,4 +1,4 @@
-import type { Task } from "@braid/protocol-ts";
+import type { ProviderInfo, Task } from "@braid/protocol-ts";
 import {
   Archive,
   ArchiveRestore,
@@ -20,12 +20,16 @@ import {
   DropdownMenu,
   IconButton,
   Input,
+  ProviderDot,
   taskStatusLabels,
 } from "../../components/ui";
 import { t, useT } from "../../i18n";
+import { useCompareStore } from "../../stores/compare";
+import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { type BulkMenuAction, hasSelectionModifier } from "./multi-select";
+import "../../app/app-shell-polish.css";
 
 export function BulkContextItems({
   actions,
@@ -69,7 +73,47 @@ function activeStatusIndicator(task: Task): {
   return null;
 }
 
-/** Minimal single-line sidebar row with subtle active status dot and hover/context menu. */
+function formatShortAgentName(
+  providerId: string,
+  providers: readonly ProviderInfo[],
+  preferredLabel?: string,
+): { shortLabel: string; fullLabel: string } {
+  const matched = providers.find((item) => item.id === providerId);
+  const fullLabel =
+    preferredLabel?.trim() || matched?.displayName || providerId;
+  const baseId = providerId.startsWith("ssh:")
+    ? (providerId.split(":").at(-1) ?? providerId)
+    : providerId;
+  // `acp:<slug>` custom agents reuse first-party short names when the slug matches.
+  const agentId = baseId.startsWith("acp:") ? baseId.slice(4) : baseId;
+  switch (agentId) {
+    case "agy":
+      return { shortLabel: "agy", fullLabel };
+    case "codex":
+      return { shortLabel: "Codex", fullLabel };
+    case "claude":
+      return { shortLabel: "Claude", fullLabel };
+    case "opencode":
+      return { shortLabel: "OpenCode", fullLabel };
+    case "pi":
+      return { shortLabel: "Pi", fullLabel };
+    case "kimi":
+      return { shortLabel: "Kimi", fullLabel };
+    case "minimax":
+      return { shortLabel: "MiniMax", fullLabel };
+    case "mock":
+      return { shortLabel: "Mock", fullLabel };
+    default: {
+      const compact = fullLabel.split(/\s+/)[0] || baseId;
+      return {
+        shortLabel: compact.length > 10 ? `${compact.slice(0, 9)}…` : compact,
+        fullLabel,
+      };
+    }
+  }
+}
+
+/** Minimal single-line sidebar row with subtle active status dot, agent badge, and hover/context menu. */
 export function TaskRow({
   task,
   selected,
@@ -93,6 +137,25 @@ export function TaskRow({
   const editingInline = useRef(false);
   const update = useTasksStore((state) => state.update);
   const remove = useTasksStore((state) => state.remove);
+  const providers = useProvidersStore((state) => state.providers);
+  const compareEntryLabel = useCompareStore((state) => {
+    for (const comparison of state.comparisons) {
+      const entry = comparison.entries.find((item) => item.taskId === task.id);
+      if (entry) return entry.label;
+    }
+    return undefined;
+  });
+  const isCompareTask = compareEntryLabel !== undefined;
+  const agentBadge = {
+    ...formatShortAgentName(task.provider, providers, compareEntryLabel),
+    isCompare: isCompareTask,
+  };
+  const rowTooltip = !task.title.includes(agentBadge.shortLabel)
+    ? tr("sidebar.task.compareAgentTitle", {
+        title: task.title,
+        agent: agentBadge.fullLabel,
+      })
+    : task.title;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const indicator = activeStatusIndicator(task);
   const isEditingInline = inlineTitle !== null;
@@ -212,7 +275,7 @@ export function TaskRow({
                 aria-current={selected || undefined}
                 aria-pressed={bulkActions ? true : undefined}
                 aria-label={task.title}
-                title={task.title}
+                title={rowTooltip}
                 onClick={onSelect}
                 onDoubleClick={(event) => {
                   if (bulkActions || hasSelectionModifier(event)) return;
@@ -241,6 +304,17 @@ export function TaskRow({
                   </span>
                 )}
                 <span className="task-row-title">{task.title}</span>
+                <span
+                  className="task-row-agent"
+                  data-compare={agentBadge.isCompare || undefined}
+                  data-provider={task.provider}
+                  title={agentBadge.fullLabel}
+                >
+                  <ProviderDot provider={task.provider} />
+                  <span className="task-row-agent-label">
+                    {agentBadge.shortLabel}
+                  </span>
+                </span>
               </button>
             )}
             <div className="task-row-actions">

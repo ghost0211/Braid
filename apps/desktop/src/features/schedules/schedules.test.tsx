@@ -93,15 +93,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("opens ScheduleFormDialog directly from Sidebar '新建任务' below '新聊天'", async () => {
+test("removes colliding '新建任务' button from main Sidebar and opens ScheduleFormDialog from Schedules workspace", async () => {
   render(<App />);
 
   const sidebar = screen.getByRole("complementary", { name: "任务侧栏" });
-  const newChatBtn = within(sidebar).getByRole("button", { name: "新聊天" });
-  const newTaskBtn = within(sidebar).getByRole("button", { name: "新建任务" });
-  expect(newChatBtn.nextElementSibling).toBe(newTaskBtn);
+  expect(within(sidebar).getByRole("button", { name: "新聊天" })).toBeTruthy();
+  expect(
+    within(sidebar).queryByRole("button", { name: "新建任务" }),
+  ).toBeNull();
 
-  fireEvent.click(newTaskBtn);
+  // Switch to the dedicated Schedules workspace via the left icon rail.
+  fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
+  const scheduleSidebar = await screen.findByRole("complementary", {
+    name: "定时任务侧栏",
+  });
+  fireEvent.click(
+    within(scheduleSidebar).getByRole("button", { name: "新建任务" }),
+  );
+
   const dialog = await screen.findByRole("dialog", { name: "设置定时任务" });
   expect(within(dialog).getByLabelText("任务说明")).toBeTruthy();
 
@@ -167,12 +176,14 @@ test("switches Dock to Schedules workspace, prefills from template, toggles Adva
   const promptInput = within(dialog).getByLabelText(
     "任务说明",
   ) as HTMLTextAreaElement;
-  const repeatSelect = within(dialog).getByLabelText(
-    "重复",
-  ) as HTMLSelectElement;
+  const repeatSelect = within(dialog).getByLabelText("重复");
   expect(titleInput.value).toBe("定时回归测试巡检");
   expect(promptInput.value).toContain("运行项目核心单元测试");
-  expect(repeatSelect.value).toBe("weekdays");
+  expect(repeatSelect.getAttribute("role")).toBe("combobox");
+  expect(repeatSelect.textContent).toContain("工作日");
+  expect(
+    dialog.querySelectorAll('select:not([aria-hidden="true"])'),
+  ).toHaveLength(0);
 
   // Expand collapsible Advanced section and verify controls & disabledModels filtering.
   const advancedBtn = within(dialog).getByRole("button", { name: "高级" });
@@ -181,24 +192,40 @@ test("switches Dock to Schedules workspace, prefills from template, toggles Adva
   expect(advancedBtn.getAttribute("aria-expanded")).toBe("true");
 
   expect(within(dialog).getByLabelText("在此电脑上运行（启用）")).toBeTruthy();
-  expect(within(dialog).getByLabelText("通知")).toBeTruthy();
+  expect(within(dialog).getByLabelText("通知").getAttribute("role")).toBe(
+    "combobox",
+  );
   expect(within(dialog).getByLabelText("每次运行都开启新聊天")).toBeTruthy();
-  expect(within(dialog).getByLabelText("Agent / Provider")).toBeTruthy();
-  expect(within(dialog).getByLabelText("思考强度")).toBeTruthy();
-  expect(within(dialog).getByLabelText("审批策略")).toBeTruthy();
+  expect(
+    within(dialog).getByLabelText("Agent / Provider").getAttribute("role"),
+  ).toBe("combobox");
+  expect(within(dialog).getByLabelText("思考强度").getAttribute("role")).toBe(
+    "combobox",
+  );
+  expect(within(dialog).getByLabelText("审批策略").getAttribute("role")).toBe(
+    "combobox",
+  );
+  expect(
+    dialog.querySelectorAll('select:not([aria-hidden="true"])'),
+  ).toHaveLength(0);
 
-  // Select agy provider and verify gemini-4-carbon is filtered out.
-  fireEvent.change(within(dialog).getByLabelText("Agent / Provider"), {
-    target: { value: "agy" },
-  });
-  const modelSelect = within(dialog).getByLabelText(
-    "模型",
-  ) as HTMLSelectElement;
+  // Select agy provider via Radix Select and verify gemini-4-carbon is filtered out.
+  const providerSelect = within(dialog).getByLabelText("Agent / Provider");
+  fireEvent.keyDown(providerSelect, { key: "Enter" });
+  fireEvent.click(await screen.findByRole("option", { name: "agy" }));
+
+  const modelSelect = within(dialog).getByLabelText("模型");
+  expect(modelSelect.getAttribute("role")).toBe("combobox");
+  fireEvent.keyDown(modelSelect, { key: "Enter" });
   await waitFor(() => {
-    const values = [...modelSelect.options].map((opt) => opt.value);
-    expect(values).toContain("gemini-4-neon");
-    expect(values).not.toContain("gemini-4-carbon");
+    const options = screen.getAllByRole("option");
+    const labels = options.map((opt) => opt.textContent ?? "");
+    expect(labels.some((label) => label.includes("Gemini 4 Neon"))).toBe(true);
+    expect(labels.some((label) => label.includes("Gemini 4 Carbon"))).toBe(
+      false,
+    );
   });
+  fireEvent.keyDown(document.activeElement ?? modelSelect, { key: "Escape" });
 
   // Collapse and re-submit.
   fireEvent.click(advancedBtn);

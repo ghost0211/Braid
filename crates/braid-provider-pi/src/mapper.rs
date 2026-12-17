@@ -264,6 +264,7 @@ pub enum ExtensionUiOutcome {
 
 /// Pure-function state machine mapping Pi RPC session events for one session.
 pub struct PiMapper {
+    instance_id: String,
     message_seq: u64,
     open_text_items: HashMap<usize, String>,
     streamed_text_indices: HashSet<usize>,
@@ -304,6 +305,7 @@ impl PiMapper {
     /// Creates a fresh [`PiMapper`].
     pub fn new() -> Self {
         Self {
+            instance_id: Ulid::generate().to_string(),
             message_seq: 0,
             open_text_items: HashMap::new(),
             streamed_text_indices: HashSet::new(),
@@ -804,17 +806,19 @@ impl PiMapper {
 
     fn next_text_item_id(&mut self, content_index: usize) -> String {
         let seq = self.message_seq;
+        let instance_id = &self.instance_id;
         self.open_text_items
             .entry(content_index)
-            .or_insert_with(|| format!("pi-msg-{seq}-{content_index}"))
+            .or_insert_with(|| format!("pi-msg-{instance_id}-{seq}-{content_index}"))
             .clone()
     }
 
     fn next_thinking_item_id(&mut self, content_index: usize) -> String {
         let seq = self.message_seq;
+        let instance_id = &self.instance_id;
         self.open_thinking_items
             .entry(content_index)
-            .or_insert_with(|| format!("pi-think-{seq}-{content_index}"))
+            .or_insert_with(|| format!("pi-think-{instance_id}-{seq}-{content_index}"))
             .clone()
     }
 
@@ -882,7 +886,12 @@ impl PiMapper {
                 let item_id = self
                     .open_text_items
                     .remove(&content_index)
-                    .unwrap_or_else(|| format!("pi-msg-{}-{content_index}", self.message_seq));
+                    .unwrap_or_else(|| {
+                        format!(
+                            "pi-msg-{}-{}-{content_index}",
+                            self.instance_id, self.message_seq
+                        )
+                    });
                 let already_streamed = self.streamed_text_indices.contains(&content_index);
                 if !already_streamed && !content.is_empty() {
                     events.push(TaskEvent::MessageDelta {
@@ -925,7 +934,12 @@ impl PiMapper {
                 let item_id = self
                     .open_thinking_items
                     .remove(&content_index)
-                    .unwrap_or_else(|| format!("pi-think-{}-{content_index}", self.message_seq));
+                    .unwrap_or_else(|| {
+                        format!(
+                            "pi-think-{}-{}-{content_index}",
+                            self.instance_id, self.message_seq
+                        )
+                    });
                 let already_streamed = self.streamed_thinking_indices.contains(&content_index);
                 if !already_streamed && !content.is_empty() {
                     events.push(TaskEvent::ReasoningDelta {
@@ -2327,5 +2341,51 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn fresh_mapper_instances_generate_distinct_item_ids_across_session_resume() {
+        let mut first = PiMapper::new();
+        let mut second = PiMapper::new();
+
+        let thinking_frame = json!({
+            "assistantMessageEvent": {
+                "type": "thinking_delta",
+                "contentIndex": 0,
+                "delta": "checking git status"
+            }
+        });
+        let text_frame = json!({
+            "assistantMessageEvent": {
+                "type": "text_delta",
+                "contentIndex": 1,
+                "delta": "done"
+            }
+        });
+
+        let first_think = first.map_event("message_update", &thinking_frame);
+        let second_think = second.map_event("message_update", &thinking_frame);
+        let first_think_id = match &first_think[0] {
+            TaskEvent::ReasoningDelta { item_id, .. } => item_id.clone(),
+            other => panic!("expected ReasoningDelta, got {other:?}"),
+        };
+        let second_think_id = match &second_think[0] {
+            TaskEvent::ReasoningDelta { item_id, .. } => item_id.clone(),
+            other => panic!("expected ReasoningDelta, got {other:?}"),
+        };
+        assert_ne!(first_think_id, second_think_id);
+
+        let first_text = first.map_event("message_update", &text_frame);
+        let second_text = second.map_event("message_update", &text_frame);
+        let first_msg_id = first_text.iter().find_map(|ev| match ev {
+            TaskEvent::MessageDelta { item_id, .. } => Some(item_id.clone()),
+            _ => None,
+        });
+        let second_msg_id = second_text.iter().find_map(|ev| match ev {
+            TaskEvent::MessageDelta { item_id, .. } => Some(item_id.clone()),
+            _ => None,
+        });
+        assert!(first_msg_id.is_some());
+        assert_ne!(first_msg_id, second_msg_id);
     }
 }

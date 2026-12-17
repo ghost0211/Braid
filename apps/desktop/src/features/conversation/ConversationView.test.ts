@@ -385,5 +385,14 @@ describe("relativeWorkspacePath", () => {
     expect(relativeWorkspacePath("C:\\repo", "C:\\other\\secret.txt")).toBe(
       "C:/other/secret.txt",
     );
+    expect(relativeWorkspacePath("C:\\repo", "./评审意见_04_治理方案.md")).toBe(
+      "评审意见_04_治理方案.md",
+    );
+    expect(relativeWorkspacePath("C:\\repo", "././docs/a.md")).toBe(
+      "docs/a.md",
+    );
+    expect(relativeWorkspacePath("C:\\repo", "../secret.txt")).toBe(
+      "../secret.txt",
+    );
   });
 });

@@ -1,7 +1,7 @@
 import { Check, MoreHorizontal, X } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DropdownMenu, IconButton, Tabs } from "../components/ui";
-import { useI18n } from "../i18n";
+import { type Locale, type MessageKey, t, useI18n } from "../i18n";
 import { useSettingsStore } from "../stores/settings";
 import type { RightTab } from "../stores/ui";
 
@@ -10,9 +10,20 @@ export const RIGHT_PANEL_TABS = [
   "artifacts",
   "plan",
   "files",
+  "preview",
   "terminal",
   "info",
 ] as const satisfies readonly RightTab[];
+
+const RIGHT_TAB_LABEL_KEYS: Record<RightTab, MessageKey> = {
+  changes: "rightPanel.tab.changes",
+  artifacts: "rightPanel.tab.artifacts",
+  plan: "rightPanel.tab.plan",
+  files: "rightPanel.tab.files",
+  preview: "rightPanel.tab.preview",
+  terminal: "rightPanel.tab.terminal",
+  info: "rightPanel.tab.info",
+};
 
 const DEFAULT_TABS_GAP = 2;
 const DEFAULT_TOOLBAR_GAP = 4;
@@ -23,9 +34,9 @@ export interface VisibleRightTabsResult<T extends string = RightTab> {
   overflowTabs: T[];
 }
 
-/** Formats a right-panel tab id into its display label (e.g. "changes" -> "Changes"). */
-export function formatRightTabLabel(tab: RightTab): string {
-  return `${tab[0].toUpperCase()}${tab.slice(1)}`;
+/** Formats a right-panel tab id into its localized display label (zh-CN / en). */
+export function formatRightTabLabel(tab: RightTab, locale?: Locale): string {
+  return t(RIGHT_TAB_LABEL_KEYS[tab], undefined, locale);
 }
 
 function measureTabsWidth<T extends string>(
@@ -314,7 +325,7 @@ export function RightPanelTabs({
             className="right-tabs-measure-item"
             data-measure-tab={tab}
           >
-            {formatRightTabLabel(tab)}
+            {formatRightTabLabel(tab, locale)}
           </span>
         ))}
       </div>
@@ -326,7 +337,7 @@ export function RightPanelTabs({
         >
           {visibleTabs.map((tab) => (
             <Tabs.Trigger key={tab} value={tab}>
-              {formatRightTabLabel(tab)}
+              {formatRightTabLabel(tab, locale)}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
@@ -365,7 +376,7 @@ export function RightPanelTabs({
                       onSelectTab(tab);
                     }}
                   >
-                    <span>{formatRightTabLabel(tab)}</span>
+                    <span>{formatRightTabLabel(tab, locale)}</span>
                     {active && (
                       <Check
                         size={13}

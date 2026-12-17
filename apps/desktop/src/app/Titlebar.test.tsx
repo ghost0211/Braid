@@ -17,6 +17,7 @@ import {
 } from "../features/updater";
 import { api } from "../lib/ipc";
 import { useApprovalsStore } from "../stores/approvals";
+import { useQuestionsStore } from "../stores/questions";
 import { useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
@@ -126,6 +127,7 @@ beforeEach(() => {
 
   useTasksStore.setState({ tasks: [], ready: true });
   useApprovalsStore.setState({ pending: [], inboxOpen: false });
+  useQuestionsStore.setState({ pending: [], ready: true, submitting: {} });
   useSettingsStore.setState((state) => ({
     settings: { ...state.settings, theme: "dark" },
   }));
@@ -137,6 +139,8 @@ beforeEach(() => {
     settingsOpenNonce: 0,
     sidebarCollapsed: false,
     sidebarMobileOpen: false,
+    wideViewSidebarExpanded: false,
+    approvalInboxAnchor: "rail",
     rightPanelOpen: false,
     paletteOpen: false,
     navHistory: [],
@@ -294,14 +298,6 @@ describe("Titlebar menus and responsive collapse", () => {
     const openDirSpy = vi
       .spyOn(api, "diagnosticsOpenDir")
       .mockResolvedValue(undefined);
-    const setThemeSpy = vi
-      .spyOn(useSettingsStore.getState(), "setTheme")
-      .mockImplementation(async (theme) => {
-        useSettingsStore.setState((state) => ({
-          settings: { ...state.settings, theme },
-        }));
-        return useSettingsStore.getState().settings;
-      });
 
     setUpdaterAdapter({
       isDesktopRuntime: () => false,
@@ -314,11 +310,12 @@ describe("Titlebar menus and responsive collapse", () => {
 
     renderTitlebar();
 
-    // File -> 新建聊天
+    // File -> 新建聊天, and verify duplicate 检查更新 is removed from File menu.
     openMenu("文件");
     const newChatItem = await screen.findByRole("menuitem", {
       name: /新建聊天/,
     });
+    expect(screen.queryByRole("menuitem", { name: /检查更新/ })).toBeNull();
     fireEvent.click(newChatItem);
     expect(useUiStore.getState().view).toBe("newTask");
 
@@ -329,14 +326,20 @@ describe("Titlebar menus and responsive collapse", () => {
     );
     await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1));
 
-    // Edit -> 全局搜索
+    // Edit menu has no duplicate 全局搜索 (Ctrl+K lives once in View -> 命令面板).
     openMenu("编辑");
-    fireEvent.click(await screen.findByRole("menuitem", { name: /全局搜索/ }));
+    expect(await screen.findByRole("menuitem", { name: /全选/ })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /全局搜索/ })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // View -> 命令面板, 全屏审阅, and no redundant inline Theme radios.
+    act(() => useUiStore.getState().selectTask("t-diff"));
+    openMenu("视图");
+    expect(screen.queryByRole("menuitemradio", { name: "浅色" })).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /命令面板/ }));
     expect(useUiStore.getState().paletteOpen).toBe(true);
     act(() => useUiStore.getState().setPaletteOpen(false));
 
-    // View -> 全屏审阅 & 外观主题
-    act(() => useUiStore.getState().selectTask("t-diff"));
     openMenu("视图");
     const reviewItem = await screen.findByRole("menuitem", {
       name: /全屏审阅/,
@@ -345,15 +348,11 @@ describe("Titlebar menus and responsive collapse", () => {
     fireEvent.click(reviewItem);
     expect(useUiStore.getState().view).toBe("review");
 
-    openMenu("视图");
-    const lightOption = await screen.findByRole("menuitemradio", {
-      name: "浅色",
-    });
-    fireEvent.click(lightOption);
-    await waitFor(() => expect(setThemeSpy).toHaveBeenCalledWith("light"));
-
-    // Help -> 快捷键一览 / 打开日志目录 / 关于 Braid
+    // Help -> 快捷键一览 / 打开日志目录 / 检查更新 / 关于 Braid
     openMenu("帮助");
+    expect(
+      await screen.findByRole("menuitem", { name: /检查更新/ }),
+    ).toBeTruthy();
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "快捷键一览" }),
     );
@@ -371,6 +370,74 @@ describe("Titlebar menus and responsive collapse", () => {
       await screen.findByRole("menuitem", { name: "关于 Braid" }),
     );
     expect(useUpdaterStore.getState().aboutOpen).toBe(true);
+  });
+
+  test("counts blocking questionnaires in titlebar pill and anchors ApprovalInbox below the pill", async () => {
+    useApprovalsStore.setState({
+      pending: [
+        {
+          taskId: "t1",
+          taskTitle: "审批任务",
+          provider: "agy",
+          requestId: "r1",
+          title: "运行命令：pnpm test",
+          detail: null,
+          options: [
+            { id: "allow", label: "Allow", kind: "allowOnce" },
+            { id: "deny", label: "Deny", kind: "rejectOnce" },
+          ],
+          requestedAt: 1000,
+        },
+      ],
+      inboxOpen: false,
+    });
+    useQuestionsStore.setState({
+      pending: [
+        {
+          taskId: "t2",
+          taskTitle: "问卷任务",
+          provider: "codex",
+          requestId: "q1",
+          itemId: "item-1",
+          title: "确认目标分支",
+          mode: "blockingRpc",
+          questions: [
+            {
+              id: "branch",
+              header: "分支",
+              prompt: "合入哪个分支？",
+              options: [
+                {
+                  id: "main",
+                  label: "main",
+                  description: null,
+                  recommended: true,
+                },
+              ],
+              allowOther: false,
+              multiSelect: false,
+              isSecret: false,
+            },
+          ],
+          requestedAt: 2000,
+        },
+      ],
+      ready: true,
+      submitting: {},
+    });
+
+    renderTitlebar();
+    const pill = screen.getByRole("button", { name: /2 条待审批或问卷/ });
+    expect(pill.textContent).toContain("2 待处理");
+
+    fireEvent.click(pill);
+    const inbox = await screen.findByRole("region", { name: "审批收件箱" });
+    expect(
+      inbox.closest("[data-inbox-anchor]")?.getAttribute("data-inbox-anchor"),
+    ).toBe("titlebar");
+    expect(within(inbox).getByText("确认目标分支 · 1 个问题")).toBeTruthy();
+    expect(within(inbox).getByRole("button", { name: /允许/ })).toBeTruthy();
+    expect(within(inbox).getByRole("button", { name: /拒绝/ })).toBeTruthy();
   });
 
   test("disables Fullscreen Review when current task has no changes", async () => {

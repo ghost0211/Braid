@@ -151,8 +151,12 @@ describe("createMockApi", () => {
       "agy",
       "codex",
       "claude",
+      "kimi",
+      "minimax",
       "mock",
     ]);
+    expect((await api.providerModels("kimi")).length).toBeGreaterThan(0);
+    expect((await api.providerModels("minimax")).length).toBeGreaterThan(0);
     const agyModels = await api.providerModels("agy");
     expect(agyModels.some((m) => m.efforts.length === 0)).toBe(true);
     expect(await api.providerUsage("agy")).not.toBeNull();

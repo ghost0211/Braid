@@ -187,13 +187,23 @@ function QuotaCard({
                       className="provider-quota-pct"
                       data-quota-level={level}
                     >
-                      {tr("usage.quota.available", {
+                      {tr("usage.quota.used", {
                         percent: formatNumber(
-                          available,
+                          100 - available,
                           { maximumFractionDigits: 1 },
                           locale,
                         ),
                       })}
+                      {" · "}
+                      <span>
+                        {tr("usage.quota.available", {
+                          percent: formatNumber(
+                            available,
+                            { maximumFractionDigits: 1 },
+                            locale,
+                          ),
+                        })}
+                      </span>
                     </span>
                   ) : item.detail ? (
                     <span className="provider-quota-value">{item.detail}</span>

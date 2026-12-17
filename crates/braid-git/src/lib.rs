@@ -6,6 +6,7 @@
 mod branch;
 mod error;
 mod git;
+mod github;
 mod parse;
 mod worktree;
 

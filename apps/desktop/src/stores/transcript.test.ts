@@ -917,4 +917,106 @@ describe("transcript store resetTask atomic offscreen reload", () => {
       unsubscribe();
     }
   });
+
+  test("isolates reused reasoning, agent, and tool itemIds across turns after session resume", () => {
+    const events: TaskEventEnvelope[] = [
+      envelope(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-1",
+          content: [{ text: { text: "拉取分支" } }],
+        },
+        "turn-1",
+      ),
+      envelope(
+        2,
+        { type: "reasoningDelta", itemId: "pi-think-1-0", text: "第一轮思考" },
+        "turn-1",
+      ),
+      envelope(
+        3,
+        { type: "reasoningDone", itemId: "pi-think-1-0", durationMs: 800 },
+        "turn-1",
+      ),
+      envelope(
+        4,
+        { type: "messageDelta", itemId: "pi-msg-1-1", text: "第一轮完成" },
+        "turn-1",
+      ),
+      envelope(5, { type: "messageDone", itemId: "pi-msg-1-1" }, "turn-1"),
+      envelope(
+        6,
+        {
+          type: "turnCompleted",
+          turnId: "turn-1",
+          stopReason: "endTurn",
+          usage: null,
+          durationMs: 1500,
+        },
+        "turn-1",
+      ),
+      // Idle reclaim notice followed by a resumed turn reusing the exact same itemIds
+      envelope(
+        7,
+        {
+          type: "notice",
+          level: "info",
+          message: "会话空闲超过 30 分钟，已自动回收释放资源",
+        },
+        null,
+      ),
+      envelope(
+        8,
+        {
+          type: "turnStarted",
+          turnId: "turn-2",
+          content: [{ text: { text: "重新拉取" } }],
+        },
+        "turn-2",
+      ),
+      envelope(
+        9,
+        { type: "reasoningDelta", itemId: "pi-think-1-0", text: "第二轮思考" },
+        "turn-2",
+      ),
+      envelope(
+        10,
+        { type: "messageDelta", itemId: "pi-msg-1-1", text: "第二轮回复" },
+        "turn-2",
+      ),
+    ];
+
+    const state = applySequentialEvents(
+      { ...createTranscriptState(TASK_ID), ready: true },
+      events,
+    );
+
+    const reasonings = state.items.filter((item) => item.kind === "reasoning");
+    expect(reasonings).toHaveLength(2);
+    expect(reasonings[0]).toMatchObject({
+      turnId: "turn-1",
+      text: "第一轮思考",
+      streaming: false,
+      durationMs: 800,
+    });
+    expect(reasonings[1]).toMatchObject({
+      turnId: "turn-2",
+      text: "第二轮思考",
+      streaming: true,
+    });
+
+    const agents = state.items.filter((item) => item.kind === "agent");
+    expect(agents).toHaveLength(2);
+    expect(agents[0]).toMatchObject({
+      turnId: "turn-1",
+      text: "第一轮完成",
+      streaming: false,
+    });
+    expect(agents[1]).toMatchObject({
+      turnId: "turn-2",
+      text: "第二轮回复",
+      streaming: true,
+    });
+  });
 });

@@ -322,3 +322,50 @@
   - `usage_cycle_delete(id: string) -> ()`（TS：`usageCycleDelete`）
   - `usage_cycle_estimate_tokens(query: UsageCycleTokenEstimateQuery) -> UsageTotals`（TS：`usageCycleEstimateTokens`）
 - **影响的工作包**：WP-82、WP-92、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）及 `features/usage`。均为向后兼容追加。
+
+## v1.27 · 2026-12-14（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加远控设备实时在线状态与历史设备记录删除接口，不修改或删除任何既有类型、字段或命令语义，并保持与既有 Android / iOS 客户端 100% 线协议兼容。
+
+- **动机**：解决同一移动设备重装/换版重新扫码不断生成重复条目、离线旧授权仍标绿显示“活跃”、以及已撤销历史记录无法删除清理的问题。
+- **追加字段（`RemoteGatewayDevice`）**：
+  - `online: boolean`（Rust `online: bool`，`#[serde(default)]`，缺省为 `false`；表示当前是否有属于该设备的实时 WebSocket 连接在线）。
+- **新增 IPC Command**：
+  - `gateway_device_delete(deviceId?: string | null) -> number`（TS：`gatewayDeviceDelete`；传入 `deviceId` 时永久删除该单条记录并在其仍活跃时踢断 WS，传入 `null`/省略时一键清空全部已撤销的历史记录）。
+- **网关侧无破坏性增强（`braid-server`）**：`POST /api/v1/pair/exchange` 支持可选 `clientId` 并在缺省时按 `(platform, deviceName)` 复用已有设备记录、轮换 `tokenHash`、踢断旧 WS 并清理同设备遗留重复记录。
+- **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-server`、Tauri 命令桥接与前端 `lib/ipc`、`features/settings/RemoteGatewaySection` 及 i18n。均为向后兼容追加。
+
+## v1.28 · 2026-12-14 · WP-95
+
+- 为了区分用户保存的工作树目录和环境变量实际覆盖值，兼容新增只读命令 `settings_env_overrides() -> SettingsEnvOverrides`。返回 `worktreeRootOverride: string | null`，仅非空的 `BRAID_WORKTREE_DIR` 生效。Mock 默认返回 null。
+- 影响 WP-95 的协议导出、桌面命令桥、IPC 和高级设置。Settings 和数据库保持不变。
+
+## v1.29 · 2026-12-14 · WP-99 本机 MCP 与 CLI（兼容追加）
+
+为本机编排提供独立启停、轮换与接入配置，新增 `LocalMcpStatus`（enabled、running、baseUrl、cliPath），不返回凭据或哈希。
+新增 IPC `gateway_local_mcp_status()`、`gateway_local_mcp_set_enabled(enabled: bool)`、`gateway_local_mcp_rotate_token()`，均返回上述状态。
+影响 WP-99 的桌面设置、mock、协议生成物与嵌入式网关。既有移动端接口和 SQLite 结构保持不变。
+
+## v1.30 · 2026-12-14 · WP-102 项目钩子与 GitHub 协作（兼容追加）
+
+为本地任务提供受控项目脚本、工作树文件复制、PR 与 CI 反馈，在独立 project_hooks 模块追加配置、执行结果、复制报告及 GitHub 状态、日志、推送与创建 PR 类型。
+新增按 taskId 定位的 workspace_project_config、workspace_run_script（仅 setup/check，校验配置 SHA-256）、task_github_status、task_github_check_log、task_git_push 和 task_github_create_pr（写操作确认后校验 origin、分支与 HEAD）。
+影响 WP-102 的协议导出、桌面命令、IPC、mock 和 Changes 面板。复用 WP-101 预览入口，既有字段、SQLite 与依赖保持不变。
+
+## v1.31 · 2026-12-14 · WP-103 语音输入（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/voice.rs`，为桌面端输入框与新建会话页提供语音录音转文字能力，零 SQLite 迁移、零新增第三方依赖，不修改 `Settings` 或任何既有类型与命令语义。
+
+- **动机**：支持在 `Composer` 与 `NewTaskView` 通过麦克风录音（16 kHz 单声道 WAV）并经 Rust 后端双引擎（OpenAI 兼容 `/v1/audio/transcriptions` 接口或可选本机离线 `whisper-cli`）完成语音转录；API Key 仅在运行时从指定环境变量读取，绝不落盘或回显。
+- **新增 DTO（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `VoiceEngine`（`"openaiApi" | "whisperCli"`，默认 `"openaiApi"`）
+  - `VoiceConfig { enabled, engine, apiBaseUrl, apiModel, apiKeyEnv, language?, whisperCliPath?, whisperModelPath? }`（持久化于 SQLite `settings` 表独立 key `"voice_config"`）
+  - `VoiceProbeResult { ready, engine, summary, resolvedExecutable?, apiKeyEnvSet, modelExists, detail? }`
+  - `VoiceTranscribeInput { audioWavBase64, language?, prompt? }`
+  - `VoiceTranscribeResult { text, engine, durationMs, language? }`
+- **新增 IPC Commands**：
+  - `voice_config_get() -> VoiceConfig`（TS：`voiceConfigGet`）
+  - `voice_config_set(config: VoiceConfig) -> VoiceConfig`（TS：`voiceConfigSet`）
+  - `voice_probe(config?: VoiceConfig | null) -> VoiceProbeResult`（TS：`voiceProbe`）
+  - `voice_transcribe(input: VoiceTranscribeInput) -> VoiceTranscribeResult`（TS：`voiceTranscribe`）
+- **影响的工作包**：WP-103、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`、`features/{composer,settings}` 及 i18n。均为向后兼容追加。

@@ -8,8 +8,8 @@
 |---|---|---|---|
 | **v0.2.1** | 稳定性与高频体验精修（含报销仪表盘、全量 SSH 远程与 Claude Code） | WP-80 右面板溢出收拢与双语标识；WP-81 滚动落位根治与 SSH 新建目录；WP-82 用量统计与订阅报销仪表盘；WP-83 SSH 远程 Pi；WP-84 侧栏项目/无项目上下隔离；WP-85 SSH 远程 OpenCode 与自定义远程 ACP；WP-86 Claude Code（官方订阅与 DeepSeek 等网关兼容） | 已发布（2026-12-10） |
 | **v0.3.0** | 工程效率与跨 Agent 评审闭环 | 双窗分屏、会话内搜索与非 Git 审阅降级；提示词模板库与工作区规范管理；跨 Agent 评审回路；会话 Markdown 导出与 AI Commit / PR 助手 | 规划中 |
-| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷与用量周期台账（Android 优先，iOS 后续） | 冻结 `docs/contracts/remote-gateway-v1.md`；WP-87~WP-94 全部合入 `main`（含远控网关、桌面配对 UI、原生 Android 端完整体验重构与 Y700 真机联调、全 Agent 交互式问卷、用量周期台账与 Providers 高密度设置页） | 已合入 `main`（待转正发布 `v0.4.0`） |
-| **v0.5.0** | 分阶段多任务 DAG 自动编排引擎 | `Epic / OrchestrationRun` 编排模型、计划审批门禁、Worktree 自动派发与并行执行、测试门禁与跨 Agent 评审返工回路、安全合并与发版确认卡 | 规划中 |
+| **v0.4.0** | Tailscale 远程接入、原生 Android 端、全 Agent 问卷、用量周期台账与审阅全量收口 | 冻结 `docs/contracts/remote-gateway-v1.md`；WP-87~WP-97 全部合入 `main`（含远控网关与设备去重/在线/清除 v1.27、原生 Android 端完整体验重构、全 Agent 交互式问卷、用量周期台账、受控 Agent 产物预览、WCAG AA 对比度与设计系统收敛） | 已发布（2026-12-14） |
+| **v0.5.0 / v0.5.1** | 轻量 CLI/MCP 编排、高频工程体验升级与分发收口（替代重型 DAG 引擎） | Wave 1（WP-98 会话内 `Ctrl+F`、WP-99 轻量 `braid` CLI 与本地 MCP 编排服务、WP-100 Diff/文件行内评论回传、WP-101 内置轻量浏览器预览）+ Wave 2（WP-102 Worktree 自动钩子/`braid.json` 脚本与 GitHub CI/PR 失败日志一键回喂、WP-103 语音输入、WP-104 通用 ACP 预设底座 + Kimi Code / MiniMax Code 一等内置支持）+ v0.5.1 收口（Ubuntu CI、Unix 进程树回收实机修复与测试、`braid.exe` 随包分发、Kimi/MiniMax 问卷回退加固与 mock 种子、全套文档同步） | `v0.5.0` 已发布（2026-12-14）；`v0.5.1` 收口中 |
 | 独立支线 | **WP-52** macOS 适配 | macOS 窗口/标题栏/子进程回收/打包签名实机适配（待在 MacBook 环境补齐） | 暂缓 |
 
 ---
@@ -61,16 +61,20 @@
   - 审批请求一键放行或拒绝。
   - 手机端追问、新建任务与启动多 Agent 对比。
 
-### v0.5.0：分阶段多任务 DAG 自动编排引擎（Auto-Orchestrator）
-- **核心模型**：
-  - 引入 `Epic / OrchestrationRun` 与工作包 DAG（节点声明负责文件边界、前置依赖波次、指派 Provider/模型、验收命令），状态机覆盖 `Planning → AwaitingPlanApproval → Running → Reviewing → AwaitingMergeApproval → Done / Paused / Failed`。
-- **三阶段渐进落地**：
-  1. **Phase 1（计划审批与自动派发）**：主控 Agent 生成结构化开发计划（任务分解、依赖波次、文件边界）→ 弹出人工审批卡片 → 批准后 Braid 自动创建 Worktree、按波次并发拉起子会话并展示进度总览。
-  2. **Phase 2（自动验收与跨 Agent 评审返工回路）**：子会话完成后自动运行配置的测试/Lint 门禁，再自动触发跨 Agent 只读代码审查；若发现阻塞项，自动带上下文回传原会话返工（内置单任务最大返工轮次与预算熔断，超限即暂停交人工）。
-  3. **Phase 3（安全合并与发版确认）**：按波次执行 `--no-ff` 安全合并与回归检查（遇冲突立即暂停并展示冲突详情交人工处理）；发版与推送动作固定保留人工最终确认卡，桌面端与 v0.4.0 移动端均可收到审批卡片并确认放行。
+### v0.5.0：轻量 CLI/MCP 编排与高频工程体验升级（2026-12-14 修订）
+- **方向演进说明**：结合头部同类工具（`t3code`、`paseo`、`Paradev`、`Orchestrator.inc`）的收敛共识与实际使用习惯，放弃在应用内硬编码重型 DAG 编排 UI，改为**把 Braid 自身暴露为轻量 `braid` CLI 与标准本地 MCP Server**，由任意主控 Agent 直接驱动 Braid 跨 Provider 派发与监控子任务，并配套补齐 5 项高频开发闭环能力，拆分为两波次零冲突推进：
+  - **Wave 1（四路零冲突并行）**：
+    1. **WP-98（会话内 `Ctrl+F` 搜索）**：拦截会话区 `Ctrl+F` 替代 WebView2 原生查找，支持穿透虚拟列表全量搜索、自动展开折叠步骤、计数跳转与关键词高亮。
+    2. **WP-99（轻量 `braid` CLI 与本地 MCP 编排服务）**：复用 `braid-server` 新增仅限 `127.0.0.1` 的本机受控令牌与 `braid` CLI / stdio MCP Server（9 个标准编排工具），并在设置页提供一键复制 Antigravity / Claude Code / Codex 配置片段（契约 `v1.29`）。
+    3. **WP-100（Diff / 文件行内评论一键回传）**：在 `DiffViewer` / `CodeViewer` / `ChangesPanel` / `ReviewView` / `FilesPanel` 支持行内批注，经 `Composer` 上方批注托盘一键结构化回传给 Agent 返工。
+    4. **WP-101（右侧面板内置轻量浏览器预览）**：右面板新增「预览 / Preview」标签，支持安全地址栏、多设备视口预设、自动提取会话/终端中的 `localhost` 服务地址芯片与防嵌入站点一键外部打开降级。
+  - **Wave 2（三路并行，已全部合入 `main`）**：
+    5. **WP-102（Worktree 钩子、`braid.json` 脚本与 GitHub CI/PR 一键回喂，契约 `v1.30`）**：支持 `braid.json` 配置 `worktree.copyFiles`（如 `.env`）、受控 `setup` / `dev`（联动 WP-101 `previewUrl`）/ `check` 动作脚本；复用本机 `git` + `gh` 展示 PR/CI 状态并一键将失败日志或评审意见发给 Agent 修复，保留 Commit / Push / 建 PR 人工确认卡。
+    6. **WP-103（语音输入 Voice Input，契约 `v1.31`）**：在 `Composer` 与 `NewTaskView` 增加麦克风录音、实时波形与 16 kHz WAV 编码，采用「OpenAI 兼容 `/v1/audio/transcriptions` 接口（环境变量取密钥，不落盘明文）+ 可选本机离线 `whisper-cli`」双引擎，零重型 C++ 构建依赖、不增大安装包体积。
+    7. **WP-104（通用 ACP 预设底座与 Kimi Code / MiniMax Code 一等支持，零契约变更）**：升级 `braid-acp` 通用层走现代 `configOptions`（模型/模式/思考强度）与 Windows `.cmd` shim 安全解包，抽象数据驱动 `PresetAcpFlavor` 注册 `kimi`（`kimi acp`）与 `minimax`（`mcode acp`）为一等内置 Provider（配合 WP-93 未安装默认折叠），并在自定义 ACP 弹窗提供一键模板（含社区 ZCode/GLM 桥接入口）。
 - **不可突破的安全护栏**：
-  - 计划确认门禁、破坏性命令审批以及推送/发版最终确认默认始终由人工把关。
-  - 保持现有规则：Braid 不存储、不读取任何外部 Agent 凭据文件。
+  - 本机 MCP 令牌严格仅限回环来源且永不落盘至诊断导出/日志；所有子任务仍遵守既有审批策略与路径沙箱。
+  - 推送、发版与建 PR 默认始终由人工显式确认；不存储、不读取任何外部 Agent 凭据文件。
 
 ---
 

@@ -7,7 +7,14 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button, Popover, Tooltip, toast } from "../../components/ui";
 import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
@@ -41,8 +48,11 @@ export function BranchPicker({
   const [search, setSearch] = useState("");
   const [newBranch, setNewBranch] = useState("");
   const [error, setError] = useState("");
+  const [highlightIndex, setHighlightIndex] = useState(0);
+  const listboxId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const createInputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const latestWorkspaceIdRef = useRef(workspace.id);
   latestWorkspaceIdRef.current = workspace.id;
 
@@ -98,6 +108,86 @@ export function BranchPicker({
     const q = search.trim().toLowerCase();
     return !q || branch.toLowerCase().includes(q);
   });
+  const activeBranchName = worktree
+    ? (baseBranch ?? currentBranch)
+    : currentBranch;
+  const safeHighlightIndex =
+    filteredBranches.length === 0
+      ? -1
+      : Math.min(Math.max(highlightIndex, 0), filteredBranches.length - 1);
+  const activeOptionId =
+    safeHighlightIndex >= 0
+      ? `${listboxId}-opt-${safeHighlightIndex}`
+      : undefined;
+
+  useEffect(() => {
+    if (!open || mode !== "list") return;
+    if (search.trim()) {
+      setHighlightIndex(0);
+      return;
+    }
+    const branches = branchList?.branches ?? [];
+    const target = worktree
+      ? (baseBranch ?? branchList?.current)
+      : branchList?.current;
+    const found = target ? branches.indexOf(target) : -1;
+    setHighlightIndex(Math.max(found, 0));
+  }, [open, mode, search, branchList, worktree, baseBranch]);
+
+  useEffect(() => {
+    if (!open || mode !== "list" || safeHighlightIndex < 0) return;
+    const branch = filteredBranches[safeHighlightIndex];
+    if (!branch) return;
+    optionRefs.current.get(branch)?.scrollIntoView?.({ block: "nearest" });
+  }, [open, mode, safeHighlightIndex, filteredBranches]);
+
+  function handleListKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      if (filteredBranches.length > 0) {
+        setHighlightIndex((current) => {
+          const base =
+            current < 0 || current >= filteredBranches.length ? -1 : current;
+          return (base + 1) % filteredBranches.length;
+        });
+      }
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      if (filteredBranches.length > 0) {
+        setHighlightIndex((current) => {
+          const base =
+            current < 0 || current >= filteredBranches.length ? 0 : current;
+          return (base - 1 + filteredBranches.length) % filteredBranches.length;
+        });
+      }
+      return;
+    }
+    if (event.key === "Home" && filteredBranches.length > 0) {
+      event.preventDefault();
+      setHighlightIndex(0);
+      return;
+    }
+    if (event.key === "End" && filteredBranches.length > 0) {
+      event.preventDefault();
+      setHighlightIndex(filteredBranches.length - 1);
+      return;
+    }
+    if (event.key === "Enter" && safeHighlightIndex >= 0) {
+      const target = filteredBranches[safeHighlightIndex];
+      if (target) {
+        event.preventDefault();
+        void handleSelectBranch(target);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+    }
+  }
 
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen);
@@ -196,6 +286,9 @@ export function BranchPicker({
             type="button"
             className="prompt-ghost-trigger prompt-branch-trigger"
             data-worktree-base={worktree ? "true" : undefined}
+            aria-expanded={open}
+            aria-haspopup="listbox"
+            aria-controls={open && mode === "list" ? listboxId : undefined}
             aria-label={
               worktree
                 ? t("composer.branch.ariaWorktree", { branch: displayLabel })
@@ -255,8 +348,15 @@ export function BranchPicker({
                 aria-label={t("composer.branch.searchPlaceholder", {
                   name: workspace.name,
                 })}
+                aria-autocomplete="list"
+                aria-controls={listboxId}
+                aria-activedescendant={activeOptionId}
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setHighlightIndex(0);
+                }}
+                onKeyDown={handleListKeyDown}
                 disabled={submitting}
               />
               {(loading || submitting) && (
@@ -275,24 +375,32 @@ export function BranchPicker({
             </div>
 
             <div
+              id={listboxId}
               className="branch-picker-list"
               role="listbox"
               aria-label={t("composer.branch.localBranchesAria")}
+              onKeyDown={handleListKeyDown}
             >
               {filteredBranches.length > 0 ? (
-                filteredBranches.map((branch) => {
-                  const isActive = worktree
-                    ? branch === (baseBranch ?? currentBranch)
-                    : branch === currentBranch;
+                filteredBranches.map((branch, index) => {
+                  const isActive = branch === activeBranchName;
+                  const isHighlighted = index === safeHighlightIndex;
                   return (
                     <button
                       key={branch}
+                      id={`${listboxId}-opt-${index}`}
+                      ref={(node) => {
+                        if (node) optionRefs.current.set(branch, node);
+                        else optionRefs.current.delete(branch);
+                      }}
                       type="button"
                       role="option"
                       aria-selected={isActive}
                       className="branch-picker-option"
                       data-active={isActive || undefined}
+                      data-highlighted={isHighlighted || undefined}
                       disabled={submitting}
+                      onMouseEnter={() => setHighlightIndex(index)}
                       onClick={() => void handleSelectBranch(branch)}
                     >
                       <GitBranch

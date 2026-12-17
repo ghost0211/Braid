@@ -7,6 +7,14 @@ import type {
   TaskStatus,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
+import {
+  DRAWER_MEDIA_QUERY,
+  isNarrowViewport,
+  isWideView,
+  NARROW_SIDEBAR_BREAKPOINT,
+  RAIL_MEDIA_QUERY,
+  WIDE_VIEW_SIDEBAR_COLLAPSE_BREAKPOINT,
+} from "../app/breakpoints";
 import { toast } from "../components/ui";
 import { t } from "../i18n";
 import { loadLayoutPrefs, saveLayoutPrefs } from "./layout-prefs";
@@ -54,9 +62,14 @@ export type RightTab =
   | "artifacts"
   | "plan"
   | "files"
+  | "preview"
   | "terminal"
   | "info";
-export type RightPanelPayload = { path?: string; turnId?: string };
+export type RightPanelPayload = {
+  path?: string;
+  turnId?: string;
+  url?: string;
+};
 export type SettingsSection =
   | "general"
   | "appearance"
@@ -196,6 +209,8 @@ function pruneNavEntries(
   };
 }
 
+export type ApprovalInboxAnchor = "rail" | "titlebar";
+
 interface UiState {
   view: View;
   selectedTaskId: string | null;
@@ -210,6 +225,10 @@ interface UiState {
   canGoForward: boolean;
   sidebarCollapsed: boolean;
   sidebarMobileOpen: boolean;
+  /** Temporary manual expand override while on a wide view (usage/board/compare) below the wide-view breakpoint. */
+  wideViewSidebarExpanded: boolean;
+  /** Anchor controlling whether the ApprovalInbox popover opens from the left icon rail or top-right titlebar pill. */
+  approvalInboxAnchor: ApprovalInboxAnchor;
   sidebarFilters: SidebarFilters;
   collapsedGroups: string[];
   rightPanelOpen: boolean;
@@ -245,14 +264,39 @@ interface UiState {
   openRightPanel: (tab: RightTab, payload?: RightPanelPayload) => void;
   toggleSidebar: () => void;
   toggleRightPanel: () => void;
+  setApprovalInboxAnchor: (anchor: ApprovalInboxAnchor) => void;
   setSidebarFilters: (patch: Partial<SidebarFilters>) => void;
   toggleGroup: (id: string) => void;
   reloadLayoutPrefs: () => void;
   setPaletteOpen: (open: boolean) => void;
 }
 
-export const railMediaQuery = "(width < 860px)";
-export const drawerMediaQuery = "(width < 1200px)";
+export const railMediaQuery = RAIL_MEDIA_QUERY;
+export const drawerMediaQuery = DRAWER_MEDIA_QUERY;
+
+/** Returns whether a wide view should auto-collapse the desktop sidebar at the given viewport width. */
+export function isSidebarAutoCollapsedForView(
+  view: View,
+  viewportWidth: number,
+): boolean {
+  return (
+    isWideView(view) &&
+    viewportWidth >= NARROW_SIDEBAR_BREAKPOINT &&
+    viewportWidth < WIDE_VIEW_SIDEBAR_COLLAPSE_BREAKPOINT
+  );
+}
+
+/** Computes effective desktop sidebar visibility while keeping chat sidebar preferences intact across wide views. */
+export function isDesktopSidebarVisible(
+  state: Pick<UiState, "view" | "sidebarCollapsed" | "wideViewSidebarExpanded">,
+  viewportWidth: number,
+): boolean {
+  if (viewportWidth < NARROW_SIDEBAR_BREAKPOINT) return false;
+  if (isSidebarAutoCollapsedForView(state.view, viewportWidth)) {
+    return state.wideViewSidebarExpanded;
+  }
+  return !state.sidebarCollapsed;
+}
 
 /** Navigation and shell state shared by all feature packages. */
 export const useUiStore = create<UiState>((set, get) => {
@@ -293,6 +337,8 @@ export const useUiStore = create<UiState>((set, get) => {
       pendingScrollTarget: null,
       newTaskWorkspaceId: target.newTaskWorkspaceId,
       sidebarMobileOpen: false,
+      wideViewSidebarExpanded:
+        current.view === target.view ? current.wideViewSidebarExpanded : false,
       rightPanelPayload:
         current.selectedTaskId === target.selectedTaskId
           ? current.rightPanelPayload
@@ -320,6 +366,8 @@ export const useUiStore = create<UiState>((set, get) => {
     canGoForward: false,
     sidebarCollapsed: initialLayout.sidebarCollapsed,
     sidebarMobileOpen: false,
+    wideViewSidebarExpanded: false,
+    approvalInboxAnchor: "rail",
     sidebarFilters: {
       query: "",
       provider: null,
@@ -346,6 +394,7 @@ export const useUiStore = create<UiState>((set, get) => {
         pendingScrollTarget: null,
         view: "main",
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded: false,
         rightPanelPayload:
           state.selectedTaskId === id ? state.rightPanelPayload : undefined,
         recentTaskIds: [
@@ -381,6 +430,8 @@ export const useUiStore = create<UiState>((set, get) => {
         return {
           view,
           sidebarMobileOpen: false,
+          wideViewSidebarExpanded:
+            state.view === view ? state.wideViewSidebarExpanded : false,
           newTaskWorkspaceId: nextWorkspaceId,
           ...pushNavSnapshot(state, {
             view,
@@ -395,6 +446,7 @@ export const useUiStore = create<UiState>((set, get) => {
         settingsCategory: category,
         settingsOpenNonce: state.settingsOpenNonce + 1,
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded: false,
         ...pushNavSnapshot(state, {
           view: "settings",
           selectedTaskId: state.selectedTaskId,
@@ -406,6 +458,7 @@ export const useUiStore = create<UiState>((set, get) => {
         view: "newTask",
         newTaskWorkspaceId: workspaceId,
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded: false,
         ...pushNavSnapshot(state, {
           view: "newTask",
           selectedTaskId: state.selectedTaskId,
@@ -420,6 +473,8 @@ export const useUiStore = create<UiState>((set, get) => {
             ? comparisonId
             : state.selectedComparisonId,
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded:
+          state.view === "compare" ? state.wideViewSidebarExpanded : false,
         ...pushNavSnapshot(state, {
           view: "compare",
           selectedTaskId: state.selectedTaskId,
@@ -432,6 +487,8 @@ export const useUiStore = create<UiState>((set, get) => {
         selectedComparisonId: null,
         compareDraftPrefill: prefill,
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded:
+          state.view === "compare" ? state.wideViewSidebarExpanded : false,
         ...pushNavSnapshot(state, {
           view: "compare",
           selectedTaskId: state.selectedTaskId,
@@ -446,6 +503,7 @@ export const useUiStore = create<UiState>((set, get) => {
         view: "schedules",
         selectedScheduleId: scheduleId,
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded: false,
         ...pushNavSnapshot(state, {
           view: "schedules",
           selectedTaskId: state.selectedTaskId,
@@ -456,6 +514,8 @@ export const useUiStore = create<UiState>((set, get) => {
       set((state) => ({
         view: "usage",
         sidebarMobileOpen: false,
+        wideViewSidebarExpanded:
+          state.view === "usage" ? state.wideViewSidebarExpanded : false,
         ...pushNavSnapshot(state, {
           view: "usage",
           selectedTaskId: state.selectedTaskId,
@@ -518,8 +578,15 @@ export const useUiStore = create<UiState>((set, get) => {
       }),
     toggleSidebar: () =>
       set((state) => {
-        if (window.matchMedia?.(railMediaQuery).matches) {
+        if (isNarrowViewport()) {
           return { sidebarMobileOpen: !state.sidebarMobileOpen };
+        }
+        const width =
+          typeof window === "undefined"
+            ? WIDE_VIEW_SIDEBAR_COLLAPSE_BREAKPOINT
+            : window.innerWidth;
+        if (isSidebarAutoCollapsedForView(state.view, width)) {
+          return { wideViewSidebarExpanded: !state.wideViewSidebarExpanded };
         }
         const sidebarCollapsed = !state.sidebarCollapsed;
         saveLayoutPrefs({ sidebarCollapsed });
@@ -527,6 +594,8 @@ export const useUiStore = create<UiState>((set, get) => {
       }),
     toggleRightPanel: () =>
       set((state) => ({ rightPanelOpen: !state.rightPanelOpen })),
+    setApprovalInboxAnchor: (approvalInboxAnchor) =>
+      set({ approvalInboxAnchor }),
     setSidebarFilters: (patch) =>
       set((state) => ({
         sidebarFilters: { ...state.sidebarFilters, ...patch },

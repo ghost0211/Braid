@@ -28,6 +28,7 @@ import { useUiStore } from "../../stores/ui";
 import { ModelEffortPicker } from "../composer/ModelEffortPicker";
 import { useProviderModels } from "../composer/options";
 import { CommandPalette } from "../palette/CommandPalette";
+import { getLinkOpenMode, resetPreviewMemory } from "../preview/url";
 import {
   resetUpdaterAdapter,
   setUpdaterAdapter,
@@ -39,6 +40,7 @@ let unbindAppearance: (() => void) | undefined;
 
 beforeEach(async () => {
   localStorage.clear();
+  resetPreviewMemory(true);
   HTMLElement.prototype.scrollIntoView = vi.fn();
   useProviderConfigsStore.getState().resetAll();
   useProvidersStore.getState().clearModelsCache();
@@ -91,6 +93,7 @@ afterEach(() => {
   unbindAppearance?.();
   unbindAppearance = undefined;
   cleanup();
+  resetPreviewMemory(true);
   localStorage.clear();
   resetUpdaterAdapter();
   useUpdaterStore.getState().reset();
@@ -585,6 +588,9 @@ test("SettingsNav filters categories by keyword, jumps on Enter, and clears clea
   expect(useUiStore.getState().settingsCategory).toBe("appearance");
   expect(screen.getByRole("heading", { name: "外观" })).toBeTruthy();
 
+  expect(
+    document.querySelector('[data-setting="theme"].settings-search-hit'),
+  ).toBeTruthy();
   // Keyword matching SSH remote hosts under Providers.
   fireEvent.change(search, { target: { value: "SSH" } });
   const providersBtn = within(nav).getByRole("button", { name: /Providers/ });
@@ -593,6 +599,9 @@ test("SettingsNav filters categories by keyword, jumps on Enter, and clears clea
   expect(useUiStore.getState().settingsCategory).toBe("providers");
   expect(screen.getByRole("heading", { name: "Providers" })).toBeTruthy();
 
+  expect(
+    document.querySelector('[data-setting="sshHosts"].settings-search-hit'),
+  ).toBeTruthy();
   // Keyword "代理" matches Providers env/proxy config; "日志" matches Advanced.
   fireEvent.change(search, { target: { value: "代理" } });
   expect(within(nav).getByRole("button", { name: /Providers/ })).toBeTruthy();
@@ -2013,10 +2022,10 @@ test("WP-85: SSH host tab exposes all four built-in agents including OpenCode wi
 }, 15_000);
 
 test("WP-93: hides undetected built-in agents by default, graduates custom executable overrides, and preserves disabled installed agents", async () => {
-  // Inject two undetected local built-in agents (one enabled, one disabled) without custom paths.
+  // Replace seeded undetected built-ins with two deterministic fixtures (one enabled, one disabled).
   useProvidersStore.setState(({ providers }) => ({
     providers: [
-      ...providers,
+      ...providers.filter((p) => p.id !== "kimi" && p.id !== "minimax"),
       {
         id: "opencode",
         displayName: "OpenCode",
@@ -2102,6 +2111,64 @@ test("WP-93: hides undetected built-in agents by default, graduates custom execu
   const probeSpy = vi.spyOn(api, "providerProbe");
   fireEvent.click(screen.getByRole("button", { name: "全部重新检测" }));
   await waitFor(() => expect(probeSpy).toHaveBeenCalledWith("pi"));
+});
+
+test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose official install/login guidance", async () => {
+  // Seeded mock starts with both Kimi Code and MiniMax Code undetected; mark MiniMax
+  // as detected-but-not-logged-in to verify both folded and login-guidance states.
+  useProvidersStore.setState(({ providers }) => ({
+    providers: providers.map((provider) =>
+      provider.id === "minimax"
+        ? {
+            ...provider,
+            status: "notLoggedIn",
+            version: "1.0.0",
+            executable: "mcode",
+            capabilities: {
+              ...provider.capabilities,
+              loadSession: true,
+              setModel: true,
+              setMode: true,
+              slashCommands: true,
+            },
+          }
+        : provider,
+    ),
+  }));
+  renderSettings("providers");
+  const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+
+  // Detected-but-not-logged-in MiniMax Code is visible with the official login command.
+  fireEvent.click(within(agentRail).getByRole("tab", { name: /MiniMax Code/ }));
+  const minimaxCard = await screen.findByLabelText("MiniMax Code 配置卡片");
+  expect(
+    within(minimaxCard).getByText("mcode login", { selector: "code" }),
+  ).toBeTruthy();
+  expect(
+    within(minimaxCard).getByRole("button", {
+      name: "复制 MiniMax Code 登录命令",
+    }),
+  ).toBeTruthy();
+
+  // Undetected Kimi Code stays hidden behind the WP-93 collapsed micro-entry.
+  expect(
+    within(agentRail).queryByRole("tab", { name: /Kimi Code/ }),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "其他内置 Agent (1)" }));
+  fireEvent.click(within(agentRail).getByRole("tab", { name: /Kimi Code/ }));
+  const kimiCard = await screen.findByLabelText("Kimi Code 配置卡片");
+  expect(within(kimiCard).getByText(/@moonshot-ai\/kimi-code/)).toBeTruthy();
+
+  // A configured executable graduates Kimi Code into the primary rail.
+  fireEvent.change(within(kimiCard).getByLabelText("自定义可执行路径"), {
+    target: { value: "C:\\tools\\kimi.cmd" },
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /其他内置 Agent/ })).toBeNull(),
+  );
+  expect(
+    within(agentRail).getByRole("tab", { name: /Kimi Code/ }),
+  ).toBeTruthy();
 });
 
 test("WP-93: top env tabs, keyboard nav, per-env agent selection memory, and custom ACP env binding with orphan fallback", async () => {
@@ -2241,4 +2308,65 @@ test("WP-93: empty detected environment shows clean guidance and one-click acces
   expect(
     await screen.findByLabelText("Antigravity (agy) 配置卡片"),
   ).toBeTruthy();
+});
+
+test("environment worktree override is displayed without saving it", async () => {
+  vi.spyOn(api, "settingsEnvOverrides").mockResolvedValue({
+    worktreeRootOverride: "D:/团队 工作树",
+  });
+  renderSettings("advanced");
+  await screen.findByText(/已被环境变量 BRAID_WORKTREE_DIR 覆盖/);
+  const field = screen.getByDisplayValue<HTMLInputElement>("D:/团队 工作树");
+  expect(field.readOnly).toBe(true);
+  expect(useSettingsStore.getState().settings.worktreeRoot).toBeNull();
+});
+
+test("editor saves only the latest draft on blur", async () => {
+  renderSettings("general");
+  const field = screen.getByLabelText("外部编辑器命令");
+  const write = vi.spyOn(api, "settingsSet");
+  for (const value of ["e", "ed", "edit"])
+    fireEvent.change(field, { target: { value } });
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0][0].externalEditor).toBe("edit");
+});
+
+test("retention only saves a completed day count", async () => {
+  renderSettings("advanced");
+  const field = screen.getByLabelText("原始协议日志保留天数");
+  const write = vi.spyOn(api, "settingsSet");
+  for (const value of ["3", "36", "365", "3650"])
+    fireEvent.change(field, { target: { value } });
+  expect(write).not.toHaveBeenCalled();
+  fireEvent.blur(field);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0][0].rawLogRetentionDays).toBe(3650);
+});
+
+test("general settings link open mode selector persists and is searchable in SettingsNav", async () => {
+  renderSettings("general", { withNav: true });
+
+  const search = screen.getByRole("searchbox", { name: "搜索设置" });
+  fireEvent.change(search, { target: { value: "内置浏览器" } });
+  expect(
+    await screen.findByRole("button", { name: /网页链接打开方式/ }),
+  ).toBeTruthy();
+
+  const trigger = screen.getByRole("combobox", { name: "网页链接打开方式" });
+  expect(trigger.textContent).toContain("仅本地地址用内置预览（默认）");
+  expect(getLinkOpenMode()).toBe("localPreview");
+
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(
+    await screen.findByRole("option", { name: "总是使用系统默认浏览器" }),
+  );
+  expect(getLinkOpenMode()).toBe("system");
+
+  fireEvent.keyDown(trigger, { key: "Enter" });
+  fireEvent.click(
+    await screen.findByRole("option", { name: "总是使用内置预览" }),
+  );
+  expect(getLinkOpenMode()).toBe("alwaysPreview");
 });

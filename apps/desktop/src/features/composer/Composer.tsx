@@ -30,13 +30,18 @@ import {
   type QueuedPrompt,
   useQueueStore,
 } from "../../stores/queue";
+import {
+  EMPTY_REVIEW_COMMENTS,
+  formatReviewCommentsForPrompt,
+  useReviewCommentsStore,
+} from "../../stores/review-comments";
 import { useTasksStore } from "../../stores/tasks";
 import {
   useAvailableCommands,
   usePendingQuestions,
   useTranscriptItems,
 } from "../../stores/transcript";
-import { useSelectedTask } from "../../stores/ui";
+import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { userMessageText } from "../conversation/turn-timeline";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
@@ -50,6 +55,12 @@ import {
 } from "./options";
 import { PromptEditor } from "./PromptEditor";
 import { emptyDraft, type PromptDraft, promptError } from "./prompt";
+import { ReviewCommentsTray } from "./ReviewCommentsTray";
+import {
+  VoiceInputButton,
+  type VoiceSelectionSnapshot,
+} from "./VoiceInputButton";
+import { insertTranscribedText } from "./voice-recorder";
 
 interface QueueEditorProps {
   item: QueuedPrompt;
@@ -128,6 +139,7 @@ function TaskComposer({ task }: { task: Task }) {
   const commandsPending = liveCommands.length === 0 && fallbackCommandsPending;
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const [error, setError] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [changingModel, setChangingModel] = useState(false);
   const [changingPolicy, setChangingPolicy] = useState(false);
   const [pendingEffort, setPendingEffort] = useState<{
@@ -248,18 +260,64 @@ function TaskComposer({ task }: { task: Task }) {
       .getState()
       .tasks.find(({ id }) => id === task.id);
     if (store.direct[task.id]) return;
+
+    const pendingComments =
+      useReviewCommentsStore.getState().byTask[task.id] ??
+      EMPTY_REVIEW_COMMENTS;
+    const sentCommentIds = pendingComments.map((item) => item.id);
+    const commentsBlock = formatReviewCommentsForPrompt(pendingComments);
+    const mergedText = [next.text.trim(), commentsBlock]
+      .filter(Boolean)
+      .join("\n\n");
+    const effectiveDraft: PromptDraft = commentsBlock
+      ? { ...next, text: mergedText }
+      : next;
+
     setError("");
     try {
       const accepted =
         latest && canPrompt(latest.status) && !store.queues[task.id]
-          ? await store.sendDirect(task.id, next)
-          : store.enqueue(task.id, next);
-      if (accepted) useDraftsStore.getState().clear(task.id, next);
+          ? await store.sendDirect(task.id, effectiveDraft)
+          : store.enqueue(task.id, effectiveDraft);
+      if (accepted) {
+        useDraftsStore.getState().clear(task.id, next);
+        if (sentCommentIds.length > 0) {
+          useReviewCommentsStore
+            .getState()
+            .removeComments(task.id, sentCommentIds);
+        }
+      }
     } catch (failure) {
       setError(
         t("composer.task.sendMessageFailed", { error: promptError(failure) }),
       );
     }
+  }
+
+  function handleVoiceTranscript(
+    text: string,
+    selection: VoiceSelectionSnapshot,
+  ) {
+    let nextCaret = 0;
+    useDraftsStore.getState().update(task.id, (current) => {
+      const merged = insertTranscribedText(
+        current.text,
+        text,
+        selection.start,
+        selection.end,
+      );
+      nextCaret = merged.caret;
+      return { ...current, text: merged.text };
+    });
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return;
+      inputEl.setSelectionRange(nextCaret, nextCaret);
+    });
   }
 
   const policyLabel = approvalLabels[task.approvalPolicy];
@@ -342,7 +400,9 @@ function TaskComposer({ task }: { task: Task }) {
         </section>
       )}
       {task.status === "disconnected" && (
-        <div className="prompt-note">{t("composer.task.hibernated")}</div>
+        <div className="prompt-note" role="status">
+          {t("composer.task.hibernated")}
+        </div>
       )}
       {hasPendingPromptQuestion && (
         <div
@@ -385,6 +445,31 @@ function TaskComposer({ task }: { task: Task }) {
           {error || t("composer.task.modelsLoadFailed")}
         </div>
       )}
+      {voiceError && (
+        <div className="voice-error-banner" role="status">
+          <span className="voice-error-banner-text">{voiceError}</span>
+          <Button
+            type="button"
+            variant="ghost"
+            className="voice-error-banner-action"
+            onClick={() => useUiStore.getState().openSettings("general")}
+          >
+            {t("voice.openSettings")}
+          </Button>
+          <IconButton
+            label={t("voice.dismissError")}
+            onClick={() => setVoiceError(null)}
+          >
+            <X size={13} aria-hidden="true" />
+          </IconButton>
+        </div>
+      )}
+      <ReviewCommentsTray
+        taskId={task.id}
+        disabled={!editable || changingModel || changingPolicy || sendingDirect}
+        sending={sendingDirect}
+        onSendComments={() => void submit(draft)}
+      />
       <PromptEditor
         label={t("composer.task.inputLabel")}
         placeholder={
@@ -500,6 +585,11 @@ function TaskComposer({ task }: { task: Task }) {
               onSelectEffort={(nextEffort) =>
                 void handleSelectEffort(nextEffort)
               }
+            />
+            <VoiceInputButton
+              disabled={!editable || sendingDirect}
+              onTranscript={handleVoiceTranscript}
+              onVoiceError={setVoiceError}
             />
           </>
         }

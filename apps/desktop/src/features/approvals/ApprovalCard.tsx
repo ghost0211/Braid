@@ -18,14 +18,14 @@ import {
   useState,
 } from "react";
 import { Button, Kbd, ProviderDot } from "../../components/ui";
-import { useT } from "../../i18n";
+import { useI18n, useT } from "../../i18n";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
 import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { type ApprovalDiffInfo, parseApprovalDetail } from "./detail";
 import {
-  fallbackOptionLabel,
   formatResolutionLabel,
+  localizeOptionLabel,
   matchApprovalShortcutEvent,
   shortcutHintsForOptions,
 } from "./shortcuts";
@@ -108,7 +108,7 @@ export function ApprovalCard({
   options,
   resolution,
 }: ApprovalCardProps) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const cardRef = useRef<HTMLElement>(null);
   const autoFocusedTokenRef = useRef<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
@@ -128,9 +128,25 @@ export function ApprovalCard({
     if (!itemId) return undefined;
     const taskState = state.tasks[taskId];
     if (!taskState) return undefined;
+    const permIndex = taskState.index[`permission:${requestId}`];
+    const permTurnId =
+      permIndex === undefined
+        ? null
+        : (taskState.items[permIndex]?.turnId ?? null);
+    if (permTurnId) {
+      const scopedIndex = taskState.index[`tool:${permTurnId}:${itemId}`];
+      const scoped =
+        scopedIndex === undefined ? undefined : taskState.items[scopedIndex];
+      if (scoped?.kind === "tool") return scoped;
+    }
     const index = taskState.index[`tool:${itemId}`];
     const candidate = index === undefined ? undefined : taskState.items[index];
-    return candidate?.kind === "tool" ? candidate : undefined;
+    if (candidate?.kind === "tool") return candidate;
+    for (let i = taskState.items.length - 1; i >= 0; i -= 1) {
+      const item = taskState.items[i];
+      if (item.kind === "tool" && item.itemId === itemId) return item;
+    }
+    return undefined;
   });
 
   const earliestTranscriptRequestId = useTranscriptStore(
@@ -317,7 +333,7 @@ export function ApprovalCard({
           const shortcut = shortcutHints.get(option.id);
           const isPrimary = option.kind === "allowOnce";
           const isPendingThis = submittingOptionId === option.id;
-          const label = option.label.trim() || fallbackOptionLabel(option.kind);
+          const label = localizeOptionLabel(option, locale);
           return (
             <Button
               key={option.id}

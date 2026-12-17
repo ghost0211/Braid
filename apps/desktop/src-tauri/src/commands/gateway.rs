@@ -2,11 +2,34 @@ use std::sync::Arc;
 
 use braid_core::error::Result;
 use braid_protocol::{
-    RemoteGatewayConfig, RemoteGatewayDevice, RemoteGatewayPairingTicket, RemoteGatewayStatus,
+    LocalMcpStatus, RemoteGatewayConfig, RemoteGatewayDevice, RemoteGatewayPairingTicket,
+    RemoteGatewayStatus,
 };
 use tauri::State;
 
 use crate::state::AppState;
+
+#[tauri::command]
+pub(super) async fn gateway_local_mcp_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<LocalMcpStatus> {
+    state.local_mcp_status()
+}
+
+#[tauri::command]
+pub(super) async fn gateway_local_mcp_set_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<LocalMcpStatus> {
+    state.local_mcp_set_enabled(enabled).await
+}
+
+#[tauri::command]
+pub(super) async fn gateway_local_mcp_rotate_token(
+    state: State<'_, Arc<AppState>>,
+) -> Result<LocalMcpStatus> {
+    state.local_mcp_rotate_token().await
+}
 
 #[tauri::command]
 pub(super) async fn gateway_status(state: State<'_, Arc<AppState>>) -> Result<RemoteGatewayStatus> {
@@ -52,4 +75,12 @@ pub(super) async fn gateway_device_revoke(
     device_id: Option<String>,
 ) -> Result<u32> {
     state.gateway_device_revoke(device_id)
+}
+
+#[tauri::command]
+pub(super) async fn gateway_device_delete(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<u32> {
+    state.gateway_device_delete(device_id)
 }

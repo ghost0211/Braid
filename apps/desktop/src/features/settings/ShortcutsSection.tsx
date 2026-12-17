@@ -186,7 +186,17 @@ export function ShortcutsSection() {
       ) : (
         <div className="shortcuts-groups">
           {grouped.map(({ group, label, items }) => (
-            <div key={group} className="settings-group">
+            <div
+              key={group}
+              data-setting={
+                group === "navigation"
+                  ? "navShortcuts"
+                  : group === "session"
+                    ? "sessionShortcuts"
+                    : undefined
+              }
+              className="settings-group"
+            >
               <div className="shortcuts-group-heading">{label}</div>
               <div className="shortcuts-list">
                 {items.map((item) => {

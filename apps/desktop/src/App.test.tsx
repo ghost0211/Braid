@@ -11,23 +11,31 @@ import { StrictMode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { addWorkspace } from "./app/actions";
+import { resetPreviewMemory } from "./features/preview";
 import { useUpdaterStore } from "./features/updater";
 import { api } from "./lib/ipc";
+import { useApprovalsStore } from "./stores/approvals";
+import { useQuestionsStore } from "./stores/questions";
 import { useSettingsStore } from "./stores/settings";
 import { useUiStore } from "./stores/ui";
 import { useWorkspacesStore } from "./stores/workspaces";
 
 afterEach(() => {
   useUpdaterStore.getState().closeAbout();
+  useApprovalsStore.getState().reset();
+  useQuestionsStore.getState().reset();
   useUiStore.setState({
     view: "main",
     paletteOpen: false,
     sidebarCollapsed: false,
     sidebarMobileOpen: false,
+    wideViewSidebarExpanded: false,
+    approvalInboxAnchor: "rail",
     settingsCategory: "general",
   });
   useUiStore.getState().resetNavigationHistory();
   cleanup();
+  resetPreviewMemory(true);
   localStorage.clear();
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
@@ -60,14 +68,30 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
     name: "运行数据库迁移预检脚本",
   });
   // WP-36: 右面板默认收起，避免空闲态占屏。
-  expect(screen.queryByRole("tab", { name: "Changes" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "变更" })).toBeNull();
   expect(useUiStore.getState().rightPanelOpen).toBe(false);
 
   act(() => useUiStore.getState().toggleRightPanel());
   expect(
-    screen.getByRole("tab", { name: "Changes" }).getAttribute("aria-selected"),
+    screen.getByRole("tab", { name: "变更" }).getAttribute("aria-selected"),
   ).toBe("true");
-  expect(screen.getByRole("tab", { name: "Terminal" })).not.toBeNull();
+  expect(screen.getByRole("tab", { name: "预览" })).not.toBeNull();
+  expect(screen.getByRole("tab", { name: "终端" })).not.toBeNull();
+
+  act(() =>
+    useUiStore
+      .getState()
+      .openRightPanel("preview", { url: "http://localhost:5173" }),
+  );
+  await waitFor(
+    () =>
+      expect(
+        screen
+          .getByTitle("网页预览：http://localhost:5173/")
+          .getAttribute("src"),
+      ).toBe("http://localhost:5173/"),
+    { timeout: 5000 },
+  );
 
   act(() =>
     useUiStore
@@ -116,7 +140,16 @@ test("starts the mock shell and routes tasks, palette commands and right tabs", 
       name: /tests\/login\.spec\.ts/,
     }),
   );
-  await waitFor(() => expect(pinned.getAttribute("aria-current")).toBe("true"));
+  await waitFor(() => {
+    const restoredSidebar = screen.getByRole("complementary", {
+      name: "任务侧栏",
+    });
+    expect(
+      within(restoredSidebar)
+        .getByRole("button", { name: "登录流程补充 OTP 校验" })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+  });
   fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true });
   await waitFor(() => expect(main.dataset.view).toBe("board"));
 
@@ -358,3 +391,168 @@ test("adds a browser workspace from a Windows path with spaces and Chinese chara
     prompt.mockRestore();
   }
 });
+
+test("WP-96: connects questions store in AppShell, uses dual inbox anchors, removes redundant sidebar bell & schedule button, and auto-collapses sidebar on wide views", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  const originalWidth = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    writable: true,
+    value: 1200,
+  });
+
+  try {
+    render(<App />);
+
+    const sidebar = screen.getByRole("complementary", { name: "任务侧栏" });
+    // Redundant sidebar bell and colliding "新建任务" button are gone.
+    expect(
+      within(sidebar).queryByRole("button", { name: /通知与审批/ }),
+    ).toBeNull();
+    expect(
+      within(sidebar).queryByRole("button", { name: "新建任务" }),
+    ).toBeNull();
+    expect(
+      within(sidebar).getByRole("button", { name: "新聊天" }),
+    ).toBeTruthy();
+
+    // B1: useQuestionsStore.connect() is mounted by AppShell so blockingRpc questions
+    // appear in ApprovalInbox and are counted in both rail and titlebar badges.
+    const rail = within(screen.getByRole("navigation", { name: "主导航" }));
+    await waitFor(() => {
+      const railInboxBtn = rail.getByRole("button", { name: /审批收件箱/ });
+      expect(Number(railInboxBtn.dataset.count)).toBeGreaterThanOrEqual(1);
+    });
+
+    const initialCount = Number(
+      rail.getByRole("button", { name: /审批收件箱/ }).dataset.count,
+    );
+
+    act(() => {
+      useQuestionsStore.getState().applyEvent({
+        taskId: "task-idle-unread",
+        seq: 88,
+        ts: Date.now(),
+        turnId: "turn-q-1",
+        event: {
+          type: "questionRequested",
+          requestId: "q-wp96-blocking",
+          itemId: "item-q-1",
+          title: "请选择发布环境",
+          mode: "blockingRpc",
+          questions: [
+            {
+              id: "env",
+              header: "环境",
+              prompt: "目标发布环境是？",
+              options: [
+                {
+                  id: "staging",
+                  label: "预发",
+                  description: null,
+                  recommended: true,
+                },
+                {
+                  id: "prod",
+                  label: "生产",
+                  description: null,
+                  recommended: false,
+                },
+              ],
+              allowOther: false,
+              multiSelect: false,
+              isSecret: false,
+            },
+          ],
+        },
+      });
+    });
+
+    const expectedCount = initialCount + 1;
+    const titlebarPill = await screen.findByRole("button", {
+      name: new RegExp(`${expectedCount} 条待审批或问卷`),
+    });
+    expect(titlebarPill.dataset.count).toBe(String(expectedCount));
+    expect(
+      rail.getByRole("button", {
+        name: new RegExp(`${expectedCount} 条待处理`),
+      }).dataset.count,
+    ).toBe(String(expectedCount));
+
+    // Clicking the titlebar pill opens the inbox anchored to the titlebar (top-right).
+    fireEvent.click(titlebarPill);
+    const titlebarInbox = await screen.findByRole("region", {
+      name: "审批收件箱",
+    });
+    expect(
+      titlebarInbox
+        .closest("[data-inbox-anchor]")
+        ?.getAttribute("data-inbox-anchor"),
+    ).toBe("titlebar");
+    expect(within(titlebarInbox).getByText(/请选择发布环境/)).toBeTruthy();
+
+    // Close and open from the left rail -> anchored to the rail (left).
+    fireEvent.keyDown(titlebarInbox, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "审批收件箱" })).toBeNull(),
+    );
+
+    fireEvent.click(rail.getByRole("button", { name: /审批收件箱/ }));
+    const railInbox = await screen.findByRole("region", { name: "审批收件箱" });
+    expect(
+      railInbox
+        .closest("[data-inbox-anchor]")
+        ?.getAttribute("data-inbox-anchor"),
+    ).toBe("rail");
+    fireEvent.keyDown(railInbox, { key: "Escape" });
+
+    // Wide-view auto-collapse at 1200px: Board & Usage collapse sidebar without changing user pref.
+    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+    fireEvent.click(rail.getByRole("button", { name: "看板" }));
+    await waitFor(() => {
+      expect(screen.getByRole("main").dataset.view).toBe("board");
+      expect(
+        screen.queryByRole("complementary", { name: "任务侧栏" }),
+      ).toBeNull();
+    });
+    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+
+    // Manual toggle expands sidebar on Board without persisting collapse state.
+    fireEvent.click(screen.getByRole("button", { name: "显示任务侧栏" }));
+    expect(
+      screen.getByRole("complementary", { name: "任务侧栏" }),
+    ).toBeTruthy();
+    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+
+    // Switching to Usage auto-collapses again.
+    fireEvent.click(rail.getByRole("button", { name: "用量统计" }));
+    await waitFor(() => {
+      expect(screen.getByRole("main").dataset.view).toBe("usage");
+      expect(
+        screen.queryByRole("complementary", { name: "任务侧栏" }),
+      ).toBeNull();
+    });
+
+    // Returning to Chat restores the user's open sidebar automatically.
+    fireEvent.click(rail.getByRole("button", { name: "聊天" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("complementary", { name: "任务侧栏" }),
+      ).toBeTruthy();
+    });
+  } finally {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: originalWidth,
+    });
+  }
+}, 20_000);

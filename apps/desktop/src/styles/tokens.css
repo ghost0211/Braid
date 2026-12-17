@@ -13,14 +13,17 @@
   --border-subtle: rgba(255, 255, 255, 0.05);
   --border-strong: #373d48;
   --text-primary: #eceef1;
-  --text-secondary: #9ba3b0;
-  --text-tertiary: #6d7583;
+  --text-secondary: #aeb6c4;
+  --text-tertiary: #919aa8;
   --accent: #6e8cff;
   --bg-send: #eceef1;
   --text-on-send: #111316;
   --text-on-error: #ffffff;
   --status-running: #6e8cff;
   --status-approval: #f5a524;
+  --status-approval-text: #f5a524;
+  --status-approval-bg: rgba(245, 165, 36, 0.14);
+  --status-approval-bg-hover: rgba(245, 165, 36, 0.22);
   --status-done: #3fb950;
   --status-error: #f04b4b;
   --diff-add-bg: rgba(63, 185, 80, 0.15);
@@ -33,6 +36,8 @@
   --p-claude: #d97757;
   --p-opencode: #22c1dc;
   --p-pi: #e0a82e;
+  --p-kimi: #6366f1;
+  --p-minimax: #f43f5e;
   --p-acp: #a78bfa;
   --overlay: rgba(0, 0, 0, 0.45);
   --shadow-frame: 0 1px 2px rgba(0, 0, 0, 0.28);
@@ -43,10 +48,20 @@
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system,
     sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --font-size: 14px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --font-size: var(--text-md);
   --line-height: 1.65;
-  --row-height: 32px;
-  --titlebar-height: 36px;
+  --control-h-sm: 26px;
+  --control-h-md: 32px;
+  --control-h-lg: 36px;
+  --row-height: var(--control-h-md);
+  --titlebar-height: var(--control-h-lg);
   --toolbar-height: 44px;
   --sidebar-width: 236px;
   --right-panel-width: 380px;
@@ -58,8 +73,14 @@
   --radius-panel: 10px;
   --radius-frame: 12px;
   --radius-composer: 16px;
-  --motion-fast: 120ms ease-out;
-  --motion-standard: 180ms ease-out;
+  --radius-pill: 999px;
+  --duration-fast: 120ms;
+  --duration-standard: 180ms;
+  --duration-slow: 280ms;
+  --duration-spin: 900ms;
+  --easing-standard: ease-out;
+  --motion-fast: var(--duration-fast) var(--easing-standard);
+  --motion-standard: var(--duration-standard) var(--easing-standard);
 }
 
 :root[data-theme="light"] {
@@ -76,14 +97,17 @@
   --border-subtle: rgba(15, 23, 20, 0.06);
   --border-strong: #d3dbd7;
   --text-primary: #1a1d1c;
-  --text-secondary: #5d6562;
-  --text-tertiary: #8d9692;
+  --text-secondary: #4a524f;
+  --text-tertiary: #606965;
   --accent: #315efb;
   --bg-send: #262928;
   --text-on-send: #ffffff;
   --text-on-error: #ffffff;
   --status-running: #315efb;
-  --status-approval: #d48806;
+  --status-approval: #824900;
+  --status-approval-text: #824900;
+  --status-approval-bg: rgba(212, 136, 6, 0.14);
+  --status-approval-bg-hover: rgba(212, 136, 6, 0.22);
   --status-done: #1f883d;
   --status-error: #cf222e;
   --diff-add-bg: #e6ffec;
@@ -93,6 +117,8 @@
   --text-on-accent: #ffffff;
   --p-opencode: #0891b2;
   --p-pi: #c78b12;
+  --p-kimi: #4f46e5;
+  --p-minimax: #e11d48;
   --overlay: rgba(15, 23, 20, 0.24);
   --shadow-frame:
     0 1px 3px rgba(15, 23, 20, 0.05), 0 1px 2px rgba(15, 23, 20, 0.03);
@@ -107,6 +133,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root {
+    --duration-fast: 0ms;
+    --duration-standard: 0ms;
+    --duration-slow: 0ms;
+    --duration-spin: 0ms;
     --motion-fast: 0ms;
     --motion-standard: 0ms;
   }

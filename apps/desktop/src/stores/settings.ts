@@ -10,16 +10,16 @@ import { api, isMockApi } from "../lib/ipc";
 
 const appearanceKey = "braid-appearance";
 const defaultSettings: Settings = {
-  theme: "dark",
+  theme: "system",
   density: "compact",
   fontSize: 13,
   enterToSend: true,
   defaultProvider: null,
   defaultApprovalPolicy: "ask",
-  maxConcurrentTasks: 1,
+  maxConcurrentTasks: 0,
   idleReclaimMinutes: 30,
   externalEditor: null,
-  rawLogRetentionDays: 0,
+  rawLogRetentionDays: 14,
   locale: "zh-CN",
   onboarded: false,
   closeToTray: true,

@@ -258,6 +258,160 @@ pub(crate) struct ResolvedTaskPath {
     pub relative_posix: String,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static ARTIFACT_TEST_HOME: PathBuf;
+}
+
+/// Local preview/open only. Mutations and diffs must always use resolve_task_path.
+pub(crate) async fn resolve_readonly_task_or_artifact_path(
+    cwd: &Path,
+    raw: &str,
+) -> Result<PathBuf> {
+    let workspace = resolve_task_path(cwd, raw).await;
+    #[cfg(test)]
+    let home = ARTIFACT_TEST_HOME
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(std::env::home_dir);
+    #[cfg(not(test))]
+    let home = std::env::home_dir();
+    let Some(home) = home else {
+        return workspace.map(|path| path.absolute);
+    };
+    let canonical_home = strip_windows_verbatim(
+        tokio::fs::canonicalize(&home)
+            .await
+            .unwrap_or_else(|_| home.clone()),
+    );
+
+    // A user may open their whole home as a workspace. Don't let that or a
+    // link back into cwd (or a Windows 8.3 short alias such as RUNNER~1 vs runneradmin)
+    // exempt agent-private paths from the artifact checks.
+    let candidate = if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else if let Ok(path) = &workspace {
+        path.absolute.clone()
+    } else {
+        return workspace.map(|path| path.absolute);
+    };
+    let private = |path: &Path| {
+        [home.as_path(), canonical_home.as_path()]
+            .into_iter()
+            .any(|base| {
+                [".gemini", ".claude"]
+                    .iter()
+                    .any(|dir| path_starts_with(path, &base.join(dir)))
+            })
+    };
+    let denied = match workspace {
+        Ok(path) => {
+            // Relative in-workspace paths retain their original spelling, even for links.
+            let real = tokio::fs::canonicalize(&path.absolute)
+                .await
+                .unwrap_or_else(|_| path.absolute.clone());
+            if !private(&candidate) && !private(&real) {
+                return Ok(path.absolute);
+            }
+            BraidError::new(
+                BraidError::INVALID_PATH,
+                "Agent file is not an approved artifact",
+            )
+        }
+        Err(err) => err,
+    };
+    if raw.contains('\0') || raw.split(['/', '\\']).any(|s| s == ".." || s == ".") {
+        return Err(denied);
+    }
+    checked_artifact(&home, &canonical_home, &candidate)
+        .await
+        .ok_or(denied)
+}
+
+async fn checked_artifact(home: &Path, canonical_home: &Path, candidate: &Path) -> Option<PathBuf> {
+    let (matched_home, root) = [home, canonical_home]
+        .into_iter()
+        .flat_map(|base| {
+            [".gemini/antigravity-cli/brain", ".claude/plans"]
+                .into_iter()
+                .map(move |dir| (base, base.join(dir)))
+        })
+        .find(|(_, dir)| path_starts_with(candidate, dir))?;
+    let candidate = strip_windows_verbatim(candidate.to_owned());
+    let tail = strip_root_components(&candidate, &root).ok()?;
+    if tail.is_empty()
+        || tail.iter().any(|part| {
+            let name = part.to_ascii_lowercase();
+            name.starts_with('.')
+                || name.ends_with([' ', '.'])
+                || name.contains([':', '\\'])
+                || [
+                    "auth",
+                    "token",
+                    "cred",
+                    "secret",
+                    "key",
+                    "password",
+                    "passwd",
+                    "cookie",
+                    "id_rsa",
+                    "id_ed25519",
+                    ".pem",
+                    ".env",
+                ]
+                .iter()
+                .any(|pattern| name.contains(pattern))
+        })
+        || !matches!(
+            candidate
+                .extension()?
+                .to_str()?
+                .to_ascii_lowercase()
+                .as_str(),
+            "md" | "txt" | "json" | "png" | "jpg" | "jpeg" | "webp" | "svg"
+        )
+    {
+        return None;
+    }
+
+    // Reject links even in the configured roots. Check real names again to
+    // prevent short-name aliases from bypassing hidden/credential checks.
+    // On Windows, configured dot-folder prefixes (`.gemini`, `.claude`) may legitimately
+    // carry FILE_ATTRIBUTE_HIDDEN on some setups, so only reject reparse points on the
+    // root prefix while enforcing both HIDDEN and REPARSE_POINT inside `tail`.
+    let mut expected = tokio::fs::canonicalize(canonical_home).await.ok()?;
+    let root_rel = root.strip_prefix(matched_home).ok()?;
+    #[cfg(windows)]
+    let root_depth = root_rel.components().count();
+    for (idx, component) in root_rel
+        .iter()
+        .chain(tail.iter().map(std::ffi::OsStr::new))
+        .enumerate()
+    {
+        #[cfg(not(windows))]
+        let _ = idx;
+        expected.push(component);
+        let metadata = tokio::fs::symlink_metadata(&expected).await.ok()?;
+        if metadata.is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // FILE_ATTRIBUTE_REPARSE_POINT (0x400) everywhere; FILE_ATTRIBUTE_HIDDEN (0x2) inside `tail`.
+            let forbidden_mask = if idx < root_depth { 0x400 } else { 0x402 };
+            if metadata.file_attributes() & forbidden_mask != 0 {
+                return None;
+            }
+        }
+    }
+    let real = tokio::fs::canonicalize(&candidate).await.ok()?;
+    if !paths_equal(&real, &expected) || !tokio::fs::metadata(&real).await.ok()?.is_file() {
+        return None;
+    }
+    Some(strip_windows_verbatim(real))
+}
+
 /// Normalizes and validates `raw_path`, ensuring it stays strictly within `cwd`.
 ///
 /// Rejects empty strings, NUL bytes, parent directory (`..`) traversal, absolute paths
@@ -554,6 +708,63 @@ mod tests {
             &resolved.absolute,
             &long_root.join("Common Files")
         ));
+    }
+
+    #[tokio::test]
+    async fn artifact_guard_holds_when_home_path_uses_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("runneradmin-real");
+        let plans = real_home.join(".claude").join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let ok_plan = plans.join("plan.md");
+        std::fs::write(&ok_plan, "# OK").unwrap();
+        let canonical_ok_plan =
+            strip_windows_verbatim(tokio::fs::canonicalize(&ok_plan).await.unwrap());
+
+        let alias_home = dir.path().join("home-alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real_home, &alias_home).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    alias_home.to_str().unwrap(),
+                    real_home.to_str().unwrap(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut aliases = vec![alias_home];
+        #[cfg(windows)]
+        {
+            let short_alias = dir.path().join("RUNNER~1");
+            if short_alias.is_dir() {
+                aliases.push(short_alias);
+            }
+        }
+
+        for alias in aliases {
+            ARTIFACT_TEST_HOME
+                .scope(alias.clone(), async {
+                    assert!(
+                        resolve_readonly_task_or_artifact_path(&alias, ".claude/plans/secret.md")
+                            .await
+                            .is_err()
+                    );
+                    let allowed =
+                        resolve_readonly_task_or_artifact_path(&alias, ".claude/plans/plan.md")
+                            .await
+                            .unwrap();
+                    assert!(paths_equal(&allowed, &canonical_ok_plan));
+                })
+                .await;
+        }
     }
 
     #[test]

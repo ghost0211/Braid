@@ -25,10 +25,12 @@ import {
   EmptyState,
   IconButton,
   ProviderDot,
+  Select,
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
 import {
+  cycleWindowHours,
   formatCycleDateTime,
   formatResetCountdown,
   formatTokensFull,
@@ -36,6 +38,7 @@ import {
   paginate,
 } from "./quota-cycle-utils";
 import {
+  cycleMatchHintText,
   cycleShortLabel,
   formatCycleLabel,
   pickLiveQuotaItem,
@@ -70,7 +73,7 @@ function providerIdForRecord(
   return "acp:custom";
 }
 
-function recordDisplayName(record: UsageCycleRecord): string {
+export function recordDisplayName(record: UsageCycleRecord): string {
   const parts = [record.providerLabel];
   if (record.accountLabel) parts.push(record.accountLabel);
   if (record.cycleLabel) parts.push(record.cycleLabel);
@@ -148,6 +151,8 @@ export interface CurrentCyclesSectionProps {
   subscriptions: readonly UsageSubscription[];
   liveUsage: Record<string, ProviderUsage | null>;
   nowMs: number;
+  syncingAll?: boolean;
+  syncingCycleIds?: ReadonlySet<string>;
   onAddCycle: (sub?: UsageSubscription) => void;
   onAddSubscription: () => void;
   onEditSubscription: (sub: UsageSubscription) => void;
@@ -155,7 +160,8 @@ export interface CurrentCyclesSectionProps {
   onEditCycle: (record: UsageCycleRecord) => void;
   onArchiveCycle: (record: UsageCycleRecord) => void;
   onDeleteCycle: (record: UsageCycleRecord) => void;
-  onSyncLive: (record: UsageCycleRecord, percent: number) => void;
+  onSyncCycle: (record: UsageCycleRecord) => void;
+  onSyncAllCycles: () => void;
 }
 
 /** "Current quota cycles" block: subscription chips plus the active-cycle table. */
@@ -164,6 +170,8 @@ export function CurrentCyclesSection({
   subscriptions,
   liveUsage,
   nowMs,
+  syncingAll = false,
+  syncingCycleIds,
   onAddCycle,
   onAddSubscription,
   onEditSubscription,
@@ -171,9 +179,19 @@ export function CurrentCyclesSection({
   onEditCycle,
   onArchiveCycle,
   onDeleteCycle,
-  onSyncLive,
+  onSyncCycle,
+  onSyncAllCycles,
 }: CurrentCyclesSectionProps) {
   const { locale, t } = useI18n();
+  const hasLinkedCycle = useMemo(
+    () =>
+      cycles.some(
+        (record) =>
+          Boolean(record.subscriptionId) &&
+          subscriptions.some((sub) => sub.id === record.subscriptionId),
+      ),
+    [cycles, subscriptions],
+  );
 
   return (
     <section className="usage-section">
@@ -182,6 +200,25 @@ export function CurrentCyclesSection({
           <h2>{t("usage.cycle.section.current")}</h2>
           <p>{t("usage.cycle.section.currentHint")}</p>
         </div>
+        {cycles.length > 0 && (
+          <div className="quota-section-tools">
+            <Button
+              disabled={syncingAll || !hasLinkedCycle}
+              onClick={onSyncAllCycles}
+            >
+              <RefreshCw
+                size={13}
+                className={syncingAll ? "account-quota-spin" : undefined}
+                aria-hidden="true"
+              />
+              <span>
+                {syncingAll
+                  ? t("usage.cycle.action.syncingAll")
+                  : t("usage.cycle.action.syncAll")}
+              </span>
+            </Button>
+          </div>
+        )}
       </div>
 
       <div className="quota-sub-strip">
@@ -302,11 +339,27 @@ export function CurrentCyclesSection({
                 const sub = subscriptions.find(
                   (item) => item.id === record.subscriptionId,
                 );
-                const live = sub ? pickLiveQuotaItem(sub, liveUsage) : null;
+                const live = sub
+                  ? pickLiveQuotaItem(
+                      sub,
+                      liveUsage,
+                      cycleWindowHours(
+                        record.periodEndMs - record.periodStartMs,
+                        record.cycleLabel ?? "",
+                      ),
+                      {
+                        hintText: cycleMatchHintText(record),
+                        preferredResetsAt: record.periodEndMs,
+                      },
+                    )
+                  : null;
                 const liveDiffers =
                   live !== null &&
-                  Math.round(live.percent) !==
-                    Math.round(record.usedPercent ?? -1);
+                  Math.round(live.percent * 10) !==
+                    Math.round((record.usedPercent ?? -1) * 10);
+                const isSyncingRow = Boolean(
+                  syncingAll || syncingCycleIds?.has(record.id),
+                );
                 return (
                   <tr key={record.id} data-testid="current-cycle-row">
                     <CycleIdentityCells
@@ -333,19 +386,30 @@ export function CurrentCyclesSection({
                     </td>
                     <td className="quota-col-actions">
                       <div className="quota-row-actions">
-                        {liveDiffers && live && (
+                        {sub && (
                           <IconButton
-                            label={t("usage.cycle.action.syncLive", {
-                              percent: formatNumber(
-                                Math.round(live.percent * 10) / 10,
-                                { maximumFractionDigits: 1 },
-                                locale,
-                              ),
-                              name,
-                            })}
-                            onClick={() => onSyncLive(record, live.percent)}
+                            disabled={isSyncingRow}
+                            label={
+                              liveDiffers && live
+                                ? t("usage.cycle.action.syncCycleWithLive", {
+                                    percent: formatNumber(
+                                      Math.round(live.percent * 10) / 10,
+                                      { maximumFractionDigits: 1 },
+                                      locale,
+                                    ),
+                                    name,
+                                  })
+                                : t("usage.cycle.action.syncCycle", { name })
+                            }
+                            onClick={() => onSyncCycle(record)}
                           >
-                            <RefreshCw size={13} aria-hidden="true" />
+                            <RefreshCw
+                              size={13}
+                              className={
+                                isSyncingRow ? "account-quota-spin" : undefined
+                              }
+                              aria-hidden="true"
+                            />
                           </IconButton>
                         )}
                         <IconButton
@@ -431,39 +495,40 @@ export function HistoryCyclesSection({
           <p>{t("usage.cycle.section.historyHint")}</p>
         </div>
         <div className="quota-history-tools">
-          <select
-            className="usage-native-select"
-            aria-label={t("usage.cycle.filter.subscription")}
-            value={subFilter}
-            onChange={(event) => {
-              setSubFilter(event.target.value);
+          <Select
+            label={t("usage.cycle.filter.subscription")}
+            value={subFilter || "__all__"}
+            onValueChange={(value) => {
+              setSubFilter(value === "__all__" ? "" : value);
               setPage(1);
             }}
-          >
-            <option value="">{t("usage.cycle.filter.allSubscriptions")}</option>
-            {subscriptions.map((sub) => (
-              <option key={sub.id} value={sub.id}>
-                {sub.name}
-              </option>
-            ))}
-            <option value={UNLINKED}>{t("usage.cycle.filter.unlinked")}</option>
-          </select>
-          <select
-            className="usage-native-select"
-            aria-label={t("usage.cycle.filter.reason")}
-            value={reasonFilter}
-            onChange={(event) => {
-              setReasonFilter(event.target.value);
+            options={[
+              {
+                value: "__all__",
+                label: t("usage.cycle.filter.allSubscriptions"),
+              },
+              ...subscriptions.map((sub) => ({
+                value: sub.id,
+                label: sub.name,
+              })),
+              { value: UNLINKED, label: t("usage.cycle.filter.unlinked") },
+            ]}
+          />
+          <Select
+            label={t("usage.cycle.filter.reason")}
+            value={reasonFilter || "__all__"}
+            onValueChange={(value) => {
+              setReasonFilter(value === "__all__" ? "" : value);
               setPage(1);
             }}
-          >
-            <option value="">{t("usage.cycle.filter.allReasons")}</option>
-            {REASON_FILTERS.map((reason) => (
-              <option key={reason} value={reason}>
-                {t(`usage.cycle.status.${reason}`)}
-              </option>
-            ))}
-          </select>
+            options={[
+              { value: "__all__", label: t("usage.cycle.filter.allReasons") },
+              ...REASON_FILTERS.map((reason) => ({
+                value: reason,
+                label: t(`usage.cycle.status.${reason}`),
+              })),
+            ]}
+          />
           <Button onClick={onAddHistory}>
             <Plus size={13} aria-hidden="true" />
             <span>{t("usage.cycle.action.addHistory")}</span>
@@ -561,21 +626,18 @@ export function HistoryCyclesSection({
               })}
             </span>
             <div className="quota-pagination-controls">
-              <select
-                className="usage-native-select"
-                aria-label={t("usage.cycle.page.size")}
-                value={pageSize}
-                onChange={(event) => {
-                  setPageSize(Number(event.target.value));
+              <Select
+                label={t("usage.cycle.page.size")}
+                value={String(pageSize)}
+                onValueChange={(value) => {
+                  setPageSize(Number(value));
                   setPage(1);
                 }}
-              >
-                {PAGE_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>
-                    {t("usage.cycle.page.sizeOption", { count: size })}
-                  </option>
-                ))}
-              </select>
+                options={PAGE_SIZE_OPTIONS.map((size) => ({
+                  value: String(size),
+                  label: t("usage.cycle.page.sizeOption", { count: size }),
+                }))}
+              />
               <IconButton
                 label={t("usage.cycle.page.first")}
                 disabled={view.page <= 1}

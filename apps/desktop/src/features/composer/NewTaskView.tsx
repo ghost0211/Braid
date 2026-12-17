@@ -6,11 +6,19 @@ import {
   FolderPlus,
   MessageSquare,
   Server,
+  Sparkles,
+  X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
-import { DropdownMenu, Switch, Tooltip } from "../../components/ui";
-import { useT } from "../../i18n";
+import {
+  Button,
+  DropdownMenu,
+  IconButton,
+  Switch,
+  Tooltip,
+} from "../../components/ui";
+import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
@@ -41,12 +49,67 @@ import {
   type PromptDraft,
   promptError,
 } from "./prompt";
+import {
+  VoiceInputButton,
+  type VoiceSelectionSnapshot,
+} from "./VoiceInputButton";
+import { insertTranscribedText } from "./voice-recorder";
 
 // Enabled in WP-31: git workspaces can run tasks in an isolated worktree.
 const worktreeEnabled = true;
 
 const NEW_TASK_HISTORY_KEY = "braid:new-task-prompt-history";
 const MAX_NEW_TASK_HISTORY = 30;
+const MAX_RECENT_PROJECTS = 4;
+
+const WORKSPACE_STARTERS: readonly {
+  id: string;
+  labelKey: MessageKey;
+  promptKey: MessageKey;
+}[] = [
+  {
+    id: "architecture",
+    labelKey: "composer.newTask.starter.architecture.label",
+    promptKey: "composer.newTask.starter.architecture.prompt",
+  },
+  {
+    id: "debug",
+    labelKey: "composer.newTask.starter.debug.label",
+    promptKey: "composer.newTask.starter.debug.prompt",
+  },
+  {
+    id: "tests",
+    labelKey: "composer.newTask.starter.tests.label",
+    promptKey: "composer.newTask.starter.tests.prompt",
+  },
+  {
+    id: "review",
+    labelKey: "composer.newTask.starter.review.label",
+    promptKey: "composer.newTask.starter.review.prompt",
+  },
+];
+
+const FREE_CHAT_STARTERS: readonly {
+  id: string;
+  labelKey: MessageKey;
+  promptKey: MessageKey;
+}[] = [
+  {
+    id: "plan",
+    labelKey: "composer.newTask.starter.plan.label",
+    promptKey: "composer.newTask.starter.plan.prompt",
+  },
+  {
+    id: "explain",
+    labelKey: "composer.newTask.starter.explain.label",
+    promptKey: "composer.newTask.starter.explain.prompt",
+  },
+  {
+    id: "docs",
+    labelKey: "composer.newTask.starter.docs.label",
+    promptKey: "composer.newTask.starter.docs.prompt",
+  },
+];
 
 function loadNewTaskHistory(): string[] {
   try {
@@ -86,10 +149,14 @@ function recordNewTaskHistory(
 export function NewTaskView() {
   const t = useT();
   const workspaces = useWorkspacesStore((state) => state.workspaces);
+  const activeWorkspaceId = useWorkspacesStore(
+    (state) => state.activeWorkspaceId,
+  );
   const setActiveWorkspace = useWorkspacesStore(
     (state) => state.setActiveWorkspace,
   );
   const refreshWorkspaceGit = useWorkspacesStore((state) => state.refreshGit);
+  const tasks = useTasksStore((state) => state.tasks);
   const selectedWorkspaceId = useUiStore((state) => state.newTaskWorkspaceId);
   const setNewTaskWorkspaceId = useUiStore(
     (state) => state.setNewTaskWorkspaceId,
@@ -116,6 +183,7 @@ export function NewTaskView() {
   const creating = useRef(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<string>();
   const [modelId, setModelId] = useState<string>();
   const [effort, setEffort] = useState<Effort | null>();
@@ -265,7 +333,72 @@ export function NewTaskView() {
   const selectableWorkspaces = workspaces.filter(
     (ws) => !ws.archived || ws.id === workspace?.id,
   );
+  const recentWorkspaces = useMemo(() => {
+    const latestTaskByWorkspace = new Map<string, number>();
+    for (const item of tasks) {
+      if (item.archived) continue;
+      const prev = latestTaskByWorkspace.get(item.workspaceId) ?? 0;
+      if (item.updatedAt > prev) {
+        latestTaskByWorkspace.set(item.workspaceId, item.updatedAt);
+      }
+    }
+    return [...selectableWorkspaces]
+      .sort((a, b) => {
+        const aRecent = latestTaskByWorkspace.get(a.id) ?? 0;
+        const bRecent = latestTaskByWorkspace.get(b.id) ?? 0;
+        if (bRecent !== aRecent) return bRecent - aRecent;
+        if (a.id === activeWorkspaceId && b.id !== activeWorkspaceId) return -1;
+        if (b.id === activeWorkspaceId && a.id !== activeWorkspaceId) return 1;
+        return b.createdAt - a.createdAt;
+      })
+      .slice(0, MAX_RECENT_PROJECTS);
+  }, [selectableWorkspaces, tasks, activeWorkspaceId]);
+  const starters = workspace ? WORKSPACE_STARTERS : FREE_CHAT_STARTERS;
   const policyLabel = approvalLabels[policy];
+
+  function handleVoiceTranscript(
+    text: string,
+    selection: VoiceSelectionSnapshot,
+  ) {
+    let nextCaret = 0;
+    useDraftsStore.getState().update(draftId, (current) => {
+      const merged = insertTranscribedText(
+        current.text,
+        text,
+        selection.start,
+        selection.end,
+      );
+      nextCaret = merged.caret;
+      return { ...current, text: merged.text };
+    });
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return;
+      inputEl.setSelectionRange(nextCaret, nextCaret);
+    });
+  }
+
+  function applyStarterPrompt(promptKey: MessageKey) {
+    const nextText = t(promptKey);
+    useDraftsStore.getState().update(draftId, (current) => ({
+      ...current,
+      text: nextText,
+    }));
+    const inputEl = document.querySelector<HTMLTextAreaElement>(
+      "[data-braid-composer-input]",
+    );
+    if (!inputEl) return;
+    inputEl.focus();
+    window.requestAnimationFrame(() => {
+      if (document.activeElement !== inputEl) return;
+      const end = inputEl.value.length;
+      inputEl.setSelectionRange(end, end);
+    });
+  }
 
   return (
     <section className="new-task-view" aria-labelledby="new-task-heading">
@@ -468,6 +601,11 @@ export function NewTaskView() {
                 onSelectModel={(nextModel) => setModelId(nextModel.id)}
                 onSelectEffort={setEffort}
               />
+              <VoiceInputButton
+                disabled={pending}
+                onTranscript={handleVoiceTranscript}
+                onVoiceError={setVoiceError}
+              />
             </>
           }
         />
@@ -503,6 +641,91 @@ export function NewTaskView() {
                   : t("composer.newTask.modelsLoadFailed"))}
           </div>
         )}
+        {voiceError && (
+          <div className="voice-error-banner" role="status">
+            <span className="voice-error-banner-text">{voiceError}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              className="voice-error-banner-action"
+              onClick={() => useUiStore.getState().openSettings("general")}
+            >
+              {t("voice.openSettings")}
+            </Button>
+            <IconButton
+              label={t("voice.dismissError")}
+              onClick={() => setVoiceError(null)}
+            >
+              <X size={13} aria-hidden="true" />
+            </IconButton>
+          </div>
+        )}
+        <div className="new-task-quick-area">
+          {recentWorkspaces.length > 0 && (
+            <section
+              className="new-task-quick-row"
+              aria-label={t("composer.newTask.recentProjectsAria")}
+            >
+              <span className="new-task-quick-label">
+                {t("composer.newTask.recentProjectsLabel")}
+              </span>
+              <div className="new-task-quick-chips">
+                {recentWorkspaces.map((ws) => {
+                  const selected = workspace?.id === ws.id;
+                  return (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      className="new-task-quick-chip"
+                      aria-pressed={selected}
+                      data-active={selected || undefined}
+                      title={ws.path}
+                      disabled={pending}
+                      onClick={() => selectProject(ws.id)}
+                    >
+                      {ws.sshHostId ? (
+                        <Server size={12} aria-hidden="true" />
+                      ) : (
+                        <Folder size={12} aria-hidden="true" />
+                      )}
+                      <span>{ws.name}</span>
+                    </button>
+                  );
+                })}
+                {workspace !== null && (
+                  <button
+                    type="button"
+                    className="new-task-quick-chip new-task-quick-chip--muted"
+                    disabled={pending}
+                    onClick={() => selectProject(null)}
+                  >
+                    <MessageSquare size={12} aria-hidden="true" />
+                    <span>{t("composer.newTask.noProject")}</span>
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          <section
+            className="new-task-quick-row"
+            aria-label={t("composer.newTask.startersAria")}
+          >
+            <div className="new-task-quick-chips new-task-quick-chips--centered">
+              {starters.map((starter) => (
+                <button
+                  key={starter.id}
+                  type="button"
+                  className="new-task-starter-chip"
+                  disabled={pending || !provider}
+                  onClick={() => applyStarterPrompt(starter.promptKey)}
+                >
+                  <Sparkles size={12} aria-hidden="true" />
+                  <span>{t(starter.labelKey)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
       </div>
     </section>
   );

@@ -331,6 +331,7 @@ fn unwrap_windows_npm_cmd_shim(cmd_path: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// Extracts the relative `.js` / `.mjs` / `.cjs` entrypoint from an npm-generated `.cmd` shim.
+#[cfg(any(windows, test))]
 pub(crate) fn parse_npm_cmd_script_relpath(cmd_contents: &str) -> Option<String> {
     for marker in ["\"%dp0%\\", "\"%~dp0\\", "\"%~dp0"] {
         if let Some(start_idx) = cmd_contents.find(marker) {

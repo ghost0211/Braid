@@ -1,6 +1,7 @@
 //! WebSocket real-time event stream (`GET /ws/v1/events`) implementing `remote-gateway-v1` §2.3 & §5.
 
-use std::collections::HashSet;
+use parking_lot::Mutex as SyncMutex;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -104,6 +105,37 @@ impl Drop for ActiveConnectionGuard {
     }
 }
 
+struct DeviceOnlineGuard {
+    active_by_device: Arc<SyncMutex<HashMap<String, usize>>>,
+    device_id: String,
+}
+
+impl DeviceOnlineGuard {
+    fn new(active_by_device: Arc<SyncMutex<HashMap<String, usize>>>, device_id: String) -> Self {
+        {
+            let mut map = active_by_device.lock();
+            *map.entry(device_id.clone()).or_insert(0) += 1;
+        }
+        Self {
+            active_by_device,
+            device_id,
+        }
+    }
+}
+
+impl Drop for DeviceOnlineGuard {
+    fn drop(&mut self) {
+        let mut map = self.active_by_device.lock();
+        if let Some(count) = map.get_mut(&self.device_id) {
+            if *count <= 1 {
+                map.remove(&self.device_id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
 /// Axum handler for `GET /ws/v1/events`.
 ///
 /// Supports:
@@ -179,6 +211,12 @@ async fn handle_socket(
             }
         }
     };
+
+    // Track per-device live WebSocket presence once authenticated.
+    let _device_online_guard = DeviceOnlineGuard::new(
+        Arc::clone(&state.active_ws_by_device),
+        device.device_id.clone(),
+    );
 
     // Subscribe to CoreEvent before sending `hello` so no live event is lost across the handshake.
     let mut core_rx = state.core.subscribe();

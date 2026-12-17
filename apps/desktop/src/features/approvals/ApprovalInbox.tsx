@@ -23,7 +23,7 @@ import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { parseApprovalDetail } from "./detail";
 import {
-  fallbackOptionLabel,
+  localizeOptionLabel,
   matchApprovalShortcutEvent,
   shortcutHintsForOptions,
 } from "./shortcuts";
@@ -148,7 +148,7 @@ function InboxItemRow({
           const shortcut = shortcutHints.get(option.id);
           const isPrimary = option.kind === "allowOnce";
           const isPendingThis = submittingOptionId === option.id;
-          const label = option.label.trim() || fallbackOptionLabel(option.kind);
+          const label = localizeOptionLabel(option, locale);
           return (
             <Button
               key={option.id}

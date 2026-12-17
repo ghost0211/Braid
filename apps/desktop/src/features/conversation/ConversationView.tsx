@@ -98,7 +98,17 @@ import { ApprovalCard } from "../approvals";
 import { attachmentPath } from "../composer/attachments";
 import { ImageAttachmentPreview } from "../composer/PromptEditor";
 import { relativePath } from "../composer/prompt";
+import { ConversationFindBar } from "./ConversationFindBar";
 import { ConversationScrollbar } from "./ConversationScrollbar";
+import {
+  applyFindDomHighlights,
+  buildConversationFindMatches,
+  CONVERSATION_FIND_DEBOUNCE_MS,
+  ConversationFindContext,
+  type ConversationFindHighlightState,
+  clearFindDomHighlights,
+  useFindTextHighlight,
+} from "./find";
 import { QuestionCard } from "./QuestionCard";
 import {
   buildConversationRows,
@@ -235,6 +245,46 @@ function groupCoversSearchSeq(row: ConversationRow, seq: number): boolean {
   );
 }
 
+/**
+ * Renders one transcript text field with `<mark>` highlights for the active
+ * find query. `offset` shifts the field when only a slice is rendered, so
+ * truncated previews stay aligned with the match offsets.
+ */
+function FindText({
+  itemId,
+  field,
+  text,
+  offset = 0,
+}: {
+  itemId: string;
+  field: string;
+  text: string;
+  offset?: number;
+}) {
+  const highlight = useFindTextHighlight(itemId, field, text, offset);
+  if (!highlight) return <>{text}</>;
+  let cursor = 0;
+  return (
+    <>
+      {highlight.segments.map((segment) => {
+        const start = cursor;
+        cursor += segment.text.length;
+        return segment.match ? (
+          <mark
+            key={`hit:${start}`}
+            className="conversation-find-mark"
+            data-active={segment.active || undefined}
+          >
+            {segment.text}
+          </mark>
+        ) : (
+          segment.text
+        );
+      })}
+    </>
+  );
+}
+
 function rowEstimate(
   row: ConversationRow | undefined,
   density: ConversationDensity,
@@ -338,10 +388,12 @@ function CopyMessageButton({
 }
 
 function UserContent({
+  itemId,
   text,
   openFiles,
   openExternal,
 }: {
+  itemId: string;
   text: string;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
@@ -352,6 +404,7 @@ function UserContent({
     <div className="conversation-user-text">
       {text.split(/(@[^\s，。；、]+)/g).map((segment) => {
         const key = `${offset}:${segment}`;
+        const segmentOffset = offset;
         offset += segment.length;
         return segment.startsWith("@") ? (
           <button
@@ -365,10 +418,22 @@ function UserContent({
               else openFiles(path);
             }}
           >
-            {segment}
+            <FindText
+              itemId={itemId}
+              field="text"
+              text={segment}
+              offset={segmentOffset}
+            />
           </button>
         ) : (
-          <span key={key}>{segment}</span>
+          <span key={key}>
+            <FindText
+              itemId={itemId}
+              field="text"
+              text={segment}
+              offset={segmentOffset}
+            />
+          </span>
         );
       })}
     </div>
@@ -556,6 +621,7 @@ const UserRow = memo(function UserRow({
           >
             <div ref={contentRef}>
               <UserContent
+                itemId={item.id}
                 text={text}
                 openFiles={openFiles}
                 openExternal={openExternal}
@@ -865,10 +931,12 @@ function ReasoningRow({
   item,
   defaultExpanded = false,
   resetKey,
+  focusRequest,
 }: {
   item: TranscriptReasoningItem;
   defaultExpanded?: boolean;
   resetKey?: ConversationDensity;
+  focusRequest?: number;
 }) {
   const tr = useT();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -879,6 +947,9 @@ function ReasoningRow({
       setExpanded(defaultExpanded);
     }
   }, [defaultExpanded, resetKey]);
+  useEffect(() => {
+    if (focusRequest !== undefined) setExpanded(true);
+  }, [focusRequest]);
   const label = item.streaming
     ? tr("conversation.view.thinking")
     : item.durationMs === null
@@ -1237,11 +1308,14 @@ function ToolRow({
         Boolean(item.output)));
   const Icon = special?.kind === "schedule" ? Clock3 : toolIcons[item.toolKind];
   const path = special ? null : toolPath(item);
+  const targetText = special ? null : toolTarget(item, cwd);
   const target =
     special?.kind === "schedule" ? (
       <ScheduleLabel item={item} schedule={special} />
+    ) : special?.label ? (
+      special.label
     ) : (
-      (special?.label ?? toolTarget(item, cwd))
+      <FindText itemId={item.id} field="target" text={targetText ?? ""} />
     );
 
   const openPathClick = (event: MouseEvent<HTMLButtonElement>) => {
@@ -1482,7 +1556,9 @@ function FileChangeRow({
       >
         {changeLetter(item.change)}
       </span>
-      <span className="conversation-file-change-path">{item.path}</span>
+      <span className="conversation-file-change-path">
+        <FindText itemId={item.id} field="path" text={item.path} />
+      </span>
       {(counts.additions > 0 || counts.deletions > 0) && (
         <span className="conversation-diff-stats">
           <span className="diff-add">+{counts.additions}</span>
@@ -1513,13 +1589,19 @@ function PlanRow({ item }: { item: TranscriptPlanItem }) {
         {tr("conversation.view.plan")}
       </h3>
       <ol>
-        {item.entries.map((entry) => (
+        {item.entries.map((entry, index) => (
           <li
             key={`${entry.content}:${entry.priority ?? ""}`}
             data-status={entry.status}
           >
             <PlanStatusIcon entry={entry} />
-            <span>{entry.content}</span>
+            <span>
+              <FindText
+                itemId={item.id}
+                field={`entry:${index}`}
+                text={entry.content}
+              />
+            </span>
             {entry.priority && (
               <small data-priority={entry.priority}>{entry.priority}</small>
             )}
@@ -1550,7 +1632,8 @@ function PermissionRow({
           <Check size={14} aria-hidden="true" />
         )}
         <span>
-          {option?.label ?? item.resolution.optionId} · {item.title}
+          {option?.label ?? item.resolution.optionId} ·{" "}
+          <FindText itemId={item.id} field="title" text={item.title} />
         </span>
         <small>
           {item.resolution.byPolicy
@@ -1639,7 +1722,9 @@ function ErrorRow({ item, task }: { item: TranscriptErrorItem; task: Task }) {
       <AlertCircle size={15} aria-hidden="true" />
       <div className="conversation-error-body">
         <strong>{tr("conversation.view.taskFailed")}</strong>
-        <p>{item.message}</p>
+        <p>
+          <FindText itemId={item.id} field="message" text={item.message} />
+        </p>
         <div className="conversation-error-actions">
           {item.recoverable && (
             <Button
@@ -1667,7 +1752,11 @@ function ErrorRow({ item, task }: { item: TranscriptErrorItem; task: Task }) {
             </Button>
           )}
         </div>
-        {showRaw && item.raw && <pre>{item.raw}</pre>}
+        {showRaw && item.raw && (
+          <pre>
+            <FindText itemId={item.id} field="raw" text={item.raw} />
+          </pre>
+        )}
       </div>
     </article>
   );
@@ -1687,7 +1776,9 @@ function NoticeRow({ item }: { item: TranscriptNoticeItem }) {
     return (
       <div className="conversation-notice" data-level={item.level}>
         <Icon size={13} aria-hidden="true" />
-        <span>{item.message}</span>
+        <span>
+          <FindText itemId={item.id} field="message" text={item.message} />
+        </span>
       </div>
     );
   }
@@ -1702,7 +1793,9 @@ function NoticeRow({ item }: { item: TranscriptNoticeItem }) {
       onClick={() => setExpanded((value) => !value)}
     >
       <Icon size={13} aria-hidden="true" />
-      <span className="conversation-notice-text">{item.message}</span>
+      <span className="conversation-notice-text">
+        <FindText itemId={item.id} field="message" text={item.message} />
+      </span>
       <ChevronRight
         size={12}
         className="conversation-notice-chevron"
@@ -1787,6 +1880,7 @@ const SingleItemRow = memo(
             item={item}
             defaultExpanded={defaultExpanded}
             resetKey={resetKey}
+            focusRequest={focusRequest}
           />
         );
       case "tool":
@@ -2066,8 +2160,12 @@ export function ConversationView({
     [items, task?.status],
   );
   const turns = useMemo(() => extractTurnAnchors(rows, locale), [rows, locale]);
+  const viewRootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollbarSyncRef = useRef<(() => void) | null>(null);
+  const markReadInFlightRef = useRef<string | null>(null);
+  const uiView = useUiStore((state) => state.view);
+  const selectedTaskId = useUiStore((state) => state.selectedTaskId);
   const activeTaskRef = useRef<string | undefined>(undefined);
   const activeTaskIdRef = useRef<string | undefined>(undefined);
   activeTaskIdRef.current = activeTaskId;
@@ -2094,6 +2192,13 @@ export function ConversationView({
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>(
     {},
   );
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findQueryDeferred, setFindQueryDeferred] = useState("");
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [activeFindIndex, setActiveFindIndex] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const findJumpRef = useRef<string | null>(null);
 
   const toggleActivityGroup = useCallback((groupKey: string) => {
     setExpandedGroups((previous) => ({
@@ -2403,6 +2508,14 @@ export function ConversationView({
     setJumpedTurn(null);
     setEditItem(null);
     setToolFocus(null);
+    // Find state is per-conversation: never leak a query or highlight across
+    // tasks (the case-sensitivity preference is intentionally preserved).
+    setFindOpen(false);
+    setFindQuery("");
+    setFindQueryDeferred("");
+    setActiveFindIndex(0);
+    findJumpRef.current = null;
+    clearFindDomHighlights();
   }, [task?.id]);
 
   const updateAfterResize = useCallback(() => {
@@ -2609,7 +2722,11 @@ export function ConversationView({
     (
       index: number,
       turnId: string | null,
-      options?: { toolId?: string; search?: boolean },
+      options?: {
+        toolId?: string;
+        search?: boolean;
+        align?: "start" | "center";
+      },
     ) => {
       const element = scrollRef.current;
       if (!activeTaskId || !element) return;
@@ -2623,10 +2740,11 @@ export function ConversationView({
       setJumpedTurn(
         turnId ?? turns[findActiveTurnIndex(turns, index)]?.itemId ?? null,
       );
-      virtualizer.scrollToIndex(index, { align: "start" });
+      const align = options?.align ?? "start";
+      virtualizer.scrollToIndex(index, { align });
       jumpFrame.current = requestAnimationFrame(() => {
         // Mounted rows have now been measured by the virtualizer.
-        virtualizer.scrollToIndex(index, { align: "start" });
+        virtualizer.scrollToIndex(index, { align });
         jumpFrame.current = requestAnimationFrame(() => {
           jumpFrame.current = null;
           if (options?.search) {
@@ -2693,6 +2811,264 @@ export function ConversationView({
     return () => window.clearTimeout(timer);
   }, [searchHit]);
 
+  // In-conversation find (Ctrl+F) replaces the WebView2 native page find.
+  useEffect(() => {
+    if (!findOpen || !findQuery.trim()) {
+      setFindQueryDeferred("");
+      return;
+    }
+    const timer = window.setTimeout(
+      () => setFindQueryDeferred(findQuery),
+      CONVERSATION_FIND_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [findOpen, findQuery]);
+
+  const findMatches = useMemo(
+    () =>
+      findOpen && findQueryDeferred.trim()
+        ? buildConversationFindMatches(rows, findQueryDeferred, {
+            caseSensitive: findCaseSensitive,
+          })
+        : [],
+    [findOpen, findQueryDeferred, findCaseSensitive, rows],
+  );
+  const findMatchCount = findMatches.length;
+  const activeFindMatch =
+    findMatchCount > 0
+      ? findMatches[Math.min(activeFindIndex, findMatchCount - 1)]
+      : undefined;
+  const findHighlight = useMemo<ConversationFindHighlightState | null>(() => {
+    if (!findOpen || !findQueryDeferred.trim()) return null;
+    return {
+      query: findQueryDeferred.trim(),
+      caseSensitive: findCaseSensitive,
+      activeItemId: activeFindMatch?.itemId ?? null,
+      activeField: activeFindMatch?.field ?? null,
+      activeStart: activeFindMatch?.start ?? -1,
+    };
+  }, [
+    activeFindMatch?.field,
+    activeFindMatch?.itemId,
+    activeFindMatch?.start,
+    findCaseSensitive,
+    findOpen,
+    findQueryDeferred,
+  ]);
+  const findHitRows = useMemo(
+    () => new Set(findMatches.map(({ rowIndex }) => rowIndex)),
+    [findMatches],
+  );
+  const activeFindRow = activeFindMatch?.rowIndex;
+  const visibleRangeKey = `${virtualizer.range?.startIndex ?? 0}:${
+    virtualizer.range?.endIndex ?? 0
+  }`;
+
+  // A new effective query always restarts the cursor at the first hit.
+  const changeFindQuery = useCallback((value: string) => {
+    setFindQuery(value);
+    setActiveFindIndex(0);
+    findJumpRef.current = null;
+  }, []);
+
+  const toggleFindCaseSensitive = useCallback(() => {
+    setFindCaseSensitive((previous) => !previous);
+    setActiveFindIndex(0);
+    findJumpRef.current = null;
+  }, []);
+
+  // Expand the owning group/step, leave auto-follow, then center the hit.
+  useEffect(() => {
+    if (!findOpen || !activeFindMatch) return;
+    const row = rows[activeFindMatch.rowIndex];
+    if (!row) return;
+    if (row.grouped && activeTaskId) {
+      const groupKey = `${activeTaskId}:${row.key}`;
+      setExpandedGroups((previous) =>
+        previous[groupKey] ? previous : { ...previous, [groupKey]: true },
+      );
+    }
+    if (findJumpRef.current === activeFindMatch.key) return;
+    findJumpRef.current = activeFindMatch.key;
+    const item = row.items.find(
+      (candidate) => candidate.id === activeFindMatch.itemId,
+    );
+    if (item?.kind === "tool" || item?.kind === "reasoning") {
+      setToolFocus((previous) => ({
+        id: activeFindMatch.itemId,
+        request: (previous?.request ?? 0) + 1,
+      }));
+    }
+    jumpToIndex(activeFindMatch.rowIndex, null, { align: "center" });
+  }, [activeFindMatch, activeTaskId, findOpen, jumpToIndex, rows]);
+
+  // Markdown surfaces cannot be marked from React without breaking
+  // reconciliation, so paint them through the CSS Custom Highlight API.
+  useEffect(() => {
+    // Repaint when rows mount/unmount, stream, or the visible range shifts so
+    // newly mounted Markdown is highlighted too.
+    void rows.length;
+    void transcript?.lastSeq;
+    void visibleRangeKey;
+    if (!findOpen || !findQueryDeferred.trim()) {
+      clearFindDomHighlights();
+      return;
+    }
+    const element = scrollRef.current;
+    if (!element) return;
+    applyFindDomHighlights(element, {
+      query: findQueryDeferred.trim(),
+      caseSensitive: findCaseSensitive,
+      activeRowIndex: activeFindRow ?? null,
+    });
+  }, [
+    activeFindRow,
+    findCaseSensitive,
+    findOpen,
+    findQueryDeferred,
+    rows.length,
+    transcript?.lastSeq,
+    visibleRangeKey,
+  ]);
+
+  useEffect(() => clearFindDomHighlights, []);
+
+  const taskUnread = task?.unread ?? false;
+  const taskUpdatedAt = task?.updatedAt ?? 0;
+  const taskLastEventSeq = task?.lastEventSeq ?? 0;
+  const isActivePrimaryConversation =
+    !compact &&
+    Boolean(activeTaskId) &&
+    uiView === "main" &&
+    selectedTaskId === activeTaskId;
+
+  const markActiveTaskRead = useCallback(() => {
+    if (!activeTaskId || !isActivePrimaryConversation) return;
+    const latest = useTasksStore
+      .getState()
+      .tasks.find((item) => item.id === activeTaskId);
+    if (!latest?.unread) return;
+    const token = `${activeTaskId}:${latest.updatedAt}:${latest.lastEventSeq}`;
+    if (markReadInFlightRef.current === token) return;
+    markReadInFlightRef.current = token;
+    void useTasksStore
+      .getState()
+      .update(activeTaskId, { unread: false })
+      .catch(() => undefined)
+      .finally(() => {
+        if (markReadInFlightRef.current === token) {
+          markReadInFlightRef.current = null;
+        }
+      });
+  }, [activeTaskId, isActivePrimaryConversation]);
+
+  // Auto-mark the currently viewed conversation as read when focused in the
+  // foreground, or as soon as the user returns focus or interacts with it.
+  useEffect(() => {
+    void taskUpdatedAt;
+    void taskLastEventSeq;
+    if (!isActivePrimaryConversation || !taskUnread) return;
+
+    const markIfForeground = () => {
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        markActiveTaskRead();
+      }
+    };
+    markIfForeground();
+
+    const markOnInteract = () => {
+      if (document.visibilityState === "visible") {
+        markActiveTaskRead();
+      }
+    };
+
+    window.addEventListener("focus", markIfForeground);
+    document.addEventListener("visibilitychange", markIfForeground);
+    const root = viewRootRef.current;
+    root?.addEventListener("wheel", markOnInteract, { passive: true });
+    root?.addEventListener("pointerdown", markOnInteract, { passive: true });
+    root?.addEventListener("touchstart", markOnInteract, { passive: true });
+    root?.addEventListener("keydown", markOnInteract);
+
+    return () => {
+      window.removeEventListener("focus", markIfForeground);
+      document.removeEventListener("visibilitychange", markIfForeground);
+      root?.removeEventListener("wheel", markOnInteract);
+      root?.removeEventListener("pointerdown", markOnInteract);
+      root?.removeEventListener("touchstart", markOnInteract);
+      root?.removeEventListener("keydown", markOnInteract);
+    };
+  }, [
+    isActivePrimaryConversation,
+    markActiveTaskRead,
+    taskLastEventSeq,
+    taskUnread,
+    taskUpdatedAt,
+  ]);
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindQueryDeferred("");
+    setActiveFindIndex(0);
+    findJumpRef.current = null;
+    clearFindDomHighlights();
+  }, []);
+
+  const openFindBar = useCallback(() => {
+    const input = findInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+      return;
+    }
+    setFindOpen(true);
+  }, []);
+
+  const stepFindMatch = useCallback(
+    (delta: number) => {
+      if (findMatchCount === 0) return;
+      setActiveFindIndex((previous) => {
+        const current = Math.min(previous, findMatchCount - 1);
+        return (current + delta + findMatchCount) % findMatchCount;
+      });
+    },
+    [findMatchCount],
+  );
+
+  // `Ctrl+F` / `Cmd+F` must never fall through to the WebView2 page find.
+  useEffect(() => {
+    if (compact) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const isFindShortcut =
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f";
+      if (isFindShortcut) {
+        // A modal dialog owns focus; leave its native find untouched.
+        if (document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        openFindBar();
+        return;
+      }
+      if (event.key === "Escape" && findOpen) {
+        if (document.activeElement === findInputRef.current) return;
+        event.preventDefault();
+        closeFindBar();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeFindBar, compact, findOpen, openFindBar]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    const input = findInputRef.current;
+    input?.focus();
+    input?.select();
+  }, [findOpen]);
+
   function jumpToTool(itemId: string) {
     const index = rows.findIndex((row) =>
       row.items.some(({ id }) => id === itemId),
@@ -2742,6 +3118,7 @@ export function ConversationView({
 
   return (
     <div
+      ref={viewRootRef}
       className="conversation-view"
       data-task-id={task.id}
       data-density={conversationDensity}
@@ -2780,82 +3157,91 @@ export function ConversationView({
               className="conversation-virtual"
               ref={virtualizer.containerRef}
             >
-              <TooltipProvider>
-                {virtualRows.map((virtualRow) => {
-                  const row = rows[virtualRow.index];
-                  if (!row) return null;
-                  const seq =
-                    searchHit?.taskId === task.id ? searchHit.seq : undefined;
-                  const hitItem = row.items.some((item) =>
-                    matchesSearchSeq(item, seq),
-                  );
-                  const hitGroup =
-                    seq !== undefined && groupCoversSearchSeq(row, seq);
-                  const groupKey = `${task.id}:${row.key}`;
-                  return (
-                    <div
-                      key={virtualRow.key}
-                      ref={virtualizer.measureElement}
-                      data-index={virtualRow.index}
-                      className="conversation-row"
-                    >
+              <ConversationFindContext.Provider value={findHighlight}>
+                <TooltipProvider>
+                  {virtualRows.map((virtualRow) => {
+                    const row = rows[virtualRow.index];
+                    if (!row) return null;
+                    const seq =
+                      searchHit?.taskId === task.id ? searchHit.seq : undefined;
+                    const hitItem = row.items.some((item) =>
+                      matchesSearchSeq(item, seq),
+                    );
+                    const hitGroup =
+                      seq !== undefined && groupCoversSearchSeq(row, seq);
+                    const groupKey = `${task.id}:${row.key}`;
+                    const findHit = findHitRows.has(virtualRow.index);
+                    const findActive =
+                      activeFindRow === virtualRow.index && findHit;
+                    return (
                       <div
-                        className="conversation-row-content"
-                        data-search-hit={
-                          (!row.grouped && hitItem) ||
-                          (hitGroup && !hitItem) ||
-                          undefined
-                        }
+                        key={virtualRow.key}
+                        ref={virtualizer.measureElement}
+                        data-index={virtualRow.index}
+                        className="conversation-row"
                       >
-                        {row.kind === "activityGroup" ? (
-                          <ActivityGroupRow
-                            items={row.items}
-                            task={task}
-                            density={conversationDensity}
-                            toolFocus={toolFocus}
-                            searchHitSeq={seq}
-                            expanded={Boolean(expandedGroups[groupKey])}
-                            onToggle={() => toggleActivityGroup(groupKey)}
-                            openFiles={openFiles}
-                            openChanges={openChanges}
-                            openExternal={openExternal}
-                          />
-                        ) : row.kind === "toolGroup" ? (
-                          <GroupedToolRow
-                            items={row.items as TranscriptToolItem[]}
-                            expanded={Boolean(expandedGroups[groupKey])}
-                            onToggle={() => toggleActivityGroup(groupKey)}
-                            searchHitSeq={seq}
-                            openFiles={openFiles}
-                            openExternal={openExternal}
-                          />
-                        ) : (
-                          <SingleItemRow
-                            item={row.items[0]}
-                            task={task}
-                            showAgentActions={
-                              row.items[0].kind === "agent" &&
-                              finalAgentActionIds.has(row.items[0].id)
-                            }
-                            defaultExpanded={conversationDensity === "detailed"}
-                            resetKey={conversationDensity}
-                            focusRequest={
-                              toolFocus?.id === row.items[0].id
-                                ? toolFocus.request
-                                : undefined
-                            }
-                            onEdit={setEditItem}
-                            onResize={measureRows}
-                            openFiles={openFiles}
-                            openChanges={openChanges}
-                            openExternal={openExternal}
-                          />
-                        )}
+                        <div
+                          className="conversation-row-content"
+                          data-search-hit={
+                            (!row.grouped && hitItem) ||
+                            (hitGroup && !hitItem) ||
+                            undefined
+                          }
+                          data-find-hit={findHit || undefined}
+                          data-find-active={findActive || undefined}
+                        >
+                          {row.kind === "activityGroup" ? (
+                            <ActivityGroupRow
+                              items={row.items}
+                              task={task}
+                              density={conversationDensity}
+                              toolFocus={toolFocus}
+                              searchHitSeq={seq}
+                              expanded={Boolean(expandedGroups[groupKey])}
+                              onToggle={() => toggleActivityGroup(groupKey)}
+                              openFiles={openFiles}
+                              openChanges={openChanges}
+                              openExternal={openExternal}
+                            />
+                          ) : row.kind === "toolGroup" ? (
+                            <GroupedToolRow
+                              items={row.items as TranscriptToolItem[]}
+                              expanded={Boolean(expandedGroups[groupKey])}
+                              onToggle={() => toggleActivityGroup(groupKey)}
+                              searchHitSeq={seq}
+                              openFiles={openFiles}
+                              openExternal={openExternal}
+                            />
+                          ) : (
+                            <SingleItemRow
+                              item={row.items[0]}
+                              task={task}
+                              showAgentActions={
+                                row.items[0].kind === "agent" &&
+                                finalAgentActionIds.has(row.items[0].id)
+                              }
+                              defaultExpanded={
+                                conversationDensity === "detailed"
+                              }
+                              resetKey={conversationDensity}
+                              focusRequest={
+                                toolFocus?.id === row.items[0].id
+                                  ? toolFocus.request
+                                  : undefined
+                              }
+                              onEdit={setEditItem}
+                              onResize={measureRows}
+                              openFiles={openFiles}
+                              openChanges={openChanges}
+                              openExternal={openExternal}
+                            />
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </TooltipProvider>
+                    );
+                  })}
+                </TooltipProvider>
+              </ConversationFindContext.Provider>
             </div>
           )}
         </div>
@@ -2866,6 +3252,20 @@ export function ConversationView({
           syncRef={scrollbarSyncRef}
           onUserScroll={handleScrollbarScroll}
         />
+        {!compact && findOpen && (
+          <ConversationFindBar
+            query={findQuery}
+            caseSensitive={findCaseSensitive}
+            matchCount={findMatchCount}
+            activeIndex={activeFindIndex}
+            inputRef={findInputRef}
+            onQueryChange={changeFindQuery}
+            onToggleCaseSensitive={toggleFindCaseSensitive}
+            onNext={() => stepFindMatch(1)}
+            onPrevious={() => stepFindMatch(-1)}
+            onClose={closeFindBar}
+          />
+        )}
       </div>
       {!compact && (
         <TurnTimelineRail
@@ -2875,8 +3275,8 @@ export function ConversationView({
           onJump={jumpToRow}
         />
       )}
-      {task.status === "disconnected" && (
-        <div className="conversation-session-banner">
+      {compact && task.status === "disconnected" && (
+        <div className="conversation-session-banner" role="status">
           {tr("composer.task.hibernated")}
         </div>
       )}

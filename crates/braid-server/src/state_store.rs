@@ -141,7 +141,7 @@ fn load_from_disk(path: &Path) -> Result<(PersistedGatewayState, Option<FileStam
     Ok((state, stamp))
 }
 
-fn write_atomic(path: &Path, state: &PersistedGatewayState) -> Result<(), GatewayError> {
+pub(crate) fn write_atomic(path: &Path, state: &impl serde::Serialize) -> Result<(), GatewayError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -246,6 +246,7 @@ mod tests {
                     name: "Pixel".to_owned(),
                     platform: DevicePlatform::Android,
                     app_version: Some("0.4.0".to_owned()),
+                    client_id: None,
                     token_hash: "0123456789abcdef".to_owned(),
                     created_at: now,
                     last_seen_at: now,

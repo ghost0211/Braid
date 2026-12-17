@@ -1,7 +1,7 @@
 # Braid 技术架构与接口契约
 
-> 第 4～6 节契约 v1　日期 2026-12-04
-> 本文是多会话并行开发的**共同契约**。第 4、5、6 节的类型与接口在 M0 冻结，修改需走第 10 节的变更流程。
+> 第 4～6 节基础契约 v1 冻结于 2026-12-04，截至 `v0.5.0` 已兼容演进至 **v1.31**（全部追加字段、事件与命令记录见 [docs/contracts/CHANGELOG.md](./contracts/CHANGELOG.md)，远控线协议见 [docs/contracts/remote-gateway-v1.md](./contracts/remote-gateway-v1.md)）。
+> 本文是多会话并行开发的**共同契约**，任何契约变更须遵守第 10 节流程。
 
 ## 1. 技术选型
 
@@ -64,30 +64,37 @@ Braid/
 ├─ docs/                          # 需求、架构、UI、计划、任务卡、handoff
 ├─ fixtures/sessions/*.jsonl      # 录制的会话事件，供 Mock Provider 回放
 ├─ crates/
-│  ├─ braid-protocol/             # 领域模型 + 事件 + IPC DTO（契约，M0 冻结）
-│  ├─ braid-store/                # SQLite 持久化
-│  ├─ braid-core/                 # SessionManager、Registry、ApprovalBroker、EventBus、Provider trait
-│  ├─ braid-acp/                  # 通用 ACP 客户端（JSON-RPC over stdio）
+│  ├─ braid-protocol/             # 领域模型 + 事件 + IPC DTO（契约 v1.31，含 project_hooks / voice）
+│  ├─ braid-store/                # SQLite 持久化（rusqlite bundled，WAL + FTS5）
+│  ├─ braid-core/                 # SessionManager、Registry、ApprovalBroker、EventBus、Provider trait、SSH、project_config、github、voice
+│  ├─ braid-acp/                  # 通用 ACP 客户端（JSON-RPC over stdio、elicitation/create、GenericAcpFlavor、PresetAcpFlavor）
 │  ├─ braid-provider-mock/        # 回放 fixtures 的假 Provider
-│  ├─ braid-provider-agy/
-│  ├─ braid-provider-codex/
-│  ├─ braid-provider-claude/
-│  ├─ braid-git/                  # git status、快照、diff、worktree
-│  └─ braid-pty/                  # 终端（M3）
-├─ apps/desktop/
-│  ├─ src-tauri/                  # Tauri 主 crate，只做装配与 commands 桥接
-│  └─ src/
-│     ├─ app/                     # 应用壳、路由、布局、快捷键注册
-│     ├─ components/ui/           # 通用基础组件（Button、Popover、Tabs…）
-│     ├─ components/markdown/     # Markdown 渲染器（WP-16）
-│     ├─ components/code/         # CodeMirror 查看器与 diff（WP-20）
-│     ├─ features/
-│     │  ├─ sidebar/  conversation/  composer/  approvals/
-│     │  ├─ changes/  board/  settings/  onboarding/
-│     │  ├─ palette/  terminal/  artifacts/  plan/
-│     ├─ lib/ipc/                 # IPC 客户端，含 mock 实现
-│     ├─ stores/                  # Zustand stores
-│     └─ styles/tokens.css        # 设计 token
+│  ├─ braid-provider-agy/         # Antigravity (agy acp)
+│  ├─ braid-provider-codex/       # OpenAI Codex (codex app-server)
+│  ├─ braid-provider-claude/      # Claude Code (原生 stream-json)
+│  ├─ braid-provider-opencode/    # OpenCode (opencode acp)
+│  ├─ braid-provider-pi/          # Pi Agent (pi --mode rpc)
+│  ├─ braid-git/                  # git status、快照、diff、worktree、GitHub origin/push 校验
+│  ├─ braid-pty/                  # 集成终端（portable-pty）
+│  └─ braid-server/               # 远控 HTTP/WS 网关 + 独立无头 CLI (`braid-server`) + 本机编排 CLI / stdio MCP (`braid`)
+├─ apps/
+│  ├─ android/                    # 原生 Android 客户端（Kotlin + Jetpack Compose + Material 3，对接 remote-gateway-v1）
+│  └─ desktop/
+│     ├─ src-tauri/               # Tauri 主 crate，装配所有 Provider、RemoteGateway 与 commands 桥接
+│     └─ src/
+│        ├─ app/                  # 应用壳、路由、布局、快捷键注册、右面板溢出收拢
+│        ├─ components/ui/        # 通用基础组件（Button、Dialog、SecondarySidebar、Select、Popover、Tabs…）
+│        ├─ components/markdown/  # Markdown 渲染器（Shiki + Mermaid）
+│        ├─ components/code/      # CodeMirror 6 查看器、diff 与行内审阅批注
+│        ├─ features/
+│        │  ├─ sidebar/  conversation/  composer/  approvals/
+│        │  ├─ changes/  board/  compare/  schedules/  usage/
+│        │  ├─ settings/  onboarding/  import-sessions/  handoff/
+│        │  ├─ palette/  terminal/  artifacts/  plan/  preview/
+│        ├─ i18n/                 # 中英文双语词典与静态/无障碍门禁测试
+│        ├─ lib/ipc/              # IPC 客户端，含 mock 实现
+│        ├─ stores/               # Zustand stores
+│        └─ styles/tokens.css     # 设计 token
 └─ packages/protocol-ts/          # ts-rs 生成的 TS 类型（生成物，禁止手改）
 ```
 
@@ -102,7 +109,7 @@ Braid/
 ### 4.1 基础实体
 
 ```rust
-pub type ProviderId = String;      // "agy" | "codex" | "claude" | "mock" | "acp:<name>"
+pub type ProviderId = String;      // "agy" | "codex" | "claude" | "opencode" | "pi" | "kimi" | "minimax" | "mock" | "acp:<slug>" | "ssh:<host>:<kind>"
 pub type WorkspaceId = String;
 pub type TaskId = String;
 pub type TurnId = String;
@@ -303,23 +310,48 @@ pub struct FileDiff { pub path: String, pub old_text: Option<String>, pub new_te
                       pub unified: String, pub binary: bool }
 
 pub struct Settings {
-    pub theme: Theme,                 // System | Dark | Light
-    pub density: Density,             // Compact | Comfortable
-    pub font_size: u8,
-    pub enter_to_send: bool,
-    pub default_provider: Option<ProviderId>,
-    pub default_approval_policy: ApprovalPolicy,
-    pub max_concurrent_tasks: u32,
-    pub idle_reclaim_minutes: u32,
-    pub external_editor: Option<String>,   // 如 "code" / "antigravity"
-    pub raw_log_retention_days: u32,
-    pub locale: String,
+    pub theme: Theme,                                           // System | Dark | Light（默认 System）
+    pub density: Density,                                       // Compact | Comfortable（默认 Compact）
+    pub font_size: u8,                                          // 默认 13（后端校验 11–20px）
+    pub enter_to_send: bool,                                    // 默认 true
+    pub default_provider: Option<ProviderId>,                   // 默认 None（自动选择）
+    pub default_approval_policy: ApprovalPolicy,                // 默认 Ask
+    pub max_concurrent_tasks: u32,                              // 默认 0（不限制，后端校验 0–20）
+    pub idle_reclaim_minutes: u32,                              // 默认 30（后端校验 0–1440）
+    pub external_editor: Option<String>,                        // 默认 None，如 "code" / "antigravity" / "cursor"
+    pub raw_log_retention_days: u32,                            // 默认 14（0 表示永久保留，后端校验 0–3650，运行期每 6 小时清理）
+    pub locale: String,                                         // 默认 "zh-CN"（支持 "zh-CN" / "en"）
     #[serde(default)]
-    pub onboarded: bool,
+    pub onboarded: bool,                                        // 默认 false
+    #[serde(default = "default_close_to_tray")]
+    pub close_to_tray: bool,                                    // 默认 true（关闭窗口最小化到托盘）
+    #[serde(default)]
+    pub conversation_density: ConversationDensity,              // Compact | Balanced | Detailed（默认 Compact）
+    #[serde(default)]
+    pub default_board_view: BoardViewMode,                      // Columns | Table（默认 Columns）
+    #[serde(default)]
+    pub default_diff_mode: DiffViewMode,                        // Unified | Split（默认 Unified）
+    #[serde(default)]
+    pub default_use_worktree: bool,                             // 默认 false
+    #[serde(default)]
+    pub default_merge_strategy: MergeStrategy,                  // NoFf | Squash（默认 NoFf）
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,                               // 默认 true
+    #[serde(default)]
+    pub default_model: Option<String>,                          // 默认 None（跟随 Agent 默认模型）
+    #[serde(default)]
+    pub default_effort: Option<Effort>,                         // 默认 None（跟随模型默认思考强度）
+    #[serde(default)]
+    pub worktree_root: Option<String>,                          // 默认 None（使用 %LOCALAPPDATA%\Braid\worktrees）
+    #[serde(default)]
+    pub custom_shortcuts: std::collections::BTreeMap<String, String>, // 默认空映射（commandId -> 快捷键）
 }
 
 pub enum Theme { System, Dark, Light }
 pub enum Density { Compact, Comfortable }
+pub enum ConversationDensity { Compact, Balanced, Detailed }
+pub enum BoardViewMode { Columns, Table }
+pub enum DiffViewMode { Unified, Split }
 
 pub struct TaskFilter {
     pub workspace_id: Option<WorkspaceId>,
@@ -354,6 +386,34 @@ pub struct Notification {
 ```
 
 `CreateTaskInput`、`TaskFilter` 和 `TaskPatch` 的可选字段支持省略或传 `null`。列表查询跳过未指定的筛选条件，元数据更新保持未指定的字段。`FileReadResult.text` 在没有文本预览时省略，`size` 为字节数。
+
+`Settings` 完整 23 个字段清单（对齐 `crates/braid-protocol/src/ipc.rs` 与 `crates/braid-store/src/settings.rs` 默认值；序列化均采用 `camelCase`，新增字段均带 `#[serde(default)]` 保证旧库向后兼容）：
+
+| # | Rust 字段 | JSON / TS 字段 | 类型 | 默认值（SQLite Store） | 说明 |
+|---|---|---|---|---|---|
+| 1 | `theme` | `theme` | `Theme` (`"system" \| "dark" \| "light"`) | `"system"` | 界面外观主题（新用户默认跟随系统，保留老用户既有偏好） |
+| 2 | `density` | `density` | `Density` (`"compact" \| "comfortable"`) | `"compact"` | 侧栏与列表行密度（32px / 38px） |
+| 3 | `font_size` | `fontSize` | `u8` (`number`) | `13` | 基础字号（后端校验 11–20px） |
+| 4 | `enter_to_send` | `enterToSend` | `bool` (`boolean`) | `true` | 按 Enter 直接发送，否则 Ctrl+Enter 发送 |
+| 5 | `default_provider` | `defaultProvider` | `Option<ProviderId>` (`string \| null`) | `null` | 全局默认 Agent，空时自动选用首个就绪 Provider |
+| 6 | `default_approval_policy` | `defaultApprovalPolicy` | `ApprovalPolicy` (`"ask" \| "autoEdit" \| "fullAuto"`) | `"ask"` | 新建任务与定时任务默认审批策略 |
+| 7 | `max_concurrent_tasks` | `maxConcurrentTasks` | `u32` (`number`) | `0` | 并发任务上限，`0` 表示不限制（后端校验 0–20） |
+| 8 | `idle_reclaim_minutes` | `idleReclaimMinutes` | `u32` (`number`) | `30` | 空闲会话回收时间（分钟，后端校验 0–1440） |
+| 9 | `external_editor` | `externalEditor` | `Option<String>` (`string \| null`) | `null` | 外部编辑器命令（如 `"code"`、`"antigravity"`、`"cursor"`），空时使用系统默认 |
+| 10 | `raw_log_retention_days` | `rawLogRetentionDays` | `u32` (`number`) | `14` | 原始 JSON-RPC 日志保留天数，`0` 表示永久保留（后端校验 0–3650，运行期每 6 小时自动清理） |
+| 11 | `locale` | `locale` | `String` (`string`) | `"zh-CN"` | 界面语言（`"zh-CN"` / `"en"`） |
+| 12 | `onboarded` | `onboarded` | `bool` (`boolean`) | `false` | 是否已完成首次启动引导 |
+| 13 | `close_to_tray` | `closeToTray` | `bool` (`boolean`) | `true` | 关闭主窗口时最小化到系统托盘（`false` 直接退出） |
+| 14 | `conversation_density` | `conversationDensity` | `ConversationDensity` (`"compact" \| "balanced" \| "detailed"`) | `"compact"` | 会话流中间步骤（思考/工具/命令）折叠与详略程度 |
+| 15 | `default_board_view` | `defaultBoardView` | `BoardViewMode` (`"columns" \| "table"`) | `"columns"` | 任务看板默认布局（分列 / 紧凑表格） |
+| 16 | `default_diff_mode` | `defaultDiffMode` | `DiffViewMode` (`"unified" \| "split"`) | `"unified"` | Diff 默认展示模式（统一 / 并排） |
+| 17 | `default_use_worktree` | `defaultUseWorktree` | `bool` (`boolean`) | `false` | 新建 Git 仓库任务时是否默认启用独立 worktree |
+| 18 | `default_merge_strategy` | `defaultMergeStrategy` | `MergeStrategy` (`"noFf" \| "squash"`) | `"noFf"` | worktree 合并与多 Agent 对比采纳时的默认合并策略 |
+| 19 | `auto_check_updates` | `autoCheckUpdates` | `bool` (`boolean`) | `true` | 启动时自动检查桌面端更新 |
+| 20 | `default_model` | `defaultModel` | `Option<String>` (`string \| null`) | `null` | 配合 `defaultProvider` 使用的默认模型 ID，空时跟随 Agent 默认 |
+| 21 | `default_effort` | `defaultEffort` | `Option<Effort>` (`Effort \| null`) | `null` | 默认思考强度（`low` / `medium` / `high` / `xHigh` / `max`），空时跟随模型默认 |
+| 22 | `worktree_root` | `worktreeRoot` | `Option<String>` (`string \| null`) | `null` | 自定义 worktree 根目录，空时默认 `%LOCALAPPDATA%\Braid\worktrees` |
+| 23 | `custom_shortcuts` | `customShortcuts` | `BTreeMap<String, String>` (`Record<string, string>`) | `{}` | 用户自定义快捷键覆盖映射（键为命令 ID，值为标准化快捷键字符串） |
 
 约定：
 - `item_id` 由适配器生成或复用 Provider 的 ID，保证同一任务内唯一。
@@ -597,9 +657,11 @@ git write-tree        # 输出 tree hash，存入 turns.baseline_tree / end_tree
 
 ## 9. 安全
 
-- Tauri capabilities 只开放 Braid 自定义 commands 与必要的 dialog、notification、opener 插件，不开放通用 shell 与 fs 插件给前端。
-- 所有带 path 的 command 在 Rust 侧做规范化并校验位于 Workspace 或其 worktree 内。
-- 不读写任何 agent 的凭据文件；登录统一引导用户在终端运行 CLI 自己的登录命令。
+- Tauri capabilities 只开放 Braid 自定义 commands 与必要的 dialog、notification、opener、process、updater、window-state 插件，不开放通用 shell 与 fs 插件给前端。
+- 所有带 path 的 command 在 Rust 侧做规范化并校验位于 Workspace 或其 worktree 内（只读产物白名单仅受控放行 `~/.gemini/antigravity-cli/brain/` 与 `~/.claude/plans/` 常规文档/图片，严拒隐藏文件、symlink/重解析点逃逸与凭据文件）。
+- 不读写任何 agent 的凭据文件；登录统一引导用户在终端运行 CLI 自己的登录命令；语音转录 API Key 仅运行时从用户指定环境变量读取并脱敏。
+- 本机 MCP 令牌仅接受真实 socket `ConnectInfo` 回环来源（`127.0.0.1` / `::1`），严禁出现在 `LocalMcpStatus`、前端复制片段、日志或诊断导出中。
+- 新建 worktree 仅按 `braid.json` 安全拷贝 `worktree.copyFiles`，绝不静默执行 `scripts.setup`；GitHub Push 与 Create PR 始终经人工显式确认；受管子进程树在 Windows 上由 Job Object、在 Unix 上由独立进程组（`process_group(0)` + `kill -s KILL -- -<pgid>` 及 `Drop` 守卫）回收。
 - FullAuto 模式在 UI 中常驻红色标识。
 
 ## 10. 契约变更流程

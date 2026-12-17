@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "braid-server"
 path = "src/bin/braid-server.rs"
 
+[[bin]]
+name = "braid"
+path = "src/bin/braid.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

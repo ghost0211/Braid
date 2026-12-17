@@ -1,12 +1,9 @@
 import {
-  Bell,
-  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Folder,
-  FolderOpen,
   ListFilter,
   Plus,
   Search,
@@ -35,7 +32,6 @@ import {
   toast,
 } from "../../components/ui";
 import { useI18n, useT } from "../../i18n";
-import { useApprovalsStore } from "../../stores/approvals";
 import {
   clampScratchPaneHeight,
   DEFAULT_SCRATCH_PANE_HEIGHT,
@@ -45,10 +41,12 @@ import {
   saveLayoutPrefs,
 } from "../../stores/layout-prefs";
 import { useProvidersStore } from "../../stores/providers";
+import { useSchedulesStore } from "../../stores/schedules";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { ProjectFolderIcon } from "./FolderIcons";
 import {
   type BulkMenuAction,
   hasSelectionModifier,
@@ -96,7 +94,7 @@ function FilterMenuButton() {
       </DropdownMenu.Trigger>
       <DropdownMenu.Content align="end">
         <DropdownMenu.Label className="ui-menu-label">
-          Provider
+          {t("sidebar.provider")}
         </DropdownMenu.Label>
         <DropdownMenu.RadioGroup
           value={filters.provider ?? ""}
@@ -198,11 +196,9 @@ export function Sidebar() {
     moved: boolean;
   } | null>(null);
   const hosts = useSshHostsStore((state) => state.hosts);
+  const schedules = useSchedulesStore((state) => state.schedules);
   const tasks = useTasksStore((state) => state.tasks);
   const workspaces = useWorkspacesStore((state) => state.workspaces);
-  const pendingCount = useApprovalsStore((state) => state.pending.length);
-  const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
-  const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
   const {
     view,
     selectedTaskId,
@@ -212,8 +208,19 @@ export function Sidebar() {
     toggleGroup,
     setSidebarFilters,
     setPaletteOpen,
-    openCreateScheduleDialog,
   } = useUiStore();
+
+  const enabledScheduleCountByWorkspace = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const schedule of schedules) {
+      if (!schedule.enabled || !schedule.workspaceId) continue;
+      counts.set(
+        schedule.workspaceId,
+        (counts.get(schedule.workspaceId) ?? 0) + 1,
+      );
+    }
+    return counts;
+  }, [schedules]);
 
   const groups = useMemo(
     () => groupTasks(tasks, workspaces, sidebarFilters, locale),
@@ -551,20 +558,6 @@ export function Sidebar() {
         <span className="sidebar-brand">Braid</span>
         <div className="sidebar-head-actions">
           <IconButton
-            label={
-              pendingCount > 0
-                ? t("sidebar.notificationsCountAria", { count: pendingCount })
-                : t("sidebar.notificationsAria")
-            }
-            className="sidebar-head-icon"
-            onClick={() => setInboxOpen(!inboxOpen)}
-          >
-            <Bell size={15} aria-hidden="true" />
-            {pendingCount > 0 && (
-              <span className="sidebar-bell-dot" aria-hidden="true" />
-            )}
-          </IconButton>
-          <IconButton
             id="braid-palette-trigger"
             label={t("sidebar.searchTriggerAria")}
             className="sidebar-head-icon"
@@ -583,15 +576,6 @@ export function Sidebar() {
       >
         <SquarePen size={15} aria-hidden="true" />
         <span>{t("sidebar.newChat")}</span>
-      </button>
-
-      <button
-        type="button"
-        className="sidebar-new-chat sidebar-new-task"
-        onClick={() => openCreateScheduleDialog()}
-      >
-        <CalendarClock size={15} aria-hidden="true" />
-        <span>{t("sidebar.newSchedule")}</span>
       </button>
 
       <ScrollArea className="sidebar-projects-scroll">
@@ -614,7 +598,7 @@ export function Sidebar() {
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>
                 <IconButton
-                  label={t("sidebar.addWorkspace")}
+                  label={t("sidebar.addProject")}
                   className="sidebar-section-icon"
                 >
                   <Plus size={14} aria-hidden="true" />
@@ -661,7 +645,9 @@ export function Sidebar() {
           const sshHostId = group.workspace?.sshHostId;
           const hostName =
             hosts.find(({ id }) => id === sshHostId)?.name ?? sshHostId;
-          const FolderIcon = expanded ? FolderOpen : Folder;
+          const activeScheduleCount = group.workspace
+            ? (enabledScheduleCountByWorkspace.get(group.workspace.id) ?? 0)
+            : 0;
           return (
             <section
               key={group.id}
@@ -673,6 +659,7 @@ export function Sidebar() {
                   workspace={group.workspace}
                   expanded={expanded}
                   hostName={hostName ?? undefined}
+                  activeScheduleCount={activeScheduleCount}
                   bulkActions={bulkActionsFor("workspace", group.id)}
                   onToggle={(event) =>
                     activateRow("workspace", group.id, event, () =>
@@ -692,7 +679,7 @@ export function Sidebar() {
                       toggleGroup(group.id);
                     }}
                   >
-                    <FolderIcon size={14} aria-hidden="true" />
+                    <ProjectFolderIcon expanded={expanded} size={14} />
                     <span className="sidebar-project-name">{group.label}</span>
                   </button>
                 </div>

@@ -45,7 +45,7 @@ function resolveFallbackPaths(): DiagnosticsPaths {
 }
 
 function clampDays(value: number): number {
-  return Math.min(365, Math.max(0, Math.round(value)));
+  return Math.min(3650, Math.max(0, Math.round(value)));
 }
 
 /** Advanced settings: data directory, raw protocol log retention, diagnostics, and maintenance. */
@@ -93,6 +93,19 @@ export function AdvancedSection() {
   const [worktreeRootDraft, setWorktreeRootDraft] = useState(
     settings.worktreeRoot ?? "",
   );
+  const [override, setOverride] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void api
+      .settingsEnvOverrides()
+      .then(({ worktreeRootOverride }) => {
+        if (active) setOverride(worktreeRootOverride);
+      })
+      .catch(reportError);
+    return () => {
+      active = false;
+    };
+  }, []);
   const [savingWorktreeRoot, setSavingWorktreeRoot] = useState(false);
   const [worktreeRootError, setWorktreeRootError] = useState<string | null>(
     null,
@@ -111,6 +124,7 @@ export function AdvancedSection() {
     (worktreeRootDraft.trim() || null) !== (settings.worktreeRoot ?? null);
 
   const saveWorktreeRoot = async (nextRaw: string | null) => {
+    if (override) return;
     const normalized = nextRaw?.trim() || null;
     setSavingWorktreeRoot(true);
     setWorktreeRootError(null);
@@ -262,7 +276,7 @@ export function AdvancedSection() {
       </header>
 
       <div className="settings-group">
-        <div className="settings-row">
+        <div data-setting="appUpdates" className="settings-row">
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -307,7 +321,10 @@ export function AdvancedSection() {
       </div>
 
       <div className="settings-group">
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="dataDir"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.advanced.dataDir")}
@@ -343,7 +360,10 @@ export function AdvancedSection() {
           </div>
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="worktreeRoot"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -353,6 +373,11 @@ export function AdvancedSection() {
             </label>
             <span className="settings-row-desc">
               {t("settings.advanced.worktreeRootDesc")}
+              {override && (
+                <strong className="settings-env-note">
+                  {t("settings.advanced.overridden")}
+                </strong>
+              )}
             </span>
           </div>
           <div className="settings-worktree-root-bar">
@@ -361,7 +386,8 @@ export function AdvancedSection() {
               aria-label={t("settings.advanced.worktreeRoot")}
               className="settings-worktree-root-input"
               placeholder={t("settings.advanced.worktreeRootPlaceholder")}
-              value={worktreeRootDraft}
+              value={override ?? worktreeRootDraft}
+              readOnly={!!override}
               disabled={savingWorktreeRoot}
               onChange={(event) => {
                 setWorktreeRootDraft(event.target.value);
@@ -376,7 +402,7 @@ export function AdvancedSection() {
             />
             <div className="settings-path-actions">
               <Button
-                disabled={savingWorktreeRoot}
+                disabled={!!override || savingWorktreeRoot}
                 onClick={() => void handlePickWorktreeRoot()}
               >
                 <FolderOpen size={13} aria-hidden="true" />
@@ -384,7 +410,9 @@ export function AdvancedSection() {
               </Button>
               <Button
                 variant="primary"
-                disabled={savingWorktreeRoot || !worktreeRootChanged}
+                disabled={
+                  !!override || savingWorktreeRoot || !worktreeRootChanged
+                }
                 onClick={() => void saveWorktreeRoot(worktreeRootDraft)}
               >
                 {t("common.save")}
@@ -392,6 +420,7 @@ export function AdvancedSection() {
               <Button
                 variant="ghost"
                 disabled={
+                  !!override ||
                   savingWorktreeRoot ||
                   (!settings.worktreeRoot && !worktreeRootDraft.trim())
                 }
@@ -409,7 +438,10 @@ export function AdvancedSection() {
           )}
         </div>
 
-        <div className="settings-row settings-row--stacked">
+        <div
+          data-setting="logRetention"
+          className="settings-row settings-row--stacked"
+        >
           <div className="settings-row-info">
             <label
               className="settings-row-label"
@@ -427,21 +459,20 @@ export function AdvancedSection() {
                 id="setting-log-retention"
                 type="number"
                 min={0}
-                max={365}
+                max={3650}
                 className="settings-number-input"
                 value={retentionDraft}
                 onChange={(event) => {
                   const raw = event.target.value;
                   setRetentionDraft(raw);
-                  const parsed = Number(raw);
-                  if (raw !== "" && Number.isFinite(parsed)) {
-                    void save({ rawLogRetentionDays: clampDays(parsed) }).catch(
-                      reportError,
-                    );
-                  }
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.currentTarget.blur();
                 }}
                 onBlur={() => {
-                  const parsed = Number(retentionDraft);
+                  const parsed = retentionDraft.trim()
+                    ? Number(retentionDraft)
+                    : Number.NaN;
                   const clamped = Number.isFinite(parsed)
                     ? clampDays(parsed)
                     : settings.rawLogRetentionDays;
@@ -480,7 +511,7 @@ export function AdvancedSection() {
       </div>
 
       <div className="settings-group">
-        <div className="settings-row">
+        <div data-setting="exportDiagnostics" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.advanced.exportDiagnostics")}
@@ -502,7 +533,7 @@ export function AdvancedSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="pruneWorktrees" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.advanced.pruneWorktrees")}
@@ -524,7 +555,7 @@ export function AdvancedSection() {
           </div>
         </div>
 
-        <div className="settings-row">
+        <div data-setting="onboarding" className="settings-row">
           <div className="settings-row-info">
             <span className="settings-row-label">
               {t("settings.advanced.onboarding")}

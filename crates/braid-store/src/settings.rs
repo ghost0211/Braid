@@ -11,7 +11,7 @@ use crate::{Database, Result, StoreError, json_column};
 
 fn defaults() -> Settings {
     Settings {
-        theme: Theme::Dark,
+        theme: Theme::System,
         density: Density::Compact,
         font_size: 13,
         enter_to_send: true,
@@ -20,7 +20,7 @@ fn defaults() -> Settings {
         max_concurrent_tasks: 0,
         idle_reclaim_minutes: 30,
         external_editor: None,
-        raw_log_retention_days: 0,
+        raw_log_retention_days: 14,
         locale: "zh-CN".into(),
         onboarded: false,
         close_to_tray: true,
@@ -345,6 +345,22 @@ mod tests {
         assert!(reloaded.default_use_worktree);
         assert_eq!(reloaded.default_merge_strategy, MergeStrategy::Squash);
         assert!(!reloaded.auto_check_updates);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn new_defaults_preserve_explicit_theme_and_unlimited_retention() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        let mut settings = store.settings().get().await?;
+        assert_eq!(settings.theme, Theme::System);
+        assert_eq!(settings.raw_log_retention_days, 14);
+        settings.theme = Theme::Dark;
+        settings.raw_log_retention_days = 0;
+        store.settings().set(&settings).await?;
+        drop(store);
+        let reopened = Store::open_in(dir.path()).await?;
+        assert_eq!(reopened.settings().get().await?, settings);
         Ok(())
     }
 

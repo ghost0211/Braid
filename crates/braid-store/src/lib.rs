@@ -14,6 +14,7 @@ mod subscriptions;
 mod tasks;
 mod turns;
 mod usage_cycles;
+mod voice;
 mod workspaces;
 
 use std::path::Path;
@@ -40,6 +41,7 @@ pub use subscriptions::UsageSubscriptions;
 pub use tasks::{TaskRuntimePatch, Tasks};
 pub use turns::{Turn, Turns};
 pub use usage_cycles::UsageCycles;
+pub use voice::VoiceConfigRepo;
 pub use workspaces::Workspaces;
 
 /// A persistence failure.
@@ -177,6 +179,11 @@ impl Store {
     /// Accesses subscription quota-cycle records.
     pub fn usage_cycles(&self) -> UsageCycles<'_> {
         UsageCycles(&self.db)
+    }
+
+    /// Accesses persisted voice input settings.
+    pub fn voice_config(&self) -> VoiceConfigRepo<'_> {
+        VoiceConfigRepo(&self.db)
     }
 }
 

@@ -4,6 +4,7 @@ import type {
   UsageSubscription,
 } from "@braid/protocol-ts";
 import { type Locale, t as translate } from "../../i18n";
+import { usageWindowPatterns } from "../../i18n/search-keywords";
 
 export const MS_PER_MINUTE = 60_000;
 export const MS_PER_HOUR = 3_600_000;
@@ -213,4 +214,26 @@ export function paginate<T>(
     from: items.length === 0 ? 0 : start + 1,
     to: start + rows.length,
   };
+}
+
+/** Identify the duration advertised by an official quota window. */
+export function quotaWindowHours(label: string): number | null {
+  const { hours, days, minutes, weekly, short } = usageWindowPatterns;
+  const hoursMatch = label.match(hours);
+  if (hoursMatch) return Number(hoursMatch[1]);
+  const daysMatch = label.match(days);
+  if (daysMatch) return Number(daysMatch[1]) * 24;
+  const minutesMatch = label.match(minutes);
+  if (minutesMatch) return Number(minutesMatch[1]) / 60;
+  if (weekly.test(label)) return 168;
+  if (short.test(label)) return 5;
+  return null;
+}
+
+/** Prefer actual cycle length, tolerating daylight-saving changes for weekly records. */
+export function cycleWindowHours(spanMs: number, label: string): number | null {
+  const hours = spanMs / MS_PER_HOUR;
+  if (Math.abs(hours - 168) <= 1) return 168;
+  if (Math.abs(hours - 5) < 0.02) return 5;
+  return quotaWindowHours(label) ?? (hours > 0 ? Math.round(hours) : null);
 }

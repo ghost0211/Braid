@@ -6,9 +6,11 @@ pub mod core;
 pub mod diff;
 pub mod error;
 pub mod event_bus;
+mod github;
 mod handoff;
 pub mod lifecycle;
 pub mod process;
+mod project_config;
 pub mod provider;
 pub mod question;
 pub mod registry;
@@ -38,3 +40,4 @@ pub use worktree::{PreparedWorktree, WorktreeService};
 
 pub mod ssh;
 pub mod usage_analytics;
+pub mod voice;

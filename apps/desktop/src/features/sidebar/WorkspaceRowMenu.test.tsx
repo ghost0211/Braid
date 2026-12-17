@@ -1,4 +1,4 @@
-import type { Task, Workspace } from "@braid/protocol-ts";
+import type { ScheduledTask, Task, Workspace } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSchedulesStore } from "../../stores/schedules";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
@@ -68,6 +69,7 @@ function projectToggle(workspaceId: string): HTMLButtonElement {
 
 beforeEach(async () => {
   await useProvidersStore.getState().load();
+  useSchedulesStore.setState(useSchedulesStore.getInitialState());
   useSshHostsStore.setState({ hosts: [] });
   useUiStore.setState(useUiStore.getInitialState());
   useTasksStore.setState(useTasksStore.getInitialState());
@@ -77,6 +79,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  useSchedulesStore.setState(useSchedulesStore.getInitialState());
   useSshHostsStore.setState({ hosts: [] });
   useUiStore.setState(useUiStore.getInitialState());
   useTasksStore.setState(useTasksStore.getInitialState());
@@ -428,3 +431,102 @@ test("edits project-level defaults (model, effort, approvalPolicy, useWorktree) 
     within(nonGitDialog).queryByLabelText("默认使用独立 Worktree"),
   ).toBeNull();
 }, 15_000);
+
+function makeSchedule(
+  overrides: Partial<ScheduledTask> & { id: string },
+): ScheduledTask {
+  return {
+    title: `定时任务 ${overrides.id}`,
+    prompt: "检查项目状态",
+    workspaceId: null,
+    provider: "agy",
+    model: null,
+    effort: null,
+    approvalPolicy: "ask",
+    repeatKind: "daily",
+    timeOfDay: "09:00",
+    daysOfWeek: [],
+    intervalMinutes: null,
+    runAt: null,
+    timezoneOffsetMinutes: 480,
+    enabled: true,
+    notifyMode: "important",
+    newChatEachRun: false,
+    lastTaskId: null,
+    lastRunAt: null,
+    lastRunStatus: null,
+    nextRunAt: 500,
+    createdAt: 100,
+    updatedAt: 200,
+    ...overrides,
+  };
+}
+
+test("switches project folder icon to clock variants only when the project has enabled scheduled tasks", () => {
+  const scheduledWs = makeWorkspace({ id: "ws-scheduled", name: "定时项目" });
+  const pausedWs = makeWorkspace({ id: "ws-paused", name: "暂停项目" });
+  const plainWs = makeWorkspace({ id: "ws-plain", name: "普通项目" });
+
+  useWorkspacesStore.setState({
+    workspaces: [scheduledWs, pausedWs, plainWs],
+    activeWorkspaceId: "ws-scheduled",
+  });
+  useSchedulesStore.setState({
+    ready: true,
+    schedules: [
+      makeSchedule({
+        id: "sched-1",
+        workspaceId: "ws-scheduled",
+        enabled: true,
+      }),
+      makeSchedule({
+        id: "sched-2",
+        workspaceId: "ws-scheduled",
+        enabled: true,
+      }),
+      makeSchedule({
+        id: "sched-3",
+        workspaceId: "ws-paused",
+        enabled: false,
+      }),
+    ],
+  });
+
+  render(
+    <TooltipProvider>
+      <Sidebar />
+      <ToastViewport />
+    </TooltipProvider>,
+  );
+
+  const iconKind = (workspaceId: string) =>
+    projectToggle(workspaceId)
+      .querySelector("svg[data-folder-icon]")
+      ?.getAttribute("data-folder-icon");
+
+  // Expanded by default: active scheduled project uses FolderOpenClock; paused-only & plain use FolderOpen.
+  expect(iconKind("ws-scheduled")).toBe("open-clock");
+  expect(projectToggle("ws-scheduled").title).toContain(
+    "含 2 个启用中的定时任务",
+  );
+  expect(iconKind("ws-paused")).toBe("open");
+  expect(projectToggle("ws-paused").title).toBe(pausedWs.path);
+  expect(iconKind("ws-plain")).toBe("open");
+
+  // Collapsing switches scheduled project to FolderClock and plain project to Folder.
+  fireEvent.click(projectToggle("ws-scheduled"));
+  fireEvent.click(projectToggle("ws-plain"));
+  expect(iconKind("ws-scheduled")).toBe("clock");
+  expect(iconKind("ws-plain")).toBe("closed");
+
+  // Pausing all schedules on the scheduled project reverts it to normal Folder immediately.
+  act(() => {
+    useSchedulesStore.setState({
+      schedules: useSchedulesStore
+        .getState()
+        .schedules.map((item) => ({ ...item, enabled: false })),
+    });
+  });
+  expect(iconKind("ws-scheduled")).toBe("closed");
+  expect(projectToggle("ws-scheduled").title).toBe(scheduledWs.path);
+});

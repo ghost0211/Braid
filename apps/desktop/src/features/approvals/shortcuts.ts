@@ -1,5 +1,5 @@
 import type { PermissionKind, PermissionOption } from "@braid/protocol-ts";
-import { t } from "../../i18n";
+import { type Locale, t } from "../../i18n";
 
 export type ApprovalShortcutKey = "Y" | "A" | "N";
 
@@ -91,17 +91,88 @@ export function matchApprovalShortcutEvent(
   return resolveShortcutOption(options, event.key);
 }
 
+const GENERIC_ALLOW_SHORT = new Set([
+  "allow",
+  "approve",
+  "yes",
+  "permit",
+  "accept",
+]);
+const GENERIC_ALLOW_ONCE = new Set(["allow once", "approve once"]);
+const GENERIC_ALLOW_ALWAYS = new Set([
+  "allow always",
+  "always allow",
+  "approve always",
+  "always",
+]);
+const GENERIC_DENY_SHORT = new Set(["deny", "decline", "no"]);
+const GENERIC_REJECT_ONCE = new Set(["reject", "reject once"]);
+const GENERIC_REJECT_ALWAYS = new Set([
+  "reject always",
+  "always reject",
+  "always deny",
+  "deny always",
+  "never",
+]);
+
 /** Fallback display label when an option omits a custom label. */
-export function fallbackOptionLabel(kind: PermissionKind): string {
+export function fallbackOptionLabel(
+  kind: PermissionKind,
+  locale?: Locale,
+): string {
   switch (kind) {
     case "allowOnce":
-      return t("approvals.option.allowOnce");
+      return t("approvals.option.allowOnce", undefined, locale);
     case "allowAlways":
-      return t("approvals.option.allowAlways");
+      return t("approvals.option.allowAlways", undefined, locale);
     case "rejectOnce":
-      return t("approvals.option.rejectOnce");
+      return t("approvals.option.rejectOnce", undefined, locale);
     case "rejectAlways":
-      return t("approvals.option.rejectAlways");
+      return t("approvals.option.rejectAlways", undefined, locale);
+  }
+}
+
+/**
+ * Localizes standard protocol option labels (such as "Allow" / "Deny" / "Always Allow")
+ * while preserving genuinely custom agent-supplied option labels.
+ */
+export function localizeOptionLabel(
+  option: Pick<PermissionOption, "kind" | "label">,
+  locale?: Locale,
+): string {
+  const raw = option.label.trim();
+  if (!raw) return fallbackOptionLabel(option.kind, locale);
+  const normalized = raw
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ")
+    .trim();
+  switch (option.kind) {
+    case "allowOnce":
+      if (GENERIC_ALLOW_SHORT.has(normalized)) {
+        return t("approvals.option.allow", undefined, locale);
+      }
+      if (GENERIC_ALLOW_ONCE.has(normalized)) {
+        return t("approvals.option.allowOnce", undefined, locale);
+      }
+      return raw;
+    case "allowAlways":
+      if (GENERIC_ALLOW_ALWAYS.has(normalized)) {
+        return t("approvals.option.allowAlways", undefined, locale);
+      }
+      return raw;
+    case "rejectOnce":
+      if (GENERIC_DENY_SHORT.has(normalized)) {
+        return t("approvals.option.deny", undefined, locale);
+      }
+      if (GENERIC_REJECT_ONCE.has(normalized)) {
+        return t("approvals.option.rejectOnce", undefined, locale);
+      }
+      return raw;
+    case "rejectAlways":
+      if (GENERIC_REJECT_ALWAYS.has(normalized)) {
+        return t("approvals.option.rejectAlways", undefined, locale);
+      }
+      return raw;
   }
 }
 

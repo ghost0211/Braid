@@ -65,11 +65,53 @@ export function SettingsView({
 
   const contentRef = useRef<HTMLDivElement>(null);
 
+  const pendingEntry = useRef<{ key: string | null; nonce: number } | null>(
+    null,
+  );
   useEffect(() => {
-    if (category && contentRef.current) {
-      contentRef.current.scrollTop = 0;
+    const remember = (event: Event) => {
+      pendingEntry.current = {
+        key: (event as CustomEvent<string | null>).detail,
+        nonce: useUiStore.getState().settingsOpenNonce + 1,
+      };
+    };
+    window.addEventListener("braid:settings-jump", remember);
+    return () => window.removeEventListener("braid:settings-jump", remember);
+  }, []);
+
+  // Navigation is in the shell sidebar. Wait for the requested category to mount.
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || !category) return;
+    const entry =
+      pendingEntry.current?.nonce === settingsOpenNonce
+        ? pendingEntry.current.key
+        : null;
+    pendingEntry.current = null;
+    const target =
+      entry === "notifications"
+        ? content
+            .querySelector("#desktop-notifications")
+            ?.closest(".settings-group")
+        : entry &&
+          Array.from(
+            content.querySelectorAll<HTMLElement>("[data-setting]"),
+          ).find((el) => el.dataset.setting === entry);
+    if (!target) {
+      content.scrollTop = 0;
+      return;
     }
-  }, [category]);
+    target.scrollIntoView?.({ block: "center" });
+    target.classList.add("settings-search-hit");
+    const timer = window.setTimeout(
+      () => target.classList.remove("settings-search-hit"),
+      1800,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      target.classList.remove("settings-search-hit");
+    };
+  }, [category, settingsOpenNonce]);
 
   return (
     <div className="settings-page" data-category={category}>

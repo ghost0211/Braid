@@ -39,7 +39,7 @@
   width: 28px;
   height: 28px;
   min-height: 28px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   color: var(--text-secondary);
 }
 
@@ -60,9 +60,9 @@
 }
 
 .titlebar-nav-btn {
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  min-height: var(--control-h-sm);
   border-radius: var(--radius-control);
   color: var(--text-secondary);
 }
@@ -81,11 +81,11 @@
 .titlebar-menu-trigger {
   display: inline-flex;
   align-items: center;
-  height: 26px;
+  height: var(--control-h-sm);
   padding: 0 8px;
   border-radius: var(--radius-chip);
   color: var(--text-secondary);
-  font-size: 13px;
+  font-size: var(--text-base);
   line-height: 1;
   white-space: nowrap;
   transition:
@@ -107,7 +107,7 @@
   margin-left: auto;
   padding-left: 16px;
   color: var(--text-tertiary);
-  font: 11px / 1.4 var(--font-mono);
+  font: var(--text-xs) / 1.4 var(--font-mono);
 }
 
 .titlebar-menu-chevron {
@@ -135,10 +135,10 @@
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   transition: background-color var(--motion-fast);
@@ -154,24 +154,24 @@
   gap: 6px;
   height: 24px;
   padding: 0 9px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--status-approval) 12%, transparent);
-  color: var(--status-approval);
-  font-size: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
   transition: background-color var(--motion-fast);
 }
 
 .titlebar-approval-alert:hover {
-  background: color-mix(in srgb, var(--status-approval) 20%, transparent);
+  background: var(--status-approval-bg-hover);
 }
 
 .titlebar-approval-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--status-approval);
+  background: var(--status-approval-text);
 }
 
 .window-controls {
@@ -298,7 +298,7 @@
 
 .sidebar-frame > .ui-resize-handle[data-side="left"]::after {
   inset: 12px 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 /* Outer-shell blended Codex-style sidebar */
@@ -338,7 +338,7 @@
 
 .sidebar-brand {
   color: var(--text-primary);
-  font-size: 16px;
+  font-size: var(--text-lg);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
@@ -452,7 +452,7 @@
   min-height: 28px;
   padding: 8px 4px 4px 8px;
   color: var(--text-tertiary);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 
@@ -487,13 +487,13 @@
   border-radius: var(--radius-chip);
   background: var(--bg-hover);
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .sidebar-filter-clear {
   padding: 0;
   color: var(--accent);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .sidebar-filter-clear:hover {
@@ -581,7 +581,7 @@
 .sidebar-scratch-resizer::after {
   position: absolute;
   inset: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   content: "";
   transition: background-color var(--motion-fast);
 }
@@ -861,7 +861,7 @@
   border-radius: 50%;
   border: 1.5px solid color-mix(in srgb, var(--status-running) 28%, transparent);
   border-top-color: var(--status-running);
-  animation: ui-spin 0.9s linear infinite;
+  animation: ui-spin var(--duration-spin) linear infinite;
 }
 
 .task-row-status-dot[data-kind="awaitingApproval"] {
@@ -996,7 +996,7 @@
 
 .right-frame > .ui-resize-handle[data-side="right"]::after {
   inset: 12px 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
 }
 
 .right-tabs {
@@ -1230,36 +1230,38 @@
   font-size: 12px;
 }
 
-@media (width < 860px) {
-  .window-controls .window-control-btn {
-    width: 38px;
+@media (width >= 1440px) {
+  .app-shell {
+    --content-width: 820px;
   }
 }
 
-@media (width < 640px) {
-  .app-shell {
-    --shell-frame-gap: 4px;
-  }
-
-  .titlebar-rail-slot {
-    width: 40px;
-  }
-
+@media (width < 1180px) {
   .titlebar-status-pills {
     gap: 4px;
     margin-right: 4px;
+  }
+}
+
+@media (width < 960px) {
+  .app-shell {
+    --shell-frame-gap: 6px;
+  }
+
+  .window-controls .window-control-btn {
+    width: 38px;
   }
 
   .titlebar-update-pill,
   .titlebar-approval-alert {
     padding: 0 7px;
-    font-size: 11px;
+    font-size: var(--text-xs);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .task-row-status-dot[data-kind="running"] > span,
   .task-row-status-dot[data-kind="starting"] > span {
-    animation-duration: 2.2s;
+    animation: none;
   }
 }

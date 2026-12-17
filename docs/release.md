@@ -40,9 +40,9 @@ Windows PE 资源（`FileVersion` / `ProductVersion`）与 NSIS 安装包元数�
 2. 预发布标识放在 Git tag 中（如 `v0.1.0-alpha.2`），`release.yml` 在构建前先校验 tag 的基础三段版本号与上述三处完全一致。
 3. 构建 NSIS 安装包时，`release.yml` 将去掉 `v` 的完整 SemVer（如 `0.1.0-alpha.2`）写入临时配置覆盖文件，并通过 `tauri build --bundles nsis --config <override.json>` 注入应用元数据与自动更新版本号，从而保证应用运行时 `getVersion()` 与 `tauri-plugin-updater` 能精确比较预发布递增版本。
 4. 最终上传到 GitHub Release 的产物共 5 个文件：
-   - `Braid-<tag>-windows-x64-setup.exe`（NSIS 每用户安装包）
+   - `Braid-<tag>-windows-x64-setup.exe`（NSIS 每用户安装包，通过 Tauri `bundle.externalBin` 在安装目录同级内置 `braid.exe` CLI / 本机 MCP 服务）
    - `Braid-<tag>-windows-x64-setup.exe.sig`（Minisign 更新签名文件）
-   - `Braid-<tag>-windows-x64-portable.zip`（便携版压缩包，内含 `braid-desktop.exe` 与 `README.txt`）
+   - `Braid-<tag>-windows-x64-portable.zip`（便携版压缩包，内含 `braid-desktop.exe`、`braid.exe` 与 `README.txt`）
    - `latest.json`（Tauri Updater v2 静态清单）
    - `SHA256SUMS.txt`（全部发布产物的 SHA-256 校验清单）
 
@@ -90,7 +90,7 @@ GitHub Releases 的 `/releases/latest/download/latest.json` 仅指向正式 Rele
 # 完整质量门禁（包含 debug 构建，不打包 NSIS）
 pnpm check
 
-# 生成本地 Release 可执行文件与 NSIS 安装包
+# 生成本地 Release 可执行文件与 NSIS 安装包（经 scripts/build-bundle.mjs 自动编译并打包同目录 braid.exe）
 pnpm build:bundle
 ```
 
@@ -148,7 +148,7 @@ $env:BRAID_DATA_DIR = "$env:TEMP\braid-release-smoke"
 
 Release 构建默认行为核验要点：
 
-- `apps/desktop/src-tauri/src/state.rs` 的 `should_register_mock` 在 Release 构建（`cfg!(debug_assertions) == false`）下默认返回 `false`，默认注册 `agy`、`codex`、`opencode` 与 `pi`，以及已配置的 SSH Provider。
+- `apps/desktop/src-tauri/src/state.rs` 的 `should_register_mock` 在 Release 构建（`cfg!(debug_assertions) == false`）下默认返回 `false`，默认注册 `agy`、`codex`、`claude`、`opencode`、`pi`、`kimi`、`minimax` 以及已配置的自定义 ACP 与 SSH Provider。
 - 仅在显式设置 `BRAID_ENABLE_MOCK=1` 或数据库 `provider_configs.mock.enabled = true` 时才启用 `mock`（测试调试用）。
 - 检查 `$env:BRAID_DATA_DIR\logs\braid-*.log` 中 `Braid desktop state initialized` 的 `providers` 字段，应仅包含真实 Provider；选择「文件 → 退出」后确认无残留 `braid-desktop` 或该实例的 WebView2 子进程。
 
@@ -188,10 +188,13 @@ Windows 需要 Microsoft Edge WebView2 Runtime。Windows 11 通常已内置，�
 |---|---|---|
 | Antigravity（`agy`） | `agy acp` | 安装 Antigravity CLI，在 CLI 中完成登录。 |
 | Codex（`codex`） | `codex app-server` | 安装 Codex CLI，在 CLI 中完成登录。 |
+| Claude Code（`claude`） | 原生 `stream-json` | 安装 Claude Code CLI，完成登录或配置 Anthropic 兼容网关环境变量。 |
 | OpenCode（`opencode`） | `opencode acp` | 安装 OpenCode CLI，并在 OpenCode 内配置所需模型及认证。 |
 | Pi（`pi`） | `pi --mode rpc` | 安装 Pi CLI，并在 Pi 内配置模型供应方及认证。 |
+| Kimi Code（`kimi`） | `kimi acp` | 安装 Kimi Code CLI，在终端完成登录。 |
+| MiniMax Code（`mcode`） | `mcode acp` | 安装 MiniMax Code CLI，在终端运行 `mcode login`。 |
 
-SSH 工作区通过系统 OpenSSH 客户端连接，当前支持远端 `agy` 和 `codex`。先在终端验证主机指纹、SSH 登录及远端 CLI，再在「设置 → Provider → SSH 主机」登记主机和远端命令。Braid 使用 SSH 与外部 CLI 已配置的认证。
+SSH 工作区通过系统 OpenSSH 客户端连接，支持远端 `agy`、`codex`、`opencode`、`pi` 及自定义远程 ACP Agent。先在终端验证主机指纹、SSH 登录及远端 CLI，再在「设置 → Provider → SSH 主机」登记主机和远端命令。Braid 使用 SSH 与外部 CLI 已配置的认证。
 
 ### NSIS 默认卸载与历史数据保留
 

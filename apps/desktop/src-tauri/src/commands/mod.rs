@@ -8,6 +8,7 @@ mod diff;
 mod file;
 mod gateway;
 mod git;
+mod github;
 mod provider;
 mod question;
 mod schedules;
@@ -17,6 +18,7 @@ mod ssh;
 mod task;
 mod terminal;
 mod usage;
+mod voice;
 mod workspace;
 mod worktree;
 
@@ -53,12 +55,16 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         workspace::workspace_refresh_git,
         git::workspace_git_branches,
         git::workspace_git_checkout,
+        gateway::gateway_local_mcp_status,
+        gateway::gateway_local_mcp_set_enabled,
+        gateway::gateway_local_mcp_rotate_token,
         gateway::gateway_status,
         gateway::gateway_config_get,
         gateway::gateway_config_set,
         gateway::gateway_create_pairing,
         gateway::gateway_device_list,
         gateway::gateway_device_revoke,
+        gateway::gateway_device_delete,
         task::task_list,
         task::task_get,
         task::task_create,
@@ -94,6 +100,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         worktree::worktree_commit,
         worktree::worktree_prune,
         settings::settings_get,
+        settings::settings_env_overrides,
         settings::settings_set,
         diagnostics::diagnostics_raw_log,
         diagnostics::diagnostics_paths,
@@ -126,5 +133,15 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         usage::usage_cycle_save,
         usage::usage_cycle_delete,
         usage::usage_cycle_estimate_tokens,
+        worktree::workspace_project_config,
+        worktree::workspace_run_script,
+        github::task_github_status,
+        github::task_github_check_log,
+        github::task_git_push,
+        github::task_github_create_pr,
+        voice::voice_config_get,
+        voice::voice_config_set,
+        voice::voice_probe,
+        voice::voice_transcribe,
     ])
 }

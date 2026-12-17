@@ -28,6 +28,7 @@ import {
   Button,
   Chip,
   Dialog,
+  DialogFooter,
   IconButton,
   ScrollArea,
   Switch,
@@ -413,12 +414,12 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
           open={confirmDeleteOpen}
           onOpenChange={setConfirmDeleteOpen}
         >
-          <Dialog.Content aria-describedby={undefined}>
+          <Dialog.Content size="sm" aria-describedby={undefined}>
             <Dialog.Title asChild>
               <h2>{t("schedules.deleteTitle")}</h2>
             </Dialog.Title>
             <p>{t("schedules.deleteDesc", { title: schedule.title })}</p>
-            <div className="dialog-actions">
+            <DialogFooter>
               <Button
                 variant="ghost"
                 onClick={() => setConfirmDeleteOpen(false)}
@@ -432,7 +433,7 @@ function ScheduleDetail({ schedule }: { schedule: ScheduledTask }) {
               >
                 {deleting ? t("common.deleting") : t("common.confirmDelete")}
               </Button>
-            </div>
+            </DialogFooter>
           </Dialog.Content>
         </Dialog.Root>
       </div>

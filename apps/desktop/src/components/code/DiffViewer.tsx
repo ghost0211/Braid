@@ -6,8 +6,17 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import clsx from "clsx";
-import { useEffect, useMemo, useRef } from "react";
+import { MessageSquarePlus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../../i18n";
 import "./code.css";
+import {
+  type CodeLineCommentSummary,
+  type CodeLineSelection,
+  createReviewCommentsExtension,
+  formatSelectionLines,
+  type ReviewCommentCallbacks,
+} from "./inline-comments";
 import { loadLanguageForPath } from "./language";
 import { createCodeTheme, useResolvedCodeTheme } from "./theme";
 
@@ -26,11 +35,18 @@ export interface DiffViewerProps {
   collapseUnchanged?: boolean | { margin?: number; minSize?: number };
   /** Optional extra CSS class name. */
   className?: string;
+  /** Existing inline comments for this file to highlight in the gutter. */
+  comments?: readonly CodeLineCommentSummary[];
+  /** Called when the user clicks a line number or confirms a selection comment. */
+  onRequestComment?: (selection: CodeLineSelection) => void;
+  /** Called when the user clicks an existing comment marker in the gutter. */
+  onSelectComment?: (comment: CodeLineCommentSummary) => void;
 }
 
 const DEFAULT_COLLAPSE = { margin: 3, minSize: 4 };
+const EMPTY_COMMENTS: readonly CodeLineCommentSummary[] = [];
 
-/** CodeMirror 6 diff viewer supporting unified and split modes with collapsed context. */
+/** CodeMirror 6 diff viewer supporting unified and split modes with collapsed context and optional inline comments. */
 export function DiffViewer({
   old: oldText,
   new: newText,
@@ -38,7 +54,13 @@ export function DiffViewer({
   path,
   collapseUnchanged = true,
   className,
+  comments,
+  onRequestComment,
+  onSelectComment,
 }: DiffViewerProps) {
+  const tr = useT();
+  const trRef = useRef(tr);
+  trRef.current = tr;
   const containerRef = useRef<HTMLDivElement>(null);
   const theme = useResolvedCodeTheme();
   const themeRef = useRef(theme);
@@ -48,7 +70,32 @@ export function DiffViewer({
   const compartmentsRef = useRef({
     language: new Compartment(),
     theme: new Compartment(),
+    review: new Compartment(),
   });
+  const [selection, setSelection] = useState<CodeLineSelection | null>(null);
+  const lastClickedOldLineRef = useRef<number | null>(null);
+  const lastClickedNewLineRef = useRef<number | null>(null);
+
+  const isCommentable = Boolean(onRequestComment);
+  const hasReviewExtRef = useRef(false);
+  const skipInitialSyncRef = useRef(false);
+  const commentsRef = useRef(comments ?? EMPTY_COMMENTS);
+  commentsRef.current = comments ?? EMPTY_COMMENTS;
+  const commentableRef = useRef(isCommentable);
+  commentableRef.current = isCommentable;
+
+  const callbacksOldRef = useRef<ReviewCommentCallbacks>({});
+  const callbacksNewRef = useRef<ReviewCommentCallbacks>({});
+  callbacksOldRef.current = {
+    onRequestComment,
+    onSelectComment,
+    onSelectionChange: (sel) => setSelection(sel),
+  };
+  callbacksNewRef.current = {
+    onRequestComment,
+    onSelectComment,
+    onSelectionChange: (sel) => setSelection(sel),
+  };
 
   const collapseConfig = useMemo(() => {
     if (collapseUnchanged === false) return undefined;
@@ -56,11 +103,74 @@ export function DiffViewer({
     return collapseUnchanged;
   }, [collapseUnchanged]);
 
+  const applyReviewExtensions = useMemo(
+    () => (activeMode: DiffMode, views: EditorView[]) => {
+      const { review } = compartmentsRef.current;
+      const list = commentsRef.current;
+      const enabled = commentableRef.current;
+      const translate = trRef.current;
+
+      if (activeMode === "split" && views.length >= 2) {
+        const [viewA, viewB] = views;
+        const oldComments = list.filter((c) => c.side === "old");
+        const newComments = list.filter((c) => c.side !== "old");
+        viewA.dispatch({
+          effects: review.reconfigure(
+            createReviewCommentsExtension({
+              side: "old",
+              comments: oldComments,
+              doc: viewA.state.doc,
+              commentable: enabled,
+              callbacksRef: callbacksOldRef,
+              lastClickedLineRef: lastClickedOldLineRef,
+              translate,
+            }),
+          ),
+        });
+        viewB.dispatch({
+          effects: review.reconfigure(
+            createReviewCommentsExtension({
+              side: "new",
+              comments: newComments,
+              doc: viewB.state.doc,
+              commentable: enabled,
+              callbacksRef: callbacksNewRef,
+              lastClickedLineRef: lastClickedNewLineRef,
+              translate,
+            }),
+          ),
+        });
+      } else if (views[0]) {
+        const view = views[0];
+        const newComments = list.filter((c) => c.side !== "old");
+        view.dispatch({
+          effects: review.reconfigure(
+            createReviewCommentsExtension({
+              side: "new",
+              comments: newComments,
+              doc: view.state.doc,
+              commentable: enabled,
+              allowDeletedChunkClick: true,
+              callbacksRef: callbacksNewRef,
+              lastClickedLineRef: lastClickedNewLineRef,
+              translate,
+            }),
+          ),
+        });
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     const parent = containerRef.current;
     if (!parent) return;
 
-    const { language, theme: themeComp } = compartmentsRef.current;
+    setSelection(null);
+    lastClickedOldLineRef.current = null;
+    lastClickedNewLineRef.current = null;
+
+    const { language, theme: themeComp, review } = compartmentsRef.current;
     const baseExtensions = (): Extension[] => [
       lineNumbers(),
       highlightSpecialChars(),
@@ -68,6 +178,7 @@ export function DiffViewer({
       EditorView.editable.of(false),
       themeComp.of(createCodeTheme(themeRef.current)),
       language.of([]),
+      review.of([]),
     ];
 
     let cleanup: () => void;
@@ -112,6 +223,15 @@ export function DiffViewer({
       };
     }
 
+    if (commentableRef.current || commentsRef.current.length > 0) {
+      hasReviewExtRef.current = true;
+      skipInitialSyncRef.current = true;
+      applyReviewExtensions(mode, viewsRef.current);
+    } else {
+      hasReviewExtRef.current = false;
+      skipInitialSyncRef.current = false;
+    }
+
     let cancelled = false;
     void loadLanguageForPath(path).then((ext) => {
       if (cancelled || !ext) return;
@@ -126,7 +246,7 @@ export function DiffViewer({
       cancelled = true;
       cleanup();
     };
-  }, [oldText, newText, mode, path, collapseConfig]);
+  }, [oldText, newText, mode, path, collapseConfig, applyReviewExtensions]);
 
   useEffect(() => {
     const ext = createCodeTheme(theme);
@@ -137,6 +257,27 @@ export function DiffViewer({
     }
   }, [theme]);
 
+  useEffect(() => {
+    void tr;
+    if (viewsRef.current.length === 0) return;
+    if (skipInitialSyncRef.current) {
+      skipInitialSyncRef.current = false;
+      return;
+    }
+    if (!isCommentable && (!comments || comments.length === 0)) {
+      if (!hasReviewExtRef.current) return;
+      hasReviewExtRef.current = false;
+      for (const view of viewsRef.current) {
+        view.dispatch({
+          effects: compartmentsRef.current.review.reconfigure([]),
+        });
+      }
+      return;
+    }
+    hasReviewExtRef.current = true;
+    applyReviewExtensions(mode, viewsRef.current);
+  }, [mode, comments, isCommentable, tr, applyReviewExtensions]);
+
   return (
     <div
       ref={containerRef}
@@ -144,6 +285,33 @@ export function DiffViewer({
       data-mode={mode}
       data-theme={theme}
       data-path={path}
-    />
+      data-commentable={isCommentable ? "true" : undefined}
+    >
+      {isCommentable && selection && (
+        <div className="code-selection-comment-bar">
+          <button
+            type="button"
+            className="code-selection-comment-btn"
+            onClick={() => {
+              onRequestComment?.(selection);
+              setSelection(null);
+            }}
+          >
+            <MessageSquarePlus size={12} aria-hidden="true" />
+            <span>
+              {selection.side === "old"
+                ? `${tr("changes.commentSideOld")} · `
+                : ""}
+              {tr("changes.commentSelectionAction", {
+                range: formatSelectionLines(
+                  selection.startLine,
+                  selection.endLine,
+                ),
+              })}
+            </span>
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

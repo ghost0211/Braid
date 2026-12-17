@@ -55,6 +55,7 @@
 - `deviceName`：必填，1..64 字符。
 - `platform`：枚举字符串，`"android" | "ios" | "desktop" | "other"`。
 - `appVersion`：可选字符串。
+- `clientId`：可选字符串（v1.27 兼容追加，最大 128 字符，供客户端持久化稳定设备标识）。重新扫码配对时，服务端优先按 `(platform, clientId)` 匹配已有设备记录，未提供 `clientId` 时按 `(platform, deviceName)`（忽略大小写）复用已有记录，轮换 `tokenHash`、踢断旧 WS 连接并清理同设备遗留重复记录。
 
 响应 `200 OK`：
 ```json

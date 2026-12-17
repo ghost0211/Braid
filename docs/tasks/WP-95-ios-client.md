@@ -3,7 +3,7 @@
 分支 `wp/95-ios-client`，基于 WP-94 合入后的 main，遵循 [远控网关 v1](../contracts/remote-gateway-v1.md)。
 
 ## 负责范围
-- `apps/ios/**`、本任务卡和 `docs/handoff/WP-95.md`。复用桌面端图标，保持契约、桌面端和 Android 端不变。
+- `apps/ios/**`、本任务卡和 `docs/handoff/WP-95-ios-client.md`。复用桌面端图标，保持契约、桌面端和 Android 端不变。
 
 ## 首版验收
 - iPhone 和 iPad 共用原生 SwiftUI 工程，可用 Xcode 在模拟器构建和测试。

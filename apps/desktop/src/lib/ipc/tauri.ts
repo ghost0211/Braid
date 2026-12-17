@@ -92,6 +92,10 @@ export const tauriApi: BraidApi = {
   workspaceRefreshGit: (workspaceId) =>
     invoke("workspace_refresh_git", { workspaceId }),
 
+  gatewayLocalMcpStatus: () => invoke("gateway_local_mcp_status"),
+  gatewayLocalMcpSetEnabled: (enabled) =>
+    invoke("gateway_local_mcp_set_enabled", { enabled }),
+  gatewayLocalMcpRotateToken: () => invoke("gateway_local_mcp_rotate_token"),
   gatewayStatus: () => invoke("gateway_status"),
   gatewayConfigGet: () => invoke("gateway_config_get"),
   gatewayConfigSet: (config) => invoke("gateway_config_set", { config }),
@@ -103,6 +107,8 @@ export const tauriApi: BraidApi = {
   gatewayDeviceList: () => invoke("gateway_device_list"),
   gatewayDeviceRevoke: (deviceId) =>
     invoke("gateway_device_revoke", { deviceId: deviceId ?? null }),
+  gatewayDeviceDelete: (deviceId) =>
+    invoke("gateway_device_delete", { deviceId: deviceId ?? null }),
 
   taskList: (filter) => invoke("task_list", { filter }),
   taskSearch: (query, workspaceId, limit) =>
@@ -162,6 +168,7 @@ export const tauriApi: BraidApi = {
     invoke("worktree_commit", { taskId, message }),
   worktreePrune: () => invoke("worktree_prune"),
 
+  settingsEnvOverrides: () => invoke("settings_env_overrides"),
   settingsGet: () => invoke("settings_get"),
   settingsSet: (settings) => invoke("settings_set", { settings }),
   appExit: () => invoke("app_exit"),
@@ -228,6 +235,20 @@ export const tauriApi: BraidApi = {
   usageCycleDelete: (id) => invoke("usage_cycle_delete", { id }),
   usageCycleEstimateTokens: (query) =>
     invoke("usage_cycle_estimate_tokens", { query }),
+  workspaceProjectConfig: (taskId) =>
+    invoke("workspace_project_config", { taskId }),
+  workspaceRunScript: (taskId, kind, sha256) =>
+    invoke("workspace_run_script", { taskId, kind, sha256 }),
+  taskGithubStatus: (taskId) => invoke("task_github_status", { taskId }),
+  taskGithubCheckLog: (taskId, target, runId) =>
+    invoke("task_github_check_log", { taskId, target, runId }),
+  taskGitPush: (taskId, target) => invoke("task_git_push", { taskId, target }),
+  taskGithubCreatePr: (taskId, input) =>
+    invoke("task_github_create_pr", { taskId, input }),
+  voiceConfigGet: () => invoke("voice_config_get"),
+  voiceConfigSet: (config) => invoke("voice_config_set", { config }),
+  voiceProbe: (config) => invoke("voice_probe", { config: config ?? null }),
+  voiceTranscribe: (input) => invoke("voice_transcribe", { input }),
 };
 
 interface TauriDebugWindow extends Window {

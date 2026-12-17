@@ -653,13 +653,25 @@ fn v125_remote_gateway_dto_round_trip_and_redaction() {
         created_at: 1_796_900_000_000,
         last_seen_at: 1_796_905_000_000,
         revoked_at: None,
+        online: true,
     };
     let device_wire = serde_json::to_value(&device).unwrap();
     assert_eq!(device_wire["platform"], "android");
     assert_eq!(device_wire["appVersion"], "0.4.0");
+    assert_eq!(device_wire["online"], true);
     assert!(device_wire.get("tokenHash").is_none());
     assert_eq!(
         serde_json::from_value::<RemoteGatewayDevice>(device_wire).unwrap(),
         device
     );
+
+    let legacy_device: RemoteGatewayDevice = serde_json::from_value(serde_json::json!({
+        "id": "dev-legacy",
+        "name": "Legacy Phone",
+        "platform": "ios",
+        "createdAt": 1_796_900_000_000_i64,
+        "lastSeenAt": 1_796_905_000_000_i64
+    }))
+    .unwrap();
+    assert!(!legacy_device.online);
 }

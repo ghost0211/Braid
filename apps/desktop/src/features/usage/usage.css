@@ -298,6 +298,15 @@
     color var(--motion-fast);
 }
 
+.composer-context-ring:has(span) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  padding-inline: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
 .composer-context-ring:hover,
 .composer-context-ring[data-state="open"] {
   background: var(--bg-hover);

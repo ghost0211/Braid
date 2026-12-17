@@ -579,7 +579,7 @@ mod tests {
 
     fn sample_settings(idle_reclaim_minutes: u32) -> Settings {
         Settings {
-            theme: Theme::Dark,
+            theme: Theme::System,
             density: Density::Compact,
             font_size: 13,
             enter_to_send: true,
@@ -588,7 +588,7 @@ mod tests {
             max_concurrent_tasks: 0,
             idle_reclaim_minutes,
             external_editor: None,
-            raw_log_retention_days: 0,
+            raw_log_retention_days: 14,
             locale: "zh-CN".into(),
             onboarded: false,
             close_to_tray: true,

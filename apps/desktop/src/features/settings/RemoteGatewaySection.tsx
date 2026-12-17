@@ -1,6 +1,7 @@
 import type {
   GatewayBindMode,
   GatewayDevicePlatform,
+  LocalMcpStatus,
   RemoteGatewayConfig,
   RemoteGatewayDevice,
   RemoteGatewayPairingTicket,
@@ -132,6 +133,132 @@ function qrSvgToDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+function mcpSnippets(path: string) {
+  // Quote paths for PowerShell on Windows and POSIX shells elsewhere.
+  const windows = /^[a-z]:\\|^\\\\/i.test(path);
+  const command =
+    path === "braid"
+      ? path
+      : `'${path.replaceAll("'", windows ? "''" : "'\\''")}'`;
+  return {
+    claude: `claude mcp add braid -- ${command} mcp`,
+    codex: `codex mcp add braid -- ${command} mcp`,
+    json: JSON.stringify(
+      { mcpServers: { braid: { command: path, args: ["mcp"] } } },
+      null,
+      2,
+    ),
+  };
+}
+
+function LocalMcpCard({
+  status,
+  onChange,
+  disabled,
+}: {
+  status: LocalMcpStatus | null;
+  onChange: (status: LocalMcpStatus) => void;
+  disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const snippets = mcpSnippets(status?.cliPath ?? "braid");
+
+  const update = async (enabled?: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (enabled === undefined) {
+        onChange(await api.gatewayLocalMcpRotateToken());
+        toast(t("settings.remote.mcpRotated"));
+      } else {
+        onChange(await api.gatewayLocalMcpSetEnabled(enabled));
+      }
+    } catch (error) {
+      reportError(error);
+      // A failed write may still have revoked the in-memory credential.
+      await api.gatewayLocalMcpStatus().then(onChange, reportError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (text: string) => {
+    if (await copyTextToClipboard(text)) toast(t("settings.remote.mcpCopied"));
+    else toast(t("common.copyFailed"), "error");
+  };
+
+  return (
+    <div className="provider-card remote-status-card">
+      <div className="provider-card-header">
+        <div className="provider-card-identity">
+          <span
+            className="remote-status-pill"
+            data-running={Boolean(status?.running)}
+            aria-live="polite"
+          >
+            <span className="remote-status-dot" aria-hidden="true" />
+            {busy
+              ? t("settings.remote.statusStarting")
+              : status?.running
+                ? t("settings.remote.mcpListening")
+                : t("settings.remote.mcpStopped")}
+          </span>
+          <label className="provider-card-name" htmlFor="setting-local-mcp">
+            {t("settings.remote.mcpTitle")}
+          </label>
+        </div>
+        <Switch
+          id="setting-local-mcp"
+          aria-label={t("settings.remote.mcpTitle")}
+          checked={status?.enabled ?? false}
+          disabled={disabled || busy || !status}
+          onCheckedChange={(checked) => void update(checked)}
+        />
+      </div>
+      <p className="settings-row-desc remote-status-desc">
+        {t("settings.remote.mcpDesc")}
+      </p>
+      {status?.enabled && (
+        <>
+          <div className="settings-inline-actions">
+            {status.baseUrl && <code>{status.baseUrl}</code>}
+            <Button
+              variant="ghost"
+              disabled={disabled || busy || !status.running}
+              onClick={() => void update()}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              {t("settings.remote.mcpRotate")}
+            </Button>
+          </div>
+          <div className="remote-mcp-config">
+            <span className="settings-row-label">
+              {t("settings.remote.mcpConnect")}
+            </span>
+            <code>{status.cliPath} mcp</code>
+            <span className="settings-row-desc">
+              {t("settings.remote.mcpHint")}
+            </span>
+            <div className="settings-inline-actions">
+              {(["claude", "codex", "json"] as const).map((target) => (
+                <Button
+                  key={target}
+                  disabled={busy || !status.running}
+                  onClick={() => void copy(snippets[target])}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  {t(`settings.remote.mcpCopy.${target}`)}
+                </Button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Remote gateway configuration, live status, QR pairing modal, and paired device management. */
 export function RemoteGatewaySection() {
   const { locale, t } = useI18n();
@@ -139,6 +266,7 @@ export function RemoteGatewaySection() {
   const saveSettings = useSettingsStore((state) => state.save);
   const openSettings = useUiStore((state) => state.openSettings);
 
+  const [localMcp, setLocalMcp] = useState<LocalMcpStatus | null>(null);
   const [status, setStatus] = useState<RemoteGatewayStatus | null>(null);
   const [config, setConfig] = useState<RemoteGatewayConfig>(
     DEFAULT_GATEWAY_CONFIG,
@@ -167,12 +295,13 @@ export function RemoteGatewaySection() {
   const [ticket, setTicket] = useState<RemoteGatewayPairingTicket | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Revoke confirmation dialogs
+  // Revoke & history cleanup state
   const [revokeTarget, setRevokeTarget] = useState<RemoteGatewayDevice | null>(
     null,
   );
   const [revokeAllOpen, setRevokeAllOpen] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   const syncDraftFromConfig = useCallback((cfg: RemoteGatewayConfig) => {
     setBindModeDraft(cfg.bindMode);
@@ -186,11 +315,14 @@ export function RemoteGatewaySection() {
   const loadAll = useCallback(
     async (options?: { syncDraft?: boolean }) => {
       try {
-        const [nextStatus, nextConfig, nextDevices] = await Promise.all([
-          api.gatewayStatus(),
-          api.gatewayConfigGet(),
-          api.gatewayDeviceList(),
-        ]);
+        const [nextStatus, nextConfig, nextDevices, nextLocal] =
+          await Promise.all([
+            api.gatewayStatus(),
+            api.gatewayConfigGet(),
+            api.gatewayDeviceList(),
+            api.gatewayLocalMcpStatus(),
+          ]);
+        setLocalMcp(nextLocal);
         setStatus(nextStatus);
         setConfig(nextConfig);
         setDevices(nextDevices);
@@ -249,16 +381,24 @@ export function RemoteGatewaySection() {
   ]);
 
   const sortedDevices = useMemo(() => {
+    const rank = (device: RemoteGatewayDevice) => {
+      if (device.revokedAt !== null) return 2;
+      return device.online ? 0 : 1;
+    };
     return [...devices].sort((a, b) => {
-      const aRevoked = a.revokedAt !== null ? 1 : 0;
-      const bRevoked = b.revokedAt !== null ? 1 : 0;
-      if (aRevoked !== bRevoked) return aRevoked - bRevoked;
+      const rankDiff = rank(a) - rank(b);
+      if (rankDiff !== 0) return rankDiff;
       return b.lastSeenAt - a.lastSeenAt || b.createdAt - a.createdAt;
     });
   }, [devices]);
 
   const activeDevices = useMemo(
     () => devices.filter((device) => device.revokedAt === null),
+    [devices],
+  );
+
+  const revokedDevices = useMemo(
+    () => devices.filter((device) => device.revokedAt !== null),
     [devices],
   );
 
@@ -274,7 +414,11 @@ export function RemoteGatewaySection() {
       const nextStatus = await api.gatewayConfigSet(nextConfig);
       setConfig(nextConfig);
       setStatus(nextStatus);
-      const nextDevices = await api.gatewayDeviceList();
+      const [nextDevices, nextLocal] = await Promise.all([
+        api.gatewayDeviceList(),
+        api.gatewayLocalMcpStatus(),
+      ]);
+      setLocalMcp(nextLocal);
       setDevices(nextDevices);
       toast(
         checked
@@ -343,7 +487,11 @@ export function RemoteGatewaySection() {
       setConfig(nextConfig);
       setStatus(nextStatus);
       syncDraftFromConfig(nextConfig);
-      const nextDevices = await api.gatewayDeviceList();
+      const [nextDevices, nextLocal] = await Promise.all([
+        api.gatewayDeviceList(),
+        api.gatewayLocalMcpStatus(),
+      ]);
+      setLocalMcp(nextLocal);
       setDevices(nextDevices);
       toast(t("settings.remote.savedToast"));
     } catch (error) {
@@ -437,6 +585,34 @@ export function RemoteGatewaySection() {
     }
   };
 
+  const handleDeleteDevice = async (device: RemoteGatewayDevice) => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await api.gatewayDeviceDelete(device.id);
+      await loadAll({ syncDraft: false });
+      toast(t("settings.remote.deleteDeviceDone", { name: device.name }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleClearRevoked = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      const count = await api.gatewayDeviceDelete(null);
+      await loadAll({ syncDraft: false });
+      toast(t("settings.remote.clearRevokedDone", { count }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const isRunning = Boolean(status?.running);
   const remainingSecs = ticket
     ? Math.max(0, Math.ceil((ticket.expiresAt - nowMs) / 1000))
@@ -477,6 +653,7 @@ export function RemoteGatewaySection() {
             title={
               !isRunning ? t("settings.remote.pairNeedRunning") : undefined
             }
+            data-setting="remotePairing"
             onClick={handleOpenPairingDialog}
           >
             <QrCode size={14} aria-hidden="true" />
@@ -493,7 +670,10 @@ export function RemoteGatewaySection() {
       )}
 
       {/* Top status & enable card */}
-      <div className="provider-card remote-status-card">
+      <div
+        data-setting="remoteGateway"
+        className="provider-card remote-status-card"
+      >
         <div className="provider-card-header">
           <div className="provider-card-identity">
             <span
@@ -612,6 +792,12 @@ export function RemoteGatewaySection() {
           </div>
         )}
       </div>
+
+      <LocalMcpCard
+        status={localMcp}
+        onChange={setLocalMcp}
+        disabled={loading || toggling || savingConfig || refreshing}
+      />
 
       {/* Network & port settings */}
       <div className="settings-group">
@@ -784,7 +970,7 @@ export function RemoteGatewaySection() {
       </div>
 
       {/* Paired devices list */}
-      <div className="settings-group">
+      <div data-setting="remoteDevices" className="settings-group">
         <div className="settings-row">
           <div className="settings-row-info">
             <h3 className="remote-subheading">
@@ -794,16 +980,29 @@ export function RemoteGatewaySection() {
               {t("settings.remote.devicesSubtitle")}
             </span>
           </div>
-          {activeDevices.length > 0 && (
-            <div className="settings-row-control">
-              <Button
-                variant="danger"
-                aria-label={t("settings.remote.revokeAllAria")}
-                onClick={() => setRevokeAllOpen(true)}
-              >
-                <Trash2 size={13} aria-hidden="true" />
-                {t("settings.remote.revokeAll")}
-              </Button>
+          {(activeDevices.length > 0 || revokedDevices.length > 0) && (
+            <div className="settings-row-control settings-inline-actions">
+              {revokedDevices.length > 0 && (
+                <Button
+                  variant="ghost"
+                  disabled={deleting}
+                  aria-label={t("settings.remote.clearRevokedAria")}
+                  onClick={() => void handleClearRevoked()}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  {t("settings.remote.clearRevoked")}
+                </Button>
+              )}
+              {activeDevices.length > 0 && (
+                <Button
+                  variant="danger"
+                  aria-label={t("settings.remote.revokeAllAria")}
+                  onClick={() => setRevokeAllOpen(true)}
+                >
+                  <Trash2 size={13} aria-hidden="true" />
+                  {t("settings.remote.revokeAll")}
+                </Button>
+              )}
             </div>
           )}
         </div>
@@ -816,6 +1015,11 @@ export function RemoteGatewaySection() {
           <div className="remote-device-list">
             {sortedDevices.map((device) => {
               const revoked = device.revokedAt !== null;
+              const statusState = revoked
+                ? "revoked"
+                : device.online
+                  ? "online"
+                  : "offline";
               return (
                 <article
                   key={device.id}
@@ -842,11 +1046,19 @@ export function RemoteGatewaySection() {
                       )}
                       <span
                         className="remote-device-status"
-                        data-active={!revoked ? "true" : "false"}
+                        data-state={statusState}
                       >
-                        {revoked
+                        {statusState === "online" && (
+                          <span
+                            className="remote-device-status-dot"
+                            aria-hidden="true"
+                          />
+                        )}
+                        {statusState === "revoked"
                           ? t("settings.remote.deviceStatusRevoked")
-                          : t("settings.remote.deviceStatusActive")}
+                          : statusState === "online"
+                            ? t("settings.remote.deviceStatusOnline")
+                            : t("settings.remote.deviceStatusOffline")}
                       </span>
                     </div>
                     <div className="remote-device-meta">
@@ -874,7 +1086,7 @@ export function RemoteGatewaySection() {
                       </span>
                     </div>
                   </div>
-                  {!revoked && (
+                  {!revoked ? (
                     <Button
                       variant="ghost"
                       aria-label={t("settings.remote.revokeDeviceAria", {
@@ -883,6 +1095,18 @@ export function RemoteGatewaySection() {
                       onClick={() => setRevokeTarget(device)}
                     >
                       {t("settings.remote.revokeDevice")}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      disabled={deleting}
+                      aria-label={t("settings.remote.deleteDeviceAria", {
+                        name: device.name,
+                      })}
+                      onClick={() => void handleDeleteDevice(device)}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      {t("settings.remote.deleteDevice")}
                     </Button>
                   )}
                 </article>

@@ -1,5 +1,6 @@
 //! Embeddable [`RemoteGateway`] lifecycle manager for desktop (`WP-88`) and headless CLI.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use braid_core::BraidCore;
+use braid_protocol::LocalMcpStatus;
 use parking_lot::Mutex as SyncMutex;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -24,6 +26,20 @@ use crate::tailscale::{ResolvedBind, detect_tailscale_ipv4, resolve_bind_addr};
 
 const EXTERNAL_REVOKE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+
+struct LocalEndpoint {
+    url: String,
+    // None when the remote listener already covers loopback.
+    listener: Option<JoinHandle<()>>,
+}
+
+impl Drop for LocalEndpoint {
+    fn drop(&mut self) {
+        if let Some(handle) = self.listener.take() {
+            handle.abort();
+        }
+    }
+}
 
 struct RunningGateway {
     bind_mode: BindMode,
@@ -46,12 +62,17 @@ pub struct RemoteGateway {
     core: Arc<BraidCore>,
     auth: Arc<AuthService>,
     active_ws_connections: Arc<AtomicUsize>,
+    active_ws_by_device: Arc<SyncMutex<HashMap<String, usize>>>,
     lifecycle_lock: AsyncMutex<()>,
     running: SyncMutex<Option<RunningGateway>>,
+    local: SyncMutex<Option<LocalEndpoint>>,
 }
 
 impl Drop for RemoteGateway {
     fn drop(&mut self) {
+        if self.local.get_mut().take().is_some() {
+            let _ = self.auth.clear_local();
+        }
         if let Some(running) = self.running.get_mut().take() {
             let _ = running.shutdown_tx.send(true);
             running.watcher_handle.abort();
@@ -74,9 +95,142 @@ impl RemoteGateway {
             core,
             auth,
             active_ws_connections: Arc::new(AtomicUsize::new(0)),
+            active_ws_by_device: Arc::new(SyncMutex::new(HashMap::new())),
             lifecycle_lock: AsyncMutex::new(()),
             running: SyncMutex::new(None),
+            local: SyncMutex::new(None),
         }
+    }
+
+    fn app_state(
+        &self,
+        host_name: Option<String>,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> GatewayAppState {
+        GatewayAppState {
+            core: Arc::clone(&self.core),
+            auth: Arc::clone(&self.auth),
+            host_name_override: host_name,
+            active_ws_connections: Arc::clone(&self.active_ws_connections),
+            active_ws_by_device: Arc::clone(&self.active_ws_by_device),
+            shutdown_rx,
+        }
+    }
+
+    /// Returns only non-secret connection and executable metadata.
+    pub fn local_mcp_status(&self) -> Result<LocalMcpStatus, GatewayError> {
+        let enabled = self.auth.store().read_latest()?.local_mcp_enabled;
+        let local = self.local.lock();
+        let cli_path = std::env::current_exe()
+            .ok()
+            .map(|exe| exe.with_file_name(format!("braid{}", std::env::consts::EXE_SUFFIX)))
+            .filter(|exe| exe.is_file())
+            .and_then(|exe| exe.into_os_string().into_string().ok())
+            .unwrap_or_else(|| "braid".into());
+        Ok(LocalMcpStatus {
+            enabled,
+            running: local.is_some(),
+            base_url: local.as_ref().map(|endpoint| endpoint.url.clone()),
+            cli_path,
+        })
+    }
+
+    // Serialize listener changes with remote starts/stops. A Tailscale-only
+    // socket cannot receive loopback traffic, so bind the same port on localhost.
+    async fn attach_local(&self, remote: Option<SocketAddr>) -> Result<(), GatewayError> {
+        let (addr, listener) = match remote {
+            Some(addr) if addr.ip().is_loopback() => (addr, None),
+            Some(addr) if addr.ip().is_unspecified() => {
+                let ip = if addr.is_ipv6() {
+                    IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                };
+                (SocketAddr::new(ip, addr.port()), None)
+            }
+            _ => {
+                let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, remote.map_or(0, |a| a.port())));
+                let socket = match TcpListener::bind(bind).await {
+                    Ok(socket) => socket,
+                    Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+                        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?
+                    }
+                    Err(err) => return Err(err.into()),
+                };
+                let addr = socket.local_addr()?;
+                let router = build_router(self.app_state(None, watch::channel(false).1), true);
+                let listener = tokio::spawn(async move {
+                    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                    if let Err(err) = axum::serve(socket, service).await {
+                        warn!(error = %err, "Local MCP listener stopped");
+                    }
+                });
+                (addr, Some(listener))
+            }
+        };
+        let endpoint = LocalEndpoint {
+            url: ResolvedBind::format_http_base_url(addr),
+            listener,
+        };
+        self.auth.rotate_local(&endpoint.url)?;
+        *self.local.lock() = Some(endpoint);
+        Ok(())
+    }
+
+    /// Restores the desktop preference using a fresh secret on every launch.
+    pub async fn restore_local_mcp(&self) -> Result<(), GatewayError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        if self.local.lock().is_none() {
+            self.auth.clear_local()?;
+            if self.auth.store().read_latest()?.local_mcp_enabled {
+                let remote = self.running.lock().as_ref().map(|r| r.listen_addr);
+                self.attach_local(remote).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Enables or revokes local control independently of mobile pairing.
+    pub async fn set_local_mcp_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<LocalMcpStatus, GatewayError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let starting = enabled && self.local.lock().is_none();
+        if starting {
+            let remote = self.running.lock().as_ref().map(|r| r.listen_addr);
+            self.attach_local(remote).await?;
+        }
+        let saved = self.auth.store().update(|state| {
+            state.local_mcp_enabled = enabled;
+            Ok(())
+        });
+        if !enabled || (starting && saved.is_err()) {
+            self.local.lock().take();
+            self.auth.clear_local()?;
+        }
+        saved?;
+        self.local_mcp_status()
+    }
+
+    /// Replaces the current secret without restarting the listener.
+    pub async fn rotate_local_mcp_token(&self) -> Result<LocalMcpStatus, GatewayError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let url = self
+            .local
+            .lock()
+            .as_ref()
+            .map(|endpoint| endpoint.url.clone())
+            .ok_or_else(|| GatewayError::InvalidInput("Local MCP is stopped".into()))?;
+        self.auth.rotate_local(&url)?;
+        self.local_mcp_status()
+    }
+
+    /// Revokes the live credential on exit, preserving the next-launch preference.
+    pub async fn stop_local_mcp(&self) -> Result<(), GatewayError> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.local.lock().take();
+        self.auth.clear_local()
     }
 
     /// Returns the underlying [`BraidCore`] reference.
@@ -152,14 +306,13 @@ impl RemoteGateway {
         let host_name = normalized.effective_host_name();
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let app_state = GatewayAppState {
-            core: Arc::clone(&self.core),
-            auth: Arc::clone(&self.auth),
-            host_name_override: normalized.host_name.clone(),
-            active_ws_connections: Arc::clone(&self.active_ws_connections),
-            shutdown_rx: shutdown_rx.clone(),
-        };
-        let router = build_router(app_state);
+        let router = build_router(
+            self.app_state(normalized.host_name.clone(), shutdown_rx.clone()),
+            false,
+        );
+        if self.local.lock().is_some() {
+            self.attach_local(Some(local_addr)).await?;
+        }
 
         let mut server_shutdown_rx = shutdown_rx.clone();
         let server_handle = tokio::spawn(async move {
@@ -224,6 +377,17 @@ impl RemoteGateway {
     /// Gracefully stops the HTTP/WS listener and closes active WebSocket streams.
     pub async fn stop(&self) -> Result<(), GatewayError> {
         let _guard = self.lifecycle_lock.lock().await;
+        let shared = self
+            .local
+            .lock()
+            .as_ref()
+            .is_some_and(|endpoint| endpoint.listener.is_none());
+        if shared && let Err(err) = self.attach_local(None).await {
+            // Failure to rebind local MCP must never keep remote access open.
+            self.local.lock().take();
+            let _ = self.auth.clear_local();
+            warn!(error = %err, "Local MCP stopped when remote gateway closed");
+        }
         let running = self.running.lock().take();
         let Some(running) = running else {
             return Ok(());
@@ -327,9 +491,15 @@ impl RemoteGateway {
             .create_pairing(&base_url, ttl_secs, running_host.as_deref())
     }
 
-    /// Lists all paired devices (without exposing `token_hash`).
+    /// Lists all paired devices (without exposing `token_hash`), annotated with live WS presence.
     pub fn list_devices(&self) -> Result<Vec<PairedDeviceSummary>, GatewayError> {
-        self.auth.list_devices()
+        let mut devices = self.auth.list_devices()?;
+        let active_map = self.active_ws_by_device.lock();
+        for device in &mut devices {
+            device.online =
+                device.revoked_at.is_none() && active_map.get(&device.id).copied().unwrap_or(0) > 0;
+        }
+        Ok(devices)
     }
 
     /// Revokes one device by ID and kicks any active WebSocket connections for it with close code `4401`.
@@ -340,5 +510,59 @@ impl RemoteGateway {
     /// Revokes all active devices and kicks all active WebSocket connections with close code `4401`.
     pub fn revoke_all_devices(&self) -> Result<usize, GatewayError> {
         self.auth.revoke_all_devices()
+    }
+
+    /// Permanently removes one device record by ID (also kicking any active WS if still authorized).
+    pub fn delete_device(&self, device_id: &str) -> Result<bool, GatewayError> {
+        self.auth.delete_device(device_id)
+    }
+
+    /// Permanently removes all revoked historical device records.
+    pub fn clear_revoked_devices(&self) -> Result<usize, GatewayError> {
+        self.auth.clear_revoked_devices()
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+    use axum::extract::ConnectInfo;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Inject peer metadata at the transport layer so this also works offline.
+    #[tokio::test]
+    async fn non_loopback_local_bearer_returns_401_even_with_spoofed_forwarded_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = braid_store::Store::open_in(dir.path()).await.unwrap();
+        let core = Arc::new(BraidCore::with_git(store, None));
+        let gateway = RemoteGateway::new(core, dir.path()).unwrap();
+        gateway.set_local_mcp_enabled(true).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join(crate::auth::LOCAL_FILE)).unwrap(),
+        )
+        .unwrap();
+        let token = data["token"].as_str().unwrap();
+        for (peer, expected) in [
+            ("192.168.1.5:1234", 401),
+            ("100.64.0.1:1234", 401),
+            ("[::1]:1234", 200),
+        ] {
+            let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = socket.local_addr().unwrap();
+            let router = build_router(gateway.app_state(None, watch::channel(false).1), false)
+                .layer(axum::Extension(ConnectInfo(
+                    peer.parse::<SocketAddr>().unwrap(),
+                )));
+            let handle = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            stream.write_all(format!("GET /api/v1/workspaces HTTP/1.0\r\nHost: localhost\r\nX-Forwarded-For: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n").as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            assert_eq!(
+                response.split_whitespace().nth(1),
+                Some(expected.to_string().as_str())
+            );
+            handle.abort();
+        }
     }
 }
