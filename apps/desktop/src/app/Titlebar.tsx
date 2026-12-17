@@ -30,6 +30,7 @@ import {
 import { isScratchWorkspace } from "../stores/workspaces";
 import { addWorkspace, newTask, reportError } from "./actions";
 import { COMPACT_MENU_BREAKPOINT, isNarrowViewport } from "./breakpoints";
+import { useMacMenu } from "./mac-menu";
 
 type EditCommand = "undo" | "redo" | "cut" | "copy" | "paste" | "selectAll";
 
@@ -539,6 +540,63 @@ export function Titlebar() {
     }, 0);
   }
 
+  const nativeMenu = useMacMenu({
+    app: [
+      { text: tr("nav.settings"), run: () => openSettings() },
+      {
+        text: tr("titlebar.file.checkUpdates"),
+        run: () => checkForUpdates({ openDialog: true }),
+      },
+    ],
+    file: [
+      { text: tr("titlebar.file.newChat"), run: () => newTask() },
+      { text: tr("titlebar.file.addProject"), run: () => addWorkspace() },
+      { text: tr("titlebar.file.importSessions"), run: openImportSessions },
+      {
+        text: tr("titlebar.file.exportDiagnostics"),
+        run: handleExportDiagnostics,
+      },
+    ],
+    view: [
+      {
+        text: tr(
+          sidebarVisible ? "titlebar.hideSidebar" : "titlebar.showSidebar",
+        ),
+        run: toggleSidebar,
+      },
+      {
+        text: tr(
+          rightPanelVisible
+            ? "titlebar.hideRightPanel"
+            : "titlebar.showRightPanel",
+        ),
+        enabled: canToggleRightPanel,
+        run: handleToggleRightPanel,
+      },
+      { text: tr("titlebar.view.board"), run: () => setView("board") },
+      {
+        text: tr("titlebar.view.review"),
+        enabled: canReview,
+        run: () => setView("review"),
+      },
+      { text: tr("titlebar.view.palette"), run: () => setPaletteOpen(true) },
+    ],
+    help: [
+      {
+        text: tr("titlebar.help.shortcuts"),
+        run: () => openSettings("shortcuts"),
+      },
+      {
+        text: tr("titlebar.help.openDataDir"),
+        run: () => handleOpenDir("data"),
+      },
+      {
+        text: tr("titlebar.help.openLogsDir"),
+        run: () => handleOpenDir("logs"),
+      },
+    ],
+  });
+
   const fileItems = (
     <>
       <DropdownMenu.Item className="ui-menu-item" onSelect={() => newTask()}>
@@ -767,134 +825,26 @@ export function Titlebar() {
           </IconButton>
         </fieldset>
 
-        <nav
-          className="titlebar-menus"
-          aria-label={tr("titlebar.appMenu")}
-          data-tauri-drag-region="false"
-        >
-          {compactMenus ? (
-            <DropdownMenu.Root
-              onOpenChange={(open) => {
-                if (open) editContextRef.current = captureEditContext();
-              }}
-            >
-              <DropdownMenu.Trigger asChild>
-                <IconButton
-                  label={tr("titlebar.openAppMenu")}
-                  className="titlebar-nav-btn"
-                  data-tauri-drag-region="false"
-                >
-                  <Menu size={15} aria-hidden="true" />
-                </IconButton>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Content
-                align="start"
-                className="titlebar-menu-content"
-                onCloseAutoFocus={(event) => {
-                  if (skipEditCloseFocusRef.current) {
-                    event.preventDefault();
-                    skipEditCloseFocusRef.current = false;
-                  }
-                }}
-              >
-                <DropdownMenu.Sub>
-                  <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>{tr("titlebar.menu.file")}</span>
-                    <ChevronRight
-                      size={13}
-                      className="titlebar-menu-chevron"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenu.SubTrigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
-                      {fileItems}
-                    </DropdownMenu.SubContent>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Sub>
-                <DropdownMenu.Sub>
-                  <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>{tr("titlebar.menu.edit")}</span>
-                    <ChevronRight
-                      size={13}
-                      className="titlebar-menu-chevron"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenu.SubTrigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
-                      {editItems}
-                    </DropdownMenu.SubContent>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Sub>
-                <DropdownMenu.Sub>
-                  <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>{tr("titlebar.menu.view")}</span>
-                    <ChevronRight
-                      size={13}
-                      className="titlebar-menu-chevron"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenu.SubTrigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
-                      {viewItems}
-                    </DropdownMenu.SubContent>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Sub>
-                <DropdownMenu.Sub>
-                  <DropdownMenu.SubTrigger className="ui-menu-item">
-                    <span>{tr("titlebar.menu.help")}</span>
-                    <ChevronRight
-                      size={13}
-                      className="titlebar-menu-chevron"
-                      aria-hidden="true"
-                    />
-                  </DropdownMenu.SubTrigger>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
-                      {helpItems}
-                    </DropdownMenu.SubContent>
-                  </DropdownMenu.Portal>
-                </DropdownMenu.Sub>
-              </DropdownMenu.Content>
-            </DropdownMenu.Root>
-          ) : (
-            <>
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="titlebar-menu-trigger"
-                    data-tauri-drag-region="false"
-                  >
-                    {tr("titlebar.menu.file")}
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Content
-                  align="start"
-                  className="titlebar-menu-content"
-                >
-                  {fileItems}
-                </DropdownMenu.Content>
-              </DropdownMenu.Root>
-
+        {!nativeMenu && (
+          <nav
+            className="titlebar-menus"
+            aria-label={tr("titlebar.appMenu")}
+            data-tauri-drag-region="false"
+          >
+            {compactMenus ? (
               <DropdownMenu.Root
                 onOpenChange={(open) => {
                   if (open) editContextRef.current = captureEditContext();
                 }}
               >
                 <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="titlebar-menu-trigger"
+                  <IconButton
+                    label={tr("titlebar.openAppMenu")}
+                    className="titlebar-nav-btn"
                     data-tauri-drag-region="false"
-                    onPointerDown={() => {
-                      editContextRef.current = captureEditContext();
-                    }}
                   >
-                    {tr("titlebar.menu.edit")}
-                  </button>
+                    <Menu size={15} aria-hidden="true" />
+                  </IconButton>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content
                   align="start"
@@ -906,48 +856,158 @@ export function Titlebar() {
                     }
                   }}
                 >
-                  {editItems}
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className="ui-menu-item">
+                      <span>{tr("titlebar.menu.file")}</span>
+                      <ChevronRight
+                        size={13}
+                        className="titlebar-menu-chevron"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
+                        {fileItems}
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className="ui-menu-item">
+                      <span>{tr("titlebar.menu.edit")}</span>
+                      <ChevronRight
+                        size={13}
+                        className="titlebar-menu-chevron"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
+                        {editItems}
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className="ui-menu-item">
+                      <span>{tr("titlebar.menu.view")}</span>
+                      <ChevronRight
+                        size={13}
+                        className="titlebar-menu-chevron"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
+                        {viewItems}
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
+                  <DropdownMenu.Sub>
+                    <DropdownMenu.SubTrigger className="ui-menu-item">
+                      <span>{tr("titlebar.menu.help")}</span>
+                      <ChevronRight
+                        size={13}
+                        className="titlebar-menu-chevron"
+                        aria-hidden="true"
+                      />
+                    </DropdownMenu.SubTrigger>
+                    <DropdownMenu.Portal>
+                      <DropdownMenu.SubContent className="ui-menu titlebar-menu-content">
+                        {helpItems}
+                      </DropdownMenu.SubContent>
+                    </DropdownMenu.Portal>
+                  </DropdownMenu.Sub>
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
-
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="titlebar-menu-trigger"
-                    data-tauri-drag-region="false"
+            ) : (
+              <>
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="titlebar-menu-trigger"
+                      data-tauri-drag-region="false"
+                    >
+                      {tr("titlebar.menu.file")}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content
+                    align="start"
+                    className="titlebar-menu-content"
                   >
-                    {tr("titlebar.menu.view")}
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Content
-                  align="start"
-                  className="titlebar-menu-content"
-                >
-                  {viewItems}
-                </DropdownMenu.Content>
-              </DropdownMenu.Root>
+                    {fileItems}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
 
-              <DropdownMenu.Root>
-                <DropdownMenu.Trigger asChild>
-                  <button
-                    type="button"
-                    className="titlebar-menu-trigger"
-                    data-tauri-drag-region="false"
-                  >
-                    {tr("titlebar.menu.help")}
-                  </button>
-                </DropdownMenu.Trigger>
-                <DropdownMenu.Content
-                  align="start"
-                  className="titlebar-menu-content"
+                <DropdownMenu.Root
+                  onOpenChange={(open) => {
+                    if (open) editContextRef.current = captureEditContext();
+                  }}
                 >
-                  {helpItems}
-                </DropdownMenu.Content>
-              </DropdownMenu.Root>
-            </>
-          )}
-        </nav>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="titlebar-menu-trigger"
+                      data-tauri-drag-region="false"
+                      onPointerDown={() => {
+                        editContextRef.current = captureEditContext();
+                      }}
+                    >
+                      {tr("titlebar.menu.edit")}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content
+                    align="start"
+                    className="titlebar-menu-content"
+                    onCloseAutoFocus={(event) => {
+                      if (skipEditCloseFocusRef.current) {
+                        event.preventDefault();
+                        skipEditCloseFocusRef.current = false;
+                      }
+                    }}
+                  >
+                    {editItems}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
+
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="titlebar-menu-trigger"
+                      data-tauri-drag-region="false"
+                    >
+                      {tr("titlebar.menu.view")}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content
+                    align="start"
+                    className="titlebar-menu-content"
+                  >
+                    {viewItems}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
+
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="titlebar-menu-trigger"
+                      data-tauri-drag-region="false"
+                    >
+                      {tr("titlebar.menu.help")}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content
+                    align="start"
+                    className="titlebar-menu-content"
+                  >
+                    {helpItems}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
+              </>
+            )}
+          </nav>
+        )}
       </div>
 
       <div className="titlebar-drag-space" data-tauri-drag-region />
