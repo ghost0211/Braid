@@ -17,6 +17,12 @@
   user-select: none;
 }
 
+/* Native traffic lights occupy the left edge of the overlay title bar. */
+.titlebar[data-macos] {
+  padding-left: 82px;
+  padding-right: 10px;
+}
+
 .titlebar-left {
   display: flex;
   flex: none;

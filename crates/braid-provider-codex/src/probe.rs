@@ -62,6 +62,11 @@ const PROBE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Guidance shown when `codex` cannot be found on the machine.
+#[cfg(target_os = "macos")]
+pub const INSTALL_GUIDANCE: &str =
+    "未找到 OpenAI Codex CLI。请安装 Codex CLI，或在设置中选择 codex 的完整路径。";
+
+#[cfg(not(target_os = "macos"))]
 pub const INSTALL_GUIDANCE: &str = "未找到 OpenAI Codex CLI (codex)。请安装 Codex CLI 并确保 `codex` 在 PATH 中或位于 %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin\\codex.exe，然后重试。";
 
 /// Guidance shown when `codex` requires OpenAI login.
@@ -164,6 +169,17 @@ pub fn find_codex_executable(configured: Option<&Path>) -> Option<PathBuf> {
             if path.is_file() {
                 return Some(path.to_path_buf());
             }
+        }
+    }
+
+    // Bundled CLIs are fallbacks only. Never override an explicit executable.
+    #[cfg(target_os = "macos")]
+    for candidate in [
+        "/Applications/Codex.app/Contents/Resources/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    ] {
+        if Path::new(candidate).is_file() {
+            return Some(candidate.into());
         }
     }
 

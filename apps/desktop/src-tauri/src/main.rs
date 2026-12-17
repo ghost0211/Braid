@@ -3,6 +3,8 @@
 mod commands;
 mod events;
 mod logging;
+#[cfg(target_os = "macos")]
+mod macos;
 mod state;
 mod tray;
 
@@ -17,6 +19,9 @@ use crate::state::AppState;
 use crate::tray::TraySettings;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    macos::prepare_path();
+
     let log_path = match DataPaths::resolve() {
         Ok(paths) => logging::init_logging(&paths.logs()),
         Err(_) => logging::init_logging(&std::env::temp_dir().join("braid").join("logs")),
@@ -58,6 +63,9 @@ fn main() {
     #[cfg(windows)]
     let builder = builder.on_window_event(tray::on_window_event);
 
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_window_event(macos::on_window_event);
+
     let app = commands::register(builder)
         .build(tauri::generate_context!())
         .unwrap_or_else(|err| {
@@ -66,6 +74,8 @@ fn main() {
         });
 
     app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => macos::reopen(app_handle),
         RunEvent::ExitRequested { api, .. } => {
             if let Some(state) = app_handle.try_state::<Arc<AppState>>()
                 && !state.is_shutdown_completed()

@@ -531,6 +531,10 @@ fn resolve_shell() -> (PathBuf, Vec<String>) {
                 return (PathBuf::from(trimmed), Vec::new());
             }
         }
+        #[cfg(target_os = "macos")]
+        if Path::new("/bin/zsh").is_file() {
+            return (PathBuf::from("/bin/zsh"), Vec::new());
+        }
         (PathBuf::from("/bin/sh"), Vec::new())
     }
 }

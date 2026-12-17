@@ -14,6 +14,7 @@ import { reportError } from "../../app/actions";
 import { Button, Input, Switch, toast } from "../../components/ui";
 import { useT } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
+import { isMac } from "../../lib/platform";
 import { useSettingsStore } from "../../stores/settings";
 import { useUiStore } from "../../stores/ui";
 import { useUpdaterStore } from "../updater";
@@ -276,48 +277,61 @@ export function AdvancedSection() {
       </header>
 
       <div className="settings-group">
-        <div data-setting="appUpdates" className="settings-row">
-          <div className="settings-row-info">
-            <label
-              className="settings-row-label"
-              htmlFor="setting-auto-check-updates"
-            >
-              {t("settings.advanced.autoUpdates")}
-            </label>
-            <span className="settings-row-desc">
-              {t("settings.advanced.autoUpdatesDesc", {
-                version: currentVersion,
-              })}
-            </span>
+        {isMac ? (
+          <div data-setting="appUpdates" className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-label">
+                {t("updater.unsupportedTitle")} · {currentVersion}
+              </span>
+              <span className="settings-row-desc">
+                {t("updater.unsupportedDesc")}
+              </span>
+            </div>
           </div>
-          <div className="settings-row-control settings-inline-actions">
-            <Switch
-              id="setting-auto-check-updates"
-              aria-label={t("settings.advanced.autoUpdates")}
-              checked={settings.autoCheckUpdates}
-              onCheckedChange={(checked) =>
-                void save({ autoCheckUpdates: checked }).catch(reportError)
-              }
-            />
-            <Button
-              disabled={checkingUpdate}
-              onClick={() =>
-                void useUpdaterStore
-                  .getState()
-                  .checkForUpdates({ openDialog: true })
-              }
-            >
-              <RefreshCw
-                size={13}
-                className={checkingUpdate ? "settings-spin" : undefined}
-                aria-hidden="true"
+        ) : (
+          <div data-setting="appUpdates" className="settings-row">
+            <div className="settings-row-info">
+              <label
+                className="settings-row-label"
+                htmlFor="setting-auto-check-updates"
+              >
+                {t("settings.advanced.autoUpdates")}
+              </label>
+              <span className="settings-row-desc">
+                {t("settings.advanced.autoUpdatesDesc", {
+                  version: currentVersion,
+                })}
+              </span>
+            </div>
+            <div className="settings-row-control settings-inline-actions">
+              <Switch
+                id="setting-auto-check-updates"
+                aria-label={t("settings.advanced.autoUpdates")}
+                checked={settings.autoCheckUpdates}
+                onCheckedChange={(checked) =>
+                  void save({ autoCheckUpdates: checked }).catch(reportError)
+                }
               />
-              {checkingUpdate
-                ? t("settings.advanced.checking")
-                : t("settings.advanced.checkUpdates")}
-            </Button>
+              <Button
+                disabled={checkingUpdate}
+                onClick={() =>
+                  void useUpdaterStore
+                    .getState()
+                    .checkForUpdates({ openDialog: true })
+                }
+              >
+                <RefreshCw
+                  size={13}
+                  className={checkingUpdate ? "settings-spin" : undefined}
+                  aria-hidden="true"
+                />
+                {checkingUpdate
+                  ? t("settings.advanced.checking")
+                  : t("settings.advanced.checkUpdates")}
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       <div className="settings-group">

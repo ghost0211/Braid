@@ -1,6 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { type ITheme, Terminal } from "@xterm/xterm";
+import { isMac } from "../../lib/platform";
 import "@xterm/xterm/css/xterm.css";
 import { useUiStore } from "../../stores/ui";
 import { openWebLink } from "../preview/url";
@@ -153,9 +154,10 @@ export function createXterm(callbacks: XtermCallbacks): XtermHandle {
   terminal.attachCustomKeyEventHandler((event) => {
     if (event.type !== "keydown") return true;
     const key = event.key.toLowerCase();
-    const copyShortcut =
-      (event.ctrlKey && !event.altKey && !event.metaKey && key === "c") ||
-      (event.ctrlKey && event.shiftKey && key === "c");
+    const copyShortcut = isMac
+      ? event.metaKey && !event.altKey && key === "c"
+      : (event.ctrlKey && !event.altKey && !event.metaKey && key === "c") ||
+        (event.ctrlKey && event.shiftKey && key === "c");
     if (copyShortcut && terminal.hasSelection()) {
       void navigator.clipboard?.writeText(terminal.getSelection()).catch(() => {
         /* Clipboard access can be blocked by the host. */

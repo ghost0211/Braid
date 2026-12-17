@@ -20,6 +20,7 @@ import { openImportSessions } from "../features/import-sessions/import-sessions-
 import { useUpdaterStore } from "../features/updater";
 import { t, useT } from "../i18n";
 import { api, isMockApi } from "../lib/ipc";
+import { isMac, platformShortcut, shortcutLabel } from "../lib/platform";
 import { useApprovalsStore } from "../stores/approvals";
 import {
   isDesktopSidebarVisible,
@@ -218,7 +219,11 @@ async function runEditCommand(command: EditCommand, ctx: CapturedEditContext) {
 }
 
 function MenuShortcut({ children }: { children: ReactNode }) {
-  return <span className="titlebar-menu-shortcut">{children}</span>;
+  const label =
+    typeof children === "string"
+      ? shortcutLabel(platformShortcut(children))
+      : children;
+  return <span className="titlebar-menu-shortcut">{label}</span>;
 }
 
 function WindowMinimizeIcon() {
@@ -577,7 +582,7 @@ export function Titlebar() {
         onSelect={() => handleEditSelect("redo")}
       >
         <span>{tr("titlebar.edit.redo")}</span>
-        <MenuShortcut>Ctrl+Y</MenuShortcut>
+        <MenuShortcut>{isMac ? "Ctrl+Shift+Z" : "Ctrl+Y"}</MenuShortcut>
       </DropdownMenu.Item>
       <DropdownMenu.Separator className="ui-menu-separator" />
       <DropdownMenu.Item
@@ -715,7 +720,11 @@ export function Titlebar() {
           });
 
   return (
-    <header className="titlebar" data-tauri-drag-region>
+    <header
+      className="titlebar"
+      data-macos={isMac || undefined}
+      data-tauri-drag-region
+    >
       <div className="titlebar-left" data-tauri-drag-region>
         <div className="titlebar-rail-slot" data-tauri-drag-region>
           <IconButton
@@ -1012,7 +1021,7 @@ export function Titlebar() {
         )}
       </div>
 
-      <WindowControls />
+      {!isMac && <WindowControls />}
     </header>
   );
 }
