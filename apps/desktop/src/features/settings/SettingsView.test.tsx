@@ -2114,8 +2114,11 @@ test("WP-93: hides undetected built-in agents by default, graduates custom execu
 });
 
 test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose official install/login guidance", async () => {
-  // Seeded mock starts with both Kimi Code and MiniMax Code undetected; mark MiniMax
-  // as detected-but-not-logged-in to verify both folded and login-guidance states.
+  // Seeded mock starts with both Kimi Code and MiniMax Code undetected (auto-disabled);
+  // mark MiniMax as detected-but-not-logged-in and enabled to verify both folded and login-guidance states.
+  await useProviderConfigsStore
+    .getState()
+    .updateConfig("minimax", { enabled: true });
   useProvidersStore.setState(({ providers }) => ({
     providers: providers.map((provider) =>
       provider.id === "minimax"
@@ -2124,6 +2127,7 @@ test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose
             status: "notLoggedIn",
             version: "1.0.0",
             executable: "mcode",
+            statusDetail: null,
             capabilities: {
               ...provider.capabilities,
               loadSession: true,
@@ -2150,13 +2154,21 @@ test("WP-104: Kimi Code and MiniMax Code stay folded until detected, then expose
     }),
   ).toBeTruthy();
 
-  // Undetected Kimi Code stays hidden behind the WP-93 collapsed micro-entry.
+  // Undetected Kimi Code stays hidden behind the WP-93 collapsed micro-entry,
+  // defaults to disabled, and still exposes its official install guidance.
   expect(
     within(agentRail).queryByRole("tab", { name: /Kimi Code/ }),
   ).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "其他内置 Agent (1)" }));
   fireEvent.click(within(agentRail).getByRole("tab", { name: /Kimi Code/ }));
   const kimiCard = await screen.findByLabelText("Kimi Code 配置卡片");
+  await waitFor(() =>
+    expect(
+      within(kimiCard)
+        .getByRole("switch", { name: "启用 Kimi Code" })
+        .getAttribute("aria-checked"),
+    ).toBe("false"),
+  );
   expect(within(kimiCard).getByText(/@moonshot-ai\/kimi-code/)).toBeTruthy();
 
   // A configured executable graduates Kimi Code into the primary rail.

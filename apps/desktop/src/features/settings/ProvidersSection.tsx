@@ -56,6 +56,7 @@ import {
   copyTextToClipboard,
   customAcpProviderId,
   defaultProviderConfig,
+  getProviderInstallHint,
   getProviderLoginCommand,
   getProviderStatusHint,
   isCustomAcpProviderId,
@@ -353,10 +354,19 @@ export function ProviderCard({
       ? updateInfo.latestVersion
       : null;
   const loginCommand = getProviderLoginCommand(provider, sshHost);
+  const showUninstalledGuide =
+    !effectiveEnabled &&
+    hostEnabled &&
+    !customAcp &&
+    provider.status === "notInstalled" &&
+    !provider.version &&
+    !config.executable;
   const statusHint =
     effectiveEnabled && effectiveStatus !== "checking"
       ? getProviderStatusHint(provider)
-      : null;
+      : showUninstalledGuide
+        ? getProviderInstallHint(provider.id)
+        : null;
   const hostCommandFallback =
     remote && !remote.isCustomAcp
       ? remote.kind === "agy"
@@ -1648,10 +1658,21 @@ export function ProvidersSection() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       const result = await probeProvider(providerId);
-      if (!isCustomAcpProviderId(providerId)) {
+      if (result.status === "notInstalled") {
+        await useProviderConfigsStore
+          .getState()
+          .loadConfig(providerId)
+          .catch(() => undefined);
+      }
+      if (
+        !isCustomAcpProviderId(providerId) &&
+        useProviderConfigsStore.getState().getConfig(providerId).enabled
+      ) {
         void useProvidersStore.getState().checkUpdate(providerId, true);
       }
-      await loadModels(providerId, true).catch(() => undefined);
+      if (useProviderConfigsStore.getState().getConfig(providerId).enabled) {
+        await loadModels(providerId, true).catch(() => undefined);
+      }
       toast(
         t("settings.providers.probeDone", {
           name: result.displayName || result.id,

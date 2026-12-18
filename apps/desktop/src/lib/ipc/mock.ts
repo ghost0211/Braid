@@ -2196,8 +2196,35 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     };
   }
 
+  function isBuiltinAutoDisableProviderId(id: string): boolean {
+    if (id === "mock" || id.startsWith("acp:")) return false;
+    const remote = parseRemoteProviderId(id);
+    if (remote) return !remote.isCustomAcp;
+    return (
+      id === "agy" ||
+      id === "codex" ||
+      id === "claude" ||
+      id === "opencode" ||
+      id === "pi" ||
+      id === "kimi" ||
+      id === "minimax"
+    );
+  }
+
+  function defaultConfigForProvider(id: string): ProviderConfig {
+    const info = providers.get(id) ?? seedProviders.get(id);
+    if (
+      info &&
+      info.status === "notInstalled" &&
+      isBuiltinAutoDisableProviderId(id)
+    ) {
+      return { ...defaultProviderConfig(), enabled: false };
+    }
+    return defaultProviderConfig();
+  }
+
   function isProviderEffectivelyEnabled(id: string): boolean {
-    const cfg = providerConfigs.get(id) ?? defaultProviderConfig();
+    const cfg = providerConfigs.get(id) ?? defaultConfigForProvider(id);
     const remote = parseRemoteProviderId(id);
     if (remote) {
       const host = sshHosts.get(remote.hostId);
@@ -2734,7 +2761,11 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     providerList: async () =>
-      [...providers.values()].map((item) => structuredClone(item)),
+      [...providers.values()].map((item) =>
+        isProviderEffectivelyEnabled(item.id)
+          ? structuredClone(item)
+          : makeDisabledProviderInfo(item.id, item.displayName),
+      ),
 
     providerListExternalSessions: async (providerId, workspaceId) =>
       seed.externalSessions
@@ -2875,7 +2906,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("invalid_path", "Provider ID cannot be empty");
       }
       return structuredClone(
-        providerConfigs.get(id) ?? defaultProviderConfig(),
+        providerConfigs.get(id) ?? defaultConfigForProvider(id),
       );
     },
 

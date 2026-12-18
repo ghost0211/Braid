@@ -1128,6 +1128,7 @@ impl AppState {
         if let Some(serde_json::Value::Object(mut existing)) = existing_raw
             && let serde_json::Value::Object(updated_fields) = value
         {
+            existing.remove(braid_core::core::AUTO_DISABLED_UNINSTALLED_KEY);
             for (k, v) in updated_fields {
                 existing.insert(k, v);
             }

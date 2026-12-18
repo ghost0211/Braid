@@ -251,6 +251,11 @@ export function getProviderLoginCommand(
   return guideFor(provider.id).loginCommand;
 }
 
+/** Returns official installation guidance for a provider (independent of current status). */
+export function getProviderInstallHint(providerId: ProviderId): string {
+  return guideFor(providerId).installHint;
+}
+
 /** Returns user-facing remediation text when a provider is not ready. */
 export function getProviderStatusHint(provider: ProviderInfo): string | null {
   if (provider.statusDetail?.trim()) return provider.statusDetail.trim();

@@ -214,6 +214,39 @@ impl ProviderRegistry {
         Ok(self.probe_provider(provider_id, provider, false).await)
     }
 
+    /// Probes a registered provider directly without consulting `disabled`, used when
+    /// re-checking an auto-disabled uninstalled built-in on explicit user reprobe.
+    pub(crate) async fn probe_unfiltered(&self, provider_id: &str) -> Result<ProviderInfo> {
+        let _activity = self.try_activity(provider_id)?;
+        let provider = self.get_registered(provider_id)?;
+        Ok(provider.probe().await)
+    }
+
+    /// Returns the synthetic disabled [`ProviderInfo`] for a registered provider.
+    pub(crate) fn disabled_info_for(&self, provider_id: &str) -> Option<ProviderInfo> {
+        self.get_registered(provider_id)
+            .ok()
+            .map(|provider| disabled_info(provider_id, provider.as_ref()))
+    }
+
+    /// Stores a fresh probe result in the cache and broadcasts `ProviderUpdated` if changed.
+    pub(crate) fn record_probe_result(&self, provider_id: &str, info: ProviderInfo) {
+        let changed = {
+            let mut cache = self.probe_cache.write();
+            let prev = cache.insert(
+                provider_id.to_owned(),
+                CachedEntry {
+                    value: info.clone(),
+                    fetched_at: Instant::now(),
+                },
+            );
+            prev.map(|entry| entry.value) != Some(info.clone())
+        };
+        if changed {
+            let _ = self.events_tx.send(CoreEvent::ProviderUpdated(info));
+        }
+    }
+
     /// Returns a fresh cached [`ProviderInfo`] for `provider_id` if available, otherwise probes
     /// once and populates the cache.
     pub async fn cached_or_probe(&self, provider_id: &str) -> Result<ProviderInfo> {

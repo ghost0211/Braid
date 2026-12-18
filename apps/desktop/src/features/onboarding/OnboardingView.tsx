@@ -56,6 +56,7 @@ import {
   getProviderStatusHint,
   providerStatusLabels,
   setMockProviderStatus,
+  useProviderConfigsStore,
 } from "../settings/provider-meta";
 import "./onboarding.css";
 
@@ -217,6 +218,10 @@ export function OnboardingView() {
     setProbingIds((prev) => ({ ...prev, [providerId]: true }));
     try {
       await useProvidersStore.getState().probe(providerId);
+      await useProviderConfigsStore
+        .getState()
+        .loadConfig(providerId)
+        .catch(() => undefined);
     } catch (error) {
       reportError(error);
     } finally {

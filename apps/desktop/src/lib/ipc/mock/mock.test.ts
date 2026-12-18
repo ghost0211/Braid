@@ -155,6 +155,19 @@ describe("createMockApi", () => {
       "minimax",
       "mock",
     ]);
+    // Uninstalled built-in presets default to disabled until enabled explicitly.
+    expect((await api.providerConfigGet("kimi")).enabled).toBe(false);
+    expect((await api.providerConfigGet("minimax")).enabled).toBe(false);
+    expect(await api.providerModels("kimi")).toEqual([]);
+    expect(await api.providerModels("minimax")).toEqual([]);
+    await api.providerConfigSet("kimi", {
+      ...(await api.providerConfigGet("kimi")),
+      enabled: true,
+    });
+    await api.providerConfigSet("minimax", {
+      ...(await api.providerConfigGet("minimax")),
+      enabled: true,
+    });
     expect((await api.providerModels("kimi")).length).toBeGreaterThan(0);
     expect((await api.providerModels("minimax")).length).toBeGreaterThan(0);
     const agyModels = await api.providerModels("agy");
