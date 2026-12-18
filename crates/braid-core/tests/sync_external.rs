@@ -287,6 +287,7 @@ async fn finish_local_turn(
             title: "运行测试".into(),
             input: None,
             locations: Vec::new(),
+            parent_item_id: None,
         },
     );
     if let Some(text) = progress {

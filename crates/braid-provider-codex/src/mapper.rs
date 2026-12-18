@@ -207,6 +207,9 @@ pub struct CodexMapper {
     last_context_event: Option<(u64, u64, Option<TokenUsage>)>,
     /// Last observed error message in the current turn to avoid duplicate Error events.
     emitted_turn_error: bool,
+    /// Maps a spawned subagent thread ID (`receiverThreadIds` / `agentThreadId`) to the
+    /// parent `ToolCallStarted` item ID so subsequent `subAgentActivity` items nest under it.
+    subagent_thread_to_item: HashMap<String, String>,
 }
 
 impl CodexMapper {
@@ -238,6 +241,7 @@ impl CodexMapper {
             saw_turn_token_update: false,
             last_context_event: None,
             emitted_turn_error: false,
+            subagent_thread_to_item: HashMap::new(),
         }
     }
 
@@ -1145,6 +1149,7 @@ impl CodexMapper {
                     title,
                     input: Some(json!({ "command": command, "cwd": cwd })),
                     locations,
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1180,6 +1185,7 @@ impl CodexMapper {
                     title,
                     input: Some(json!({ "files": input_paths })),
                     locations,
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1201,6 +1207,7 @@ impl CodexMapper {
                     title: format!("{server}/{tool}"),
                     input: arguments,
                     locations: Vec::new(),
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1221,6 +1228,7 @@ impl CodexMapper {
                     title: tool.to_string(),
                     input: arguments,
                     locations: Vec::new(),
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1237,17 +1245,85 @@ impl CodexMapper {
                     .get("tool")
                     .and_then(Value::as_str)
                     .unwrap_or("subagent");
-                let prompt = item.get("prompt").cloned();
+                let prompt = item.get("prompt").and_then(Value::as_str);
+                let model = item.get("model").and_then(Value::as_str);
+                let reasoning_effort = item.get("reasoningEffort").and_then(Value::as_str);
+                let receiver_thread_ids = extract_receiver_thread_ids(item);
+                self.record_subagent_threads(tool, &id, &receiver_thread_ids);
+
+                let title = format_collab_agent_title(tool, prompt, model);
+                let input = build_collab_agent_input(
+                    tool,
+                    prompt,
+                    model,
+                    reasoning_effort,
+                    &receiver_thread_ids,
+                );
                 events.push(TaskEvent::ToolCallStarted {
                     item_id: id.clone(),
-                    kind: ToolKind::Other,
-                    title: format!("子代理：{tool}"),
-                    input: prompt,
+                    kind: ToolKind::Subagent,
+                    title,
+                    input: Some(input),
                     locations: Vec::new(),
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
                     status: ToolStatus::InProgress,
+                    title: None,
+                    output: None,
+                    locations: None,
+                });
+                events
+            }
+            "subAgentActivity" => {
+                let mut events = self.close_open_reasonings();
+                let agent_path = item
+                    .get("agentPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or("subagent");
+                let agent_thread_id = item
+                    .get("agentThreadId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let activity_kind = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("started");
+                let model = item.get("model").and_then(Value::as_str);
+                let reasoning_effort = item.get("reasoningEffort").and_then(Value::as_str);
+
+                let parent_item_id = agent_thread_id
+                    .and_then(|tid| self.subagent_thread_to_item.get(tid).cloned())
+                    .filter(|parent_id| parent_id != &id);
+                if parent_item_id.is_none()
+                    && let Some(tid) = agent_thread_id
+                {
+                    self.subagent_thread_to_item
+                        .insert(tid.to_string(), id.clone());
+                }
+
+                let title = format_subagent_activity_title(agent_path, activity_kind, model);
+                let input = build_subagent_activity_input(
+                    agent_path,
+                    agent_thread_id,
+                    activity_kind,
+                    model,
+                    reasoning_effort,
+                );
+                let status = map_subagent_activity_status(activity_kind, false);
+                events.push(TaskEvent::ToolCallStarted {
+                    item_id: id.clone(),
+                    kind: ToolKind::Subagent,
+                    title,
+                    input: Some(input),
+                    locations: Vec::new(),
+                    parent_item_id,
+                });
+                events.push(TaskEvent::ToolCallUpdated {
+                    item_id: id,
+                    status,
                     title: None,
                     output: None,
                     locations: None,
@@ -1272,6 +1348,7 @@ impl CodexMapper {
                     title: format!("网络搜索：{}", truncate_text(query, 80)),
                     input: Some(json!({ "query": query })),
                     locations: Vec::new(),
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1295,6 +1372,7 @@ impl CodexMapper {
                         path: display,
                         line: None,
                     }],
+                    parent_item_id: None,
                 });
                 events.push(TaskEvent::ToolCallUpdated {
                     item_id: id,
@@ -1539,14 +1617,45 @@ impl CodexMapper {
                 }]
             }
             "collabAgentToolCall" => {
+                let tool = item
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("subagent");
+                let receiver_thread_ids = extract_receiver_thread_ids(item);
+                self.record_subagent_threads(tool, &id, &receiver_thread_ids);
                 let status_str = item
                     .get("status")
                     .and_then(Value::as_str)
                     .unwrap_or("completed");
+                let status = map_collab_agent_status(status_str);
+                let output = format_collab_agents_states(item.get("agentsStates"))
+                    .map(|text| ToolOutput::Text { text });
                 vec![TaskEvent::ToolCallUpdated {
                     item_id: id,
-                    status: map_exec_or_patch_status(status_str),
+                    status,
                     title: None,
+                    output,
+                    locations: None,
+                }]
+            }
+            "subAgentActivity" => {
+                let agent_path = item
+                    .get("agentPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or("subagent");
+                let activity_kind = item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("completed");
+                let model = item.get("model").and_then(Value::as_str);
+                vec![TaskEvent::ToolCallUpdated {
+                    item_id: id,
+                    status: map_subagent_activity_status(activity_kind, true),
+                    title: Some(format_subagent_activity_title(
+                        agent_path,
+                        activity_kind,
+                        model,
+                    )),
                     output: None,
                     locations: None,
                 }]
@@ -1592,6 +1701,200 @@ impl CodexMapper {
         workspace_relative_path_for(raw, &self.workspace_cwd, self.remote)
             .unwrap_or_else(|| normalize_codex_path_for(raw, self.remote))
     }
+
+    fn record_subagent_threads(&mut self, tool: &str, item_id: &str, thread_ids: &[String]) {
+        for tid in thread_ids {
+            if tool == "spawnAgent" {
+                self.subagent_thread_to_item
+                    .insert(tid.clone(), item_id.to_string());
+            } else {
+                self.subagent_thread_to_item
+                    .entry(tid.clone())
+                    .or_insert_with(|| item_id.to_string());
+            }
+        }
+    }
+}
+
+fn map_collab_agent_status(status: &str) -> ToolStatus {
+    match status {
+        "completed" => ToolStatus::Completed,
+        "failed" | "declined" | "interrupted" => ToolStatus::Failed,
+        "pending" => ToolStatus::Pending,
+        _ => ToolStatus::InProgress,
+    }
+}
+
+fn map_subagent_activity_status(kind: &str, completed_event: bool) -> ToolStatus {
+    match kind {
+        "interrupted" => ToolStatus::Failed,
+        "completed" => ToolStatus::Completed,
+        _ if completed_event => ToolStatus::Completed,
+        _ => ToolStatus::InProgress,
+    }
+}
+
+fn extract_receiver_thread_ids(item: &Value) -> Vec<String> {
+    item.get("receiverThreadIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn first_non_empty_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| !line.is_empty())
+}
+
+fn format_collab_agent_title(tool: &str, prompt: Option<&str>, model: Option<&str>) -> String {
+    let action_label = match tool {
+        "spawnAgent" => "启动子代理",
+        "wait" => "等待子代理",
+        "sendInput" | "sendMessage" => "向子代理发消息",
+        "followupTask" => "追加子代理任务",
+        "resumeAgent" => "恢复子代理",
+        "closeAgent" => "关闭子代理",
+        "interruptAgent" => "中断子代理",
+        "listAgents" => "查看子代理列表",
+        other => other,
+    };
+
+    if let Some(summary) = prompt.and_then(first_non_empty_line) {
+        return format!("{action_label}：{}", truncate_text(summary, 72));
+    }
+    if let Some(model_name) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("{action_label} · {model_name}");
+    }
+    action_label.to_string()
+}
+
+fn build_collab_agent_input(
+    tool: &str,
+    prompt: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    receiver_thread_ids: &[String],
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("action".into(), json!(tool));
+    if let Some(p) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("prompt".into(), json!(p));
+    }
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("model".into(), json!(m));
+    }
+    if let Some(effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("reasoningEffort".into(), json!(effort));
+    }
+    if !receiver_thread_ids.is_empty() {
+        map.insert("receiverThreadIds".into(), json!(receiver_thread_ids));
+    }
+    Value::Object(map)
+}
+
+fn format_subagent_activity_title(
+    agent_path: &str,
+    activity_kind: &str,
+    model: Option<&str>,
+) -> String {
+    let leaf = agent_path
+        .trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("subagent");
+    let phase = match activity_kind {
+        "started" => "已启动",
+        "interacted" => "交互中",
+        "interrupted" => "已中断",
+        "completed" => "已完成",
+        other => other,
+    };
+    match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => format!("{leaf} · {phase} ({m})"),
+        None => format!("{leaf} · {phase}"),
+    }
+}
+
+fn build_subagent_activity_input(
+    agent_path: &str,
+    agent_thread_id: Option<&str>,
+    activity_kind: &str,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("agentPath".into(), json!(agent_path));
+    map.insert("kind".into(), json!(activity_kind));
+    if let Some(tid) = agent_thread_id {
+        map.insert("agentThreadId".into(), json!(tid));
+    }
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("model".into(), json!(m));
+    }
+    if let Some(effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("reasoningEffort".into(), json!(effort));
+    }
+    Value::Object(map)
+}
+
+fn format_collab_agents_states(states_val: Option<&Value>) -> Option<String> {
+    let states = states_val?.as_object()?;
+    if states.is_empty() {
+        return None;
+    }
+    let mut keys: Vec<&String> = states.keys().collect();
+    keys.sort();
+    let multi = keys.len() > 1;
+    let mut sections = Vec::with_capacity(keys.len());
+
+    for thread_id in keys {
+        let Some(entry) = states.get(thread_id).and_then(Value::as_object) else {
+            continue;
+        };
+        let status = entry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("completed");
+        let status_label = match status {
+            "pendingInit" => "初始化中",
+            "running" => "运行中",
+            "completed" => "已完成",
+            "errored" => "出错",
+            "interrupted" => "已中断",
+            "shutdown" => "已关闭",
+            "notFound" => "未找到",
+            other => other,
+        };
+        let message = entry
+            .get("message")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let short_id = if thread_id.len() > 8 {
+            &thread_id[thread_id.len() - 8..]
+        } else {
+            thread_id.as_str()
+        };
+        match (multi, message) {
+            (true, Some(msg)) => {
+                sections.push(format!("### 子代理 `{short_id}`（{status_label}）\n{msg}"))
+            }
+            (true, None) => sections.push(format!("- 子代理 `{short_id}`：{status_label}")),
+            (false, Some(msg)) => sections.push(msg.to_string()),
+            (false, None) => sections.push(format!("状态：{status_label}")),
+        }
+    }
+
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
 }
 
 /// Converts stored items through the live item mapper with fresh Braid turn IDs.
@@ -2408,5 +2711,125 @@ mod tests {
             strip_recommended_tag("本地构建 (Recommended)"),
             ("本地构建".to_string(), true)
         );
+    }
+
+    #[test]
+    fn maps_collab_agent_tool_call_and_nests_subagent_activity_under_spawn_card() {
+        let mut mapper = CodexMapper::new("/repo");
+
+        let spawn_started = mapper.map_notification(
+            "item/started",
+            &json!({
+                "threadId": "t-main",
+                "turnId": "turn-1",
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "id": "collab-1",
+                    "tool": "spawnAgent",
+                    "status": "inProgress",
+                    "prompt": "Audit authentication middleware for token expiry bugs",
+                    "model": "gpt-5.4-mini",
+                    "reasoningEffort": "high",
+                    "senderThreadId": "t-main",
+                    "receiverThreadIds": [],
+                    "agentsStates": {}
+                }
+            }),
+        );
+        assert!(matches!(
+            &spawn_started[0],
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind: ToolKind::Subagent,
+                title,
+                parent_item_id: None,
+                ..
+            } if item_id == "collab-1" && title.contains("Audit authentication middleware")
+        ));
+
+        let spawn_done = mapper.map_notification(
+            "item/completed",
+            &json!({
+                "threadId": "t-main",
+                "turnId": "turn-1",
+                "item": {
+                    "type": "collabAgentToolCall",
+                    "id": "collab-1",
+                    "tool": "spawnAgent",
+                    "status": "completed",
+                    "prompt": "Audit authentication middleware for token expiry bugs",
+                    "model": "gpt-5.4-mini",
+                    "senderThreadId": "t-main",
+                    "receiverThreadIds": ["t-sub-01"],
+                    "agentsStates": {
+                        "t-sub-01": {
+                            "status": "completed",
+                            "message": "Found 1 missing expiry check in auth.rs."
+                        }
+                    }
+                }
+            }),
+        );
+        assert!(matches!(
+            &spawn_done[0],
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed,
+                output: Some(ToolOutput::Text { text }),
+                ..
+            } if item_id == "collab-1" && text.contains("missing expiry check")
+        ));
+
+        // Subsequent subAgentActivity referencing receiverThreadId nests under collab-1.
+        let activity_started = mapper.map_notification(
+            "item/started",
+            &json!({
+                "threadId": "t-main",
+                "turnId": "turn-1",
+                "item": {
+                    "type": "subAgentActivity",
+                    "id": "act-1",
+                    "agentPath": "/root/security-auditor",
+                    "agentThreadId": "t-sub-01",
+                    "kind": "interacted",
+                    "model": "gpt-5.4-mini",
+                    "reasoningEffort": "high"
+                }
+            }),
+        );
+        assert!(matches!(
+            &activity_started[0],
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind: ToolKind::Subagent,
+                title,
+                parent_item_id: Some(parent),
+                ..
+            } if item_id == "act-1" && parent == "collab-1" && title.contains("security-auditor")
+        ));
+
+        let activity_done = mapper.map_notification(
+            "item/completed",
+            &json!({
+                "threadId": "t-main",
+                "turnId": "turn-1",
+                "item": {
+                    "type": "subAgentActivity",
+                    "id": "act-1",
+                    "agentPath": "/root/security-auditor",
+                    "agentThreadId": "t-sub-01",
+                    "kind": "completed",
+                    "model": "gpt-5.4-mini"
+                }
+            }),
+        );
+        assert!(matches!(
+            &activity_done[0],
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed,
+                ..
+            } if item_id == "act-1"
+        ));
     }
 }

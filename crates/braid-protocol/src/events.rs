@@ -84,6 +84,9 @@ pub enum TaskEvent {
         #[ts(type = "unknown")]
         input: Option<serde_json::Value>,
         locations: Vec<FileLocation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        parent_item_id: Option<ItemId>,
     },
     ToolCallUpdated {
         item_id: ItemId,
@@ -187,6 +190,7 @@ pub enum ToolKind {
     Fetch,
     Think,
     Mcp,
+    Subagent,
     Other,
 }
 /// Execution state of a tool call.

@@ -101,6 +101,8 @@ impl ClaudeControlResponseBody {
 pub struct ClaudeInboundControlRequest {
     #[serde(default)]
     pub request_id: String,
+    #[serde(default, alias = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
     #[serde(default)]
     pub request: ClaudeInboundControlBody,
 }
@@ -116,6 +118,8 @@ pub struct ClaudeInboundControlBody {
     pub input: Option<Value>,
     #[serde(default)]
     pub tool_use_id: Option<String>,
+    #[serde(default, alias = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
     #[serde(default)]
     pub decision_reason: Option<String>,
     #[serde(default)]

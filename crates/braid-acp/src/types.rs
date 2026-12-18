@@ -664,6 +664,10 @@ pub struct AcpToolCall {
     pub raw_input: Option<Value>,
     #[serde(default)]
     pub raw_output: Option<Value>,
+    #[serde(default, alias = "parent_tool_call_id")]
+    pub parent_tool_call_id: Option<String>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 /// Tool call progress/result update payload (`sessionUpdate: "tool_call_update"`),
@@ -690,6 +694,10 @@ pub struct AcpToolCallUpdate {
     pub raw_input: Option<Value>,
     #[serde(default)]
     pub raw_output: Option<Value>,
+    #[serde(default, alias = "parent_tool_call_id")]
+    pub parent_tool_call_id: Option<String>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 /// File location entry attached to a tool call.

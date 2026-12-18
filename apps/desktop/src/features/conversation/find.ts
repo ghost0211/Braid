@@ -162,10 +162,40 @@ export function conversationFindFields(
     case "tool": {
       push("title", "toolTitle", item.title);
       push("target", "toolTitle", toolTargetText(item));
+      if (
+        item.toolKind === "subagent" &&
+        item.input &&
+        typeof item.input === "object"
+      ) {
+        const inputObj = item.input as Record<string, unknown>;
+        const prompt =
+          typeof inputObj.prompt === "string"
+            ? inputObj.prompt
+            : typeof inputObj.Prompt === "string"
+              ? inputObj.Prompt
+              : null;
+        if (prompt) push("prompt", "toolOutput", prompt);
+      }
       item.locations.forEach((location, index) => {
         push(`location:${index}`, "file", location.path);
       });
       push("output", "toolOutput", toolOutputText(item.output));
+      item.children?.forEach((child, childIndex) => {
+        push(`child:${childIndex}:title`, "toolTitle", child.title);
+        push(`child:${childIndex}:target`, "toolTitle", toolTargetText(child));
+        child.locations.forEach((location, locIndex) => {
+          push(
+            `child:${childIndex}:location:${locIndex}`,
+            "file",
+            location.path,
+          );
+        });
+        push(
+          `child:${childIndex}:output`,
+          "toolOutput",
+          toolOutputText(child.output),
+        );
+      });
       break;
     }
     case "file":

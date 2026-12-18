@@ -3,4 +3,4 @@
 /**
  * Category of a tool call.
  */
-export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "fetch" | "think" | "mcp" | "other";
+export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "fetch" | "think" | "mcp" | "subagent" | "other";

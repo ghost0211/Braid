@@ -1019,4 +1019,112 @@ describe("transcript store resetTask atomic offscreen reload", () => {
       streaming: true,
     });
   });
+
+  test("nests child tool calls under parent subagent items, updates them in place, and settles on turnCompleted", () => {
+    const events: TaskEventEnvelope[] = [
+      envelope(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-1",
+          content: [{ text: { text: "Inspect auth via subagent" } }],
+        },
+        "turn-1",
+      ),
+      envelope(
+        2,
+        {
+          type: "toolCallStarted",
+          itemId: "sub-1",
+          kind: "subagent",
+          title: "Explore: Find auth middleware",
+          input: { subagent_type: "Explore", prompt: "Search auth middleware" },
+          locations: [],
+        },
+        "turn-1",
+      ),
+      envelope(
+        3,
+        {
+          type: "toolCallStarted",
+          itemId: "child-grep",
+          kind: "search",
+          title: "Grep: verify_jwt",
+          input: { pattern: "verify_jwt" },
+          locations: [],
+          parentItemId: "sub-1",
+        },
+        "turn-1",
+      ),
+      envelope(
+        4,
+        {
+          type: "toolCallUpdated",
+          itemId: "child-grep",
+          status: "completed",
+          title: null,
+          output: { text: { text: "src/auth.rs:42" } },
+          locations: [{ path: "src/auth.rs", line: 42 }],
+        },
+        "turn-1",
+      ),
+      envelope(
+        5,
+        {
+          type: "toolCallStarted",
+          itemId: "child-read",
+          kind: "read",
+          title: "Read: src/auth.rs",
+          input: { file_path: "src/auth.rs" },
+          locations: [{ path: "src/auth.rs", line: 1 }],
+          parentItemId: "sub-1",
+        },
+        "turn-1",
+      ),
+    ];
+
+    const mid = applySequentialEvents(
+      { ...createTranscriptState(TASK_ID), ready: true },
+      events,
+    );
+    const topTools = mid.items.filter((item) => item.kind === "tool");
+    expect(topTools).toHaveLength(1);
+    expect(topTools[0]).toMatchObject({
+      itemId: "sub-1",
+      toolKind: "subagent",
+      status: "inProgress",
+    });
+    expect(topTools[0].children).toHaveLength(2);
+    expect(topTools[0].children?.[0]).toMatchObject({
+      itemId: "child-grep",
+      status: "completed",
+      output: { text: { text: "src/auth.rs:42" } },
+    });
+    expect(topTools[0].children?.[1]).toMatchObject({
+      itemId: "child-read",
+      status: "pending",
+    });
+
+    // Cross-turn child event attaches to the same subagent card and turnCompleted settles remaining children.
+    const finished = applySequentialEvents(mid, [
+      envelope(
+        6,
+        {
+          type: "turnCompleted",
+          turnId: "turn-1",
+          stopReason: "endTurn",
+          usage: null,
+          durationMs: 1200,
+        },
+        "turn-1",
+      ),
+    ]);
+    const settledTool = finished.items.find((item) => item.kind === "tool");
+    expect(settledTool?.kind === "tool" && settledTool.status).toBe(
+      "completed",
+    );
+    expect(
+      settledTool?.kind === "tool" && settledTool.children?.[1].status,
+    ).toBe("completed");
+  });
 });

@@ -366,6 +366,30 @@ describe("summarizeActivityGroup", () => {
       "正在执行（共 3 步）· 运行 cargo test --workspace",
     );
   });
+
+  test("keeps subagent tool calls as standalone rows in compact density", () => {
+    const rows = buildConversationRows(
+      [
+        tool("read-1", "read"),
+        tool("sub-1", "subagent", "inProgress", {
+          title: "Explore: Audit auth middleware",
+          locations: [],
+        }),
+        tool("read-2", "read"),
+      ],
+      "compact",
+    );
+    expect(rows.map((r) => r.kind)).toEqual([
+      "activityGroup",
+      "item",
+      "activityGroup",
+    ]);
+    expect(rows[1]?.items[0]).toMatchObject({
+      kind: "tool",
+      toolKind: "subagent",
+      itemId: "sub-1",
+    });
+  });
 });
 
 describe("relativeWorkspacePath", () => {

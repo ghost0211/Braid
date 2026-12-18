@@ -15,6 +15,7 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -117,6 +118,7 @@ import {
   summarizeActivityGroup,
   taskTool,
 } from "./rows";
+import { SubagentCard } from "./SubagentCard";
 import { TurnTimelineRail } from "./TurnTimelineRail";
 import {
   extractTurnAnchors,
@@ -304,6 +306,7 @@ function rowEstimate(
     case "reasoning":
       return detailed ? 110 : 28;
     case "tool":
+      if (item.toolKind === "subagent") return detailed ? 164 : 52;
       if (detailed) return 140;
       return item.toolKind === "execute" ? 34 : 30;
     case "file":
@@ -988,6 +991,7 @@ const toolIcons: Record<ToolKind, LucideIcon> = {
   fetch: Globe2,
   think: MessageSquare,
   mcp: Plug,
+  subagent: Bot,
   other: Wrench,
 };
 
@@ -1025,6 +1029,10 @@ function toolLabel(kind: ToolKind, status?: ToolStatus): string {
       return t("conversation.view.tool.think");
     case "mcp":
       return t("conversation.view.tool.mcp");
+    case "subagent":
+      return status === "completed"
+        ? t("conversation.view.tool.subagentDone")
+        : t("conversation.view.tool.subagent");
     case "other":
       return t("conversation.view.tool.other");
   }
@@ -1884,6 +1892,19 @@ const SingleItemRow = memo(
           />
         );
       case "tool":
+        if (item.toolKind === "subagent") {
+          return (
+            <SubagentCard
+              item={item}
+              cwd={task.cwd}
+              defaultExpanded={defaultExpanded}
+              resetKey={resetKey}
+              focusRequest={focusRequest}
+              openFiles={openFiles}
+              openExternal={openExternal}
+            />
+          );
+        }
         return (
           <ToolRow
             item={item}
@@ -2083,7 +2104,9 @@ function BackgroundTasks({
   const tr = useT();
   const running = items.filter(
     (item): item is TranscriptToolItem =>
-      item.kind === "tool" && item.status === "inProgress",
+      item.kind === "tool" &&
+      (item.status === "inProgress" ||
+        (item.toolKind === "subagent" && item.status === "pending")),
   );
   const waits = running.flatMap((item) => {
     const schedule = taskTool(item);
@@ -2091,18 +2114,31 @@ function BackgroundTasks({
       ? [{ item, seconds: schedule.seconds }]
       : [];
   });
+  const subagents = running.filter((item) => item.toolKind === "subagent");
   const commands = running.filter(
     (item) => item.toolKind === "execute" && !taskTool(item),
   );
   const wait = waits[0];
+  const subagent = subagents[0];
   const command = commands[0];
-  const now = useRunningClock(Boolean(wait || command));
-  if (!wait && !command) return null;
+  const now = useRunningClock(Boolean(wait || subagent || command));
+  if (!wait && !subagent && !command) return null;
   return (
     <section
       className="conversation-background"
       aria-label={tr("conversation.view.backgroundTasksAria")}
     >
+      {subagent && (
+        <button type="button" onClick={() => onJump(subagent.id)}>
+          <Bot size={14} aria-hidden="true" />
+          <span>
+            {tr("conversation.view.backgroundSubagents", {
+              count: subagents.length,
+              elapsed: clockText((now - subagent.ts) / 1000),
+            })}
+          </span>
+        </button>
+      )}
       {command && (
         <button type="button" onClick={() => onJump(command.id)}>
           <SquareTerminal size={14} aria-hidden="true" />

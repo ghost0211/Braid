@@ -82,6 +82,9 @@ pub fn classify_pi_tool_kind(tool_name: &str) -> ToolKind {
         "delete" | "remove" => ToolKind::Delete,
         "move" | "rename" => ToolKind::Move,
         "fetch" | "web_fetch" | "webfetch" => ToolKind::Fetch,
+        "subagent" | "agent" | "task" | "invoke_subagent" | "spawn_agent" | "delegate" => {
+            ToolKind::Subagent
+        }
         name if name.starts_with("mcp__") => ToolKind::Mcp,
         _ => ToolKind::Other,
     }
@@ -983,6 +986,7 @@ impl PiMapper {
                         title: format_tool_title(tool_name, None),
                         input: None,
                         locations: Vec::new(),
+                        parent_item_id: extract_parent_tool_id(evt),
                     });
                 }
                 events
@@ -1024,6 +1028,8 @@ impl PiMapper {
                         title,
                         input: args,
                         locations,
+                        parent_item_id: extract_parent_tool_id(tc)
+                            .or_else(|| extract_parent_tool_id(evt)),
                     });
                     events
                 } else {
@@ -1192,6 +1198,7 @@ impl PiMapper {
                 title,
                 input: args,
                 locations,
+                parent_item_id: extract_parent_tool_id(raw),
             });
             events
         } else {
@@ -1578,10 +1585,41 @@ fn looks_like_secret_prompt(
         || placeholder.is_some_and(matches_secret)
 }
 
+fn extract_parent_tool_id(val: &Value) -> Option<String> {
+    val.get("parentToolCallId")
+        .or_else(|| val.get("parent_tool_call_id"))
+        .or_else(|| val.get("parentToolUseId"))
+        .or_else(|| val.get("parent_tool_use_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
 fn format_tool_title(tool_name: &str, args: Option<&Value>) -> String {
     let Some(obj) = args.and_then(Value::as_object) else {
         return tool_name.to_string();
     };
+    if classify_pi_tool_kind(tool_name) == ToolKind::Subagent {
+        let role = ["role", "Role", "subagent_type", "agent", "type"]
+            .into_iter()
+            .find_map(|key| {
+                obj.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            });
+        let summary = ["description", "task", "prompt"]
+            .into_iter()
+            .find_map(|key| obj.get(key).and_then(Value::as_str))
+            .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()));
+        return match (role, summary) {
+            (Some(r), Some(s)) => format!("{r}: {}", truncate_chars(s, 72)),
+            (Some(r), None) => r.to_string(),
+            (None, Some(s)) => truncate_chars(s, 80),
+            (None, None) => tool_name.to_string(),
+        };
+    }
     let preview = match tool_name.to_ascii_lowercase().as_str() {
         "bash" | "powershell" => obj.get("command").and_then(Value::as_str),
         "read" | "edit" | "write" | "ls" => obj
@@ -1736,6 +1774,8 @@ mod tests {
         assert_eq!(classify_pi_tool_kind("bash"), ToolKind::Execute);
         assert_eq!(classify_pi_tool_kind("powershell"), ToolKind::Execute);
         assert_eq!(classify_pi_tool_kind("mcp__db__query"), ToolKind::Mcp);
+        assert_eq!(classify_pi_tool_kind("subagent"), ToolKind::Subagent);
+        assert_eq!(classify_pi_tool_kind("task"), ToolKind::Subagent);
         assert_eq!(classify_pi_tool_kind("custom_tool"), ToolKind::Other);
     }
 

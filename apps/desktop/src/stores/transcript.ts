@@ -64,6 +64,8 @@ export interface TranscriptToolItem extends TranscriptItemBase {
   locations: FileLocation[];
   status: ToolStatus;
   output: ToolOutput | null;
+  parentItemId?: string | null;
+  children?: TranscriptToolItem[];
 }
 
 export interface TranscriptFileItem extends TranscriptItemBase {
@@ -195,6 +197,10 @@ export interface TranscriptState {
   taskId: string;
   items: TranscriptItem[];
   index: Record<string, number>;
+  /** Maps raw provider tool `itemId` -> scoped `TranscriptToolItem.id` (for cross-turn subagent parenting). */
+  toolByRawItemId: Record<string, string>;
+  /** Maps scoped child tool `id` -> owning top-level parent tool `id`. */
+  childToolParent: Record<string, string>;
   lastSeq: number;
   turns: TranscriptTurn[];
   availableCommands: SlashCommand[];
@@ -237,6 +243,8 @@ function emptyState(taskId: string): TranscriptState {
     taskId,
     items: [],
     index: {},
+    toolByRawItemId: {},
+    childToolParent: {},
     lastSeq: 0,
     turns: [],
     availableCommands: [],
@@ -263,6 +271,8 @@ function cloneForFold(state: TranscriptState): TranscriptState {
     ...state,
     items: [...state.items],
     index: { ...state.index },
+    toolByRawItemId: { ...state.toolByRawItemId },
+    childToolParent: { ...state.childToolParent },
     turns: [...state.turns],
     availableCommands: [...state.availableCommands],
     latestPlan: [...state.latestPlan],
@@ -386,6 +396,23 @@ function implicitPromptReplyAnswers(
   ];
 }
 
+function finalizeToolChildren(
+  children: readonly TranscriptToolItem[] | undefined,
+  settleToolsStatus: "failed" | "completed",
+): TranscriptToolItem[] | undefined {
+  if (!children || children.length === 0)
+    return children ? [...children] : undefined;
+  let changed = false;
+  const next = children.map((child) => {
+    if (child.status === "inProgress" || child.status === "pending") {
+      changed = true;
+      return { ...child, status: settleToolsStatus };
+    }
+    return child;
+  });
+  return changed ? next : undefined;
+}
+
 function finalizeStreaming(
   state: TranscriptState,
   settleToolsStatus: "failed" | "completed",
@@ -397,13 +424,56 @@ function finalizeStreaming(
       item.streaming
     ) {
       state.items[i] = { ...item, streaming: false };
-    } else if (
-      item.kind === "tool" &&
-      (item.status === "inProgress" || item.status === "pending")
-    ) {
-      state.items[i] = { ...item, status: settleToolsStatus };
+    } else if (item.kind === "tool") {
+      const nextChildren = finalizeToolChildren(
+        item.children,
+        settleToolsStatus,
+      );
+      const needsSelfSettle =
+        item.status === "inProgress" || item.status === "pending";
+      if (needsSelfSettle || nextChildren) {
+        state.items[i] = {
+          ...item,
+          status: needsSelfSettle ? settleToolsStatus : item.status,
+          ...(nextChildren ? { children: nextChildren } : {}),
+        };
+      }
     }
   }
+}
+
+function resolveTopLevelParentToolId(
+  state: TranscriptState,
+  turnId: string | null,
+  rawParentItemId: string,
+): string | null {
+  const candidates: string[] = [
+    turnScopedItemId("tool", turnId, rawParentItemId),
+  ];
+  const mapped = state.toolByRawItemId[rawParentItemId];
+  if (mapped && !candidates.includes(mapped)) {
+    candidates.push(mapped);
+  }
+  for (const candidate of candidates) {
+    const directIndex = state.index[candidate];
+    if (
+      directIndex !== undefined &&
+      state.items[directIndex]?.kind === "tool"
+    ) {
+      return candidate;
+    }
+    const ancestor = state.childToolParent[candidate];
+    if (ancestor) {
+      const ancestorIndex = state.index[ancestor];
+      if (
+        ancestorIndex !== undefined &&
+        state.items[ancestorIndex]?.kind === "tool"
+      ) {
+        return ancestor;
+      }
+    }
+  }
+  return null;
 }
 
 function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
@@ -588,6 +658,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
     }
     case "toolCallStarted": {
       const id = turnScopedItemId("tool", turnId, event.itemId);
+      const rawParentId = event.parentItemId?.trim() || null;
       const item: TranscriptToolItem = {
         ...base,
         id,
@@ -599,7 +670,52 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         locations: event.locations,
         status: "pending",
         output: null,
+        parentItemId: rawParentId,
+        children: [],
       };
+      state.toolByRawItemId[event.itemId] = id;
+
+      const parentScopedId = rawParentId
+        ? resolveTopLevelParentToolId(state, turnId, rawParentId)
+        : null;
+      if (parentScopedId && parentScopedId !== id) {
+        const parentIndex = state.index[parentScopedId];
+        const parent =
+          parentIndex === undefined ? undefined : state.items[parentIndex];
+        if (parent?.kind === "tool") {
+          const prevChildren = parent.children ?? [];
+          const existingChildIdx = prevChildren.findIndex(
+            (child) => child.id === id,
+          );
+          const nextChildren = [...prevChildren];
+          if (existingChildIdx === -1) {
+            nextChildren.push(item);
+          } else {
+            const prevChild = prevChildren[existingChildIdx];
+            nextChildren[existingChildIdx] = {
+              ...item,
+              firstSeq: prevChild.firstSeq ?? prevChild.seq,
+            };
+          }
+          state.items[parentIndex] = {
+            ...parent,
+            seq: base.seq,
+            firstSeq: parent.firstSeq ?? parent.seq,
+            status: parent.status === "pending" ? "inProgress" : parent.status,
+            children: nextChildren,
+          };
+          state.childToolParent[id] = parentScopedId;
+          state.lastActivityText = compactActivity(event.title);
+          break;
+        }
+      }
+
+      const existingIdx = state.index[id];
+      const existing =
+        existingIdx === undefined ? undefined : state.items[existingIdx];
+      if (existing?.kind === "tool" && existing.children?.length) {
+        item.children = existing.children;
+      }
       appendOrReplace(state, id, item);
       state.lastActivityText = compactActivity(event.title);
       break;
@@ -626,6 +742,77 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         state.lastActivityText = compactActivity(
           event.title ?? toolActivity(updated),
         );
+        break;
+      }
+
+      const targetChildId =
+        state.childToolParent[id] !== undefined
+          ? id
+          : (state.toolByRawItemId[event.itemId] ?? id);
+      const parentScopedId = state.childToolParent[targetChildId];
+      if (parentScopedId) {
+        const parentIndex = state.index[parentScopedId];
+        const parent =
+          parentIndex === undefined ? undefined : state.items[parentIndex];
+        if (parent?.kind === "tool" && parent.children) {
+          const childIndex = parent.children.findIndex(
+            (child) => child.id === targetChildId,
+          );
+          if (childIndex >= 0) {
+            const child = parent.children[childIndex];
+            const updatedChild: TranscriptToolItem = {
+              ...child,
+              seq: base.seq,
+              firstSeq: child.firstSeq ?? child.seq,
+              status:
+                (child.status === "failed" || child.status === "completed") &&
+                (event.status === "inProgress" || event.status === "pending")
+                  ? child.status
+                  : event.status,
+              title: event.title ?? child.title,
+              output: event.output ?? child.output,
+              locations: event.locations ?? child.locations,
+            };
+            const nextChildren = [...parent.children];
+            nextChildren[childIndex] = updatedChild;
+            state.items[parentIndex] = {
+              ...parent,
+              seq: base.seq,
+              firstSeq: parent.firstSeq ?? parent.seq,
+              children: nextChildren,
+            };
+            state.lastActivityText = compactActivity(
+              event.title ?? toolActivity(updatedChild),
+            );
+          }
+        }
+      } else {
+        // Cross-turn top-level update fallback (e.g., background subagent finishing in a later turn).
+        const fallbackId = state.toolByRawItemId[event.itemId];
+        const fallbackIdx =
+          fallbackId === undefined ? undefined : state.index[fallbackId];
+        const fallbackItem =
+          fallbackIdx === undefined ? undefined : state.items[fallbackIdx];
+        if (fallbackItem?.kind === "tool" && fallbackIdx !== undefined) {
+          const updated: TranscriptToolItem = {
+            ...fallbackItem,
+            seq: base.seq,
+            firstSeq: fallbackItem.firstSeq ?? fallbackItem.seq,
+            status:
+              (fallbackItem.status === "failed" ||
+                fallbackItem.status === "completed") &&
+              (event.status === "inProgress" || event.status === "pending")
+                ? fallbackItem.status
+                : event.status,
+            title: event.title ?? fallbackItem.title,
+            output: event.output ?? fallbackItem.output,
+            locations: event.locations ?? fallbackItem.locations,
+          };
+          state.items[fallbackIdx] = updated;
+          state.lastActivityText = compactActivity(
+            event.title ?? toolActivity(updated),
+          );
+        }
       }
       break;
     }

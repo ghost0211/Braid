@@ -675,3 +675,37 @@ fn v125_remote_gateway_dto_round_trip_and_redaction() {
     .unwrap();
     assert!(!legacy_device.online);
 }
+
+#[test]
+fn v132_subagent_tool_kind_and_parent_item_id_round_trip() {
+    let parent_event = TaskEvent::ToolCallStarted {
+        item_id: "subagent-1".into(),
+        kind: braid_protocol::ToolKind::Subagent,
+        title: "Explore: auth middleware".into(),
+        input: Some(serde_json::json!({ "subagent_type": "Explore" })),
+        locations: Vec::new(),
+        parent_item_id: None,
+    };
+    let parent_wire = serde_json::to_value(&parent_event).unwrap();
+    assert_eq!(parent_wire["kind"], "subagent");
+    assert!(parent_wire.get("parentItemId").is_none());
+    assert_eq!(
+        serde_json::from_value::<TaskEvent>(parent_wire).unwrap(),
+        parent_event
+    );
+
+    let child_event = TaskEvent::ToolCallStarted {
+        item_id: "child-read-1".into(),
+        kind: braid_protocol::ToolKind::Read,
+        title: "Read: src/auth.rs".into(),
+        input: None,
+        locations: Vec::new(),
+        parent_item_id: Some("subagent-1".into()),
+    };
+    let child_wire = serde_json::to_value(&child_event).unwrap();
+    assert_eq!(child_wire["parentItemId"], "subagent-1");
+    assert_eq!(
+        serde_json::from_value::<TaskEvent>(child_wire).unwrap(),
+        child_event
+    );
+}
