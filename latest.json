@@ -1,0 +1,11 @@
+{
+  "version": "0.5.9",
+  "notes": "Braid v0.5.9（正式版）。可通过应用内自动更新直接升级，完整更新说明见 GitHub Release：https://github.com/ghost0211/Braid/releases/tag/v0.5.9",
+  "pub_date": "2026-12-18T08:15:30Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbk9aaTJSb2JvZkNUWjUvSlhIbGozTkhTYStWOU91RDJQaTdEOGtzcTQ4S1NRU1B6K3pEY2NET2pLWllGR011SHBkRjJUS0xGblpsczdnaWRhS3lzd3pUZkhmMmNPV3dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3NTgxNzI3CWZpbGU6QnJhaWRfMC41LjlfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuNS45Clk3aGdUbTlQb21jc0Jsd2xaQVJGSmFPR002QU5HcmI1c2xZbkN6dDJnZ014eTA1ck9mZXlmKzR6bG5GbEFDUGFXeHNTMlc4bTZLUWhTUXU3OC9POERRPT0K",
+      "url": "https://github.com/ghost0211/Braid/releases/download/v0.5.9/Braid-v0.5.9-windows-x64-setup.exe"
+    }
+  }
+}
