@@ -1128,6 +1128,7 @@ impl AppState {
         if let Some(serde_json::Value::Object(mut existing)) = existing_raw
             && let serde_json::Value::Object(updated_fields) = value
         {
+            existing.remove(braid_core::core::AUTO_DISABLED_UNINSTALLED_KEY);
             for (k, v) in updated_fields {
                 existing.insert(k, v);
             }
@@ -2955,6 +2956,10 @@ mod tests {
             data_dir.path().join("logs").join("raw")
         );
 
+        // PiProvider is registered at startup before provider_list() probes and
+        // auto-disables any uninstalled built-in CLIs.
+        assert!(state.core().registry().get(PI_PROVIDER_ID).is_ok());
+
         // Exported diagnostics must NEVER leak env values or keys.
         let export_path = state.diagnostics_export().await.unwrap();
         let exported = fs::read_to_string(&export_path).unwrap();
@@ -2965,7 +2970,11 @@ mod tests {
         assert_eq!(parsed["agyConfigSummary"]["hasCustomExecutable"], true);
         assert_eq!(parsed["agyConfigSummary"]["envEntryCount"], 1);
         assert!(parsed["piConfigSummary"].is_object());
-        assert!(state.core().registry().get(PI_PROVIDER_ID).is_ok());
+        assert!(
+            parsed["providers"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|p| p["id"] == PI_PROVIDER_ID))
+        );
 
         // Verify PiProvider hot-updates runtime configuration via provider_config_set.
         let fake_pi_exe = data_dir.path().join("missing-pi").join("pi.cmd");
@@ -2984,6 +2993,7 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(state.core().registry().get(PI_PROVIDER_ID).is_ok());
         assert_eq!(
             saved_pi.executable.as_deref(),
             Some(fake_pi_exe.to_string_lossy().as_ref())

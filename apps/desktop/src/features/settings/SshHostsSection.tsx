@@ -50,9 +50,13 @@ export async function toggleSshHostEnabled(
   await useSshHostsStore.getState().save({ ...host, enabled });
   await useProvidersStore.getState().load();
   if (enabled) {
+    const ids = sshHostAgentIds(host.id);
+    await useProviderConfigsStore
+      .getState()
+      .loadConfigs([...ids])
+      .catch(() => undefined);
     const cfgState = useProviderConfigsStore.getState();
     const loadModels = useProvidersStore.getState().loadModels;
-    const ids = sshHostAgentIds(host.id);
     await Promise.all(
       ids
         .filter((id) => cfgState.getConfig(id).enabled)

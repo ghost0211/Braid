@@ -1188,6 +1188,298 @@ button.conversation-attachment:hover {
   gap: 3px 10px;
 }
 
+/* Dedicated subagent delegation card and nested child-step timeline */
+.conversation-subagent {
+  min-width: 0;
+  margin: 4px 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--bg-subtle);
+  transition: border-color var(--motion-fast);
+}
+
+.conversation-subagent[data-status="pending"],
+.conversation-subagent[data-status="inProgress"] {
+  border-color: var(--status-running);
+}
+
+.conversation-subagent[data-status="failed"] {
+  border-color: var(--status-error);
+}
+
+.conversation-subagent-header {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  transition: background var(--motion-fast);
+}
+
+.conversation-subagent-header:hover {
+  background: var(--bg-hover);
+}
+
+.conversation-subagent-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.conversation-subagent[data-status="pending"] .conversation-subagent-icon,
+.conversation-subagent[data-status="inProgress"] .conversation-subagent-icon {
+  color: var(--status-running);
+}
+
+.conversation-subagent[data-status="completed"] .conversation-subagent-icon {
+  color: var(--status-done);
+}
+
+.conversation-subagent[data-status="failed"] .conversation-subagent-icon {
+  color: var(--status-error);
+}
+
+.conversation-subagent-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-chip);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.conversation-subagent-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-subagent-chip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-panel);
+  color: var(--text-tertiary);
+  font: 11px / 1.4 var(--font-mono);
+}
+
+.conversation-subagent-right {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.conversation-subagent-count {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation-subagent-timer {
+  color: var(--text-tertiary);
+  font: 11px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation-subagent-status {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.conversation-subagent[data-status="pending"] .conversation-subagent-status,
+.conversation-subagent[data-status="inProgress"] .conversation-subagent-status {
+  color: var(--status-running);
+}
+
+.conversation-subagent[data-status="completed"] .conversation-subagent-status {
+  color: var(--status-done);
+}
+
+.conversation-subagent[data-status="failed"] .conversation-subagent-status {
+  color: var(--status-error);
+}
+
+.conversation-subagent-chevron {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: transform var(--motion-fast);
+}
+
+.conversation-subagent[data-expanded="true"] .conversation-subagent-chevron {
+  transform: rotate(90deg);
+}
+
+.conversation-subagent-live {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 6px 31px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+.conversation-subagent-live-kind {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.conversation-subagent-live-target {
+  min-width: 0;
+  overflow: hidden;
+  font: 11.5px / 1.4 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-subagent-body {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  font-size: 12.5px;
+}
+
+.conversation-subagent-section-label {
+  margin-bottom: 4px;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.conversation-subagent-section > summary {
+  cursor: pointer;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.conversation-subagent-section > summary:hover {
+  color: var(--text-secondary);
+}
+
+.conversation-subagent-prompt {
+  margin-top: 5px;
+  padding: 7px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.conversation-subagent-steps {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid var(--border);
+  list-style: none;
+}
+
+.conversation-subagent-step {
+  min-width: 0;
+}
+
+.conversation-subagent-step-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: 12px;
+}
+
+.conversation-subagent-step-icon {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.conversation-subagent-step-kind {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.conversation-subagent-step-status {
+  display: inline-flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+}
+
+.conversation-subagent-step[data-status="pending"]
+  .conversation-subagent-step-status,
+.conversation-subagent-step[data-status="inProgress"]
+  .conversation-subagent-step-status {
+  color: var(--status-running);
+}
+
+.conversation-subagent-step[data-status="completed"]
+  .conversation-subagent-step-status {
+  color: var(--status-done);
+}
+
+.conversation-subagent-step[data-status="failed"]
+  .conversation-subagent-step-status {
+  color: var(--status-error);
+}
+
+.conversation-subagent-step .conversation-tool-chevron {
+  margin-left: 0;
+}
+
+.conversation-subagent-step:hover .conversation-tool-chevron,
+.conversation-subagent-step:focus-within .conversation-tool-chevron,
+.conversation-subagent-step[data-expanded="true"] .conversation-tool-chevron {
+  opacity: 1;
+}
+
+.conversation-subagent-result {
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.conversation-subagent-raw pre {
+  margin: 5px 0 0;
+  padding: 7px 9px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: var(--radius-control);
+  background: var(--bg-code);
+  color: var(--text-code);
+  font: 11.5px / 1.45 var(--font-mono);
+  white-space: pre-wrap;
+}
+
 .conversation-file-link {
   max-width: 100%;
   padding: 0;

@@ -888,12 +888,15 @@ fn rewrite_event(
             title,
             input,
             locations,
+            parent_item_id,
         } => TaskEvent::ToolCallStarted {
             item_id: map_item_id(item_id, item_id_map, emitted_item_ids),
             kind,
             title,
             input,
             locations,
+            parent_item_id: parent_item_id
+                .map(|pid| map_item_id(pid, item_id_map, emitted_item_ids)),
         },
         TaskEvent::ToolCallUpdated {
             item_id,

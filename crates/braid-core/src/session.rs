@@ -3402,11 +3402,20 @@ fn fork_history(task_id: &str, history: Vec<TaskEventEnvelope>) -> Vec<EventInpu
         }
         // History and a fresh provider session may use the same item IDs.
         match &mut event {
+            TaskEvent::ToolCallStarted {
+                item_id,
+                parent_item_id,
+                ..
+            } => {
+                *item_id = format!("{task_id}:{item_id}");
+                if let Some(parent_id) = parent_item_id {
+                    *parent_id = format!("{task_id}:{parent_id}");
+                }
+            }
             TaskEvent::MessageDelta { item_id, .. }
             | TaskEvent::MessageDone { item_id }
             | TaskEvent::ReasoningDelta { item_id, .. }
             | TaskEvent::ReasoningDone { item_id, .. }
-            | TaskEvent::ToolCallStarted { item_id, .. }
             | TaskEvent::ToolCallUpdated { item_id, .. }
             | TaskEvent::FileChanged { item_id, .. } => *item_id = format!("{task_id}:{item_id}"),
             TaskEvent::PermissionRequested {

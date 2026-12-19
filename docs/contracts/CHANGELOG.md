@@ -369,3 +369,13 @@
   - `voice_probe(config?: VoiceConfig | null) -> VoiceProbeResult`（TS：`voiceProbe`）
   - `voice_transcribe(input: VoiceTranscribeInput) -> VoiceTranscribeResult`（TS：`voiceTranscribe`）
 - **影响的工作包**：WP-103、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`、`features/{composer,settings}` 及 i18n。均为向后兼容追加。
+
+## v1.32 · 2026-12-18 · 跨 Agent 子代理视图（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加子代理工具分类与父子工具归属关联字段，零 SQLite 表结构迁移、零新增第三方依赖，不修改或删除任何既有事件、字段或命令语义。
+
+- **动机**：在会话流中为 Codex（`collabAgentToolCall` / `subAgentActivity`）、Claude Code（`Agent` / `Task` 及带 `parent_tool_use_id` 的子事件）、Antigravity / OpenCode / Kimi / MiniMax / 自定义 ACP（`invoke_subagent` / `task` 等）以及 Pi 的子代理调用提供独立可折叠的子代理卡片与嵌套子步骤进度视图。
+- **变更内容（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `ToolKind` 新增变体 `Subagent`（TS：`"subagent"`）。
+  - `TaskEvent::ToolCallStarted` 末尾兼容追加可选可空字段 `parentItemId?: ItemId | null`（Rust `parent_item_id: Option<ItemId>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量事件缺失时反序列化为 `None` 且序列化省略）。
+- **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`、`braid-acp`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-pi`、`braid-provider-mock` 与前端 `stores/transcript`、`features/conversation` 及 i18n。均为向后兼容追加。

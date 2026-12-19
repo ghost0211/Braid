@@ -13,8 +13,8 @@ use braid_protocol::{
     EditAndResendInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget,
     FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
     ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
-    ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage,
-    QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
+    ProviderConfig, ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult,
+    ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
     TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
     Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
@@ -41,6 +41,27 @@ use crate::session::SessionManager;
 use crate::support::{map_git_error, map_store_error};
 use crate::workspace::{WorkspaceService, is_scratch_workspace_id};
 use crate::worktree::WorktreeService;
+
+/// Extension key persisted inside `provider_configs.config_json` when Braid
+/// automatically disables a built-in provider that was detected as not installed.
+/// Cleared whenever the user explicitly updates the provider's settings.
+pub const AUTO_DISABLED_UNINSTALLED_KEY: &str = "autoDisabledUninstalled";
+
+fn is_builtin_auto_disable_provider(provider_id: &str) -> bool {
+    if provider_id == "mock" || provider_id.starts_with("acp:") {
+        return false;
+    }
+    if let Some(rest) = provider_id.strip_prefix("ssh:") {
+        let Some((_, kind)) = rest.split_once(':') else {
+            return false;
+        };
+        return !kind.starts_with("acp:") && matches!(kind, "agy" | "codex" | "opencode" | "pi");
+    }
+    matches!(
+        provider_id,
+        "agy" | "codex" | "claude" | "opencode" | "pi" | "kimi" | "minimax"
+    )
+}
 
 /// Application core facade matching the IPC command table in `docs/02-architecture.md` §6.1.
 pub struct BraidCore {
@@ -520,13 +541,152 @@ impl BraidCore {
     // -------------------------------------------------------------------------
 
     /// Lists all registered providers, reusing cached probe results within the TTL.
+    /// Built-in providers with no explicit user config that probe as `NotInstalled`
+    /// are automatically disabled so uninstalled agents do not default to enabled.
     pub async fn provider_list(&self) -> Result<Vec<ProviderInfo>> {
-        Ok(self.registry.list().await)
+        let mut list = self.registry.list().await;
+        for info in &mut list {
+            self.reconcile_uninstalled_builtin(info).await;
+        }
+        Ok(list)
     }
 
     /// Forces a fresh probe for `provider_id` and broadcasts status changes.
+    /// If a built-in provider was previously auto-disabled solely because it was
+    /// uninstalled (not manually disabled by the user), an explicit probe re-checks
+    /// installation and automatically re-enables it once detected.
     pub async fn provider_probe(&self, provider_id: &str) -> Result<ProviderInfo> {
-        self.registry.probe(provider_id).await
+        if !self.registry.is_enabled(provider_id)
+            && self.can_reprobe_auto_disabled_builtin(provider_id).await
+        {
+            let info = self.registry.probe_unfiltered(provider_id).await?;
+            if info.status != ProviderStatus::NotInstalled {
+                self.re_enable_auto_disabled_builtin(provider_id, &info)
+                    .await;
+                return Ok(info);
+            }
+            return Ok(self.registry.disabled_info_for(provider_id).unwrap_or(info));
+        }
+
+        let mut info = self.registry.probe(provider_id).await?;
+        self.reconcile_uninstalled_builtin(&mut info).await;
+        Ok(info)
+    }
+
+    async fn reconcile_uninstalled_builtin(&self, info: &mut ProviderInfo) {
+        if info.status != ProviderStatus::NotInstalled
+            || !is_builtin_auto_disable_provider(&info.id)
+            || !self.registry.is_enabled(&info.id)
+        {
+            return;
+        }
+        let existing = match self.store.provider_configs().get(&info.id).await {
+            Ok(raw) => raw,
+            Err(_) => return,
+        };
+        if let Some(raw) = &existing {
+            let has_explicit_enabled = raw.get("enabled").and_then(|v| v.as_bool()).is_some();
+            let has_custom_executable = raw
+                .get("executable")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if has_explicit_enabled || has_custom_executable {
+                return;
+            }
+        }
+
+        let mut next = match existing {
+            Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+            _ => match serde_json::to_value(ProviderConfig {
+                enabled: false,
+                ..ProviderConfig::default()
+            }) {
+                Ok(val) => val,
+                Err(_) => return,
+            },
+        };
+        if let serde_json::Value::Object(map) = &mut next {
+            map.insert("enabled".to_owned(), serde_json::Value::Bool(false));
+            map.insert(
+                AUTO_DISABLED_UNINSTALLED_KEY.to_owned(),
+                serde_json::Value::Bool(true),
+            );
+        }
+        if self
+            .store
+            .provider_configs()
+            .set(&info.id, &next)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        self.registry.set_enabled(&info.id, false);
+        if let Some(disabled) = self.registry.disabled_info_for(&info.id) {
+            *info = disabled;
+        }
+    }
+
+    async fn can_reprobe_auto_disabled_builtin(&self, provider_id: &str) -> bool {
+        if !is_builtin_auto_disable_provider(provider_id) {
+            return false;
+        }
+        if let Some(host_id) = crate::ssh::provider_host(provider_id) {
+            let host_enabled = self
+                .store
+                .ssh_hosts()
+                .get(host_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|host| host.enabled);
+            if !host_enabled {
+                return false;
+            }
+        }
+        self.store
+            .provider_configs()
+            .get(provider_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|raw| {
+                raw.get(AUTO_DISABLED_UNINSTALLED_KEY)
+                    .and_then(|v| v.as_bool())
+            })
+            .unwrap_or(false)
+    }
+
+    async fn re_enable_auto_disabled_builtin(&self, provider_id: &str, info: &ProviderInfo) {
+        let existing = self
+            .store
+            .provider_configs()
+            .get(provider_id)
+            .await
+            .ok()
+            .flatten();
+        let mut next = match existing {
+            Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+            _ => match serde_json::to_value(ProviderConfig::default()) {
+                Ok(val) => val,
+                Err(_) => return,
+            },
+        };
+        if let serde_json::Value::Object(map) = &mut next {
+            map.insert("enabled".to_owned(), serde_json::Value::Bool(true));
+            map.remove(AUTO_DISABLED_UNINSTALLED_KEY);
+        }
+        if self
+            .store
+            .provider_configs()
+            .set(provider_id, &next)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        self.registry.set_enabled(provider_id, true);
+        self.registry.record_probe_result(provider_id, info.clone());
     }
 
     /// Compares the installed CLI version with the official release source.
@@ -1900,6 +2060,165 @@ mod tests {
         store.ssh_hosts().save(&disabled_host).await.unwrap();
         let after_disabled = core.workspace_refresh_git(&remote_ws.id).await.unwrap();
         assert!(after_disabled.is_git);
+
+        core.shutdown().await;
+    }
+
+    struct DynamicBuiltinProvider {
+        id: &'static str,
+        display_name: &'static str,
+        installed: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Provider for DynamicBuiltinProvider {
+        fn id(&self) -> String {
+            self.id.into()
+        }
+
+        fn display_name(&self) -> &str {
+            self.display_name
+        }
+
+        async fn probe(&self) -> ProviderInfo {
+            let installed = self.installed.load(Ordering::Relaxed);
+            ProviderInfo {
+                id: self.id(),
+                display_name: self.display_name().into(),
+                status: if installed {
+                    ProviderStatus::Ready
+                } else {
+                    ProviderStatus::NotInstalled
+                },
+                version: installed.then(|| "1.0.0".into()),
+                executable: installed.then(|| self.id.into()),
+                capabilities: braid_protocol::ProviderCapabilities {
+                    load_session: installed,
+                    set_model: installed,
+                    set_mode: false,
+                    images: false,
+                    slash_commands: false,
+                    plan: false,
+                    usage: false,
+                },
+                status_detail: (!installed).then(|| "未安装".into()),
+            }
+        }
+
+        async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+            Ok(vec![])
+        }
+
+        async fn usage(&self) -> Result<Option<ProviderUsage>> {
+            Ok(None)
+        }
+
+        async fn start(&self, _: SessionSpec, _: EventSink) -> Result<Box<dyn ProviderSession>> {
+            unreachable!()
+        }
+
+        async fn resume(
+            &self,
+            _: SessionSpec,
+            _: &str,
+            _: EventSink,
+        ) -> Result<Box<dyn ProviderSession>> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn uninstalled_builtin_auto_disables_respects_manual_config_and_recovers_on_reprobe() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let core = BraidCore::with_git(store.clone(), None);
+
+        let kimi = Arc::new(DynamicBuiltinProvider {
+            id: "kimi",
+            display_name: "Kimi Code",
+            installed: std::sync::atomic::AtomicBool::new(false),
+        });
+        let minimax = Arc::new(DynamicBuiltinProvider {
+            id: "minimax",
+            display_name: "MiniMax Code",
+            installed: std::sync::atomic::AtomicBool::new(false),
+        });
+        let custom = Arc::new(DynamicBuiltinProvider {
+            id: "acp:deepseek",
+            display_name: "DeepSeek Harness",
+            installed: std::sync::atomic::AtomicBool::new(false),
+        });
+        core.register_provider(kimi.clone());
+        core.register_provider(minimax.clone());
+        core.register_provider(custom.clone());
+
+        // Pre-seed explicit user config `enabled: true` for minimax -> must NOT be auto-disabled.
+        store
+            .provider_configs()
+            .set(
+                "minimax",
+                &serde_json::to_value(ProviderConfig {
+                    enabled: true,
+                    ..ProviderConfig::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let list = core.provider_list().await.unwrap();
+        let kimi_info = list.iter().find(|p| p.id == "kimi").unwrap();
+        let minimax_info = list.iter().find(|p| p.id == "minimax").unwrap();
+        let custom_info = list.iter().find(|p| p.id == "acp:deepseek").unwrap();
+
+        // 1. Uninstalled built-in with no explicit config auto-disables and persists `enabled: false`.
+        assert_eq!(kimi_info.status, ProviderStatus::NotInstalled);
+        assert_eq!(kimi_info.status_detail.as_deref(), Some("已停用"));
+        assert!(!core.is_provider_enabled("kimi"));
+        let persisted_kimi = store.provider_configs().get("kimi").await.unwrap().unwrap();
+        assert_eq!(persisted_kimi["enabled"], serde_json::Value::Bool(false));
+        assert_eq!(
+            persisted_kimi[AUTO_DISABLED_UNINSTALLED_KEY],
+            serde_json::Value::Bool(true)
+        );
+
+        // 2. Explicitly enabled built-in and custom ACP agents are NOT auto-disabled.
+        assert!(core.is_provider_enabled("minimax"));
+        assert_ne!(minimax_info.status_detail.as_deref(), Some("已停用"));
+        assert!(core.is_provider_enabled("acp:deepseek"));
+        assert_ne!(custom_info.status_detail.as_deref(), Some("已停用"));
+
+        // 3. Re-probing auto-disabled kimi while still uninstalled keeps it disabled.
+        let still_missing = core.provider_probe("kimi").await.unwrap();
+        assert_eq!(still_missing.status_detail.as_deref(), Some("已停用"));
+        assert!(!core.is_provider_enabled("kimi"));
+
+        // 4. Once kimi is installed, explicit reprobe automatically re-enables it.
+        kimi.installed.store(true, Ordering::Relaxed);
+        let recovered = core.provider_probe("kimi").await.unwrap();
+        assert_eq!(recovered.status, ProviderStatus::Ready);
+        assert!(core.is_provider_enabled("kimi"));
+        let updated_kimi = store.provider_configs().get("kimi").await.unwrap().unwrap();
+        assert_eq!(updated_kimi["enabled"], serde_json::Value::Bool(true));
+        assert!(updated_kimi.get(AUTO_DISABLED_UNINSTALLED_KEY).is_none());
+
+        // 5. Manually disabled built-in stays disabled even when installed and re-probed.
+        store
+            .provider_configs()
+            .set(
+                "kimi",
+                &serde_json::to_value(ProviderConfig {
+                    enabled: false,
+                    ..ProviderConfig::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        core.set_provider_enabled("kimi", false);
+        let manual_disabled = core.provider_probe("kimi").await.unwrap();
+        assert_eq!(manual_disabled.status_detail.as_deref(), Some("已停用"));
+        assert!(!core.is_provider_enabled("kimi"));
 
         core.shutdown().await;
     }

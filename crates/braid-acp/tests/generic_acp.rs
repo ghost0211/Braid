@@ -231,7 +231,18 @@ async fn generic_acp_auth_required_returns_login_guidance() {
 #[tokio::test]
 async fn generic_acp_launch_config_changes_process_mode_and_capabilities() {
     let mut provider = fake_provider(&[]);
-    let mut updated = config("fake", env!("CARGO_BIN_EXE_fake_agent"), &["--no-load"]);
+    // `--no-load` alone still advertises `sessionCapabilities.resume` (matching e.g. `dsh --profile acp`).
+    let resume_only = config("fake", env!("CARGO_BIN_EXE_fake_agent"), &["--no-load"]);
+    provider.set_config(resume_only.try_into().unwrap()).await;
+    let resume_info = provider.probe().await;
+    assert_eq!(resume_info.status, ProviderStatus::Ready);
+    assert!(resume_info.capabilities.load_session);
+
+    let mut updated = config(
+        "fake",
+        env!("CARGO_BIN_EXE_fake_agent"),
+        &["--no-load", "--no-resume"],
+    );
     updated.process_mode = ProviderProcessMode::PerTask;
     provider.set_config(updated.try_into().unwrap()).await;
     let info = provider.probe().await;
@@ -254,9 +265,13 @@ async fn generic_acp_accepts_windows_batch_path_with_spaces_and_unicode() {
     )
     .unwrap();
     let provider = generic_acp_provider(
-        config("batch", script.to_str().unwrap(), &["--no-load"])
-            .try_into()
-            .unwrap(),
+        config(
+            "batch",
+            script.to_str().unwrap(),
+            &["--no-load", "--no-resume"],
+        )
+        .try_into()
+        .unwrap(),
     );
     let info = provider.probe().await;
     assert_eq!(info.status, ProviderStatus::Ready);

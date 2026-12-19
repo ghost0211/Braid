@@ -253,14 +253,26 @@ impl AcpMapper {
     }
 
     fn map_tool_call(&mut self, tc: AcpToolCall, events: &mut Vec<TaskEvent>) {
-        let kind = map_tool_kind(tc.kind.as_deref());
-        let title = tc
+        let input = tc.raw_input.or(tc.args);
+        let kind = classify_acp_tool_kind(
+            tc.kind.as_deref(),
+            tc.name.as_deref(),
+            tc.title.as_deref(),
+            input.as_ref(),
+        );
+        let raw_title = tc
             .title
             .clone()
             .filter(|t| !t.trim().is_empty())
             .or_else(|| tc.name.clone())
             .unwrap_or_else(|| tc.tool_call_id.clone());
-        let input = tc.raw_input.or(tc.args);
+        let title = if kind == ToolKind::Subagent {
+            format_acp_subagent_title(&raw_title, tc.name.as_deref(), input.as_ref())
+        } else {
+            raw_title
+        };
+        let parent_item_id =
+            extract_acp_parent_item_id(tc.parent_tool_call_id.as_deref(), tc.meta.as_ref());
         let locations = map_locations(&tc.locations, self.remote);
         let status = tc
             .status
@@ -279,6 +291,7 @@ impl AcpMapper {
             title,
             input,
             locations,
+            parent_item_id,
         });
 
         let (output, file_changes) = self.extract_tool_output_and_changes(
@@ -304,18 +317,28 @@ impl AcpMapper {
     }
 
     fn map_tool_call_update(&mut self, update: AcpToolCallUpdate, events: &mut Vec<TaskEvent>) {
-        let kind = match update.kind.as_deref() {
-            Some(raw_kind) => {
+        let existing_kind = self.tool_kinds.get(&update.tool_call_id).cloned();
+        let kind = if existing_kind == Some(ToolKind::Subagent) {
+            ToolKind::Subagent
+        } else {
+            let inferred = classify_acp_tool_kind(
+                update.kind.as_deref(),
+                update.name.as_deref(),
+                update.title.as_deref(),
+                update.raw_input.as_ref().or(update.args.as_ref()),
+            );
+            if inferred == ToolKind::Subagent {
+                self.tool_kinds
+                    .insert(update.tool_call_id.clone(), ToolKind::Subagent);
+                ToolKind::Subagent
+            } else if let Some(raw_kind) = update.kind.as_deref() {
                 let parsed = map_tool_kind(Some(raw_kind));
                 self.tool_kinds
                     .insert(update.tool_call_id.clone(), parsed.clone());
                 parsed
+            } else {
+                existing_kind.unwrap_or(ToolKind::Other)
             }
-            None => self
-                .tool_kinds
-                .get(&update.tool_call_id)
-                .cloned()
-                .unwrap_or(ToolKind::Other),
         };
 
         let status = match update.status.as_deref().and_then(parse_tool_status) {
@@ -460,6 +483,27 @@ impl AcpMapper {
                 }
             };
             return (Some(output), file_changes);
+        }
+
+        if *kind == ToolKind::Subagent
+            && let Some(raw) = raw_output
+            && let Some(obj) = raw.as_object()
+        {
+            for key in ["result", "summary", "response", "message", "text"] {
+                if let Some(text) = obj
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return (
+                        Some(ToolOutput::Text {
+                            text: text.to_string(),
+                        }),
+                        file_changes,
+                    );
+                }
+            }
         }
 
         (None, file_changes)
@@ -1115,8 +1159,188 @@ fn map_tool_kind(kind: Option<&str>) -> ToolKind {
         Some("fetch") => ToolKind::Fetch,
         Some("think") => ToolKind::Think,
         Some("mcp") => ToolKind::Mcp,
+        Some("subagent") => ToolKind::Subagent,
         _ => ToolKind::Other,
     }
+}
+
+fn normalize_acp_tool_token(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let stripped = trimmed.strip_prefix("run ").unwrap_or(&trimmed).trim();
+    stripped
+        .split([':', '(', ' ', '/'])
+        .next()
+        .unwrap_or(stripped)
+        .to_string()
+}
+
+fn classify_acp_tool_kind(
+    raw_kind: Option<&str>,
+    name: Option<&str>,
+    title: Option<&str>,
+    input: Option<&Value>,
+) -> ToolKind {
+    let base = map_tool_kind(raw_kind);
+    if base == ToolKind::Subagent {
+        return ToolKind::Subagent;
+    }
+
+    let name_token = name.map(normalize_acp_tool_token);
+    let title_token = title.map(normalize_acp_tool_token);
+    let matches_explicit_subagent = |tok: &str| {
+        matches!(
+            tok,
+            "invoke_subagent"
+                | "define_subagent"
+                | "manage_subagents"
+                | "subagent"
+                | "spawn_agent"
+                | "spawn_subagent"
+                | "run_subagent"
+                | "delegate_task"
+                | "run_workflow"
+                | "swarm"
+        )
+    };
+    if name_token.as_deref().is_some_and(matches_explicit_subagent)
+        || title_token
+            .as_deref()
+            .is_some_and(matches_explicit_subagent)
+    {
+        return ToolKind::Subagent;
+    }
+
+    let is_generic_task_or_agent = |tok: &str| matches!(tok, "task" | "agent");
+    let has_subagent_input = input.and_then(Value::as_object).is_some_and(|obj| {
+        [
+            "prompt",
+            "Prompt",
+            "subagent_type",
+            "subagent_name",
+            "TypeName",
+            "Role",
+            "description",
+            "Description",
+        ]
+        .iter()
+        .any(|k| obj.contains_key(*k))
+    });
+    if matches!(base, ToolKind::Other | ToolKind::Think)
+        && (name_token.as_deref().is_some_and(is_generic_task_or_agent)
+            || title_token.as_deref().is_some_and(is_generic_task_or_agent))
+        && (has_subagent_input || name_token.as_deref().is_some_and(is_generic_task_or_agent))
+    {
+        return ToolKind::Subagent;
+    }
+
+    base
+}
+
+fn format_acp_subagent_title(raw_title: &str, name: Option<&str>, input: Option<&Value>) -> String {
+    let token = normalize_acp_tool_token(raw_title);
+    let is_generic = matches!(
+        token.as_str(),
+        "invoke_subagent"
+            | "subagent"
+            | "spawn_agent"
+            | "spawn_subagent"
+            | "run_subagent"
+            | "delegate_task"
+            | "task"
+            | "agent"
+            | "run_workflow"
+            | "swarm"
+    ) && !raw_title.contains(':');
+
+    if !is_generic {
+        return raw_title.to_string();
+    }
+
+    let Some(obj) = input.and_then(Value::as_object) else {
+        return raw_title.to_string();
+    };
+    let role = [
+        "Role",
+        "role",
+        "subagent_type",
+        "subagent_name",
+        "TypeName",
+        "type",
+        "agent",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+    let summary = ["Description", "description", "title"]
+        .into_iter()
+        .find_map(|key| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            ["Prompt", "prompt", "brief"]
+                .into_iter()
+                .find_map(|key| obj.get(key).and_then(Value::as_str))
+                .and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty()))
+        });
+
+    let clip = |text: &str, max_chars: usize| -> String {
+        let mut out = String::new();
+        for (idx, ch) in text.chars().enumerate() {
+            if idx >= max_chars {
+                out.push('…');
+                break;
+            }
+            out.push(ch);
+        }
+        out
+    };
+
+    match (role, summary) {
+        (Some(r), Some(s)) if !s.eq_ignore_ascii_case(r) => format!("{r}: {}", clip(s, 72)),
+        (Some(r), _) => r.to_string(),
+        (None, Some(s)) => clip(s, 80),
+        (None, None) => name.unwrap_or(raw_title).to_string(),
+    }
+}
+
+fn extract_acp_parent_item_id(direct: Option<&str>, meta: Option<&Value>) -> Option<String> {
+    if let Some(id) = direct.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(id.to_string());
+    }
+    let obj = meta?.as_object()?;
+    for key in [
+        "parentToolCallId",
+        "parent_tool_call_id",
+        "parentToolUseId",
+        "parent_tool_use_id",
+    ] {
+        if let Some(id) = obj
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+    for ptr in ["/claudeCode/parentToolUseId", "/subagent/parentToolCallId"] {
+        if let Some(id) = meta
+            .and_then(|m| m.pointer(ptr))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(id.to_string());
+        }
+    }
+    None
 }
 
 fn parse_tool_status(status: &str) -> Option<ToolStatus> {
@@ -2472,5 +2696,131 @@ mod tests {
             "multi-select with custom-only answer must not emit empty array: {content:?}"
         );
         assert_eq!(content.get("q3_other"), Some(&json!("只做只读检查")));
+    }
+
+    #[test]
+    fn classifies_acp_subagent_tools_formats_title_and_propagates_parent_tool_call_id() {
+        let mut mapper = AcpMapper::new("/repo");
+
+        // Antigravity `invoke_subagent` with Role + Prompt + structured rawOutput.
+        let agy_events = mapper
+            .map_update_value(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_sub_1",
+                "name": "invoke_subagent",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {
+                    "TypeName": "research",
+                    "Role": "Codebase Researcher",
+                    "Prompt": "Survey all IPC handlers for authentication",
+                    "Model": "inherit"
+                }
+            }))
+            .unwrap();
+        assert!(matches!(
+            &agy_events[0],
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind: ToolKind::Subagent,
+                title,
+                parent_item_id: None,
+                ..
+            } if item_id == "call_sub_1"
+                && title == "Codebase Researcher: Survey all IPC handlers for authentication"
+        ));
+
+        // Nested child tool call carrying `_meta.parentToolCallId`.
+        let child_events = mapper
+            .map_update_value(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_child_1",
+                "name": "read_file",
+                "title": "Read src/ipc.rs",
+                "kind": "read",
+                "status": "in_progress",
+                "_meta": {
+                    "parentToolCallId": "call_sub_1"
+                }
+            }))
+            .unwrap();
+        assert!(matches!(
+            &child_events[0],
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind: ToolKind::Read,
+                parent_item_id: Some(parent_id),
+                ..
+            } if item_id == "call_child_1" && parent_id == "call_sub_1"
+        ));
+
+        // Completion with structured `rawOutput.summary` preserves Subagent kind and extracts text.
+        let done_events = mapper
+            .map_update_value(&json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_sub_1",
+                "kind": "other",
+                "status": "completed",
+                "rawOutput": {
+                    "summary": "Found 4 IPC auth handlers in src/ipc.rs."
+                }
+            }))
+            .unwrap();
+        assert!(matches!(
+            &done_events[0],
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status: ToolStatus::Completed,
+                output: Some(ToolOutput::Text { text }),
+                ..
+            } if item_id == "call_sub_1" && text.contains("Found 4 IPC auth handlers")
+        ));
+
+        // OpenCode / Kimi `task` subagent call.
+        let opencode_events = mapper
+            .map_update_value(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_oc_task",
+                "name": "task",
+                "title": "task",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {
+                    "subagent_type": "explore",
+                    "description": "Inspect SQLite migrations",
+                    "prompt": "Read crates/braid-store/migrations"
+                }
+            }))
+            .unwrap();
+        assert!(matches!(
+            &opencode_events[0],
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind: ToolKind::Subagent,
+                title,
+                ..
+            } if item_id == "call_oc_task" && title == "explore: Inspect SQLite migrations"
+        ));
+
+        // `manage_task` must NOT be misclassified as Subagent.
+        let manage_events = mapper
+            .map_update_value(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_manage_1",
+                "name": "manage_task",
+                "title": "Run manage_task",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": { "Action": "status", "TaskId": "t1" }
+            }))
+            .unwrap();
+        assert!(matches!(
+            &manage_events[0],
+            TaskEvent::ToolCallStarted {
+                kind: ToolKind::Other,
+                ..
+            }
+        ));
     }
 }

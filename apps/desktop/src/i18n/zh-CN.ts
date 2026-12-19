@@ -1595,6 +1595,8 @@ export const zhCN = {
   "conversation.view.tool.fetchDone": "已获取",
   "conversation.view.tool.think": "思考",
   "conversation.view.tool.mcp": "MCP",
+  "conversation.view.tool.subagent": "子代理",
+  "conversation.view.tool.subagentDone": "子代理",
   "conversation.view.tool.other": "工具",
   "conversation.view.toolStatus.inProgress": "进行中",
   "conversation.view.toolStatus.completed": "已完成",
@@ -1631,6 +1633,8 @@ export const zhCN = {
   "conversation.view.backgroundTasksAria": "后台任务",
   "conversation.view.backgroundRunning":
     "{count} 个后台任务运行中 · 已耗时 {elapsed}",
+  "conversation.view.backgroundSubagents":
+    "{count} 个子代理运行中 · 已耗时 {elapsed}",
   "conversation.view.backgroundWaits": "{count} 个定时等待",
   "conversation.view.backgroundRemaining": " · 剩余 {remaining}",
   "conversation.view.loadingHistory": "加载会话历史…",
@@ -1658,6 +1662,7 @@ export const zhCN = {
   "conversation.rows.verb.move": "移动",
   "conversation.rows.verb.fetch": "获取",
   "conversation.rows.verb.mcp": "调用 MCP",
+  "conversation.rows.verb.subagent": "子代理",
   "conversation.rows.verb.think": "思考",
   "conversation.rows.verb.other": "执行",
   "conversation.rows.single.execute": "执行命令",
@@ -1668,6 +1673,7 @@ export const zhCN = {
   "conversation.rows.single.move": "移动文件",
   "conversation.rows.single.fetch": "获取资源",
   "conversation.rows.single.mcp": "MCP",
+  "conversation.rows.single.subagent": "子代理",
   "conversation.rows.single.think": "思考过程",
   "conversation.rows.single.other": "调用工具",
   "conversation.rows.thinkingMulti": "思考中…（共 {count} 步）",
@@ -1692,6 +1698,7 @@ export const zhCN = {
   "conversation.rows.count.plan": "计划 {count}",
   "conversation.rows.count.fetch": "获取 {count}",
   "conversation.rows.count.mcp": "MCP {count}",
+  "conversation.rows.count.subagent": "子代理 {count}",
   "conversation.rows.count.other": "工具 {count}",
   "conversation.rows.count.policyAuto": "策略自动审批 {count}",
   "conversation.rows.count.permissionMixed":
@@ -1708,6 +1715,16 @@ export const zhCN = {
   "conversation.timeline.splitTitle": "{title} · 第 {range} 轮",
   "conversation.timeline.image": "图片",
   "conversation.timeline.emptyMessage": "空消息",
+  "conversation.subagent.badge": "子代理",
+  "conversation.subagent.background": "后台",
+  "conversation.subagent.stepCount": "{count} 步",
+  "conversation.subagent.stepsTitle": "执行步骤（{count}）",
+  "conversation.subagent.promptTitle": "分派任务",
+  "conversation.subagent.resultTitle": "子代理返回",
+  "conversation.subagent.rawInputTitle": "原始参数",
+  "conversation.subagent.expandAria": "展开子代理详情",
+  "conversation.subagent.collapseAria": "收起子代理详情",
+  "conversation.subagent.runningHint": "正在执行子代理…",
 
   // Changes, Files, Info, Review, Worktree
   "changes.kind.added": "新增",

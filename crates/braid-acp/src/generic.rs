@@ -473,7 +473,7 @@ impl AcpFlavor for GenericAcpFlavor {
                     .map(|agent| agent.version.clone())
                     .filter(|version| !version.is_empty());
                 info.capabilities = ProviderCapabilities {
-                    load_session: caps.supports_load_session(),
+                    load_session: caps.supports_load_session() || caps.supports_resume_session(),
                     images: caps.prompt_capabilities.image,
                     set_model: true,
                     set_mode: true,

@@ -115,7 +115,7 @@ export function isCollapsibleActivityItem(item: TranscriptItem): boolean {
     case "plan":
       return true;
     case "tool":
-      return taskTool(item) === null;
+      return taskTool(item) === null && item.toolKind !== "subagent";
     case "permission":
       return item.resolution !== null;
     case "question":
@@ -429,6 +429,8 @@ function activeToolVerb(kind: ToolKind): string {
       return t("conversation.rows.verb.fetch");
     case "mcp":
       return t("conversation.rows.verb.mcp");
+    case "subagent":
+      return t("conversation.rows.verb.subagent");
     case "think":
       return t("conversation.rows.verb.think");
     case "other":
@@ -454,6 +456,8 @@ function singleToolPrefix(kind: ToolKind): string {
       return t("conversation.rows.single.fetch");
     case "mcp":
       return t("conversation.rows.single.mcp");
+    case "subagent":
+      return t("conversation.rows.single.subagent");
     case "think":
       return t("conversation.rows.single.think");
     case "other":
@@ -595,6 +599,7 @@ export function summarizeActivityGroup(
     plan: 0,
     fetch: 0,
     mcp: 0,
+    subagent: 0,
     other: 0,
     permission: 0,
     policyAutoPermission: 0,
@@ -640,6 +645,9 @@ export function summarizeActivityGroup(
           case "mcp":
             counts.mcp += 1;
             break;
+          case "subagent":
+            counts.subagent += 1;
+            break;
           case "other":
             counts.other += 1;
             break;
@@ -669,6 +677,10 @@ export function summarizeActivityGroup(
     parts.push(t("conversation.rows.count.fetch", { count: counts.fetch }));
   if (counts.mcp > 0)
     parts.push(t("conversation.rows.count.mcp", { count: counts.mcp }));
+  if (counts.subagent > 0)
+    parts.push(
+      t("conversation.rows.count.subagent", { count: counts.subagent }),
+    );
   if (counts.other > 0)
     parts.push(t("conversation.rows.count.other", { count: counts.other }));
   if (counts.permission > 0) {
