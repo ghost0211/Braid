@@ -54,3 +54,9 @@ Build 4 增加项目分组、主机标签、按项目新建、状态筛选、置
 合入 `e12da57` 及其上游更新。iOS 工程与合并前的 `57d1f67` 一致。协议 v1.32 追加的子代理类型由 iOS 按字符串读取，可选的父工具标识不影响现有解码。桌面端的子代理卡片未移植到 iOS。
 
 iPhone 18 Pro 模拟器（iOS 27.2）通过 19 项单元测试和 1 项离线会话界面测试。全仓 `pnpm check` 通过，详见 [WP-52 同步记录](WP-52.md)。未重新打包 IPA 或连接真实网关。
+
+## 2026-12-19 重新打包 0.5.9（Build 5）
+
+将 `apps/ios/project.yml` 的版本与桌面端对齐，使用 XcodeGen 2.46.0 同步 `Braid.xcodeproj/project.pbxproj`。Swift 源码和仓库网络配置保持原样。使用 Xcode 的 Release 配置为 iOS 17 及以上 arm64 真机构建，个人 LiveContainer 测试包沿用上一版的单主机 HTTP 例外，仅在本地打包阶段加入。
+
+`Braid-0.5.9-5-arm64.ipa` 的 SHA-256 为 `6d720d70563eb63a306d133bf7814aa8e301ebc77c3fc3f824b58f0ff1c00b16`。压缩包、真机架构、版本、Bundle ID 和解压后的临时签名校验通过。iPhone 18 Pro 模拟器通过 19 项单元测试及 1 项离线界面测试，未在 LiveContainer 真机安装验证。安装包未加入 Git。
