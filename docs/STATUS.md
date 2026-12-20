@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.6` 发版中，Windows + Ubuntu 双端 CI 均已建立并全绿（`70dc54c`）。近期更新包括：`braid.exe` CLI / 本机 MCP 随 Windows NSIS 安装包与便携 ZIP 同目录分发、修复 Linux Unix 进程组回收缺陷、加固 Kimi / MiniMax ACP 问卷映射、新增网页链接打开方式配置、右面板「文件」标签支持 Markdown 渲染切换与纯文件名自动定位子目录、修复 Markdown 中文/空格与 Windows 盘符路径链接解析、修复 Pi/Claude 回收恢复后跨轮 `item_id` 撞号、修复弹窗内下拉菜单 `z-index` 遮挡及当前会话前台/交互自动标为已读，并同步核心文档。契约基线维持 `v1.31`（零破坏性变更、零迁移）。WP-52 macOS 继续暂缓待后续在 MacBook 补齐。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），并已完成 **WP-52（macOS 桌面端）** 与 **WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）** 合入 `main`。近期基线包含：跨 Agent 第 2 档子代理视图（契约兼容追加至 `v1.32`，`ToolKind::Subagent` + `ToolCallStarted.parentItemId`，支持 Codex / Claude Code / ACP 族 / Pi 独立子代理卡片与嵌套子步骤）、ACP `session/resume` 单能力会话恢复、未安装内置 Agent 首次探测自动停用、`agy` Gemini 额度优先级修正与周期一键同步、Codex `:codex-file-citation` 芯片渲染、以及 macOS 原生系统菜单/快捷键/DMG 打包与原生 iOS 远控客户端。零破坏性变更、零新增 SQLite 迁移。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -105,7 +105,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-102 | Worktree 自动钩子、`braid.json` 项目脚本与 GitHub CI/PR 一键回喂 | v0.5.0-W2 | 已合并 | wp/102-worktree-hooks-and-github-ci | 兼容追加契约 `v1.30`（独立 `project_hooks` 模块，零迁移、零新增依赖）：创建本地独立 worktree 时安全拷贝 `worktree.copyFiles`（防 `..`/symlink/重解析点/ADS/>10 MiB）并持久化 `Notice`；`ChangesPanel` 接入 `braid.json` 的受控 `setup`/`dev`（联动 WP-101 预览）/`check` 与 GitHub PR/CI 面板，支持失败日志与评审意见一键回喂 Agent 修复，Push 与 Create PR 严格经人工确认弹窗后执行 |
 | WP-103 | 语音输入（OpenAI 兼容转录 + 离线 `whisper-cli` 双引擎） | v0.5.0-W2 | 已合并 | wp/103-voice-input | 兼容追加契约 `v1.31`（独立 `voice` 模块，SQLite `settings` 表独立 key `"voice_config"`，零迁移、零新增依赖）：`Composer` 与 `NewTaskView` 新增麦克风录音、实时波形与纯 TS 16 kHz 单声道 WAV 编码；Rust 侧复用 `reqwest` 手写 multipart 接入 OpenAI 兼容端点（API Key 仅运行时从环境变量读取并脱敏）与本机离线 `whisper-cli`（RAII 临时文件清理、`CREATE_NO_WINDOW`），设置页 `GeneralSection` 新增双引擎配置与就绪探测 |
 | WP-104 | 通用 ACP 预设底座升级 + Kimi Code / MiniMax Code 一等内置支持 + 自定义 ACP 快捷模板 | v0.5.0-W2 | 已合并 | wp/104-acp-presets-kimi-minimax | 零契约变更、零迁移、零新增依赖：升级 `braid-acp` 通用层支持现代 `configOptions`（模型/模式/`thought_level`）与 Windows npm `.cmd` shim 安全解包，抽象数据驱动 `PresetAcpFlavor` 在 `state.rs` 注册 `kimi`（`kimi acp`）与 `minimax`（`mcode acp`）为一等内置 Provider（含脱敏诊断摘要与 WP-93 未检测折叠兼容），新增 `--p-kimi`/`--p-minimax` 品牌色、侧栏简称及自定义 ACP 一键预设模板（含 ZCode/GLM 社区桥接与 SSH 远端绑定） |
-| WP-52 | 多语言、无障碍、macOS | W7 | 暂缓 | | 用户决定 macOS 暂缓待后续在 MacBook 上补齐；中英文 i18n / 无障碍待 WP-51 后按需评估 |
+| WP-52 | 多语言、无障碍、macOS | W7 | 已合并 | wp/95-ios-client | 中英文 i18n 与无障碍已由 WP-78 落地；macOS 原生窗口生命周期、系统菜单栏、⌘ 快捷键、Finder PATH 补齐、`icon.icns` 与 Apple Silicon DMG 打包脚本已合入 `main`（详见 `docs/handoff/WP-52.md`） |
+| WP-95-ios | 原生 iOS 客户端（SwiftUI，远控网关客户端） | v0.5.9 | 已合并 | wp/95-ios-client | 原生 SwiftUI 客户端（`apps/ios/`，Build 5 对齐桌面端 0.5.9）：支持扫码/相册配对、Keychain 令牌持久化、按主机与项目分组、Markdown 渲染、审批/问卷收件箱、Diff 查看、图片附件与离线演示模式（详见 `docs/handoff/WP-95-ios-client.md`） |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
@@ -114,6 +115,6 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 - WP-31 自定义 worktree 根目录持久化配置已在 WP-76 落地，`BRAID_WORKTREE_DIR` 环境变量覆盖只读提示已在 WP-95 补齐。
 - WP-32 Windows 系统通知横幅手动实点留待后续实机抽测（搜索结果按 `seq` 消息级滚动定位已在 WP-63 落地）。
 - WP-35 浏览器纯 Mock 模式下 `mockApi.fileRevert` 未模拟发 `Notice` 事件（真实 Tauri / `braid-core` 后端已完整实现并测试）。
-- WP-12 的 Unix 子进程树回收（`process_group(0)` + `kill -s KILL -- -<pgid>` 与 `Drop` 自动回收）已在 Ubuntu 实机测试验证通过；macOS 实机验证仍待 M4（WP-52）在 MacBook 补齐。
+- WP-12 的 Unix 子进程树回收（`process_group(0)` + `kill -s KILL -- -<pgid>` 与 `Drop` 自动回收）已在 Ubuntu 与 macOS（WP-52）实机测试验证通过。
 - WP-19 千文件快照与摘要、Vite 首屏拆包与 mock 剔除、5 并发会话并发退出以及 Edge 60 Hz 虚拟滚动基准（57.45 FPS）均已在 WP-51 收口并记录于 `docs/perf.md`。
 - WP-68 已默认关闭 ACP 历史回放临时日志写入，历史遗留在 `%TEMP%\braid-acp-history\` 中的旧文件可按需手工清理。
