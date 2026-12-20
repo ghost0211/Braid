@@ -29,6 +29,11 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// Guidance shown when `agy` cannot be found on the machine.
+#[cfg(target_os = "macos")]
+pub const INSTALL_GUIDANCE: &str =
+    "未找到 Antigravity CLI (agy)。请安装命令行工具并在设置中选择 agy 的完整路径。";
+
+#[cfg(not(target_os = "macos"))]
 pub const INSTALL_GUIDANCE: &str = "未找到 Antigravity CLI (agy)。请安装 agy 并确保 `agy` 在 PATH 中或位于 %LOCALAPPDATA%\\agy\\bin\\agy.exe，然后重试。";
 
 /// Guidance shown when `agy` is installed but not logged in.

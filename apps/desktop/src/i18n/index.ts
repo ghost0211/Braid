@@ -1,6 +1,8 @@
 import { useCallback } from "react";
+import { isMac } from "../lib/platform";
 import { useSettingsStore } from "../stores/settings";
 import { en } from "./en";
+import { macMessages } from "./macos";
 import {
   type Locale,
   type MessageKey,
@@ -44,6 +46,10 @@ export function t(
 ): string {
   const locale = localeOverride ?? getLocale();
   const template = messages[locale]?.[key] ?? zhCN[key] ?? String(key);
+  if (isMac) {
+    const text = macMessages[locale][key] ?? template;
+    return interpolate(text.replaceAll("Ctrl+", "⌘"), params);
+  }
   return interpolate(template, params);
 }
 

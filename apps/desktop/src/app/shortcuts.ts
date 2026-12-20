@@ -1,5 +1,6 @@
 import { groupTasks } from "../features/sidebar/task-groups";
 import { zhCN } from "../i18n";
+import { isMac, platformShortcut } from "../lib/platform";
 import { useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
@@ -37,7 +38,11 @@ const BARE_FORBIDDEN_KEYS = new Set([
 export function normalizeKeyEventToShortcut(
   event: KeyboardEvent,
 ): string | null {
-  const rawKey = event.key;
+  // Option can compose a non-Latin character, e.g. ⌥B sends ∫.
+  const rawKey =
+    isMac && event.altKey && /^Key[A-Z]$/.test(event.code)
+      ? event.code.slice(3)
+      : event.key;
   if (!rawKey || MODIFIER_ONLY_KEYS.has(rawKey)) {
     return null;
   }
@@ -89,7 +94,7 @@ export function effectiveShortcut(
 ): string | undefined {
   const custom = customShortcuts?.[commandId]?.trim();
   if (custom) return custom;
-  return defaultShortcut?.trim() || undefined;
+  return platformShortcut(defaultShortcut?.trim() ?? "") || undefined;
 }
 
 function shortcutFor(event: KeyboardEvent) {
@@ -297,7 +302,7 @@ export function bindShortcuts() {
       return;
     }
 
-    if (/^ctrl\+[1-9]$/.test(key)) {
+    if ((isMac ? /^meta\+[1-9]$/ : /^ctrl\+[1-9]$/).test(key)) {
       event.preventDefault();
       const task = visibleTasks()[Number(event.key) - 1];
       if (task) ui.selectTask(task.id);

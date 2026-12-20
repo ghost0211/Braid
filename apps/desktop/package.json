@@ -9,6 +9,7 @@
     "dev:web": "vite --mode mock",
     "build": "tauri build --no-bundle",
     "build:bundle": "node ../../scripts/build-bundle.mjs --bundles nsis",
+    "build:mac": "sh ../../scripts/build-macos.sh",
     "build:web": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

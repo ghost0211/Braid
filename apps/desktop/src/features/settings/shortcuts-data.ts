@@ -5,6 +5,7 @@ import {
 } from "../../app/commands";
 import { effectiveShortcut } from "../../app/shortcuts";
 import { bilingualTerms, type Locale, type MessageKey, t } from "../../i18n";
+import { platformShortcut, shortcutLabel } from "../../lib/platform";
 
 export type ShortcutGroupId = "navigation" | "switching" | "session" | "review";
 
@@ -240,19 +241,17 @@ export function buildShortcutList(
 ): ShortcutEntry[] {
   const byId = new Map<string, ShortcutEntry>();
   for (const spec of builtinShortcuts) {
+    const binding = platformShortcut(spec.defaultShortcut);
     const active = spec.customizable
-      ? (effectiveShortcut(
-          spec.id,
-          spec.defaultShortcut || undefined,
-          customShortcuts,
-        ) ?? "")
-      : spec.defaultShortcut;
+      ? (effectiveShortcut(spec.id, binding || undefined, customShortcuts) ??
+        "")
+      : binding;
     byId.set(spec.id, {
       id: spec.id,
       shortcut: active,
-      defaultShortcut: spec.defaultShortcut,
+      defaultShortcut: binding,
       customizable: spec.customizable,
-      reservedCombos: spec.reservedCombos,
+      reservedCombos: spec.reservedCombos?.map(platformShortcut),
       title: t(spec.titleKey, undefined, locale),
       description: t(spec.descKey, undefined, locale),
       group: spec.group,
@@ -269,7 +268,9 @@ export function buildShortcutList(
   for (const command of commands) {
     const existing = byId.get(command.id);
     if (existing) {
-      const nextDefault = command.shortcut ?? existing.defaultShortcut;
+      const nextDefault = platformShortcut(
+        command.shortcut ?? existing.defaultShortcut,
+      );
       const active = existing.customizable
         ? (effectiveShortcut(
             command.id,
@@ -287,7 +288,7 @@ export function buildShortcutList(
     }
     const custom = customShortcuts[command.id]?.trim();
     if (!command.shortcut && !custom) continue;
-    const defaultShortcut = command.shortcut ?? "";
+    const defaultShortcut = platformShortcut(command.shortcut ?? "");
     const active =
       effectiveShortcut(
         command.id,
@@ -350,6 +351,7 @@ export function filterShortcuts(
       entry.title,
       entry.description,
       entry.shortcut,
+      shortcutLabel(entry.shortcut),
       entry.defaultShortcut,
       ...bilingualTerms(groupLabelKeys[entry.group]),
       ...(entry.customizable

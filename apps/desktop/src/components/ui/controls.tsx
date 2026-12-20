@@ -2,6 +2,7 @@ import * as RadixSwitch from "@radix-ui/react-switch";
 import * as RadixTooltip from "@radix-ui/react-tooltip";
 import clsx from "clsx";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
+import { shortcutLabel } from "../../lib/platform";
 
 /** Shared action control. */
 export function Button({
@@ -86,8 +87,12 @@ export function Switch({
   );
 }
 
-export function Kbd({ className, ...props }: ComponentProps<"kbd">) {
-  return <kbd className={clsx("ui-kbd", className)} {...props} />;
+export function Kbd({ className, children, ...props }: ComponentProps<"kbd">) {
+  return (
+    <kbd className={clsx("ui-kbd", className)} {...props}>
+      {typeof children === "string" ? shortcutLabel(children) : children}
+    </kbd>
+  );
 }
 
 export function Chip({ className, ...props }: ComponentProps<"span">) {

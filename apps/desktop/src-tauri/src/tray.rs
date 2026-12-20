@@ -26,8 +26,8 @@ impl TraySettings {
         self.explicit_exit.store(true, Ordering::Release);
     }
 
-    #[cfg(any(windows, test))]
-    fn should_hide_on_close(&self) -> bool {
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(crate) fn should_hide_on_close(&self) -> bool {
         self.close_to_tray.load(Ordering::Acquire) && !self.explicit_exit.load(Ordering::Acquire)
     }
 }

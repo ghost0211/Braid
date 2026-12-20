@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "macos-menu",
+  "description": "Extend the macOS application menu and restore the main window for menu commands.",
+  "platforms": ["macOS"],
+  "windows": ["main"],
+  "permissions": [
+    "core:menu:allow-create-default",
+    "core:menu:allow-items",
+    "core:menu:allow-insert",
+    "core:menu:allow-new",
+    "core:menu:allow-set-as-app-menu",
+    "core:menu:allow-set-text",
+    "core:menu:allow-set-enabled",
+    "core:window:allow-show"
+  ]
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Braid 使用麦克风录制你主动发起的语音输入，并按设置转为文字。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>连接你选择的 SSH 主机，并为已配对的移动设备提供远控服务。</string>
+</dict>
+</plist>
