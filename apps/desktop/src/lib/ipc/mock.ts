@@ -2614,6 +2614,25 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     return groups.join("-");
   }
 
+  function steeringTurn(taskId: TaskId) {
+    const task = requireTask(taskId);
+    const turn = activeTurns.get(taskId);
+    if (
+      !turn ||
+      turn.aborted ||
+      turn.cancelled ||
+      task.archived ||
+      task.status !== "running" ||
+      !/^(?:(?:ssh:[^:]+:)?(?:codex|pi|opencode)|kimi|mock)$/.test(
+        task.provider,
+      ) ||
+      turn.pendingPermissions.size ||
+      [...pendingQuestions.values()].some((q) => q.taskId === taskId)
+    )
+      return null;
+    return turn.turnId;
+  }
+
   const mockApi: BraidApi = {
     sshHostList: async () => structuredClone([...sshHosts.values()]),
     sshHostSave: async (host) => {
@@ -3863,6 +3882,21 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     taskPrompt: async (taskId, content) => {
       const task = requireTask(taskId);
       return startPromptOnTask(task, content);
+    },
+
+    taskSteeringTurn: async (taskId) => steeringTurn(taskId),
+    taskSteer: async (taskId, turnId, text) => {
+      const message = text.trim();
+      if (
+        !message ||
+        message.startsWith("/") ||
+        steeringTurn(taskId) !== turnId
+      )
+        throw makeError("conflict", "Turn is unavailable for steering");
+      emitTaskEvent(requireTask(taskId), turnId, {
+        type: "turnSteered",
+        text: message,
+      });
     },
 
     taskCancel: async (taskId) => {

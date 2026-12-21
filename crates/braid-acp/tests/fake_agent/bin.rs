@@ -329,6 +329,7 @@ fn main() {
                             "authMethods": [],
                             "_meta": {
                                 "pid": state.pid,
+                                "steering": {"supported":state.config.tag == "steering"},
                                 "initCount": count,
                                 "grandchildPid": gpid,
                                 "tag": state.config.tag,
@@ -655,6 +656,17 @@ fn main() {
                         "result": { "configOptions": opts }
                     }));
                 }
+            }
+            "_session/steering" => {
+                let sid = params["sessionId"].as_str().unwrap_or_default();
+                let result = if state.sessions.lock().unwrap().contains_key(sid)
+                    && params["prompt"] == json!([{"type":"text", "text":"只改前端"}])
+                {
+                    json!({"outcome":"injected"})
+                } else {
+                    json!({"outcome":"promptRequired","reason":"noRunningTurn"})
+                };
+                state.send_json(&json!({"jsonrpc":"2.0","id":id,"result":result}));
             }
             "session/cancel" => {
                 if let Some(session_id) = params.get("sessionId").and_then(Value::as_str)

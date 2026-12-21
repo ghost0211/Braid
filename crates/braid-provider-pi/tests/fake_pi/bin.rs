@@ -711,6 +711,23 @@ async fn async_main() {
                     }));
                 }
             }
+            "steer" => {
+                let text = msg["message"].as_str().unwrap_or_default();
+                let (success, data) = match text {
+                    "只改前端" => (true, json!({"disposition": "queued"})),
+                    "handled-steer" => (true, json!({"disposition": "handled"})),
+                    "unknown-disposition" => (true, json!({"disposition": "ignored"})),
+                    _ => (false, json!(null)),
+                };
+                state.send(json!({
+                    "id": id,
+                    "type": "response",
+                    "command": "steer",
+                    "success": success,
+                    "data": data,
+                    "error": if success { Value::Null } else { json!("rejected steer") }
+                }));
+            }
             "clear_queue" => {
                 if std::env::var("FAKE_PI_SLOW_CLEAR_QUEUE").as_deref() == Ok("1") {
                     let st = Arc::clone(&state);

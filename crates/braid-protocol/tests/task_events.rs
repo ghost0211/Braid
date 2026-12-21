@@ -25,6 +25,7 @@ macro_rules! round_trip {
 
 round_trip!(session_started, SessionStarted);
 round_trip!(turn_started, TurnStarted);
+round_trip!(turn_steered, TurnSteered);
 round_trip!(turn_completed, TurnCompleted);
 round_trip!(message_delta, MessageDelta);
 round_trip!(message_done, MessageDone);
@@ -707,5 +708,36 @@ fn v132_subagent_tool_kind_and_parent_item_id_round_trip() {
     assert_eq!(
         serde_json::from_value::<TaskEvent>(child_wire).unwrap(),
         child_event
+    );
+}
+
+#[test]
+fn v134_turn_steered_event_round_trip() {
+    let envelope = TaskEventEnvelope {
+        task_id: "01JEN8W4BR5Z2TKCGAPTSVNC9H".into(),
+        seq: 7,
+        ts: 1_796_364_000_070,
+        turn_id: Some("01JEN8WB63SR0CK5KV3E8ZX1JG".into()),
+        event: TaskEvent::TurnSteered {
+            text: "只改前端，不要动后端接口".into(),
+        },
+    };
+    let wire = serde_json::to_value(&envelope).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "taskId": "01JEN8W4BR5Z2TKCGAPTSVNC9H",
+            "seq": 7,
+            "ts": 1_796_364_000_070_i64,
+            "turnId": "01JEN8WB63SR0CK5KV3E8ZX1JG",
+            "event": {
+                "type": "turnSteered",
+                "text": "只改前端，不要动后端接口"
+            }
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<TaskEventEnvelope>(wire).unwrap(),
+        envelope
     );
 }

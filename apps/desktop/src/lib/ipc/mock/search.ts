@@ -8,6 +8,7 @@ export function eventText(
       return event.content
         .flatMap((block) => ("text" in block ? [block.text.text] : []))
         .join("\n");
+    case "turnSteered":
     case "messageDelta":
       return event.text;
     case "reasoningDelta":

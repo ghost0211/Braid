@@ -566,6 +566,91 @@ async fn permission_round_trip_supports_both_string_and_integer_inbound_ids() {
 }
 
 #[tokio::test]
+async fn steering_requires_known_flavor_handshake_and_injected_ack() {
+    for (flavor, enabled, supported) in [
+        ("kimi", true, true),
+        ("opencode", true, true),
+        ("ssh:dev:opencode", true, true),
+        ("kimi", false, false),
+        ("opencode", false, false),
+        ("agy", true, false),
+        ("acp:custom", true, false),
+        ("ssh:dev:acp:opencode", true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let args = if enabled {
+            vec!["--tag".into(), "steering".into()]
+        } else {
+            vec![]
+        };
+        let provider = AcpProvider::new(FakeFlavor::new(flavor, args));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = provider
+            .start(
+                make_spec(dir.path(), "steer", None, None),
+                EventSink::new("steer".into(), tx),
+            )
+            .await
+            .unwrap();
+        assert!(session.steering_turn().is_none());
+        session
+            .prompt(
+                "active".into(),
+                vec![ContentBlock::Text {
+                    text: "cancel_stream".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        collect_until(&mut rx, Duration::from_secs(10), |e| {
+            matches!(e, TaskEvent::MessageDelta { .. })
+        })
+        .await;
+        assert_eq!(session.steering_turn().is_some(), supported);
+        assert!(session.steer("stale", "只改前端").await.is_err());
+        assert!(session.steer("active", "noRunningTurn").await.is_err());
+        assert_eq!(session.steer("active", "只改前端").await.is_ok(), supported);
+        session.cancel().await.unwrap();
+        assert!(session.steering_turn().is_none());
+        let _ = collect_until(&mut rx, Duration::from_secs(10), |e| {
+            matches!(e, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        if flavor == "kimi" && enabled {
+            session
+                .prompt(
+                    "perm-turn".into(),
+                    vec![ContentBlock::Text {
+                        text: "approval_int".into(),
+                    }],
+                )
+                .await
+                .unwrap();
+            let pre = collect_until(&mut rx, Duration::from_secs(10), |e| {
+                matches!(e, TaskEvent::PermissionRequested { .. })
+            })
+            .await;
+            let req_id = pre
+                .iter()
+                .find_map(|m| match &m.event {
+                    TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(session.steering_turn().is_none());
+            assert!(session.steer("perm-turn", "只改前端").await.is_err());
+            session.respond_permission(&req_id, "deny").await.unwrap();
+            let _ = collect_until(&mut rx, Duration::from_secs(10), |e| {
+                matches!(e, TaskEvent::TurnCompleted { .. })
+            })
+            .await;
+        }
+        session.shutdown().await.unwrap();
+        provider.shutdown_pool().await;
+    }
+}
+
+#[tokio::test]
 async fn cancel_stops_streaming_turn_with_cancelled_stop_reason() {
     let dir = tempfile::tempdir().unwrap();
     let provider = AcpProvider::new(FakeFlavor::new("fake-cancel", vec![]));

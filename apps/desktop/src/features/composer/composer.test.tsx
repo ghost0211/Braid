@@ -1,4 +1,4 @@
-import type { Task } from "@braid/protocol-ts";
+import type { Task, TaskEvent } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -2112,5 +2112,449 @@ test("project-free scratch session allows selecting enabled SSH remote agents an
     await api.sshHostDelete(hostId).catch(() => undefined);
     await useSshHostsStore.getState().load();
     await useProvidersStore.getState().load();
+  }
+}, 20_000);
+
+function pushTranscriptEvent(
+  taskId: string,
+  turnId: string | null,
+  event: TaskEvent,
+) {
+  useTranscriptStore.setState((store) => {
+    const current = store.tasks[taskId] ?? {
+      ...createTranscriptState(taskId),
+      ready: true,
+    };
+    const seq = current.lastSeq + 1;
+    return {
+      tasks: {
+        ...store.tasks,
+        [taskId]: applySequentialEvents(current, [
+          {
+            taskId,
+            seq,
+            ts: 1_796_364_000_000 + seq,
+            turnId,
+            event,
+          },
+        ]),
+      },
+    };
+  });
+}
+
+test("supports same-turn steering via button and Ctrl/Cmd+Enter while Enter still queues and renders turnSteered", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  useSettingsStore.setState((state) => ({
+    ...state,
+    settings: { ...state.settings, enterToSend: true },
+  }));
+
+  const turnId = "turn-steer-active-1";
+  const task = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "codex",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "本轮追加交互测试",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(task);
+  useUiStore.getState().selectTask(task.id);
+
+  const probeSpy = vi.spyOn(api, "taskSteeringTurn").mockResolvedValue(turnId);
+  const steerSpy = vi
+    .spyOn(api, "taskSteer")
+    .mockImplementation(async (taskId, activeTurnId, text) => {
+      pushTranscriptEvent(taskId, activeTurnId, {
+        type: "turnSteered",
+        text: text.trim(),
+      });
+    });
+  const promptSpy = vi.spyOn(api, "taskPrompt");
+  const origClientHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientHeight",
+  );
+  const origClientWidth = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "clientWidth",
+  );
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 900,
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 760,
+  });
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(() => new DOMRect(0, 0, 760, 900));
+
+  try {
+    render(<App />);
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+    await waitFor(() => {
+      expect(useTranscriptStore.getState().tasks[task.id]?.ready).toBe(true);
+      expect(
+        useTasksStore.getState().tasks.some(({ id }) => id === task.id),
+      ).toBe(true);
+    }, waitOptions);
+
+    act(() => {
+      const current = useTasksStore
+        .getState()
+        .tasks.find(({ id }) => id === task.id);
+      if (!current) throw new Error("Expected selected task in store");
+      useTasksStore.getState().upsert({ ...current, status: "running" });
+      pushTranscriptEvent(task.id, turnId, {
+        type: "turnStarted",
+        turnId,
+        content: [{ text: { text: "先检查登录流程" } }],
+      });
+      pushTranscriptEvent(task.id, turnId, {
+        type: "messageDelta",
+        itemId: "msg-steer-1",
+        text: "正在分析登录逻辑…",
+      });
+    });
+
+    const steerBtn = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: "本轮追加" },
+      waitOptions,
+    );
+    expect(steerBtn.disabled).toBe(true);
+
+    // 1. Clicking "本轮追加" calls taskSteer, clears draft, and renders turnSteered notice.
+    type(input, "只改前端样式");
+    expect(steerBtn.disabled).toBe(false);
+    fireEvent.click(steerBtn);
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith(task.id, turnId, "只改前端样式");
+      expect(input.value).toBe("");
+    }, waitOptions);
+    await screen.findByText("已接收本轮追加 · 只改前端样式", {}, waitOptions);
+    expect(promptSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+
+    // 2. Ctrl+Enter sends same-turn steering and renders turnSteered.
+    type(input, "保留原接口签名");
+    enter(input, { ctrlKey: true });
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith(task.id, turnId, "保留原接口签名");
+      expect(input.value).toBe("");
+    }, waitOptions);
+    await screen.findByText("已接收本轮追加 · 保留原接口签名", {}, waitOptions);
+
+    // 3. Cmd+Enter (macOS Meta+Enter) also sends same-turn steering.
+    type(input, "同步更新英文文案");
+    enter(input, { metaKey: true });
+    await waitFor(() => {
+      expect(steerSpy).toHaveBeenCalledWith(
+        task.id,
+        turnId,
+        "同步更新英文文案",
+      );
+      expect(input.value).toBe("");
+    }, waitOptions);
+    await screen.findByText(
+      "已接收本轮追加 · 同步更新英文文案",
+      {},
+      waitOptions,
+    );
+
+    // 4. Plain Enter STILL queues a follow-up instead of steering.
+    type(input, "完成后再跑完整回归");
+    enter(input);
+    const queueRegion = await screen.findByRole(
+      "region",
+      { name: "发送队列" },
+      waitOptions,
+    );
+    expect(queueRegion.textContent).toContain("排队中 (1)");
+    expect(queueRegion.textContent).toContain("完成后再跑完整回归");
+    expect(steerSpy).toHaveBeenCalledTimes(3);
+    expect(promptSpy).not.toHaveBeenCalled();
+  } finally {
+    rectSpy.mockRestore();
+    if (origClientHeight) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "clientHeight",
+        origClientHeight,
+      );
+    }
+    if (origClientWidth) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "clientWidth",
+        origClientWidth,
+      );
+    }
+    probeSpy.mockRestore();
+    steerSpy.mockRestore();
+    promptSpy.mockRestore();
+  }
+}, 20_000);
+
+test("disables steering for slash commands, attachments, blockers, archived/unsupported tasks, and keeps draft on failure without downgrading", async () => {
+  await useProvidersStore.getState().load();
+  await useWorkspacesStore.getState().load();
+  useSettingsStore.setState((state) => ({
+    ...state,
+    settings: { ...state.settings, enterToSend: true },
+  }));
+
+  const turnId = "turn-steer-guard-1";
+  const codexTask = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "codex",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "本轮追加护栏测试",
+    initialPrompt: [],
+  });
+  const agyTask = await api.taskCreate({
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    useWorktree: false,
+    title: "不支持追加的 Agent",
+    initialPrompt: [],
+  });
+  useTasksStore.getState().upsert(codexTask);
+  useTasksStore.getState().upsert(agyTask);
+  useUiStore.getState().selectTask(codexTask.id);
+
+  const probeSpy = vi
+    .spyOn(api, "taskSteeringTurn")
+    .mockImplementation(async (id) => (id === codexTask.id ? turnId : null));
+  const steerSpy = vi
+    .spyOn(api, "taskSteer")
+    .mockRejectedValue(new Error("Turn is no longer available for steering"));
+  const promptSpy = vi.spyOn(api, "taskPrompt");
+
+  try {
+    render(<App />);
+    const input = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "继续输入" },
+      waitOptions,
+    );
+    await waitFor(() => {
+      expect(useTranscriptStore.getState().tasks[codexTask.id]?.ready).toBe(
+        true,
+      );
+      expect(
+        useTasksStore.getState().tasks.some(({ id }) => id === codexTask.id),
+      ).toBe(true);
+    }, waitOptions);
+
+    act(() => {
+      const current = useTasksStore
+        .getState()
+        .tasks.find(({ id }) => id === codexTask.id);
+      if (!current) throw new Error("Expected codex task in store");
+      useTasksStore.getState().upsert({ ...current, status: "running" });
+      pushTranscriptEvent(codexTask.id, turnId, {
+        type: "turnStarted",
+        turnId,
+        content: [{ text: { text: "实现新功能" } }],
+      });
+    });
+
+    const steerBtn = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: "本轮追加" },
+      waitOptions,
+    );
+
+    // 1. Slash command disables steering and Ctrl+Enter does neither steer nor queue.
+    type(input, "  /compact");
+    expect(steerBtn.disabled).toBe(true);
+    enter(input, { ctrlKey: true });
+    expect(steerSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+
+    // 2. Image attachment disables steering and Ctrl+Enter does neither steer nor queue.
+    type(input, "参考这张图");
+    expect(steerBtn.disabled).toBe(false);
+    act(() => {
+      useDraftsStore.getState().update(codexTask.id, (current) => ({
+        ...current,
+        images: [
+          {
+            id: "img-1",
+            name: "screen.png",
+            mimeType: "image/png",
+            dataBase64: "AA==",
+          },
+        ],
+      }));
+    });
+    expect(steerBtn.disabled).toBe(true);
+    enter(input, { ctrlKey: true });
+    expect(steerSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+
+    // 3. File attachment disables steering and Ctrl+Enter does neither steer nor queue.
+    act(() => {
+      useDraftsStore.getState().update(codexTask.id, (current) => ({
+        ...current,
+        images: [],
+        files: [{ id: "file-1", path: "src/app.ts", name: "app.ts" }],
+      }));
+    });
+    expect(steerBtn.disabled).toBe(true);
+    enter(input, { ctrlKey: true });
+    expect(steerSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+
+    // 4. Plain text steer failure preserves draft, shows feedback, and NEVER downgrades to prompt/queue.
+    act(() => {
+      useDraftsStore.getState().update(codexTask.id, () => ({
+        text: "请先保留兼容分支",
+        images: [],
+        files: [],
+      }));
+    });
+    expect(steerBtn.disabled).toBe(false);
+    fireEvent.click(steerBtn);
+    await screen.findByText(
+      /未确认追加成功，草稿已保留.*Turn is no longer available for steering/,
+      {},
+      waitOptions,
+    );
+    expect(steerSpy).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("请先保留兼容分支");
+    expect(promptSpy).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+
+    // 5. Pending approval hides steering control.
+    act(() => {
+      pushTranscriptEvent(codexTask.id, turnId, {
+        type: "permissionRequested",
+        requestId: "perm-block-1",
+        itemId: "tool-1",
+        title: "执行命令",
+        detail: "cargo test",
+        options: [{ id: "allow", label: "允许", kind: "allowOnce" }],
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "本轮追加" })).toBeNull(),
+    );
+
+    // Resolving approval restores steering control.
+    act(() => {
+      pushTranscriptEvent(codexTask.id, turnId, {
+        type: "permissionResolved",
+        requestId: "perm-block-1",
+        optionId: "allow",
+        byPolicy: false,
+      });
+    });
+    await screen.findByRole("button", { name: "本轮追加" }, waitOptions);
+
+    // 6. Pending questionnaire hides steering control.
+    act(() => {
+      pushTranscriptEvent(codexTask.id, turnId, {
+        type: "questionRequested",
+        requestId: "q-block-1",
+        itemId: "item-q-1",
+        title: "请确认方案",
+        mode: "promptReply",
+        questions: [
+          {
+            id: "q1",
+            header: "方案",
+            prompt: "请选择实现方式",
+            options: [
+              {
+                id: "a",
+                label: "方案 A",
+                description: null,
+                recommended: true,
+              },
+            ],
+            multiSelect: false,
+            allowOther: false,
+            isSecret: false,
+          },
+        ],
+      });
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "本轮追加" })).toBeNull(),
+    );
+
+    // Resolving questionnaire restores steering; archiving hides it.
+    act(() => {
+      pushTranscriptEvent(codexTask.id, turnId, {
+        type: "questionResolved",
+        requestId: "q-block-1",
+        answers: [],
+        dismissed: true,
+      });
+    });
+    await screen.findByRole("button", { name: "本轮追加" }, waitOptions);
+
+    act(() => {
+      const current = useTasksStore
+        .getState()
+        .tasks.find(({ id }) => id === codexTask.id);
+      if (current) {
+        useTasksStore.getState().upsert({ ...current, archived: true });
+      }
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "本轮追加" })).toBeNull(),
+    );
+
+    // 7. Unsupported provider (`agy`) never renders steering control.
+    act(() => {
+      useUiStore.getState().selectTask(agyTask.id);
+    });
+    await waitFor(
+      () =>
+        expect(useTranscriptStore.getState().tasks[agyTask.id]?.ready).toBe(
+          true,
+        ),
+      waitOptions,
+    );
+    act(() => {
+      const current = useTasksStore
+        .getState()
+        .tasks.find(({ id }) => id === agyTask.id);
+      if (!current) throw new Error("Expected agy task in store");
+      useTasksStore.getState().upsert({ ...current, status: "running" });
+      pushTranscriptEvent(agyTask.id, "turn-agy-1", {
+        type: "turnStarted",
+        turnId: "turn-agy-1",
+        content: [{ text: { text: "普通执行" } }],
+      });
+    });
+    await waitFor(() => expect(probeSpy).toHaveBeenCalledWith(agyTask.id));
+    expect(screen.queryByRole("button", { name: "本轮追加" })).toBeNull();
+  } finally {
+    probeSpy.mockRestore();
+    steerSpy.mockRestore();
+    promptSpy.mockRestore();
   }
 }, 20_000);

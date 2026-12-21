@@ -51,6 +51,9 @@ pub enum TaskEvent {
         turn_id: TurnId,
         content: Vec<ContentBlock>,
     },
+    TurnSteered {
+        text: String,
+    },
     TurnCompleted {
         turn_id: TurnId,
         stop_reason: StopReason,

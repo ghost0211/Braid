@@ -664,6 +664,27 @@ pub async fn main() {
                     }
                 }
             }
+            "turn/steer" => {
+                let expected = format!(
+                    "codex-turn-{}",
+                    state.next_turn_num.load(Ordering::Relaxed) - 1
+                );
+                let tid = params["threadId"].as_str().unwrap_or_default();
+                let text = params["input"][0]["text"].as_str().unwrap_or_default();
+                if state.cancel_tokens.lock().contains_key(tid)
+                    && params["expectedTurnId"] == expected
+                {
+                    if text == "只改前端" {
+                        state.send(json!({"id":id,"result":{"turnId":expected}}));
+                    } else if text == "mismatch-ack" {
+                        state.send(json!({"id":id,"result":{"turnId":"codex-turn-wrong"}}));
+                    } else {
+                        state.send(json!({"id":id,"error":{"code":-32602,"message":"unexpected steering params"}}));
+                    }
+                } else {
+                    state.send(json!({"id":id,"error":{"code":-32602,"message":"unexpected steering params"}}));
+                }
+            }
             "turn/start" => {
                 let tid = params
                     .get("threadId")

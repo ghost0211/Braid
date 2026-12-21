@@ -127,6 +127,9 @@ export const tauriApi: BraidApi = {
   taskEditAndResend: (input) => invoke("task_edit_and_resend", { input }),
   taskEvents: (taskId, afterSeq, limit) =>
     invoke("task_events", { taskId, afterSeq, limit }),
+  taskSteeringTurn: (taskId) => invoke("task_steering_turn", { taskId }),
+  taskSteer: (taskId, turnId, text) =>
+    invoke("task_steer", { taskId, turnId, text }),
   taskPrompt: (taskId, content) => invoke("task_prompt", { taskId, content }),
   taskCancel: (taskId) => invoke("task_cancel", { taskId }),
   taskSetModel: (taskId, value) => invoke("task_set_model", { taskId, value }),

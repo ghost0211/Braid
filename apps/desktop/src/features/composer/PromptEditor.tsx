@@ -9,6 +9,7 @@ import {
   Plus,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -73,6 +74,7 @@ interface PromptEditorProps {
   leftControls?: ReactNode;
   rightControls?: ReactNode;
   onSubmit: (draft: PromptDraft, keepOpen: boolean) => void;
+  onSteer?: () => void;
   onStop?: () => void;
 }
 
@@ -138,6 +140,7 @@ export function PromptEditor({
   leftControls,
   rightControls,
   onSubmit,
+  onSteer,
   onStop,
 }: PromptEditorProps) {
   const t = useT();
@@ -413,6 +416,14 @@ export function PromptEditor({
     onSubmit(draft, keepOpen);
   }
 
+  function steer() {
+    if (!onSteer || steerDisabled) return;
+    resetHistoryNav();
+    setDismissed(true);
+    setNotice("");
+    onSteer();
+  }
+
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || composing)
       return;
@@ -510,6 +521,10 @@ export function PromptEditor({
     const shortcut = event.ctrlKey || event.metaKey;
     if (!shortcut && event.shiftKey === enterToSend) return;
     event.preventDefault();
+    if (shortcut && !event.shiftKey && onSteer) {
+      if (!event.repeat && !steerDisabled) steer();
+      return;
+    }
     if (!event.repeat && !(expanded && effectivePending && !shortcut))
       submit(kind === "new" && shortcut);
   }
@@ -520,6 +535,12 @@ export function PromptEditor({
     incompatibleImages ||
     fileCount > 0 ||
     !hasPrompt(draft);
+
+  const steerDisabled =
+    submitDisabled ||
+    draft.images.length > 0 ||
+    Boolean(draft.files?.length) ||
+    draft.text.trimStart().startsWith("/");
 
   return (
     <div
@@ -676,6 +697,19 @@ export function PromptEditor({
 
         <div className="prompt-toolbar-right">
           {rightControls}
+          {onSteer && (
+            <Tooltip content={t("composer.task.steerHint")} side="top">
+              <button
+                type="button"
+                className="prompt-plus-btn"
+                aria-label={t("composer.task.steer")}
+                disabled={steerDisabled}
+                onClick={steer}
+              >
+                <Zap size={15} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          )}
           {onStop ? (
             <Tooltip content={t("composer.editor.stopRunning")} side="top">
               <button

@@ -102,6 +102,14 @@ pub trait ProviderSession: Send + Sync {
     fn has_active_turn(&self) -> bool {
         true
     }
+    /// Returns the active Braid turn eligible for native steering, if any.
+    fn steering_turn(&self) -> Option<TurnId> {
+        None
+    }
+    /// Adds user input to the exact turn without starting a new one.
+    async fn steer(&self, _turn_id: &str, _text: &str) -> Result<()> {
+        Err(BraidError::not_implemented("steer"))
+    }
     /// Requests cancellation of the current turn.
     async fn cancel(&self) -> Result<()>;
     /// Selects the model for this session.

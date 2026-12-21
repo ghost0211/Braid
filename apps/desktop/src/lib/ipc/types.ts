@@ -181,6 +181,10 @@ export interface BraidApi {
     limit: number,
   ): Promise<TaskEventEnvelope[]>;
   taskPrompt(taskId: TaskId, content: ContentBlock[]): Promise<TurnId>;
+  /** Returns the current steerable Braid turn, or null while blocked or unsupported. */
+  taskSteeringTurn(taskId: TaskId): Promise<TurnId | null>;
+  /** Injects plain text only into this turn. Never starts a follow-up. */
+  taskSteer(taskId: TaskId, turnId: TurnId, text: string): Promise<void>;
   taskEditAndResend(input: EditAndResendInput): Promise<Task>;
   taskCancel(taskId: TaskId): Promise<void>;
   taskSetModel(taskId: TaskId, value: string): Promise<void>;

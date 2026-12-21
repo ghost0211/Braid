@@ -1127,4 +1127,120 @@ describe("transcript store resetTask atomic offscreen reload", () => {
       settledTool?.kind === "tool" && settledTool.children?.[1].status,
     ).toBe("completed");
   });
+
+  test("folds turnSteered into an info notice attached to the active turn without closing streams or creating a turn", () => {
+    const mid = applySequentialEvents(createTranscriptState(TASK_ID), [
+      envelope(
+        1,
+        {
+          type: "turnStarted",
+          turnId: "turn-1",
+          content: [{ text: { text: "先排查构建失败" } }],
+        },
+        "turn-1",
+      ),
+      envelope(
+        2,
+        {
+          type: "messageDelta",
+          itemId: "msg-1",
+          text: "正在查看日志",
+        },
+        "turn-1",
+      ),
+      envelope(
+        3,
+        {
+          type: "turnSteered",
+          text: "只改前端，不要改后端接口",
+        },
+        "turn-1",
+      ),
+    ]);
+
+    expect(mid.turns).toHaveLength(1);
+    expect(mid.turns[0]).toMatchObject({
+      id: "turn-1",
+      stopReason: null,
+    });
+    const agent = mid.items.find((item) => item.kind === "agent");
+    expect(agent?.kind === "agent" && agent.streaming).toBe(true);
+
+    const steered = mid.items.find((item) => item.id === "steer:3");
+    expect(steered).toMatchObject({
+      kind: "notice",
+      level: "info",
+      turnId: "turn-1",
+      message: "已接收本轮追加 · 只改前端，不要改后端接口",
+    });
+    expect(mid.lastActivityText).toContain("只改前端，不要改后端接口");
+  });
+
+  test("mockApi taskSteeringTurn/taskSteer enforce provider support, turn match, blocking state, and search indexing", async () => {
+    const { createMockApi } = await import("../lib/ipc/mock");
+    const mockApi = createMockApi({ speed: 0.25 });
+
+    // Supported provider (`codex`): steerable while running, rejects stale/slash/blank, emits turnSteered.
+    const codexTask = await mockApi.taskCreate({
+      workspaceId: "ws-erow-api",
+      provider: "codex",
+      model: null,
+      mode: null,
+      effort: null,
+      approvalPolicy: "ask",
+      useWorktree: false,
+      title: "Codex Steering Mock",
+      initialPrompt: [{ text: { text: "/mock basic-chat 排查前端样式" } }],
+    });
+    const activeTurnId = await mockApi.taskSteeringTurn(codexTask.id);
+    expect(activeTurnId).toBeTruthy();
+    if (!activeTurnId) throw new Error("Expected active steerable turn");
+
+    await expect(
+      mockApi.taskSteer(codexTask.id, "stale-turn", "只改按钮"),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      mockApi.taskSteer(codexTask.id, activeTurnId, "/compact"),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      mockApi.taskSteer(codexTask.id, activeTurnId, "   "),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    await mockApi.taskSteer(codexTask.id, activeTurnId, "只改按钮样式和文案");
+
+    const events = await mockApi.taskEvents(codexTask.id, 0, 100);
+    const turnStarts = events.filter((e) => e.event.type === "turnStarted");
+    const steers = events.filter((e) => e.event.type === "turnSteered");
+    expect(turnStarts).toHaveLength(1);
+    expect(steers).toHaveLength(1);
+    expect(steers[0]).toMatchObject({
+      turnId: activeTurnId,
+      event: { type: "turnSteered", text: "只改按钮样式和文案" },
+    });
+
+    const updatedCodex = await mockApi.taskGet(codexTask.id);
+    expect(updatedCodex.lastActivity).toBe("只改按钮样式和文案");
+
+    // Cancel clears steering eligibility immediately.
+    await mockApi.taskCancel(codexTask.id);
+    expect(await mockApi.taskSteeringTurn(codexTask.id)).toBeNull();
+    await expect(
+      mockApi.taskSteer(codexTask.id, activeTurnId, "取消后再追加"),
+    ).rejects.toMatchObject({ code: "conflict" });
+
+    // Unsupported provider (`agy`) is never steerable.
+    const agyTask = await mockApi.taskCreate({
+      workspaceId: "ws-braid",
+      provider: "agy",
+      model: null,
+      mode: null,
+      effort: null,
+      approvalPolicy: "ask",
+      useWorktree: false,
+      title: "Agy Non-Steerable Mock",
+      initialPrompt: [{ text: { text: "/mock basic-chat 常规任务" } }],
+    });
+    expect(await mockApi.taskSteeringTurn(agyTask.id)).toBeNull();
+    await mockApi.taskCancel(agyTask.id);
+  });
 });

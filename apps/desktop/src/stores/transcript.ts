@@ -1040,6 +1040,19 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       state.lastActivityText = compactActivity(event.message);
       break;
     }
+    case "turnSteered": {
+      const id = `steer:${envelope.seq}`;
+      const message = t("composer.task.steerAccepted", { text: event.text });
+      appendOrReplace(state, id, {
+        ...base,
+        id,
+        kind: "notice",
+        level: "info",
+        message,
+      });
+      state.lastActivityText = compactActivity(message);
+      break;
+    }
     case "notice": {
       const id = `notice:${envelope.seq}`;
       appendOrReplace(state, id, {

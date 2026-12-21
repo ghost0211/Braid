@@ -152,6 +152,24 @@ pub(super) async fn task_prompt(
 }
 
 #[tauri::command]
+pub(super) async fn task_steering_turn(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+) -> Result<Option<TurnId>> {
+    state.core().task_steering_turn(&task_id).await
+}
+
+#[tauri::command]
+pub(super) async fn task_steer(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    turn_id: TurnId,
+    text: String,
+) -> Result<()> {
+    state.core().task_steer(&task_id, &turn_id, &text).await
+}
+
+#[tauri::command]
 pub(super) async fn task_cancel(state: State<'_, Arc<AppState>>, task_id: TaskId) -> Result<()> {
     state.core().task_cancel(&task_id).await
 }

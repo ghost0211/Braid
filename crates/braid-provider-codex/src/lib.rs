@@ -899,6 +899,26 @@ impl CodexSession {
         Ok(())
     }
 
+    fn steering_ids(&self) -> Option<(TurnId, String)> {
+        let session = self.connection().ok()?.get_thread(&self.thread_id)?;
+        let state = session.lock();
+        if state.cancel_requested
+            || state.compact_turn_active
+            || state.review_turn_active
+            || !state.pending_approvals.is_empty()
+            || !state.pending_questions.is_empty()
+        {
+            return None;
+        }
+        Some((
+            state.active_braid_turn_id.clone()?,
+            state
+                .active_codex_turn_id
+                .clone()
+                .filter(|id| !id.is_empty())?,
+        ))
+    }
+
     fn begin_turn_state(
         &self,
         session_arc: &Arc<Mutex<ThreadSessionState>>,
@@ -921,6 +941,7 @@ impl CodexSession {
         state.turn_started_at = Some(Instant::now());
         state.cancel_requested = false;
         state.compact_turn_active = is_compact;
+        state.review_turn_active = false;
         state.compact_notice_emitted = false;
         state.compact_saw_async_turn = false;
         state.mapper.begin_turn();
@@ -938,6 +959,7 @@ impl CodexSession {
         state.turn_started_at = None;
         state.cancel_requested = false;
         state.compact_turn_active = false;
+        state.review_turn_active = false;
         state.compact_notice_emitted = false;
         state.compact_saw_async_turn = false;
     }
@@ -959,6 +981,7 @@ impl CodexSession {
         state.active_codex_turn_id = None;
         state.cancel_requested = false;
         state.compact_turn_active = false;
+        state.review_turn_active = false;
         state.compact_notice_emitted = false;
         state.compact_saw_async_turn = false;
         state.emit(Some(turn_id.clone()), TaskEvent::Notice { level, message });
@@ -1113,6 +1136,7 @@ impl CodexSession {
         target: Value,
     ) -> Result<()> {
         self.begin_turn_state(&session_arc, turn_id, content, false)?;
+        session_arc.lock().review_turn_active = true;
 
         let resp = match conn.review_start(&self.thread_id, target).await {
             Ok(resp) => resp,
@@ -1245,6 +1269,22 @@ impl ProviderSession for CodexSession {
 
         self.dispatch_turn_start(conn, session_arc, turn_id, content.clone(), &content)
             .await
+    }
+
+    fn steering_turn(&self) -> Option<TurnId> {
+        self.steering_ids().map(|(id, _)| id)
+    }
+
+    async fn steer(&self, turn_id: &str, text: &str) -> Result<()> {
+        let (_, expected_id) = self
+            .steering_ids()
+            .filter(|(id, _)| id == turn_id)
+            .ok_or_else(|| BraidError::new(BraidError::CONFLICT, "Codex turn is unavailable"))?;
+        let input = content_blocks_to_codex_input(&[ContentBlock::Text { text: text.into() }]);
+        self.connection()?
+            .turn_steer(&self.thread_id, &expected_id, input)
+            .await?;
+        Ok(())
     }
 
     async fn cancel(&self) -> Result<()> {

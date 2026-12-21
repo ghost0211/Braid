@@ -78,6 +78,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_events,
         search::task_search,
         task::task_prompt,
+        task::task_steering_turn,
+        task::task_steer,
         task::task_cancel,
         task::task_set_model,
         task::task_set_mode,

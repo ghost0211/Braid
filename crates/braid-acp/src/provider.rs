@@ -710,6 +710,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             lease: parking_lot::Mutex::new(Some(lease)),
             conn,
             closed: AtomicBool::new(false),
+            cancelling: AtomicBool::new(false),
         }))
     }
 
@@ -878,6 +879,7 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             lease: parking_lot::Mutex::new(Some(lease)),
             conn,
             closed: AtomicBool::new(false),
+            cancelling: AtomicBool::new(false),
         }))
     }
 }
@@ -925,6 +927,23 @@ fn finish_replay_turn(
     }
 }
 
+fn supports_steering(provider: &str, init: &crate::types::InitializeResult) -> bool {
+    let known_flavor = matches!(provider, "kimi" | "opencode")
+        || (provider.starts_with("ssh:")
+            && provider.ends_with(":opencode")
+            && !provider.contains(":acp:"));
+    known_flavor
+        && [init.meta.as_ref(), init.agent_capabilities.meta.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|value| {
+                value
+                    .pointer("/steering/supported")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+            })
+}
+
 /// Active session inside a pooled [`AcpConnection`].
 pub struct AcpSession<F: AcpFlavor> {
     /// Raw ACP session ID used on JSON-RPC wire calls and dispatcher registration.
@@ -934,6 +953,7 @@ pub struct AcpSession<F: AcpFlavor> {
     flavor: Arc<F>,
     conn: Arc<AcpConnection>,
     lease: parking_lot::Mutex<Option<ConnectionLease>>,
+    cancelling: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -1027,6 +1047,7 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
                     ),
                 ));
             }
+            self.cancelling.store(false, Ordering::Release);
             state.current_turn_id = Some(turn_id.clone());
             state.mapper.native_context_this_turn = false;
             state.sink.emit(
@@ -1221,12 +1242,55 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         Ok(())
     }
 
+    fn steering_turn(&self) -> Option<TurnId> {
+        if self.closed.load(Ordering::Acquire)
+            || self.cancelling.load(Ordering::Acquire)
+            || self.conn.is_closed()
+            || !supports_steering(&self.flavor.id(), self.conn.initialize_result())
+        {
+            return None;
+        }
+        let session = self.conn.get_session(&self.wire_session_id)?;
+        let state = session.lock();
+        if !state.pending_permissions.is_empty() || !state.pending_elicitations.is_empty() {
+            return None;
+        }
+        state.current_turn_id.clone()
+    }
+
+    async fn steer(&self, turn_id: &str, text: &str) -> Result<()> {
+        if self.steering_turn().as_deref() != Some(turn_id) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "ACP turn is unavailable",
+            ));
+        }
+        let response = self
+            .conn
+            .request(
+                "_session/steering",
+                json!({
+                    "sessionId": self.wire_session_id,
+                    "prompt": [{"type":"text","text":text}]
+                }),
+            )
+            .await?;
+        if response.get("outcome").and_then(Value::as_str) != Some("injected") {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "ACP steering not confirmed",
+            ));
+        }
+        Ok(())
+    }
+
     async fn cancel(&self) -> Result<()> {
         if self.closed.load(Ordering::Acquire) || self.conn.is_closed() {
             return Ok(());
         }
         // Notify `session/cancel` first so the agent marks the turn cancelled before
         // unblocking any pending permission or elicitation requests.
+        self.cancelling.store(true, Ordering::Release);
         let cancel_res = self.conn.notify_cancel(&self.wire_session_id);
         self.cancel_pending_permissions();
         self.cancel_pending_elicitations();
