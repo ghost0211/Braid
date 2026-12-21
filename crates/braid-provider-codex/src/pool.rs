@@ -46,8 +46,8 @@ use crate::transport::{
 use crate::types::{
     AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, HistoryThread,
     InitializeResponse, ModelListResponse, ReviewStartResponse, ServerRequestResolvedNotification,
-    SkillsListResponse, ThreadListResponse, ThreadReadResponse, ThreadSetupResponse,
-    TurnLifecycleNotification, TurnStartResponse,
+    SkillsListResponse, ThreadForkParams, ThreadForkResponse, ThreadListResponse,
+    ThreadReadResponse, ThreadSetupResponse, TurnLifecycleNotification, TurnStartResponse,
 };
 use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provider_usage};
 
@@ -855,6 +855,37 @@ impl CodexConnection {
             .map_err(|e| CodexError::Protocol(format!("Invalid thread/resume response: {e}")))
     }
 
+    /// Forks an existing thread (`thread/fork`), gracefully degrading to `Ok(None)` when
+    /// an older Codex CLI does not implement `thread/fork` (`-32601` / method unavailable).
+    pub(crate) async fn thread_fork(
+        &self,
+        params: &ThreadForkParams,
+        raw_log_path: &Path,
+    ) -> std::result::Result<Option<ThreadForkResponse>, CodexError> {
+        let payload = serde_json::to_value(params).map_err(|e| {
+            CodexError::Protocol(format!("Failed to serialize thread/fork params: {e}"))
+        })?;
+        match self
+            .transport
+            .request(
+                "thread/fork",
+                payload,
+                Some(self.request_timeout),
+                Some(LogTarget::Path(raw_log_path.to_path_buf())),
+            )
+            .await
+        {
+            Ok(raw) => {
+                let parsed: ThreadForkResponse = serde_json::from_value(raw).map_err(|e| {
+                    CodexError::Protocol(format!("Invalid thread/fork response: {e}"))
+                })?;
+                Ok(Some(parsed))
+            }
+            Err(err) if is_thread_fork_unavailable(&err) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Best-effort live thread settings update (`thread/settings/update`, experimental).
     pub(crate) async fn thread_settings_update(
         &self,
@@ -1541,6 +1572,25 @@ fn derive_process_log_path(cfg: &CodexPoolConfig, key: &PoolKey, raw_log_hint: &
         "_process-{safe_provider}-{}-{suffix}.jsonl",
         &key.signature[..8.min(key.signature.len())]
     ))
+}
+
+fn is_thread_fork_unavailable(err: &CodexError) -> bool {
+    if err.is_method_not_found() {
+        return true;
+    }
+    match err {
+        CodexError::Rpc { message, .. } => {
+            let lower = message.to_ascii_lowercase();
+            lower.contains("method not found")
+                || lower.contains("unknown method")
+                || lower.contains("not implemented")
+                || lower.contains("not supported")
+                || lower.contains("unsupported")
+                || lower.contains("method unavailable")
+                || lower.contains("not available")
+        }
+        _ => false,
+    }
 }
 
 fn summarize_skill_description(raw: &str, max_chars: usize) -> String {
