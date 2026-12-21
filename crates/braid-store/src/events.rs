@@ -1,7 +1,7 @@
-use braid_protocol::{TaskEvent, TaskEventEnvelope, TurnId};
+use braid_protocol::{ContentBlock, Task, TaskEvent, TaskEventEnvelope, TaskStatus, TurnId};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
-use crate::{Database, Result, StoreError, json_column, search, turns};
+use crate::{Database, Result, StoreError, Turn, enum_text, json_column, search, tasks, turns};
 
 const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 
@@ -351,6 +351,144 @@ impl Events<'_> {
             .await
     }
 
+    /// Atomically creates a turn row, appends its `TurnStarted` event, indexes search
+    /// documents, and transitions the task to `Starting` (`unread = false`) in a single
+    /// SQLite write transaction.
+    pub async fn prepare_turn(
+        &self,
+        task_id: &str,
+        turn_id: &str,
+        content: Vec<ContentBlock>,
+        started_at: i64,
+    ) -> Result<(Turn, TaskEventEnvelope, Task)> {
+        let task_id = task_id.to_owned();
+        let turn_id = turn_id.to_owned();
+        self.0
+            .run(move |db| {
+                // Reserve the write lock before reading the cursor, even with another Store open.
+                let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let previous: Option<u64> = transaction
+                    .query_row(
+                        "SELECT last_event_seq FROM tasks WHERE id = ?1",
+                        [&task_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(previous) = previous else {
+                    return Err(StoreError::NotFound {
+                        entity: "task",
+                        id: task_id,
+                    });
+                };
+                let seq = previous
+                    .checked_add(1)
+                    .filter(|&seq| seq <= MAX_SEQUENCE)
+                    .ok_or_else(|| StoreError::SequenceExhausted(task_id.clone()))?;
+                let turn = turns::insert_turn(&transaction, &task_id, &turn_id, started_at)?;
+                let event = TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content,
+                };
+                let payload_json = serde_json::to_string(&event)?;
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO events (task_id, seq, ts, turn_id, type, payload)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    )?
+                    .execute(params![
+                        &task_id,
+                        seq,
+                        started_at,
+                        &turn_id,
+                        "turnStarted",
+                        payload_json
+                    ])?;
+                let envelope = TaskEventEnvelope {
+                    task_id: task_id.clone(),
+                    seq,
+                    ts: started_at,
+                    turn_id: Some(turn_id),
+                    event,
+                };
+                let activity = search::index_events(
+                    &transaction,
+                    &task_id,
+                    std::iter::once((envelope.seq, &envelope.event)),
+                )?;
+                let starting_status = enum_text(&TaskStatus::Starting)?;
+                let updated_task = transaction.query_row(
+                    "UPDATE tasks
+                     SET last_event_seq = ?2,
+                         last_activity = coalesce(?3, last_activity),
+                         status = ?4,
+                         unread = 0,
+                         updated_at = max(updated_at, ?5)
+                     WHERE id = ?1
+                     RETURNING *",
+                    params![&task_id, seq, activity, starting_status, started_at],
+                    tasks::task_from_row,
+                )?;
+                transaction.commit()?;
+                Ok((turn, envelope, updated_task))
+            })
+            .await
+    }
+
+    /// Returns `questionRequested` and `questionResolved` events strictly after the latest
+    /// `turnStarted` event above `min_seq` (or strictly after `min_seq` when none exists),
+    /// in ascending sequence order.
+    ///
+    /// Step 1 reads only `(seq, type)` and never touches `payload`, avoiding SQLite
+    /// overflow-page reads and JSON deserialization for large image/tool payloads.
+    pub async fn trailing_question_events_after_last_turn(
+        &self,
+        task_id: &str,
+        min_seq: u64,
+    ) -> Result<Vec<TaskEventEnvelope>> {
+        if min_seq >= MAX_SEQUENCE {
+            return Ok(Vec::new());
+        }
+        let task_id = task_id.to_owned();
+        self.0
+            .run(move |db| {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Deferred)?;
+                let last_turn_seq: Option<u64> = {
+                    let mut statement = tx.prepare_cached(
+                        "SELECT seq FROM events
+                         WHERE task_id = ?1 AND seq > ?2 AND type = 'turnStarted'
+                         ORDER BY seq DESC
+                         LIMIT 1",
+                    )?;
+                    statement
+                        .query_row(params![&task_id, min_seq], |row| row.get(0))
+                        .optional()?
+                };
+                let effective_after =
+                    last_turn_seq.map_or(min_seq, |turn_seq| turn_seq.max(min_seq));
+                let envelopes = {
+                    let mut statement = tx.prepare_cached(
+                        "SELECT task_id, seq, ts, turn_id, payload FROM events
+                         WHERE task_id = ?1 AND seq > ?2
+                           AND type IN ('questionRequested', 'questionResolved')
+                         ORDER BY seq ASC",
+                    )?;
+                    let rows = statement.query_map(params![&task_id, effective_after], |row| {
+                        Ok(TaskEventEnvelope {
+                            task_id: row.get("task_id")?,
+                            seq: row.get("seq")?,
+                            ts: row.get("ts")?,
+                            turn_id: row.get("turn_id")?,
+                            event: json_column(row, "payload")?,
+                        })
+                    })?;
+                    rows.collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                tx.commit()?;
+                Ok(envelopes)
+            })
+            .await
+    }
+
     /// Returns up to `limit` events strictly after the given sequence, in ascending order.
     pub async fn after(
         &self,
@@ -692,6 +830,402 @@ mod tests {
             0
         );
         assert!(store.turns().list_by_task("target").await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepare_turn_is_atomic_and_updates_turns_events_search_and_task() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        let mut initial_task = task("target", "project");
+        initial_task.status = TaskStatus::Idle;
+        initial_task.unread = true;
+        initial_task.updated_at = 100;
+        store.tasks().insert(&initial_task).await?;
+
+        let content_1 = vec![ContentBlock::Text {
+            text: "请帮我分析长会话发送卡顿根因".into(),
+        }];
+        let (turn_1, env_1, updated_1) = store
+            .events()
+            .prepare_turn("target", "turn-1", content_1.clone(), 500)
+            .await?;
+
+        assert_eq!(turn_1.id, "turn-1");
+        assert_eq!(turn_1.task_id, "target");
+        assert_eq!(turn_1.idx, 0);
+        assert_eq!(turn_1.started_at, 500);
+        assert!(turn_1.ended_at.is_none());
+
+        assert_eq!(env_1.task_id, "target");
+        assert_eq!(env_1.seq, 1);
+        assert_eq!(env_1.ts, 500);
+        assert_eq!(env_1.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(
+            env_1.event,
+            TaskEvent::TurnStarted {
+                turn_id: "turn-1".into(),
+                content: content_1,
+            }
+        );
+
+        assert_eq!(updated_1.status, TaskStatus::Starting);
+        assert!(!updated_1.unread);
+        assert_eq!(updated_1.last_event_seq, 1);
+        assert_eq!(updated_1.updated_at, 500);
+
+        let snapshot = store.tasks().get_with_activity("target").await?.unwrap();
+        assert_eq!(snapshot.task, updated_1);
+        assert_eq!(
+            snapshot.last_activity.as_deref(),
+            Some("请帮我分析长会话发送卡顿根因")
+        );
+        assert_eq!(
+            store.search("长会话发送卡顿", None, None).await?.len(),
+            1,
+            "prepare_turn must index prompt text into search_documents"
+        );
+
+        // Second prepared turn with image-only content preserves previous last_activity and increments idx/seq.
+        let (turn_2, env_2, updated_2) = store
+            .events()
+            .prepare_turn(
+                "target",
+                "turn-2",
+                vec![ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "AAAA".into(),
+                }],
+                600,
+            )
+            .await?;
+        assert_eq!(turn_2.idx, 1);
+        assert_eq!(env_2.seq, 2);
+        assert_eq!(updated_2.last_event_seq, 2);
+        assert_eq!(updated_2.status, TaskStatus::Starting);
+        assert!(!updated_2.unread);
+        assert_eq!(updated_2.updated_at, 600);
+        let snapshot_2 = store.tasks().get_with_activity("target").await?.unwrap();
+        assert_eq!(
+            snapshot_2.last_activity.as_deref(),
+            Some("请帮我分析长会话发送卡顿根因")
+        );
+
+        let turns = store.turns().list_by_task("target").await?;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].id, "turn-1");
+        assert_eq!(turns[1].id, "turn-2");
+        let events = store.events().after("target", 0, 10).await?;
+        assert_eq!(events, vec![env_1, env_2]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prepare_turn_rejects_missing_task_and_rolls_back_on_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        let mut initial_task = task("target", "project");
+        initial_task.status = TaskStatus::Idle;
+        initial_task.unread = true;
+        store.tasks().insert(&initial_task).await?;
+
+        // Missing task -> NotFound with zero dirty rows.
+        let missing = store
+            .events()
+            .prepare_turn(
+                "missing-task",
+                "turn-ghost",
+                vec![ContentBlock::Text {
+                    text: "ghost prompt".into(),
+                }],
+                500,
+            )
+            .await;
+        assert!(matches!(
+            missing,
+            Err(StoreError::NotFound { entity: "task", ref id }) if id == "missing-task"
+        ));
+        assert!(store.turns().list_by_task("missing-task").await?.is_empty());
+        assert!(
+            store
+                .events()
+                .after("missing-task", 0, 10)
+                .await?
+                .is_empty()
+        );
+        assert!(store.search("ghost prompt", None, None).await?.is_empty());
+
+        // First turn succeeds; duplicate turn_id must fail and leave task/events/search untouched.
+        store
+            .events()
+            .prepare_turn(
+                "target",
+                "turn-dup",
+                vec![ContentBlock::Text {
+                    text: "first valid prompt".into(),
+                }],
+                500,
+            )
+            .await?;
+        store
+            .tasks()
+            .update_runtime(
+                "target",
+                crate::TaskRuntimePatch {
+                    status: Some(TaskStatus::Idle),
+                    unread: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let task_before = store.tasks().get("target").await?.unwrap();
+        let events_before = store.events().after("target", 0, 10).await?;
+        let turns_before = store.turns().list_by_task("target").await?;
+
+        let dup = store
+            .events()
+            .prepare_turn(
+                "target",
+                "turn-dup",
+                vec![ContentBlock::Text {
+                    text: "rolled back prompt".into(),
+                }],
+                900,
+            )
+            .await;
+        assert!(dup.is_err(), "duplicate turn_id must fail atomically");
+        assert_eq!(store.tasks().get("target").await?, Some(task_before));
+        assert_eq!(store.events().after("target", 0, 10).await?, events_before);
+        assert_eq!(store.turns().list_by_task("target").await?, turns_before);
+        assert!(
+            store
+                .search("rolled back prompt", None, None)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trailing_question_events_after_last_turn_handles_boundaries_and_fallback() -> Result<()>
+    {
+        use braid_protocol::QuestionReplyMode;
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("target", "project")).await?;
+
+        // Turn 1 had a PromptReply question, then Turn 2 superseded it with no new questions.
+        store
+            .events()
+            .append(
+                "target",
+                vec![
+                    (
+                        Some("t1".into()),
+                        TaskEvent::TurnStarted {
+                            turn_id: "t1".into(),
+                            content: vec![ContentBlock::Text { text: "q1".into() }],
+                        },
+                        10,
+                    ),
+                    (
+                        Some("t1".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "old-q".into(),
+                            item_id: Some("call-old".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        11,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::TurnStarted {
+                            turn_id: "t2".into(),
+                            content: vec![ContentBlock::Text { text: "q2".into() }],
+                        },
+                        20,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::MessageDelta {
+                            item_id: "m2".into(),
+                            text: "done".into(),
+                        },
+                        21,
+                    ),
+                ],
+            )
+            .await?;
+
+        assert!(
+            store
+                .events()
+                .trailing_question_events_after_last_turn("target", 0)
+                .await?
+                .is_empty(),
+            "questions before the latest turnStarted must not be returned"
+        );
+
+        // Append questionRequested (PromptReply + BlockingRpc) and questionResolved after t2.
+        store
+            .events()
+            .append(
+                "target",
+                vec![
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-prompt".into(),
+                            item_id: Some("call-1".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        22,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-blocking".into(),
+                            item_id: Some("call-1".into()),
+                            title: None,
+                            mode: QuestionReplyMode::BlockingRpc,
+                            questions: vec![],
+                        },
+                        23,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionResolved {
+                            request_id: "q-blocking".into(),
+                            answers: vec![],
+                            dismissed: false,
+                        },
+                        24,
+                    ),
+                ],
+            )
+            .await?;
+
+        let trailing = store
+            .events()
+            .trailing_question_events_after_last_turn("target", 0)
+            .await?;
+        assert_eq!(
+            trailing.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![5, 6, 7]
+        );
+
+        // When min_seq > last turnStarted (seq 3), there is no turnStarted above min_seq ->
+        // falls back strictly to seq > min_seq.
+        let fallback = store
+            .events()
+            .trailing_question_events_after_last_turn("target", 5)
+            .await?;
+        assert_eq!(
+            fallback.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![6, 7],
+            "must exclude events at or before min_seq when falling back"
+        );
+
+        assert!(
+            store
+                .events()
+                .trailing_question_events_after_last_turn("target", MAX_SEQUENCE)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trailing_question_events_skips_large_base64_and_tool_payloads() -> Result<()> {
+        use braid_protocol::{ToolOutput, ToolStatus};
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir()?;
+        let store = Store::open_in(dir.path()).await?;
+        store.workspaces().insert(&workspace("project")).await?;
+        store.tasks().insert(&task("heavy", "project")).await?;
+
+        // Seed 12 turns with 1 MiB Base64 screenshots and 1,500 large tool outputs (~18 MiB).
+        let big_image = "A".repeat(1024 * 1024);
+        let big_tool_out = "x".repeat(4096);
+        let mut ts = 1_000_i64;
+        for turn_idx in 0..12_usize {
+            let turn_id = format!("turn-{turn_idx}");
+            let mut batch = Vec::with_capacity(130);
+            batch.push((
+                Some(turn_id.clone()),
+                TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content: vec![
+                        ContentBlock::Text {
+                            text: format!("Turn {turn_idx} screenshot"),
+                        },
+                        ContentBlock::Image {
+                            mime_type: "image/png".into(),
+                            data_base64: big_image.clone(),
+                        },
+                    ],
+                },
+                ts,
+            ));
+            ts += 1;
+            for tool_idx in 0..125_usize {
+                let item_id = format!("t{turn_idx}-tool-{tool_idx}");
+                batch.push((
+                    Some(turn_id.clone()),
+                    TaskEvent::ToolCallUpdated {
+                        item_id,
+                        status: ToolStatus::Completed,
+                        title: Some("run".into()),
+                        output: Some(ToolOutput::Text {
+                            text: big_tool_out.clone(),
+                        }),
+                        locations: None,
+                    },
+                    ts,
+                ));
+                ts += 1;
+            }
+            batch.push((
+                Some(turn_id.clone()),
+                TaskEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: 10,
+                },
+                ts,
+            ));
+            ts += 1;
+            store.events().append("heavy", batch).await?;
+        }
+
+        let last_seq = store.tasks().get("heavy").await?.unwrap().last_event_seq;
+        let min_seq = last_seq.saturating_sub(2000);
+
+        let started = Instant::now();
+        let trailing = store
+            .events()
+            .trailing_question_events_after_last_turn("heavy", min_seq)
+            .await?;
+        let elapsed = started.elapsed();
+        eprintln!(
+            "trailing_question_events_after_last_turn over {last_seq} heavy events took {elapsed:?}"
+        );
+        assert!(trailing.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "query took {elapsed:?}; must avoid deserializing large payloads"
+        );
         Ok(())
     }
 }

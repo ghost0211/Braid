@@ -15,7 +15,6 @@ use crate::support::map_store_error;
 /// Maximum trailing event window scanned when recovering unresolved `PromptReply`
 /// questionnaires after an application restart.
 const PERSISTED_SCAN_WINDOW: u64 = 2000;
-const PERSISTED_SCAN_PAGE_SIZE: u32 = 1000;
 
 struct PendingQuestionEntry {
     question: PendingQuestion,
@@ -194,67 +193,51 @@ pub(crate) async fn find_persisted_pending_prompt_questions(
     store: &Store,
     task: &Task,
 ) -> Result<Vec<(PendingQuestion, Option<TurnId>)>> {
-    let mut cursor = task.last_event_seq.saturating_sub(PERSISTED_SCAN_WINDOW);
+    let min_seq = task.last_event_seq.saturating_sub(PERSISTED_SCAN_WINDOW);
+    let events = store
+        .events()
+        .trailing_question_events_after_last_turn(&task.id, min_seq)
+        .await
+        .map_err(map_store_error)?;
     let mut active: HashMap<String, (PendingQuestion, Option<TurnId>)> = HashMap::new();
 
-    loop {
-        let page = store
-            .events()
-            .after(&task.id, cursor, PERSISTED_SCAN_PAGE_SIZE)
-            .await
-            .map_err(map_store_error)?;
-        if page.is_empty() {
-            break;
-        }
-        let page_len = page.len();
-        cursor = page.last().expect("non-empty page").seq;
-
-        for env in page {
-            match env.event {
-                TaskEvent::TurnStarted { .. } => {
-                    // A subsequent user turn implicitly answers or supersedes earlier PromptReply questionnaires.
-                    active.clear();
-                }
-                TaskEvent::QuestionRequested {
-                    request_id,
+    for env in events {
+        match env.event {
+            TaskEvent::QuestionRequested {
+                request_id,
+                item_id,
+                title,
+                mode: QuestionReplyMode::PromptReply,
+                questions,
+            } => {
+                let pending = PendingQuestion {
+                    task_id: task.id.clone(),
+                    task_title: task.title.clone(),
+                    provider: task.provider.clone(),
+                    request_id: request_id.clone(),
                     item_id,
                     title,
                     mode: QuestionReplyMode::PromptReply,
                     questions,
-                } => {
-                    let pending = PendingQuestion {
-                        task_id: task.id.clone(),
-                        task_title: task.title.clone(),
-                        provider: task.provider.clone(),
-                        request_id: request_id.clone(),
-                        item_id,
-                        title,
-                        mode: QuestionReplyMode::PromptReply,
-                        questions,
-                        requested_at: env.ts,
-                    };
-                    active.insert(request_id, (pending, env.turn_id));
-                }
-                TaskEvent::QuestionRequested {
-                    item_id: Some(blocking_item_id),
-                    mode: QuestionReplyMode::BlockingRpc,
-                    ..
-                } => {
-                    // A BlockingRpc elicitation for the same tool call supersedes any
-                    // earlier PromptReply fallback emitted from the tool_call update.
-                    active.retain(|_, (pending, _)| {
-                        pending.item_id.as_deref() != Some(blocking_item_id.as_str())
-                    });
-                }
-                TaskEvent::QuestionResolved { request_id, .. } => {
-                    active.remove(&request_id);
-                }
-                _ => {}
+                    requested_at: env.ts,
+                };
+                active.insert(request_id, (pending, env.turn_id));
             }
-        }
-
-        if (page_len as u32) < PERSISTED_SCAN_PAGE_SIZE {
-            break;
+            TaskEvent::QuestionRequested {
+                item_id: Some(blocking_item_id),
+                mode: QuestionReplyMode::BlockingRpc,
+                ..
+            } => {
+                // A BlockingRpc elicitation for the same tool call supersedes any
+                // earlier PromptReply fallback emitted from the tool_call update.
+                active.retain(|_, (pending, _)| {
+                    pending.item_id.as_deref() != Some(blocking_item_id.as_str())
+                });
+            }
+            TaskEvent::QuestionResolved { request_id, .. } => {
+                active.remove(&request_id);
+            }
+            _ => {}
         }
     }
 
@@ -752,6 +735,272 @@ mod tests {
         assert!(
             recovered.is_empty(),
             "PromptReply superseded by BlockingRpc with same item_id must not remain pending: {recovered:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn persisted_pending_prompt_questions_covers_turn_override_resolved_window_and_heavy_payloads()
+     {
+        use braid_protocol::{ContentBlock, StopReason, ToolOutput, ToolStatus};
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+        let ws = braid_protocol::Workspace {
+            id: "ws-q".into(),
+            name: "demo".into(),
+            path: dir.path().to_string_lossy().into_owned(),
+            ssh_host_id: None,
+            is_git: false,
+            default_provider: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+        };
+        store.workspaces().insert(&ws).await.unwrap();
+        let mut task = Task {
+            id: "task-q".into(),
+            workspace_id: ws.id,
+            title: "agy".into(),
+            provider: "agy".into(),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: braid_protocol::ApprovalPolicy::Ask,
+            status: braid_protocol::TaskStatus::Idle,
+            unread: false,
+            cwd: ws.path,
+            worktree: None,
+            provider_session_id: None,
+            diff_stats: braid_protocol::DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 1,
+            last_event_seq: 0,
+            parent: None,
+        };
+        store.tasks().insert(&task).await.unwrap();
+
+        // 1. Old unresolved PromptReply before a later TurnStarted is superseded.
+        let saved = store
+            .events()
+            .append(
+                &task.id,
+                vec![
+                    (
+                        Some("t1".into()),
+                        TaskEvent::TurnStarted {
+                            turn_id: "t1".into(),
+                            content: vec![ContentBlock::Text { text: "hi".into() }],
+                        },
+                        100,
+                    ),
+                    (
+                        Some("t1".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-old".into(),
+                            item_id: Some("item-old".into()),
+                            title: Some("Old".into()),
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: sample_questions(),
+                        },
+                        101,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::TurnStarted {
+                            turn_id: "t2".into(),
+                            content: vec![ContentBlock::Text {
+                                text: "answer".into(),
+                            }],
+                        },
+                        200,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        task.last_event_seq = saved.last().unwrap().seq;
+        assert!(
+            find_persisted_pending_prompt_questions(&store, &task)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // 2. Multiple PromptReply after last turnStarted: one resolved, one superseded by BlockingRpc,
+        //    two remain pending and are returned sorted oldest-first.
+        let saved = store
+            .events()
+            .append(
+                &task.id,
+                vec![
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-resolved".into(),
+                            item_id: Some("item-res".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        201,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionResolved {
+                            request_id: "q-resolved".into(),
+                            answers: vec![],
+                            dismissed: false,
+                        },
+                        202,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-superseded".into(),
+                            item_id: Some("item-shared".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        203,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-blocking".into(),
+                            item_id: Some("item-shared".into()),
+                            title: None,
+                            mode: QuestionReplyMode::BlockingRpc,
+                            questions: vec![],
+                        },
+                        204,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-keep-b".into(),
+                            item_id: Some("item-b".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        210,
+                    ),
+                    (
+                        Some("t2".into()),
+                        TaskEvent::QuestionRequested {
+                            request_id: "q-keep-a".into(),
+                            item_id: Some("item-a".into()),
+                            title: None,
+                            mode: QuestionReplyMode::PromptReply,
+                            questions: vec![],
+                        },
+                        205,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+        task.last_event_seq = saved.last().unwrap().seq;
+        let pending = find_persisted_pending_prompt_questions(&store, &task)
+            .await
+            .unwrap();
+        assert_eq!(
+            pending
+                .iter()
+                .map(|(q, _)| q.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["q-keep-a", "q-keep-b"]
+        );
+
+        // 3. Exceeding the 2000-event window without another TurnStarted pushes older questions
+        //    out of the trailing window, matching original PERSISTED_SCAN_WINDOW semantics.
+        let mut filler = Vec::with_capacity(2005);
+        for i in 0..2005_u64 {
+            filler.push((
+                Some("t2".into()),
+                TaskEvent::MessageDelta {
+                    item_id: "m".into(),
+                    text: format!("d{i}"),
+                },
+                300 + i as i64,
+            ));
+        }
+        let saved = store.events().append(&task.id, filler).await.unwrap();
+        task.last_event_seq = saved.last().unwrap().seq;
+        assert!(
+            find_persisted_pending_prompt_questions(&store, &task)
+                .await
+                .unwrap()
+                .is_empty(),
+            "questions older than PERSISTED_SCAN_WINDOW must not be recovered"
+        );
+
+        // 4. Heavy Base64 screenshot + large ToolCallUpdated payloads after a new turnStarted:
+        //    returns empty in sub-millisecond / low-millisecond time.
+        let big_image = "B".repeat(1024 * 1024);
+        let big_tool = "y".repeat(8192);
+        let mut heavy = Vec::with_capacity(260);
+        heavy.push((
+            Some("t-heavy".into()),
+            TaskEvent::TurnStarted {
+                turn_id: "t-heavy".into(),
+                content: vec![ContentBlock::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: big_image,
+                }],
+            },
+            5000,
+        ));
+        for i in 0..250_usize {
+            heavy.push((
+                Some("t-heavy".into()),
+                TaskEvent::ToolCallUpdated {
+                    item_id: format!("tool-{i}"),
+                    status: ToolStatus::Completed,
+                    title: None,
+                    output: Some(ToolOutput::Text {
+                        text: big_tool.clone(),
+                    }),
+                    locations: None,
+                },
+                5001 + i as i64,
+            ));
+        }
+        heavy.push((
+            Some("t-heavy".into()),
+            TaskEvent::TurnCompleted {
+                turn_id: "t-heavy".into(),
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 10,
+            },
+            6000,
+        ));
+        let saved = store.events().append(&task.id, heavy).await.unwrap();
+        task.last_event_seq = saved.last().unwrap().seq;
+
+        let started = Instant::now();
+        let recovered = find_persisted_pending_prompt_questions(&store, &task)
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("find_persisted_pending_prompt_questions heavy scan took {elapsed:?}");
+        assert!(recovered.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "heavy scan took {elapsed:?}; expected fast index-only scan"
         );
     }
 }
