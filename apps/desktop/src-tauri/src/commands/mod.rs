@@ -22,6 +22,7 @@ mod task;
 mod terminal;
 mod usage;
 mod voice;
+mod workflow;
 mod workspace;
 mod worktree;
 
@@ -155,5 +156,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         cli_resume::task_detach_for_cli,
         cli_resume::task_open_in_external_terminal,
         inventory::provider_inventory,
+        workflow::workflow_list,
+        workflow::workflow_create,
+        workflow::workflow_advance,
+        workflow::workflow_delete,
     ])
 }

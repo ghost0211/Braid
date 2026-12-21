@@ -1,0 +1,38 @@
+use std::sync::Arc;
+
+use braid_core::error::Result;
+use braid_protocol::{AdvanceWorkflowStageInput, CreateWorkflowRunInput, WorkflowRun};
+use tauri::State;
+
+use crate::state::AppState;
+
+#[tauri::command]
+pub(super) async fn workflow_list(state: State<'_, Arc<AppState>>) -> Result<Vec<WorkflowRun>> {
+    state.core().workflow_list().await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_create(
+    state: State<'_, Arc<AppState>>,
+    input: CreateWorkflowRunInput,
+) -> Result<WorkflowRun> {
+    let _route = state.lock_ssh_routing().await;
+    state.core().workflow_create(input).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_advance(
+    state: State<'_, Arc<AppState>>,
+    input: AdvanceWorkflowStageInput,
+) -> Result<WorkflowRun> {
+    let _route = state.lock_ssh_routing().await;
+    state.core().workflow_advance(input).await
+}
+
+#[tauri::command]
+pub(super) async fn workflow_delete(
+    state: State<'_, Arc<AppState>>,
+    workflow_id: String,
+) -> Result<()> {
+    state.core().workflow_delete(&workflow_id).await
+}

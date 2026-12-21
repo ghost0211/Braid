@@ -8,6 +8,7 @@ mod ipc;
 mod project_hooks;
 mod review;
 mod voice;
+mod workflow;
 
 pub use capabilities::*;
 pub use cli_resume::*;
@@ -17,3 +18,4 @@ pub use ipc::*;
 pub use project_hooks::*;
 pub use review::*;
 pub use voice::*;
+pub use workflow::*;

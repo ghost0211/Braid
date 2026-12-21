@@ -216,6 +216,14 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::McpServerItem,
         braid_protocol::CommandCategory,
         braid_protocol::ProviderInventory,
+        braid_protocol::WorkflowTemplateKind,
+        braid_protocol::WorkflowRunStatus,
+        braid_protocol::WorkflowStageStatus,
+        braid_protocol::WorkflowStageSpec,
+        braid_protocol::WorkflowStageState,
+        braid_protocol::WorkflowRun,
+        braid_protocol::CreateWorkflowRunInput,
+        braid_protocol::AdvanceWorkflowStageInput,
     );
 
     let mut index = String::from(GENERATED_HEADER);
