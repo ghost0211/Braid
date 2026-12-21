@@ -136,6 +136,8 @@ function railDisplayName(provider: ProviderInfo): string {
         return "Antigravity";
       case "codex":
         return "Codex";
+      case "claude":
+        return "Claude Code";
       case "opencode":
         return "OpenCode";
       case "pi":
@@ -371,11 +373,13 @@ export function ProviderCard({
     remote && !remote.isCustomAcp
       ? remote.kind === "agy"
         ? sshHost?.agyCommand
-        : remote.kind === "opencode"
-          ? sshHost?.opencodeCommand
-          : remote.kind === "pi"
-            ? sshHost?.piCommand
-            : sshHost?.codexCommand
+        : remote.kind === "claude"
+          ? sshHost?.claudeCommand
+          : remote.kind === "opencode"
+            ? sshHost?.opencodeCommand
+            : remote.kind === "pi"
+              ? sshHost?.piCommand
+              : sshHost?.codexCommand
       : null;
   const displayExecutable =
     config.executable ??

@@ -62,10 +62,10 @@ afterEach(() => {
 });
 
 describe("导入历史会话", () => {
-  it("从命令面板打开，支持 4 组来源筛选并清晰展示来源标签", async () => {
+  it("从命令面板打开，支持多来源筛选并清晰展示来源标签", async () => {
     const scan = vi.spyOn(api, "providerListExternalSessions");
     const dialog = await showDialog(true);
-    expect(dialog.getAllByRole("listitem")).toHaveLength(8);
+    expect(dialog.getAllByRole("listitem")).toHaveLength(10);
     expect(
       dialog.getAllByText("Antigravity 桌面版").length,
     ).toBeGreaterThanOrEqual(3);
@@ -73,6 +73,7 @@ describe("导入历史会话", () => {
       dialog.getAllByText("Antigravity CLI").length,
     ).toBeGreaterThanOrEqual(4);
     expect(dialog.getAllByText("Codex").length).toBeGreaterThanOrEqual(4);
+    expect(dialog.getAllByText("Claude Code").length).toBeGreaterThanOrEqual(3);
 
     // 切换到 Antigravity 桌面版：后端请求 providerId = "agy"，前端仅展示桌面版来源
     fireEvent.click(dialog.getByRole("button", { name: "Antigravity 桌面版" }));
@@ -103,7 +104,7 @@ describe("导入历史会话", () => {
 
     fireEvent.click(dialog.getByRole("button", { name: "全部" }));
     await waitFor(() =>
-      expect(dialog.getAllByRole("listitem")).toHaveLength(8),
+      expect(dialog.getAllByRole("listitem")).toHaveLength(10),
     );
     expect(scan).toHaveBeenLastCalledWith(null, undefined);
   });
@@ -347,5 +348,89 @@ describe("导入历史会话", () => {
     } finally {
       await api.providerConfigSet("kimi", config);
     }
+  });
+
+  it("WP-109: Claude Code 支持来源筛选、项目过滤、防重复导入与续聊闭环", async () => {
+    const scan = vi.spyOn(api, "providerListExternalSessions");
+    const dialog = await showDialog();
+
+    // 切换到 Claude Code 来源，展示跨项目（含中文空格路径）的 2 条 Claude 会话
+    fireEvent.click(dialog.getByRole("button", { name: "Claude Code" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(2),
+    );
+    expect(scan).toHaveBeenLastCalledWith("claude", undefined);
+    expect(
+      dialog.getByText("排查 Claude 流式限额事件与重连恢复"),
+    ).toBeDefined();
+    expect(dialog.getByText("验证中文目录历史导入与续聊")).toBeDefined();
+
+    // 勾选仅当前项目，过滤为当前工作区 ws-braid 下的 1 条 Claude 会话
+    fireEvent.click(dialog.getByRole("checkbox", { name: "仅当前项目" }));
+    await waitFor(() =>
+      expect(dialog.getAllByRole("listitem")).toHaveLength(1),
+    );
+    expect(scan).toHaveBeenLastCalledWith("claude", "ws-braid");
+    expect(dialog.queryByText("验证中文目录历史导入与续聊")).toBeNull();
+
+    // 执行导入并打开，校验落盘字段与历史事件回放
+    fireEvent.click(
+      dialog.getByRole("button", {
+        name: "导入 排查 Claude 流式限额事件与重连恢复",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const importedTaskId = useUiStore.getState().selectedTaskId;
+    expect(importedTaskId).toBeTruthy();
+    if (!importedTaskId) throw new Error("Imported Claude task was not opened");
+
+    const task = await api.taskGet(importedTaskId);
+    expect(task.provider).toBe("claude");
+    expect(task.providerSessionId).toBe("claude-history-1");
+    expect(task.status).toBe("disconnected");
+    expect(
+      (await api.taskEvents(importedTaskId, 0, 100)).some(
+        ({ event }) => event.type === "messageDone",
+      ),
+    ).toBe(true);
+
+    // 重复导入同一 Claude 会话返回原任务（防重复导入）
+    const duplicate = await api.taskImportExternalSession({
+      provider: "claude",
+      providerSessionId: "claude-history-1",
+      autoAddWorkspace: false,
+    });
+    expect(duplicate.id).toBe(importedTaskId);
+
+    // 重新打开弹窗：同一会话显示「已导入 · 打开」，点击直达原任务
+    useUiStore.setState({ selectedTaskId: null });
+    act(() => {
+      openImportSessions();
+    });
+    const reopenedDialog = await screen.findByRole("dialog", {
+      name: "导入历史会话",
+    });
+    const reopened = within(reopenedDialog);
+    await reopened.findByRole("list", { name: "历史会话" });
+    fireEvent.click(reopened.getByRole("button", { name: "Claude Code" }));
+    fireEvent.click(reopened.getByRole("checkbox", { name: "仅当前项目" }));
+    await waitFor(() =>
+      expect(
+        reopened.getByRole("button", { name: "已导入 · 打开" }),
+      ).toBeDefined(),
+    );
+    fireEvent.click(reopened.getByRole("button", { name: "已导入 · 打开" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(useUiStore.getState().selectedTaskId).toBe(importedTaskId);
+
+    // 导入后的 Claude 会话可正常续聊并支持源同步
+    const synced = await api.taskSyncExternal(importedTaskId);
+    expect(synced.id).toBe(importedTaskId);
+    const turnId = await api.taskPrompt(importedTaskId, [
+      { text: { text: "继续检查 rate_limit_event 缓存逻辑" } },
+    ]);
+    expect(turnId).toBeTruthy();
+    await api.taskCancel(importedTaskId);
   });
 });

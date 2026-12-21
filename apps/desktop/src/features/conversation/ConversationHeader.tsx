@@ -189,7 +189,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
 
   const canSyncSource = Boolean(
     task?.providerSessionId &&
-      ["agy", "codex", "opencode", "kimi"].includes(task.provider) &&
+      ["agy", "codex", "claude", "opencode", "kimi"].includes(task.provider) &&
       !workspace?.sshHostId,
   );
   const imported = transcript?.items.some(
