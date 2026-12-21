@@ -1,19 +1,28 @@
-import type { SkinSummary } from "@braid/protocol-ts";
+import type { SkinDetail, SkinSummary } from "@braid/protocol-ts";
 import { invoke } from "@tauri-apps/api/core";
 import {
   AlertTriangle,
   Code2,
+  Copy,
   Download,
   FileJson,
   FolderOpen,
   Image as ImageIcon,
+  Pencil,
+  Plus,
   RotateCcw,
   Sparkles,
   Trash2,
   Type as TypeIcon,
   Upload,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { reportError } from "../../app/actions";
 import {
   Button,
@@ -24,12 +33,15 @@ import {
   toast,
 } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
-import { isMockApi } from "../../lib/ipc";
+import { api, isMockApi } from "../../lib/ipc";
 import { useSkinsStore } from "../../stores/skins";
 import { isBuiltinSkinId } from "./presets";
+import { SkinDiscoverPanel } from "./SkinDiscoverPanel";
+import { SkinStudioDialog, type SkinStudioMode } from "./SkinStudioDialog";
 import "./skins.css";
 
 const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
+type SkinsViewTab = "installed" | "discover";
 
 function localizedSkinName(
   skin: SkinSummary,
@@ -51,7 +63,7 @@ function localizedSkinDescription(
   return skin.description ?? null;
 }
 
-/** Skin library & security controls rendered inside Settings -> Appearance. */
+/** Skin library, visual theme studio, and on-demand community skin store inside Settings -> Appearance. */
 export function SkinsSection() {
   const t = useT();
   const skins = useSkinsStore((state) => state.skins);
@@ -68,11 +80,17 @@ export function SkinsSection() {
   const deleteSkin = useSkinsStore((state) => state.deleteSkin);
   const openThemesDir = useSkinsStore((state) => state.openThemesDir);
 
+  const [viewTab, setViewTab] = useState<SkinsViewTab>("installed");
   const [jsonDialogOpen, setJsonDialogOpen] = useState(false);
   const [jsonDraft, setJsonDraft] = useState("");
   const [jsonError, setJsonError] = useState<string | null>(null);
   const [importingJson, setImportingJson] = useState(false);
   const [busySkinId, setBusySkinId] = useState<string | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioMode, setStudioMode] = useState<SkinStudioMode>("create");
+  const [studioBaseDetail, setStudioBaseDetail] = useState<SkinDetail | null>(
+    null,
+  );
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -80,6 +98,29 @@ export function SkinsSection() {
       void load().catch(() => undefined);
     }
   }, [load, ready]);
+
+  const handleOpenStudioCreate = () => {
+    setStudioMode("create");
+    setStudioBaseDetail(null);
+    setStudioOpen(true);
+  };
+
+  const handleOpenStudioFromSkin = async (
+    skin: SkinSummary,
+    mode: "edit" | "duplicate",
+  ) => {
+    try {
+      setBusySkinId(skin.id);
+      const detail = await api.skinGet(skin.id);
+      setStudioMode(mode);
+      setStudioBaseDetail(detail);
+      setStudioOpen(true);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusySkinId(null);
+    }
+  };
 
   const handleSelectSkin = async (skin: SkinSummary) => {
     try {
@@ -211,6 +252,31 @@ export function SkinsSection() {
     }
   };
 
+  const handleViewTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    current: SkinsViewTab,
+  ) => {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "Home" &&
+      event.key !== "End"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const next: SkinsViewTab =
+      event.key === "Home"
+        ? "installed"
+        : event.key === "End"
+          ? "discover"
+          : current === "installed"
+            ? "discover"
+            : "installed";
+    setViewTab(next);
+    document.getElementById(`skins-view-tab-${next}`)?.focus();
+  };
+
   return (
     <div data-setting="skins" className="settings-row settings-row--stacked">
       <div className="skins-section">
@@ -231,6 +297,10 @@ export function SkinsSection() {
               tabIndex={-1}
               onChange={(event) => void handleBrowserFileSelected(event)}
             />
+            <Button variant="primary" onClick={handleOpenStudioCreate}>
+              <Plus size={14} aria-hidden="true" />
+              {t("skins.studio.action.newSkin")}
+            </Button>
             <Button onClick={() => void handleImportFileClick()}>
               <Upload size={14} aria-hidden="true" />
               {t("skins.action.importFile")}
@@ -260,165 +330,254 @@ export function SkinsSection() {
           </div>
         </div>
 
-        {settings.safeMode && (
-          <div className="skins-safe-banner" role="status">
-            <span>{t("skins.safeModeBanner")}</span>
-          </div>
-        )}
-
-        {lockedPolarity && (
-          <div className="settings-row-desc" data-testid="skin-polarity-hint">
-            {t("skins.lockedPolarityHint", {
-              polarity:
-                lockedPolarity === "dark"
-                  ? t("skins.polarity.dark")
-                  : t("skins.polarity.light"),
-            })}
-          </div>
-        )}
-
-        <ul className="skins-grid" aria-label={t("skins.sectionTitle")}>
-          {skins.map((skin) => {
-            const active =
-              !settings.safeMode && settings.activeSkinId === skin.id;
-            const displayName = localizedSkinName(skin, t);
-            const description = localizedSkinDescription(skin, t);
-            const polarityLabel =
-              skin.polarity === "dual"
-                ? t("skins.badge.polarityDual")
-                : skin.polarity === "dark"
-                  ? t("skins.badge.polarityDark")
-                  : t("skins.badge.polarityLight");
-
-            return (
-              <li
-                key={skin.id}
-                className="skin-card"
-                data-skin-id={skin.id}
-                data-active={active || undefined}
-              >
-                <button
-                  type="button"
-                  className="skin-card-select"
-                  aria-pressed={active}
-                  disabled={busySkinId === skin.id}
-                  onClick={() => void handleSelectSkin(skin)}
-                >
-                  <div className="skin-swatches" aria-hidden="true">
-                    {skin.previewSwatches.slice(0, 5).map((color, pos) => (
-                      <span
-                        key={`${skin.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
-                        className="skin-swatch"
-                        style={{ backgroundColor: color }}
-                      />
-                    ))}
-                  </div>
-                  <div className="skin-card-head">
-                    <span className="skin-card-name">{displayName}</span>
-                    <span className="skin-card-version">v{skin.version}</span>
-                  </div>
-                  {description && (
-                    <p className="skin-card-desc">{description}</p>
-                  )}
-                  <div className="skin-card-badges">
-                    {active && (
-                      <span className="skin-badge skin-badge--active">
-                        {t("skins.badge.active")}
-                      </span>
-                    )}
-                    {skin.builtin && (
-                      <span className="skin-badge">
-                        {t("skins.badge.builtin")}
-                      </span>
-                    )}
-                    <span className="skin-badge">{polarityLabel}</span>
-                    {skin.hasBackground && (
-                      <span className="skin-badge">
-                        <ImageIcon size={11} aria-hidden="true" />
-                        {t("skins.badge.background")}
-                      </span>
-                    )}
-                    {skin.hasFonts && (
-                      <span className="skin-badge">
-                        <TypeIcon size={11} aria-hidden="true" />
-                        {t("skins.badge.fonts")}
-                      </span>
-                    )}
-                    {skin.hasIcons && (
-                      <span className="skin-badge">
-                        <Sparkles size={11} aria-hidden="true" />
-                        {t("skins.badge.icons")}
-                      </span>
-                    )}
-                    {skin.hasCustomCss && (
-                      <span className="skin-badge">
-                        <Code2 size={11} aria-hidden="true" />
-                        {t("skins.badge.customCss")}
-                      </span>
-                    )}
-                    {skin.contrastWarningCount > 0 && (
-                      <span
-                        className="skin-badge skin-badge--warn"
-                        data-testid={`skin-contrast-warn-${skin.id}`}
-                      >
-                        <AlertTriangle size={11} aria-hidden="true" />
-                        {t("skins.badge.contrastWarn", {
-                          count: skin.contrastWarningCount,
-                        })}
-                      </span>
-                    )}
-                  </div>
-                </button>
-
-                <div className="skin-card-footer">
-                  <span className="skin-card-author">
-                    {skin.author ?? skin.id}
-                  </span>
-                  <div className="skin-card-actions">
-                    <IconButton
-                      label={t("skins.action.exportAria", {
-                        name: displayName,
-                      })}
-                      onClick={() => void handleExportSkin(skin)}
-                    >
-                      <Download size={13} aria-hidden="true" />
-                    </IconButton>
-                    {!skin.builtin && (
-                      <IconButton
-                        label={t("skins.action.deleteAria", {
-                          name: displayName,
-                        })}
-                        disabled={busySkinId === skin.id}
-                        onClick={() => void handleDeleteSkin(skin)}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </IconButton>
-                    )}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-
-        <div className="settings-row" data-setting="allowSkinCustomCss">
-          <div className="settings-row-info">
-            <span className="settings-row-label">
-              {t("skins.customCss.label")}
-            </span>
-            <span className="settings-row-desc">
-              {t("skins.customCss.desc")}
-            </span>
-          </div>
-          <Switch
-            aria-label={t("skins.customCss.aria")}
-            checked={settings.allowCustomCss}
-            onCheckedChange={(checked) => {
-              void setAllowCustomCss(checked).catch(reportError);
-            }}
-          />
+        <div
+          className="ui-tabs-list skins-view-tabs"
+          role="tablist"
+          aria-label={t("skins.sectionTitle")}
+        >
+          <button
+            id="skins-view-tab-installed"
+            type="button"
+            role="tab"
+            className="ui-tabs-trigger"
+            aria-selected={viewTab === "installed"}
+            aria-controls="skins-view-panel-installed"
+            data-state={viewTab === "installed" ? "active" : "inactive"}
+            tabIndex={viewTab === "installed" ? 0 : -1}
+            onClick={() => setViewTab("installed")}
+            onKeyDown={(event) => handleViewTabKeyDown(event, "installed")}
+          >
+            {t("skins.store.tab.installed")}
+          </button>
+          <button
+            id="skins-view-tab-discover"
+            type="button"
+            role="tab"
+            className="ui-tabs-trigger"
+            aria-selected={viewTab === "discover"}
+            aria-controls="skins-view-panel-discover"
+            data-state={viewTab === "discover" ? "active" : "inactive"}
+            tabIndex={viewTab === "discover" ? 0 : -1}
+            onClick={() => setViewTab("discover")}
+            onKeyDown={(event) => handleViewTabKeyDown(event, "discover")}
+          >
+            {t("skins.store.tab.discover")}
+          </button>
         </div>
+
+        {viewTab === "installed" ? (
+          <div
+            id="skins-view-panel-installed"
+            role="tabpanel"
+            aria-labelledby="skins-view-tab-installed"
+            className="skins-tabpanel"
+          >
+            {settings.safeMode && (
+              <div className="skins-safe-banner" role="status">
+                <span>{t("skins.safeModeBanner")}</span>
+              </div>
+            )}
+
+            {lockedPolarity && (
+              <div
+                className="settings-row-desc"
+                data-testid="skin-polarity-hint"
+              >
+                {t("skins.lockedPolarityHint", {
+                  polarity:
+                    lockedPolarity === "dark"
+                      ? t("skins.polarity.dark")
+                      : t("skins.polarity.light"),
+                })}
+              </div>
+            )}
+
+            <ul className="skins-grid" aria-label={t("skins.sectionTitle")}>
+              {skins.map((skin) => {
+                const active =
+                  !settings.safeMode && settings.activeSkinId === skin.id;
+                const displayName = localizedSkinName(skin, t);
+                const description = localizedSkinDescription(skin, t);
+                const polarityLabel =
+                  skin.polarity === "dual"
+                    ? t("skins.badge.polarityDual")
+                    : skin.polarity === "dark"
+                      ? t("skins.badge.polarityDark")
+                      : t("skins.badge.polarityLight");
+
+                return (
+                  <li
+                    key={skin.id}
+                    className="skin-card"
+                    data-skin-id={skin.id}
+                    data-active={active || undefined}
+                  >
+                    <button
+                      type="button"
+                      className="skin-card-select"
+                      aria-pressed={active}
+                      disabled={busySkinId === skin.id}
+                      onClick={() => void handleSelectSkin(skin)}
+                    >
+                      <div className="skin-swatches" aria-hidden="true">
+                        {skin.previewSwatches.slice(0, 5).map((color, pos) => (
+                          <span
+                            key={`${skin.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
+                            className="skin-swatch"
+                            style={{ backgroundColor: color }}
+                          />
+                        ))}
+                      </div>
+                      <div className="skin-card-head">
+                        <span className="skin-card-name">{displayName}</span>
+                        <span className="skin-card-version">
+                          v{skin.version}
+                        </span>
+                      </div>
+                      {description && (
+                        <p className="skin-card-desc">{description}</p>
+                      )}
+                      <div className="skin-card-badges">
+                        {active && (
+                          <span className="skin-badge skin-badge--active">
+                            {t("skins.badge.active")}
+                          </span>
+                        )}
+                        {skin.builtin && (
+                          <span className="skin-badge">
+                            {t("skins.badge.builtin")}
+                          </span>
+                        )}
+                        <span className="skin-badge">{polarityLabel}</span>
+                        {skin.hasBackground && (
+                          <span className="skin-badge">
+                            <ImageIcon size={11} aria-hidden="true" />
+                            {t("skins.badge.background")}
+                          </span>
+                        )}
+                        {skin.hasFonts && (
+                          <span className="skin-badge">
+                            <TypeIcon size={11} aria-hidden="true" />
+                            {t("skins.badge.fonts")}
+                          </span>
+                        )}
+                        {skin.hasIcons && (
+                          <span className="skin-badge">
+                            <Sparkles size={11} aria-hidden="true" />
+                            {t("skins.badge.icons")}
+                          </span>
+                        )}
+                        {skin.hasCustomCss && (
+                          <span className="skin-badge">
+                            <Code2 size={11} aria-hidden="true" />
+                            {t("skins.badge.customCss")}
+                          </span>
+                        )}
+                        {skin.contrastWarningCount > 0 && (
+                          <span
+                            className="skin-badge skin-badge--warn"
+                            data-testid={`skin-contrast-warn-${skin.id}`}
+                          >
+                            <AlertTriangle size={11} aria-hidden="true" />
+                            {t("skins.badge.contrastWarn", {
+                              count: skin.contrastWarningCount,
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="skin-card-footer">
+                      <span className="skin-card-author">
+                        {skin.author ?? skin.id}
+                      </span>
+                      <div className="skin-card-actions">
+                        {!skin.builtin && (
+                          <IconButton
+                            label={t("skins.studio.action.editAria", {
+                              name: displayName,
+                            })}
+                            disabled={busySkinId === skin.id}
+                            onClick={() =>
+                              void handleOpenStudioFromSkin(skin, "edit")
+                            }
+                          >
+                            <Pencil size={13} aria-hidden="true" />
+                          </IconButton>
+                        )}
+                        <IconButton
+                          label={t("skins.studio.action.duplicateAria", {
+                            name: displayName,
+                          })}
+                          disabled={busySkinId === skin.id}
+                          onClick={() =>
+                            void handleOpenStudioFromSkin(skin, "duplicate")
+                          }
+                        >
+                          <Copy size={13} aria-hidden="true" />
+                        </IconButton>
+                        <IconButton
+                          label={t("skins.action.exportAria", {
+                            name: displayName,
+                          })}
+                          onClick={() => void handleExportSkin(skin)}
+                        >
+                          <Download size={13} aria-hidden="true" />
+                        </IconButton>
+                        {!skin.builtin && (
+                          <IconButton
+                            label={t("skins.action.deleteAria", {
+                              name: displayName,
+                            })}
+                            disabled={busySkinId === skin.id}
+                            onClick={() => void handleDeleteSkin(skin)}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </IconButton>
+                        )}
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+
+            <div className="settings-row" data-setting="allowSkinCustomCss">
+              <div className="settings-row-info">
+                <span className="settings-row-label">
+                  {t("skins.customCss.label")}
+                </span>
+                <span className="settings-row-desc">
+                  {t("skins.customCss.desc")}
+                </span>
+              </div>
+              <Switch
+                aria-label={t("skins.customCss.aria")}
+                checked={settings.allowCustomCss}
+                onCheckedChange={(checked) => {
+                  void setAllowCustomCss(checked).catch(reportError);
+                }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            id="skins-view-panel-discover"
+            role="tabpanel"
+            aria-labelledby="skins-view-tab-discover"
+            className="skins-tabpanel"
+          >
+            <SkinDiscoverPanel />
+          </div>
+        )}
       </div>
+
+      <SkinStudioDialog
+        open={studioOpen}
+        mode={studioMode}
+        baseDetail={studioBaseDetail}
+        onOpenChange={setStudioOpen}
+      />
 
       <Dialog.Root open={jsonDialogOpen} onOpenChange={setJsonDialogOpen}>
         <Dialog.Content size="md">

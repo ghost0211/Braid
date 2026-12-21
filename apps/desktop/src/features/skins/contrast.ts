@@ -1,5 +1,14 @@
 import type { SkinContrastWarning, SkinVariants } from "@braid/protocol-ts";
 
+export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export const MAX_FONT_BYTES = 10 * 1024 * 1024;
+export const MAX_SVG_CSS_BYTES = 512 * 1024;
+
+/** Checks whether `id` matches the skin identifier contract `^[a-z0-9][a-z0-9_-]{0,63}$`. */
+export function isValidSkinId(id: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id);
+}
+
 /** Complete semantic CSS token whitelist aligned 1:1 with `styles/tokens.css` and Rust `skins.rs`. */
 export const ALLOWED_CSS_TOKENS: ReadonlySet<string> = new Set([
   "--bg-app",
@@ -340,6 +349,117 @@ export function normalizeSafeAssetPath(raw: string): string | null {
   if (!joined.startsWith("assets/")) return null;
   if (!/\.(png|jpe?g|webp|avif|svg|woff2|ttf|otf)$/i.test(joined)) return null;
   return joined;
+}
+
+export type CustomCssIssueCode =
+  | "forbiddenImport"
+  | "forbiddenAtRule"
+  | "forbiddenExternalUrl"
+  | "forbiddenExpression"
+  | "forbiddenProtocol"
+  | "forbiddenStyleClose"
+  | "invalidAssetUrl"
+  | "missingAssetRef"
+  | "sizeExceeded";
+
+export interface CustomCssValidationIssue {
+  code: CustomCssIssueCode;
+  detail: string;
+}
+
+/**
+ * Inspects `custom.css` statically and returns structured security warnings for live editor feedback.
+ * Mirrors the exact red-line checks enforced by Rust `skins.rs` and `sanitizeAndRewriteCustomCss`.
+ */
+export function inspectCustomCssIssues(
+  css: string,
+  availableAssets?: ReadonlySet<string>,
+): CustomCssValidationIssue[] {
+  if (!css.trim()) return [];
+  const issues: CustomCssValidationIssue[] = [];
+  const seen = new Set<string>();
+  const push = (code: CustomCssIssueCode, detail: string) => {
+    const key = `${code}:${detail}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    issues.push({ code, detail });
+  };
+
+  if (new TextEncoder().encode(css).byteLength > MAX_SVG_CSS_BYTES) {
+    push("sizeExceeded", "512 KiB");
+  }
+  if (css.includes("\0")) {
+    push("forbiddenProtocol", "\\0");
+  }
+
+  const stripped = stripCssComments(css);
+  const unescaped = decodeCssEscapes(stripped);
+
+  for (const candidate of [stripped, unescaped]) {
+    const lower = candidate.toLowerCase();
+    if (lower.includes("@import")) {
+      push("forbiddenImport", "@import");
+    }
+    if (lower.includes("@charset")) {
+      push("forbiddenAtRule", "@charset");
+    }
+    if (lower.includes("@namespace")) {
+      push("forbiddenAtRule", "@namespace");
+    }
+    if (lower.includes("</style")) {
+      push("forbiddenStyleClose", "</style");
+    }
+    if (lower.includes("expression(")) {
+      push("forbiddenExpression", "expression(");
+    }
+    if (lower.includes("behavior:")) {
+      push("forbiddenExpression", "behavior:");
+    }
+    if (lower.includes("-moz-binding")) {
+      push("forbiddenExpression", "-moz-binding");
+    }
+    if (lower.includes("javascript:")) {
+      push("forbiddenProtocol", "javascript:");
+    }
+    if (lower.includes("vbscript:")) {
+      push("forbiddenProtocol", "vbscript:");
+    }
+    if (lower.includes("file://")) {
+      push("forbiddenProtocol", "file://");
+    }
+    if (lower.includes("data:")) {
+      push("forbiddenProtocol", "data:");
+    }
+    if (lower.includes("http://")) {
+      push("forbiddenExternalUrl", "http://");
+    }
+    if (lower.includes("https://")) {
+      push("forbiddenExternalUrl", "https://");
+    }
+  }
+
+  for (const match of stripped.matchAll(/url\(\s*([^)]*?)\s*\)/gi)) {
+    const rawArg = String(match[1] ?? "").trim();
+    const unquoted =
+      (rawArg.startsWith('"') && rawArg.endsWith('"')) ||
+      (rawArg.startsWith("'") && rawArg.endsWith("'"))
+        ? rawArg.slice(1, -1).trim()
+        : rawArg;
+    if (!/^asset:\/\//i.test(unquoted)) {
+      push("forbiddenExternalUrl", unquoted || "url()");
+      continue;
+    }
+    const rel = normalizeSafeAssetPath(unquoted.slice("asset://".length));
+    if (!rel) {
+      push("invalidAssetUrl", unquoted);
+      continue;
+    }
+    if (availableAssets && !availableAssets.has(rel)) {
+      push("missingAssetRef", rel);
+    }
+  }
+
+  return issues;
 }
 
 /**

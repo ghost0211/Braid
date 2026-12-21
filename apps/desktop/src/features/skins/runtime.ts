@@ -43,6 +43,7 @@ let activeAssets: LoadedSkinAssets | null = null;
 let activeSkinDetail: SkinDetail | null = null;
 let activeAllowCustomCss = false;
 let activeSafeMode = false;
+let previewForcedTheme: "dark" | "light" | null = null;
 let applySequence = 0;
 let styleRevision = 0;
 
@@ -239,7 +240,7 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   const hasDark = Boolean(detail.manifest.variants.dark);
   const hasLight = Boolean(detail.manifest.variants.light);
   let lockedPolarity: "dark" | "light" | null = null;
-  let effectiveTheme: "dark" | "light" = userTheme;
+  let effectiveTheme: "dark" | "light" = previewForcedTheme ?? userTheme;
 
   if (hasDark && !hasLight) {
     lockedPolarity = "dark";
@@ -378,6 +379,7 @@ export async function applySkinRuntime(
   options: { allowCustomCss: boolean; safeMode: boolean },
 ): Promise<AppliedSkinRuntimeState | null> {
   const seq = ++applySequence;
+  previewForcedTheme = null;
 
   // Built-in default or safe mode: drop all custom assets and restore pure default tokens.
   if (!detail || detail.summary.id === "default" || options.safeMode) {
@@ -459,6 +461,91 @@ export async function applySkinRuntime(
   return applied;
 }
 
+/**
+ * Applies an unsaved draft skin from Theme Studio to the current window as a live preview.
+ * Temporary Blob URLs are tracked in `activeAssets` and cleanly revoked on subsequent previews
+ * or when restoring the persisted skin via `applySkinRuntime`.
+ */
+export async function applySkinPreview(
+  detail: SkinDetail,
+  options: {
+    inlineAssets?: ReadonlyMap<string, SkinAssetData>;
+    fallbackSkinId?: string | null;
+    allowCustomCss: boolean;
+    forceTheme?: "dark" | "light" | null;
+  },
+): Promise<AppliedSkinRuntimeState | null> {
+  const seq = ++applySequence;
+  const referenced = collectReferencedAssetPaths(detail);
+  const blobUrls = new Set<string>();
+  const assetUrlByPath = new Map<string, string>();
+  const svgMarkupByPath = new Map<string, string>();
+
+  const toFetch: string[] = [];
+  for (const relPath of referenced) {
+    const inline = options.inlineAssets?.get(relPath);
+    if (inline) {
+      try {
+        const created = createAssetBlobUrl(inline);
+        blobUrls.add(created.url);
+        assetUrlByPath.set(relPath, created.url);
+        if (created.svgMarkup !== undefined) {
+          svgMarkupByPath.set(relPath, created.svgMarkup);
+        }
+      } catch {
+        /* Skip malformed preview asset cleanly. */
+      }
+    } else if (options.fallbackSkinId) {
+      toFetch.push(relPath);
+    }
+  }
+
+  if (toFetch.length > 0 && options.fallbackSkinId) {
+    const fallbackId = options.fallbackSkinId;
+    const loaded = await Promise.allSettled(
+      toFetch.map((relPath) => api.skinReadAsset(fallbackId, relPath)),
+    );
+    for (const result of loaded) {
+      if (result.status !== "fulfilled") continue;
+      try {
+        const created = createAssetBlobUrl(result.value);
+        blobUrls.add(created.url);
+        assetUrlByPath.set(result.value.relativePath, created.url);
+        if (created.svgMarkup !== undefined) {
+          svgMarkupByPath.set(result.value.relativePath, created.svgMarkup);
+        }
+      } catch {
+        /* Skip malformed persisted asset cleanly. */
+      }
+    }
+  }
+
+  if (seq !== applySequence) {
+    revokeBlobUrls(blobUrls);
+    return null;
+  }
+
+  const previousAssets = activeAssets;
+  activeAssets = {
+    cacheKey: `preview:${detail.summary.id}:${seq}`,
+    blobUrls,
+    assetUrlByPath,
+    svgMarkupByPath,
+  };
+  activeSkinDetail = detail;
+  activeAllowCustomCss = options.allowCustomCss;
+  activeSafeMode = false;
+  previewForcedTheme = options.forceTheme ?? null;
+
+  const applied = renderActiveSkinToDom();
+
+  if (previousAssets) {
+    revokeBlobUrls(previousAssets.blobUrls);
+  }
+
+  return applied;
+}
+
 /** Re-renders the currently active skin when Braid's dark/light/system preference changes. */
 export function reapplyActiveSkinForThemeChange(): AppliedSkinRuntimeState {
   return renderActiveSkinToDom();
@@ -472,6 +559,7 @@ export function teardownSkinRuntime() {
   activeSkinDetail = null;
   activeAllowCustomCss = false;
   activeSafeMode = false;
+  previewForcedTheme = null;
   if (typeof document !== "undefined") {
     document.getElementById(ACTIVE_SKIN_STYLE_ID)?.remove();
     const root = document.documentElement;

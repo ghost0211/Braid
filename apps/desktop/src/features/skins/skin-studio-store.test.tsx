@@ -1,0 +1,571 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ToastViewport, TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
+import { bindAppearance, useSettingsStore } from "../../stores/settings";
+import { bindSkins, useSkinsStore } from "../../stores/skins";
+import {
+  ACTIVE_SKIN_STYLE_ID,
+  ALL_SKIN_ICON_SLOTS,
+  getActiveSkinBlobCount,
+  inspectCustomCssIssues,
+  SkinsSection,
+} from "./index";
+
+const PNG_BYTES = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  ),
+  (c) => c.charCodeAt(0),
+);
+const WOFF2_BYTES = new TextEncoder().encode("wOF2\x00\x01\x00\x00testfont");
+const SVG_BYTES = new TextEncoder().encode(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" stroke="currentColor"/></svg>',
+);
+
+function assertAllIconButtonsAccessible(container: HTMLElement) {
+  const buttons = container.querySelectorAll<HTMLButtonElement>("button");
+  const missing: string[] = [];
+  for (const button of buttons) {
+    const visibleText = (button.textContent ?? "").trim();
+    const ariaLabel = button.getAttribute("aria-label")?.trim() ?? "";
+    const ariaLabelledBy = button.getAttribute("aria-labelledby")?.trim() ?? "";
+    if (!visibleText && !ariaLabel && !ariaLabelledBy) {
+      missing.push(button.outerHTML.slice(0, 140));
+    }
+  }
+  expect(missing).toEqual([]);
+}
+
+describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
+  let unbindAppearance: (() => void) | undefined;
+  let unbindSkins: (() => void) | undefined;
+  let blobCounter = 0;
+  let createObjectURLSpy: ReturnType<
+    typeof vi.fn<(obj: Blob | MediaSource) => string>
+  >;
+  let revokeObjectURLSpy: ReturnType<typeof vi.fn<(url: string) => void>>;
+
+  beforeEach(async () => {
+    localStorage.clear();
+    blobCounter = 0;
+    createObjectURLSpy = vi.fn<(obj: Blob | MediaSource) => string>(() => {
+      blobCounter += 1;
+      return `blob:braid-studio-test/${blobCounter}`;
+    });
+    revokeObjectURLSpy = vi.fn<(url: string) => void>();
+    const NativeURL = globalThis.URL;
+    class StubbedURL extends NativeURL {
+      static override createObjectURL(obj: Blob | MediaSource): string {
+        return createObjectURLSpy(obj);
+      }
+      static override revokeObjectURL(url: string): void {
+        revokeObjectURLSpy(url);
+      }
+    }
+    vi.stubGlobal("URL", StubbedURL);
+
+    await useSettingsStore.getState().save({
+      theme: "dark",
+      locale: "zh-CN",
+    });
+    useSkinsStore.getState().reset();
+    await api.skinSettingsSet({
+      activeSkinId: "default",
+      allowCustomCss: false,
+      registryUrls: [],
+      safeMode: false,
+    });
+    for (const skin of await api.skinList()) {
+      if (!skin.builtin) {
+        await api.skinDelete(skin.id);
+      }
+    }
+    // Reset mock registry sources back to built-in official only.
+    await api.skinRegistrySaveSources([
+      {
+        id: "official",
+        name: "Braid Official Community Registry",
+        url: "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json",
+        enabled: true,
+        builtin: true,
+      },
+    ]);
+
+    unbindAppearance = bindAppearance();
+    unbindSkins = bindSkins();
+    await useSkinsStore.getState().load();
+  });
+
+  afterEach(async () => {
+    unbindSkins?.();
+    unbindSkins = undefined;
+    unbindAppearance?.();
+    unbindAppearance = undefined;
+    useSkinsStore.getState().reset();
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  test("Theme Studio live previews color/background edits with WCAG warnings and losslessly restores original skin & revokes Blob URLs on Cancel", async () => {
+    // Activate Catppuccin before opening Theme Studio so we verify restoration to a non-default skin.
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("catppuccin");
+    });
+    expect(document.documentElement.dataset.skin).toBe("catppuccin");
+    expect(
+      document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+    ).toContain("--bg-app: #11111b;");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "新建皮肤" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // Switch to Colors & Surface tab and induce a low-contrast pair + custom background color.
+    fireEvent.click(within(dialog).getByRole("tab", { name: "配色与质感" }));
+    const bgAppInput = within(dialog).getByLabelText("--bg-app 颜色值");
+    const textPrimaryInput = within(dialog).getByLabelText(
+      "--text-primary 颜色值",
+    );
+
+    fireEvent.change(bgAppInput, { target: { value: "#121826" } });
+    fireEvent.change(textPrimaryInput, { target: { value: "#222a3a" } });
+
+    // Real-time WCAG contrast warnings immediately surface in both header pill and detail box.
+    const contrastWarnBox = await within(dialog).findByTestId(
+      "studio-contrast-warnings",
+    );
+    expect(contrastWarnBox.textContent).toContain("--text-primary");
+    expect(
+      within(dialog).getByTestId("studio-contrast-summary").textContent,
+    ).toContain("< 4.5:1");
+
+    // Live preview immediately updates active stylesheet on document!
+    await waitFor(() => {
+      expect(
+        document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+      ).toContain("--bg-app: #121826;");
+    });
+
+    // Upload a wallpaper in Background tab -> preview creates Blob URL & sets data-skin-bg-app.
+    fireEvent.click(within(dialog).getByRole("tab", { name: "背景图片" }));
+    const bgFileInput = within(dialog).getByTestId(
+      "bg-upload-input-app",
+    ) as HTMLInputElement;
+    const wallFile = new File([PNG_BYTES], "wallpaper.png", {
+      type: "image/png",
+    });
+    fireEvent.change(bgFileInput, { target: { files: [wallFile] } });
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.skinBgApp).toBe("true");
+      expect(getActiveSkinBlobCount()).toBeGreaterThanOrEqual(1);
+    });
+    const createdPreviewUrls = createObjectURLSpy.mock.results.map(
+      (r) => r.value as string,
+    );
+    expect(createdPreviewUrls.length).toBeGreaterThanOrEqual(1);
+
+    // Cancel Theme Studio -> original Catppuccin skin MUST be restored losslessly & preview Blob URLs revoked!
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.documentElement.dataset.skin).toBe("catppuccin");
+      expect(document.documentElement.dataset.skinBgApp).toBeUndefined();
+      expect(
+        document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+      ).toContain("--bg-app: #11111b;");
+      expect(getActiveSkinBlobCount()).toBe(0);
+    });
+    for (const url of createdPreviewUrls) {
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith(url);
+    }
+  });
+
+  test("Theme Studio supports fonts, all 19 icon slots, live CSS static alerts, save with preserveExistingAssets, export, and duplicate", async () => {
+    const promptSpy = vi
+      .spyOn(window, "prompt")
+      .mockReturnValue("/tmp/studio-zen.braid-skin");
+    const saveSpy = vi.spyOn(api, "skinSaveCustom");
+    const exportSpy = vi.spyOn(api, "skinExport");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "新建皮肤" }));
+    const dialog = await screen.findByRole("dialog");
+
+    // 1. Basic Info
+    fireEvent.change(within(dialog).getByLabelText("皮肤名称"), {
+      target: { value: "Studio Zen" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("皮肤 ID"), {
+      target: { value: "studio-zen" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("作者"), {
+      target: { value: "Studio Author" },
+    });
+
+    // 2. Background upload
+    fireEvent.click(within(dialog).getByRole("tab", { name: "背景图片" }));
+    fireEvent.change(within(dialog).getByTestId("bg-upload-input-app"), {
+      target: {
+        files: [new File([PNG_BYTES], "zen-bg.png", { type: "image/png" })],
+      },
+    });
+    await waitFor(() =>
+      expect(within(dialog).getByText("assets/bg/app.png")).toBeTruthy(),
+    );
+
+    // 3. Fonts upload (.woff2) -> live preview injects @font-face
+    fireEvent.click(within(dialog).getByRole("tab", { name: "字体" }));
+    fireEvent.change(within(dialog).getByTestId("font-upload-input-mono"), {
+      target: {
+        files: [
+          new File([WOFF2_BYTES], "MapleMono.woff2", { type: "font/woff2" }),
+        ],
+      },
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByText("MapleMono")).toBeTruthy();
+      expect(
+        document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+      ).toContain("@font-face");
+    });
+
+    // 4. Icon slots -> verify all 19 slots are exposed and upload SVG to navSettings
+    fireEvent.click(within(dialog).getByRole("tab", { name: "图标插槽" }));
+    for (const slot of ALL_SKIN_ICON_SLOTS) {
+      expect(
+        within(dialog).getByTestId(`icon-upload-input-${slot}`),
+      ).toBeTruthy();
+    }
+    fireEvent.change(
+      within(dialog).getByTestId("icon-upload-input-navSettings"),
+      {
+        target: {
+          files: [new File([SVG_BYTES], "gear.svg", { type: "image/svg+xml" })],
+        },
+      },
+    );
+    await waitFor(() =>
+      expect(
+        within(dialog).getByText("assets/icons/navSettings.svg"),
+      ).toBeTruthy(),
+    );
+
+    // 5. Advanced CSS -> static security alert on @import / external URL, clears when valid
+    fireEvent.click(within(dialog).getByRole("tab", { name: "高级 CSS" }));
+    const cssBox = within(dialog).getByLabelText("受控 custom.css（可选）");
+    fireEvent.change(cssBox, {
+      target: {
+        value: '@import url("https://evil.example/a.css");',
+      },
+    });
+    const alerts = await within(dialog).findByTestId("studio-css-alerts");
+    expect(alerts.textContent).toContain("@import");
+    expect(
+      (
+        within(dialog).getByRole("button", {
+          name: "保存并应用",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    // Replace with valid local asset:// CSS
+    fireEvent.change(cssBox, {
+      target: {
+        value:
+          '.shell-main { border-color: var(--accent); background-image: url("asset://assets/bg/app.png"); }',
+      },
+    });
+    expect(await within(dialog).findByTestId("studio-css-valid")).toBeTruthy();
+
+    // 6. Save & Apply -> persists via skinSaveCustom and applies immediately
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存并应用" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.documentElement.dataset.skin).toBe("studio-zen");
+    });
+    expect(saveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preserveExistingAssets: false,
+        manifest: expect.objectContaining({
+          id: "studio-zen",
+          name: "Studio Zen",
+        }),
+      }),
+    );
+
+    // 7. Re-open existing custom skin in Edit mode -> preserveExistingAssets=true + Export .braid-skin!
+    saveSpy.mockClear();
+    fireEvent.click(
+      screen.getByRole("button", { name: "编辑皮肤 Studio Zen" }),
+    );
+    const editDialog = await screen.findByRole("dialog");
+    fireEvent.change(within(editDialog).getByLabelText("简介"), {
+      target: { value: "Updated description" },
+    });
+    fireEvent.click(
+      within(editDialog).getByRole("button", { name: "导出 .braid-skin" }),
+    );
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ preserveExistingAssets: true }),
+      );
+      expect(exportSpy).toHaveBeenCalledWith(
+        "studio-zen",
+        "/tmp/studio-zen.braid-skin",
+      );
+    });
+    expect(promptSpy).toHaveBeenCalled();
+    fireEvent.click(within(editDialog).getByRole("button", { name: "取消" }));
+
+    // 8. Duplicate built-in Nord skin -> opens prefilled copy ID "nord-custom"
+    fireEvent.click(
+      screen.getByRole("button", { name: "复制并编辑皮肤 Nord" }),
+    );
+    const dupDialog = await screen.findByRole("dialog");
+    expect(
+      (within(dupDialog).getByLabelText("皮肤 ID") as HTMLInputElement).value,
+    ).toBe("nord-custom");
+    fireEvent.click(within(dupDialog).getByRole("button", { name: "取消" }));
+  });
+
+  test("Community Skin Store enforces zero background polling on Installed tab, supports filtering, SHA-256 install, one-click update, and custom HTTPS sources", async () => {
+    const fetchSpy = vi.spyOn(api, "skinRegistryFetch");
+    const installSpy = vi.spyOn(api, "skinRegistryInstall");
+    const saveSourcesSpy = vi.spyOn(api, "skinRegistrySaveSources");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    // Red line: ZERO network requests while on Installed tab!
+    expect(
+      screen.getByRole("tab", { name: "已安装" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Pre-install an older version (1.0.0) of cyber-glyphs so the store marks updateAvailable!
+    await act(async () => {
+      await useSkinsStore.getState().installFromJson(
+        JSON.stringify({
+          schemaVersion: 1,
+          id: "cyber-glyphs",
+          name: "Cyber Glyphs",
+          version: "1.0.0",
+          variants: {
+            dark: { "--bg-app": "#0b111c", "--text-primary": "#e6f1ff" },
+          },
+        }),
+      );
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Switch into Discover Skins tab -> triggers ONE on-demand fetch!
+    fireEvent.click(screen.getByRole("tab", { name: "发现皮肤" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    const discoverPanel = await screen.findByTestId("skin-discover-panel");
+    expect(within(discoverPanel).getByText("Midnight Sakura")).toBeTruthy();
+    expect(within(discoverPanel).getByText("Solar Paper")).toBeTruthy();
+    expect(within(discoverPanel).getByText("Cyber Glyphs")).toBeTruthy();
+    expect(
+      within(discoverPanel).getByTestId("remote-sha-midnight-sakura")
+        .textContent,
+    ).toContain("SHA-256");
+
+    // Cyber Glyphs shows one-click Update button (1.0.0 -> 2.0.0)!
+    const cyberCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="cyber-glyphs"]',
+    ) as HTMLElement;
+    expect(
+      within(cyberCard).getByRole("button", { name: "更新至 v2.0.0" }),
+    ).toBeTruthy();
+
+    // Tag filter: Light shows only Solar Paper & Cyber Glyphs (hides Midnight Sakura)
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "浅色" }),
+    );
+    expect(within(discoverPanel).queryByText("Midnight Sakura")).toBeNull();
+    expect(within(discoverPanel).getByText("Solar Paper")).toBeTruthy();
+
+    // Tag filter: Custom Fonts shows Solar Paper
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "自定义字体" }),
+    );
+    expect(within(discoverPanel).getByText("Solar Paper")).toBeTruthy();
+    expect(within(discoverPanel).queryByText("Cyber Glyphs")).toBeNull();
+
+    // Reset filter to All and search by keyword
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "全部" }),
+    );
+    fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
+      target: { value: "Sakura" },
+    });
+    expect(within(discoverPanel).getByText("Midnight Sakura")).toBeTruthy();
+    expect(within(discoverPanel).queryByText("Solar Paper")).toBeNull();
+
+    // Install Midnight Sakura from store
+    const sakuraCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="midnight-sakura"]',
+    ) as HTMLElement;
+    fireEvent.click(within(sakuraCard).getByRole("button", { name: "安装" }));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("official", "midnight-sakura");
+      expect(within(sakuraCard).getByText("已安装")).toBeTruthy();
+    });
+
+    // Clear search and one-click update Cyber Glyphs to v2.0.0
+    fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
+      target: { value: "" },
+    });
+    const refreshedCyberCard = discoverPanel.querySelector(
+      '[data-remote-skin-id="cyber-glyphs"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(refreshedCyberCard).getByRole("button", { name: "更新至 v2.0.0" }),
+    );
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("official", "cyber-glyphs");
+      expect(within(refreshedCyberCard).getByText("已安装")).toBeTruthy();
+    });
+
+    // Open Manage Sources dialog: reject http:// URL, add valid https:// source, save & refresh!
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "管理皮肤源" }),
+    );
+    const regDialog = await screen.findByRole("dialog", { name: "管理皮肤源" });
+    // Built-in official source cannot be deleted
+    expect(
+      within(regDialog).queryByRole("button", {
+        name: /删除皮肤源 Braid Official/,
+      }),
+    ).toBeNull();
+
+    fireEvent.change(within(regDialog).getByLabelText("源名称"), {
+      target: { value: "Team Skins" },
+    });
+    fireEvent.change(
+      within(regDialog).getByLabelText("registry.json 地址（仅限 https://）"),
+      { target: { value: "http://insecure.example/registry.json" } },
+    );
+    fireEvent.click(within(regDialog).getByRole("button", { name: "添加源" }));
+    expect(within(regDialog).getByRole("alert").textContent).toContain(
+      "https://",
+    );
+
+    fireEvent.change(
+      within(regDialog).getByLabelText("registry.json 地址（仅限 https://）"),
+      { target: { value: "https://skins.team.dev/registry.json" } },
+    );
+    fireEvent.click(within(regDialog).getByRole("button", { name: "添加源" }));
+    expect(
+      within(regDialog).getByText("https://skins.team.dev/registry.json"),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(regDialog).getByRole("button", { name: "保存皮肤源" }),
+    );
+    await waitFor(() => {
+      expect(saveSourcesSpy).toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        within(discoverPanel).getByText("Team Skins Featured"),
+      ).toBeTruthy();
+    });
+
+    // Explicit Refresh triggers another fetch & displays source-level errors gracefully
+    fetchSpy.mockResolvedValueOnce({
+      fetchedAt: Date.now(),
+      sources: await api.skinRegistryListSources(),
+      entries: [],
+      errors: [
+        {
+          sourceId: "broken-mirror",
+          sourceName: "Broken Mirror",
+          url: "https://broken.example/registry.json",
+          message: "Invalid registry JSON",
+        },
+      ],
+    });
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", { name: "刷新" }),
+    );
+    const errBanner = await within(discoverPanel).findByTestId(
+      "skin-store-source-errors",
+    );
+    expect(errBanner.textContent).toContain("Broken Mirror");
+  });
+
+  test("static CSS inspector detects all forbidden directives and Studio/Store meet English a11y checks", async () => {
+    const issues = inspectCustomCssIssues(
+      '@import "a.css"; .a { background: url("https://evil.com/x.png"); width: expression(1); } </style>',
+      new Set(["assets/bg/app.png"]),
+    );
+    const codes = issues.map((i) => i.code);
+    expect(codes).toContain("forbiddenImport");
+    expect(codes).toContain("forbiddenExternalUrl");
+    expect(codes).toContain("forbiddenExpression");
+    expect(codes).toContain("forbiddenStyleClose");
+
+    const missingRef = inspectCustomCssIssues(
+      '.a { background: url("asset://assets/bg/missing.png"); }',
+      new Set(["assets/bg/app.png"]),
+    );
+    expect(missingRef.map((i) => i.code)).toContain("missingAssetRef");
+
+    // Verify English locale renders cleanly and all icon buttons remain accessible.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+
+    const { container } = render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "New Skin" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Installed" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Discover Skins" })).toBeTruthy();
+    assertAllIconButtonsAccessible(container);
+
+    fireEvent.click(screen.getByRole("button", { name: "New Skin" }));
+    const studioDialog = await screen.findByRole("dialog");
+    assertAllIconButtonsAccessible(studioDialog);
+    fireEvent.click(
+      within(studioDialog).getByRole("button", { name: "Cancel" }),
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Discover Skins" }));
+    await screen.findByTestId("skin-discover-panel");
+    assertAllIconButtonsAccessible(container);
+  });
+});
