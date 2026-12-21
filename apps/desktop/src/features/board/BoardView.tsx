@@ -1,5 +1,6 @@
 import type { BoardViewMode, PendingApproval, Task } from "@braid/protocol-ts";
 import {
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
@@ -16,6 +17,7 @@ import {
   EmptyState,
   ProviderDot,
   StatusIcon,
+  WorkspaceHeader,
 } from "../../components/ui";
 import {
   formatDateTime,
@@ -256,7 +258,7 @@ function BoardRow({
   const t = useT();
   return (
     <tr>
-      <td>
+      <td className="board-col-status">
         <span className="board-row-status">
           <StatusIcon status={task.status} unread={task.unread} />
           {t(column.labelKey)}
@@ -450,49 +452,74 @@ export function BoardView() {
 
   return (
     <section className="board" aria-labelledby="board-title">
-      <header className="board-header">
-        <h1 id="board-title">{t("board.title")}</h1>
-        <select
-          aria-label={t("board.filterWorkspace")}
-          value={workspaceId}
-          onChange={(event) => setWorkspaceFilter(event.target.value)}
-        >
-          <option value="">{t("board.allWorkspaces")}</option>
-          {workspaces.map((workspace) => (
-            <option key={workspace.id} value={workspace.id}>
-              {workspace.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label={t("board.filterProvider")}
-          value={provider}
-          onChange={(event) => setProviderFilter(event.target.value)}
-        >
-          <option value="">{t("board.allProviders")}</option>
-          {providers.map((id) => (
-            <option key={id} value={id}>
-              {providerNames.get(id) ?? id}
-            </option>
-          ))}
-        </select>
-        <fieldset className="board-layout" aria-label={t("board.viewAria")}>
-          <Button
-            aria-pressed={layout === "columns"}
-            onClick={() => handleLayoutChange("columns")}
-          >
-            <Columns3 size={14} aria-hidden="true" />
-            {t("board.viewColumns")}
-          </Button>
-          <Button
-            aria-pressed={layout === "table"}
-            onClick={() => handleLayoutChange("table")}
-          >
-            <List size={14} aria-hidden="true" />
-            {t("board.viewTable")}
-          </Button>
-        </fieldset>
-      </header>
+      <WorkspaceHeader
+        className="board-header"
+        icon={<LayoutGrid size={16} aria-hidden="true" />}
+        title={t("board.title")}
+        titleId="board-title"
+        actions={
+          <>
+            <div className="board-filter-select-wrap">
+              <select
+                className="board-filter-select"
+                aria-label={t("board.filterWorkspace")}
+                value={workspaceId}
+                onChange={(event) => setWorkspaceFilter(event.target.value)}
+              >
+                <option value="">{t("board.allWorkspaces")}</option>
+                {workspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                size={13}
+                className="board-filter-select-chevron"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="board-filter-select-wrap">
+              <select
+                className="board-filter-select"
+                aria-label={t("board.filterProvider")}
+                value={provider}
+                onChange={(event) => setProviderFilter(event.target.value)}
+              >
+                <option value="">{t("board.allProviders")}</option>
+                {providers.map((id) => (
+                  <option key={id} value={id}>
+                    {providerNames.get(id) ?? id}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                size={13}
+                className="board-filter-select-chevron"
+                aria-hidden="true"
+              />
+            </div>
+            <fieldset className="board-layout" aria-label={t("board.viewAria")}>
+              <Button
+                variant="ghost"
+                aria-pressed={layout === "columns"}
+                onClick={() => handleLayoutChange("columns")}
+              >
+                <Columns3 size={13} aria-hidden="true" />
+                {t("board.viewColumns")}
+              </Button>
+              <Button
+                variant="ghost"
+                aria-pressed={layout === "table"}
+                onClick={() => handleLayoutChange("table")}
+              >
+                <List size={13} aria-hidden="true" />
+                {t("board.viewTable")}
+              </Button>
+            </fieldset>
+          </>
+        }
+      />
       {!ready ? (
         <p className="board-empty" role="status">
           {t("board.loading")}
@@ -608,7 +635,17 @@ export function BoardView() {
             <thead>
               <tr>
                 {tableHeaders.map((key) => (
-                  <th key={key} scope="col">
+                  <th
+                    key={key}
+                    scope="col"
+                    className={
+                      key === "board.table.status"
+                        ? "board-col-status"
+                        : key === "board.table.actions"
+                          ? "board-col-actions"
+                          : undefined
+                    }
+                  >
                     {t(key)}
                   </th>
                 ))}
