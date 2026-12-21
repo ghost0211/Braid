@@ -220,6 +220,13 @@ export const tauriApi: BraidApi = {
       comparisonId,
       deleteTasks: deleteTasks ?? null,
     }),
+  compareVerificationSummary: (comparisonId) =>
+    invoke("compare_verification_summary", { comparisonId }),
+  compareRunVerification: (comparisonId, candidateTaskIds) =>
+    invoke("compare_run_verification", {
+      comparisonId,
+      candidateTaskIds: candidateTaskIds ?? null,
+    }),
 
   onTaskEvent: (callback) => subscribe("braid://task-event", callback),
   onTaskUpdated: (callback) => subscribe("braid://task-updated", callback),

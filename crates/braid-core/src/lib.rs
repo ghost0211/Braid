@@ -3,6 +3,7 @@
 pub mod approval;
 pub mod cli_resume;
 pub mod compare;
+pub mod compare_verify;
 pub mod core;
 pub mod diff;
 pub mod error;

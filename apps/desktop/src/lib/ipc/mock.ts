@@ -1,6 +1,9 @@
 import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
+  CompareCandidateCheckStatus,
+  CompareCandidateMetrics,
+  CompareVerificationReport,
   Comparison,
   ComparisonId,
   ContentBlock,
@@ -982,6 +985,23 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   const comparisons = new Map<ComparisonId, Comparison>(
     seed.comparisons.map((item) => [item.id, structuredClone(item)]),
   );
+  interface MockCompareCheckCache {
+    checkStatus: CompareCandidateCheckStatus;
+    checkExitCode: number | null;
+    checkDurationMs: number | null;
+    checkCommand: string | null;
+    checkSummary: string | null;
+    checkLogTail: string | null;
+    testsPassed: number | null;
+    testsTotal: number | null;
+    lintWarnings: number | null;
+    skipReason: string | null;
+  }
+  const compareVerifications = new Map<
+    ComparisonId,
+    Map<TaskId, MockCompareCheckCache>
+  >();
+  const repairedCompareTasks = new Set<TaskId>();
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
   const taskUpdatedListeners = new Set<(payload: Task) => void>();
@@ -4340,6 +4360,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     taskPrompt: async (taskId, content) => {
       const task = requireTask(taskId);
+      repairedCompareTasks.add(taskId);
       return startPromptOnTask(task, content);
     },
 
@@ -5527,6 +5548,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       }
       const taskIds = cmp.entries.map((entry) => entry.taskId);
       comparisons.delete(comparisonId);
+      compareVerifications.delete(comparisonId);
       if (deleteTasks) {
         for (const taskId of taskIds) {
           if (tasks.has(taskId)) {
@@ -5534,6 +5556,271 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           }
         }
       }
+    },
+
+    compareVerificationSummary: async (
+      comparisonId: ComparisonId,
+    ): Promise<CompareVerificationReport> => {
+      const cmp = comparisons.get(comparisonId);
+      if (!cmp) {
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
+      }
+      const isScratch = isScratchWorkspaceId(cmp.workspaceId);
+      const ws = isScratch ? null : (workspaces.get(cmp.workspaceId) ?? null);
+      const isRemote = Boolean(ws?.sshHostId);
+      const checkCommand = !isScratch && ws && !isRemote ? "pnpm check" : null;
+      const unsupportedReason = isScratch
+        ? "纯文本对比没有关联本地项目目录，无法运行 braid.json 验收脚本。"
+        : isRemote
+          ? "SSH 远程工作区暂不支持本地执行 braid.json 验收脚本。"
+          : !ws
+            ? "所属工作区不存在。"
+            : null;
+      const cachedForCmp = compareVerifications.get(comparisonId);
+
+      const candidates: CompareCandidateMetrics[] = cmp.entries
+        .slice()
+        .sort((a, b) => a.position - b.position)
+        .map((entry) => {
+          const task = tasks.get(entry.taskId);
+          const events = eventsByTask.get(entry.taskId) ?? [];
+          let durationMs = 0;
+          let hasDuration = false;
+          let totalTokens = 0;
+          for (const env of events) {
+            if (env.event.type === "turnCompleted") {
+              hasDuration = true;
+              durationMs += env.event.durationMs;
+              if (env.event.usage) {
+                const input = Math.max(
+                  env.event.usage.input,
+                  env.event.usage.cached ?? 0,
+                );
+                totalTokens += input + env.event.usage.output;
+              }
+            }
+          }
+          const cached = cachedForCmp?.get(entry.taskId);
+          const isActive =
+            task &&
+            (task.status === "starting" ||
+              task.status === "running" ||
+              task.status === "awaitingApproval");
+
+          let checkStatus: CompareCandidateCheckStatus = "notRun";
+          let skipReason: string | null = null;
+          if (cached) {
+            checkStatus = cached.checkStatus;
+            skipReason = cached.skipReason;
+          } else if (unsupportedReason) {
+            checkStatus = "unsupported";
+            skipReason = unsupportedReason;
+          } else if (!task) {
+            checkStatus = "skipped";
+            skipReason = "关联任务已不存在。";
+          } else if (task.archived) {
+            checkStatus = "skipped";
+            skipReason = "该候选会话已归档，已跳过验收。";
+          } else if (isActive) {
+            checkStatus = "skipped";
+            skipReason = "该候选仍在运行中，请等待本轮结束后再验收。";
+          } else if (task.provider.startsWith("ssh:")) {
+            checkStatus = "unsupported";
+            skipReason = "SSH 远程候选暂不支持本地执行 braid.json 验收脚本。";
+          }
+
+          return {
+            taskId: entry.taskId,
+            provider: task?.provider ?? "unknown",
+            model: task?.model ?? null,
+            label: entry.label,
+            position: entry.position,
+            taskStatus: task?.status ?? "disconnected",
+            durationMs: hasDuration ? durationMs : null,
+            filesChanged: task?.diffStats.files ?? 0,
+            additions: task?.diffStats.additions ?? 0,
+            deletions: task?.diffStats.deletions ?? 0,
+            totalTokens,
+            checkStatus,
+            checkExitCode: cached?.checkExitCode ?? null,
+            checkDurationMs: cached?.checkDurationMs ?? null,
+            checkCommand: cached?.checkCommand ?? checkCommand,
+            checkSummary: cached?.checkSummary ?? null,
+            checkLogTail: cached?.checkLogTail ?? null,
+            testsPassed: cached?.testsPassed ?? null,
+            testsTotal: cached?.testsTotal ?? null,
+            lintWarnings: cached?.lintWarnings ?? null,
+            skipReason,
+          };
+        });
+
+      return {
+        comparisonId: cmp.id,
+        workspaceId: cmp.workspaceId,
+        checkCommand,
+        generatedAt: Date.now(),
+        candidates,
+      };
+    },
+
+    compareRunVerification: async (
+      comparisonId: ComparisonId,
+      candidateTaskIds?: TaskId[] | null,
+    ): Promise<CompareVerificationReport> => {
+      const cmp = comparisons.get(comparisonId);
+      if (!cmp) {
+        throw makeError("not_found", `Comparison '${comparisonId}' not found`);
+      }
+      const requested =
+        candidateTaskIds && candidateTaskIds.length > 0
+          ? new Set(candidateTaskIds)
+          : null;
+      if (requested) {
+        for (const id of requested) {
+          if (!cmp.entries.some((entry) => entry.taskId === id)) {
+            throw makeError(
+              "not_found",
+              `Candidate task '${id}' does not belong to comparison '${comparisonId}'`,
+            );
+          }
+        }
+      }
+
+      const isScratch = isScratchWorkspaceId(cmp.workspaceId);
+      const ws = isScratch ? null : (workspaces.get(cmp.workspaceId) ?? null);
+      const isRemote = Boolean(ws?.sshHostId);
+      const checkCommand = !isScratch && ws && !isRemote ? "pnpm check" : null;
+      const unsupportedReason = isScratch
+        ? "纯文本对比没有关联本地项目目录，无法运行 braid.json 验收脚本。"
+        : isRemote
+          ? "SSH 远程工作区暂不支持本地执行 braid.json 验收脚本。"
+          : !ws
+            ? "所属工作区不存在。"
+            : null;
+
+      let cacheMap = compareVerifications.get(comparisonId);
+      if (!cacheMap) {
+        cacheMap = new Map();
+        compareVerifications.set(comparisonId, cacheMap);
+      }
+
+      for (const entry of cmp.entries) {
+        if (requested && !requested.has(entry.taskId)) continue;
+        const task = tasks.get(entry.taskId);
+        if (unsupportedReason) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "unsupported",
+            checkExitCode: null,
+            checkDurationMs: null,
+            checkCommand: null,
+            checkSummary: null,
+            checkLogTail: null,
+            testsPassed: null,
+            testsTotal: null,
+            lintWarnings: null,
+            skipReason: unsupportedReason,
+          });
+          continue;
+        }
+        if (!task) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "skipped",
+            checkExitCode: null,
+            checkDurationMs: null,
+            checkCommand,
+            checkSummary: null,
+            checkLogTail: null,
+            testsPassed: null,
+            testsTotal: null,
+            lintWarnings: null,
+            skipReason: "关联任务已不存在。",
+          });
+          continue;
+        }
+        if (task.archived) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "skipped",
+            checkExitCode: null,
+            checkDurationMs: null,
+            checkCommand,
+            checkSummary: null,
+            checkLogTail: null,
+            testsPassed: null,
+            testsTotal: null,
+            lintWarnings: null,
+            skipReason: "该候选会话已归档，已跳过验收。",
+          });
+          continue;
+        }
+        if (
+          task.status === "starting" ||
+          task.status === "running" ||
+          task.status === "awaitingApproval"
+        ) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "skipped",
+            checkExitCode: null,
+            checkDurationMs: null,
+            checkCommand,
+            checkSummary: null,
+            checkLogTail: null,
+            testsPassed: null,
+            testsTotal: null,
+            lintWarnings: null,
+            skipReason: "该候选仍在运行中，请等待本轮结束后再验收。",
+          });
+          continue;
+        }
+        if (task.provider.startsWith("ssh:")) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "unsupported",
+            checkExitCode: null,
+            checkDurationMs: null,
+            checkCommand: null,
+            checkSummary: null,
+            checkLogTail: null,
+            testsPassed: null,
+            testsTotal: null,
+            lintWarnings: null,
+            skipReason: "SSH 远程候选暂不支持本地执行 braid.json 验收脚本。",
+          });
+          continue;
+        }
+
+        const shouldFail =
+          task.id === "task-cmp-agy" && !repairedCompareTasks.has(task.id);
+        if (shouldFail) {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "failed",
+            checkExitCode: 1,
+            checkDurationMs: 1420,
+            checkCommand,
+            checkSummary: "3/4 tests passed · 1 warning",
+            checkLogTail:
+              'FAIL tests/otp-verify.spec.ts\n  × rejects expired OTP code after 30s window\n    Expected: "expired_otp"\n    Received: "invalid_otp"\n\nTests  1 failed | 3 passed (4)\nFound 1 warning.',
+            testsPassed: 3,
+            testsTotal: 4,
+            lintWarnings: 1,
+            skipReason: null,
+          });
+        } else {
+          cacheMap.set(entry.taskId, {
+            checkStatus: "passed",
+            checkExitCode: 0,
+            checkDurationMs: 940 + entry.position * 110,
+            checkCommand,
+            checkSummary: "5/5 tests passed",
+            checkLogTail:
+              "PASS tests/otp-verify.spec.ts (5 passed)\nChecked 12 files in 48ms. No fixes applied.",
+            testsPassed: 5,
+            testsTotal: 5,
+            lintWarnings: 0,
+            skipReason: null,
+          });
+        }
+      }
+
+      return mockApi.compareVerificationSummary(comparisonId);
     },
 
     onTaskEvent: (callback): Unsubscribe => {

@@ -1,3 +1,7 @@
+import type {
+  CompareCandidateMetrics,
+  CompareVerificationReport,
+} from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -15,6 +19,7 @@ import { useDraftsStore } from "../../stores/drafts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import { sortCompareCandidates } from "./compare-verify-utils";
 
 function stubDomApis() {
   Object.defineProperty(window, "innerWidth", {
@@ -351,4 +356,422 @@ test("CompareColumn supports keyboard navigation for tabs and diff file listbox 
   fireEvent.keyDown(diffTab, { key: "Home" });
   expect(chatTab.getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(chatTab);
+}, 20_000);
+
+test("sortCompareCandidates orders candidates accurately across all 4 dimensions", () => {
+  const candidates: CompareCandidateMetrics[] = [
+    {
+      taskId: "t-a",
+      provider: "agy",
+      model: "gemini-4-neon",
+      label: "Agy",
+      position: 0,
+      taskStatus: "idle",
+      durationMs: 3200,
+      filesChanged: 4,
+      additions: 90,
+      deletions: 30,
+      totalTokens: 15_000,
+      checkStatus: "failed",
+      checkExitCode: 1,
+      checkDurationMs: 1200,
+      checkCommand: "pnpm check",
+      checkSummary: "2/4 tests passed",
+      checkLogTail: "FAIL",
+      testsPassed: 2,
+      testsTotal: 4,
+      lintWarnings: 3,
+      skipReason: null,
+    },
+    {
+      taskId: "t-b",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      label: "Codex",
+      position: 1,
+      taskStatus: "idle",
+      durationMs: 14_000,
+      filesChanged: 1,
+      additions: 12,
+      deletions: 4,
+      totalTokens: 32_000,
+      checkStatus: "passed",
+      checkExitCode: 0,
+      checkDurationMs: 900,
+      checkCommand: "pnpm check",
+      checkSummary: "5/5 tests passed",
+      checkLogTail: "PASS",
+      testsPassed: 5,
+      testsTotal: 5,
+      lintWarnings: 0,
+      skipReason: null,
+    },
+    {
+      taskId: "t-c",
+      provider: "claude",
+      model: "claude-sonnet-4",
+      label: "Claude",
+      position: 2,
+      taskStatus: "idle",
+      durationMs: 7500,
+      filesChanged: 2,
+      additions: 30,
+      deletions: 10,
+      totalTokens: 8200,
+      checkStatus: "passed",
+      checkExitCode: 0,
+      checkDurationMs: 1000,
+      checkCommand: "pnpm check",
+      checkSummary: "5/5 tests passed · 1 warning",
+      checkLogTail: "PASS",
+      testsPassed: 5,
+      testsTotal: 5,
+      lintWarnings: 1,
+      skipReason: null,
+    },
+  ];
+
+  expect(
+    sortCompareCandidates(candidates, "checkFirst").map((c) => c.taskId),
+  ).toEqual(["t-b", "t-c", "t-a"]);
+  expect(
+    sortCompareCandidates(candidates, "leastChanges").map((c) => c.taskId),
+  ).toEqual(["t-b", "t-c", "t-a"]);
+  expect(
+    sortCompareCandidates(candidates, "fastest").map((c) => c.taskId),
+  ).toEqual(["t-a", "t-c", "t-b"]);
+  expect(
+    sortCompareCandidates(candidates, "fewestTokens").map((c) => c.taskId),
+  ).toEqual(["t-c", "t-a", "t-b"]);
+});
+
+test("runs unified verification, renders metrics & expandable failure log, and sorts across all 4 modes", async () => {
+  const initialReport: CompareVerificationReport = {
+    comparisonId: "cmp-demo-otp",
+    workspaceId: "ws-braid",
+    checkCommand: "pnpm check",
+    generatedAt: Date.now(),
+    candidates: [
+      {
+        taskId: "task-cmp-agy",
+        provider: "agy",
+        model: "gemini-4-neon",
+        label: "Antigravity (agy)",
+        position: 0,
+        taskStatus: "idle",
+        durationMs: 3200,
+        filesChanged: 3,
+        additions: 80,
+        deletions: 20,
+        totalTokens: 9000,
+        checkStatus: "notRun",
+        checkCommand: "pnpm check",
+      },
+      {
+        taskId: "task-cmp-codex",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        label: "Codex",
+        position: 1,
+        taskStatus: "idle",
+        durationMs: 12_400,
+        filesChanged: 1,
+        additions: 12,
+        deletions: 3,
+        totalTokens: 28_000,
+        checkStatus: "notRun",
+        checkCommand: "pnpm check",
+      },
+    ],
+  };
+
+  const verifiedReport: CompareVerificationReport = {
+    ...initialReport,
+    candidates: [
+      {
+        ...initialReport.candidates[0],
+        checkStatus: "failed",
+        checkExitCode: 1,
+        checkDurationMs: 1420,
+        checkSummary: "3/4 tests passed · 1 warning",
+        checkLogTail:
+          "FAIL tests/otp-verify.spec.ts\n  × rejects expired OTP code after 30s window",
+        testsPassed: 3,
+        testsTotal: 4,
+        lintWarnings: 1,
+      },
+      {
+        ...initialReport.candidates[1],
+        checkStatus: "passed",
+        checkExitCode: 0,
+        checkDurationMs: 920,
+        checkSummary: "5/5 tests passed",
+        checkLogTail: "PASS tests/otp-verify.spec.ts (5 passed)",
+        testsPassed: 5,
+        testsTotal: 5,
+        lintWarnings: 0,
+      },
+    ],
+  };
+
+  vi.spyOn(api, "compareVerificationSummary").mockResolvedValue(initialReport);
+  const runSpy = vi
+    .spyOn(api, "compareRunVerification")
+    .mockResolvedValue(verifiedReport);
+
+  useUiStore.getState().openCompare("cmp-demo-otp");
+  render(<App />);
+
+  const matrix = await screen.findByRole("region", { name: "验收对比矩阵" });
+  expect(await within(matrix).findByText("pnpm check")).toBeTruthy();
+
+  // Trigger unified verification.
+  fireEvent.click(within(matrix).getByRole("button", { name: "统一运行验收" }));
+  await waitFor(() => {
+    expect(runSpy).toHaveBeenCalledWith("cmp-demo-otp", null);
+  });
+
+  // Matrix reflects pass/fail statuses, test ratios, lint warnings, duration, and tokens.
+  expect(await within(matrix).findByText("3/4 通过")).toBeTruthy();
+  expect(within(matrix).getByText("5/5 通过")).toBeTruthy();
+  expect(within(matrix).getByText("1 告警")).toBeTruthy();
+  expect(within(matrix).getByText("0 告警")).toBeTruthy();
+  expect(within(matrix).getByText("3.2s")).toBeTruthy();
+  expect(within(matrix).getByText("12s")).toBeTruthy();
+  expect(within(matrix).getByText("9.0k")).toBeTruthy();
+  expect(within(matrix).getByText("28.0k")).toBeTruthy();
+
+  const rowOrder = () =>
+    Array.from(
+      matrix.querySelectorAll<HTMLElement>("tr.compare-verify-row"),
+    ).map((row) => row.dataset.taskId);
+
+  // Default checkFirst -> Codex (passed) before Agy (failed).
+  expect(rowOrder()).toEqual(["task-cmp-codex", "task-cmp-agy"]);
+
+  // Least changes -> Codex (15 lines) before Agy (100 lines).
+  fireEvent.click(within(matrix).getByRole("button", { name: "改动最少" }));
+  expect(rowOrder()).toEqual(["task-cmp-codex", "task-cmp-agy"]);
+
+  // Fastest -> Agy (3.2s) before Codex (12s).
+  fireEvent.click(within(matrix).getByRole("button", { name: "耗时最短" }));
+  expect(rowOrder()).toEqual(["task-cmp-agy", "task-cmp-codex"]);
+
+  // Fewest tokens -> Agy (9.0k) before Codex (28.0k).
+  fireEvent.click(within(matrix).getByRole("button", { name: "Token 最省" }));
+  expect(rowOrder()).toEqual(["task-cmp-agy", "task-cmp-codex"]);
+
+  // Back to checkFirst -> Codex first again.
+  fireEvent.click(within(matrix).getByRole("button", { name: "验收优先" }));
+  expect(rowOrder()).toEqual(["task-cmp-codex", "task-cmp-agy"]);
+
+  // Expand failed log tail inline.
+  fireEvent.click(
+    within(matrix).getByRole("button", {
+      name: "查看或收起 Antigravity (agy) 验收日志",
+    }),
+  );
+  expect(
+    await within(matrix).findByText(
+      /rejects expired OTP code after 30s window/,
+    ),
+  ).toBeTruthy();
+
+  // "仅重测失败项" targets ONLY failed candidate task IDs.
+  fireEvent.click(within(matrix).getByRole("button", { name: "仅重测失败项" }));
+  await waitFor(() => {
+    expect(runSpy).toHaveBeenLastCalledWith("cmp-demo-otp", ["task-cmp-agy"]);
+  });
+}, 20_000);
+
+test("blind review hides all candidate Provider/Model/Branch identities in matrix and columns until revealed or adopted", async () => {
+  useUiStore.getState().openCompare("cmp-demo-otp");
+  render(<App />);
+
+  const matrix = await screen.findByRole("region", { name: "验收对比矩阵" });
+  expect(await within(matrix).findByText("Antigravity (agy)")).toBeTruthy();
+  expect(within(matrix).getByText("Codex")).toBeTruthy();
+  expect(
+    await screen.findByRole("region", { name: "候选方案 Antigravity (agy)" }),
+  ).toBeTruthy();
+
+  // Enable blind review mode.
+  fireEvent.click(screen.getByRole("button", { name: "切换盲评模式" }));
+
+  // Columns and matrix now display anonymous Option A / Option B.
+  const blindColA = await screen.findByRole("region", {
+    name: "候选方案 方案 A",
+  });
+  const blindColB = await screen.findByRole("region", {
+    name: "候选方案 方案 B",
+  });
+  expect(within(matrix).getByText("方案 A")).toBeTruthy();
+  expect(within(matrix).getByText("方案 B")).toBeTruthy();
+
+  // Zero leakage of provider name, model name, or branch name in matrix and column headers.
+  const colAHead = blindColA.querySelector("header") as HTMLElement;
+  const colBHead = blindColB.querySelector("header") as HTMLElement;
+  for (const area of [matrix, colAHead, colBHead]) {
+    const text = area.textContent ?? "";
+    expect(text).not.toMatch(
+      /Antigravity|Codex|gemini-4-neon|gpt-5\.3-codex|cmp-otp-agy|cmp-otp-codex/i,
+    );
+    expect(area.querySelector(".ui-provider-dot")).toBeNull();
+  }
+
+  // Opening AdoptWinnerDialog reveals the real identity for explicit confirmation.
+  fireEvent.click(
+    within(blindColA).getByRole("button", { name: "采纳此方案" }),
+  );
+  const adoptDialog = await screen.findByRole("dialog", { name: "采纳此方案" });
+  expect(within(adoptDialog).getByText("Antigravity (agy)")).toBeTruthy();
+  fireEvent.click(within(adoptDialog).getByRole("button", { name: "取消" }));
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "采纳此方案" })).toBeNull();
+  });
+
+  // Turning off blind mode restores full Provider/Model names everywhere.
+  fireEvent.click(screen.getByRole("button", { name: "切换盲评模式" }));
+  expect(
+    await screen.findByRole("region", { name: "候选方案 Antigravity (agy)" }),
+  ).toBeTruthy();
+  expect(within(matrix).getByText("Antigravity (agy)")).toBeTruthy();
+  expect(within(matrix).getByText("Codex")).toBeTruthy();
+}, 20_000);
+
+test("sends structured repair prompt only to failed candidates (never passed) and triggers independent review", async () => {
+  useUiStore.getState().openCompare("cmp-demo-otp");
+  render(<App />);
+
+  const matrix = await screen.findByRole("region", { name: "验收对比矩阵" });
+  // Run mock verification on cmp-demo-otp: task-cmp-agy fails, task-cmp-codex passes.
+  fireEvent.click(
+    await within(matrix).findByRole("button", { name: "统一运行验收" }),
+  );
+  expect(await within(matrix).findByText("3/4 通过")).toBeTruthy();
+  expect(within(matrix).getByText("5/5 通过")).toBeTruthy();
+
+  const promptSpy = vi.spyOn(api, "taskPrompt").mockResolvedValue("turn-fix");
+
+  // 1. Batch "要求失败候选修复" sends prompt ONLY to failed task-cmp-agy, skipping passed task-cmp-codex.
+  fireEvent.click(
+    within(matrix).getByRole("button", { name: "要求失败候选修复" }),
+  );
+  await waitFor(() => {
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+  });
+  expect(promptSpy.mock.calls[0]?.[0]).toBe("task-cmp-agy");
+  const firstBlocks = promptSpy.mock.calls[0]?.[1] ?? [];
+  const promptText =
+    firstBlocks[0] && "text" in firstBlocks[0] ? firstBlocks[0].text.text : "";
+  expect(promptText).toContain("pnpm check");
+  expect(promptText).toContain("1");
+  expect(promptText).toContain("rejects expired OTP code");
+
+  // 2. Single-column failed repair button inside the failed column works identically.
+  promptSpy.mockClear();
+  const colAgy = screen.getByRole("region", {
+    name: "候选方案 Antigravity (agy)",
+  });
+  fireEvent.click(
+    within(colAgy).getByRole("button", {
+      name: "要求 Antigravity (agy) 修复验收失败项",
+    }),
+  );
+  await waitFor(() => {
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+  });
+  expect(promptSpy.mock.calls[0]?.[0]).toBe("task-cmp-agy");
+
+  // 3. Independent review button opens dialog and calls api.taskStartIndependentReview.
+  const reviewSpy = vi.spyOn(api, "taskStartIndependentReview");
+  fireEvent.click(
+    within(matrix).getByRole("button", {
+      name: "对 Antigravity (agy) 发起独立审阅",
+    }),
+  );
+
+  const reviewDialog = await screen.findByRole("dialog", {
+    name: "发起独立代码审阅",
+  });
+  const focusInput = within(reviewDialog).getByLabelText("重点关注（可选）");
+  fireEvent.change(focusInput, { target: { value: "重点核查 OTP 过期逻辑" } });
+  fireEvent.click(
+    within(reviewDialog).getByRole("button", { name: "发起审阅" }),
+  );
+
+  await waitFor(() => {
+    expect(reviewSpy).toHaveBeenCalledTimes(1);
+  });
+  expect(reviewSpy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sourceTaskId: "task-cmp-agy",
+      scope: "uncommitted",
+      focusNote: "重点核查 OTP 过期逻辑",
+    }),
+  );
+
+  // Success banner lets user jump directly to the created review task.
+  const openReviewBtn = await within(matrix).findByRole("button", {
+    name: "查看审阅",
+  });
+  fireEvent.click(openReviewBtn);
+  const createdReview = await reviewSpy.mock.results[0]?.value;
+  expect(useUiStore.getState().selectedTaskId).toBe(createdReview.id);
+}, 20_000);
+
+test("displays configuration hint while preserving metrics when scripts.check is not configured", async () => {
+  vi.spyOn(api, "compareVerificationSummary").mockResolvedValue({
+    comparisonId: "cmp-demo-otp",
+    workspaceId: "ws-braid",
+    checkCommand: null,
+    generatedAt: Date.now(),
+    candidates: [
+      {
+        taskId: "task-cmp-agy",
+        provider: "agy",
+        model: "gemini-4-neon",
+        label: "Antigravity (agy)",
+        position: 0,
+        taskStatus: "idle",
+        durationMs: 7850,
+        filesChanged: 3,
+        additions: 64,
+        deletions: 12,
+        totalTokens: 24_798,
+        checkStatus: "unsupported",
+        skipReason: "项目根目录未配置 braid.json",
+      },
+      {
+        taskId: "task-cmp-codex",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        label: "Codex",
+        position: 1,
+        taskStatus: "idle",
+        durationMs: 6100,
+        filesChanged: 2,
+        additions: 31,
+        deletions: 5,
+        totalTokens: 18_400,
+        checkStatus: "unsupported",
+        skipReason: "项目根目录未配置 braid.json",
+      },
+    ],
+  });
+
+  useUiStore.getState().openCompare("cmp-demo-otp");
+  render(<App />);
+
+  const matrix = await screen.findByRole("region", { name: "验收对比矩阵" });
+  expect(
+    await within(matrix).findByText(/未配置 braid\.json 的 scripts\.check/),
+  ).toBeTruthy();
+  const runBtn = within(matrix).getByRole("button", {
+    name: "统一运行验收",
+  }) as HTMLButtonElement;
+  expect(runBtn.disabled).toBe(true);
+  expect(within(matrix).getByText("7.9s")).toBeTruthy();
+  expect(within(matrix).getByText("24.8k")).toBeTruthy();
+  expect(within(matrix).getByText("+64")).toBeTruthy();
 }, 20_000);

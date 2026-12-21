@@ -2,6 +2,7 @@
 
 mod capabilities;
 mod cli_resume;
+mod compare_verify;
 mod entities;
 mod events;
 mod ipc;
@@ -11,6 +12,7 @@ mod voice;
 
 pub use capabilities::*;
 pub use cli_resume::*;
+pub use compare_verify::*;
 pub use entities::*;
 pub use events::*;
 pub use ipc::*;

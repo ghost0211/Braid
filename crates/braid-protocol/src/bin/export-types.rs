@@ -216,6 +216,9 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::McpServerItem,
         braid_protocol::CommandCategory,
         braid_protocol::ProviderInventory,
+        braid_protocol::CompareCandidateCheckStatus,
+        braid_protocol::CompareCandidateMetrics,
+        braid_protocol::CompareVerificationReport,
     );
 
     let mut index = String::from(GENERATED_HEADER);
