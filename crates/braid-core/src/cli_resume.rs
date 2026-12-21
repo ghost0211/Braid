@@ -1029,6 +1029,17 @@ mod tests {
         }
     }
 
+    fn sample_identity_file() -> &'static str {
+        #[cfg(windows)]
+        {
+            r"C:\Users\alice\.ssh\id_ed25519"
+        }
+        #[cfg(not(windows))]
+        {
+            "/home/alice/.ssh/id_ed25519"
+        }
+    }
+
     fn make_ssh_host(id: &str) -> SshHostConfig {
         SshHostConfig {
             id: id.into(),
@@ -1036,7 +1047,7 @@ mod tests {
             host: "dev.example.com".into(),
             port: Some(2222),
             user: Some("alice".into()),
-            identity_file: Some("/home/alice/.ssh/id_ed25519".into()),
+            identity_file: Some(sample_identity_file().into()),
             extra_ssh_args: vec!["-4".into(), "-C".into()],
             default_remote_root: Some("/home/alice".into()),
             agy_command: Some("/opt/agy/bin/agy".into()),
@@ -1214,7 +1225,7 @@ mod tests {
             assert!(
                 info.argv
                     .windows(2)
-                    .any(|w| w == ["-i", "/home/alice/.ssh/id_ed25519"])
+                    .any(|w| w == ["-i", sample_identity_file()])
             );
             assert!(info.argv.contains(&"-4".to_owned()));
             assert!(info.argv.contains(&"-C".to_owned()));

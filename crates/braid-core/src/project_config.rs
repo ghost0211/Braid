@@ -370,6 +370,8 @@ async fn execute(
     args: Vec<String>,
     timeout: Duration,
 ) -> Result<ProjectScriptRunResult> {
+    // Strip Windows `\\?\` verbatim prefixes so `cmd.exe` never rejects the working directory.
+    let cwd = crate::support::strip_windows_verbatim(cwd.to_path_buf());
     #[cfg(windows)]
     let args = if args[0].to_ascii_lowercase().ends_with(".exe") {
         args
@@ -382,7 +384,7 @@ async fn execute(
     };
     let (program, args) = args.split_first().unwrap();
     let start = Instant::now();
-    let mut child = spawn_agent(program, args, cwd, &[])?;
+    let mut child = spawn_agent(program, args, &cwd, &[])?;
     drop(child.take_stdin());
     let stdout = child.take_stdout().unwrap();
     let completed = tokio::time::timeout(timeout, async {

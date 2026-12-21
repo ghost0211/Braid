@@ -291,10 +291,10 @@ async fn validate_candidate_cwd(root: &Path, task: &Task) -> std::result::Result
     let cwd_canon = tokio::fs::canonicalize(&task.cwd)
         .await
         .map_err(|_| "候选工作目录不存在，无法执行验收脚本。".to_owned())?;
-    if !cwd_canon.starts_with(&base_canon) {
+    if !crate::support::path_starts_with(&cwd_canon, &base_canon) {
         return Err("候选工作目录超出项目或 Worktree 允许边界，已拒绝执行。".to_owned());
     }
-    Ok(cwd_canon)
+    Ok(crate::support::strip_windows_verbatim(cwd_canon))
 }
 
 async fn load_comparison(store: &Store, comparison_id: &str) -> Result<Comparison> {
