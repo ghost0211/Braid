@@ -122,7 +122,7 @@ export function CompareSidebar() {
         primaryAction={{
           label: tr("compare.new"),
           icon: <Plus size={15} aria-hidden="true" />,
-          variant: "elevated",
+          active: selectedComparisonId === null,
           onClick: () => openNewCompare(),
         }}
         isEmpty={filtered.length === 0}

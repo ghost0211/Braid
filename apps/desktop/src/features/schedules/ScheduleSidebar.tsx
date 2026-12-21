@@ -56,6 +56,7 @@ export function ScheduleSidebar() {
   const runNow = useSchedulesStore((state) => state.runNow);
 
   const selectedScheduleId = useUiStore((state) => state.selectedScheduleId);
+  const scheduleDialogOpen = useUiStore((state) => state.scheduleDialogOpen);
   const selectSchedule = useUiStore((state) => state.selectSchedule);
   const openCreateScheduleDialog = useUiStore(
     (state) => state.openCreateScheduleDialog,
@@ -179,6 +180,7 @@ export function ScheduleSidebar() {
         primaryAction={{
           label: t("sidebar.newSchedule"),
           icon: <Plus size={15} aria-hidden="true" />,
+          active: scheduleDialogOpen,
           onClick: () => openCreateScheduleDialog(),
         }}
         banner={

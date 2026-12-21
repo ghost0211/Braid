@@ -13,6 +13,7 @@ import {
   RotateCw,
   Send,
   Trash2,
+  Workflow,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -26,6 +27,7 @@ import {
   SecondarySidebar,
   Textarea,
   toast,
+  WorkspaceHeader,
 } from "../../components/ui";
 import { formatElapsedCompact, useT } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
@@ -158,7 +160,7 @@ export function WorkflowSidebar() {
         primaryAction={{
           label: t("workflows.new"),
           icon: <Plus size={15} aria-hidden="true" />,
-          variant: "elevated",
+          active: selectedWorkflowId === null,
           onClick: () => selectWorkflow(null),
         }}
         isEmpty={filtered.length === 0}
@@ -545,142 +547,144 @@ export function WorkflowsView() {
   let runningIndex = 0;
 
   return (
-    <ScrollArea className="workflows-scroll">
-      <div className="workflow-detail">
-        <header className="workflow-detail-header">
-          <div className="workflow-detail-title-group">
-            <div className="workflow-detail-title-row">
-              <h1>{activeWorkflow.title}</h1>
-              <RunStatusBadge status={activeWorkflow.status} />
-            </div>
-            <div className="workflow-detail-meta">
-              <span className="workflow-chip workflow-chip--accent">
-                {t(templateDef.nameKey)}
-              </span>
-              <span className="workflow-chip">{workspaceName}</span>
-            </div>
-          </div>
-
-          <div className="workflow-detail-actions">
+    <div className="workflows-page">
+      <WorkspaceHeader
+        icon={<Workflow size={16} aria-hidden="true" />}
+        title={activeWorkflow.title}
+        meta={
+          <>
+            <RunStatusBadge status={activeWorkflow.status} />
+            <span className="workflow-chip workflow-chip--accent">
+              {t(templateDef.nameKey)}
+            </span>
+            <span className="workflow-chip">{workspaceName}</span>
+          </>
+        }
+        actions={
+          <>
             <Button
               variant="ghost"
               disabled={loading}
               onClick={() => void loadWorkflows().catch(reportError)}
             >
-              <RefreshCw size={14} aria-hidden="true" />
+              <RefreshCw size={13} aria-hidden="true" />
               <span>{t("workflows.detail.refresh")}</span>
             </Button>
             <Button variant="ghost" onClick={() => selectWorkflow(null)}>
-              <Plus size={14} aria-hidden="true" />
+              <Plus size={13} aria-hidden="true" />
               <span>{t("workflows.new")}</span>
             </Button>
             <Button variant="ghost" onClick={() => setDeleteDialogOpen(true)}>
-              <Trash2 size={14} aria-hidden="true" />
+              <Trash2 size={13} aria-hidden="true" />
               <span>{t("workflows.detail.delete")}</span>
             </Button>
-          </div>
-        </header>
+          </>
+        }
+      />
 
-        <section className="workflow-goal-box">
-          <span className="workflow-goal-label">
-            {t("workflows.detail.goalTitle")}
-          </span>
-          <p className="workflow-goal-text">{activeWorkflow.goal}</p>
-        </section>
+      <ScrollArea className="workflows-scroll">
+        <div className="workflow-detail">
+          <section className="workflow-goal-box">
+            <span className="workflow-goal-label">
+              {t("workflows.detail.goalTitle")}
+            </span>
+            <p className="workflow-goal-text">{activeWorkflow.goal}</p>
+          </section>
 
-        <section
-          className="workflow-pipeline"
-          aria-label={t("workflows.detail.pipelineAria")}
-        >
-          {rows.map((row, rowIdx) => {
-            const isParallel = row.stages.length > 1;
-            const rowKey = row.stages.map((s) => s.spec.id).join("__");
-            return (
-              <div key={rowKey} className="workflow-pipeline-segment">
-                {rowIdx > 0 && (
-                  <div className="workflow-connector" aria-hidden="true">
-                    <ArrowDown size={15} />
+          <section
+            className="workflow-pipeline"
+            aria-label={t("workflows.detail.pipelineAria")}
+          >
+            {rows.map((row, rowIdx) => {
+              const isParallel = row.stages.length > 1;
+              const rowKey = row.stages.map((s) => s.spec.id).join("__");
+              return (
+                <div key={rowKey} className="workflow-pipeline-segment">
+                  {rowIdx > 0 && (
+                    <div className="workflow-connector" aria-hidden="true">
+                      <ArrowDown size={15} />
+                    </div>
+                  )}
+                  {isParallel && (
+                    <div className="workflow-parallel-label">
+                      {t("workflows.detail.parallelGroupHeader")}
+                    </div>
+                  )}
+                  <div
+                    className={
+                      isParallel
+                        ? "workflow-stage-row workflow-stage-row--parallel"
+                        : "workflow-stage-row"
+                    }
+                  >
+                    {row.stages.map((stage) => {
+                      runningIndex += 1;
+                      const stepNum = runningIndex;
+                      return (
+                        <WorkflowStageCard
+                          key={stage.spec.id}
+                          run={activeWorkflow}
+                          stage={stage}
+                          stageNumber={stepNum}
+                          tasksById={tasksById}
+                          providerName={
+                            providerNameById.get(stage.spec.provider) ??
+                            stage.spec.provider
+                          }
+                          advancingStageId={advancingStageId}
+                          noteValue={notesByStage[stage.spec.id] ?? ""}
+                          onNoteChange={(value) =>
+                            setNotesByStage((prev) => ({
+                              ...prev,
+                              [stage.spec.id]: value,
+                            }))
+                          }
+                          onOpenTask={(taskId) => selectTask(taskId)}
+                          onAdvance={(stageId) => void handleAdvance(stageId)}
+                        />
+                      );
+                    })}
                   </div>
-                )}
-                {isParallel && (
-                  <div className="workflow-parallel-label">
-                    {t("workflows.detail.parallelGroupHeader")}
-                  </div>
-                )}
-                <div
-                  className={
-                    isParallel
-                      ? "workflow-stage-row workflow-stage-row--parallel"
-                      : "workflow-stage-row"
-                  }
-                >
-                  {row.stages.map((stage) => {
-                    runningIndex += 1;
-                    const stepNum = runningIndex;
-                    return (
-                      <WorkflowStageCard
-                        key={stage.spec.id}
-                        run={activeWorkflow}
-                        stage={stage}
-                        stageNumber={stepNum}
-                        tasksById={tasksById}
-                        providerName={
-                          providerNameById.get(stage.spec.provider) ??
-                          stage.spec.provider
-                        }
-                        advancingStageId={advancingStageId}
-                        noteValue={notesByStage[stage.spec.id] ?? ""}
-                        onNoteChange={(value) =>
-                          setNotesByStage((prev) => ({
-                            ...prev,
-                            [stage.spec.id]: value,
-                          }))
-                        }
-                        onOpenTask={(taskId) => selectTask(taskId)}
-                        onAdvance={(stageId) => void handleAdvance(stageId)}
-                      />
-                    );
-                  })}
                 </div>
-              </div>
-            );
-          })}
-        </section>
-      </div>
-
-      <Dialog.Root
-        open={deleteDialogOpen}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setDeleteDialogOpen(false);
-        }}
-      >
-        <Dialog.Content size="sm">
-          <Dialog.Title className="ui-dialog-title">
-            {t("workflows.detail.deleteDialogTitle")}
-          </Dialog.Title>
-          <Dialog.Description className="ui-dialog-description">
-            {t("workflows.detail.deleteDialogBody", {
-              title: activeWorkflow.title,
+              );
             })}
-          </Dialog.Description>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              disabled={deleting}
-              onClick={() => setDeleteDialogOpen(false)}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              disabled={deleting}
-              onClick={() => void handleDeleteCurrent()}
-            >
-              {t("workflows.detail.deleteConfirm")}
-            </Button>
-          </DialogFooter>
-        </Dialog.Content>
-      </Dialog.Root>
-    </ScrollArea>
+          </section>
+        </div>
+
+        <Dialog.Root
+          open={deleteDialogOpen}
+          onOpenChange={(open) => {
+            if (!open && !deleting) setDeleteDialogOpen(false);
+          }}
+        >
+          <Dialog.Content size="sm">
+            <Dialog.Title className="ui-dialog-title">
+              {t("workflows.detail.deleteDialogTitle")}
+            </Dialog.Title>
+            <Dialog.Description className="ui-dialog-description">
+              {t("workflows.detail.deleteDialogBody", {
+                title: activeWorkflow.title,
+              })}
+            </Dialog.Description>
+            <DialogFooter>
+              <Button
+                variant="ghost"
+                disabled={deleting}
+                onClick={() => setDeleteDialogOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={deleting}
+                onClick={() => void handleDeleteCurrent()}
+              >
+                {t("workflows.detail.deleteConfirm")}
+              </Button>
+            </DialogFooter>
+          </Dialog.Content>
+        </Dialog.Root>
+      </ScrollArea>
+    </div>
   );
 }

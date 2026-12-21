@@ -5,6 +5,7 @@ import type {
   Task,
 } from "@braid/protocol-ts";
 import {
+  Columns2,
   Eye,
   EyeOff,
   FileDiff,
@@ -16,7 +17,13 @@ import {
 } from "lucide-react";
 import { type CSSProperties, useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
-import { Button, Dialog, DialogFooter, toast } from "../../components/ui";
+import {
+  Button,
+  Dialog,
+  DialogFooter,
+  toast,
+  WorkspaceHeader,
+} from "../../components/ui";
 import { useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useCompareStore } from "../../stores/compare";
@@ -361,12 +368,12 @@ export function CompareView() {
 
   return (
     <div className="compare-workspace" data-comparison-id={comparison.id}>
-      <header className="compare-header">
-        <div className="compare-header-top">
-          <div className="compare-header-meta">
-            <h1 className="compare-header-title" title={comparison.title}>
-              {comparison.title}
-            </h1>
+      <WorkspaceHeader
+        className="compare-header"
+        icon={<Columns2 size={16} aria-hidden="true" />}
+        title={comparison.title}
+        meta={
+          <>
             <span className="compare-status-badge" data-state={badge.state}>
               {badge.label}
             </span>
@@ -380,9 +387,10 @@ export function CompareView() {
                 {comparison.baseBranch}
               </span>
             )}
-          </div>
-
-          <div className="compare-header-actions">
+          </>
+        }
+        actions={
+          <>
             {comparison.status === "active" && (
               <Button
                 variant="ghost"
@@ -441,35 +449,38 @@ export function CompareView() {
                 <span>{t("compare.view.discardAll")}</span>
               </Button>
             )}
-          </div>
-        </div>
-
-        <div className="compare-prompt-bar">
-          <div
-            className="compare-prompt-text"
-            data-expanded={promptExpanded || undefined}
-          >
-            {comparison.promptPreview}
-          </div>
-          {comparison.promptPreview.length > 72 && (
-            <button
-              type="button"
-              className="compare-prompt-toggle"
-              onClick={() => setPromptExpanded((prev) => !prev)}
-            >
-              {promptExpanded
-                ? t("common.collapse")
-                : t("compare.view.expandPrompt")}
-            </button>
-          )}
-        </div>
-        {blindMode && (
-          <div className="compare-blind-banner" role="status">
-            <EyeOff size={13} aria-hidden="true" />
-            <span>{t("compare.blind.activeNotice")}</span>
-          </div>
-        )}
-      </header>
+          </>
+        }
+        subbar={
+          <>
+            <div className="compare-prompt-bar">
+              <div
+                className="compare-prompt-text"
+                data-expanded={promptExpanded || undefined}
+              >
+                {comparison.promptPreview}
+              </div>
+              {comparison.promptPreview.length > 72 && (
+                <button
+                  type="button"
+                  className="compare-prompt-toggle"
+                  onClick={() => setPromptExpanded((prev) => !prev)}
+                >
+                  {promptExpanded
+                    ? t("common.collapse")
+                    : t("compare.view.expandPrompt")}
+                </button>
+              )}
+            </div>
+            {blindMode && (
+              <div className="compare-blind-banner" role="status">
+                <EyeOff size={13} aria-hidden="true" />
+                <span>{t("compare.blind.activeNotice")}</span>
+              </div>
+            )}
+          </>
+        }
+      />
 
       <CompareVerifyMatrix
         comparison={comparison}
