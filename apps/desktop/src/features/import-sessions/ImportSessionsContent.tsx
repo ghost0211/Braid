@@ -26,7 +26,8 @@ type SourceFilter =
   | "antigravity-desktop"
   | "antigravity-cli"
   | "codex"
-  | "opencode";
+  | "opencode"
+  | "kimi";
 
 const sourceFilters: readonly {
   id: SourceFilter;
@@ -42,6 +43,7 @@ const sourceFilters: readonly {
   },
   { id: "antigravity-cli", name: "Antigravity CLI", providerId: "agy" },
   { id: "codex", name: "Codex", providerId: "codex" },
+  { id: "kimi", name: "Kimi Code", providerId: "kimi" },
   { id: "opencode", name: "OpenCode", providerId: "opencode" },
 ];
 
@@ -67,6 +69,8 @@ function sourceDisplayName(
       return "Antigravity CLI";
     case "codex":
       return "Codex";
+    case "kimi":
+      return "Kimi Code";
     case "opencode":
       return "OpenCode";
     default:

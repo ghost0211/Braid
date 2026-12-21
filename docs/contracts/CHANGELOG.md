@@ -397,3 +397,9 @@
 - 桌面 IPC 新增 `task_steering_turn(taskId) -> TurnId | null`，仅活跃且适配器支持时返回轮次。新增 `task_steer(taskId, turnId, text) -> void`，要求客户端绑定已显示的轮次。后端校验后仅转发到原生 steering 接口。
 - 新增事件 `TaskEvent::TurnSteered { text }`，TS 标签 `turnSteered`，信封 turnId 指向被追加的轮次，表示适配器确认接收，不能推定模型已执行。无数据表迁移。
 - 影响范围：braid-protocol、protocol-ts、braid-core、Codex、Pi、ACP、Tauri 桥接、桌面 IPC、mock、会话展示与输入框。无原有命令或字段变更。
+
+## v1.35 · 2026-12-21 · WP-108 MiniMax 旁路提问（兼容追加）
+
+- 动机：基于 MiniMax 已完成的上下文单独询问，不向运行中的主任务注入新指令。
+- 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
+- 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。

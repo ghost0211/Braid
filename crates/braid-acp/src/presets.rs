@@ -105,7 +105,7 @@ pub mod kimi {
         install_guidance: "未找到 Kimi Code CLI（kimi）。请在 PowerShell 中运行 `npm i -g @moonshot-ai/kimi-code` \
 （或使用 winget 安装，Windows 需先准备好 Git Bash 依赖），确认 kimi 在 PATH 中后重新检测。",
         login_guidance: "Kimi Code 尚未登录。请在终端运行 `kimi` 后输入 `/login` 完成授权（也可运行 `kimi acp --login`），然后重新检测。",
-        supports_external_sessions: false,
+        supports_external_sessions: true,
     };
 }
 
@@ -281,13 +281,7 @@ pub type PresetAcpProvider = AcpProvider<PresetAcpFlavor>;
 
 /// Creates a preset provider using the standard process pool settings.
 pub fn preset_acp_provider(config: PresetAcpConfig) -> PresetAcpProvider {
-    preset_acp_provider_with_config(
-        config,
-        AcpPoolConfig {
-            request_timeout: PROBE_TIMEOUT,
-            ..AcpPoolConfig::default()
-        },
-    )
+    preset_acp_provider_with_config(config, AcpPoolConfig::default())
 }
 
 /// Creates a preset provider with custom pool limits and the configured process mode.
@@ -526,6 +520,50 @@ impl AcpFlavor for PresetAcpFlavor {
 
     fn supports_external_sessions(&self) -> bool {
         self.config().spec().supports_external_sessions
+    }
+
+    fn external_session_timestamp(&self, timestamp: &str) -> Option<i64> {
+        braid_core::usage_analytics::parse_rfc3339_ms(timestamp)
+    }
+
+    async fn side_question(
+        &self,
+        conn: &AcpConnection,
+        id: &str,
+        question: &str,
+    ) -> Result<String> {
+        if self.id() != minimax::PROVIDER_ID {
+            return Err(BraidError::not_implemented("side question"));
+        }
+        let question = question.trim();
+        if question.is_empty() || question.chars().count() > 4096 {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Expected a question of 1–4096 characters",
+            ));
+        }
+        let result = conn
+            .request(
+                "mcode/session/btw",
+                serde_json::json!({
+                    "sessionId": id,
+                    "question": question,
+                }),
+            )
+            .await
+            .map_err(|err| {
+                if is_optional_method_missing(&err) {
+                    BraidError::not_implemented("mcode/session/btw")
+                } else {
+                    err
+                }
+            })?;
+        result
+            .get("answer")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| BraidError::new(BraidError::INTERNAL, "Missing MiniMax side answer"))
     }
 
     fn display_name(&self) -> &str {

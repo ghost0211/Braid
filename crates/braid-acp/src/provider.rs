@@ -96,6 +96,16 @@ pub trait AcpFlavor: Send + Sync + 'static {
         false
     }
 
+    /// Asks an optional provider-specific side question outside the main turn.
+    async fn side_question(
+        &self,
+        _conn: &AcpConnection,
+        _id: &str,
+        _question: &str,
+    ) -> Result<String> {
+        Err(BraidError::not_implemented("ACP side question"))
+    }
+
     /// Parses the vendor's session-list timestamp, in Unix milliseconds.
     fn external_session_timestamp(&self, _timestamp: &str) -> Option<i64> {
         None
@@ -335,6 +345,12 @@ impl<F: AcpFlavor> AcpProvider<F> {
         )
         .await?;
         let conn = lease.connection();
+        if flavor.id() == crate::kimi::PROVIDER_ID
+            && !(conn.capabilities().supports_list_session()
+                && conn.capabilities().supports_load_session())
+        {
+            return Ok(Vec::new());
+        }
         let mut entries = Vec::new();
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
@@ -343,7 +359,17 @@ impl<F: AcpFlavor> AcpProvider<F> {
                 || serde_json::json!({}),
                 |cursor| serde_json::json!({ "cursor": cursor }),
             );
-            let response = conn.request("session/list", params).await?;
+            let response = match conn.request("session/list", params).await {
+                Ok(response) => response,
+                Err(err)
+                    if flavor.id() == crate::kimi::PROVIDER_ID
+                        && entries.is_empty()
+                        && crate::presets::is_optional_method_missing(&err) =>
+                {
+                    return Ok(Vec::new());
+                }
+                Err(err) => return Err(err),
+            };
             cursor = response
                 .get("nextCursor")
                 .and_then(Value::as_str)
@@ -355,10 +381,7 @@ impl<F: AcpFlavor> AcpProvider<F> {
                 let path = entry.normalized_cwd();
                 if entry.session_id.is_empty()
                     || cwd.as_deref().is_some_and(|filter| {
-                        !external_cwd_matches(
-                            &path.to_lowercase(),
-                            &filter.to_string_lossy().to_lowercase(),
-                        )
+                        !external_cwd_matches(&path, &filter.to_string_lossy())
                     })
                 {
                     return None;
@@ -546,6 +569,11 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
             &spec,
         )
         .await?;
+        if self.flavor.id() == crate::kimi::PROVIDER_ID
+            && !lease.connection().capabilities().supports_load_session()
+        {
+            return Err(BraidError::not_implemented("Kimi session/load"));
+        }
         let fallback = std::env::temp_dir();
         let load_cwd = if cwd.is_absolute() && cwd.is_dir() {
             cwd
@@ -555,7 +583,16 @@ impl<F: AcpFlavor> Provider for AcpProvider<F> {
         let (setup, updates) = lease
             .connection()
             .replay_history(&resolved.wire_session_id, load_cwd)
-            .await?;
+            .await
+            .map_err(|err| {
+                if self.flavor.id() == crate::kimi::PROVIDER_ID
+                    && crate::presets::is_optional_method_missing(&err)
+                {
+                    BraidError::not_implemented("Kimi session/load")
+                } else {
+                    err
+                }
+            })?;
         let mut mapper = AcpMapper::new(cwd);
         let mut events = Vec::new();
         let mut turn = None;
@@ -1327,6 +1364,18 @@ impl<F: AcpFlavor> ProviderSession for AcpSession<F> {
         self.conn
             .reply_permission_selected(wire_id, option_id)
             .map_err(BraidError::from)
+    }
+
+    async fn side_question(&self, question: &str) -> Result<String> {
+        if self.closed.load(Ordering::Acquire) || self.conn.is_closed() {
+            return Err(BraidError::new(
+                BraidError::PROVIDER_UNAVAILABLE,
+                "ACP session is disconnected",
+            ));
+        }
+        self.flavor
+            .side_question(&self.conn, &self.wire_session_id, question)
+            .await
     }
 
     async fn respond_question(

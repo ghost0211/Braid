@@ -1288,6 +1288,11 @@ impl BraidCore {
         self.sessions.fork_task(task_id, up_to_seq).await
     }
 
+    /// Requests an independent answer from an already connected session.
+    pub async fn task_side_question(&self, task_id: &str, question: &str) -> Result<String> {
+        self.sessions.task_side_question(task_id, question).await
+    }
+
     /// Generates an editable summary of the source task for a handoff.
     pub async fn task_handoff_preview(&self, task_id: &str) -> Result<HandoffPreview> {
         self.sessions.task_handoff_preview(task_id).await

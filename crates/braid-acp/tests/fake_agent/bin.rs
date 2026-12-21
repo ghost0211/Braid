@@ -294,7 +294,9 @@ fn main() {
                     .store(supports_form, Ordering::SeqCst);
                 let mut session_caps = serde_json::Map::new();
                 session_caps.insert("close".into(), json!({}));
-                session_caps.insert("list".into(), json!({}));
+                if state.config.tag != "no-list" {
+                    session_caps.insert("list".into(), json!({}));
+                }
                 if !state.config.no_resume {
                     session_caps.insert("resume".into(), json!({}));
                 }
@@ -432,6 +434,47 @@ fn main() {
                 state.send_json(&json!({
                     "jsonrpc": "2.0", "id": id, "result": { "sessionId": session_id }
                 }));
+            }
+            "session/list" => {
+                if state.config.tag == "list-missing" {
+                    if let Some(id) = id {
+                        state.send_json(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32601, "message": "Method not found: session/list" }
+                        }));
+                    }
+                    continue;
+                }
+                state.send_json(&json!({
+                  "jsonrpc":"2.0","id":id,"result":{"sessions":[
+                    {"sessionId":"kimi-1","title":"历史","cwd":"/projects/中文 project","updatedAt":"2026-01-02T00:00:00Z"},
+                    {"sessionId":"kimi-win","title":"Win 项目","cwd":"C:\\Projects\\中文 App","updatedAt":"2026-01-03T00:00:00Z"},
+                    {"sessionId":"kimi-2","title":"Other","cwd":"/other"}
+                  ]}
+                }));
+            }
+            "mcode/session/btw" if state.config.tag != "old" => {
+                let question = params["question"].as_str().unwrap_or("");
+                if question == "trigger-no-reply" {
+                    if let Some(id) = id {
+                        state.send_json(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": "no settled reply yet" }
+                        }));
+                    }
+                    continue;
+                }
+                let known = params["sessionId"]
+                    .as_str()
+                    .is_some_and(|sid| state.sessions.lock().unwrap().contains_key(sid));
+                let answer = if known {
+                    params["question"].clone()
+                } else {
+                    Value::Null
+                };
+                state.send_json(&json!({"jsonrpc":"2.0","id":id,"result":{"answer":answer}}));
             }
             "session/resume" => {
                 let Some(id) = id else { continue };

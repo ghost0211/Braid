@@ -131,6 +131,10 @@ pub trait ProviderSession: Send + Sync {
     ) -> Result<()> {
         Err(BraidError::not_implemented("respond_question"))
     }
+    /// Asks an isolated question about the last settled state without starting a turn.
+    async fn side_question(&self, _question: &str) -> Result<String> {
+        Err(BraidError::not_implemented("side question"))
+    }
     /// Stops the provider session and releases its resources.
     async fn shutdown(&self) -> Result<()>;
 }

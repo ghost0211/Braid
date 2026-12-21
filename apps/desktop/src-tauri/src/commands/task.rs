@@ -105,6 +105,15 @@ pub(super) async fn task_fork(
 }
 
 #[tauri::command]
+pub(super) async fn task_side_question(
+    state: State<'_, Arc<AppState>>,
+    task_id: TaskId,
+    question: String,
+) -> Result<String> {
+    state.core().task_side_question(&task_id, &question).await
+}
+
+#[tauri::command]
 pub(super) async fn task_handoff_preview(
     state: State<'_, Arc<AppState>>,
     task_id: TaskId,

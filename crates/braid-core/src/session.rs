@@ -1149,6 +1149,38 @@ impl SessionManager {
         }
     }
 
+    /// Keeps the main turn, scheduler and transcript untouched, even on RPC failure.
+    pub async fn task_side_question(&self, task_id: &str, question: &str) -> Result<String> {
+        let question = question.trim();
+        if question.is_empty() || question.chars().count() > 4096 {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Expected a question of 1–4096 characters",
+            ));
+        }
+        let task = self.get_task(task_id).await?;
+        if task.archived
+            || !matches!(
+                task.status,
+                TaskStatus::Idle | TaskStatus::Running | TaskStatus::AwaitingApproval
+            )
+        {
+            return Err(BraidError::new(BraidError::CONFLICT, "No active session"));
+        }
+        // Don't hold the task lock across a model call: approval and cancel must remain available.
+        let session = self
+            .sessions
+            .read()
+            .get(task_id)
+            .cloned()
+            .filter(|s| Some(s.provider_session_id()) == task.provider_session_id.as_deref())
+            .ok_or_else(|| {
+                BraidError::new(BraidError::PROVIDER_UNAVAILABLE, "Session disconnected")
+            })?;
+        self.lifecycle.touch_activity(task_id);
+        session.side_question(question).await
+    }
+
     /// Builds the editable context for transferring an existing task.
     pub async fn task_handoff_preview(&self, task_id: &str) -> Result<HandoffPreview> {
         self.event_bus.flush().await;
@@ -3624,6 +3656,8 @@ mod tests {
         panic_on_prompt: Arc<AtomicBool>,
         report_idle_on_cancel: Arc<AtomicBool>,
         cancels: Arc<std::sync::atomic::AtomicUsize>,
+        side_questions: Arc<Mutex<Vec<String>>>,
+        side_question_error: Arc<Mutex<Option<BraidError>>>,
     }
 
     struct ControlledSession {
@@ -3639,6 +3673,8 @@ mod tests {
         panic_on_prompt: Arc<AtomicBool>,
         report_idle_on_cancel: Arc<AtomicBool>,
         cancels: Arc<std::sync::atomic::AtomicUsize>,
+        side_questions: Arc<Mutex<Vec<String>>>,
+        side_question_error: Arc<Mutex<Option<BraidError>>>,
     }
 
     #[async_trait]
@@ -3758,6 +3794,8 @@ mod tests {
                 panic_on_prompt: self.panic_on_prompt.clone(),
                 report_idle_on_cancel: self.report_idle_on_cancel.clone(),
                 cancels: self.cancels.clone(),
+                side_questions: self.side_questions.clone(),
+                side_question_error: self.side_question_error.clone(),
             }))
         }
 
@@ -3782,6 +3820,8 @@ mod tests {
                 panic_on_prompt: self.panic_on_prompt.clone(),
                 report_idle_on_cancel: self.report_idle_on_cancel.clone(),
                 cancels: self.cancels.clone(),
+                side_questions: self.side_questions.clone(),
+                side_question_error: self.side_question_error.clone(),
             }))
         }
     }
@@ -3871,6 +3911,14 @@ mod tests {
                 .lock()
                 .push((request_id.to_owned(), answers, dismissed));
             Ok(())
+        }
+
+        async fn side_question(&self, question: &str) -> Result<String> {
+            self.side_questions.lock().push(question.to_owned());
+            if let Some(err) = self.side_question_error.lock().clone() {
+                return Err(err);
+            }
+            Ok(format!("side:{question}"))
         }
 
         async fn shutdown(&self) -> Result<()> {
@@ -5606,6 +5654,123 @@ mod tests {
                 ..
             } if tid == &turn_id
         )));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn task_side_question_isolates_from_main_turn_and_validates_state() {
+        let (_dir, core, provider, ws_id) = setup_test_core().await;
+        let task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws_id,
+                provider: "codex".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("旁路提问隔离测试".into()),
+                initial_prompt: vec![],
+            })
+            .await
+            .unwrap();
+
+        // Validation guards: empty and oversized questions fail before touching the session.
+        assert_eq!(
+            core.task_side_question(&task.id, "   ")
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::CONFLICT
+        );
+        assert_eq!(
+            core.task_side_question(&task.id, &"问".repeat(4097))
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::CONFLICT
+        );
+        assert!(provider.side_questions.lock().is_empty());
+
+        // Start an active main turn and confirm side_question runs cleanly while Running.
+        let turn_id = core
+            .task_prompt(&task.id, prompt_text("主任务执行中"))
+            .await
+            .unwrap();
+        wait_for_prompt(&provider, &turn_id).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while core.task_get(&task.id).await.unwrap().status != TaskStatus::Running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        core.event_bus().flush().await;
+        let events_before = core.task_events(&task.id, 0, 100).await.unwrap();
+        let turns_before = core.store().turns().list_by_task(&task.id).await.unwrap();
+        let prompts_before = provider.prompts.lock().len();
+
+        let answer = core
+            .task_side_question(&task.id, "  为什么选这个方案？  ")
+            .await
+            .unwrap();
+        assert_eq!(answer, "side:为什么选这个方案？");
+        assert_eq!(*provider.side_questions.lock(), vec!["为什么选这个方案？"]);
+
+        // Error propagation never falls back to prompt or alters main transcript/turn state.
+        *provider.side_question_error.lock() =
+            Some(BraidError::not_implemented("mcode/session/btw"));
+        assert_eq!(
+            core.task_side_question(&task.id, "重试")
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::NOT_IMPLEMENTED
+        );
+        *provider.side_question_error.lock() = None;
+
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_get(&task.id).await.unwrap().status,
+            TaskStatus::Running
+        );
+        assert_eq!(
+            core.task_events(&task.id, 0, 100).await.unwrap().len(),
+            events_before.len()
+        );
+        assert_eq!(
+            core.store()
+                .turns()
+                .list_by_task(&task.id)
+                .await
+                .unwrap()
+                .len(),
+            turns_before.len()
+        );
+        assert_eq!(provider.prompts.lock().len(), prompts_before);
+
+        // Archived tasks are rejected cleanly.
+        core.task_update(
+            &task.id,
+            TaskPatch {
+                title: None,
+                pinned: None,
+                archived: Some(true),
+                unread: None,
+                approval_policy: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            core.task_side_question(&task.id, "归档后")
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::CONFLICT
+        );
 
         core.shutdown().await;
     }

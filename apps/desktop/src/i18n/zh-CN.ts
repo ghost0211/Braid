@@ -2848,4 +2848,16 @@ export const zhCN = {
   "settings.voice.probeResolvedCli": "已探测到：{path}",
   "settings.voice.saveFailed": "保存语音配置失败：{error}",
   "settings.voice.probeFailed": "检测语音配置失败：{error}",
+
+  // Side question (MiniMax /btw)
+  "sideQuestion.title": "旁路提问",
+  "sideQuestion.hint":
+    "基于最近一次已完成的回复单独提问。不会打断主任务或写入会话，可能额外消耗额度。",
+  "sideQuestion.offline": "请先在主会话发送消息并等待首次回复完成。",
+  "sideQuestion.question": "独立问题",
+  "sideQuestion.send": "单独提问",
+  "sideQuestion.pending": "等待回答…",
+  "sideQuestion.unsupported":
+    "当前 MiniMax Code 版本不支持旁路提问。请更新 CLI。",
+  "sideQuestion.noReply": "请等待主会话首次回复完成后再试。",
 } as const;

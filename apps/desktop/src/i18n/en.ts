@@ -2983,4 +2983,17 @@ export const en: Record<MessageKey, string> = {
   "settings.voice.probeResolvedCli": "Detected: {path}",
   "settings.voice.saveFailed": "Failed to save voice settings: {error}",
   "settings.voice.probeFailed": "Failed to check voice readiness: {error}",
+
+  // Side question (MiniMax /btw)
+  "sideQuestion.title": "Side question",
+  "sideQuestion.hint":
+    "Ask about the last completed reply without interrupting the task or adding to its history. This may use additional quota.",
+  "sideQuestion.offline":
+    "Send a message in the main session and wait for the first reply.",
+  "sideQuestion.question": "Question",
+  "sideQuestion.send": "Ask separately",
+  "sideQuestion.pending": "Waiting…",
+  "sideQuestion.unsupported":
+    "This version of MiniMax Code does not support side questions. Update the CLI.",
+  "sideQuestion.noReply": "Wait for the first reply to finish before asking.",
 };
