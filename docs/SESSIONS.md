@@ -39,6 +39,7 @@
 | v0.4.1-W1 | 3（零冲突并行） | WP-95、WP-96、WP-97 | 已全部零冲突合入 `main` 并发布 `v0.4.0` 正式版（2026-12-14） |
 | v0.5.0-W1 | 4（零冲突并行） | WP-98、WP-99、WP-100、WP-101 | 已全部零冲突合入 `main` 并通过全量 `pnpm check`（55 文件 426 前端用例 + 538 Rust 用例） |
 | v0.5.0-W2 | 3（并行） | WP-102、WP-103、WP-104 | 已全部合入 `main` 并通过全量 `pnpm check`（58 文件 450 前端用例 + 575 Rust 用例；契约 `v1.30` / `v1.31`） |
+| v0.6.0-W1 | 4（并行） | WP-105、WP-106、WP-107、WP-108 | 进行中（Ubuntu 独立 worktree：`Braid-wp105` ~ `Braid-wp108`；第一批代码已起草，由人工开会话逐个核验补测、跑通 `pnpm check` 并写 handoff） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -137,6 +138,10 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-102 | `d:\proj\Braid-wp102` | `wp/102-worktree-hooks-and-github-ci` |
 | WP-103 | `d:\proj\Braid-wp103` | `wp/103-voice-input` |
 | WP-104 | `d:\proj\Braid-wp104` | `wp/104-acp-presets-kimi-minimax` |
+| WP-105 | `/home/chentao/projects/Braid-wp105` | `wp/105-steering` |
+| WP-106 | `/home/chentao/projects/Braid-wp106` | `wp/106-effective-config` |
+| WP-107 | `/home/chentao/projects/Braid-wp107` | `wp/107-queue` |
+| WP-108 | `/home/chentao/projects/Braid-wp108` | `wp/108-acp-extras` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2378,4 +2383,96 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 安全红线：严禁读取任何外部 Agent 凭据文件；state.rs 诊断导出仅保留脱敏摘要（kimiConfigSummary / minimaxConfigSummary），绝不输出 env 键值；未检测到 kimi/mcode 时复用 WP-93 默认隐藏机制不污染设置页；真机测试必须标 #[ignore]。
 - 不要执行 git tag、不要推送远端、不要合并 main；按阶段在本分支提交。
 - 完成后补充 braid-acp 协议/预设/shim 单测、state.rs 注册/热重载/脱敏单测、TaskRow.test.tsx、CustomAcpSection.test.tsx 与 SettingsView.test.tsx，运行 pnpm check 全绿，写 docs/handoff/WP-104.md，最后汇报分支名、验收结果摘要和遗留问题。
+```
+
+---
+
+## v0.6.0-W1 精细化打磨第一轮四路并行（WP-105 / WP-106 / WP-107 / WP-108）
+
+> 四个专用 Ubuntu worktree 已就绪，且工作区内已有前序会话起草的未提交实现代码。以下提示词均为「接手核验、补齐缺口与收尾交付」版本；合并时建议按 `WP-106` → `WP-105` → `WP-107` → `WP-108` 顺序合入（先合零契约变更，再依次处理 `v1.34` 与 `v1.35`）。
+
+### WP-105 运行中追加指令（工作区 `/home/chentao/projects/Braid-wp105`）
+
+```text
+你负责接手并完成 Braid 项目的工作包 WP-105（运行中追加指令 / Native Steering：契约兼容追加 v1.34，新增 task_steering_turn、task_steer 与 TaskEvent::TurnSteered，接入 Codex turn/steer、Pi steer 与 ACP _session/steering [Kimi/OpenCode]，并在 Composer/PromptEditor 与 transcript 中提供本轮追加交互）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp105），分支 wp/105-steering。
+
+注意：本工作区已有前序会话写好但未提交、未验证的初版代码（约 27 个文件），请不要直接推倒重来，也不要自动派生子代理。请先核查现有 git diff 与源码，再逐项补齐缺失部分并完成交付。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-105-steering.md。
+2. 运行 git status 与 git diff --stat 摸清当前未提交改动，重点审查协议、braid-core 状态校验、Codex/Pi/ACP 适配器与前端 Composer/PromptEditor/transcript 实现。
+
+重点核验与待补项：
+- 严格对照 WP-105 验收标准，检查过期 turn_id、审批/问卷阻塞、附件/斜杠命令禁用、失败保留输入、绝不将失败或过期追加降级为新建轮次。
+- 检查并补齐缺失的自动化测试：
+  1) crates/braid-core 离线测试（覆盖有效追加、过期 turn_id、审批/问卷阻塞与不支持 Provider 拒绝）；
+  2) crates/braid-protocol 的 TurnSteered 序列化单测，并确认 pnpm --filter @braid/protocol-ts check:types 无漂移；
+  3) apps/desktop/src/features/composer/composer.test.tsx（与 transcript 单测）覆盖本轮追加按钮、Ctrl+Enter、Enter 仍走排队、阻塞/附件禁用、失败保底与 turnSteered 展示。
+- 严格守住文件边界：不改 crates/braid-acp/src/presets.rs（WP-108），不改 stores/queue*.ts（WP-107），不改 docs/STATUS.md。
+- 不要推送远端、不要合并 main、不要打 tag。
+- 全部修复并补测后运行完整 pnpm check 全绿，编写 docs/handoff/WP-105.md（注明各 CLI 版本限制与未真机验证部分），在本分支提交后向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-106 运行时配置真实生效状态与能力反馈（工作区 `/home/chentao/projects/Braid-wp106`）
+
+```text
+你负责接手并完成 Braid 项目的工作包 WP-106（运行时配置真实生效状态与能力反馈：修复 Claude Code set_max_thinking_tokens/set_model 拒绝或超时时静默报告成功的问题，完善 agy/OpenCode 配置失败与降级反馈，并在右侧 InfoPanel 清晰展示可核实的生效配置、偏好/未验证标注与降级告警）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp106），分支 wp/106-effective-config，零契约变更、零 SQLite 迁移。
+
+注意：本工作区已有前序会话写好但未提交、未验证的初版代码（约 13 个文件，含 configNotice.ts 与部分单测），请不要直接推倒重来，也不要自动派生子代理。请先审查现有 git diff，修复问题、补齐边缘用例并完成交付。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-106-effective-config.md。
+2. 运行 git status 与 git diff 审查 Claude/agy/OpenCode Provider 改动、InfoPanel.tsx、configNotice.ts、changes.css 与 panels.test.tsx。
+
+重点核验与待补项：
+- 确认 Claude 控制请求拒绝/超时绝不覆写本地生效值、模型切换以 CLI 确认结果为准；核对 agy/OpenCode 配置拒绝与降级 Notice 可被前端准确解析。
+- 确认 InfoPanel 诚实区分「已确认」「偏好/未验证」与「降级告警」，不硬编码猜测能力；检查 changes.css 全部颜色/尺寸走 styles/tokens.css，configNotice.ts 与组件无硬编码中文（过 i18n.test.ts、tokens.test.ts、a11y.test.tsx）。
+- 核对 crates/braid-provider-claude/Cargo.toml 中 dev-dependencies 的 tokio test-util 调整是否引起 Cargo.lock 变动（若无需改动 lockfile 则保持零 lockfile 变更，并在 handoff 写明）。
+- 严禁修改 braid-protocol、packages/protocol-ts、braid-core、braid-acp、docs/STATUS.md。
+- 不要推送远端、不要合并 main、不要打 tag。
+- 运行完整 pnpm check 全绿，编写 docs/handoff/WP-106.md，在本分支提交后向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-107 消息队列持久化、快捷编辑与发送确认状态（工作区 `/home/chentao/projects/Braid-wp107`）
+
+```text
+你负责接手并完成 Braid 项目的工作包 WP-107（纯前端消息队列增强：新增 stores/queue-storage.ts 实现按任务持久化与安全恢复，严禁重启或丢失回执后自动重发，在队列 UI 区分等待/发送中/失败/需确认 4 种状态并支持恢复与放弃，支持 Alt+↑ 快速编辑最近排队消息）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp107），分支 wp/107-queue，零契约变更、零 Rust 改动、零新增依赖。
+
+注意：本工作区已有前序会话写好但未提交、未验证的初版代码（约 8 个文件，含 queue-storage.ts、queue.test.ts 与 composer.test.tsx），请不要直接推倒重来，也不要自动派生子代理。请先审查现有 git diff，逐条核验边缘场景并完成交付。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md 与 docs/tasks/WP-107-queue.md。
+2. 运行 git status 与 git diff 审查 stores/queue-storage.ts、stores/queue.ts、Composer.tsx、PromptEditor.tsx、composer.css、queue.test.ts 与 composer.test.tsx。
+
+重点核验与待补项：
+- 重点审计防重复投递：应用重启或发送中丢失回执的项绝不能自动重发，必须进入需用户确认状态并暂停同任务后续 FIFO 出队，直到用户明确选择恢复或放弃。
+- 重点审计存储边缘场景：任务列表尚未加载完成时的恢复时序、已删除/归档任务清理、localStorage 存储超限与损坏 JSON 兜底、附件序列化与体积限制、Alt+↑ 快捷键在输入框空/非空时的交互。
+- 严格控制与 WP-105 的边界：Composer.tsx 与 PromptEditor.tsx 中尽量只保留队列展示、状态操作与 Alt+↑ 相关改动，不改普通发送与快捷键送出逻辑；不改任何 Rust/IPC 文件及 docs/STATUS.md。
+- 确认 composer.css 仅使用 tokens.css 变量，双语词条对称完整（i18n.test.ts、tokens.test.ts、a11y.test.tsx 全绿）。
+- 不要推送远端、不要合并 main、不要打 tag。
+- 运行完整 pnpm check 全绿，编写 docs/handoff/WP-107.md，在本分支提交后向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-108 Kimi Code 历史导入与 MiniMax 旁路提问（工作区 `/home/chentao/projects/Braid-wp108`）
+
+```text
+你负责接手并完成 Braid 项目的工作包 WP-108（Kimi Code 外部历史会话导入与续聊 + MiniMax Code 原生 mcode/session/btw 旁路提问，契约兼容追加 v1.35 新增 task_side_question）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp108），分支 wp/108-acp-extras，零 SQLite 迁移、零新增外部依赖。
+
+注意：本工作区已有前序会话写好但未提交、未验证的初版代码（约 20 个文件，含 preset_extras.rs、SideQuestion.tsx 与相关测试），请不要直接推倒重来，也不要自动派生子代理。请先审查现有 git diff，补齐边缘核验并完成交付。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md 与 docs/tasks/WP-108-acp-extras.md。
+2. 运行 git status 与 git diff 审查 crates/braid-acp/{presets.rs, provider.rs, tests/preset_extras.rs}、crates/braid-core、commands/task.rs、lib/ipc/*、ImportSessionsContent.tsx、ConversationHeader.tsx 与 SideQuestion.tsx。
+
+重点核验与待补项：
+- Kimi 历史导入：确认按 ACP 握手能力动态判定（旧版不支持 session/list 时优雅降级），前端来源筛选、按项目过滤、防重复导入与恢复续聊闭环完整。
+- MiniMax 旁路提问：确认仅调用 mcode/session/btw，不写入主对话事件/队列/轮次，错误或旧版不支持时明确报错且绝不退回普通 prompt，失败保留用户问题文本，切走任务再切回不丢失进行中的旁路回答。
+- 核对 side-question.css 仅使用 tokens.css 变量、双语与无障碍门禁全绿（i18n.test.ts、tokens.test.ts、a11y.test.tsx）；确认 usage_analytics.rs 中 parse_rfc3339_ms 开放 pub 确为必需并在 handoff 说明。
+- 严禁修改 docs/STATUS.md、Composer/队列及与本包无关的 Provider。
+- 不要推送远端、不要合并 main、不要打 tag。
+- 运行完整 pnpm check 全绿，编写 docs/handoff/WP-108.md（记录真机版本验证限制），在本分支提交后向我汇报分支名、验收摘要与遗留问题。
 ```

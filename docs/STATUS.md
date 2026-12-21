@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），并已完成 **WP-52（macOS 桌面端）** 与 **WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）** 合入 `main`。近期基线包含：跨 Agent 第 2 档子代理视图（契约兼容追加至 `v1.32`，`ToolKind::Subagent` + `ToolCallStarted.parentItemId`，支持 Codex / Claude Code / ACP 族 / Pi 独立子代理卡片与嵌套子步骤）、ACP `session/resume` 单能力会话恢复、未安装内置 Agent 首次探测自动停用、`agy` Gemini 额度优先级修正与周期一键同步、Codex `:codex-file-citation` 芯片渲染、以及 macOS 原生系统菜单/快捷键/DMG 打包与原生 iOS 远控客户端。零破坏性变更、零新增 SQLite 迁移。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），并已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）** 以及 **`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent** 合入本地 `main`。目前正在 Ubuntu 四路独立 worktree 推进 `v0.6.0-W1` 第一轮精细化打磨（WP-105 ~ WP-108，契约预留 `v1.34` / `v1.35`）。零破坏性变更、零新增 SQLite 迁移。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -107,6 +107,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-104 | 通用 ACP 预设底座升级 + Kimi Code / MiniMax Code 一等内置支持 + 自定义 ACP 快捷模板 | v0.5.0-W2 | 已合并 | wp/104-acp-presets-kimi-minimax | 零契约变更、零迁移、零新增依赖：升级 `braid-acp` 通用层支持现代 `configOptions`（模型/模式/`thought_level`）与 Windows npm `.cmd` shim 安全解包，抽象数据驱动 `PresetAcpFlavor` 在 `state.rs` 注册 `kimi`（`kimi acp`）与 `minimax`（`mcode acp`）为一等内置 Provider（含脱敏诊断摘要与 WP-93 未检测折叠兼容），新增 `--p-kimi`/`--p-minimax` 品牌色、侧栏简称及自定义 ACP 一键预设模板（含 ZCode/GLM 社区桥接与 SSH 远端绑定） |
 | WP-52 | 多语言、无障碍、macOS | W7 | 已合并 | wp/95-ios-client | 中英文 i18n 与无障碍已由 WP-78 落地；macOS 原生窗口生命周期、系统菜单栏、⌘ 快捷键、Finder PATH 补齐、`icon.icns` 与 Apple Silicon DMG 打包脚本已合入 `main`（详见 `docs/handoff/WP-52.md`） |
 | WP-95-ios | 原生 iOS 客户端（SwiftUI，远控网关客户端） | v0.5.9 | 已合并 | wp/95-ios-client | 原生 SwiftUI 客户端（`apps/ios/`，Build 5 对齐桌面端 0.5.9）：支持扫码/相册配对、Keychain 令牌持久化、按主机与项目分组、Markdown 渲染、审批/问卷收件箱、Diff 查看、图片附件与离线演示模式（详见 `docs/handoff/WP-95-ios-client.md`） |
+| WP-105 | 运行中追加指令（Native Steering） | v0.6.0-W1 | 进行中 | wp/105-steering | 兼容追加契约 `v1.34`（零迁移）：`task_steering_turn` / `task_steer` / `TaskEvent::TurnSteered`，接入 Codex `turn/steer`、Pi `steer` 与 ACP `_session/steering`（Kimi/OpenCode） |
+| WP-106 | 运行时配置真实生效状态与能力反馈 | v0.6.0-W1 | 进行中 | wp/106-effective-config | 零契约变更：修复 Claude 控制请求失败静默成功、统一 agy/OpenCode 配置降级反馈，右侧 `InfoPanel` 展示可核实配置与能力 |
+| WP-107 | 消息队列持久化、快捷编辑与发送确认状态 | v0.6.0-W1 | 进行中 | wp/107-queue | 零契约变更、纯前端：`queue-storage.ts` 按任务持久化、严禁重启/丢回执自动重发、四态队列 UI 与 `Alt+↑` 快捷编辑 |
+| WP-108 | Kimi Code 历史导入与 MiniMax 旁路提问 | v0.6.0-W1 | 进行中 | wp/108-acp-extras | 兼容追加契约 `v1.35`（零迁移）：Kimi ACP 按握手开放历史会话导入 + MiniMax 原生 `mcode/session/btw` 独立旁路提问弹窗 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
