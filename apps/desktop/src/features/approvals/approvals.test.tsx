@@ -1,4 +1,9 @@
-import type { PermissionOption } from "@braid/protocol-ts";
+import type {
+  PendingQuestion,
+  PermissionOption,
+  Task,
+  Workspace,
+} from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -9,15 +14,22 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { getCommands } from "../../app/commands";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useApprovalsStore } from "../../stores/approvals";
+import {
+  DEFAULT_STALL_THRESHOLD_MS,
+  useAttentionPrefsStore,
+} from "../../stores/attention-prefs";
+import { useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import {
   createTranscriptState,
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
+import { useWorkspacesStore } from "../../stores/workspaces";
 import { ConversationView } from "../conversation";
 import { ApprovalBadge } from "./ApprovalBadge";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard";
@@ -67,6 +79,11 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useApprovalsStore.getState().reset();
+  useQuestionsStore.getState().reset();
+  useAttentionPrefsStore.getState().reset();
+  useTasksStore.setState({ tasks: [], ready: false });
+  useWorkspacesStore.setState({ workspaces: [], activeWorkspaceId: null });
+  useTranscriptStore.setState({ tasks: {} });
   useUiStore.setState({
     view: "main",
     selectedTaskId: null,
@@ -384,7 +401,10 @@ describe("ApprovalBadge, ApprovalInbox & mock permission flows", () => {
     // Open ApprovalInbox popover via badge click, navigate to askTask's approval, approve with Y.
     fireEvent.click(badge);
     const inbox = await screen.findByRole("region", { name: "审批收件箱" });
-    expect(within(inbox).getAllByRole("listitem")).toHaveLength(2);
+    const approvalRows = within(inbox)
+      .getAllByRole("listitem")
+      .filter((row) => row.dataset.kind === "approval");
+    expect(approvalRows).toHaveLength(2);
 
     // ArrowDown to select the newer approval (askTask), then press Y to approve.
     fireEvent.keyDown(inbox, { key: "ArrowDown" });
@@ -531,4 +551,456 @@ describe("ApprovalBadge, ApprovalInbox & mock permission flows", () => {
     await api.taskDelete(task.id);
     disconnectTasks();
   }, 15_000);
+});
+
+describe("Unified Action Inbox (WP-115)", () => {
+  const sampleWorkspaces: Workspace[] = [
+    {
+      id: "ws-braid",
+      name: "Braid",
+      path: "/proj/braid",
+      isGit: true,
+      defaultProvider: "agy",
+      pinned: false,
+      archived: false,
+      createdAt: 1_000,
+    },
+    {
+      id: "ws-api",
+      name: "erow-api",
+      path: "/proj/erow-api",
+      isGit: true,
+      defaultProvider: "codex",
+      pinned: false,
+      archived: false,
+      createdAt: 2_000,
+    },
+  ];
+
+  function makeInboxTask(overrides: Partial<Task> & { id: string }): Task {
+    const now = Date.now();
+    return {
+      workspaceId: "ws-braid",
+      title: `任务 ${overrides.id}`,
+      provider: "agy",
+      model: "gemini-4-neon",
+      mode: "default",
+      effort: "high",
+      approvalPolicy: "ask",
+      status: "idle",
+      unread: false,
+      cwd: "/proj/braid",
+      worktree: null,
+      providerSessionId: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: now - 600_000,
+      updatedAt: now - 60_000,
+      lastEventSeq: 5,
+      ...overrides,
+    };
+  }
+
+  function openRadixMenu(trigger: HTMLElement) {
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+    fireEvent.click(trigger);
+  }
+
+  function requireRowByKind(inbox: HTMLElement, kind: string): HTMLElement {
+    const row = within(inbox)
+      .getAllByRole("listitem")
+      .find((candidate) => candidate.dataset.kind === kind);
+    if (!row) {
+      throw new Error(`Expected inbox row with data-kind="${kind}"`);
+    }
+    return row;
+  }
+
+  function seedFiveCategories() {
+    const now = Date.now();
+    useWorkspacesStore.setState({
+      workspaces: sampleWorkspaces,
+      activeWorkspaceId: "ws-braid",
+    });
+
+    const tApproval = makeInboxTask({
+      id: "t-app",
+      title: "数据库迁移检查",
+      status: "awaitingApproval",
+      updatedAt: now - 90_000,
+    });
+    const tQuestion = makeInboxTask({
+      id: "t-q",
+      title: "确认发布环境",
+      provider: "codex",
+      workspaceId: "ws-api",
+      status: "running",
+      updatedAt: now - 80_000,
+    });
+    const tFailed = makeInboxTask({
+      id: "t-fail",
+      title: "慢查询分析",
+      provider: "codex",
+      workspaceId: "ws-api",
+      status: "failed",
+      unread: false,
+      updatedAt: now - 70_000,
+      lastActivity: "psql exited with code 2",
+      lastEventSeq: 6,
+    });
+    const tStalled = makeInboxTask({
+      id: "t-stall",
+      title: "重构虚拟列表",
+      status: "running",
+      updatedAt: now - DEFAULT_STALL_THRESHOLD_MS - 120_000,
+      lastEventSeq: 8,
+    });
+    const tCompleted = makeInboxTask({
+      id: "t-done",
+      title: "补充 OTP 校验",
+      status: "idle",
+      unread: true,
+      updatedAt: now - 30_000,
+      diffStats: { files: 4, additions: 120, deletions: 18 },
+      lastEventSeq: 9,
+    });
+
+    const stallTranscript = createTranscriptState("t-stall");
+    stallTranscript.lastActivityText = "Running vitest src/list.test.ts";
+
+    const doneTranscript = createTranscriptState("t-done");
+    doneTranscript.lastActivityText = "All 18 OTP tests passed";
+    doneTranscript.latestPlan = [
+      { content: "Implement OTP", priority: "high", status: "completed" },
+      { content: "Add tests", priority: "medium", status: "completed" },
+    ];
+
+    useTasksStore.setState({
+      tasks: [tApproval, tQuestion, tFailed, tStalled, tCompleted],
+      ready: true,
+    });
+    useTranscriptStore.setState({
+      tasks: {
+        "t-stall": stallTranscript,
+        "t-done": doneTranscript,
+      },
+    });
+    useApprovalsStore.setState({
+      pending: [
+        {
+          taskId: "t-app",
+          taskTitle: tApproval.title,
+          provider: "agy",
+          requestId: "r-app-1",
+          title: "运行命令：pnpm db:check",
+          detail: null,
+          options: agyOptions,
+          requestedAt: now - 95_000,
+        },
+      ],
+      ready: true,
+    });
+
+    const question: PendingQuestion = {
+      taskId: "t-q",
+      taskTitle: tQuestion.title,
+      provider: "codex",
+      requestId: "q-1",
+      itemId: "item-q",
+      title: "选择目标发布环境",
+      mode: "blockingRpc",
+      questions: [
+        {
+          id: "env",
+          header: "环境",
+          prompt: "发布到哪个环境？",
+          options: [
+            {
+              id: "staging",
+              label: "预发",
+              description: null,
+              recommended: true,
+            },
+          ],
+          allowOther: false,
+          multiSelect: false,
+          isSecret: false,
+        },
+      ],
+      requestedAt: now - 85_000,
+    };
+    useQuestionsStore.setState({
+      pending: [question],
+      ready: true,
+      submitting: {},
+    });
+  }
+
+  test("renders all 5 prioritized categories with recent activity summaries, waiting durations, and filter capsules", () => {
+    seedFiveCategories();
+
+    render(
+      <TooltipProvider>
+        <ApprovalInbox />
+      </TooltipProvider>,
+    );
+
+    const inbox = screen.getByRole("region", { name: "审批收件箱" });
+    const rows = within(inbox).getAllByRole("listitem");
+    expect(rows.map((row) => row.dataset.kind)).toEqual([
+      "approval",
+      "question",
+      "failed",
+      "stalled",
+      "completed",
+    ]);
+
+    // Recent activity summary, completed metrics, and waiting durations are rendered.
+    expect(
+      within(inbox).getByText("Running vitest src/list.test.ts"),
+    ).toBeTruthy();
+    expect(within(inbox).getByText("psql exited with code 2")).toBeTruthy();
+    expect(within(inbox).getByText("All 18 OTP tests passed")).toBeTruthy();
+    expect(
+      within(inbox).getByText(/改动 4 个文件（\+120 \/ −18）/),
+    ).toBeTruthy();
+    expect(within(inbox).getByText("计划进度 2/2")).toBeTruthy();
+    expect(within(inbox).getAllByText(/已等待/).length).toBeGreaterThanOrEqual(
+      5,
+    );
+
+    // Filter tabs work via click and ArrowRight/End/Home keyboard navigation.
+    const actionTab = within(inbox).getByRole("tab", { name: /需介入/ });
+    fireEvent.click(actionTab);
+    expect(
+      within(inbox)
+        .getAllByRole("listitem")
+        .map((r) => r.dataset.kind),
+    ).toEqual(["approval", "question"]);
+
+    fireEvent.keyDown(actionTab, { key: "ArrowRight" });
+    expect(
+      within(inbox)
+        .getAllByRole("listitem")
+        .map((r) => r.dataset.kind),
+    ).toEqual(["failed", "stalled"]);
+
+    const problemTab = within(inbox).getByRole("tab", { name: /失败与停滞/ });
+    fireEvent.keyDown(problemTab, { key: "ArrowRight" });
+    expect(
+      within(inbox)
+        .getAllByRole("listitem")
+        .map((r) => r.dataset.kind),
+    ).toEqual(["completed"]);
+
+    const completedTab = within(inbox).getByRole("tab", { name: /已完成/ });
+    fireEvent.keyDown(completedTab, { key: "Home" });
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(5);
+  });
+
+  test("supports snooze 15m/1h with snoozed tray wake-up, task/workspace muting, and mark read/unread", async () => {
+    seedFiveCategories();
+    vi.spyOn(api, "approvalListPending").mockResolvedValue(
+      useApprovalsStore.getState().pending,
+    );
+    vi.spyOn(api, "questionListPending").mockResolvedValue(
+      useQuestionsStore.getState().pending,
+    );
+    const updateSpy = vi
+      .spyOn(api, "taskUpdate")
+      .mockImplementation(async (id, patch) => {
+        const existing = useTasksStore
+          .getState()
+          .tasks.find((task) => task.id === id);
+        if (!existing) throw new Error(`Missing task ${id}`);
+        return {
+          ...existing,
+          unread: patch.unread ?? existing.unread,
+          updatedAt: Date.now(),
+        };
+      });
+
+    render(
+      <TooltipProvider>
+        <ApprovalBadge />
+        <ApprovalInbox autoFocus={false} />
+      </TooltipProvider>,
+    );
+
+    const badge = screen.getByRole("button", { name: /2 条待审批或问卷/ });
+    expect(badge.getAttribute("data-count")).toBe("2");
+    expect(badge.getAttribute("data-blocking-count")).toBe("3");
+    expect(badge.getAttribute("data-total-count")).toBe("5");
+
+    const inbox = screen.getByRole("region", { name: "审批收件箱" });
+
+    // 1. Snooze the first item (approval) for 15 minutes.
+    const approvalRow = requireRowByKind(inbox, "approval");
+    openRadixMenu(
+      within(approvalRow).getByRole("button", { name: "稍后提醒" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "15 分钟后提醒" }),
+    );
+
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("1"));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(4);
+
+    // Expand snoozed drawer and wake it back up immediately.
+    const snoozedToggle = within(inbox).getByRole("button", {
+      name: /稍后提醒（1）/,
+    });
+    fireEvent.click(snoozedToggle);
+    fireEvent.click(within(inbox).getByRole("button", { name: "立即恢复" }));
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("2"));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(5);
+
+    // 2. Mute single task (t-app) via dropdown, verify badge drops & muted tab shows it, then unmute.
+    const appRowForMute = requireRowByKind(inbox, "approval");
+    openRadixMenu(
+      within(appRowForMute).getByRole("button", { name: "静音与已读选项" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "静音此任务" }),
+    );
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("1"));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(4);
+
+    fireEvent.click(within(inbox).getByRole("tab", { name: /已静音/ }));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(inbox).getByText("已静音任务")).toBeTruthy();
+    fireEvent.click(within(inbox).getByRole("button", { name: "解除静音" }));
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("2"));
+    fireEvent.click(within(inbox).getByRole("tab", { name: /全部/ }));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(5);
+
+    // 3. Mute workspace "erow-api" (contains question + failed) via dropdown.
+    const questionRow = requireRowByKind(inbox, "question");
+    openRadixMenu(
+      within(questionRow).getByRole("button", { name: "静音与已读选项" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "静音项目「erow-api」" }),
+    );
+
+    // Badge drops to 1 (only t-app approval remains active), muted tab has 2 items.
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("1"));
+    expect(badge.getAttribute("data-blocking-count")).toBe("1");
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(3);
+
+    fireEvent.click(within(inbox).getByRole("tab", { name: /已静音/ }));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(inbox).getAllByText("已静音项目")).toHaveLength(2);
+
+    // Unmute directly from muted tab restores both items.
+    fireEvent.click(
+      within(inbox).getAllByRole("button", { name: "解除静音" })[0],
+    );
+    await waitFor(() => expect(badge.getAttribute("data-count")).toBe("2"));
+    fireEvent.click(within(inbox).getByRole("tab", { name: /全部/ }));
+    expect(within(inbox).getAllByRole("listitem")).toHaveLength(5);
+
+    // 4. Mark failed task unread, then mark completed task read.
+    const failedRow = requireRowByKind(inbox, "failed");
+    fireEvent.click(
+      within(failedRow).getByRole("button", { name: "标为未读" }),
+    );
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith("t-fail", { unread: true }),
+    );
+
+    const completedRow = requireRowByKind(inbox, "completed");
+    fireEvent.click(
+      within(completedRow).getByRole("button", { name: "标记已读" }),
+    );
+    await waitFor(() =>
+      expect(updateSpy).toHaveBeenCalledWith("t-done", { unread: false }),
+    );
+    await waitFor(() =>
+      expect(within(inbox).getAllByRole("listitem")).toHaveLength(4),
+    );
+  });
+
+  test("jumps to next attention task via header button, Alt+Shift+N shortcut, and registered command", () => {
+    seedFiveCategories();
+    const onClose = vi.fn();
+
+    render(
+      <TooltipProvider>
+        <ApprovalInbox onClose={onClose} />
+      </TooltipProvider>,
+    );
+
+    // Mounted inbox registers attention.next command with Alt+Shift+N.
+    const jumpCmd = getCommands().find((cmd) => cmd.id === "attention.next");
+    expect(jumpCmd).toBeTruthy();
+    expect(jumpCmd?.shortcut).toBe("Alt+Shift+N");
+
+    const inbox = screen.getByRole("region", { name: "审批收件箱" });
+    // Header button jumps to highest-priority task (approval: t-app) and closes inbox.
+    fireEvent.click(
+      within(inbox).getByRole("button", { name: "跳转到下一个待处理任务" }),
+    );
+    expect(useUiStore.getState().selectedTaskId).toBe("t-app");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Pressing Alt+Shift+N cycles to next priority task (question: t-q).
+    fireEvent.keyDown(inbox, {
+      key: "N",
+      code: "KeyN",
+      altKey: true,
+      shiftKey: true,
+    });
+    expect(useUiStore.getState().selectedTaskId).toBe("t-q");
+
+    // Running registered command directly cycles to failed (t-fail).
+    jumpCmd?.run();
+    expect(useUiStore.getState().selectedTaskId).toBe("t-fail");
+  });
+
+  test("keeps badge urgency distinct: completed unread does not dilute urgent blocking tone", () => {
+    vi.spyOn(api, "approvalListPending").mockResolvedValue([]);
+    vi.spyOn(api, "questionListPending").mockResolvedValue([]);
+    useTasksStore.setState({
+      tasks: [
+        makeInboxTask({
+          id: "t-done-only",
+          status: "idle",
+          unread: true,
+        }),
+      ],
+      ready: true,
+    });
+
+    render(
+      <TooltipProvider>
+        <ApprovalBadge />
+      </TooltipProvider>,
+    );
+
+    const badge = screen.getByRole("button", { name: /待审批/ });
+    expect(badge.getAttribute("data-count")).toBe("0");
+    expect(badge.getAttribute("data-blocking-count")).toBe("0");
+    expect(badge.getAttribute("data-total-count")).toBe("1");
+    expect(badge.getAttribute("data-tone")).toBe("attention");
+
+    // Adding an unread failed task switches badge to urgent failed tone.
+    act(() => {
+      useTasksStore.setState((state) => ({
+        tasks: [
+          ...state.tasks,
+          makeInboxTask({
+            id: "t-fail-urgent",
+            status: "failed",
+            unread: true,
+          }),
+        ],
+      }));
+    });
+    expect(badge.getAttribute("data-count")).toBe("0");
+    expect(badge.getAttribute("data-blocking-count")).toBe("1");
+    expect(badge.getAttribute("data-total-count")).toBe("2");
+    expect(badge.getAttribute("data-tone")).toBe("failed");
+  });
 });

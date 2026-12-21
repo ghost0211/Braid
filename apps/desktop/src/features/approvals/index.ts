@@ -8,7 +8,26 @@ export {
   parseApprovalDetail,
 } from "./detail";
 export {
+  approvalInboxItemId,
+  type BuildInboxItemsInput,
+  buildInboxItems,
+  filterInboxItems,
+  INBOX_FILTER_ORDER,
+  INBOX_KIND_PRIORITY,
+  type InboxAggregation,
+  type InboxCounts,
+  type InboxFilter,
+  type InboxItemKind,
+  jumpToNextAttentionTask,
+  pickNextAttentionItem,
+  questionInboxItemId,
+  taskInboxItemId,
+  type UnifiedInboxItem,
+} from "./inbox-items";
+export {
   countBlockingQuestions,
+  useAttentionInbox,
+  useBlockingAttentionCount,
   usePendingInboxCount,
 } from "./pending-count";
 export {
@@ -18,6 +37,8 @@ export {
   isEditableTarget,
   localizeOptionLabel,
   matchApprovalShortcutEvent,
+  matchNextAttentionShortcutEvent,
+  NEXT_ATTENTION_SHORTCUT,
   resolveShortcutOption,
   shortcutHintsForOptions,
   shortcutKeyForKind,

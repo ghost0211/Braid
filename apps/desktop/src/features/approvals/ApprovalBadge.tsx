@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Triangle } from "lucide-react";
+import { AlertOctagon, Triangle } from "lucide-react";
 import { useEffect } from "react";
 import { registerCommand } from "../../app/commands";
 import { Popover } from "../../components/ui";
@@ -8,16 +8,17 @@ import { commandSearchSynonyms } from "../../i18n/search-keywords";
 import { useApprovalsStore } from "../../stores/approvals";
 import { useQuestionsStore } from "../../stores/questions";
 import { ApprovalInbox } from "./ApprovalInbox";
-import { usePendingInboxCount } from "./pending-count";
+import { useAttentionInbox, usePendingInboxCount } from "./pending-count";
 import "./approvals.css";
 
 /**
  * Titlebar approval counter badge that owns the global approvals subscription
- * and opens the ApprovalInbox popover.
+ * and opens the unified ApprovalInbox popover.
  */
 export function ApprovalBadge() {
   const t = useT();
   const count = usePendingInboxCount();
+  const { counts } = useAttentionInbox();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
 
@@ -38,10 +39,46 @@ export function ApprovalBadge() {
     };
   }, []);
 
-  const label =
+  const tone =
     count > 0
+      ? "approval"
+      : counts.failed > 0
+        ? "failed"
+        : counts.all > 0
+          ? "attention"
+          : "empty";
+
+  const displayCount =
+    tone === "approval"
+      ? count
+      : tone === "failed"
+        ? counts.failed
+        : tone === "attention"
+          ? counts.all
+          : 0;
+
+  const ariaLabel =
+    tone === "approval"
       ? t("titlebar.approval.pillAria", { count })
-      : t("approvals.badgeEmptyAria");
+      : tone === "failed"
+        ? t("attention.badge.failedAria", { count: counts.failed })
+        : tone === "attention"
+          ? t("attention.badge.attentionAria", { count: counts.all })
+          : t("approvals.badgeEmptyAria");
+
+  const titleText =
+    tone === "approval"
+      ? t("titlebar.approval.pill", { count })
+      : tone === "failed"
+        ? t("attention.badge.failedAria", { count: counts.failed })
+        : tone === "attention"
+          ? t("attention.badge.attentionAria", { count: counts.all })
+          : t("approvals.badgeEmptyTitle");
+
+  const statusText =
+    tone === "failed"
+      ? t("attention.badge.failedLabel")
+      : t("approvals.badgeLabel");
 
   return (
     <Popover.Root open={inboxOpen} onOpenChange={setInboxOpen}>
@@ -50,22 +87,30 @@ export function ApprovalBadge() {
           type="button"
           className={clsx(
             "titlebar-pill approval-badge",
-            count > 0 ? "titlebar-pill-approval" : "approval-badge--empty",
+            tone === "approval" && "titlebar-pill-approval",
+            tone === "failed" && "approval-badge--failed",
+            (tone === "attention" || tone === "empty") &&
+              "approval-badge--empty",
+            tone === "attention" && "approval-badge--subtle",
           )}
-          aria-label={label}
-          title={
-            count > 0
-              ? t("titlebar.approval.pill", { count })
-              : t("approvals.badgeEmptyTitle")
-          }
+          aria-label={ariaLabel}
+          title={titleText}
           data-count={count}
+          data-blocking-count={counts.blocking}
+          data-total-count={counts.all}
+          data-tone={tone}
           data-tauri-drag-region="false"
         >
-          <Triangle size={11} aria-hidden="true" />
-          <span className="approval-badge-count">{count}</span>
-          <span className="titlebar-status-label">
-            {t("approvals.badgeLabel")}
-          </span>
+          {tone === "failed" ? (
+            <AlertOctagon size={11} aria-hidden="true" />
+          ) : (
+            <Triangle size={11} aria-hidden="true" />
+          )}
+          <span className="approval-badge-count">{displayCount}</span>
+          <span className="titlebar-status-label">{statusText}</span>
+          {tone === "approval" && counts.failed > 0 && (
+            <span className="approval-badge-urgent-dot" aria-hidden="true" />
+          )}
         </button>
       </Popover.Trigger>
       <Popover.Content

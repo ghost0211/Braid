@@ -3,6 +3,9 @@ import { type Locale, t } from "../../i18n";
 
 export type ApprovalShortcutKey = "Y" | "A" | "N";
 
+/** Default global shortcut for jumping to the next task needing attention. */
+export const NEXT_ATTENTION_SHORTCUT = "Alt+Shift+N";
+
 const KEY_TO_KIND: Record<string, PermissionKind> = {
   y: "allowOnce",
   a: "allowAlways",
@@ -89,6 +92,38 @@ export function matchApprovalShortcutEvent(
   }
   if (isEditableTarget(event.target)) return null;
   return resolveShortcutOption(options, event.key);
+}
+
+/**
+ * Matches the default `Alt+Shift+N` jump-to-next-attention shortcut while
+ * ignoring Ctrl/Meta modifiers, IME composition, repeats, and editable targets.
+ */
+export function matchNextAttentionShortcutEvent(
+  event: Pick<
+    KeyboardEvent,
+    | "key"
+    | "code"
+    | "ctrlKey"
+    | "metaKey"
+    | "altKey"
+    | "shiftKey"
+    | "isComposing"
+    | "repeat"
+    | "target"
+  >,
+): boolean {
+  if (
+    event.ctrlKey ||
+    event.metaKey ||
+    !event.altKey ||
+    !event.shiftKey ||
+    event.isComposing ||
+    event.repeat
+  ) {
+    return false;
+  }
+  if (isEditableTarget(event.target)) return false;
+  return event.key.toLowerCase() === "n" || event.code === "KeyN";
 }
 
 const GENERIC_ALLOW_SHORT = new Set([
