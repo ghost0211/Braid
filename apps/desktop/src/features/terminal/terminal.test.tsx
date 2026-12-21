@@ -10,10 +10,16 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { createMockApi } from "../../lib/ipc/mock";
 import { createSeedState } from "../../lib/ipc/mock/seed";
 import { useTasksStore } from "../../stores/tasks";
+import { useTranscriptStore } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  continueInBuiltinTerminal,
+  continueInExternalTerminal,
+} from "./cli-resume";
 import { hasTerminalSession } from "./runtime";
 import { resetTerminalStore, useTerminalStore } from "./store";
 import { SSH_TERMINAL_UNSUPPORTED, TerminalPanel } from "./TerminalPanel";
@@ -256,4 +262,175 @@ test("supports keyboard tab navigation (ArrowRight/ArrowLeft/Home/End) and wires
   fireEvent.keyDown(tab1, { key: "End" });
   expect(tab3.getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(tab3);
+});
+
+test("WP-114: launchCommandTab runs native CLI resume command, shows detached banner, and syncs back to Braid", async () => {
+  const idleTask = {
+    ...seedTask("task-idle-unread"),
+    provider: "codex",
+    providerSessionId: "codex-sess-42",
+  };
+  useTasksStore.setState({ tasks: [idleTask], ready: true });
+  vi.mocked(api.taskSyncExternal).mockResolvedValue({
+    ...idleTask,
+    lastEventSeq: idleTask.lastEventSeq + 4,
+    updatedAt: idleTask.updatedAt + 1000,
+  });
+  const resetSpy = vi
+    .spyOn(useTranscriptStore.getState(), "resetTask")
+    .mockResolvedValue(undefined);
+
+  renderPanel();
+  await screen.findByRole("tab", { name: "终端 1" });
+
+  const termId = await act(async () =>
+    useTerminalStore
+      .getState()
+      .launchCommandTab(
+        idleTask.id,
+        "Codex CLI",
+        "codex resume codex-sess-42",
+        {
+          canSyncBack: true,
+        },
+      ),
+  );
+  expect(termId).toBe("term-2");
+  expect(api.terminalWrite).toHaveBeenCalledWith(
+    "term-2",
+    "codex resume codex-sess-42\r",
+  );
+
+  const cliTab = await screen.findByRole("tab", { name: "Codex CLI" });
+  expect(cliTab.getAttribute("aria-selected")).toBe("true");
+  expect(
+    screen.getByText("已切出到原生 CLI（Braid 活跃句柄已释放）"),
+  ).toBeTruthy();
+
+  const syncBtn = screen.getByRole("button", {
+    name: "从原生 CLI 同步回 Braid",
+  });
+  fireEvent.click(syncBtn);
+  await waitFor(() =>
+    expect(api.taskSyncExternal).toHaveBeenCalledWith(idleTask.id),
+  );
+  expect(resetSpy).toHaveBeenCalledWith(idleTask.id);
+
+  // Dismissing the banner clears the handoff prompt cleanly.
+  fireEvent.click(screen.getByRole("button", { name: "关闭提示" }));
+  expect(
+    screen.queryByRole("button", { name: "从原生 CLI 同步回 Braid" }),
+  ).toBeNull();
+});
+
+test("WP-114: continueInBuiltinTerminal detaches before opening PTY and aborts on CONFLICT", async () => {
+  const idleTask = {
+    ...seedTask("task-idle-unread"),
+    provider: "claude",
+    providerSessionId: "claude-sess-7",
+  };
+  useTasksStore.setState({ tasks: [idleTask], ready: true });
+  useUiStore.setState({
+    selectedTaskId: idleTask.id,
+    rightPanelOpen: false,
+    rightTab: "changes",
+  });
+
+  // 1. CONFLICT from taskDetachForCli must prevent PTY creation or command write.
+  vi.mocked(api.taskDetachForCli).mockRejectedValueOnce({
+    code: "conflict",
+    message: "任务正在运行或等待审批，请先停止当前轮次后再切回原生 CLI。",
+  });
+  const blocked = await continueInBuiltinTerminal(idleTask);
+  expect(blocked).toBe(false);
+  expect(api.terminalOpen).not.toHaveBeenCalled();
+  expect(api.terminalWrite).not.toHaveBeenCalled();
+  expect(useUiStore.getState().rightPanelOpen).toBe(false);
+
+  // 2. Successful detach opens right panel terminal tab and writes command in order.
+  const order: string[] = [];
+  vi.mocked(api.taskDetachForCli).mockImplementationOnce(async () => {
+    order.push("detach");
+    return {
+      supported: true,
+      providerSessionId: "claude-sess-7",
+      commandLine: "claude --resume claude-sess-7",
+      argv: ["claude", "--resume", "claude-sess-7"],
+      cwd: idleTask.cwd,
+      isRemote: false,
+      canSyncBack: true,
+      unsupportedReason: null,
+    };
+  });
+  vi.mocked(api.terminalOpen).mockImplementationOnce(async () => {
+    order.push("open");
+    return "term-cli-1";
+  });
+  vi.mocked(api.terminalWrite).mockImplementationOnce(async () => {
+    order.push("write");
+  });
+
+  const ok = await continueInBuiltinTerminal(idleTask);
+  expect(ok).toBe(true);
+  expect(order).toEqual(["detach", "open", "write"]);
+  expect(api.terminalWrite).toHaveBeenCalledWith(
+    "term-cli-1",
+    "claude --resume claude-sess-7\r",
+  );
+  expect(useUiStore.getState().rightPanelOpen).toBe(true);
+  expect(useUiStore.getState().rightTab).toBe("terminal");
+  expect(
+    useTerminalStore.getState().cliHandoffByTask[idleTask.id],
+  ).toMatchObject({
+    canSyncBack: true,
+    target: "builtin",
+  });
+
+  // 3. External terminal launch records external handoff state for sync-back shortcut.
+  vi.mocked(api.taskOpenInExternalTerminal).mockResolvedValueOnce(undefined);
+  const extOk = await continueInExternalTerminal(idleTask);
+  expect(extOk).toBe(true);
+  expect(api.taskOpenInExternalTerminal).toHaveBeenCalledWith(idleTask.id);
+  expect(
+    useTerminalStore.getState().cliHandoffByTask[idleTask.id],
+  ).toMatchObject({
+    canSyncBack: true,
+    target: "external",
+  });
+});
+
+test("WP-114: mock IPC taskCliResumeInfo, taskDetachForCli and taskOpenInExternalTerminal enforce mutual exclusion", async () => {
+  const mockApi = createMockApi({ speed: 100 });
+  const tasks = await mockApi.taskList();
+  const idleTask = tasks.find(
+    (item) => item.status === "idle" && Boolean(item.providerSessionId),
+  );
+  const runningTask = tasks.find((item) => item.status === "running");
+  if (!idleTask || !runningTask) {
+    throw new Error("expected seed idle and running tasks");
+  }
+
+  const info = await mockApi.taskCliResumeInfo(idleTask.id);
+  expect(info.supported).toBe(true);
+  expect(info.commandLine).toBeTruthy();
+  expect(info.argv.length).toBeGreaterThanOrEqual(2);
+  expect(info.canSyncBack).toBe(true);
+
+  await expect(mockApi.taskDetachForCli(runningTask.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await expect(
+    mockApi.taskOpenInExternalTerminal(runningTask.id),
+  ).rejects.toMatchObject({
+    code: "conflict",
+  });
+
+  const detached = await mockApi.taskDetachForCli(idleTask.id);
+  expect(detached.supported).toBe(true);
+  const refreshed = await mockApi.taskGet(idleTask.id);
+  expect(refreshed.status).toBe("disconnected");
+
+  await expect(
+    mockApi.taskOpenInExternalTerminal(idleTask.id),
+  ).resolves.toBeUndefined();
 });

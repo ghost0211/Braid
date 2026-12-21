@@ -3001,4 +3001,25 @@ export const zhCN = {
   "sideQuestion.unsupported":
     "当前 MiniMax Code 版本不支持旁路提问。请更新 CLI。",
   "sideQuestion.noReply": "请等待主会话首次回复完成后再试。",
+
+  // Native CLI resume (WP-114)
+  "cliResume.menuSection": "原生 CLI",
+  "cliResume.openInBuiltinTerminal": "在内置终端继续",
+  "cliResume.openInExternalTerminal": "在系统终端继续",
+  "cliResume.copyCommand": "复制原生恢复命令",
+  "cliResume.copySessionId": "复制会话 ID",
+  "cliResume.syncBack": "从原生 CLI 同步回 Braid",
+  "cliResume.syncBackShort": "同步回 Braid",
+  "cliResume.detachedBanner": "已切出到原生 CLI（Braid 活跃句柄已释放）",
+  "cliResume.dismissBanner": "关闭提示",
+  "cliResume.tabTitle": "{agent} CLI",
+  "cliResume.launchedBuiltin": "已释放 Braid 占用并在内置终端启动原生 CLI",
+  "cliResume.launchedExternal": "已释放 Braid 占用并在系统终端启动原生 CLI",
+  "cliResume.copiedCommand": "已复制原生恢复命令",
+  "cliResume.copiedSessionId": "已复制会话 ID",
+  "cliResume.copyFailed": "复制失败，请检查剪贴板权限",
+  "cliResume.noSessionId": "该会话尚未分配原生会话 ID",
+  "cliResume.unsupported": "当前任务暂不支持原生 CLI 接续",
+  "cliResume.failed": "切回原生 CLI 失败：{error}",
+  "cliResume.openExternalFailed": "在系统终端继续失败：{error}",
 } as const;

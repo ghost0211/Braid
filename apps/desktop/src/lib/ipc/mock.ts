@@ -41,6 +41,7 @@ import type {
   SshHostConfig,
   StartIndependentReviewInput,
   Task,
+  TaskCliResumeInfo,
   TaskEvent,
   TaskEventEnvelope,
   TaskFilter,
@@ -5634,7 +5635,179 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       emitTaskUpdated(reviewTask);
       return structuredClone(reviewTask);
     },
+    taskCliResumeInfo: async (taskId: TaskId): Promise<TaskCliResumeInfo> => {
+      const task = requireTask(taskId);
+      return buildMockCliResumeInfo(task);
+    },
+    taskDetachForCli: async (taskId: TaskId): Promise<TaskCliResumeInfo> =>
+      detachMockTaskForCli(taskId),
+    taskOpenInExternalTerminal: async (taskId: TaskId): Promise<void> => {
+      detachMockTaskForCli(taskId);
+    },
   };
+
+  function detachMockTaskForCli(taskId: TaskId): TaskCliResumeInfo {
+    const task = requireTask(taskId);
+    if (
+      task.status === "starting" ||
+      task.status === "running" ||
+      task.status === "awaitingApproval"
+    ) {
+      throw makeError(
+        "conflict",
+        "任务正在运行或等待审批，请先停止当前轮次后再切回原生 CLI。",
+      );
+    }
+    const info = buildMockCliResumeInfo(task);
+    if (!info.supported) {
+      throw makeError(
+        "conflict",
+        info.unsupportedReason ?? "当前任务不支持在原生 CLI 中继续。",
+      );
+    }
+    if (task.status === "idle") {
+      task.status = "disconnected";
+      task.updatedAt = Date.now();
+      emitTaskUpdated(task);
+    }
+    return info;
+  }
+
+  function quoteMockPosixArg(arg: string): string {
+    if (/^[A-Za-z0-9._/-]+$/.test(arg)) return arg;
+    return `'${arg.replace(/'/g, "'\\''")}'`;
+  }
+
+  function buildMockCliResumeInfo(task: Task): TaskCliResumeInfo {
+    const workspace = workspaces.get(task.workspaceId);
+    const remote = parseRemoteProviderId(task.provider);
+    const isRemote =
+      Boolean(workspace?.sshHostId) ||
+      remote !== null ||
+      task.provider.startsWith("ssh:");
+    const cwd = task.cwd.trim() || workspace?.path || "";
+    const rawSid = task.providerSessionId?.trim() || null;
+
+    const unsupported = (
+      reason: string,
+      sessionId: string | null = rawSid,
+    ): TaskCliResumeInfo => ({
+      supported: false,
+      providerSessionId: sessionId,
+      commandLine: null,
+      argv: [],
+      cwd,
+      isRemote,
+      canSyncBack: false,
+      unsupportedReason: reason,
+    });
+
+    if (task.archived) {
+      return unsupported("已归档任务无法在原生 CLI 中继续，请先取消归档。");
+    }
+    if (!rawSid) {
+      return unsupported(
+        "该会话尚未分配原生会话 ID，请先发送至少一条消息。",
+        null,
+      );
+    }
+
+    const baseKind = remote ? remote.kind : task.provider;
+    if (
+      baseKind === "mock" ||
+      baseKind.startsWith("acp:") ||
+      remote?.isCustomAcp ||
+      !["codex", "claude", "opencode", "pi", "kimi", "agy"].includes(baseKind)
+    ) {
+      return unsupported(
+        `当前 Agent（${task.provider}）暂不支持原生 CLI 接续。`,
+      );
+    }
+
+    let effectiveSid = rawSid;
+    let cliArgs: string[];
+    if (baseKind === "codex") {
+      cliArgs = ["resume", rawSid];
+    } else if (baseKind === "claude" || baseKind === "kimi") {
+      cliArgs = ["--resume", rawSid];
+    } else if (baseKind === "opencode" || baseKind === "pi") {
+      cliArgs = ["--session", rawSid];
+    } else if (rawSid.startsWith("desktop:")) {
+      const stripped = rawSid.slice("desktop:".length);
+      if (isRemote) {
+        return unsupported(
+          "Antigravity 桌面版会话仅支持在本机原生 CLI 中恢复。",
+          stripped || null,
+        );
+      }
+      if (!stripped.trim()) {
+        return unsupported("Antigravity 桌面版会话 ID 为空，无法恢复。", null);
+      }
+      effectiveSid = stripped;
+      cliArgs = ["--app-data-dir", "antigravity", "--resume", stripped];
+    } else {
+      cliArgs = ["--resume", rawSid];
+    }
+
+    const customExe = providerConfigs.get(task.provider)?.executable?.trim();
+    if (remote) {
+      const host = sshHosts.get(remote.hostId);
+      if (!host) {
+        return unsupported(
+          `找不到对应的 SSH 远端主机配置「${remote.hostId}」。`,
+          effectiveSid,
+        );
+      }
+      if (!host.enabled) {
+        return unsupported(
+          `SSH 远端主机「${host.name}」已停用。`,
+          effectiveSid,
+        );
+      }
+      const hostCmdMap: Record<string, string | null | undefined> = {
+        agy: host.agyCommand,
+        codex: host.codexCommand,
+        claude: host.claudeCommand,
+        opencode: host.opencodeCommand,
+        pi: host.piCommand,
+      };
+      const remoteProg = customExe || hostCmdMap[baseKind]?.trim() || baseKind;
+      const remoteCmd = [remoteProg, ...cliArgs]
+        .map(quoteMockPosixArg)
+        .join(" ");
+      const remoteScript = `cd -P -- '${cwd.replace(/'/g, "'\\''")}' && ${remoteCmd}`;
+      const argv = ["ssh", "-t"];
+      if (host.port) argv.push("-p", String(host.port));
+      if (host.user?.trim()) argv.push("-l", host.user.trim());
+      if (host.identityFile?.trim()) argv.push("-i", host.identityFile.trim());
+      argv.push(...host.extraSshArgs, "--", host.host, remoteScript);
+      return {
+        supported: true,
+        providerSessionId: effectiveSid,
+        commandLine: argv.map(quoteMockPosixArg).join(" "),
+        argv,
+        cwd,
+        isRemote: true,
+        canSyncBack: false,
+        unsupportedReason: null,
+      };
+    }
+
+    const program = customExe || baseKind;
+    const argv = [program, ...cliArgs];
+    return {
+      supported: true,
+      providerSessionId: effectiveSid,
+      commandLine: argv.map(quoteMockPosixArg).join(" "),
+      argv,
+      cwd,
+      isRemote: false,
+      canSyncBack: ["agy", "codex", "claude", "opencode", "kimi"].includes(
+        baseKind,
+      ),
+      unsupportedReason: null,
+    };
+  }
 
   const mockPrs = new Map<string, import("@braid/protocol-ts").CreatePrInput>();
   const mockPushed = new Set<string>();

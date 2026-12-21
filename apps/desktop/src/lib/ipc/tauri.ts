@@ -258,6 +258,10 @@ export const tauriApi: BraidApi = {
   voiceTranscribe: (input) => invoke("voice_transcribe", { input }),
   taskStartIndependentReview: (input) =>
     invoke("task_start_independent_review", { input }),
+  taskCliResumeInfo: (taskId) => invoke("task_cli_resume_info", { taskId }),
+  taskDetachForCli: (taskId) => invoke("task_detach_for_cli", { taskId }),
+  taskOpenInExternalTerminal: (taskId) =>
+    invoke("task_open_in_external_terminal", { taskId }),
 };
 
 interface TauriDebugWindow extends Window {
