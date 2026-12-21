@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use braid_acp::provider::{ExternalSessionSource, ResolvedAcpSession};
+use braid_acp::types::SessionConfigOption;
 use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPool, AcpProvider};
 use braid_core::error::{BraidError, Result};
 use braid_core::provider::SessionSpec;
@@ -329,6 +330,30 @@ pub fn target_mode_for_spec(spec: &SessionSpec) -> &str {
     }
 }
 
+/// Emits a structured info notice when `agy` accepts a `thought_level` update
+/// but reports a different active value in `configOptions` (e.g. silent clamping).
+fn report_agy_effort_mapping(
+    conn: &AcpConnection,
+    session_id: &str,
+    requested: &str,
+    response: &[SessionConfigOption],
+) {
+    let observed = response
+        .iter()
+        .find(|option| option.effective_category() == "thought_level")
+        .and_then(SessionConfigOption::current_value_str)
+        .filter(|value| !value.is_empty());
+    if let Some(observed) = observed
+        && !requested.eq_ignore_ascii_case(observed)
+    {
+        conn.emit_notice(
+            session_id,
+            NoticeLevel::Info,
+            format!("agy · effort {requested} → {observed}"),
+        );
+    }
+}
+
 #[async_trait]
 impl AcpFlavor for AgyFlavor {
     fn id(&self) -> ProviderId {
@@ -604,21 +629,24 @@ impl AcpFlavor for AgyFlavor {
                 thought_level = %level,
                 "Configuring agy session thought_level"
             );
-            if let Err(err) = conn
+            match conn
                 .set_config_option(session_id, "thought_level", level)
                 .await
             {
-                warn!(
-                    session_id = %session_id,
-                    thought_level = %level,
-                    error = %err,
-                    "Failed to configure agy thought_level; degrading to Notice"
-                );
-                conn.emit_notice(
-                    session_id,
-                    NoticeLevel::Warning,
-                    format!("设置 agy 思考强度 `{level}` 失败，已保持当前强度：{err}"),
-                );
+                Ok(res) => report_agy_effort_mapping(conn, session_id, level, &res.config_options),
+                Err(err) => {
+                    warn!(
+                        session_id = %session_id,
+                        thought_level = %level,
+                        error = %err,
+                        "Failed to configure agy thought_level; degrading to Notice"
+                    );
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!("设置 agy 思考强度 `{level}` 失败，已保持当前强度：{err}"),
+                    );
+                }
             }
         }
 
@@ -665,12 +693,36 @@ impl AcpFlavor for AgyFlavor {
             Ok(_) => {
                 if let Some(effort) = embedded_effort {
                     let level = effort_to_agy_value(&effort);
-                    conn.set_config_option(session_id, "thought_level", level)
-                        .await?;
+                    match conn
+                        .set_config_option(session_id, "thought_level", level)
+                        .await
+                    {
+                        Ok(res) => {
+                            report_agy_effort_mapping(conn, session_id, level, &res.config_options);
+                        }
+                        Err(err) => {
+                            conn.emit_notice(
+                                session_id,
+                                NoticeLevel::Warning,
+                                format!("设置 agy 思考强度 `{level}` 失败，已保持当前强度：{err}"),
+                            );
+                            return Err(err);
+                        }
+                    }
                 }
                 Ok(())
             }
-            Err(_) => conn.set_model(session_id, trimmed).await,
+            Err(_) => {
+                if let Err(err) = conn.set_model(session_id, trimmed).await {
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!("设置 agy 模型 `{trimmed}` 失败，已保持当前模型：{err}"),
+                    );
+                    return Err(err);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -678,10 +730,17 @@ impl AcpFlavor for AgyFlavor {
         let trimmed = mode.trim();
         match conn.set_mode(session_id, trimmed).await {
             Ok(()) => Ok(()),
-            Err(_) => conn
-                .set_config_option(session_id, "mode", trimmed)
-                .await
-                .map(|_| ()),
+            Err(_) => match conn.set_config_option(session_id, "mode", trimmed).await {
+                Ok(_) => Ok(()),
+                Err(err) => {
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!("设置 agy 模式 `{trimmed}` 失败，已保持当前模式：{err}"),
+                    );
+                    Err(err)
+                }
+            },
         }
     }
 
@@ -691,18 +750,54 @@ impl AcpFlavor for AgyFlavor {
         session_id: &str,
         effort: Option<Effort>,
     ) -> Result<()> {
-        let Some(effort) = effort else {
+        let config_options = conn.session_config_options(session_id);
+        let effort_opt = config_options
+            .iter()
+            .find(|option| option.effective_category() == "thought_level");
+        let effort_config_id = effort_opt
+            .map(|option| option.id.as_str())
+            .unwrap_or("thought_level");
+        let level = if let Some(effort) = &effort {
+            effort_to_agy_value(effort)
+        } else if effort_opt.is_some_and(|option| {
+            option
+                .flat_options()
+                .iter()
+                .any(|item| item.value.eq_ignore_ascii_case("default"))
+        }) {
+            "default"
+        } else {
+            // Preserve the preference for the next launch without sending an unsupported value.
+            conn.emit_notice(
+                session_id,
+                NoticeLevel::Warning,
+                "agy · effort default → unchanged",
+            );
             return Ok(());
         };
-        let level = effort_to_agy_value(&effort);
         debug!(
             session_id = %session_id,
+            config_id = %effort_config_id,
             thought_level = %level,
             "Updating agy session thought_level"
         );
-        conn.set_config_option(session_id, "thought_level", level)
+        match conn
+            .set_config_option(session_id, effort_config_id, level)
             .await
-            .map(|_| ())
+        {
+            Ok(res) => {
+                report_agy_effort_mapping(conn, session_id, level, &res.config_options);
+                Ok(())
+            }
+            Err(err) => {
+                conn.emit_notice(
+                    session_id,
+                    NoticeLevel::Warning,
+                    format!("设置 agy 思考强度 `{level}` 失败，已保持当前强度：{err}"),
+                );
+                Err(err)
+            }
+        }
     }
 
     fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {

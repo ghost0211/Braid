@@ -283,6 +283,12 @@ describe("WP-20 Right Panel", () => {
 
     expect(await screen.findByText("agy-session-seed-1")).toBeTruthy();
     expect(screen.getByText("gemini-4-neon")).toBeTruthy();
+    expect(screen.getByText("1.5.27")).toBeTruthy();
+    expect(screen.getByText(/已检测能力 · 恢复会话.*图片/)).toBeTruthy();
+    expect(screen.getByText("思考强度")).toBeTruthy();
+    expect(screen.getAllByText("偏好 / 未验证").length).toBe(3);
+    expect(screen.queryByText("已确认")).toBeNull();
+    expect(screen.queryByText(/最近会话记录/)).toBeNull();
     expect(screen.getByText("41,482")).toBeTruthy();
     expect(screen.getByText("412")).toBeTruthy();
     expect(
@@ -302,6 +308,311 @@ describe("WP-20 Right Panel", () => {
     await waitFor(() => {
       expect(openLogsSpy).toHaveBeenCalledWith("logs");
     });
+  });
+
+  test("InfoPanel distinguishes confirmed config, unverified preferences, degraded warnings, and bilingual switching", async () => {
+    const taskId = "task-idle-unread";
+    const original = useTasksStore
+      .getState()
+      .tasks.find((task) => task.id === taskId);
+    if (!original) throw new Error("missing seed");
+    const task: Task = {
+      ...original,
+      provider: "opencode",
+      effort: "medium",
+      model: "preferred",
+      mode: "build",
+      providerSessionId: "oc-1",
+    };
+    useTasksStore.getState().upsert(task);
+    useUiStore.getState().selectTask(taskId);
+
+    const started: TaskEvent = {
+      type: "sessionStarted",
+      providerSessionId: "oc-1",
+      models: [],
+      modes: [],
+      currentModel: "fallback",
+      currentMode: "build",
+    };
+    const env = (seq: number, event: TaskEvent): TaskEventEnvelope => ({
+      taskId,
+      seq,
+      event,
+      ts: Date.now(),
+      turnId: null,
+    });
+    let listener: Parameters<BraidApi["onTaskEvent"]>[0] | undefined;
+    vi.spyOn(api, "onTaskEvent").mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+    vi.spyOn(api, "taskEvents").mockResolvedValueOnce([
+      env(1, started),
+      env(2, {
+        type: "notice",
+        level: "warning",
+        message:
+          "设置 OpenCode 模型 `preferred` 失败，已保持默认模型：Unknown model",
+      }),
+      env(3, {
+        type: "notice",
+        level: "warning",
+        message:
+          "设置 OpenCode 模式 `review` 失败，已保持默认模式：Unknown mode",
+      }),
+      env(4, {
+        type: "notice",
+        level: "info",
+        message: "OpenCode · effort medium → high",
+      }),
+    ]);
+    const settings = useSettingsStore.getState().settings;
+    renderWithUi(<InfoPanel />);
+    try {
+      expect(await screen.findByText("fallback")).toBeTruthy();
+      expect(screen.getByText(/任务偏好 · preferred/)).toBeTruthy();
+      // Both model and mode have active degradation warnings so neither claims Confirmed yet.
+      expect(screen.queryByText("已确认")).toBeNull();
+      expect(screen.getAllByText("降级告警").length).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText("已映射")).toBeTruthy();
+      expect(screen.getByText("中")).toBeTruthy();
+      expect(
+        screen.getByText(/最近一次映射 · OpenCode · effort medium → high/),
+      ).toBeTruthy();
+      expect(screen.getByText(/OpenCode 未能设置模型/)).toBeTruthy();
+      expect(screen.getByText(/OpenCode 未能设置模式/)).toBeTruthy();
+
+      act(() =>
+        useSettingsStore.setState({ settings: { ...settings, locale: "en" } }),
+      );
+      expect(screen.getByText("Effective Configuration")).toBeTruthy();
+      expect(screen.getByText("Reasoning Effort")).toBeTruthy();
+      expect(screen.queryByText("Confirmed")).toBeNull();
+      expect(screen.getAllByText("Degraded").length).toBe(2);
+      expect(screen.getByText("Mapped")).toBeTruthy();
+      expect(
+        screen.getByText(/OpenCode could not apply Model .*Unknown model/),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(/OpenCode could not apply Mode .*Unknown mode/),
+      ).toBeTruthy();
+
+      // Mode confirmation clears only the mode warning, flipping Mode to Confirmed while Model stays Degraded.
+      act(() => listener?.(env(5, { type: "modeChanged", mode: "plan" })));
+      expect(screen.getByText("plan")).toBeTruthy();
+      expect(screen.getByText(/Task preference · build/)).toBeTruthy();
+      expect(screen.queryByText(/Unknown mode\b/)).toBeNull();
+      expect(screen.getByText(/Unknown model/)).toBeTruthy();
+      expect(screen.getAllByText("Confirmed").length).toBe(1);
+      expect(screen.getAllByText("Degraded").length).toBe(1);
+
+      // Model confirmation clears the model warning and stale effort mapping, flipping Model to Confirmed.
+      act(() => listener?.(env(6, { type: "modelChanged", model: "updated" })));
+      expect(screen.getByText("updated")).toBeTruthy();
+      expect(screen.queryByText(/Unknown model/)).toBeNull();
+      expect(screen.queryByText(/Last mapping/)).toBeNull();
+      expect(screen.getAllByText("Confirmed").length).toBe(2);
+      expect(screen.getByText("Preference / Unverified")).toBeTruthy();
+
+      // Session restart clears prior mismatch and warnings.
+      act(() => listener?.(env(7, { ...started, currentModel: "preferred" })));
+      expect(screen.queryByText(/Task preference/)).toBeNull();
+      expect(screen.getAllByText("Confirmed").length).toBe(2);
+    } finally {
+      act(() => useSettingsStore.setState({ settings }));
+    }
+  });
+
+  test("InfoPanel shows Claude budget mapping, agy deferred reset, generic ACP warnings, and disconnected honesty", async () => {
+    const taskId = "task-idle-unread";
+    const original = useTasksStore
+      .getState()
+      .tasks.find((task) => task.id === taskId);
+    if (!original) throw new Error("missing seed");
+    const baseTask: Task = {
+      ...original,
+      provider: "claude",
+      effort: "high",
+      model: "claude-sonnet-4-5",
+      mode: "default",
+      status: "idle",
+      providerSessionId: "cl-1",
+    };
+    useTasksStore.getState().upsert(baseTask);
+    useUiStore.getState().selectTask(taskId);
+
+    const env = (seq: number, event: TaskEvent): TaskEventEnvelope => ({
+      taskId,
+      seq,
+      event,
+      ts: Date.now(),
+      turnId: null,
+    });
+    let listener: Parameters<BraidApi["onTaskEvent"]>[0] | undefined;
+    vi.spyOn(api, "onTaskEvent").mockImplementation((cb) => {
+      listener = cb;
+      return () => {};
+    });
+    vi.spyOn(api, "taskEvents").mockResolvedValueOnce([
+      env(1, {
+        type: "sessionStarted",
+        providerSessionId: "cl-1",
+        models: [],
+        modes: [],
+        currentModel: "claude-sonnet-4-5",
+        currentMode: "default",
+      }),
+      env(2, {
+        type: "notice",
+        level: "info",
+        message: "Claude Code · effort high → max_thinking_tokens=20000",
+      }),
+    ]);
+
+    const settings = useSettingsStore.getState().settings;
+    renderWithUi(<InfoPanel />);
+    try {
+      expect(await screen.findByText(/max_thinking_tokens=20000/)).toBeTruthy();
+      expect(screen.getAllByText("已确认").length).toBe(2);
+      expect(screen.getByText("已映射")).toBeTruthy();
+
+      // Clearing Claude effort emits max_thinking_tokens=null reset mapping.
+      act(() => {
+        useTasksStore.getState().upsert({ ...baseTask, effort: null });
+        listener?.(
+          env(3, {
+            type: "notice",
+            level: "info",
+            message: "Claude Code · effort default → max_thinking_tokens=null",
+          }),
+        );
+      });
+      expect(screen.getByText(/max_thinking_tokens=null/)).toBeTruthy();
+
+      // Rejected live effort switch shows a prominent warning beside Effort.
+      act(() => {
+        useTasksStore.getState().upsert({ ...baseTask, effort: "high" });
+        listener?.(
+          env(4, {
+            type: "notice",
+            level: "warning",
+            message:
+              "设置 Claude Code 思考强度 `max` 失败，已保持当前强度：budget rejected",
+          }),
+        );
+      });
+      expect(
+        screen.getByText(
+          /Claude Code 未能设置思考强度「max」。budget rejected/,
+        ),
+      ).toBeTruthy();
+
+      // Value-less generic ACP warning and unmatched control request warning both localize cleanly.
+      act(() =>
+        listener?.(
+          env(5, {
+            type: "notice",
+            level: "warning",
+            message: "设置 Kimi Code 思考强度失败，已保持当前强度：unsupported",
+          }),
+        ),
+      );
+      expect(
+        screen.getByText(/Kimi Code 未能设置思考强度。unsupported/),
+      ).toBeTruthy();
+
+      act(() =>
+        listener?.(
+          env(6, {
+            type: "notice",
+            level: "warning",
+            message: "Claude Code 控制请求异常：gateway timeout",
+          }),
+        ),
+      );
+      expect(
+        screen.getByText(/Claude Code 控制请求返回错误：gateway timeout/),
+      ).toBeTruthy();
+
+      // agy clamped effort mapping (`medium -> high`) and deferred reset (`default -> unchanged`).
+      act(() => {
+        useTasksStore.getState().upsert({
+          ...baseTask,
+          provider: "agy",
+          effort: "medium",
+        });
+        listener?.(
+          env(7, {
+            type: "notice",
+            level: "info",
+            message: "agy · effort medium → high",
+          }),
+        );
+      });
+      expect(
+        screen.getByText(/最近一次映射 · agy · effort medium → high/),
+      ).toBeTruthy();
+
+      act(() => {
+        useTasksStore.getState().upsert({
+          ...baseTask,
+          provider: "agy",
+          effort: null,
+        });
+        listener?.(
+          env(8, {
+            type: "notice",
+            level: "warning",
+            message: "agy · effort default → unchanged",
+          }),
+        );
+      });
+      expect(
+        screen.getByText(/当前 agy 会话不支持实时重置，原档位保持不变/),
+      ).toBeTruthy();
+
+      act(() =>
+        useSettingsStore.setState({ settings: { ...settings, locale: "en" } }),
+      );
+      expect(
+        screen.getByText(
+          /this agy session cannot reset its live level; the current level remains unchanged/,
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          /Claude Code control request returned an error: gateway timeout/,
+        ),
+      ).toBeTruthy();
+
+      // Disconnected session must never claim Confirmed and never guess capabilities if provider not ready.
+      const prevProviders = useProvidersStore.getState().providers;
+      act(() => {
+        useTasksStore.getState().upsert({
+          ...baseTask,
+          provider: "agy",
+          effort: "high",
+          model: "gemini-4-neon",
+          status: "disconnected",
+        });
+        useProvidersStore.setState({
+          providers: prevProviders.map((p) =>
+            p.id === "agy" ? { ...p, status: "notLoggedIn" } : p,
+          ),
+        });
+      });
+      expect(screen.queryByText("Confirmed")).toBeNull();
+      expect(screen.getAllByText("Preference / Unverified").length).toBe(3);
+      expect(
+        screen.getByText(/Last session record · claude-sonnet-4-5/),
+      ).toBeTruthy();
+      expect(screen.queryByText(/Detected capabilities/)).toBeNull();
+
+      act(() => useProvidersStore.setState({ providers: prevProviders }));
+    } finally {
+      act(() => useSettingsStore.setState({ settings }));
+    }
   });
 
   test("InfoPanel displays live context and lastUsage tokens mid-turn without double counting on turnCompleted", async () => {

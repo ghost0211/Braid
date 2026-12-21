@@ -266,14 +266,19 @@ fn run_fake_acp_server() {
             "session/set_config_option" => {
                 let config_id = params["configId"].as_str().unwrap_or("");
                 let value = params["value"].as_str().unwrap_or("");
-                if value == "invalid/model" {
+                if value == "invalid/model"
+                    || (config_id == "mode" && value == "invalid-mode")
+                    || (config_id == "effort"
+                        && value == "max"
+                        && state.lock().unwrap().model == "opencode/deepseek-v4.1-flash-free")
+                {
                     if let Some(id) = id {
                         send_json(
                             &out,
                             &json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "error": { "code": -32602, "message": "Unknown model invalid/model" }
+                                "error": { "code": -32602, "message": format!("Unsupported {config_id} {value}") }
                             }),
                         );
                     }
@@ -322,6 +327,19 @@ fn run_fake_acp_server() {
             }
             "session/set_mode" => {
                 let mode_id = params["modeId"].as_str().unwrap_or("");
+                if mode_id == "invalid-mode" {
+                    if let Some(id) = id {
+                        send_json(
+                            &out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "Unsupported mode invalid-mode" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
                 state.lock().unwrap().mode = mode_id.to_string();
                 if let Some(id) = id {
                     send_json(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": {} }));
@@ -1279,6 +1297,9 @@ fn main() {
             matches!(ev, TaskEvent::TurnCompleted { .. })
         })
         .await;
+        assert!(turn3.iter().any(|m| matches!(&m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message == "OpenCode · effort medium → high")));
         assert_eq!(
             collect_text(&turn3),
             "model=opencode/flint-40b-free;effort=high;mode=build;perm=none"
@@ -1390,6 +1411,34 @@ fn main() {
                 message
             } if message.contains("invalid/model")
         )));
+        // Live runtime rejections for model, mode, and effort must also return Err and emit
+        // recognizable Warning notices.
+        assert!(bad_session.set_model("invalid/model").await.is_err());
+        assert!(bad_session.set_mode("invalid-mode").await.is_err());
+        assert!(bad_session.set_effort(Some(Effort::Max)).await.is_err());
+        let mut saw_live_model_warn = false;
+        let mut saw_live_mode_warn = false;
+        let mut saw_live_effort_warn = false;
+        while let Ok(msg) = rx_bad.try_recv() {
+            if let TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message,
+            } = msg.event
+            {
+                if message.contains("设置 OpenCode 模型 `invalid/model` 失败") {
+                    saw_live_model_warn = true;
+                }
+                if message.contains("设置 OpenCode 模式 `invalid-mode` 失败") {
+                    saw_live_mode_warn = true;
+                }
+                if message.contains("设置 OpenCode 思考强度 `max` 失败") {
+                    saw_live_effort_warn = true;
+                }
+            }
+        }
+        assert!(saw_live_model_warn);
+        assert!(saw_live_mode_warn);
+        assert!(saw_live_effort_warn);
         bad_session.shutdown().await.unwrap();
 
         // 9. Cross-process resume re-applies persisted model/effort/mode.
@@ -1430,6 +1479,9 @@ fn main() {
             matches!(ev, TaskEvent::TurnCompleted { .. })
         })
         .await;
+        assert!(turn_resumed.iter().any(|m| matches!(&m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message == "OpenCode · effort xhigh → max")));
         assert_eq!(
             collect_text(&turn_resumed),
             "model=opencode/flint-40b-free;effort=max;mode=plan;perm=none"
