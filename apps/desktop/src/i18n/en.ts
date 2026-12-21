@@ -2969,6 +2969,15 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.gap.desc":
     "These intervals sit between your history and active cycles. Backfill tokens and observed usage from local logs in one click.",
   "usage.cycle.gap.backfill": "Backfill",
+  "usage.cycle.gap.dismiss": "Dismiss",
+  "usage.cycle.gap.restore": "Restore dismissed gaps ({count})",
+  "usage.cycle.gap.evidence.local":
+    "Local logs: {tokens} tokens · {turns} turns",
+  "usage.cycle.gap.evidence.tokensOnly": "Local logs: {tokens} tokens",
+  "usage.cycle.gap.evidence.turnsOnly": "Local logs: {turns} turns",
+  "usage.cycle.gap.evidence.observed": "Observed {percent}%",
+  "usage.cycle.gap.evidence.unverified":
+    "Local verification unavailable; kept conservatively",
   "usage.cycle.dialog.observedRecovered":
     "Recovered {percent}% usage from local logs (observed {time})",
   "usage.cycle.dialog.rolloverDetected":
