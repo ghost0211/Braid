@@ -403,3 +403,15 @@
 - 动机：基于 MiniMax 已完成的上下文单独询问，不向运行中的主任务注入新指令。
 - 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
 - 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。
+
+## v1.37 · 2026-12-22 · WP-110 跨 Agent 独立代码审阅（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/review.rs`（不触碰 `ipc.rs` 与 `events.rs`），为跨 Agent 独立代码审阅工作流提供 DTO 与桌面 IPC 命令；零 SQLite 表结构迁移、零新增第三方依赖，与既有契约完全向后兼容。
+
+- **动机**：支持从任意非归档、非自由聊天（scratch）且存在改动或 Git 仓库的源任务一键发起由同主机 Codex（或其他就绪审阅 Agent）执行的独立只读代码审阅，复用源任务工作目录且不中断、不污染源任务事件；审阅完成后在前端勾选/编辑审阅意见一键回传源任务修复（运行中自动写入草稿绝不强打断）。
+- **新增 DTO（`crates/braid-protocol/src/review.rs` → `@braid/protocol-ts`）**：
+  - `IndependentReviewScope`（`"uncommitted" | "baseBranch"`，缺省 `"uncommitted"`）
+  - `StartIndependentReviewInput { sourceTaskId, reviewerProvider?, model?, effort?, scope, baseBranch?, focusNote? }`
+- **新增 IPC Command**：
+  - `task_start_independent_review(input: StartIndependentReviewInput) -> Task`（TS：`taskStartIndependentReview`）
+- **影响的工作包**：WP-110、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `review.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/review.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/changes` 及 `i18n`。均为向后兼容追加。

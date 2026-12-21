@@ -4,10 +4,12 @@ mod entities;
 mod events;
 mod ipc;
 mod project_hooks;
+mod review;
 mod voice;
 
 pub use entities::*;
 pub use events::*;
 pub use ipc::*;
 pub use project_hooks::*;
+pub use review::*;
 pub use voice::*;
