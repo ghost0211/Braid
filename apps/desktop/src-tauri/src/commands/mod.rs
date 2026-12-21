@@ -2,6 +2,7 @@
 
 pub(crate) mod app;
 mod approval;
+mod cli_resume;
 mod compare;
 mod diagnostics;
 mod diff;
@@ -149,5 +150,8 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         voice::voice_probe,
         voice::voice_transcribe,
         review::task_start_independent_review,
+        cli_resume::task_cli_resume_info,
+        cli_resume::task_detach_for_cli,
+        cli_resume::task_open_in_external_terminal,
     ])
 }

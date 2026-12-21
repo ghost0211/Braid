@@ -104,6 +104,7 @@ export type { StopReason } from "./StopReason.js";
 export type { SubscriptionBillingCycle } from "./SubscriptionBillingCycle.js";
 export type { SubscriptionUsageSummary } from "./SubscriptionUsageSummary.js";
 export type { Task } from "./Task.js";
+export type { TaskCliResumeInfo } from "./TaskCliResumeInfo.js";
 export type { TaskEvent } from "./TaskEvent.js";
 export type { TaskEventEnvelope } from "./TaskEventEnvelope.js";
 export type { TaskFilter } from "./TaskFilter.js";

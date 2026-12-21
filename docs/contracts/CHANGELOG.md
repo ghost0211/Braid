@@ -425,3 +425,16 @@
 - **新增 IPC Command**：
   - `task_start_independent_review(input: StartIndependentReviewInput) -> Task`（TS：`taskStartIndependentReview`）
 - **影响的工作包**：WP-110、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `review.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/review.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/changes` 及 `i18n`。均为向后兼容追加。
+
+## v1.39 · 2026-12-21 · WP-114 原生 CLI 一键接续与安全互斥保护（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/cli_resume.rs`（不触碰 `ipc.rs` 与 `events.rs`），为各内置 Agent（本地与 SSH 远端）提供安全的原生 CLI 恢复命令查询、会话句柄互斥释放与系统终端拉起命令；零 SQLite 表结构迁移、零新增第三方依赖，与既有契约完全向后兼容。
+
+- **动机**：支持从 Braid 任务一键切换回 Codex、Claude Code、OpenCode、Pi、Kimi Code、Antigravity (agy) 及对应 SSH 远端的原生交互式 CLI，并在切换前强制拦截运行中/待审批任务且释放 Braid 侧活跃 Provider 会话句柄防止双进程并发写坏历史，完成后一键复用 `task_sync_external` 同步回 Braid。
+- **新增 DTO（`crates/braid-protocol/src/cli_resume.rs` → `@braid/protocol-ts`）**：
+  - `TaskCliResumeInfo { supported, providerSessionId?, commandLine?, argv, cwd, isRemote, canSyncBack, unsupportedReason? }`
+- **新增 IPC Commands**：
+  - `task_cli_resume_info(taskId: TaskId) -> TaskCliResumeInfo`（TS：`taskCliResumeInfo`，纯查询，不释放句柄）
+  - `task_detach_for_cli(taskId: TaskId) -> TaskCliResumeInfo`（TS：`taskDetachForCli`，校验非运行态/审批态后释放 Braid 活跃会话句柄再返回恢复信息）
+  - `task_open_in_external_terminal(taskId: TaskId) -> ()`（TS：`taskOpenInExternalTerminal`，先执行互斥释放再安全拉起平台系统终端执行原生恢复命令）
+- **影响的工作包**：WP-114、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `cli_resume.rs`、`session.rs` 辅助断开与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/cli_resume.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/terminal`、`features/sidebar/TaskRow`、`features/conversation/ConversationHeader` 及 `i18n`。均为向后兼容追加。
