@@ -1,0 +1,124 @@
+/* Verified cycle-gap banner, evidence summary, and dismissal controls (WP-124).
+ * Strictly uses tokens from styles/tokens.css for colors, type, radius, and motion.
+ */
+
+.quota-gap-banner.quota-cycle-gap-banner {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-panel);
+  background: var(--bg-subtle);
+}
+
+.quota-gap-banner.quota-cycle-gap-banner .quota-gap-banner-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--status-approval-text);
+}
+
+.quota-gap-banner.quota-cycle-gap-banner .quota-gap-banner-head svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.quota-gap-banner.quota-cycle-gap-banner .quota-gap-banner-head strong {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.quota-gap-banner.quota-cycle-gap-banner .quota-gap-banner-head p {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.quota-gap-banner.quota-cycle-gap-banner .quota-gap-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quota-gap-item.quota-cycle-gap-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+}
+
+.quota-cycle-gap-item .quota-gap-item-body {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.quota-cycle-gap-item .quota-gap-item-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.quota-cycle-gap-item .quota-gap-item-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.quota-cycle-gap-item .quota-gap-evidence-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.quota-cycle-gap-item .quota-gap-evidence {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-chip);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-cycle-gap-item .quota-gap-evidence--fallback {
+  border-color: var(--border-strong);
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+}
+
+.quota-cycle-gap-item .quota-gap-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.quota-cycle-gap-item .quota-gap-actions .ui-button {
+  min-height: var(--control-h-sm);
+  font-size: var(--text-sm);
+}
+
+.quota-history-tools .quota-gap-restore {
+  min-height: var(--control-h-sm);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}

@@ -42,6 +42,28 @@ export interface CycleGapSuggestion {
   estimateEndMs: number;
 }
 
+/** Local evidence collected for a candidate cycle gap before surfacing it. */
+export interface CycleGapEvidence {
+  totalTokens: number;
+  turnCount: number;
+  observedUsedPercent: number | null;
+}
+
+export interface VerifiedCycleGap extends CycleGapSuggestion {
+  evidence: CycleGapEvidence;
+  /** Set when a local evidence query failed and the candidate was kept conservatively. */
+  verificationFailed?: boolean;
+}
+
+export interface CycleGapVerificationDeps {
+  estimateCycleTokens: (
+    query: UsageCycleTokenEstimateQuery,
+  ) => Promise<UsageTotals>;
+  observedCycleQuota?: (
+    query: UsageCycleTokenEstimateQuery,
+  ) => Promise<UsageCycleObservedQuota | null>;
+}
+
 export interface SyncCycleDeps {
   saveCycle: (record: UsageCycleRecord) => Promise<UsageCycleRecord>;
   estimateCycleTokens: (
@@ -336,6 +358,158 @@ export function detectCycleGaps(
   return suggestions.sort(
     (a, b) => b.draft.periodStartMs - a.draft.periodStartMs,
   );
+}
+
+/**
+ * Verifies candidate cycle gaps against purely local read-only queries.
+ * Gaps with zero local tokens, zero turns, and no observed quota snapshot are
+ * idle periods between on-demand cycles and are filtered out. A failed query
+ * conservatively keeps only that candidate while other gaps verify normally.
+ */
+export async function verifyCycleGaps(
+  gaps: readonly CycleGapSuggestion[],
+  deps: CycleGapVerificationDeps,
+): Promise<VerifiedCycleGap[]> {
+  if (gaps.length === 0) return [];
+
+  const verified = await Promise.all(
+    gaps.map(async (gap): Promise<VerifiedCycleGap | null> => {
+      const fromMs = gap.draft.periodStartMs;
+      const toMs = gap.estimateEndMs;
+      const windowHours = cycleWindowHours(
+        gap.draft.periodEndMs - gap.draft.periodStartMs,
+        gap.draft.cycleLabel ?? "",
+      );
+
+      const estimatePromise = deps.estimateCycleTokens({
+        subscriptionId: gap.subscription.id,
+        fromMs,
+        toMs,
+        includeExternalLogs: true,
+      });
+      const observedPromise = deps.observedCycleQuota
+        ? deps.observedCycleQuota({
+            subscriptionId: gap.subscription.id,
+            fromMs,
+            toMs,
+            includeExternalLogs: true,
+            windowHours,
+          })
+        : Promise.resolve(null);
+
+      const [estimateResult, observedResult] = await Promise.allSettled([
+        estimatePromise,
+        observedPromise,
+      ]);
+      const verificationFailed =
+        estimateResult.status === "rejected" ||
+        observedResult.status === "rejected";
+      const totals =
+        estimateResult.status === "fulfilled" ? estimateResult.value : null;
+      const observed =
+        observedResult.status === "fulfilled"
+          ? (observedResult.value ?? null)
+          : null;
+      const totalTokens = totals?.totalTokens ?? 0;
+      const turnCount = totals?.turnCount ?? 0;
+      const observedUsedPercent = observed?.usedPercent ?? null;
+      const hasEvidence = totalTokens > 0 || turnCount > 0 || observed !== null;
+
+      if (!hasEvidence && !verificationFailed) return null;
+
+      return {
+        ...gap,
+        evidence: { totalTokens, turnCount, observedUsedPercent },
+        ...(verificationFailed ? { verificationFailed: true } : {}),
+      };
+    }),
+  );
+
+  return verified.filter((gap): gap is VerifiedCycleGap => gap !== null);
+}
+
+export const DISMISSED_CYCLE_GAP_STORAGE_KEY = "braid-dismissed-cycle-gaps-v1";
+
+export const MAX_DISMISSED_CYCLE_GAPS = 100;
+
+function cycleGapStorage(): Storage | null {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeDismissedGapKeys(keys: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const key of keys) {
+    if (typeof key !== "string") continue;
+    const clean = key.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    normalized.push(clean);
+  }
+  return normalized.slice(-MAX_DISMISSED_CYCLE_GAPS);
+}
+
+/** Loads persisted dismissed gap keys with corrupt-JSON and storage-error fallbacks. */
+export function loadDismissedCycleGapKeys(): string[] {
+  const storage = cycleGapStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(DISMISSED_CYCLE_GAP_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return normalizeDismissedGapKeys(
+      parsed.filter((item): item is string => typeof item === "string"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Persists the given dismissed gap keys (deduplicated and capped) and returns the stored list. */
+export function saveDismissedCycleGapKeys(keys: readonly string[]): string[] {
+  const normalized = normalizeDismissedGapKeys(keys);
+  const storage = cycleGapStorage();
+  if (storage) {
+    try {
+      if (normalized.length === 0) {
+        storage.removeItem(DISMISSED_CYCLE_GAP_STORAGE_KEY);
+      } else {
+        storage.setItem(
+          DISMISSED_CYCLE_GAP_STORAGE_KEY,
+          JSON.stringify(normalized),
+        );
+      }
+    } catch {
+      // Ignore private-mode or quota storage failures.
+    }
+  }
+  return normalized;
+}
+
+/** Marks one cycle gap as dismissed and returns the updated persisted key list. */
+export function dismissCycleGap(key: string): string[] {
+  const clean = key.trim();
+  const existing = loadDismissedCycleGapKeys();
+  if (!clean) return existing;
+  return saveDismissedCycleGapKeys([...existing, clean]);
+}
+
+/** Restores one previously dismissed cycle gap key. */
+export function restoreDismissedCycleGap(key: string): string[] {
+  const clean = key.trim();
+  return saveDismissedCycleGapKeys(
+    loadDismissedCycleGapKeys().filter((item) => item !== clean),
+  );
+}
+
+/** Restores all dismissed cycle gaps and clears their persisted storage entry. */
+export function clearDismissedCycleGapKeys(): string[] {
+  return saveDismissedCycleGapKeys([]);
 }
 
 function appendRolloverNote(

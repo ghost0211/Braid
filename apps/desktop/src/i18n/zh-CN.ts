@@ -2829,6 +2829,13 @@ export const zhCN = {
   "usage.cycle.gap.desc":
     "这些区间位于历史周期与当前周期之间，可一键按本地日志补录 Token 与已观测使用率。",
   "usage.cycle.gap.backfill": "一键补录",
+  "usage.cycle.gap.dismiss": "忽略",
+  "usage.cycle.gap.restore": "恢复已忽略空档（{count}）",
+  "usage.cycle.gap.evidence.local": "本地日志：{tokens} tokens · {turns} 轮",
+  "usage.cycle.gap.evidence.tokensOnly": "本地日志：{tokens} tokens",
+  "usage.cycle.gap.evidence.turnsOnly": "本地日志：{turns} 轮",
+  "usage.cycle.gap.evidence.observed": "已观测 {percent}%",
+  "usage.cycle.gap.evidence.unverified": "本地核验不可用，已保守保留",
   "usage.cycle.dialog.observedRecovered":
     "已从本地日志恢复使用率 {percent}%（观测于 {time}）",
   "usage.cycle.dialog.rolloverDetected":

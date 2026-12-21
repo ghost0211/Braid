@@ -5,12 +5,20 @@ import type {
   UsageSubscription,
   UsageTotals,
 } from "@braid/protocol-ts";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
+  type CycleGapSuggestion,
+  clearDismissedCycleGapKeys,
+  DISMISSED_CYCLE_GAP_STORAGE_KEY,
   detectCycleGaps,
   detectCycleRollover,
+  dismissCycleGap,
   isCycleNearResetAndStale,
+  loadDismissedCycleGapKeys,
+  MAX_DISMISSED_CYCLE_GAPS,
+  restoreDismissedCycleGap,
   syncCycleWithRollover,
+  verifyCycleGaps,
 } from "./quota-cycle-rollover";
 import { MS_PER_DAY, MS_PER_HOUR, MS_PER_MINUTE } from "./quota-cycle-utils";
 
@@ -353,6 +361,230 @@ describe("quota-cycle-rollover", () => {
     expect(agyGap?.estimateEndMs).toBe(agyHistEnd + 7 * MS_PER_DAY);
   });
 
+  test("verifyCycleGaps filters pure idle gaps and keeps gaps with token/turn/observed-quota evidence", async () => {
+    const agySub = makeSub("sub-agy", "agy", "Google AI Ultra (Antigravity)");
+    const tokenSub = makeSub("sub-token", "codex", "Codex tokens");
+    const turnSub = makeSub("sub-turn", "claude", "Claude turns");
+    const observedSub = makeSub("sub-observed", "codex", "Codex observed");
+    const bothSub = makeSub("sub-both", "codex", "Codex both");
+
+    const makeGap = (
+      key: string,
+      subscription: UsageSubscription,
+      startMs: number,
+      estimateEndMs: number,
+      status: "naturalRefresh" | "earlyReset",
+    ): CycleGapSuggestion => {
+      const periodEndMs = startMs + 7 * MS_PER_DAY;
+      const draft = makeCycle({
+        id: "",
+        subscriptionId: subscription.id,
+        providerLabel: "Antigravity",
+        accountLabel: null,
+        cycleLabel: "周",
+        periodStartMs: startMs,
+        periodEndMs,
+        usedPercent: null,
+        tokensTotal: 0,
+        tokensEffective: null,
+        tokensInput: null,
+        tokensCached: null,
+        tokensOutput: null,
+        status,
+        endedAtMs: estimateEndMs,
+        createdAt: 0,
+        updatedAt: 0,
+      });
+      return { key, subscription, draft, estimateEndMs };
+    };
+
+    // Antigravity idle window: previous cycle ended on 12/20 14:01, next real use on 12/21 07:52.
+    const idleStart = new Date(2026, 11, 20, 14, 1).getTime();
+    const idleEnd = new Date(2026, 11, 21, 7, 52).getTime();
+    const idleGap = makeGap(
+      "agy-idle",
+      agySub,
+      idleStart,
+      idleEnd,
+      "earlyReset",
+    );
+    const base = Date.UTC(2026, 11, 1, 0, 0, 0);
+    const tokenGap = makeGap(
+      "token-gap",
+      tokenSub,
+      base,
+      base + MS_PER_DAY,
+      "naturalRefresh",
+    );
+    const turnGap = makeGap(
+      "turn-gap",
+      turnSub,
+      base + 10 * MS_PER_DAY,
+      base + 11 * MS_PER_DAY,
+      "naturalRefresh",
+    );
+    const observedGap = makeGap(
+      "observed-gap",
+      observedSub,
+      base + 20 * MS_PER_DAY,
+      base + 21 * MS_PER_DAY,
+      "naturalRefresh",
+    );
+    const bothGap = makeGap(
+      "both-gap",
+      bothSub,
+      base + 30 * MS_PER_DAY,
+      base + 31 * MS_PER_DAY,
+      "naturalRefresh",
+    );
+
+    const estimateCycleTokens = vi.fn(async (query) => {
+      if (query.subscriptionId === tokenSub.id) {
+        return {
+          ...ZERO_TOTALS,
+          totalTokens: 1_200_000,
+          inputTokens: 1_000_000,
+          outputTokens: 200_000,
+          turnCount: 18,
+        };
+      }
+      if (query.subscriptionId === turnSub.id) {
+        return { ...ZERO_TOTALS, turnCount: 4 };
+      }
+      if (query.subscriptionId === bothSub.id) {
+        return { ...ZERO_TOTALS, totalTokens: 9_500, turnCount: 2 };
+      }
+      return ZERO_TOTALS;
+    });
+    const observedCycleQuota = vi.fn(async (query) => {
+      if (query.subscriptionId === observedSub.id) {
+        return {
+          usedPercent: 35,
+          observedAtMs: base + 20 * MS_PER_DAY + MS_PER_HOUR,
+          resetsAtMs: null,
+          label: "7 天窗口",
+          source: "codex-log",
+        };
+      }
+      if (query.subscriptionId === bothSub.id) {
+        return {
+          usedPercent: 42.5,
+          observedAtMs: base + 30 * MS_PER_DAY + MS_PER_HOUR,
+          resetsAtMs: null,
+          label: "7 天窗口",
+          source: "codex-log",
+        };
+      }
+      return null;
+    });
+
+    const result = await verifyCycleGaps(
+      [idleGap, tokenGap, turnGap, observedGap, bothGap],
+      { estimateCycleTokens, observedCycleQuota },
+    );
+
+    expect(result.map((gap) => gap.key)).toEqual([
+      "token-gap",
+      "turn-gap",
+      "observed-gap",
+      "both-gap",
+    ]);
+    expect(result.find((gap) => gap.key === "token-gap")?.evidence).toEqual({
+      totalTokens: 1_200_000,
+      turnCount: 18,
+      observedUsedPercent: null,
+    });
+    expect(result.find((gap) => gap.key === "turn-gap")?.evidence).toEqual({
+      totalTokens: 0,
+      turnCount: 4,
+      observedUsedPercent: null,
+    });
+    expect(result.find((gap) => gap.key === "observed-gap")?.evidence).toEqual({
+      totalTokens: 0,
+      turnCount: 0,
+      observedUsedPercent: 35,
+    });
+    expect(result.find((gap) => gap.key === "both-gap")?.evidence).toEqual({
+      totalTokens: 9_500,
+      turnCount: 2,
+      observedUsedPercent: 42.5,
+    });
+
+    expect(estimateCycleTokens).toHaveBeenCalledTimes(5);
+    expect(observedCycleQuota).toHaveBeenCalledTimes(5);
+    expect(estimateCycleTokens).toHaveBeenCalledWith({
+      subscriptionId: agySub.id,
+      fromMs: idleStart,
+      toMs: idleEnd,
+      includeExternalLogs: true,
+    });
+    expect(observedCycleQuota).toHaveBeenCalledWith({
+      subscriptionId: agySub.id,
+      fromMs: idleStart,
+      toMs: idleEnd,
+      includeExternalLogs: true,
+      windowHours: 168,
+    });
+  });
+
+  test("verifyCycleGaps conservatively keeps only the candidate whose local query fails", async () => {
+    const sub = makeSub("sub-fail", "codex", "Codex fail");
+    const okSub = makeSub("sub-ok", "codex", "Codex ok");
+    const start = Date.UTC(2026, 11, 2, 0, 0, 0);
+    const makeGap = (
+      key: string,
+      subscription: UsageSubscription,
+      offsetDays: number,
+    ): CycleGapSuggestion => {
+      const periodEndMs = start + (offsetDays + 7) * MS_PER_DAY;
+      return {
+        key,
+        subscription,
+        estimateEndMs: periodEndMs,
+        draft: makeCycle({
+          id: "",
+          subscriptionId: subscription.id,
+          providerLabel: "Codex",
+          periodStartMs: start + offsetDays * MS_PER_DAY,
+          periodEndMs,
+          usedPercent: null,
+          tokensTotal: 0,
+          status: "naturalRefresh",
+          endedAtMs: periodEndMs,
+        }),
+      };
+    };
+    const failingGap = makeGap("failing-gap", sub, 0);
+    const healthyGap = makeGap("healthy-gap", okSub, 20);
+
+    const result = await verifyCycleGaps([failingGap, healthyGap], {
+      estimateCycleTokens: vi.fn(async (query) => {
+        if (query.subscriptionId === sub.id) {
+          throw new Error("local estimate failed");
+        }
+        return { ...ZERO_TOTALS, totalTokens: 4_200, turnCount: 2 };
+      }),
+      observedCycleQuota: vi.fn(async () => null),
+    });
+
+    expect(result.map((gap) => gap.key)).toEqual([
+      "failing-gap",
+      "healthy-gap",
+    ]);
+    expect(result[0]?.verificationFailed).toBe(true);
+    expect(result[0]?.evidence).toEqual({
+      totalTokens: 0,
+      turnCount: 0,
+      observedUsedPercent: null,
+    });
+    expect(result[1]?.verificationFailed).toBeUndefined();
+    expect(result[1]?.evidence).toEqual({
+      totalTokens: 4_200,
+      turnCount: 2,
+      observedUsedPercent: null,
+    });
+  });
+
   test("isCycleNearResetAndStale flags expired or soon-resetting stale cycles purely locally", () => {
     const start = Date.UTC(2026, 11, 13, 0, 0, 0);
     const end = start + 7 * MS_PER_DAY;
@@ -381,5 +613,53 @@ describe("quota-cycle-rollover", () => {
 
     // Past periodEndMs -> "expired"
     expect(isCycleNearResetAndStale(base, end + MS_PER_MINUTE)).toBe("expired");
+  });
+});
+
+describe("cycle gap dismissal persistence", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  test("persists dismissed gap keys with corrupt-JSON fallback, cap cleanup, and restore", () => {
+    localStorage.setItem(DISMISSED_CYCLE_GAP_STORAGE_KEY, "{broken json");
+    expect(loadDismissedCycleGapKeys()).toEqual([]);
+
+    expect(dismissCycleGap(" gap-1 ")).toEqual(["gap-1"]);
+    expect(dismissCycleGap("gap-2")).toEqual(["gap-1", "gap-2"]);
+    expect(dismissCycleGap("gap-1")).toEqual(["gap-1", "gap-2"]);
+    expect(loadDismissedCycleGapKeys()).toEqual(["gap-1", "gap-2"]);
+
+    expect(restoreDismissedCycleGap("gap-1")).toEqual(["gap-2"]);
+    expect(loadDismissedCycleGapKeys()).toEqual(["gap-2"]);
+
+    localStorage.setItem(
+      DISMISSED_CYCLE_GAP_STORAGE_KEY,
+      JSON.stringify({ invalid: "shape" }),
+    );
+    expect(loadDismissedCycleGapKeys()).toEqual([]);
+
+    for (let i = 0; i < MAX_DISMISSED_CYCLE_GAPS + 12; i += 1) {
+      dismissCycleGap(`bulk-${i}`);
+    }
+    const capped = loadDismissedCycleGapKeys();
+    expect(capped).toHaveLength(MAX_DISMISSED_CYCLE_GAPS);
+    expect(capped.at(-1)).toBe(`bulk-${MAX_DISMISSED_CYCLE_GAPS + 11}`);
+    expect(capped).not.toContain("bulk-0");
+
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage denied");
+    });
+    expect(loadDismissedCycleGapKeys()).toEqual([]);
+    vi.restoreAllMocks();
+
+    expect(clearDismissedCycleGapKeys()).toEqual([]);
+    expect(loadDismissedCycleGapKeys()).toEqual([]);
+    expect(localStorage.getItem(DISMISSED_CYCLE_GAP_STORAGE_KEY)).toBeNull();
   });
 });

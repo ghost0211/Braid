@@ -19,7 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Chip,
@@ -30,10 +30,17 @@ import {
   Select,
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
+import { useUsageAnalyticsStore } from "../../stores/usage-analytics";
+import { formatTokens } from "./ContextWindowRing";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
 import {
   type CycleGapSuggestion,
+  clearDismissedCycleGapKeys,
+  dismissCycleGap,
   isCycleNearResetAndStale,
+  loadDismissedCycleGapKeys,
+  type VerifiedCycleGap,
+  verifyCycleGaps,
 } from "./quota-cycle-rollover";
 import {
   cycleWindowHours,
@@ -49,6 +56,7 @@ import {
   formatCycleLabel,
   pickLiveQuotaItem,
 } from "./usage-shared";
+import "./quota-cycle-gaps.css";
 
 const ARCHIVE_CHOICES = [
   "naturalRefresh",
@@ -477,6 +485,12 @@ export interface HistoryCyclesSectionProps {
 
 const UNLINKED = "__unlinked__";
 
+function gapCandidateSignature(gaps: readonly CycleGapSuggestion[]): string {
+  return gaps
+    .map((gap) => `${gap.key}:${gap.draft.periodStartMs}:${gap.estimateEndMs}`)
+    .join("|");
+}
+
 /** "Cycle history" block with subscription/reason filters, table, and pagination. */
 export function HistoryCyclesSection({
   cycles,
@@ -492,6 +506,73 @@ export function HistoryCyclesSection({
   const [reasonFilter, setReasonFilter] = useState("");
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZE_OPTIONS[0]);
   const [page, setPage] = useState(1);
+  const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(loadDismissedCycleGapKeys()),
+  );
+  const [verifiedState, setVerifiedState] = useState<{
+    signature: string;
+    gaps: VerifiedCycleGap[];
+  }>({ signature: "", gaps: [] });
+
+  const candidateSignature = useMemo(() => gapCandidateSignature(gaps), [gaps]);
+  const gapsRef = useRef(gaps);
+  gapsRef.current = gaps;
+
+  useEffect(() => {
+    const currentGaps = gapsRef.current;
+    if (currentGaps.length === 0) {
+      setVerifiedState((prev) =>
+        prev.signature === "" && prev.gaps.length === 0
+          ? prev
+          : { signature: "", gaps: [] },
+      );
+      return;
+    }
+    let cancelled = false;
+    const { estimateCycleTokens, observedCycleQuota } =
+      useUsageAnalyticsStore.getState();
+    void verifyCycleGaps(currentGaps, {
+      estimateCycleTokens,
+      observedCycleQuota,
+    })
+      .then((verified) => {
+        if (cancelled) return;
+        setVerifiedState({ signature: candidateSignature, gaps: verified });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setVerifiedState({
+          signature: candidateSignature,
+          gaps: currentGaps.map((gap) => ({
+            ...gap,
+            evidence: {
+              totalTokens: 0,
+              turnCount: 0,
+              observedUsedPercent: null,
+            },
+            verificationFailed: true,
+          })),
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [candidateSignature]);
+
+  const verifiedGaps =
+    candidateSignature !== "" && verifiedState.signature === candidateSignature
+      ? verifiedState.gaps
+      : [];
+  const visibleGaps = verifiedGaps.filter((gap) => !dismissedKeys.has(gap.key));
+  const dismissedVerifiedCount = verifiedGaps.length - visibleGaps.length;
+
+  function handleDismissGap(key: string) {
+    setDismissedKeys(new Set(dismissCycleGap(key)));
+  }
+
+  function handleRestoreDismissedGaps() {
+    setDismissedKeys(new Set(clearDismissedCycleGapKeys()));
+  }
 
   const filtered = useMemo(
     () =>
@@ -521,6 +602,17 @@ export function HistoryCyclesSection({
           <p>{t("usage.cycle.section.historyHint")}</p>
         </div>
         <div className="quota-history-tools">
+          {dismissedVerifiedCount > 0 && (
+            <Button
+              variant="ghost"
+              className="quota-gap-restore"
+              onClick={handleRestoreDismissedGaps}
+            >
+              {t("usage.cycle.gap.restore", {
+                count: dismissedVerifiedCount,
+              })}
+            </Button>
+          )}
           <Select
             label={t("usage.cycle.filter.subscription")}
             value={subFilter || "__all__"}
@@ -562,45 +654,121 @@ export function HistoryCyclesSection({
         </div>
       </div>
 
-      {gaps.length > 0 && onBackfillGap && (
+      {visibleGaps.length > 0 && onBackfillGap && (
         <section
-          className="quota-gap-banner"
-          aria-label={t("usage.cycle.gap.title", { count: gaps.length })}
+          className="quota-gap-banner quota-cycle-gap-banner"
+          aria-label={t("usage.cycle.gap.title", {
+            count: visibleGaps.length,
+          })}
         >
           <div className="quota-gap-banner-head">
             <AlertCircle size={14} aria-hidden="true" />
             <div>
               <strong>
-                {t("usage.cycle.gap.title", { count: gaps.length })}
+                {t("usage.cycle.gap.title", { count: visibleGaps.length })}
               </strong>
               <p>{t("usage.cycle.gap.desc")}</p>
             </div>
           </div>
           <ul className="quota-gap-list">
-            {gaps.map((gap) => (
-              <li key={gap.key} className="quota-gap-item">
-                <div className="quota-gap-item-info">
-                  <ProviderDot
-                    provider={gap.subscription.providers[0] ?? "acp:custom"}
-                  />
-                  <span className="quota-gap-item-name">
-                    {gap.draft.providerLabel}
-                    {gap.draft.accountLabel
-                      ? ` · ${gap.draft.accountLabel}`
-                      : ""}
-                  </span>
-                  <span className="quota-cell-period">
-                    <span>{formatCycleDateTime(gap.draft.periodStartMs)}</span>
-                    <ArrowRight size={11} aria-hidden="true" />
-                    <span>{formatCycleDateTime(gap.estimateEndMs)}</span>
-                  </span>
-                  <ReasonBadge status={gap.draft.status} />
-                </div>
-                <Button onClick={() => onBackfillGap(gap)}>
-                  {t("usage.cycle.gap.backfill")}
-                </Button>
-              </li>
-            ))}
+            {visibleGaps.map((gap) => {
+              const { totalTokens, turnCount, observedUsedPercent } =
+                gap.evidence;
+              const hasTokens = totalTokens > 0;
+              const hasTurns = turnCount > 0;
+              const tokensText = formatTokens(totalTokens);
+              const turnsText = formatNumber(turnCount, undefined, locale);
+              const localSummary =
+                hasTokens && hasTurns
+                  ? t("usage.cycle.gap.evidence.local", {
+                      tokens: tokensText,
+                      turns: turnsText,
+                    })
+                  : hasTokens
+                    ? t("usage.cycle.gap.evidence.tokensOnly", {
+                        tokens: tokensText,
+                      })
+                    : hasTurns
+                      ? t("usage.cycle.gap.evidence.turnsOnly", {
+                          turns: turnsText,
+                        })
+                      : null;
+              const observedSummary =
+                observedUsedPercent !== null
+                  ? t("usage.cycle.gap.evidence.observed", {
+                      percent: formatNumber(
+                        observedUsedPercent,
+                        { maximumFractionDigits: 1 },
+                        locale,
+                      ),
+                    })
+                  : null;
+              const evidenceParts: Array<{ kind: string; text: string }> = [];
+              if (localSummary) {
+                evidenceParts.push({ kind: "local", text: localSummary });
+              }
+              if (observedSummary) {
+                evidenceParts.push({ kind: "observed", text: observedSummary });
+              }
+              return (
+                <li
+                  key={gap.key}
+                  className="quota-gap-item quota-cycle-gap-item"
+                  data-testid="cycle-gap-item"
+                >
+                  <div className="quota-gap-item-body">
+                    <div className="quota-gap-item-info">
+                      <ProviderDot
+                        provider={gap.subscription.providers[0] ?? "acp:custom"}
+                      />
+                      <span className="quota-gap-item-name">
+                        {gap.draft.providerLabel}
+                        {gap.draft.accountLabel
+                          ? ` · ${gap.draft.accountLabel}`
+                          : ""}
+                      </span>
+                      <span className="quota-cell-period">
+                        <span>
+                          {formatCycleDateTime(gap.draft.periodStartMs)}
+                        </span>
+                        <ArrowRight size={11} aria-hidden="true" />
+                        <span>{formatCycleDateTime(gap.estimateEndMs)}</span>
+                      </span>
+                      <ReasonBadge status={gap.draft.status} />
+                    </div>
+                    {(evidenceParts.length > 0 || gap.verificationFailed) && (
+                      <div className="quota-gap-evidence-row">
+                        {evidenceParts.map((part) => (
+                          <span
+                            key={`${gap.key}-evidence-${part.kind}`}
+                            className="quota-gap-evidence"
+                          >
+                            {part.text}
+                          </span>
+                        ))}
+                        {gap.verificationFailed &&
+                          evidenceParts.length === 0 && (
+                            <span className="quota-gap-evidence quota-gap-evidence--fallback">
+                              {t("usage.cycle.gap.evidence.unverified")}
+                            </span>
+                          )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="quota-gap-actions">
+                    <Button onClick={() => onBackfillGap(gap)}>
+                      {t("usage.cycle.gap.backfill")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      onClick={() => handleDismissGap(gap.key)}
+                    >
+                      {t("usage.cycle.gap.dismiss")}
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
