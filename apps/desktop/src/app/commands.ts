@@ -1,4 +1,6 @@
-import { bilingualTerms, type Locale, type MessageKey, t } from "../i18n";
+import { jumpToNextAttentionTask } from "../features/approvals/inbox-items";
+import { NEXT_ATTENTION_SHORTCUT } from "../features/approvals/shortcuts";
+import { bilingualTerms, type Locale, type MessageKey, t, zhCN } from "../i18n";
 
 export type Command = {
   id: string;
@@ -56,6 +58,52 @@ export function subscribeCommands(listener: () => void) {
 
 export function getCommands() {
   return snapshot;
+}
+
+export const NEXT_ATTENTION_COMMAND_ID = "attention.next";
+
+/** Command definition for jumping to the next highest-priority task needing attention. */
+export const nextAttentionCommand: Command = {
+  id: NEXT_ATTENTION_COMMAND_ID,
+  title: zhCN["attention.command.next"],
+  titleKey: "attention.command.next",
+  keywords: [
+    "attention",
+    "action",
+    "inbox",
+    "next",
+    "pending",
+    "approval",
+    "question",
+    "failed",
+    "stalled",
+    "todo",
+    ...bilingualTerms("attention.title", "approvals.inboxTitle"),
+  ],
+  shortcut: NEXT_ATTENTION_SHORTCUT,
+  run: () => jumpToNextAttentionTask(),
+};
+
+let nextAttentionRefs = 0;
+let disposeNextAttention: (() => void) | null = null;
+
+/** Ref-counted registration for the global jump-to-next-attention command. */
+export function registerNextAttentionCommand(): () => void {
+  nextAttentionRefs += 1;
+  if (nextAttentionRefs === 1 && !commands.has(NEXT_ATTENTION_COMMAND_ID)) {
+    disposeNextAttention = registerCommand(nextAttentionCommand);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    nextAttentionRefs = Math.max(0, nextAttentionRefs - 1);
+    if (nextAttentionRefs === 0 && disposeNextAttention) {
+      const stop = disposeNextAttention;
+      disposeNextAttention = null;
+      stop();
+    }
+  };
 }
 
 export type SearchScope = "all" | "command" | "task" | "workspace";

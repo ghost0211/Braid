@@ -1,0 +1,640 @@
+import type {
+  PendingApproval,
+  PendingQuestion,
+  Task,
+  Workspace,
+} from "@braid/protocol-ts";
+import { toast } from "../../components/ui";
+import { t } from "../../i18n";
+import { approvalKey, useApprovalsStore } from "../../stores/approvals";
+import {
+  type AttentionPrefs,
+  getSnoozeUntil,
+  isTaskDismissed,
+  useAttentionPrefsStore,
+} from "../../stores/attention-prefs";
+import { questionKey, useQuestionsStore } from "../../stores/questions";
+import { useTasksStore } from "../../stores/tasks";
+import {
+  type TranscriptState,
+  useTranscriptStore,
+} from "../../stores/transcript";
+import { useUiStore } from "../../stores/ui";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+
+export type InboxItemKind =
+  | "approval"
+  | "question"
+  | "failed"
+  | "stalled"
+  | "completed";
+
+export type InboxFilter = "all" | "action" | "problem" | "completed" | "muted";
+
+export const INBOX_FILTER_ORDER: readonly InboxFilter[] = [
+  "all",
+  "action",
+  "problem",
+  "completed",
+  "muted",
+];
+
+/** Priority ranking from most urgent (0) to normal (4). */
+export const INBOX_KIND_PRIORITY: Readonly<Record<InboxItemKind, number>> = {
+  approval: 0,
+  question: 1,
+  failed: 2,
+  stalled: 3,
+  completed: 4,
+};
+
+export interface UnifiedInboxItem {
+  /** Stable unique identifier across all 5 categories. */
+  id: string;
+  kind: InboxItemKind;
+  priority: number;
+  taskId: string;
+  taskTitle: string;
+  provider: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  /** Primary display headline (may be empty for kinds whose headline is formatted in UI). */
+  title: string;
+  /** Recent tool call / activity summary (`lastActivityText`). */
+  lastActivityText: string | null;
+  diffFiles: number;
+  diffAdditions: number;
+  diffDeletions: number;
+  planTotal: number;
+  planDone: number;
+  /** Epoch ms since when this item has been waiting or idle without progress. */
+  waitingSince: number;
+  /** Elapsed wait duration in ms (`Math.max(0, nowMs - waitingSince)`). */
+  waitingMs: number;
+  unread: boolean;
+  disconnected: boolean;
+  lastEventSeq: number;
+  muted: boolean;
+  mutedBy: "task" | "workspace" | null;
+  snoozedUntil: number | null;
+  approval?: PendingApproval;
+  question?: PendingQuestion;
+  task?: Task;
+}
+
+export interface InboxCounts {
+  all: number;
+  action: number;
+  problem: number;
+  completed: number;
+  muted: number;
+  snoozed: number;
+  approval: number;
+  question: number;
+  failed: number;
+  stalled: number;
+  /** Strong blocking count: active (non-muted, non-snoozed) approval + question + failed. */
+  blocking: number;
+  /** Backwards-compatible interactive blocking count: active approval + blocking question. */
+  interactiveBlocking: number;
+}
+
+export interface InboxAggregation {
+  activeItems: UnifiedInboxItem[];
+  snoozedItems: UnifiedInboxItem[];
+  mutedItems: UnifiedInboxItem[];
+  allItems: UnifiedInboxItem[];
+  counts: InboxCounts;
+}
+
+export interface BuildInboxItemsInput {
+  approvals: readonly PendingApproval[];
+  questions: readonly PendingQuestion[];
+  tasks: readonly Task[];
+  workspaces: readonly Workspace[];
+  transcripts: Readonly<Record<string, TranscriptState | undefined>>;
+  prefs: AttentionPrefs;
+  nowMs?: number;
+}
+
+/** Builds stable inbox item IDs for each category. */
+export function approvalInboxItemId(taskId: string, requestId: string): string {
+  return `approval:${approvalKey(taskId, requestId)}`;
+}
+
+export function questionInboxItemId(taskId: string, requestId: string): string {
+  return `question:${questionKey(taskId, requestId)}`;
+}
+
+export function taskInboxItemId(
+  kind: "failed" | "stalled" | "completed",
+  taskId: string,
+): string {
+  return `${kind}:${taskId}`;
+}
+
+function compactSummary(text: string): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= 140) return normalized;
+  return `${normalized.slice(0, 137)}…`;
+}
+
+function resolveActivityText(
+  task: Task | undefined,
+  transcript: TranscriptState | undefined,
+): string | null {
+  const live = transcript?.lastActivityText.trim();
+  if (live) return compactSummary(live);
+
+  if (transcript && transcript.items.length > 0) {
+    for (let i = transcript.items.length - 1; i >= 0; i -= 1) {
+      const item = transcript.items[i];
+      if (item.kind === "error" && item.message.trim()) {
+        return compactSummary(item.message);
+      }
+      if (item.kind === "tool" && item.title.trim()) {
+        return compactSummary(item.title);
+      }
+      if (item.kind === "agent" && item.text.trim()) {
+        const lastLine =
+          item.text
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .at(-1) ?? item.text;
+        return compactSummary(lastLine);
+      }
+    }
+  }
+
+  const persisted = task?.lastActivity?.trim();
+  if (persisted) return compactSummary(persisted);
+  return null;
+}
+
+function resolveLastProgressAt(
+  task: Task,
+  transcript: TranscriptState | undefined,
+): number {
+  let latest = task.updatedAt;
+  const lastItem = transcript?.items.at(-1);
+  if (lastItem && Number.isFinite(lastItem.ts) && lastItem.ts > latest) {
+    latest = lastItem.ts;
+  }
+  return latest;
+}
+
+function resolvePlanStats(transcript: TranscriptState | undefined): {
+  planTotal: number;
+  planDone: number;
+} {
+  const entries = transcript?.latestPlan;
+  if (!entries || entries.length === 0) {
+    return { planTotal: 0, planDone: 0 };
+  }
+  let done = 0;
+  for (const entry of entries) {
+    if (entry.status === "completed") done += 1;
+  }
+  return { planTotal: entries.length, planDone: done };
+}
+
+function resolveMuteInfo(
+  prefs: Pick<AttentionPrefs, "mutedTaskIds" | "mutedWorkspaceIds">,
+  taskId: string,
+  workspaceId: string | null,
+): { muted: boolean; mutedBy: "task" | "workspace" | null } {
+  if (prefs.mutedTaskIds.includes(taskId)) {
+    return { muted: true, mutedBy: "task" };
+  }
+  if (workspaceId && prefs.mutedWorkspaceIds.includes(workspaceId)) {
+    return { muted: true, mutedBy: "workspace" };
+  }
+  return { muted: false, mutedBy: null };
+}
+
+function compareInboxItems(
+  left: UnifiedInboxItem,
+  right: UnifiedInboxItem,
+): number {
+  if (left.priority !== right.priority) {
+    return left.priority - right.priority;
+  }
+  if (left.waitingSince !== right.waitingSince) {
+    // Blocking waits and stalls put the longest-waiting item first;
+    // failures and completions put the most recent event first.
+    if (
+      left.kind === "approval" ||
+      left.kind === "question" ||
+      left.kind === "stalled"
+    ) {
+      return left.waitingSince - right.waitingSince;
+    }
+    return right.waitingSince - left.waitingSince;
+  }
+  return left.id.localeCompare(right.id);
+}
+
+/**
+ * Aggregates all 5 attention categories (`approval`, `question`, `failed`,
+ * `stalled`, `completed`) using purely local state and local timestamps.
+ */
+export function buildInboxItems(input: BuildInboxItemsInput): InboxAggregation {
+  const nowMs = input.nowMs ?? Date.now();
+  const tasksById = new Map(input.tasks.map((task) => [task.id, task]));
+  const workspacesById = new Map(
+    input.workspaces.map((workspace) => [workspace.id, workspace]),
+  );
+  const blockedTaskIds = new Set<string>();
+  const rawItems: UnifiedInboxItem[] = [];
+
+  const workspaceMeta = (task: Task | undefined) => {
+    if (!task || isScratchWorkspace(task.workspaceId)) {
+      return { workspaceId: null, workspaceName: null };
+    }
+    return {
+      workspaceId: task.workspaceId,
+      workspaceName: workspacesById.get(task.workspaceId)?.name ?? null,
+    };
+  };
+
+  // 1. Approvals (highest priority)
+  for (const approval of input.approvals) {
+    blockedTaskIds.add(approval.taskId);
+    const task = tasksById.get(approval.taskId);
+    const transcript = input.transcripts[approval.taskId];
+    const { workspaceId, workspaceName } = workspaceMeta(task);
+    const { muted, mutedBy } = resolveMuteInfo(
+      input.prefs,
+      approval.taskId,
+      workspaceId,
+    );
+    const id = approvalInboxItemId(approval.taskId, approval.requestId);
+    const activity = resolveActivityText(task, transcript);
+    const { planTotal, planDone } = resolvePlanStats(transcript);
+
+    rawItems.push({
+      id,
+      kind: "approval",
+      priority: INBOX_KIND_PRIORITY.approval,
+      taskId: approval.taskId,
+      taskTitle: task?.title ?? approval.taskTitle,
+      provider: task?.provider ?? approval.provider,
+      workspaceId,
+      workspaceName,
+      title: approval.title,
+      lastActivityText:
+        activity && activity !== approval.title ? activity : null,
+      diffFiles: task?.diffStats.files ?? 0,
+      diffAdditions: task?.diffStats.additions ?? 0,
+      diffDeletions: task?.diffStats.deletions ?? 0,
+      planTotal,
+      planDone,
+      waitingSince: approval.requestedAt,
+      waitingMs: Math.max(0, nowMs - approval.requestedAt),
+      unread: task?.unread ?? false,
+      disconnected: false,
+      lastEventSeq: task?.lastEventSeq ?? 0,
+      muted,
+      mutedBy,
+      snoozedUntil: getSnoozeUntil(input.prefs, id, approval.taskId, nowMs),
+      approval,
+      task,
+    });
+  }
+
+  // 2. Blocking questionnaires
+  for (const question of input.questions) {
+    if (question.mode !== "blockingRpc") continue;
+    blockedTaskIds.add(question.taskId);
+    const task = tasksById.get(question.taskId);
+    const transcript = input.transcripts[question.taskId];
+    const { workspaceId, workspaceName } = workspaceMeta(task);
+    const { muted, mutedBy } = resolveMuteInfo(
+      input.prefs,
+      question.taskId,
+      workspaceId,
+    );
+    const id = questionInboxItemId(question.taskId, question.requestId);
+    const headline =
+      question.title?.trim() || question.questions[0]?.prompt?.trim() || "";
+    const activity = resolveActivityText(task, transcript);
+    const { planTotal, planDone } = resolvePlanStats(transcript);
+
+    rawItems.push({
+      id,
+      kind: "question",
+      priority: INBOX_KIND_PRIORITY.question,
+      taskId: question.taskId,
+      taskTitle: task?.title ?? question.taskTitle,
+      provider: task?.provider ?? question.provider,
+      workspaceId,
+      workspaceName,
+      title: headline,
+      lastActivityText: activity && activity !== headline ? activity : null,
+      diffFiles: task?.diffStats.files ?? 0,
+      diffAdditions: task?.diffStats.additions ?? 0,
+      diffDeletions: task?.diffStats.deletions ?? 0,
+      planTotal,
+      planDone,
+      waitingSince: question.requestedAt,
+      waitingMs: Math.max(0, nowMs - question.requestedAt),
+      unread: task?.unread ?? false,
+      disconnected: false,
+      lastEventSeq: task?.lastEventSeq ?? 0,
+      muted,
+      mutedBy,
+      snoozedUntil: getSnoozeUntil(input.prefs, id, question.taskId, nowMs),
+      question,
+      task,
+    });
+  }
+
+  // 3-5. Task-derived attention states: failed/disconnected, stalled, completed unread
+  for (const task of input.tasks) {
+    if (task.archived) continue;
+    const transcript = input.transcripts[task.id];
+    const { workspaceId, workspaceName } = workspaceMeta(task);
+    const { muted, mutedBy } = resolveMuteInfo(
+      input.prefs,
+      task.id,
+      workspaceId,
+    );
+    const activity = resolveActivityText(task, transcript);
+    const { planTotal, planDone } = resolvePlanStats(transcript);
+    const dismissed = isTaskDismissed(input.prefs, task.id, task.lastEventSeq);
+    const lastProgressAt = resolveLastProgressAt(task, transcript);
+
+    // 3. Failed or abnormally disconnected (unread)
+    const isFailed = task.status === "failed" && !dismissed;
+    const isAbnormalDisconnect =
+      task.status === "disconnected" && task.unread && !dismissed;
+    if (isFailed || isAbnormalDisconnect) {
+      const id = taskInboxItemId("failed", task.id);
+      rawItems.push({
+        id,
+        kind: "failed",
+        priority: INBOX_KIND_PRIORITY.failed,
+        taskId: task.id,
+        taskTitle: task.title,
+        provider: task.provider,
+        workspaceId,
+        workspaceName,
+        title: "",
+        lastActivityText: activity,
+        diffFiles: task.diffStats.files,
+        diffAdditions: task.diffStats.additions,
+        diffDeletions: task.diffStats.deletions,
+        planTotal,
+        planDone,
+        waitingSince: lastProgressAt,
+        waitingMs: Math.max(0, nowMs - lastProgressAt),
+        unread: task.unread,
+        disconnected: isAbnormalDisconnect,
+        lastEventSeq: task.lastEventSeq,
+        muted,
+        mutedBy,
+        snoozedUntil: getSnoozeUntil(input.prefs, id, task.id, nowMs),
+        task,
+      });
+      continue;
+    }
+
+    // 4. Stalled running/starting task exceeding local threshold without new progress
+    if (
+      (task.status === "running" || task.status === "starting") &&
+      !blockedTaskIds.has(task.id) &&
+      !dismissed
+    ) {
+      const idleMs = nowMs - lastProgressAt;
+      if (idleMs >= input.prefs.stallThresholdMs) {
+        const id = taskInboxItemId("stalled", task.id);
+        rawItems.push({
+          id,
+          kind: "stalled",
+          priority: INBOX_KIND_PRIORITY.stalled,
+          taskId: task.id,
+          taskTitle: task.title,
+          provider: task.provider,
+          workspaceId,
+          workspaceName,
+          title: "",
+          lastActivityText: activity,
+          diffFiles: task.diffStats.files,
+          diffAdditions: task.diffStats.additions,
+          diffDeletions: task.diffStats.deletions,
+          planTotal,
+          planDone,
+          waitingSince: lastProgressAt,
+          waitingMs: Math.max(0, idleMs),
+          unread: task.unread,
+          disconnected: false,
+          lastEventSeq: task.lastEventSeq,
+          muted,
+          mutedBy,
+          snoozedUntil: getSnoozeUntil(input.prefs, id, task.id, nowMs),
+          task,
+        });
+      }
+      continue;
+    }
+
+    // 5. Completed task with unread flag awaiting review
+    if (
+      task.status === "idle" &&
+      task.unread &&
+      !blockedTaskIds.has(task.id) &&
+      !dismissed
+    ) {
+      const id = taskInboxItemId("completed", task.id);
+      rawItems.push({
+        id,
+        kind: "completed",
+        priority: INBOX_KIND_PRIORITY.completed,
+        taskId: task.id,
+        taskTitle: task.title,
+        provider: task.provider,
+        workspaceId,
+        workspaceName,
+        title: "",
+        lastActivityText: activity,
+        diffFiles: task.diffStats.files,
+        diffAdditions: task.diffStats.additions,
+        diffDeletions: task.diffStats.deletions,
+        planTotal,
+        planDone,
+        waitingSince: lastProgressAt,
+        waitingMs: Math.max(0, nowMs - lastProgressAt),
+        unread: task.unread,
+        disconnected: false,
+        lastEventSeq: task.lastEventSeq,
+        muted,
+        mutedBy,
+        snoozedUntil: getSnoozeUntil(input.prefs, id, task.id, nowMs),
+        task,
+      });
+    }
+  }
+
+  const activeItems: UnifiedInboxItem[] = [];
+  const snoozedItems: UnifiedInboxItem[] = [];
+  const mutedItems: UnifiedInboxItem[] = [];
+
+  for (const item of rawItems) {
+    if (item.muted) {
+      mutedItems.push(item);
+    } else if (item.snoozedUntil !== null) {
+      snoozedItems.push(item);
+    } else {
+      activeItems.push(item);
+    }
+  }
+
+  activeItems.sort(compareInboxItems);
+  mutedItems.sort(compareInboxItems);
+  snoozedItems.sort((left, right) => {
+    const leftUntil = left.snoozedUntil ?? Number.POSITIVE_INFINITY;
+    const rightUntil = right.snoozedUntil ?? Number.POSITIVE_INFINITY;
+    if (leftUntil !== rightUntil) return leftUntil - rightUntil;
+    return compareInboxItems(left, right);
+  });
+
+  let approval = 0;
+  let question = 0;
+  let failed = 0;
+  let stalled = 0;
+  let completed = 0;
+  for (const item of activeItems) {
+    switch (item.kind) {
+      case "approval":
+        approval += 1;
+        break;
+      case "question":
+        question += 1;
+        break;
+      case "failed":
+        failed += 1;
+        break;
+      case "stalled":
+        stalled += 1;
+        break;
+      case "completed":
+        completed += 1;
+        break;
+    }
+  }
+
+  const counts: InboxCounts = {
+    all: activeItems.length,
+    action: approval + question,
+    problem: failed + stalled,
+    completed,
+    muted: mutedItems.length,
+    snoozed: snoozedItems.length,
+    approval,
+    question,
+    failed,
+    stalled,
+    blocking: approval + question + failed,
+    interactiveBlocking: approval + question,
+  };
+
+  return {
+    activeItems,
+    snoozedItems,
+    mutedItems,
+    allItems: [...activeItems, ...snoozedItems, ...mutedItems],
+    counts,
+  };
+}
+
+/** Filters an `InboxAggregation` for one of the 5 category pills. */
+export function filterInboxItems(
+  aggregation: InboxAggregation,
+  filter: InboxFilter,
+): UnifiedInboxItem[] {
+  switch (filter) {
+    case "all":
+      return aggregation.activeItems;
+    case "action":
+      return aggregation.activeItems.filter(
+        (item) => item.kind === "approval" || item.kind === "question",
+      );
+    case "problem":
+      return aggregation.activeItems.filter(
+        (item) => item.kind === "failed" || item.kind === "stalled",
+      );
+    case "completed":
+      return aggregation.activeItems.filter(
+        (item) => item.kind === "completed",
+      );
+    case "muted":
+      return aggregation.mutedItems;
+  }
+}
+
+/**
+ * Picks the next unique unmuted, unsnoozed attention item in priority order
+ * (`approval -> question -> failed -> stalled -> completed`), cycling cleanly
+ * when the user is already viewing one of the attention tasks.
+ */
+export function pickNextAttentionItem(
+  activeItems: readonly UnifiedInboxItem[],
+  currentTaskId: string | null,
+): UnifiedInboxItem | null {
+  const uniqueByTask: UnifiedInboxItem[] = [];
+  const seen = new Set<string>();
+  for (const item of activeItems) {
+    if (seen.has(item.taskId)) continue;
+    seen.add(item.taskId);
+    uniqueByTask.push(item);
+  }
+  if (uniqueByTask.length === 0) return null;
+  if (!currentTaskId) return uniqueByTask[0];
+  const currentIndex = uniqueByTask.findIndex(
+    (item) => item.taskId === currentTaskId,
+  );
+  if (currentIndex < 0) return uniqueByTask[0];
+  return uniqueByTask[(currentIndex + 1) % uniqueByTask.length];
+}
+
+/** Selects the next highest-priority task needing attention from live stores. */
+export function jumpToNextAttentionTask(options?: {
+  nowMs?: number;
+  closeInbox?: boolean;
+}): UnifiedInboxItem | null {
+  const prefsState = useAttentionPrefsStore.getState();
+  const aggregation = buildInboxItems({
+    approvals: useApprovalsStore.getState().pending,
+    questions: useQuestionsStore.getState().pending,
+    tasks: useTasksStore.getState().tasks,
+    workspaces: useWorkspacesStore.getState().workspaces,
+    transcripts: useTranscriptStore.getState().tasks,
+    prefs: {
+      snoozedUntil: prefsState.snoozedUntil,
+      mutedTaskIds: prefsState.mutedTaskIds,
+      mutedWorkspaceIds: prefsState.mutedWorkspaceIds,
+      dismissedSeqByTask: prefsState.dismissedSeqByTask,
+      stallThresholdMs: prefsState.stallThresholdMs,
+    },
+    nowMs: options?.nowMs,
+  });
+
+  const ui = useUiStore.getState();
+  const currentTaskId = ui.view === "main" ? ui.selectedTaskId : null;
+  const next = pickNextAttentionItem(aggregation.activeItems, currentTaskId);
+  if (!next) {
+    toast(t("attention.jump.empty"), "info");
+    return null;
+  }
+
+  ui.selectTask(next.taskId);
+  if (options?.closeInbox !== false) {
+    useApprovalsStore.getState().setInboxOpen(false);
+  }
+  return next;
+}

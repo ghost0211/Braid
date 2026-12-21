@@ -5,6 +5,8 @@ import {
   formatResolutionLabel,
   localizeOptionLabel,
   matchApprovalShortcutEvent,
+  matchNextAttentionShortcutEvent,
+  NEXT_ATTENTION_SHORTCUT,
   resolveShortcutOption,
   shortcutHintsForOptions,
   shortcutKeyForKind,
@@ -147,6 +149,49 @@ describe("approval shortcut mapping", () => {
         "zh-CN",
       ),
     ).toBe("Allow git status for session");
+  });
+
+  test("matches Alt+Shift+N next-attention shortcut and ignores edits, repeats, and extra modifiers", () => {
+    expect(NEXT_ATTENTION_SHORTCUT).toBe("Alt+Shift+N");
+    const button = document.createElement("button");
+    const input = document.createElement("input");
+    const base = {
+      key: "N",
+      code: "KeyN",
+      ctrlKey: false,
+      metaKey: false,
+      altKey: true,
+      shiftKey: true,
+      isComposing: false,
+      repeat: false,
+      target: button,
+    };
+
+    expect(matchNextAttentionShortcutEvent(base)).toBe(true);
+    expect(
+      matchNextAttentionShortcutEvent({ ...base, key: "˜", code: "KeyN" }),
+    ).toBe(true);
+    expect(matchNextAttentionShortcutEvent({ ...base, altKey: false })).toBe(
+      false,
+    );
+    expect(matchNextAttentionShortcutEvent({ ...base, shiftKey: false })).toBe(
+      false,
+    );
+    expect(matchNextAttentionShortcutEvent({ ...base, ctrlKey: true })).toBe(
+      false,
+    );
+    expect(matchNextAttentionShortcutEvent({ ...base, metaKey: true })).toBe(
+      false,
+    );
+    expect(
+      matchNextAttentionShortcutEvent({ ...base, isComposing: true }),
+    ).toBe(false);
+    expect(matchNextAttentionShortcutEvent({ ...base, repeat: true })).toBe(
+      false,
+    );
+    expect(matchNextAttentionShortcutEvent({ ...base, target: input })).toBe(
+      false,
+    );
   });
 });
 
