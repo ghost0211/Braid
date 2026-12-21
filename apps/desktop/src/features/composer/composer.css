@@ -866,9 +866,66 @@
   flex: 1;
 }
 
+.prompt-queue-heading kbd {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.prompt-queue-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.prompt-queue-state[data-state="waiting"] {
+  color: var(--text-secondary);
+}
+
+.prompt-queue-state[data-state="sending"] {
+  color: var(--status-running);
+}
+
+.prompt-queue-spinner {
+  animation: ui-spin var(--duration-spin) linear infinite;
+}
+
+.prompt-queue-state[data-state="failed"] {
+  color: var(--status-error);
+}
+
+.prompt-queue-state[data-state="needs-confirm"] {
+  color: var(--status-approval-text);
+}
+
+.prompt-queue-warning,
+.prompt-queue-recovery > span {
+  color: var(--status-approval-text);
+}
+
+.prompt-queue-recovery,
+.prompt-queue-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.prompt-queue-recovery > span,
+.prompt-queue-error > span {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+}
+
 .prompt-queue-error {
   justify-content: space-between;
-  padding: 4px 0;
+}
+
+.prompt-queue-error > span {
   color: var(--status-error);
 }
 
@@ -1445,6 +1502,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .prompt-queue-spinner,
   .voice-recording-dot,
   .voice-transcribing-spinner {
     animation: none;

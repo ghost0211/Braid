@@ -10,10 +10,16 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
+import { bindShortcuts } from "../../app/shortcuts";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
+import { useQueueStore } from "../../stores/queue";
+import {
+  MAX_PERSISTED_ITEM_BYTES,
+  restoreQueues,
+} from "../../stores/queue-storage";
 import { useReviewCommentsStore } from "../../stores/review-comments";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -29,6 +35,7 @@ import {
 } from "../../stores/workspaces";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 import * as attachments from "./attachments";
+import { Composer } from "./Composer";
 import { NewTaskView } from "./NewTaskView";
 import { clearProviderModelsCache } from "./options";
 
@@ -39,6 +46,7 @@ afterEach(() => {
   localStorage.clear();
   useProviderConfigsStore.getState().resetAll();
   clearProviderModelsCache();
+  useQueueStore.setState({ queues: {} });
   useDraftsStore.setState({ drafts: {} });
   useDraftsStore.persist.clearStorage();
   useReviewCommentsStore.setState({ byTask: {} });
@@ -2024,3 +2032,278 @@ test("NewTaskView supports voice transcription preserving existing draft", async
     vi.unstubAllGlobals();
   }
 }, 20_000);
+
+test("Alt+Up edits only the latest queued item and leaves the active draft intact", async () => {
+  const task = await api.taskGet("task-idle-unread");
+  useTasksStore.getState().upsert({ ...task, status: "running" }, true);
+  useUiStore.getState().selectTask(task.id);
+  render(
+    <TooltipProvider>
+      <Composer />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "继续输入",
+  });
+  type(input, "第一条");
+  enter(input);
+  type(input, "最近一条");
+  enter(input);
+  type(input, "普通草稿");
+  expect(screen.getAllByText("等待发送")).toHaveLength(2);
+  fireEvent.compositionStart(input);
+  fireEvent.keyDown(input, { key: "ArrowUp", altKey: true });
+  expect(screen.queryByRole("textbox", { name: "编辑排队消息" })).toBeNull();
+  fireEvent.compositionEnd(input);
+  expect(fireEvent.keyDown(input, { key: "ArrowUp", altKey: true })).toBe(
+    false,
+  );
+  const edit = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "编辑排队消息",
+  });
+  expect(document.activeElement).toBe(edit);
+  expect(edit.value).toBe("最近一条");
+  type(edit, "更新后的队尾");
+  enter(edit);
+  expect(
+    restoreQueues()[task.id]?.items.map((item) => item.draft.text),
+  ).toEqual(["第一条", "更新后的队尾"]);
+  expect(input.value).toBe("普通草稿");
+  act(() => useQueueStore.setState({ queues: restoreQueues() }));
+  expect(screen.getAllByText("待确认")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "放弃全部" }));
+  expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull();
+  expect(restoreQueues()[task.id]).toBeUndefined();
+  expect(fireEvent.keyDown(input, { key: "ArrowUp", altKey: true })).toBe(true);
+  expect(input.value).toBe("普通草稿");
+});
+
+test("restored queue waits for confirmation and shows in-flight, failure and retry", async () => {
+  const task = await api.taskGet("task-idle-unread");
+  useTasksStore.getState().upsert({ ...task, status: "running" }, true);
+  useUiStore.getState().selectTask(task.id);
+  useQueueStore
+    .getState()
+    .enqueue(task.id, { text: "重启后的消息", images: [] });
+  useQueueStore.setState({ queues: restoreQueues() });
+  const send = vi
+    .spyOn(api, "taskPrompt")
+    .mockRejectedValueOnce(new Error("测试故障"))
+    .mockResolvedValue("ok");
+  try {
+    useTasksStore.getState().upsert({ ...task, status: "idle" }, true);
+    render(
+      <TooltipProvider>
+        <Composer />
+      </TooltipProvider>,
+    );
+    expect(send).not.toHaveBeenCalled();
+    expect(
+      screen
+        .getByText("待确认")
+        .closest("[data-state]")
+        ?.getAttribute("data-state"),
+    ).toBe("needs-confirm");
+    fireEvent.click(screen.getByRole("button", { name: "恢复发送" }));
+    const sendingBadge = screen.getByText("发送中…");
+    expect(
+      sendingBadge.closest("[data-state]")?.getAttribute("data-state"),
+    ).toBe("sending");
+    await screen.findByText(/测试故障/);
+    expect(
+      screen
+        .getByText("发送失败")
+        .closest("[data-state]")
+        ?.getAttribute("data-state"),
+    ).toBe("failed");
+    expect(send).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "重试发送" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull(),
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    send.mockRestore();
+  }
+});
+
+test("Alt+Up works on empty input, Escape cancels edit without stopping running task, and coexists with task-switch shortcuts", async () => {
+  const taskA = await api.taskGet("task-idle-unread");
+  const taskB = { ...taskA, id: "task-sibling", title: "相邻任务" };
+  useTasksStore.setState({
+    tasks: [
+      { ...taskA, status: "running" },
+      { ...taskB, status: "idle" },
+    ],
+    ready: true,
+  });
+  useUiStore.getState().selectTask(taskA.id);
+  const cancelSpy = vi.spyOn(api, "taskCancel").mockResolvedValue(undefined);
+  const unbindShortcuts = bindShortcuts();
+  try {
+    render(
+      <TooltipProvider>
+        <Composer />
+      </TooltipProvider>,
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "继续输入",
+    });
+    expect(input.value).toBe("");
+
+    act(() => {
+      useQueueStore
+        .getState()
+        .enqueue(taskA.id, { text: "排队一", images: [] });
+      useQueueStore
+        .getState()
+        .enqueue(taskA.id, { text: "排队二", images: [] });
+    });
+
+    // Empty main input: Alt+Up opens inline editor for the latest queued item without switching tasks.
+    input.focus();
+    fireEvent.keyDown(input, { key: "ArrowUp", altKey: true });
+    expect(useUiStore.getState().selectedTaskId).toBe(taskA.id);
+    const edit = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "编辑排队消息",
+    });
+    expect(document.activeElement).toBe(edit);
+    expect(edit.value).toBe("排队二");
+
+    // Pressing Escape cancels editing, restores focus to main composer input, and does NOT trigger Stop.
+    fireEvent.keyDown(edit, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "编辑排队消息" })).toBeNull();
+    expect(document.activeElement).toBe(input);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(
+      useQueueStore
+        .getState()
+        .queues[taskA.id]?.items.map((item) => item.draft.text),
+    ).toEqual(["排队一", "排队二"]);
+
+    // When the only queued item is currently sending, Alt+Up must NOT open the queue editor.
+    const onlyItem = useQueueStore.getState().queues[taskA.id]?.items[0];
+    if (!onlyItem) throw new Error("Expected queued item");
+    act(() => {
+      useQueueStore.setState({
+        queues: {
+          [taskA.id]: {
+            items: [onlyItem],
+            sendingId: onlyItem.id,
+          },
+        },
+      });
+    });
+    fireEvent.keyDown(input, { key: "ArrowUp", altKey: true });
+    expect(screen.queryByRole("textbox", { name: "编辑排队消息" })).toBeNull();
+  } finally {
+    unbindShortcuts();
+    cancelSpy.mockRestore();
+  }
+});
+
+test("renders unconfirmed recovery, memory-only warning, and failed-item discard continuing FIFO", async () => {
+  const task = await api.taskGet("task-idle-unread");
+  useTasksStore.setState({
+    tasks: [{ ...task, status: "running" }],
+    ready: true,
+  });
+  useUiStore.getState().selectTask(task.id);
+
+  // Seed an unconfirmed in-flight head + second queued item, then restore as after restart.
+  let hold!: (turn: string) => void;
+  const send = vi
+    .spyOn(api, "taskPrompt")
+    .mockReturnValueOnce(
+      new Promise((resolve) => {
+        hold = resolve;
+      }),
+    )
+    .mockRejectedValueOnce(new Error("通道失败"))
+    .mockResolvedValueOnce("turn-fifo-next");
+  try {
+    useQueueStore
+      .getState()
+      .enqueue(task.id, { text: "重启前发送中", images: [] });
+    useQueueStore
+      .getState()
+      .enqueue(task.id, { text: "第二条消息", images: [] });
+    useTasksStore.setState({
+      tasks: [{ ...task, status: "idle", lastEventSeq: task.lastEventSeq + 1 }],
+      ready: true,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Simulate app restart with unconfirmed in-flight record.
+    useQueueStore.setState({ queues: restoreQueues() });
+    hold("late-ignored");
+
+    render(
+      <TooltipProvider>
+        <Composer />
+      </TooltipProvider>,
+    );
+
+    // Unconfirmed state blocks auto-send and shows unconfirmed guidance + Resend / Discard all.
+    expect(screen.getByText(/首条消息可能已送达/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重发并继续" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "放弃全部" })).toBeTruthy();
+    expect(screen.getAllByText("待确认")).toHaveLength(2);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Removing the unconfirmed head does NOT auto-send item #2; switches to restored confirmation.
+    fireEvent.click(
+      screen.getByRole("button", { name: "删除第 1 条排队消息" }),
+    );
+    expect(screen.getByText(/已恢复队列/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "恢复发送" })).toBeTruthy();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Enqueue a 3rd item with an oversized image -> shows memory-only badge & storage status warning.
+    act(() => {
+      useQueueStore.getState().enqueue(task.id, {
+        text: "带大图的消息",
+        images: [
+          {
+            id: "big",
+            name: "big.png",
+            mimeType: "image/png",
+            dataBase64: "B".repeat(MAX_PERSISTED_ITEM_BYTES + 16),
+          },
+        ],
+      });
+    });
+    expect(screen.getByText("仅内存")).toBeTruthy();
+    expect(screen.getByText(/单条附件超限/)).toBeTruthy();
+
+    // Resuming sends item #2 ("第二条消息") which fails; item #3 stays waiting.
+    fireEvent.click(screen.getByRole("button", { name: "恢复发送" }));
+    await screen.findByText(/通道失败/);
+    expect(
+      screen
+        .getByText("发送失败")
+        .closest("[data-state]")
+        ?.getAttribute("data-state"),
+    ).toBe("failed");
+    expect(
+      screen
+        .getByText("等待发送")
+        .closest("[data-state]")
+        ?.getAttribute("data-state"),
+    ).toBe("waiting");
+    expect(screen.getByRole("button", { name: "放弃此条" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重试发送" })).toBeTruthy();
+
+    // Clicking "放弃此条" discards ONLY the failed item and dispatches the waiting 3rd item in FIFO order.
+    fireEvent.click(screen.getByRole("button", { name: "放弃此条" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "发送队列" })).toBeNull(),
+    );
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[1]?.[0]).toEqual({
+      text: { text: "带大图的消息" },
+    });
+  } finally {
+    send.mockRestore();
+  }
+});

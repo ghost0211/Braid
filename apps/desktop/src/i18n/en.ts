@@ -1467,6 +1467,22 @@ export const en: Record<MessageKey, string> = {
   "composer.task.cancelEdit": "Cancel edit",
   "composer.task.queueAria": "Send queue",
   "composer.task.queuedHeading": "Queued ({count})",
+  "composer.task.memoryOnly": "Unsaved",
+  "composer.task.queueFailed": "Failed",
+  "composer.task.queuePaused": "Needs confirmation",
+  "composer.task.queueWaiting": "Waiting",
+  "composer.task.storageUnavailable":
+    "Local storage is unavailable, full, or an attachment exceeds the persistence limit. Unsaved messages will be lost on exit.",
+  "composer.task.unconfirmed":
+    "The first message may have been delivered. Check the conversation and remove it if already sent.",
+  "composer.task.queueInterrupted":
+    "The conversation was interrupted. Resume to send messages in order.",
+  "composer.task.queueRestored":
+    "Queue restored. Resume to send messages in order.",
+  "composer.task.discardQueue": "Discard all",
+  "composer.task.discardFailed": "Discard",
+  "composer.task.resendQueue": "Resend and continue",
+  "composer.task.resumeQueue": "Resume queue",
   "composer.task.sending": "Sending…",
   "composer.task.editQueuedAria": "Edit queued message #{index}",
   "composer.task.removeQueuedAria": "Remove queued message #{index}",
