@@ -1,5 +1,6 @@
 //! Shared Braid domain types and their IPC representation.
 
+mod capabilities;
 mod entities;
 mod events;
 mod ipc;
@@ -7,6 +8,7 @@ mod project_hooks;
 mod review;
 mod voice;
 
+pub use capabilities::*;
 pub use entities::*;
 pub use events::*;
 pub use ipc::*;

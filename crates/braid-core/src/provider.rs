@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, ProviderId, ProviderInfo,
-    ProviderUsage, QuestionAnswer, SlashCommand, TaskEvent, TaskId, TurnId,
+    ProviderInventory, ProviderUsage, QuestionAnswer, SlashCommand, TaskEvent, TaskId, TurnId,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -29,6 +29,19 @@ pub trait Provider: Send + Sync {
     /// Lists slash commands supported by this adapter, optionally scoped to `cwd`.
     async fn list_commands(&self, _cwd: Option<&Path>) -> Result<Vec<SlashCommand>> {
         Ok(Vec::new())
+    }
+    /// Returns a read-only capability inventory (skills, MCP servers, slash commands)
+    /// for this adapter, optionally scoped to `cwd`.
+    ///
+    /// Defaults to classifying [`Provider::list_commands`] into skills/commands and
+    /// honestly setting `supports_mcp_inspection = false`.
+    async fn inventory(&self, cwd: Option<&Path>) -> Result<ProviderInventory> {
+        let commands = self.list_commands(cwd).await?;
+        Ok(crate::inventory::build_fallback_inventory(
+            self.id(),
+            commands,
+            crate::support::now_ms(),
+        ))
     }
     /// Whether this adapter supports importing sessions from the local machine.
     fn supports_external_sessions(&self) -> bool {

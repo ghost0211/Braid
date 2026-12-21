@@ -209,6 +209,11 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::VoiceTranscribeResult,
         braid_protocol::IndependentReviewScope,
         braid_protocol::StartIndependentReviewInput,
+        braid_protocol::SkillItem,
+        braid_protocol::McpServerStatus,
+        braid_protocol::McpServerItem,
+        braid_protocol::CommandCategory,
+        braid_protocol::ProviderInventory,
     );
 
     let mut index = String::from(GENERATED_HEADER);

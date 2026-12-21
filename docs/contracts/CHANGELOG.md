@@ -425,3 +425,18 @@
 - **新增 IPC Command**：
   - `task_start_independent_review(input: StartIndependentReviewInput) -> Task`（TS：`taskStartIndependentReview`）
 - **影响的工作包**：WP-110、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `review.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/review.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/changes` 及 `i18n`。均为向后兼容追加。
+
+## v1.40 · 2026-12-21 · WP-116 Agent 能力可视化（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/capabilities.rs`（不触碰 `ipc.rs` 与 `events.rs`），为多 Agent 的 Skills、MCP Servers 连接态与 Slash Commands 只读能力清单提供统一 DTO 与桌面 IPC 命令；零 SQLite 迁移、零新增外部依赖，与既有契约完全向后兼容。
+
+- **动机**：在右侧 `InfoPanel` 可视化当前会话 Agent 的 Skills、MCP Servers（含工具数与失败原因）及可用 Slash Commands，并配合 `/` 补全按「已收藏 / 技能 / 项目与扩展 / 内置」分组排序；严禁读取任何外部凭据、MCP token 或环境变量密钥，未开放 MCP 查询的 Agent 诚实标记 `supportsMcpInspection = false`。
+- **新增 DTO（`crates/braid-protocol/src/capabilities.rs` → `@braid/protocol-ts`）**：
+  - `SkillItem { name, description?, source?, enabled, inputHint? }`
+  - `McpServerStatus`（`"connected" | "failed" | "disconnected" | "unknown"`）
+  - `McpServerItem { name, status, toolCount?, error? }`
+  - `CommandCategory`（`"builtin" | "project" | "skill" | "extension" | "template"`）
+  - `ProviderInventory { providerId, skills, mcpServers, commands, supportsMcpInspection, fetchedAt }`
+- **新增 IPC Command**：
+  - `provider_inventory(providerId: ProviderId, workspaceId?: WorkspaceId | null) -> ProviderInventory`（TS：`providerInventory`）
+- **影响的工作包**：WP-116、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `inventory.rs`、`Provider::inventory` 默认方法与 `core.rs` 薄代理）、`braid-provider-codex`（接入 `mcpServerStatus/list` + `skills/list`）、`braid-provider-claude`（解析缓存 `system:init` 的 `mcp_servers` 与命令）、Tauri 桌面宿主（`commands/inventory.rs`）与前端 `lib/ipc`、`features/{changes,composer}` 及 `i18n`。均为向后兼容追加。

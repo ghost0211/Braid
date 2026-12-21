@@ -29,18 +29,19 @@ pub mod raw_log;
 pub mod transport;
 pub mod types;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::process::spawn_agent_with_options;
 use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
-    ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
+    ContentBlock, Effort, ExternalSessionInfo, McpServerItem, ModelInfo, NoticeLevel, ProviderId,
+    ProviderInfo, ProviderInventory, ProviderUsage, QuestionAnswer, SkillItem, SlashCommand,
+    StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
@@ -53,7 +54,8 @@ use crate::launch::{
 };
 use crate::mapper::{
     CanUseToolOutcome, ClaudeMapper, PendingPermission, PendingQuestion,
-    content_blocks_to_claude_content, merge_provider_usage,
+    content_blocks_to_claude_content, map_claude_mcp_servers, map_claude_system_skills,
+    merge_provider_usage,
 };
 use crate::models::{
     build_claude_models, claude_permission_mode, convert_claude_commands,
@@ -95,6 +97,30 @@ struct CachedCommands {
     fetched_at: Instant,
 }
 
+#[derive(Clone)]
+struct CachedInitSnapshot {
+    mcp_servers: Vec<McpServerItem>,
+    skills: Vec<SkillItem>,
+    commands: Vec<SlashCommand>,
+    has_mcp_data: bool,
+    observed_at: i64,
+}
+
+#[derive(Default)]
+struct CachedSystemInventory {
+    by_cwd: HashMap<String, CachedInitSnapshot>,
+    latest: Option<CachedInitSnapshot>,
+    init_skills_by_cwd: HashMap<String, Vec<SkillItem>>,
+    latest_init_skills: Vec<SkillItem>,
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Braid [`Provider`] backed by Claude Code's bidirectional `stream-json` protocol.
 pub struct ClaudeProvider {
     id: String,
@@ -103,6 +129,7 @@ pub struct ClaudeProvider {
     cache_ttl: Duration,
     cached_models: Mutex<Option<CachedModels>>,
     cached_commands: Mutex<HashMap<String, CachedCommands>>,
+    cached_inventory: Arc<Mutex<CachedSystemInventory>>,
     cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
     active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
 }
@@ -130,6 +157,7 @@ impl ClaudeProvider {
             cache_ttl: DEFAULT_CACHE_TTL,
             cached_models: Mutex::new(None),
             cached_commands: Mutex::new(HashMap::new()),
+            cached_inventory: Arc::new(Mutex::new(CachedSystemInventory::default())),
             cached_usage: Arc::new(Mutex::new(None)),
             active_transports: Arc::new(Mutex::new(Vec::new())),
         }
@@ -146,10 +174,17 @@ impl ClaudeProvider {
         self.clear_caches();
     }
 
-    /// Clears cached models, per-cwd slash commands, and observed usage snapshot.
+    /// Clears cached models, per-cwd slash commands, system:init inventory, and observed usage snapshot.
     pub fn clear_caches(&self) {
         *self.cached_models.lock() = None;
         self.cached_commands.lock().clear();
+        {
+            let mut inv = self.cached_inventory.lock();
+            inv.by_cwd.clear();
+            inv.latest = None;
+            inv.init_skills_by_cwd.clear();
+            inv.latest_init_skills.clear();
+        }
         *self.cached_usage.lock() = None;
     }
 
@@ -248,10 +283,14 @@ impl ClaudeProvider {
         )?;
         let process = spawn_agent_with_options(&options)?;
         let raw_log = RawLogWriter::new(spec.raw_log_path.clone());
+        let cwd_key = normalize_cache_path_for(&spec.cwd, cfg.is_remote());
         let handler = Arc::new(SessionTransportHandler {
             shared: Arc::clone(&shared),
             transport_slot: Arc::clone(&transport_slot),
             cached_usage: Arc::clone(&self.cached_usage),
+            cached_inventory: Arc::clone(&self.cached_inventory),
+            cwd_key: cwd_key.clone(),
+            is_remote: cfg.is_remote(),
         });
         let transport = ClaudeTransport::spawn(
             process,
@@ -272,6 +311,7 @@ impl ClaudeProvider {
             &shared,
             &self.cached_models,
             &self.cached_commands,
+            &self.cached_inventory,
         )
         .await;
 
@@ -385,6 +425,85 @@ impl Provider for ClaudeProvider {
             },
         );
         Ok(commands)
+    }
+
+    /// Returns read-only inventory parsed from active session `system:init` frames
+    /// and in-memory command caches without spawning extra Claude Code processes or
+    /// reading external credential files.
+    async fn inventory(&self, cwd: Option<&Path>) -> Result<ProviderInventory> {
+        let is_remote = self.config().is_remote();
+        let cache_key = cwd.map(|p| normalize_cache_path_for(p, is_remote));
+
+        let (snapshot, init_skills) = {
+            let guard = self.cached_inventory.lock();
+            let snap = cache_key
+                .as_deref()
+                .and_then(|k| guard.by_cwd.get(k).cloned())
+                .or_else(|| guard.latest.clone());
+            let extra_skills = cache_key
+                .as_deref()
+                .and_then(|k| guard.init_skills_by_cwd.get(k).cloned())
+                .unwrap_or_else(|| guard.latest_init_skills.clone());
+            (snap, extra_skills)
+        };
+
+        let cached_cmds: Vec<SlashCommand> = {
+            let guard = self.cached_commands.lock();
+            cache_key
+                .as_deref()
+                .and_then(|k| guard.get(k).map(|entry| entry.commands.clone()))
+                .or_else(|| {
+                    guard
+                        .values()
+                        .max_by_key(|entry| entry.fetched_at)
+                        .map(|entry| entry.commands.clone())
+                })
+                .unwrap_or_default()
+        };
+
+        let mut commands = Vec::new();
+        let mut seen_cmds = HashSet::new();
+        for cmd in cached_cmds {
+            if seen_cmds.insert(cmd.name.to_ascii_lowercase()) {
+                commands.push(cmd);
+            }
+        }
+        if let Some(ref snap) = snapshot {
+            for cmd in &snap.commands {
+                if seen_cmds.insert(cmd.name.to_ascii_lowercase()) {
+                    commands.push(cmd.clone());
+                }
+            }
+        }
+
+        let mut skills = Vec::new();
+        let mut seen_skills = HashSet::new();
+        if let Some(ref snap) = snapshot {
+            for skill in &snap.skills {
+                if seen_skills.insert(skill.name.to_ascii_lowercase()) {
+                    skills.push(skill.clone());
+                }
+            }
+        }
+        for skill in init_skills {
+            if seen_skills.insert(skill.name.to_ascii_lowercase()) {
+                skills.push(skill);
+            }
+        }
+
+        let (mcp_servers, supports_mcp_inspection, fetched_at) = match snapshot {
+            Some(snap) => (snap.mcp_servers, snap.has_mcp_data, snap.observed_at),
+            None => (Vec::new(), false, now_epoch_ms()),
+        };
+
+        Ok(ProviderInventory {
+            provider_id: self.id(),
+            skills,
+            mcp_servers,
+            commands,
+            supports_mcp_inspection,
+            fetched_at,
+        })
     }
 
     fn supports_external_sessions(&self) -> bool {
@@ -616,6 +735,9 @@ struct SessionTransportHandler {
     shared: Arc<Mutex<SessionSharedState>>,
     transport_slot: Arc<LiveTransportSlot>,
     cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
+    cached_inventory: Arc<Mutex<CachedSystemInventory>>,
+    cwd_key: String,
+    is_remote: bool,
 }
 
 impl ClaudeTransportHandler for SessionTransportHandler {
@@ -678,6 +800,35 @@ impl ClaudeTransportHandler for SessionTransportHandler {
                 state.emit(turn_id.clone(), ev);
             }
 
+            let init_commands = convert_slash_command_names(&mapped.init.slash_commands);
+            let mcp_servers = map_claude_mcp_servers(&mapped.init.mcp_servers);
+            let skills = map_claude_system_skills(&mapped.init.skills);
+            let has_mcp_data = raw.get("mcp_servers").is_some()
+                || raw.get("mcpServers").is_some()
+                || !mcp_servers.is_empty();
+            let snapshot = CachedInitSnapshot {
+                mcp_servers,
+                skills,
+                commands: init_commands.clone(),
+                has_mcp_data,
+                observed_at: now_epoch_ms(),
+            };
+            {
+                let mut inv = self.cached_inventory.lock();
+                inv.by_cwd.insert(self.cwd_key.clone(), snapshot.clone());
+                if let Some(frame_cwd) = mapped
+                    .init
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let norm = normalize_cache_path_for(Path::new(frame_cwd), self.is_remote);
+                    inv.by_cwd.insert(norm, snapshot.clone());
+                }
+                inv.latest = Some(snapshot);
+            }
+
             // If a real session_id arrives (notably after `--fork-session` materializes
             // a brand-new UUID on the first turn), emit `SessionStarted` so EventBus
             // persists the real UUID to SQLite and updates frontend session state.
@@ -711,12 +862,14 @@ impl ClaudeTransportHandler for SessionTransportHandler {
                 state.emit(None, ev);
             }
 
-            if !state.commands_emitted && !mapped.init.slash_commands.is_empty() {
-                let commands = convert_slash_command_names(&mapped.init.slash_commands);
-                if !commands.is_empty() {
-                    state.commands_emitted = true;
-                    state.emit(None, TaskEvent::CommandsAvailable { commands });
-                }
+            if !state.commands_emitted && !init_commands.is_empty() {
+                state.commands_emitted = true;
+                state.emit(
+                    None,
+                    TaskEvent::CommandsAvailable {
+                        commands: init_commands,
+                    },
+                );
             }
             return;
         }
@@ -852,6 +1005,7 @@ async fn initialize_live_session(
     shared: &Arc<Mutex<SessionSharedState>>,
     cached_models: &Mutex<Option<CachedModels>>,
     cached_commands: &Mutex<HashMap<String, CachedCommands>>,
+    cached_inventory: &Mutex<CachedSystemInventory>,
 ) -> Result<InitializedSessionData> {
     let init_val = transport
         .control_request("initialize", Map::new(), Some(CONTROL_TIMEOUT))
@@ -887,14 +1041,57 @@ async fn initialize_live_session(
     }
 
     let commands = convert_claude_commands(&init_resp.commands);
+    let cwd_cache_key = normalize_cache_path_for(&spec.cwd, config.is_remote());
     if !commands.is_empty() {
         cached_commands.lock().insert(
-            normalize_cache_path_for(&spec.cwd, config.is_remote()),
+            cwd_cache_key.clone(),
             CachedCommands {
                 commands: commands.clone(),
                 fetched_at: Instant::now(),
             },
         );
+    }
+    let non_builtin_skills: Vec<SkillItem> = init_resp
+        .commands
+        .iter()
+        .filter(|entry| !entry.builtin)
+        .filter_map(|entry| {
+            let name = entry.name.trim().trim_start_matches('/');
+            if name.is_empty() || name.starts_with("__") {
+                return None;
+            }
+            let description = entry
+                .menu_description
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    entry
+                        .description
+                        .as_deref()
+                        .and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty()))
+                })
+                .map(ToString::to_string);
+            let input_hint = entry
+                .argument_hint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            Some(SkillItem {
+                name: name.to_string(),
+                description,
+                source: Some("project".to_string()),
+                enabled: true,
+                input_hint,
+            })
+        })
+        .collect();
+    if !non_builtin_skills.is_empty() {
+        let mut inv = cached_inventory.lock();
+        inv.init_skills_by_cwd
+            .insert(cwd_cache_key, non_builtin_skills.clone());
+        inv.latest_init_skills = non_builtin_skills;
     }
 
     let active_model_id = spec

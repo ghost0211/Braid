@@ -9,6 +9,7 @@ mod file;
 mod gateway;
 mod git;
 mod github;
+mod inventory;
 mod provider;
 mod question;
 mod review;
@@ -149,5 +150,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         voice::voice_probe,
         voice::voice_transcribe,
         review::task_start_independent_review,
+        inventory::provider_inventory,
     ])
 }

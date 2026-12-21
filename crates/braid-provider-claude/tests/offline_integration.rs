@@ -1130,3 +1130,123 @@ async fn external_history_scan_replay_and_resume_roundtrip() {
 
     resumed.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn inventory_caches_system_init_mcp_servers_and_skills_without_spawning_extra_processes() {
+    use braid_protocol::McpServerStatus;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let argv_log = tmp.path().join("inventory-argv.jsonl");
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_INIT_INVENTORY".into(), "1".into()),
+                (
+                    "FAKE_CLAUDE_ARGV_LOG".into(),
+                    argv_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+
+    // 1. Before any active session emits `system:init`, inventory spawns ZERO processes
+    //    and honestly reports `supports_mcp_inspection = false`.
+    let cold_inv = provider.inventory(Some(tmp.path())).await.unwrap();
+    assert_eq!(cold_inv.provider_id, "claude");
+    assert!(!cold_inv.supports_mcp_inspection);
+    assert!(cold_inv.mcp_servers.is_empty());
+    assert!(
+        !argv_log.exists(),
+        "inventory() must never spawn a fresh Claude process"
+    );
+
+    // 2. Start a live session and complete one turn so `system:init` arrives.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_path_buf(), tmp.path().join("inv-raw.jsonl")),
+            EventSink::new("task-claude-inv".into(), tx),
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(
+            "turn-inv-1".into(),
+            vec![ContentBlock::Text {
+                text: "hello".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let _events = recv_until_turn_completed(&mut rx).await;
+
+    let spawns_before_inventory = std::fs::read_to_string(&argv_log).unwrap().lines().count();
+    assert_eq!(spawns_before_inventory, 1);
+
+    // 3. Query inventory: returns cached MCP servers, skills, and merged commands with ZERO new spawns.
+    let warm_inv = provider.inventory(Some(tmp.path())).await.unwrap();
+    assert_eq!(warm_inv.provider_id, "claude");
+    assert!(warm_inv.supports_mcp_inspection);
+    assert!(warm_inv.fetched_at > 0);
+
+    assert_eq!(warm_inv.mcp_servers.len(), 4);
+    let fs_srv = warm_inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "filesystem")
+        .unwrap();
+    assert_eq!(fs_srv.status, McpServerStatus::Connected);
+    assert_eq!(fs_srv.tool_count, Some(11));
+    assert_eq!(fs_srv.error, None);
+
+    let pg_srv = warm_inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "postgres")
+        .unwrap();
+    assert_eq!(pg_srv.status, McpServerStatus::Failed);
+    assert_eq!(pg_srv.error.as_deref(), Some("connection refused"));
+
+    let gh_srv = warm_inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "github")
+        .unwrap();
+    assert_eq!(gh_srv.status, McpServerStatus::Failed);
+    assert_eq!(gh_srv.error.as_deref(), Some("Authentication required"));
+
+    let pw_srv = warm_inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "playwright")
+        .unwrap();
+    assert_eq!(pw_srv.status, McpServerStatus::Disconnected);
+
+    assert_eq!(warm_inv.skills.len(), 2);
+    assert!(warm_inv.skills.iter().any(|s| s.name == "tdd-guide"));
+    let deploy = warm_inv
+        .skills
+        .iter()
+        .find(|s| s.name == "deploy-check")
+        .unwrap();
+    assert_eq!(deploy.source.as_deref(), Some("project"));
+    assert_eq!(deploy.input_hint.as_deref(), Some("[env]"));
+
+    // Merged commands retain rich `initialize` descriptions/hints AND add `system:init` extras.
+    let cr = warm_inv
+        .commands
+        .iter()
+        .find(|c| c.name == "code-review")
+        .unwrap();
+    assert_eq!(cr.description, "Review the current diff");
+    assert_eq!(cr.input_hint.as_deref(), Some("[--fix]"));
+    assert!(warm_inv.commands.iter().any(|c| c.name == "release-notes"));
+
+    let spawns_after_inventory = std::fs::read_to_string(&argv_log).unwrap().lines().count();
+    assert_eq!(
+        spawns_after_inventory, spawns_before_inventory,
+        "inventory() must read in-memory cache without spawning any extra Claude process"
+    );
+
+    session.shutdown().await.unwrap();
+}

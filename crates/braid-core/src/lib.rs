@@ -8,6 +8,7 @@ pub mod error;
 pub mod event_bus;
 mod github;
 mod handoff;
+pub mod inventory;
 pub mod lifecycle;
 pub mod process;
 mod project_config;

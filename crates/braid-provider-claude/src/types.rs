@@ -213,6 +213,47 @@ pub struct ClaudeInitializeResponse {
     pub model: Option<String>,
 }
 
+/// Read-only MCP server entry reported inside Claude Code's `system` (`subtype == "init"`) frame.
+///
+/// Never deserializes credentials, headers, or secret environment variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaudeMcpServerEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(rename = "toolCount", alias = "tool_count", default)]
+    pub tool_count: Option<u32>,
+    #[serde(default)]
+    pub tools: Option<Vec<Value>>,
+}
+
+/// Optional skill entry reported inside Claude Code's `system` (`subtype == "init"`) frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ClaudeSystemSkillEntry {
+    Name(String),
+    Detail {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(
+            rename = "argumentHint",
+            alias = "argument_hint",
+            alias = "inputHint",
+            default
+        )]
+        argument_hint: Option<String>,
+    },
+}
+
 /// Inner `response` payload of `system` (`subtype == "init"`) frames.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeSystemInit {
@@ -228,6 +269,10 @@ pub struct ClaudeSystemInit {
     pub api_key_source: Option<String>,
     #[serde(default)]
     pub slash_commands: Vec<String>,
+    #[serde(rename = "mcp_servers", alias = "mcpServers", default)]
+    pub mcp_servers: Vec<ClaudeMcpServerEntry>,
+    #[serde(default)]
+    pub skills: Vec<ClaudeSystemSkillEntry>,
     #[serde(default)]
     pub claude_code_version: Option<String>,
 }

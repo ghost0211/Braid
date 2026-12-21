@@ -275,19 +275,102 @@ pub async fn main() {
                                         "description": "Review pull requests thoroughly.",
                                         "enabled": true,
                                         "path": "C:\\fake\\SKILL.md",
-                                        "scope": "user"
+                                        "scope": "user",
+                                        "interface": {
+                                            "defaultPrompt": "[pr-number]"
+                                        }
                                     },
                                     {
                                         "name": "disabled-skill",
                                         "description": "Should be skipped.",
                                         "enabled": false,
                                         "path": "C:\\fake\\DISABLED.md",
-                                        "scope": "user"
+                                        "scope": "repo"
                                     }
                                 ]
                             }]
                         }
                     }));
+                }
+            }
+            "mcpServerStatus/list" => {
+                if let Some(req_id) = id {
+                    let mode = std::env::var("FAKE_CODEX_MCP_MODE").unwrap_or_default();
+                    if mode == "unsupported" {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": {
+                                "code": -32601,
+                                "message": "Method not found: mcpServerStatus/list"
+                            }
+                        }));
+                    } else if mode == "empty" {
+                        state.send(json!({
+                            "id": req_id,
+                            "result": {
+                                "data": [],
+                                "nextCursor": null
+                            }
+                        }));
+                    } else {
+                        let cursor = params.get("cursor").and_then(Value::as_str);
+                        if cursor == Some("page-2") {
+                            state.send(json!({
+                                "id": req_id,
+                                "result": {
+                                    "data": [
+                                        {
+                                            "name": "playwright",
+                                            "authStatus": "unsupported",
+                                            "runtimeStatus": "disabled",
+                                            "tools": {},
+                                            "resources": [],
+                                            "resourceTemplates": []
+                                        },
+                                        {
+                                            "name": "github",
+                                            "authStatus": "notLoggedIn",
+                                            "runtimeStatus": "authenticationRequired",
+                                            "tools": {},
+                                            "resources": [],
+                                            "resourceTemplates": []
+                                        }
+                                    ],
+                                    "nextCursor": null
+                                }
+                            }));
+                        } else {
+                            state.send(json!({
+                                "id": req_id,
+                                "result": {
+                                    "data": [
+                                        {
+                                            "name": "context7",
+                                            "authStatus": "unsupported",
+                                            "runtimeStatus": "connected",
+                                            "tools": {
+                                                "resolve-library-id": { "name": "resolve-library-id", "inputSchema": {} },
+                                                "query-docs": { "name": "query-docs", "inputSchema": {} },
+                                                "list-libraries": { "name": "list-libraries", "inputSchema": {} }
+                                            },
+                                            "resources": [],
+                                            "resourceTemplates": []
+                                        },
+                                        {
+                                            "name": "postgres-readonly",
+                                            "authStatus": "unsupported",
+                                            "runtimeStatus": "failed",
+                                            "tools": {},
+                                            "toolsError": "Connection refused on 127.0.0.1:5432",
+                                            "resources": [],
+                                            "resourceTemplates": []
+                                        }
+                                    ],
+                                    "nextCursor": "page-2"
+                                }
+                            }));
+                        }
+                    }
                 }
             }
             "thread/start" => {
