@@ -2447,6 +2447,82 @@ impl SessionManager {
         Ok(hibernated)
     }
 
+    /// Safely detaches and shuts down any live in-memory provider session handle for `task_id`
+    /// before handing control to a native external CLI, rejecting active/awaiting-approval tasks.
+    pub(crate) async fn detach_active_session(&self, task_id: &str) -> Result<bool> {
+        let lock = self.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.event_bus.flush().await;
+
+        let task = self.get_task(task_id).await?;
+        if task_is_active(&task.status)
+            || self.scheduler.is_tracked(task_id)
+            || self
+                .approvals
+                .list_pending()
+                .iter()
+                .any(|pending| pending.task_id == task_id)
+            || self.questions.has_pending_blocking(task_id)
+        {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "任务正在运行或等待审批，请先停止当前轮次后再切回原生 CLI。",
+            ));
+        }
+
+        if task.archived {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "已归档任务无法在原生 CLI 中继续，请先取消归档。",
+            ));
+        }
+
+        let removed = self.sessions.write().remove(task_id);
+        let had_live_session = removed.is_some();
+        if let Some(session) = removed
+            && let Err(err) = session.shutdown().await
+        {
+            warn!(
+                task_id = %task_id,
+                error = %err,
+                "Failed to shut down active session before native CLI handoff"
+            );
+        }
+        self.lifecycle.clear_activity(task_id);
+
+        if had_live_session || task.status == TaskStatus::Idle {
+            let updated = self
+                .store
+                .tasks()
+                .update_runtime(
+                    task_id,
+                    TaskRuntimePatch {
+                        status: Some(TaskStatus::Disconnected),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_store_error)?;
+            if had_live_session {
+                self.publish_best_effort(
+                    task_id.to_owned(),
+                    None,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Info,
+                        message:
+                            "已释放 Braid 活跃会话句柄以切回原生 CLI，完成后可同步历史或继续在 Braid 对话。"
+                                .into(),
+                    },
+                )
+                .await;
+            }
+            let latest = self.get_task(task_id).await.unwrap_or(updated);
+            self.event_bus.broadcast_task_updated(latest);
+        }
+
+        Ok(had_live_session)
+    }
+
     /// Sweeps live sessions and shuts down any idle/cancelled session whose inactivity
     /// exceeds `settings.idle_reclaim_minutes` (disabled when `0`), moving them to `Disconnected`.
     pub async fn reclaim_idle_sessions_once(&self) -> usize {

@@ -11,11 +11,13 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
-import { EmptyState, IconButton } from "../../components/ui";
+import { EmptyState, IconButton, toast } from "../../components/ui";
 import { useT, zhCN } from "../../i18n";
 import { useSelectedTask } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { isTaskActiveForCli, syncTaskFromNativeCli } from "./cli-resume";
 import {
   attachTerminal,
   clearTerminal,
@@ -32,6 +34,12 @@ function stopGlobalShortcuts(event: globalThis.KeyboardEvent) {
   if (event.target instanceof Element && event.target.closest(".xterm")) {
     event.stopPropagation();
   }
+}
+
+function errorText(error: unknown): string {
+  return error && typeof error === "object" && "message" in error
+    ? String((error as { message?: unknown }).message)
+    : String(error);
 }
 
 /**
@@ -54,12 +62,17 @@ export function TerminalPanel() {
   const entry = useTerminalStore((state) =>
     taskId ? state.byTask[taskId] : undefined,
   );
+  const cliHandoff = useTerminalStore((state) =>
+    taskId ? state.cliHandoffByTask[taskId] : undefined,
+  );
   const pending = useTerminalStore((state) =>
     taskId ? Boolean(state.pending[taskId]) : false,
   );
   const addTab = useTerminalStore((state) => state.addTab);
   const selectTab = useTerminalStore((state) => state.selectTab);
   const closeTab = useTerminalStore((state) => state.closeTab);
+  const clearCliHandoff = useTerminalStore((state) => state.clearCliHandoff);
+  const [syncing, setSyncing] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const activeId = entry?.activeId ?? null;
@@ -156,6 +169,22 @@ export function TerminalPanel() {
   const currentTaskId = taskId;
   const panelId = `terminal-tabpanel-${currentTaskId}`;
   const tabs = entry.tabs;
+  const taskIsActive = task ? isTaskActiveForCli(task) : false;
+
+  async function handleSyncBack() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      await syncTaskFromNativeCli(currentTaskId);
+    } catch (error) {
+      toast(
+        t("conversation.header.syncFailed", { error: errorText(error) }),
+        "error",
+      );
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   function handleTabKeyDown(
     event: ReactKeyboardEvent<HTMLButtonElement>,
@@ -244,6 +273,40 @@ export function TerminalPanel() {
           </IconButton>
         </div>
       </div>
+      {cliHandoff && (
+        <div className="terminal-cli-banner" role="status">
+          <span className="terminal-cli-banner-text">
+            {t("cliResume.detachedBanner")}
+          </span>
+          <div className="terminal-cli-banner-actions">
+            {cliHandoff.canSyncBack && (
+              <button
+                type="button"
+                className="terminal-cli-sync-btn"
+                disabled={syncing || taskIsActive}
+                onClick={() => void handleSyncBack()}
+              >
+                <RefreshCw
+                  size={12}
+                  className={syncing ? "spin" : undefined}
+                  aria-hidden="true"
+                />
+                <span>
+                  {syncing
+                    ? t("conversation.header.syncingSource")
+                    : t("cliResume.syncBack")}
+                </span>
+              </button>
+            )}
+            <IconButton
+              label={t("cliResume.dismissBanner")}
+              onClick={() => clearCliHandoff(currentTaskId)}
+            >
+              <X size={12} aria-hidden="true" />
+            </IconButton>
+          </div>
+        </div>
+      )}
       <div
         id={panelId}
         role="tabpanel"

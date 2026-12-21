@@ -50,6 +50,7 @@ import type {
   SshTestResult,
   StartIndependentReviewInput,
   Task,
+  TaskCliResumeInfo,
   TaskEventEnvelope,
   TaskFilter,
   TaskId,
@@ -341,4 +342,7 @@ export interface BraidApi {
   voiceProbe(config?: VoiceConfig | null): Promise<VoiceProbeResult>;
   voiceTranscribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult>;
   taskStartIndependentReview(input: StartIndependentReviewInput): Promise<Task>;
+  taskCliResumeInfo(taskId: TaskId): Promise<TaskCliResumeInfo>;
+  taskDetachForCli(taskId: TaskId): Promise<TaskCliResumeInfo>;
+  taskOpenInExternalTerminal(taskId: TaskId): Promise<void>;
 }

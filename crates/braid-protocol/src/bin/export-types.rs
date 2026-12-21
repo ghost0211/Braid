@@ -210,6 +210,7 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::IndependentReviewScope,
         braid_protocol::StartIndependentReviewInput,
         braid_protocol::HandoffSections,
+        braid_protocol::TaskCliResumeInfo,
     );
 
     let mut index = String::from(GENERATED_HEADER);

@@ -15,9 +15,9 @@ use braid_protocol::{
     ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
     ProviderConfig, ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult,
     ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand,
-    StartIndependentReviewInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
-    TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
-    WorktreePruneResult,
+    StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope, TaskFilter, TaskId,
+    TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
+    WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -1321,6 +1321,75 @@ impl BraidCore {
             input,
         )
         .await
+    }
+
+    /// Queries native CLI resume metadata and pre-escaped command line for `task_id`.
+    pub async fn task_cli_resume_info(&self, task_id: &str) -> Result<TaskCliResumeInfo> {
+        crate::cli_resume::task_cli_resume_info(
+            crate::cli_resume::CliResumeContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                approvals: &self.approvals,
+                questions: &self.questions,
+                scheduler: &self.scheduler,
+                sessions: &self.sessions,
+            },
+            task_id,
+        )
+        .await
+    }
+
+    /// Enforces mutual exclusion, releases any active Braid session handle for `task_id`,
+    /// and returns native CLI resume information.
+    pub async fn task_detach_for_cli(&self, task_id: &str) -> Result<TaskCliResumeInfo> {
+        crate::cli_resume::task_detach_for_cli(
+            crate::cli_resume::CliResumeContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                approvals: &self.approvals,
+                questions: &self.questions,
+                scheduler: &self.scheduler,
+                sessions: &self.sessions,
+            },
+            task_id,
+        )
+        .await
+    }
+
+    /// Detaches any active Braid session handle for `task_id` and launches the platform
+    /// system terminal running its native CLI resume command.
+    pub async fn task_open_in_external_terminal(&self, task_id: &str) -> Result<()> {
+        crate::cli_resume::task_open_in_external_terminal(
+            crate::cli_resume::CliResumeContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                approvals: &self.approvals,
+                questions: &self.questions,
+                scheduler: &self.scheduler,
+                sessions: &self.sessions,
+            },
+            task_id,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_live_session_for_test(
+        &self,
+        task_id: &str,
+        session: Arc<dyn crate::provider::ProviderSession>,
+    ) {
+        self.live_sessions
+            .write()
+            .insert(task_id.to_owned(), session);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_live_session_for_test(&self, task_id: &str) -> bool {
+        self.live_sessions.read().contains_key(task_id)
     }
 
     /// Replaces a historical prompt and starts its replacement turn.

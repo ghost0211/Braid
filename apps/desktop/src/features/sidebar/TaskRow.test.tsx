@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -12,7 +13,12 @@ import { api } from "../../lib/ipc";
 import { useCompareStore } from "../../stores/compare";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
-import { SCRATCH_WORKSPACE_ID } from "../../stores/workspaces";
+import { useUiStore } from "../../stores/ui";
+import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import { resetTerminalStore, useTerminalStore } from "../terminal/store";
 import { TaskRow } from "./TaskRow";
 
 const sampleTask: Task = {
@@ -40,8 +46,15 @@ const sampleTask: Task = {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  resetTerminalStore();
   useCompareStore.setState({ comparisons: [], loading: false, ready: false });
   useTasksStore.setState(useTasksStore.getInitialState());
+  useUiStore.setState({
+    selectedTaskId: null,
+    rightPanelOpen: false,
+    rightTab: "changes",
+  });
+  useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
 });
 
 test("renders minimalist row: active status dot and agent badge, without timestamp or diff noise", () => {
@@ -221,4 +234,261 @@ test("displays distinct Agent badges on Compare tasks so identical truncated tit
   expect(
     codexRow.querySelector('.ui-provider-dot[data-provider="codex"]'),
   ).toBeTruthy();
+});
+
+test("WP-114: context menu supports native CLI actions, detach-first builtin launch, copy command/session ID, and disabled states", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  const idleCodex: Task = {
+    ...sampleTask,
+    id: "task-cli-row-codex",
+    title: "Codex 原生接续任务",
+    provider: "codex",
+    status: "idle",
+    providerSessionId: "codex-thread-99",
+  };
+  const noSessionTask: Task = {
+    ...sampleTask,
+    id: "task-cli-row-nosid",
+    title: "无会话ID任务",
+    provider: "codex",
+    status: "idle",
+    providerSessionId: null,
+  };
+  const remoteTask: Task = {
+    ...sampleTask,
+    id: "task-cli-row-ssh",
+    workspaceId: "ws-remote-ssh",
+    title: "远端 SSH 任务",
+    provider: "ssh:ubuntu-dev:claude",
+    status: "idle",
+    cwd: "/home/dev/repo",
+    providerSessionId: "claude-remote-1",
+  };
+
+  useTasksStore.setState({
+    tasks: [idleCodex, noSessionTask, remoteTask],
+    ready: true,
+  });
+  useWorkspacesStore.setState({
+    workspaces: [
+      {
+        id: "ws-braid",
+        name: "Braid",
+        path: "D:/proj/Braid",
+        sshHostId: null,
+        isGit: true,
+        defaultProvider: null,
+        pinned: false,
+        archived: false,
+        createdAt: 1,
+      },
+      {
+        id: "ws-remote-ssh",
+        name: "Remote",
+        path: "/home/dev/repo",
+        sshHostId: "ubuntu-dev",
+        isGit: true,
+        defaultProvider: null,
+        pinned: false,
+        archived: false,
+        createdAt: 2,
+      },
+    ],
+  });
+
+  const resumeInfoSpy = vi
+    .spyOn(api, "taskCliResumeInfo")
+    .mockImplementation(async (taskId) => {
+      if (taskId === idleCodex.id) {
+        return {
+          supported: true,
+          providerSessionId: "codex-thread-99",
+          commandLine: "codex resume codex-thread-99",
+          argv: ["codex", "resume", "codex-thread-99"],
+          cwd: idleCodex.cwd,
+          isRemote: false,
+          canSyncBack: true,
+          unsupportedReason: null,
+        };
+      }
+      if (taskId === remoteTask.id) {
+        return {
+          supported: true,
+          providerSessionId: "claude-remote-1",
+          commandLine:
+            "ssh -t -- dev.example.com 'cd -P -- '\\''/home/dev/repo'\\'' && claude --resume claude-remote-1'",
+          argv: ["ssh", "-t", "--", "dev.example.com", "cd ..."],
+          cwd: remoteTask.cwd,
+          isRemote: true,
+          canSyncBack: false,
+          unsupportedReason: null,
+        };
+      }
+      return {
+        supported: false,
+        providerSessionId: null,
+        commandLine: null,
+        argv: [],
+        cwd: noSessionTask.cwd,
+        isRemote: false,
+        canSyncBack: false,
+        unsupportedReason: "尚未分配会话 ID",
+      };
+    });
+  const detachSpy = vi.spyOn(api, "taskDetachForCli").mockResolvedValue({
+    supported: true,
+    providerSessionId: "codex-thread-99",
+    commandLine: "codex resume codex-thread-99",
+    argv: ["codex", "resume", "codex-thread-99"],
+    cwd: idleCodex.cwd,
+    isRemote: false,
+    canSyncBack: true,
+    unsupportedReason: null,
+  });
+  const launchSpy = vi
+    .spyOn(useTerminalStore.getState(), "launchCommandTab")
+    .mockResolvedValue("term-wp114");
+  const openExternalSpy = vi
+    .spyOn(api, "taskOpenInExternalTerminal")
+    .mockResolvedValue(undefined);
+
+  render(
+    <TooltipProvider>
+      <TaskRow task={idleCodex} selected={false} onSelect={() => undefined} />
+      <TaskRow
+        task={noSessionTask}
+        selected={false}
+        onSelect={() => undefined}
+      />
+      <TaskRow task={remoteTask} selected={false} onSelect={() => undefined} />
+    </TooltipProvider>,
+  );
+
+  // 1. Copy native resume command.
+  fireEvent.contextMenu(screen.getByRole("button", { name: idleCodex.title }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "复制原生恢复命令" }),
+  );
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("codex resume codex-thread-99"),
+  );
+  expect(resumeInfoSpy).toHaveBeenCalledWith(idleCodex.id);
+
+  // 2. Copy session ID.
+  fireEvent.contextMenu(screen.getByRole("button", { name: idleCodex.title }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "复制会话 ID" }));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("codex-thread-99"),
+  );
+
+  // 3. Continue in built-in terminal detaches first and launches command tab.
+  fireEvent.contextMenu(screen.getByRole("button", { name: idleCodex.title }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "在内置终端继续" }),
+  );
+  await waitFor(() => expect(detachSpy).toHaveBeenCalledWith(idleCodex.id));
+  await waitFor(() =>
+    expect(launchSpy).toHaveBeenCalledWith(
+      idleCodex.id,
+      "Codex CLI",
+      "codex resume codex-thread-99",
+      { canSyncBack: true },
+    ),
+  );
+  expect(useUiStore.getState().rightPanelOpen).toBe(true);
+  expect(useUiStore.getState().rightTab).toBe("terminal");
+
+  // 4. Continue in system terminal invokes taskOpenInExternalTerminal.
+  fireEvent.contextMenu(screen.getByRole("button", { name: idleCodex.title }));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "在系统终端继续" }),
+  );
+  await waitFor(() =>
+    expect(openExternalSpy).toHaveBeenCalledWith(idleCodex.id),
+  );
+
+  // 5. Missing providerSessionId disables all 4 CLI items including Copy Session ID.
+  fireEvent.contextMenu(
+    screen.getByRole("button", { name: noSessionTask.title }),
+  );
+  const copySidDisabled = await screen.findByRole("menuitem", {
+    name: "复制会话 ID",
+  });
+  expect(copySidDisabled.getAttribute("aria-disabled")).toBe("true");
+  expect(
+    screen
+      .getByRole("menuitem", { name: "在内置终端继续" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  fireEvent.keyDown(copySidDisabled, { key: "Escape" });
+
+  // 6. SSH remote task disables built-in terminal item while enabling system terminal.
+  fireEvent.contextMenu(
+    await screen.findByRole("button", { name: remoteTask.title }),
+  );
+  const remoteBuiltin = await screen.findByRole("menuitem", {
+    name: "在内置终端继续",
+  });
+  expect(remoteBuiltin.getAttribute("aria-disabled")).toBe("true");
+  const remoteExternal = screen.getByRole("menuitem", {
+    name: "在系统终端继续",
+  });
+  expect(remoteExternal.getAttribute("aria-disabled")).toBeNull();
+  fireEvent.keyDown(remoteExternal, { key: "Escape" });
+
+  // 7. Running task with a session ID disables built-in & system terminal launch while keeping Copy Session ID enabled.
+  const runningWithSid: Task = {
+    ...sampleTask,
+    id: "task-cli-row-running-sid",
+    title: "运行中带会话ID任务",
+    provider: "codex",
+    status: "running",
+    providerSessionId: "codex-running-7",
+  };
+  useTasksStore.setState({
+    tasks: [idleCodex, noSessionTask, remoteTask, runningWithSid],
+    ready: true,
+  });
+  resumeInfoSpy.mockResolvedValueOnce({
+    supported: true,
+    providerSessionId: "codex-running-7",
+    commandLine: "codex resume codex-running-7",
+    argv: ["codex", "resume", "codex-running-7"],
+    cwd: runningWithSid.cwd,
+    isRemote: false,
+    canSyncBack: true,
+    unsupportedReason: null,
+  });
+  render(
+    <TooltipProvider>
+      <TaskRow
+        task={runningWithSid}
+        selected={false}
+        onSelect={() => undefined}
+      />
+    </TooltipProvider>,
+  );
+  fireEvent.contextMenu(
+    await screen.findByRole("button", { name: runningWithSid.title }),
+  );
+  expect(
+    (
+      await screen.findByRole("menuitem", { name: "在内置终端继续" })
+    ).getAttribute("aria-disabled"),
+  ).toBe("true");
+  expect(
+    screen
+      .getByRole("menuitem", { name: "在系统终端继续" })
+      .getAttribute("aria-disabled"),
+  ).toBe("true");
+  expect(
+    screen
+      .getByRole("menuitem", { name: "复制会话 ID" })
+      .getAttribute("aria-disabled"),
+  ).toBeNull();
 });

@@ -1,12 +1,16 @@
-import type { ProviderInfo, Task } from "@braid/protocol-ts";
+import type { ProviderInfo, Task, TaskCliResumeInfo } from "@braid/protocol-ts";
 import {
   Archive,
   ArchiveRestore,
+  Copy,
   Ellipsis,
   ExternalLink,
+  Hash,
   Pencil,
   Pin,
   PinOff,
+  SquareTerminal,
+  Terminal,
   Trash2,
   Triangle,
   X,
@@ -27,7 +31,18 @@ import { t, useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
-import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import {
+  continueInBuiltinTerminal,
+  continueInExternalTerminal,
+  copyCliResumeCommand,
+  copyProviderSessionId,
+  fetchCliResumeInfo,
+  getCliResumeMenuState,
+} from "../terminal/cli-resume";
 import { type BulkMenuAction, hasSelectionModifier } from "./multi-select";
 import "../../app/app-shell-polish.css";
 
@@ -133,11 +148,19 @@ export function TaskRow({
   const [title, setTitle] = useState(task.title);
   const [busy, setBusy] = useState(false);
   const [inlineTitle, setInlineTitle] = useState<string | null>(null);
+  const [resumeEntry, setResumeEntry] = useState<{
+    key: string;
+    info: TaskCliResumeInfo;
+  } | null>(null);
   const inlineInput = useRef<HTMLInputElement>(null);
   const editingInline = useRef(false);
+  const resumeRequestId = useRef(0);
   const update = useTasksStore((state) => state.update);
   const remove = useTasksStore((state) => state.remove);
   const providers = useProvidersStore((state) => state.providers);
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find((item) => item.id === task.workspaceId),
+  );
   const compareEntryLabel = useCompareStore((state) => {
     for (const comparison of state.comparisons) {
       const entry = comparison.entries.find((item) => item.taskId === task.id);
@@ -159,6 +182,18 @@ export function TaskRow({
   const isScratch = isScratchWorkspace(task.workspaceId);
   const indicator = activeStatusIndicator(task);
   const isEditingInline = inlineTitle !== null;
+  const resumeKey = `${task.id}|${task.provider}|${task.providerSessionId ?? ""}|${task.archived}`;
+  const resumeInfo = resumeEntry?.key === resumeKey ? resumeEntry.info : null;
+
+  const loadResumeInfo = () => {
+    const reqId = ++resumeRequestId.current;
+    const key = resumeKey;
+    void fetchCliResumeInfo(task.id).then((info) => {
+      if (resumeRequestId.current === reqId && info) {
+        setResumeEntry({ key, info });
+      }
+    });
+  };
 
   useLayoutEffect(() => {
     if (isEditingInline) {
@@ -189,7 +224,8 @@ export function TaskRow({
   const toggleArchive = () => {
     void update(task.id, { archived: !task.archived }).catch(reportError);
   };
-  const actions = [
+  const cliMenu = getCliResumeMenuState(task, workspace, resumeInfo);
+  const primaryActions = [
     {
       label: tr("common.rename"),
       icon: Pencil,
@@ -211,13 +247,47 @@ export function TaskRow({
           },
         ]
       : []),
+  ];
+  const cliActions = [
     {
-      label: tr("common.delete"),
-      icon: Trash2,
-      run: () => setDialog("delete"),
-      danger: true,
+      label: tr("cliResume.openInBuiltinTerminal"),
+      icon: SquareTerminal,
+      disabled: !cliMenu.canBuiltinTerminal,
+      run: () => {
+        void continueInBuiltinTerminal(task);
+      },
+    },
+    {
+      label: tr("cliResume.openInExternalTerminal"),
+      icon: Terminal,
+      disabled: !cliMenu.canExternalTerminal,
+      run: () => {
+        void continueInExternalTerminal(task, workspace, resumeInfo);
+      },
+    },
+    {
+      label: tr("cliResume.copyCommand"),
+      icon: Copy,
+      disabled: !cliMenu.canCopyCommand,
+      run: () => {
+        void copyCliResumeCommand(task);
+      },
+    },
+    {
+      label: tr("cliResume.copySessionId"),
+      icon: Hash,
+      disabled: !cliMenu.canCopySessionId,
+      run: () => {
+        void copyProviderSessionId(task, resumeInfo);
+      },
     },
   ];
+  const deleteAction = {
+    label: tr("common.delete"),
+    icon: Trash2,
+    run: () => setDialog("delete"),
+    danger: true,
+  };
 
   async function submit() {
     if (busy) return;
@@ -236,7 +306,11 @@ export function TaskRow({
 
   return (
     <>
-      <ContextMenu.Root>
+      <ContextMenu.Root
+        onOpenChange={(open) => {
+          if (open && !bulkActions) loadResumeInfo();
+        }}
+      >
         <ContextMenu.Trigger asChild>
           <div
             className="task-row"
@@ -318,24 +392,52 @@ export function TaskRow({
               </button>
             )}
             <div className="task-row-actions">
-              <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Root
+                modal={false}
+                onOpenChange={(open) => {
+                  if (open) loadResumeInfo();
+                }}
+              >
                 <DropdownMenu.Trigger asChild>
                   <IconButton label={tr("sidebar.task.moreActions")}>
                     <Ellipsis size={15} aria-hidden="true" />
                   </IconButton>
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
-                  {actions.map(({ label, icon: Icon, run, danger }) => (
+                  {primaryActions.map(({ label, icon: Icon, run }) => (
                     <DropdownMenu.Item
                       key={label}
                       className="ui-menu-item"
-                      data-danger={danger}
                       onSelect={run}
                     >
                       <Icon size={14} aria-hidden="true" />
                       {label}
                     </DropdownMenu.Item>
                   ))}
+                  <DropdownMenu.Separator className="ui-menu-separator" />
+                  <DropdownMenu.Label className="ui-menu-label">
+                    {tr("cliResume.menuSection")}
+                  </DropdownMenu.Label>
+                  {cliActions.map(({ label, icon: Icon, run, disabled }) => (
+                    <DropdownMenu.Item
+                      key={label}
+                      className="ui-menu-item"
+                      disabled={disabled}
+                      onSelect={run}
+                    >
+                      <Icon size={14} aria-hidden="true" />
+                      {label}
+                    </DropdownMenu.Item>
+                  ))}
+                  <DropdownMenu.Separator className="ui-menu-separator" />
+                  <DropdownMenu.Item
+                    className="ui-menu-item"
+                    data-danger={deleteAction.danger}
+                    onSelect={deleteAction.run}
+                  >
+                    <deleteAction.icon size={14} aria-hidden="true" />
+                    {deleteAction.label}
+                  </DropdownMenu.Item>
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
             </div>
@@ -345,17 +447,42 @@ export function TaskRow({
           {bulkActions ? (
             <BulkContextItems actions={bulkActions} />
           ) : (
-            actions.map(({ label, icon: Icon, run, danger }) => (
+            <>
+              {primaryActions.map(({ label, icon: Icon, run }) => (
+                <ContextMenu.Item
+                  key={label}
+                  className="ui-menu-item"
+                  onSelect={run}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  {label}
+                </ContextMenu.Item>
+              ))}
+              <ContextMenu.Separator className="ui-menu-separator" />
+              <ContextMenu.Label className="ui-menu-label">
+                {tr("cliResume.menuSection")}
+              </ContextMenu.Label>
+              {cliActions.map(({ label, icon: Icon, run, disabled }) => (
+                <ContextMenu.Item
+                  key={label}
+                  className="ui-menu-item"
+                  disabled={disabled}
+                  onSelect={run}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  {label}
+                </ContextMenu.Item>
+              ))}
+              <ContextMenu.Separator className="ui-menu-separator" />
               <ContextMenu.Item
-                key={label}
                 className="ui-menu-item"
-                data-danger={danger}
-                onSelect={run}
+                data-danger={deleteAction.danger}
+                onSelect={deleteAction.run}
               >
-                <Icon size={14} aria-hidden="true" />
-                {label}
+                <deleteAction.icon size={14} aria-hidden="true" />
+                {deleteAction.label}
               </ContextMenu.Item>
-            ))
+            </>
           )}
         </ContextMenu.Content>
       </ContextMenu.Root>

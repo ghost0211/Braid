@@ -1,10 +1,16 @@
-import type { GitStatus, ModeInfo, Task } from "@braid/protocol-ts";
+import type {
+  GitStatus,
+  ModeInfo,
+  Task,
+  TaskCliResumeInfo,
+} from "@braid/protocol-ts";
 import {
   Check,
   Copy,
   ExternalLink,
   FileJson,
   GitBranch,
+  Hash,
   LoaderCircle,
   Maximize2,
   MessageSquare,
@@ -15,6 +21,8 @@ import {
   SlidersHorizontal,
   Square,
   SquareArrowRight,
+  SquareTerminal,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -40,6 +48,15 @@ import {
 import { setReviewEntryHint } from "../changes/review/utils";
 import { HandoffDialog, TaskLineage } from "../handoff";
 import { parseRemoteProviderId } from "../settings/provider-meta";
+import {
+  continueInBuiltinTerminal,
+  continueInExternalTerminal,
+  copyCliResumeCommand,
+  copyProviderSessionId,
+  fetchCliResumeInfo,
+  getCliResumeMenuState,
+} from "../terminal/cli-resume";
+import { useTerminalStore } from "../terminal/store";
 import { SideQuestion } from "./SideQuestion";
 import "./conversation-header.css";
 
@@ -151,6 +168,14 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [busy, setBusy] = useState<"stop" | "delete" | "title" | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [resumeEntry, setResumeEntry] = useState<{
+    key: string;
+    info: TaskCliResumeInfo;
+  } | null>(null);
+  const resumeRequestId = useRef(0);
+  const cliHandoff = useTerminalStore((state) =>
+    task ? state.cliHandoffByTask[task.id] : undefined,
+  );
   const checkedOnVisit = useRef<{ taskId?: string; checked: boolean }>({
     checked: false,
   });
@@ -256,6 +281,18 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
     providerInfo.capabilities.setMode !== false &&
     modes.length > 0;
   const hasChanges = task.diffStats.files > 0;
+  const resumeKey = `${task.id}|${task.provider}|${task.providerSessionId ?? ""}|${task.archived}`;
+  const resumeInfo = resumeEntry?.key === resumeKey ? resumeEntry.info : null;
+  const cliMenu = getCliResumeMenuState(task, workspace, resumeInfo);
+  const loadResumeInfo = () => {
+    const reqId = ++resumeRequestId.current;
+    const key = resumeKey;
+    void fetchCliResumeInfo(task.id).then((info) => {
+      if (resumeRequestId.current === reqId && info) {
+        setResumeEntry({ key, info });
+      }
+    });
+  };
 
   async function syncManually(id: string) {
     setSyncing(true);
@@ -602,10 +639,33 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       </div>
 
       <div className="conversation-header-actions">
+        {cliHandoff?.canSyncBack && (
+          <button
+            type="button"
+            className="terminal-cli-sync-btn"
+            disabled={isRunning || syncing}
+            onClick={() => void syncManually(task.id)}
+          >
+            <RefreshCw
+              size={12}
+              className={syncing ? "spin" : undefined}
+              aria-hidden="true"
+            />
+            <span>
+              {syncing
+                ? tr("conversation.header.syncingSource")
+                : tr("cliResume.syncBack")}
+            </span>
+          </button>
+        )}
         {task.provider === "minimax" && (
           <SideQuestion key={task.id} task={task} />
         )}
-        <DropdownMenu.Root>
+        <DropdownMenu.Root
+          onOpenChange={(open) => {
+            if (open) loadResumeInfo();
+          }}
+        >
           <DropdownMenu.Trigger asChild>
             <IconButton
               label={tr("sidebar.task.moreActions")}
@@ -688,6 +748,46 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
               <SquareArrowRight size={14} aria-hidden="true" />
               {tr("conversation.header.handoffTo")}
             </DropdownMenu.Item>
+
+            <DropdownMenu.Separator className="ui-menu-separator" />
+            <DropdownMenu.Label className="ui-menu-label">
+              {tr("cliResume.menuSection")}
+            </DropdownMenu.Label>
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              disabled={!cliMenu.canBuiltinTerminal}
+              onSelect={() => void continueInBuiltinTerminal(task)}
+            >
+              <SquareTerminal size={14} aria-hidden="true" />
+              {tr("cliResume.openInBuiltinTerminal")}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              disabled={!cliMenu.canExternalTerminal}
+              onSelect={() =>
+                void continueInExternalTerminal(task, workspace, resumeInfo)
+              }
+            >
+              <Terminal size={14} aria-hidden="true" />
+              {tr("cliResume.openInExternalTerminal")}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              disabled={!cliMenu.canCopyCommand}
+              onSelect={() => void copyCliResumeCommand(task)}
+            >
+              <Copy size={14} aria-hidden="true" />
+              {tr("cliResume.copyCommand")}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item
+              className="ui-menu-item"
+              disabled={!cliMenu.canCopySessionId}
+              onSelect={() => void copyProviderSessionId(task, resumeInfo)}
+            >
+              <Hash size={14} aria-hidden="true" />
+              {tr("cliResume.copySessionId")}
+            </DropdownMenu.Item>
+            <DropdownMenu.Separator className="ui-menu-separator" />
 
             <DropdownMenu.Item
               className="ui-menu-item"

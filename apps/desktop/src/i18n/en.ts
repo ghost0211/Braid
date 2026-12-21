@@ -3251,4 +3251,27 @@ export const en: Record<MessageKey, string> = {
   "attention.empty.completed": "No unread completed tasks",
   "attention.empty.muted": "No muted attention items",
   "attention.footer.next": "Next",
+
+  // Native CLI resume (WP-114)
+  "cliResume.menuSection": "Native CLI",
+  "cliResume.openInBuiltinTerminal": "Continue in built-in terminal",
+  "cliResume.openInExternalTerminal": "Continue in system terminal",
+  "cliResume.copyCommand": "Copy native resume command",
+  "cliResume.copySessionId": "Copy session ID",
+  "cliResume.syncBack": "Sync back from native CLI",
+  "cliResume.syncBackShort": "Sync back to Braid",
+  "cliResume.detachedBanner": "Detached to native CLI (Braid handle released)",
+  "cliResume.dismissBanner": "Dismiss notice",
+  "cliResume.tabTitle": "{agent} CLI",
+  "cliResume.launchedBuiltin":
+    "Released Braid session and launched native CLI in built-in terminal",
+  "cliResume.launchedExternal":
+    "Released Braid session and opened native CLI in system terminal",
+  "cliResume.copiedCommand": "Copied native resume command",
+  "cliResume.copiedSessionId": "Copied session ID",
+  "cliResume.copyFailed": "Copy failed. Check clipboard permissions.",
+  "cliResume.noSessionId": "This task does not have a native session ID yet",
+  "cliResume.unsupported": "Native CLI resume is not supported for this task",
+  "cliResume.failed": "Failed to continue in native CLI: {error}",
+  "cliResume.openExternalFailed": "Failed to open in system terminal: {error}",
 };

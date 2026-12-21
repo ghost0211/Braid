@@ -19,6 +19,7 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { resetTerminalStore, useTerminalStore } from "../terminal/store";
 import { ConversationHeader } from "./ConversationHeader";
 
 const toastMock = vi.hoisted(() => vi.fn());
@@ -61,6 +62,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   toastMock.mockClear();
+  resetTerminalStore();
   useTranscriptStore.setState({ tasks: {} });
   useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
   useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
@@ -676,5 +678,180 @@ describe("ConversationHeader MiniMax side question", () => {
       (screen.getByRole("button", { name: "单独提问" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+});
+
+describe("WP-114 ConversationHeader native CLI resume menu and sync-back shortcut", () => {
+  async function openHeaderMenu() {
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "更多任务操作" }),
+      { button: 0, ctrlKey: false },
+    );
+  }
+
+  test("continues in built-in/system terminal, copies command & session ID, and surfaces one-click sync back to Braid", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const task = makeTask({
+      id: "task-header-cli-agy",
+      provider: "agy",
+      status: "idle",
+      providerSessionId: "desktop:agy-uuid-77",
+    });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+
+    vi.spyOn(api, "taskCliResumeInfo").mockResolvedValue({
+      supported: true,
+      providerSessionId: "agy-uuid-77",
+      commandLine: "agy --app-data-dir antigravity --resume agy-uuid-77",
+      argv: ["agy", "--app-data-dir", "antigravity", "--resume", "agy-uuid-77"],
+      cwd: task.cwd,
+      isRemote: false,
+      canSyncBack: true,
+      unsupportedReason: null,
+    });
+    const detachSpy = vi.spyOn(api, "taskDetachForCli").mockResolvedValue({
+      supported: true,
+      providerSessionId: "agy-uuid-77",
+      commandLine: "agy --app-data-dir antigravity --resume agy-uuid-77",
+      argv: ["agy", "--app-data-dir", "antigravity", "--resume", "agy-uuid-77"],
+      cwd: task.cwd,
+      isRemote: false,
+      canSyncBack: true,
+      unsupportedReason: null,
+    });
+    const launchSpy = vi
+      .spyOn(useTerminalStore.getState(), "launchCommandTab")
+      .mockImplementation(async (taskId, _title, commandLine, opts) => {
+        useTerminalStore.getState().markCliHandoff(taskId, {
+          canSyncBack: Boolean(opts?.canSyncBack),
+          commandLine,
+          target: "builtin",
+        });
+        return "term-hdr-1";
+      });
+    const externalSpy = vi
+      .spyOn(api, "taskOpenInExternalTerminal")
+      .mockResolvedValue(undefined);
+    const syncSpy = vi.spyOn(api, "taskSyncExternal").mockResolvedValue({
+      ...task,
+      lastEventSeq: 25,
+    });
+    const resetSpy = vi
+      .spyOn(useTranscriptStore.getState(), "resetTask")
+      .mockResolvedValue(undefined);
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    // Before detaching to native CLI, sync-back shortcut button is hidden.
+    expect(
+      screen.queryByRole("button", { name: "从原生 CLI 同步回 Braid" }),
+    ).toBeNull();
+
+    // 1. Copy native resume command.
+    await openHeaderMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "复制原生恢复命令" }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "agy --app-data-dir antigravity --resume agy-uuid-77",
+      ),
+    );
+
+    // 2. Copy session ID strips internal `desktop:` prefix cleanly.
+    await openHeaderMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "复制会话 ID" }),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("agy-uuid-77"));
+
+    // 3. Continue in built-in terminal detaches first, launches command tab, opens right panel, and reveals sync-back button.
+    await openHeaderMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "在内置终端继续" }),
+    );
+    await waitFor(() => expect(detachSpy).toHaveBeenCalledWith(task.id));
+    expect(launchSpy).toHaveBeenCalledWith(
+      task.id,
+      "agy CLI",
+      "agy --app-data-dir antigravity --resume agy-uuid-77",
+      { canSyncBack: true },
+    );
+    expect(useUiStore.getState().rightPanelOpen).toBe(true);
+    expect(useUiStore.getState().rightTab).toBe("terminal");
+
+    const syncBackBtn = await screen.findByRole("button", {
+      name: "从原生 CLI 同步回 Braid",
+    });
+    fireEvent.click(syncBackBtn);
+    await waitFor(() => expect(syncSpy).toHaveBeenCalledWith(task.id));
+    expect(resetSpy).toHaveBeenCalledWith(task.id);
+    expect(toastMock).toHaveBeenCalledWith("已同步源会话的新轮次");
+
+    // 4. Continue in system terminal invokes taskOpenInExternalTerminal.
+    await openHeaderMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "在系统终端继续" }),
+    );
+    await waitFor(() => expect(externalSpy).toHaveBeenCalledWith(task.id));
+  });
+
+  test("disables Copy Session ID and native CLI launch actions when task has no providerSessionId", async () => {
+    const task = makeTask({
+      id: "task-header-cli-nosid",
+      provider: "codex",
+      status: "idle",
+      providerSessionId: null,
+    });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    vi.spyOn(api, "taskCliResumeInfo").mockResolvedValue({
+      supported: false,
+      providerSessionId: null,
+      commandLine: null,
+      argv: [],
+      cwd: task.cwd,
+      isRemote: false,
+      canSyncBack: false,
+      unsupportedReason: "该会话尚未分配原生会话 ID",
+    });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    await openHeaderMenu();
+    expect(
+      (
+        await screen.findByRole("menuitem", { name: "在内置终端继续" })
+      ).getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "在系统终端继续" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "复制原生恢复命令" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "复制会话 ID" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 });
