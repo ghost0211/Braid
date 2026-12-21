@@ -28,6 +28,7 @@ import {
   findActiveTurnIndex,
   flattenTurnTimeline,
   formatTurnDateTime,
+  plainPreview,
 } from "./turn-timeline";
 
 const virtual = vi.hoisted(() => ({ jump: vi.fn(), firstVisible: 0 }));
@@ -577,4 +578,101 @@ test("copies the prompt and raw Markdown and forks at the completed reply sequen
       Object.defineProperty(navigator, "clipboard", originalClipboard);
     else Reflect.deleteProperty(navigator, "clipboard");
   }
+});
+
+test("WP-125 extractTurnAnchors and plainPreview cache stay consistent across 120 turns, streaming updates, and locale switches", () => {
+  expect(
+    plainPreview(
+      "```ts\nconst x = 1;\n```\n# Heading\n- **Bold** [link](https://example.test) `code`",
+    ),
+  ).toBe("const x = 1; Heading Bold link code");
+  // Repeated call hits cache and yields identical output.
+  expect(
+    plainPreview(
+      "```ts\nconst x = 1;\n```\n# Heading\n- **Bold** [link](https://example.test) `code`",
+    ),
+  ).toBe("const x = 1; Heading Bold link code");
+
+  const items: ReturnType<typeof createTranscriptState>["items"] = [];
+  let seq = 0;
+  for (let i = 1; i <= 120; i += 1) {
+    seq += 1;
+    items.push({
+      id: `user:t-${i}`,
+      kind: "user",
+      seq,
+      ts: 1_700_000_000_000 + i * 1000,
+      turnId: `t-${i}`,
+      content:
+        i === 1
+          ? [{ image: { mimeType: "image/png", dataBase64: "AAAA" } }]
+          : [{ text: { text: `Question ${i}` } }],
+    });
+    seq += 1;
+    items.push({
+      id: `agent:t-${i}:msg`,
+      kind: "agent",
+      seq,
+      ts: 1_700_000_000_500 + i * 1000,
+      turnId: `t-${i}`,
+      itemId: `msg-${i}`,
+      streaming: false,
+      text: `## Turn ${i}\n- **Result** [doc](docs/t-${i}.md)`,
+    });
+  }
+
+  const rowsBefore = buildConversationRows(items);
+  const anchorsZh = extractTurnAnchors(rowsBefore, "zh-CN");
+  expect(anchorsZh).toHaveLength(120);
+  expect(anchorsZh[0]?.userText).toBe("图片");
+  expect(anchorsZh[119]?.agentPreview).toBe("Turn 120 Result doc");
+
+  // Locale change must invalidate cached user anchor text for image-only messages.
+  const anchorsEn = extractTurnAnchors(rowsBefore, "en");
+  expect(anchorsEn[0]?.userText).toBe("Image");
+  expect(anchorsEn[119]?.agentPreview).toBe("Turn 120 Result doc");
+
+  // Streaming update on turn 121 reflects immediately while turns 1..120 reuse cached previews.
+  const streamingAgent = {
+    id: "agent:t-121:msg",
+    kind: "agent" as const,
+    seq: seq + 2,
+    ts: 1_700_000_200_100,
+    turnId: "t-121",
+    itemId: "msg-121",
+    streaming: true,
+    text: "**First chunk**",
+  };
+  const itemsStreaming = [
+    ...items,
+    {
+      id: "user:t-121",
+      kind: "user" as const,
+      seq: seq + 1,
+      ts: 1_700_000_200_000,
+      turnId: "t-121",
+      content: [{ text: { text: "Question 121" } }],
+    },
+    streamingAgent,
+  ];
+  const anchorsDelta1 = extractTurnAnchors(
+    buildConversationRows(itemsStreaming),
+    "zh-CN",
+  );
+  expect(anchorsDelta1).toHaveLength(121);
+  expect(anchorsDelta1[120]?.agentPreview).toBe("First chunk");
+
+  const itemsStreaming2 = [
+    ...itemsStreaming.slice(0, -1),
+    {
+      ...streamingAgent,
+      seq: seq + 3,
+      text: "**First chunk** and `second chunk`",
+    },
+  ];
+  const anchorsDelta2 = extractTurnAnchors(
+    buildConversationRows(itemsStreaming2),
+    "zh-CN",
+  );
+  expect(anchorsDelta2[120]?.agentPreview).toBe("First chunk and second chunk");
 });

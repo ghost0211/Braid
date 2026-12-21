@@ -33,7 +33,12 @@ export function PlanArtifactBanner({ task, items }: PlanArtifactBannerProps) {
   const rightTab = useUiStore((state) => state.rightTab);
   const syncedRef = useRef(new Set<string>());
 
+  const artifactsTabVisible = rightPanelOpen && rightTab === "artifacts";
+
   const { planArtifact, tasksArtifact } = useMemo(() => {
+    if (artifactsTabVisible) {
+      return { planArtifact: null, tasksArtifact: null };
+    }
     const discovered = collectArtifacts({
       diffs: [],
       items: items ?? [],
@@ -46,26 +51,29 @@ export function PlanArtifactBanner({ task, items }: PlanArtifactBannerProps) {
       tasksArtifact:
         pinned.find((entry) => entry.role === "tasks")?.artifact ?? null,
     };
-  }, [items, task.cwd]);
+  }, [artifactsTabVisible, items, task.cwd]);
 
-  const artifactsTabVisible = rightPanelOpen && rightTab === "artifacts";
-  const versions = usePlanVersions(task.id, planArtifact?.path ?? null);
-  const annotations = usePlanAnnotations(task.id, planArtifact?.path ?? null);
-  const checklist = useTaskChecklist(task.id, tasksArtifact?.path ?? null);
+  const planPath = planArtifact?.path ?? null;
+  const planSeq = planArtifact?.lastSeq ?? 0;
+  const tasksPath = tasksArtifact?.path ?? null;
+  const tasksSeq = tasksArtifact?.lastSeq ?? 0;
+  const versions = usePlanVersions(task.id, planPath);
+  const annotations = usePlanAnnotations(task.id, planPath);
+  const checklist = useTaskChecklist(task.id, tasksPath);
 
   useEffect(() => {
-    if (!planArtifact || artifactsTabVisible) return;
+    if (!planPath || artifactsTabVisible) return;
     let cancelled = false;
 
     const syncPlan = async () => {
-      const planKey = `${task.id}:${planArtifact.path}:${planArtifact.lastSeq}`;
+      const planKey = `${task.id}:${planPath}:${planSeq}`;
       if (!syncedRef.current.has(planKey)) {
         syncedRef.current.add(planKey);
         try {
-          const res = await api.fileRead(task.id, planArtifact.path);
+          const res = await api.fileRead(task.id, planPath);
           if (!cancelled && !res.binary && res.text != null) {
-            recordPlanSnapshot(task.id, planArtifact.path, res.text, {
-              seq: planArtifact.lastSeq,
+            recordPlanSnapshot(task.id, planPath, res.text, {
+              seq: planSeq,
             });
           }
         } catch {
@@ -73,21 +81,21 @@ export function PlanArtifactBanner({ task, items }: PlanArtifactBannerProps) {
         }
       }
 
-      if (tasksArtifact) {
-        const tasksKey = `${task.id}:${tasksArtifact.path}:${tasksArtifact.lastSeq}`;
+      if (tasksPath) {
+        const tasksKey = `${task.id}:${tasksPath}:${tasksSeq}`;
         if (!syncedRef.current.has(tasksKey)) {
           syncedRef.current.add(tasksKey);
           try {
-            const res = await api.fileRead(task.id, tasksArtifact.path);
+            const res = await api.fileRead(task.id, tasksPath);
             if (!cancelled && !res.binary && res.text != null) {
-              recordPlanSnapshot(task.id, tasksArtifact.path, res.text, {
-                seq: tasksArtifact.lastSeq,
+              recordPlanSnapshot(task.id, tasksPath, res.text, {
+                seq: tasksSeq,
               });
               setTaskChecklistCache(
                 task.id,
-                tasksArtifact.path,
+                tasksPath,
                 parseTaskChecklist(res.text),
-                tasksArtifact.lastSeq,
+                tasksSeq,
               );
             }
           } catch {
@@ -101,14 +109,12 @@ export function PlanArtifactBanner({ task, items }: PlanArtifactBannerProps) {
     return () => {
       cancelled = true;
     };
-  }, [artifactsTabVisible, planArtifact, task.id, tasksArtifact]);
+  }, [artifactsTabVisible, planPath, planSeq, task.id, tasksPath, tasksSeq]);
 
   const handleOpenReview = useCallback(() => {
-    if (!planArtifact) return;
-    useUiStore
-      .getState()
-      .openRightPanel("artifacts", { path: planArtifact.path });
-  }, [planArtifact]);
+    if (!planPath) return;
+    useUiStore.getState().openRightPanel("artifacts", { path: planPath });
+  }, [planPath]);
 
   if (!planArtifact || artifactsTabVisible) {
     return null;

@@ -203,6 +203,8 @@ export interface TranscriptState {
   childToolParent: Record<string, string>;
   lastSeq: number;
   turns: TranscriptTurn[];
+  /** Deduplicated trimmed user prompts in chronological order for Composer history navigation. */
+  userPromptHistory: string[];
   availableCommands: SlashCommand[];
   latestPlan: PlanEntry[];
   pendingPermissions: PendingPermissionItem[];
@@ -220,6 +222,7 @@ const EMPTY_ITEMS: TranscriptItem[] = [];
 const EMPTY_PLAN: PlanEntry[] = [];
 const EMPTY_COMMANDS: SlashCommand[] = [];
 const EMPTY_TURNS: TranscriptTurn[] = [];
+const EMPTY_PROMPT_HISTORY: string[] = [];
 const EMPTY_PERMISSIONS: PendingPermissionItem[] = [];
 const EMPTY_QUESTIONS: PendingQuestionItem[] = [];
 
@@ -238,6 +241,55 @@ const EMPTY_TOKEN_TOTALS: SessionTokenTotals = {
   totalReasoning: 0,
 };
 
+const importedByItems = new WeakMap<readonly TranscriptItem[], boolean>();
+
+function isImportNoticeMessage(message: string): boolean {
+  // Matches persisted backend import notice format (protocol text, not UI label).
+  return (
+    message.startsWith("\u5df2\u4ece ") &&
+    message.includes(" \u5bfc\u5165\u5386\u53f2\u4f1a\u8bdd")
+  );
+}
+
+function isImportedTranscriptState(
+  state: TranscriptState | undefined,
+): boolean {
+  if (!state || state.items.length === 0) return false;
+  const cached = importedByItems.get(state.items);
+  if (cached !== undefined) return cached;
+  const found = state.items.some(
+    (item) => item.kind === "notice" && isImportNoticeMessage(item.message),
+  );
+  importedByItems.set(state.items, found);
+  return found;
+}
+
+function userPromptText(content: readonly ContentBlock[]): string {
+  return content
+    .flatMap((block) => ("text" in block ? [block.text.text] : []))
+    .join("\n")
+    .trim();
+}
+
+function collectUserPromptHistory(items: readonly TranscriptItem[]): string[] {
+  const entries: string[] = [];
+  for (const item of items) {
+    if (item.kind !== "user") continue;
+    const text = userPromptText(item.content);
+    if (!text || entries[entries.length - 1] === text) continue;
+    entries.push(text);
+  }
+  return entries;
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function emptyState(taskId: string): TranscriptState {
   return {
     taskId,
@@ -247,6 +299,7 @@ function emptyState(taskId: string): TranscriptState {
     childToolParent: {},
     lastSeq: 0,
     turns: [],
+    userPromptHistory: [],
     availableCommands: [],
     latestPlan: [],
     pendingPermissions: [],
@@ -266,22 +319,89 @@ export function createTranscriptState(taskId: string): TranscriptState {
   return emptyState(taskId);
 }
 
-function cloneForFold(state: TranscriptState): TranscriptState {
+interface FoldCow {
+  items: boolean;
+  index: boolean;
+  toolByRawItemId: boolean;
+  childToolParent: boolean;
+  turns: boolean;
+  userPromptHistory: boolean;
+  imported: boolean;
+}
+
+function createFoldDraft(state: TranscriptState): {
+  next: TranscriptState;
+  cow: FoldCow;
+} {
   return {
-    ...state,
-    items: [...state.items],
-    index: { ...state.index },
-    toolByRawItemId: { ...state.toolByRawItemId },
-    childToolParent: { ...state.childToolParent },
-    turns: [...state.turns],
-    availableCommands: [...state.availableCommands],
-    latestPlan: [...state.latestPlan],
-    pendingPermissions: [...state.pendingPermissions],
-    pendingQuestions: [...state.pendingQuestions],
-    session: { ...state.session },
-    contextWindow: state.contextWindow ? { ...state.contextWindow } : null,
-    tokenTotals: { ...state.tokenTotals },
+    next: { ...state },
+    cow: {
+      items: false,
+      index: false,
+      toolByRawItemId: false,
+      childToolParent: false,
+      turns: false,
+      userPromptHistory: false,
+      imported: isImportedTranscriptState(state),
+    },
   };
+}
+
+function ownItems(state: TranscriptState, cow: FoldCow): TranscriptItem[] {
+  if (!cow.items) {
+    state.items = [...state.items];
+    cow.items = true;
+  }
+  return state.items;
+}
+
+function ownIndex(
+  state: TranscriptState,
+  cow: FoldCow,
+): Record<string, number> {
+  if (!cow.index) {
+    state.index = { ...state.index };
+    cow.index = true;
+  }
+  return state.index;
+}
+
+function ownToolByRawItemId(
+  state: TranscriptState,
+  cow: FoldCow,
+): Record<string, string> {
+  if (!cow.toolByRawItemId) {
+    state.toolByRawItemId = { ...state.toolByRawItemId };
+    cow.toolByRawItemId = true;
+  }
+  return state.toolByRawItemId;
+}
+
+function ownChildToolParent(
+  state: TranscriptState,
+  cow: FoldCow,
+): Record<string, string> {
+  if (!cow.childToolParent) {
+    state.childToolParent = { ...state.childToolParent };
+    cow.childToolParent = true;
+  }
+  return state.childToolParent;
+}
+
+function ownTurns(state: TranscriptState, cow: FoldCow): TranscriptTurn[] {
+  if (!cow.turns) {
+    state.turns = [...state.turns];
+    cow.turns = true;
+  }
+  return state.turns;
+}
+
+function ownPromptHistory(state: TranscriptState, cow: FoldCow): string[] {
+  if (!cow.userPromptHistory) {
+    state.userPromptHistory = [...state.userPromptHistory];
+    cow.userPromptHistory = true;
+  }
+  return state.userPromptHistory;
 }
 
 function compactActivity(text: string): string {
@@ -314,31 +434,34 @@ function turnScopedItemId(
 
 function appendOrReplace(
   state: TranscriptState,
+  cow: FoldCow,
   key: string,
   item: TranscriptItem,
-): void {
+): boolean {
   const existing = state.index[key];
+  const items = ownItems(state, cow);
   if (existing === undefined) {
-    state.index[key] = state.items.length;
-    state.items.push(item);
-    return;
+    ownIndex(state, cow)[key] = items.length;
+    items.push(item);
+    return true;
   }
-  const previous = state.items[existing];
-  state.items[existing] = {
+  const previous = items[existing];
+  items[existing] = {
     ...item,
     firstSeq: previous.firstSeq ?? previous.seq,
   };
+  return false;
 }
 
 function updateTurn(
   state: TranscriptState,
+  cow: FoldCow,
   turn: TranscriptTurn,
-): TranscriptState["turns"] {
-  const index = state.turns.findIndex((item) => item.id === turn.id);
-  const turns = [...state.turns];
+): void {
+  const turns = ownTurns(state, cow);
+  const index = turns.findIndex((item) => item.id === turn.id);
   if (index === -1) turns.push(turn);
   else turns[index] = turn;
-  return turns;
 }
 
 function toPending(
@@ -355,6 +478,7 @@ function toPendingQuestion(
 
 function resolvePendingQuestionsByMode(
   state: TranscriptState,
+  cow: FoldCow,
   mode: QuestionReplyMode,
   resolutionFactory: (item: TranscriptQuestionItem) => QuestionResolution,
 ): void {
@@ -366,7 +490,7 @@ function resolvePendingQuestionsByMode(
       item.resolution === null &&
       item.mode === mode
     ) {
-      state.items[i] = {
+      ownItems(state, cow)[i] = {
         ...item,
         resolution: resolutionFactory(item),
       };
@@ -400,8 +524,7 @@ function finalizeToolChildren(
   children: readonly TranscriptToolItem[] | undefined,
   settleToolsStatus: "failed" | "completed",
 ): TranscriptToolItem[] | undefined {
-  if (!children || children.length === 0)
-    return children ? [...children] : undefined;
+  if (!children || children.length === 0) return undefined;
   let changed = false;
   const next = children.map((child) => {
     if (child.status === "inProgress" || child.status === "pending") {
@@ -415,6 +538,7 @@ function finalizeToolChildren(
 
 function finalizeStreaming(
   state: TranscriptState,
+  cow: FoldCow,
   settleToolsStatus: "failed" | "completed",
 ): void {
   for (let i = 0; i < state.items.length; i += 1) {
@@ -423,7 +547,7 @@ function finalizeStreaming(
       (item.kind === "agent" || item.kind === "reasoning") &&
       item.streaming
     ) {
-      state.items[i] = { ...item, streaming: false };
+      ownItems(state, cow)[i] = { ...item, streaming: false };
     } else if (item.kind === "tool") {
       const nextChildren = finalizeToolChildren(
         item.children,
@@ -432,7 +556,7 @@ function finalizeStreaming(
       const needsSelfSettle =
         item.status === "inProgress" || item.status === "pending";
       if (needsSelfSettle || nextChildren) {
-        state.items[i] = {
+        ownItems(state, cow)[i] = {
           ...item,
           status: needsSelfSettle ? settleToolsStatus : item.status,
           ...(nextChildren ? { children: nextChildren } : {}),
@@ -476,7 +600,11 @@ function resolveTopLevelParentToolId(
   return null;
 }
 
-function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
+function foldEvent(
+  state: TranscriptState,
+  cow: FoldCow,
+  envelope: TaskEventEnvelope,
+): void {
   const event = envelope.event;
   const turnId = envelope.turnId ?? lastTurnId(state);
   const base = {
@@ -498,22 +626,38 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
     }
     case "turnStarted": {
       if (lastTurnId(state) && lastTurnId(state) !== event.turnId) {
-        finalizeStreaming(state, "completed");
+        finalizeStreaming(state, cow, "completed");
       }
       // A subsequent user turn implicitly settles any still-pending PromptReply questionnaires.
-      resolvePendingQuestionsByMode(state, "promptReply", (q) => ({
+      resolvePendingQuestionsByMode(state, cow, "promptReply", (q) => ({
         answers: implicitPromptReplyAnswers(q.questions, event.content),
         dismissed: false,
         implicit: true,
       }));
       const id = `user:${event.turnId}`;
-      appendOrReplace(state, id, {
+      const inserted = appendOrReplace(state, cow, id, {
         ...base,
         id,
         kind: "user",
         content: event.content,
       });
-      state.turns = updateTurn(state, {
+      const promptText = userPromptText(event.content);
+      if (inserted) {
+        if (
+          promptText &&
+          state.userPromptHistory[state.userPromptHistory.length - 1] !==
+            promptText
+        ) {
+          ownPromptHistory(state, cow).push(promptText);
+        }
+      } else {
+        const rebuilt = collectUserPromptHistory(state.items);
+        if (!sameStringList(state.userPromptHistory, rebuilt)) {
+          state.userPromptHistory = rebuilt;
+          cow.userPromptHistory = true;
+        }
+      }
+      updateTurn(state, cow, {
         id: event.turnId,
         startedAt: envelope.ts,
         completedAt: null,
@@ -529,19 +673,20 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
     case "turnCompleted": {
       finalizeStreaming(
         state,
+        cow,
         event.stopReason === "error" || event.stopReason === "cancelled"
           ? "failed"
           : "completed",
       );
       // Only BlockingRpc questions end with a turn; PromptReply questions remain
       // pending across endTurn until the user submits or sends a text reply.
-      resolvePendingQuestionsByMode(state, "blockingRpc", () => ({
+      resolvePendingQuestionsByMode(state, cow, "blockingRpc", () => ({
         answers: [],
         dismissed: true,
         implicit: true,
       }));
       const existing = state.turns.find((turn) => turn.id === event.turnId);
-      state.turns = updateTurn(state, {
+      updateTurn(state, cow, {
         id: event.turnId,
         startedAt: existing?.startedAt ?? envelope.ts,
         completedAt: envelope.ts,
@@ -550,7 +695,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         durationMs: event.durationMs,
       });
       const id = `separator:${event.turnId}`;
-      appendOrReplace(state, id, {
+      appendOrReplace(state, cow, id, {
         ...base,
         id,
         turnId: event.turnId,
@@ -601,7 +746,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         text,
         streaming: true,
       };
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       state.lastActivityText = compactActivity(text.split("\n").at(-1) ?? text);
       break;
     }
@@ -610,7 +755,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "agent") {
-        state.items[itemIndex] = {
+        ownItems(state, cow)[itemIndex] = {
           ...item,
           ...base,
           firstSeq: item.firstSeq ?? item.seq,
@@ -637,7 +782,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         streaming: true,
         durationMs: null,
       };
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       state.lastActivityText = t("transcript.thinking");
       break;
     }
@@ -646,7 +791,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "reasoning") {
-        state.items[itemIndex] = {
+        ownItems(state, cow)[itemIndex] = {
           ...item,
           ...base,
           firstSeq: item.firstSeq ?? item.seq,
@@ -673,7 +818,9 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         parentItemId: rawParentId,
         children: [],
       };
-      state.toolByRawItemId[event.itemId] = id;
+      if (state.toolByRawItemId[event.itemId] !== id) {
+        ownToolByRawItemId(state, cow)[event.itemId] = id;
+      }
 
       const parentScopedId = rawParentId
         ? resolveTopLevelParentToolId(state, turnId, rawParentId)
@@ -697,14 +844,16 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
               firstSeq: prevChild.firstSeq ?? prevChild.seq,
             };
           }
-          state.items[parentIndex] = {
+          ownItems(state, cow)[parentIndex] = {
             ...parent,
             seq: base.seq,
             firstSeq: parent.firstSeq ?? parent.seq,
             status: parent.status === "pending" ? "inProgress" : parent.status,
             children: nextChildren,
           };
-          state.childToolParent[id] = parentScopedId;
+          if (state.childToolParent[id] !== parentScopedId) {
+            ownChildToolParent(state, cow)[id] = parentScopedId;
+          }
           state.lastActivityText = compactActivity(event.title);
           break;
         }
@@ -716,7 +865,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       if (existing?.kind === "tool" && existing.children?.length) {
         item.children = existing.children;
       }
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       state.lastActivityText = compactActivity(event.title);
       break;
     }
@@ -738,7 +887,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
           output: event.output ?? item.output,
           locations: event.locations ?? item.locations,
         };
-        state.items[itemIndex] = updated;
+        ownItems(state, cow)[itemIndex] = updated;
         state.lastActivityText = compactActivity(
           event.title ?? toolActivity(updated),
         );
@@ -775,7 +924,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
             };
             const nextChildren = [...parent.children];
             nextChildren[childIndex] = updatedChild;
-            state.items[parentIndex] = {
+            ownItems(state, cow)[parentIndex] = {
               ...parent,
               seq: base.seq,
               firstSeq: parent.firstSeq ?? parent.seq,
@@ -808,7 +957,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
             output: event.output ?? fallbackItem.output,
             locations: event.locations ?? fallbackItem.locations,
           };
-          state.items[fallbackIdx] = updated;
+          ownItems(state, cow)[fallbackIdx] = updated;
           state.lastActivityText = compactActivity(
             event.title ?? toolActivity(updated),
           );
@@ -827,7 +976,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         change: event.change,
         unifiedDiff: event.unifiedDiff,
       };
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       state.lastActivityText = compactActivity(
         t("transcript.fileChanged", { path: event.path }),
       );
@@ -842,7 +991,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         kind: "plan",
         entries: event.entries,
       };
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       state.latestPlan = event.entries;
       const active = event.entries.find(
         (entry) => entry.status === "inProgress",
@@ -865,7 +1014,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
         options: event.options,
         resolution: null,
       };
-      appendOrReplace(state, id, item);
+      appendOrReplace(state, cow, id, item);
       const pending = toPending(item);
       state.pendingPermissions = [
         ...state.pendingPermissions.filter(
@@ -883,7 +1032,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "permission") {
-        state.items[itemIndex] = {
+        ownItems(state, cow)[itemIndex] = {
           ...item,
           ...base,
           firstSeq: item.firstSeq ?? item.seq,
@@ -893,9 +1042,15 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
           },
         };
       }
-      state.pendingPermissions = state.pendingPermissions.filter(
-        (permission) => permission.requestId !== event.requestId,
-      );
+      if (
+        state.pendingPermissions.some(
+          (permission) => permission.requestId === event.requestId,
+        )
+      ) {
+        state.pendingPermissions = state.pendingPermissions.filter(
+          (permission) => permission.requestId !== event.requestId,
+        );
+      }
       state.lastActivityText = event.byPolicy
         ? t("transcript.autoAllowed")
         : t("transcript.approvalResolved");
@@ -932,20 +1087,21 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
           const previous = state.items[supersededIndex];
           if (previous.kind === "question") {
             supersededRequestIds.add(previous.requestId);
-            delete state.index[previous.id];
-            state.index[id] = supersededIndex;
-            state.items[supersededIndex] = {
+            const index = ownIndex(state, cow);
+            delete index[previous.id];
+            index[id] = supersededIndex;
+            ownItems(state, cow)[supersededIndex] = {
               ...item,
               firstSeq: previous.firstSeq ?? previous.seq,
             };
           } else {
-            appendOrReplace(state, id, item);
+            appendOrReplace(state, cow, id, item);
           }
         } else {
-          appendOrReplace(state, id, item);
+          appendOrReplace(state, cow, id, item);
         }
       } else {
-        appendOrReplace(state, id, item);
+        appendOrReplace(state, cow, id, item);
       }
       const pending = toPendingQuestion(item);
       state.pendingQuestions = [
@@ -970,7 +1126,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       const itemIndex = state.index[id];
       const item = itemIndex === undefined ? undefined : state.items[itemIndex];
       if (item?.kind === "question") {
-        state.items[itemIndex] = {
+        ownItems(state, cow)[itemIndex] = {
           ...item,
           ...base,
           firstSeq: item.firstSeq ?? item.seq,
@@ -980,26 +1136,36 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
           },
         };
       }
-      state.pendingQuestions = state.pendingQuestions.filter(
-        (question) => question.requestId !== event.requestId,
-      );
+      if (
+        state.pendingQuestions.some(
+          (question) => question.requestId === event.requestId,
+        )
+      ) {
+        state.pendingQuestions = state.pendingQuestions.filter(
+          (question) => question.requestId !== event.requestId,
+        );
+      }
       state.lastActivityText = event.dismissed
         ? t("transcript.questionDismissed")
         : t("transcript.questionAnswered");
       break;
     }
     case "modelChanged": {
-      state.session = {
-        ...state.session,
-        currentModel: event.model,
-      };
+      if (state.session.currentModel !== event.model) {
+        state.session = {
+          ...state.session,
+          currentModel: event.model,
+        };
+      }
       break;
     }
     case "modeChanged": {
-      state.session = {
-        ...state.session,
-        currentMode: event.mode,
-      };
+      if (state.session.currentMode !== event.mode) {
+        state.session = {
+          ...state.session,
+          currentMode: event.mode,
+        };
+      }
       break;
     }
     case "commandsAvailable": {
@@ -1022,14 +1188,14 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "error": {
-      finalizeStreaming(state, "failed");
-      resolvePendingQuestionsByMode(state, "blockingRpc", () => ({
+      finalizeStreaming(state, cow, "failed");
+      resolvePendingQuestionsByMode(state, cow, "blockingRpc", () => ({
         answers: [],
         dismissed: true,
         implicit: true,
       }));
       const id = `error:${envelope.seq}`;
-      appendOrReplace(state, id, {
+      appendOrReplace(state, cow, id, {
         ...base,
         id,
         kind: "error",
@@ -1043,7 +1209,7 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
     case "turnSteered": {
       const id = `steer:${envelope.seq}`;
       const message = t("composer.task.steerAccepted", { text: event.text });
-      appendOrReplace(state, id, {
+      appendOrReplace(state, cow, id, {
         ...base,
         id,
         kind: "notice",
@@ -1054,8 +1220,11 @@ function foldEvent(state: TranscriptState, envelope: TaskEventEnvelope): void {
       break;
     }
     case "notice": {
+      if (!cow.imported && isImportNoticeMessage(event.message)) {
+        cow.imported = true;
+      }
       const id = `notice:${envelope.seq}`;
-      appendOrReplace(state, id, {
+      appendOrReplace(state, cow, id, {
         ...base,
         id,
         kind: "notice",
@@ -1099,8 +1268,11 @@ export function reduce(
 ): TranscriptState {
   if (envelope.taskId !== state.taskId) return state;
   if (envelope.seq !== state.lastSeq + 1) return state;
-  const next = cloneForFold(state);
-  foldEvent(next, envelope);
+  const { next, cow } = createFoldDraft(state);
+  foldEvent(next, cow, envelope);
+  if (cow.items && next.items.length > 0) {
+    importedByItems.set(next.items, cow.imported);
+  }
   return next;
 }
 
@@ -1115,17 +1287,21 @@ export function applySequentialEvents(
   const ordered = [...envelopes]
     .filter((envelope) => envelope.taskId === state.taskId)
     .sort((left, right) => left.seq - right.seq);
-  const next = cloneForFold(state);
+  const { next, cow } = createFoldDraft(state);
   let changed = false;
 
   for (const envelope of ordered) {
     if (envelope.seq <= next.lastSeq) continue;
     if (envelope.seq !== next.lastSeq + 1) break;
-    foldEvent(next, envelope);
+    foldEvent(next, cow, envelope);
     changed = true;
   }
 
-  return changed ? next : state;
+  if (!changed) return state;
+  if (cow.items && next.items.length > 0) {
+    importedByItems.set(next.items, cow.imported);
+  }
+  return next;
 }
 
 /** Returns true when an envelope leaves a hole after the current state. */
@@ -1417,18 +1593,15 @@ export const useTranscriptStore = create<TranscriptStore>((set, get) => ({
   },
 }));
 
-function useTranscriptState(
+function useEnsureTranscript(
   taskId: string | null | undefined,
   expectedLastSeq?: number,
-): TranscriptState | undefined {
+): void {
   useEffect(() => {
     if (taskId) {
       useTranscriptStore.getState().ensureTask(taskId, expectedLastSeq);
     }
   }, [taskId, expectedLastSeq]);
-  return useTranscriptStore((store) =>
-    taskId ? store.tasks[taskId] : undefined,
-  );
 }
 
 /** Full transcript snapshot for advanced consumers. */
@@ -1436,14 +1609,50 @@ export function useTranscript(
   taskId: string | null | undefined,
   expectedLastSeq?: number,
 ): TranscriptState | undefined {
-  return useTranscriptState(taskId, expectedLastSeq);
+  useEnsureTranscript(taskId, expectedLastSeq);
+  return useTranscriptStore((store) =>
+    taskId ? store.tasks[taskId] : undefined,
+  );
+}
+
+/** Provider session metadata (models/modes) without subscribing to streaming items. */
+export function useTranscriptSession(
+  taskId: string | null | undefined,
+  expectedLastSeq?: number,
+): TranscriptSession | undefined {
+  useEnsureTranscript(taskId, expectedLastSeq);
+  return useTranscriptStore((store) =>
+    taskId ? store.tasks[taskId]?.session : undefined,
+  );
+}
+
+/** Whether the task transcript contains a persisted external-session import notice. */
+export function useIsImportedTranscript(
+  taskId: string | null | undefined,
+): boolean {
+  useEnsureTranscript(taskId);
+  return useTranscriptStore((store) =>
+    isImportedTranscriptState(taskId ? store.tasks[taskId] : undefined),
+  );
+}
+
+/** Deduplicated chronological user prompt texts for composer ArrowUp/Down history. */
+export function useUserPromptHistory(
+  taskId: string | null | undefined,
+): string[] {
+  useEnsureTranscript(taskId);
+  return useTranscriptStore((store) =>
+    taskId
+      ? (store.tasks[taskId]?.userPromptHistory ?? EMPTY_PROMPT_HISTORY)
+      : EMPTY_PROMPT_HISTORY,
+  );
 }
 
 /** Folded transcript items in display order. */
 export function useTranscriptItems(
   taskId: string | null | undefined,
 ): TranscriptItem[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId ? (store.tasks[taskId]?.items ?? EMPTY_ITEMS) : EMPTY_ITEMS,
   );
@@ -1453,7 +1662,7 @@ export function useTranscriptItems(
 export function useAvailableCommands(
   taskId: string | null | undefined,
 ): SlashCommand[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId
       ? (store.tasks[taskId]?.availableCommands ?? EMPTY_COMMANDS)
@@ -1463,7 +1672,7 @@ export function useAvailableCommands(
 
 /** Latest plan update; consumers must treat the returned array as read-only. */
 export function useLatestPlan(taskId: string | null | undefined): PlanEntry[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId ? (store.tasks[taskId]?.latestPlan ?? EMPTY_PLAN) : EMPTY_PLAN,
   );
@@ -1471,7 +1680,7 @@ export function useLatestPlan(taskId: string | null | undefined): PlanEntry[] {
 
 /** Turn summaries used by the board and review views. */
 export function useTurns(taskId: string | null | undefined): TranscriptTurn[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId ? (store.tasks[taskId]?.turns ?? EMPTY_TURNS) : EMPTY_TURNS,
   );
@@ -1481,7 +1690,7 @@ export function useTurns(taskId: string | null | undefined): TranscriptTurn[] {
 export function usePendingPermissions(
   taskId: string | null | undefined,
 ): PendingPermissionItem[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId
       ? (store.tasks[taskId]?.pendingPermissions ?? EMPTY_PERMISSIONS)
@@ -1493,7 +1702,7 @@ export function usePendingPermissions(
 export function usePendingQuestions(
   taskId: string | null | undefined,
 ): PendingQuestionItem[] {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId
       ? (store.tasks[taskId]?.pendingQuestions ?? EMPTY_QUESTIONS)
@@ -1503,7 +1712,7 @@ export function usePendingQuestions(
 
 /** One-line latest progress text for the board and task overlays. */
 export function useLastActivityText(taskId: string | null | undefined): string {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore((store) =>
     taskId ? (store.tasks[taskId]?.lastActivityText ?? "") : "",
   );
@@ -1513,7 +1722,7 @@ export function useLastActivityText(taskId: string | null | undefined): string {
 export function useCurrentModel(
   taskId: string | null | undefined,
 ): string | null {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore(
     (store) => store.tasks[taskId ?? ""]?.session.currentModel ?? null,
   );
@@ -1523,7 +1732,7 @@ export function useCurrentModel(
 export function useCurrentMode(
   taskId: string | null | undefined,
 ): string | null {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   return useTranscriptStore(
     (store) => store.tasks[taskId ?? ""]?.session.currentMode ?? null,
   );
@@ -1533,7 +1742,7 @@ export function useCurrentMode(
 export function useTaskContext(
   taskId: string | null | undefined,
 ): TaskContextSummary {
-  useTranscriptState(taskId);
+  useEnsureTranscript(taskId);
   const contextWindow = useTranscriptStore(
     (store) => store.tasks[taskId ?? ""]?.contextWindow ?? null,
   );
