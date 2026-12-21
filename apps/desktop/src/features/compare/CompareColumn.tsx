@@ -1,4 +1,5 @@
 import type {
+  CompareCandidateMetrics,
   Comparison,
   ComparisonEntry,
   FileChangeKind,
@@ -14,7 +15,10 @@ import {
   GitBranch,
   Maximize2,
   MessageSquare,
+  ShieldCheck,
   Square,
+  Wrench,
+  XCircle,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -40,6 +44,10 @@ import { useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
 import { effortLabels } from "../composer/options";
 import { ConversationView } from "../conversation";
+import {
+  blindSlotLetter,
+  getCandidateDisplayLabel,
+} from "./compare-verify-utils";
 import "./compare.css";
 
 export type CompareColumnTab = "chat" | "diff";
@@ -51,6 +59,11 @@ export interface CompareColumnProps {
   tab: CompareColumnTab;
   onTabChange: (tab: CompareColumnTab) => void;
   onAdoptClick: () => void;
+  blindMode?: boolean;
+  candidateMetrics?: CompareCandidateMetrics;
+  repairing?: boolean;
+  onRequestRepair?: () => void;
+  onRequestIndependentReview?: () => void;
 }
 
 function isActiveStatus(status: Task["status"]): boolean {
@@ -258,6 +271,11 @@ export function CompareColumn({
   tab,
   onTabChange,
   onAdoptClick,
+  blindMode = false,
+  candidateMetrics,
+  repairing = false,
+  onRequestRepair,
+  onRequestIndependentReview,
 }: CompareColumnProps) {
   const t = useT();
   const selectTask = useUiStore((state) => state.selectTask);
@@ -294,7 +312,24 @@ export function CompareColumn({
   const isGitTask = Boolean(
     task && !isScratchWorkspace(task.workspaceId) && comparison.useWorktree,
   );
+  const canIndependentReview = Boolean(
+    task &&
+      !task.archived &&
+      !isScratchWorkspace(task.workspaceId) &&
+      onRequestIndependentReview,
+  );
+  const showFailedRepair = Boolean(
+    comparison.status === "active" &&
+      task &&
+      !task.archived &&
+      candidateMetrics?.checkStatus === "failed" &&
+      onRequestRepair,
+  );
   const diffCount = task?.diffStats.files ?? 0;
+  const slotLetter = blindSlotLetter(entry.position);
+  const displayLabel = getCandidateDisplayLabel(entry, blindMode, (letter) =>
+    t("compare.blind.optionLabel", { letter }),
+  );
 
   async function handleStop() {
     if (!task || stopping) return;
@@ -312,17 +347,24 @@ export function CompareColumn({
     <section
       className="compare-column"
       data-winner={isWinner || undefined}
+      data-blind={blindMode || undefined}
       data-task-id={entry.taskId}
-      aria-label={t("compare.column.aria", { label: entry.label })}
+      aria-label={t("compare.column.aria", { label: displayLabel })}
     >
       <header className="compare-column-head">
         <div className="compare-column-title-row">
           <div className="compare-column-identity">
-            {task && <ProviderDot provider={task.provider} />}
-            <span className="compare-column-name" title={entry.label}>
-              {entry.label}
+            {blindMode ? (
+              <span className="compare-blind-dot" aria-hidden="true">
+                {slotLetter}
+              </span>
+            ) : (
+              task && <ProviderDot provider={task.provider} />
+            )}
+            <span className="compare-column-name" title={displayLabel}>
+              {displayLabel}
             </span>
-            {task?.model && (
+            {!blindMode && task?.model && (
               <span className="compare-column-model" title={task.model}>
                 {task.model}
                 {task.effort ? ` · ${effortLabels[task.effort]}` : ""}
@@ -340,7 +382,7 @@ export function CompareColumn({
             {task && isActive && (
               <Tooltip content={t("compare.column.stopTooltip")} side="bottom">
                 <IconButton
-                  label={t("compare.column.stopAria", { label: entry.label })}
+                  label={t("compare.column.stopAria", { label: displayLabel })}
                   disabled={stopping}
                   onClick={() => void handleStop()}
                 >
@@ -348,10 +390,22 @@ export function CompareColumn({
                 </IconButton>
               </Tooltip>
             )}
+            {canIndependentReview && onRequestIndependentReview && (
+              <Tooltip content={t("compare.verify.reviewButton")} side="bottom">
+                <IconButton
+                  label={t("compare.verify.reviewAria", {
+                    label: displayLabel,
+                  })}
+                  onClick={onRequestIndependentReview}
+                >
+                  <ShieldCheck size={13} aria-hidden="true" />
+                </IconButton>
+              </Tooltip>
+            )}
             {task && (
               <Tooltip content={t("compare.column.openTooltip")} side="bottom">
                 <IconButton
-                  label={t("compare.column.openAria", { label: entry.label })}
+                  label={t("compare.column.openAria", { label: displayLabel })}
                   onClick={() => selectTask(task.id)}
                 >
                   <ExternalLink size={13} aria-hidden="true" />
@@ -364,7 +418,9 @@ export function CompareColumn({
                 side="bottom"
               >
                 <IconButton
-                  label={t("compare.column.reviewAria", { label: entry.label })}
+                  label={t("compare.column.reviewAria", {
+                    label: displayLabel,
+                  })}
                   onClick={() => {
                     selectTask(task.id);
                     setView("review");
@@ -383,13 +439,22 @@ export function CompareColumn({
               <>
                 <StatusIcon status={task.status} unread={task.unread} />
                 <span>{taskStatusLabels[task.status]}</span>
-                {task.worktree && (
+                {!blindMode && task.worktree && (
                   <span
                     className="compare-meta-chip compare-meta-chip--mono"
                     title={task.worktree.path}
                   >
                     <GitBranch size={11} aria-hidden="true" />
                     {task.worktree.branch}
+                  </span>
+                )}
+                {candidateMetrics?.checkStatus === "passed" && (
+                  <span
+                    className="compare-verify-status-pill"
+                    data-status="passed"
+                  >
+                    <CheckCircle2 size={11} aria-hidden="true" />
+                    <span>{t("compare.verify.status.passed")}</span>
                   </span>
                 )}
               </>
@@ -412,12 +477,36 @@ export function CompareColumn({
             </div>
           )}
         </div>
+
+        {showFailedRepair && onRequestRepair && (
+          <div className="compare-column-repair-strip">
+            <span className="compare-column-repair-label">
+              <XCircle size={12} aria-hidden="true" />
+              <span>
+                {candidateMetrics?.checkSummary ??
+                  t("compare.verify.columnFailedRepairHint")}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="compare-verify-action-btn compare-verify-action-btn--danger"
+              aria-label={t("compare.verify.repairSingleAria", {
+                label: displayLabel,
+              })}
+              disabled={repairing}
+              onClick={onRequestRepair}
+            >
+              <Wrench size={11} aria-hidden="true" />
+              <span>{t("compare.verify.repairSingle")}</span>
+            </button>
+          </div>
+        )}
       </header>
 
       <div
         className="compare-column-tabs"
         role="tablist"
-        aria-label={t("compare.column.tabsAria", { label: entry.label })}
+        aria-label={t("compare.column.tabsAria", { label: displayLabel })}
       >
         <button
           ref={chatTabRef}
@@ -474,10 +563,12 @@ export function CompareColumn({
             {isActive
               ? t("compare.column.runningHint")
               : task.worktree
-                ? t("compare.column.mergeHint", {
-                    branch: task.worktree.branch,
-                    base: task.worktree.baseBranch,
-                  })
+                ? blindMode
+                  ? t("compare.blind.columnMergeHint")
+                  : t("compare.column.mergeHint", {
+                      branch: task.worktree.branch,
+                      base: task.worktree.baseBranch,
+                    })
                 : t("compare.column.textOnlyHint")}
           </span>
           <Tooltip
