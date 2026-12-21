@@ -43,7 +43,7 @@
 | v0.6.0-W2 | 4（并行） | WP-109、WP-110、WP-111、WP-112 | 已全部合入本地 `main` 并通过全量 `pnpm check`（65 文件 544 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.36` / `v1.37`） |
 | v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 已全部合入本地 `main` 并通过全量 `pnpm check`（70 文件 585 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.38` / `v1.39` / `v1.40`） |
 | v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 已全部合入本地 `main` 并通过全量 `pnpm check`（73 文件 616 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.41` / `v1.42` / `v1.43`） |
-| v0.6.0-Skins | 2（串行） | WP-121 → WP-122 | 进行中：先在 `Braid-wp121` 落地皮肤引擎、背景图/字体/图标插槽与本地安装导出（`v1.44`），合并后再开 `Braid-wp122` 落地皮肤工坊与在线皮肤商店（`v1.45`） |
+| v0.6.0-Skins | 2（串行） | WP-121 → WP-122 | `WP-121`（`v1.44`，74 文件 623 前端用例全绿）已合入本地 `main`；当前正在 `Braid-wp122` 推进 `WP-122`（可视化皮肤工坊 + 在线皮肤商店，`v1.45`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -2795,8 +2795,23 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-121.md，向我汇报分支名、验收摘要与遗留问题。
 ```
 
-### WP-122 可视化皮肤工坊与在线社区皮肤商店（待 `WP-121` 合并后创建 `/home/chentao/projects/Braid-wp122`）
+### WP-122 可视化皮肤工坊与在线社区皮肤商店（工作区 `/home/chentao/projects/Braid-wp122`）
 
 ```text
-（待 WP-121 合入 main 后再开启，届时协调会话将基于最新 main 创建 Braid-wp122 worktree 并激活完整提示词；详细规格已存档于 docs/tasks/WP-122-skin-studio-store.md。）
+你负责 Braid 项目的工作包 WP-122（可视化皮肤工坊 Theme Studio + 在线社区皮肤商店：1. 在外观页 SkinsSection 新增可视化皮肤工坊，支持基于空白模板或复制现有皮肤分标签编辑基础信息、明暗双变体/单极性配色、实时 WCAG 对比度提醒、圆角与毛玻璃参数、整窗/侧栏/对话区背景图上传与滑条、自定义 woff2/ttf/otf 字体上传、全部图标插槽 SVG/PNG 上传、受控 custom.css 静态安全告警编辑，全过程支持实时预览到当前窗口且取消时无损还原，支持保存调用 WP-121 的 skinSaveCustom(preserveExistingAssets) 与导出 .braid-skin；2. 契约兼容追加 v1.45 新增独立协议模块 skin_store.rs 与 4 个在线商店 IPC，支持官方静态 GitHub registry.json 与自定义 https 源 URL 管理、按需拉取零后台轮询、关键词/标签筛选、流式受限下载（<= 25 MiB）+ 强制 SHA-256 校验后直接复用 BraidCore::skin_install_archive_bytes 安全落盘安装与一键更新）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp122），分支 wp/122-skin-studio-store，已基于最新 main（已合入 WP-121，v1.44）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-122-skin-studio-store.md、docs/handoff/WP-121.md。
+2. 查看关键源码：
+   - Rust：crates/braid-protocol/src/skins.rs、crates/braid-core/src/{skins.rs（重点看 skin_save_custom、skin_install_archive_bytes 与 SkinSettings.registry_urls）, core.rs}、apps/desktop/src-tauri/src/commands/{skins.rs, mod.rs}
+   - 前端：apps/desktop/src/stores/skins.ts、apps/desktop/src/features/skins/{SkinsSection.tsx, runtime.ts, contrast.ts, presets.ts, SkinIcon.tsx, skins.css, skins.test.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡、WP-121 交接说明和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/skin_store.rs，Rust 商店逻辑放独立 crates/braid-core/src/skin_store.rs 与 commands/skin_store.rs；前端集中在 apps/desktop/src/features/skins/**；严禁改动 Cargo.toml/Cargo.lock/package.json/pnpm-lock.yaml/ipc.rs/events.rs/braid-store/state.rs/docs/STATUS.md 及无关 feature 目录。
+- 安全与零轮询红线：在线商店绝不触发任何后台静默轮询，仅在用户切入「发现皮肤」或点击「刷新」时请求；下载链接与自定义源仅允许 https://（单测支持本机 127.0.0.1 注入），强制限制索引 <= 2 MiB、皮肤包 <= 25 MiB，下载后强制校验 SHA-256 不匹配立即拒绝并清理临时数据，通过后直接复用 WP-121 的 skin_install_archive_bytes 验包/SVG 清洗/CSS 校验；皮肤工坊预览取消时必须完整还原原激活皮肤与释放临时 Blob URL。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.45；CSS 严守 styles/tokens.css 变量，双语与无障碍门禁全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 本地 TcpListener 离线集成测试（零外网依赖）与前端 skin-studio-store.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-122.md，向我汇报分支名、验收摘要与遗留问题。
 ```

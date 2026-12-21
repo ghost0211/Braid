@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、以及 **`v0.6.0` 四轮共 16 个工作包（`WP-105 ~ WP-120`，契约 `v1.34 ~ v1.43`）** 全部合入并通过全量 `pnpm check`（73 前端测试文件 616 用例 + Rust 全 workspace 与 CI 空环境回归）。目前正在推进自定义可安装皮肤系统第一阶段 **`WP-121`（契约预留 `v1.44`）**，完成后随即开启 **`WP-122`（可视化皮肤工坊 + 在线皮肤商店，契约预留 `v1.45`）**。零破坏性变更、零新增 SQLite 迁移。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、**`v0.6.0` 四轮共 16 个工作包（`WP-105 ~ WP-120`，契约 `v1.34 ~ v1.43`）** 以及 **自定义皮肤包引擎 `WP-121`（契约 `v1.44`）** 全部合入并通过全量 `pnpm check`（74 前端测试文件 623 用例 + Rust 全 workspace 与 CI 空环境回归）。目前正在独立 worktree `Braid-wp122` 推进 **`WP-122`（可视化皮肤工坊 + 在线社区皮肤商店，契约预留 `v1.45`）**。零破坏性变更、零新增 SQLite 迁移。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -123,8 +123,8 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-118 | 跨 Agent 协作模板（Workflow Templates） | v0.6.0-W4 | 已合并 | wp/118-collab-workflows | 兼容追加契约 `v1.42`（零迁移，独立 `workflow.rs`）：4 套固定协作模板（含并行双分析→汇总与开发→持续审阅）、人工把关推进与独立协作视图 |
 | WP-119 | 浏览器预览元素选择与上下文回传 | v0.6.0-W4 | 已合并 | wp/119-preview-inspector | 零契约变更、纯前端：本地开发页同源直连 + `braid:preview-inspector/v1` 跨源桥接双通道选元素、敏感信息脱敏与一键注入当前会话草稿 |
 | WP-120 | Agent 使用质量统计与基于实绩的任务推荐 | v0.6.0-W4 | 已合并 | wp/120-quality-telemetry | 兼容追加契约 `v1.43`（零迁移，独立 `telemetry.rs`）：SQLite 只读 7 项本地质量指标、`<3` 低样本诚实标识、零后台轮询与新建任务克制推荐条 |
-| WP-121 | 自定义皮肤包引擎、本地安装/导出与全链路渲染 | v0.6.0-Skins | 进行中 | wp/121-skin-engine | 兼容追加契约 `v1.44`（零迁移，独立 `skins.rs`）：`.braid-skin` ZIP/`.braid-theme.json` 安全验包与 `$DATA_DIR/themes/` 管理、背景图/毛玻璃/自定义字体/图标插槽/受控 `custom.css` 全链路联动与 5 套内置预设 |
-| WP-122 | 可视化皮肤工坊与在线社区皮肤商店 | v0.6.0-Skins | 未开始 | wp/122-skin-studio-store | 兼容追加契约 `v1.45`（零迁移，独立 `skin_store.rs`，待 WP-121 合并后开工）：内置可视化调色/背景/字体/图标工坊实时预览导出 + GitHub 静态仓库按需浏览与强制 SHA-256 校验安装 |
+| WP-121 | 自定义皮肤包引擎、本地安装/导出与全链路渲染 | v0.6.0-Skins | 已合并 | wp/121-skin-engine | 兼容追加契约 `v1.44`（零迁移，复用 `Cargo.lock` 既有 `zip`/`base64`/`sha2`，独立 `skins.rs`）：`.braid-skin` ZIP/`.braid-theme.json`/目录安全验包与 `$DATA_DIR/themes/` 管理、背景图/毛玻璃/自定义字体/图标插槽/受控 `custom.css` 全链路联动、`xterm`/Shiki/CodeMirror 同步与 5 套内置预设 |
+| WP-122 | 可视化皮肤工坊与在线社区皮肤商店 | v0.6.0-Skins | 进行中 | wp/122-skin-studio-store | 兼容追加契约 `v1.45`（零迁移，独立 `skin_store.rs`）：内置可视化调色/背景/字体/图标工坊实时预览导出 + GitHub 静态仓库按需浏览与强制 SHA-256 校验安装 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
