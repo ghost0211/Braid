@@ -21,11 +21,16 @@
 .ui-secondary-sidebar-title {
   margin: 0;
   padding: 0;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-primary);
-  font-size: var(--text-md);
+  font-size: var(--text-lg);
   font-weight: 600;
   letter-spacing: -0.01em;
+  line-height: 1.25;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   transition: color var(--motion-fast);
 }
 
@@ -103,6 +108,7 @@ button.ui-secondary-sidebar-title:hover {
 }
 
 .ui-secondary-sidebar-create {
+  --sidebar-create-icon: var(--text-secondary);
   display: flex;
   flex: none;
   align-items: center;
@@ -110,36 +116,39 @@ button.ui-secondary-sidebar-title:hover {
   height: 34px;
   margin: 0 8px 6px;
   padding: 0 10px;
+  border: 1px solid transparent;
   border-radius: var(--radius-control);
+  background: var(--bg-subtle);
   color: var(--text-primary);
   font-size: var(--text-base);
   font-weight: 500;
   text-align: left;
   transition:
     background-color var(--motion-fast),
-    border-color var(--motion-fast);
+    border-color var(--motion-fast),
+    color var(--motion-fast);
 }
 
 .ui-secondary-sidebar-create:hover {
+  --sidebar-create-icon: var(--text-primary);
   background: var(--bg-hover);
+}
+
+.ui-secondary-sidebar-create:focus-visible {
+  outline-offset: -2px;
+}
+
+.ui-secondary-sidebar-create[data-active="true"] {
+  --sidebar-create-icon: var(--text-primary);
+  background: var(--bg-selected);
 }
 
 .ui-secondary-sidebar-create > svg {
   flex: none;
-  color: var(--text-secondary);
-}
-
-.ui-secondary-sidebar-create--elevated {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-}
-
-.ui-secondary-sidebar-create--elevated:hover {
-  border-color: var(--border-strong);
-}
-
-.ui-secondary-sidebar-create--elevated > svg {
-  color: var(--accent);
+  width: 15px;
+  height: 15px;
+  color: var(--sidebar-create-icon);
+  transition: color var(--motion-fast);
 }
 
 .ui-secondary-sidebar-list {

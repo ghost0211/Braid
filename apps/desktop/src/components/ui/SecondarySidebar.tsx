@@ -18,6 +18,7 @@ export interface SecondarySidebarActionProps {
   label: string;
   icon?: ReactNode;
   onClick: () => void;
+  active?: boolean;
   variant?: "default" | "elevated";
   className?: string;
 }
@@ -150,10 +151,9 @@ export function SecondarySidebar({
           type="button"
           className={clsx(
             "ui-secondary-sidebar-create",
-            primaryAction.variant === "elevated" &&
-              "ui-secondary-sidebar-create--elevated",
             primaryAction.className,
           )}
+          data-active={primaryAction.active || undefined}
           onClick={primaryAction.onClick}
         >
           {primaryAction.icon}
