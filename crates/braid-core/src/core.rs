@@ -1899,6 +1899,78 @@ impl BraidCore {
     ) -> Result<braid_protocol::AgentQualityReport> {
         crate::telemetry::generate_agent_quality_report(&self.store, &self.registry, query).await
     }
+
+    // -------------------------------------------------------------------------
+    // Custom Skin Package Engine (IPC v1.44 — WP-121)
+    // -------------------------------------------------------------------------
+
+    /// Lists the 5 built-in presets and all locally installed skins.
+    pub async fn skin_list(&self) -> Result<Vec<braid_protocol::SkinSummary>> {
+        crate::skins::list_skins(&self.store).await
+    }
+
+    /// Loads full inspected detail for a built-in or locally installed skin.
+    pub async fn skin_get(&self, skin_id: &str) -> Result<braid_protocol::SkinDetail> {
+        crate::skins::get_skin(&self.store, skin_id).await
+    }
+
+    /// Loads persisted skin settings, respecting `BRAID_SAFE_SKIN=1` startup fallback.
+    pub async fn skin_settings_get(&self) -> Result<braid_protocol::SkinSettings> {
+        crate::skins::get_skin_settings(&self.store).await
+    }
+
+    /// Validates and persists skin settings.
+    pub async fn skin_settings_set(
+        &self,
+        settings: braid_protocol::SkinSettings,
+    ) -> Result<braid_protocol::SkinSettings> {
+        crate::skins::set_skin_settings(&self.store, settings).await
+    }
+
+    /// Safely validates and installs a `.braid-skin`/`.zip`, `.braid-theme.json`, or directory.
+    pub async fn skin_install_from_path(&self, path: &str) -> Result<braid_protocol::SkinSummary> {
+        crate::skins::install_skin_from_path(&self.store, path).await
+    }
+
+    /// Safely validates and installs a single-file JSON skin from raw JSON text.
+    pub async fn skin_install_from_json(&self, json: &str) -> Result<braid_protocol::SkinSummary> {
+        crate::skins::install_skin_from_json(&self.store, json).await
+    }
+
+    /// Safely validates and installs a `.braid-skin`/`.zip` archive directly from raw bytes.
+    pub async fn skin_install_archive_bytes(
+        &self,
+        bytes: Vec<u8>,
+    ) -> Result<braid_protocol::SkinSummary> {
+        crate::skins::install_skin_archive_bytes(&self.store, bytes).await
+    }
+
+    /// Validates and saves a custom skin (`manifest` + optional `custom.css` + Base64 assets).
+    pub async fn skin_save_custom(
+        &self,
+        input: braid_protocol::SaveCustomSkinInput,
+    ) -> Result<braid_protocol::SkinSummary> {
+        crate::skins::save_custom_skin(&self.store, input).await
+    }
+
+    /// Exports a built-in or installed skin to a portable `.braid-skin` ZIP archive.
+    pub async fn skin_export(&self, skin_id: &str, dest_path: &str) -> Result<String> {
+        crate::skins::export_skin(&self.store, skin_id, dest_path).await
+    }
+
+    /// Uninstalls a user-installed skin, automatically falling back to `"default"` if active.
+    pub async fn skin_delete(&self, skin_id: &str) -> Result<()> {
+        crate::skins::delete_skin(&self.store, skin_id).await
+    }
+
+    /// Reads a validated single asset from an installed skin package as Base64 + MIME.
+    pub async fn skin_read_asset(
+        &self,
+        skin_id: &str,
+        relative_path: &str,
+    ) -> Result<braid_protocol::SkinAssetData> {
+        crate::skins::read_skin_asset(&self.store, skin_id, relative_path).await
+    }
 }
 
 #[cfg(test)]
