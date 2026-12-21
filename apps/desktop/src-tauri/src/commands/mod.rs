@@ -20,6 +20,7 @@ mod search;
 mod settings;
 mod ssh;
 mod task;
+mod telemetry;
 mod terminal;
 mod usage;
 mod voice;
@@ -163,5 +164,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         workflow::workflow_create,
         workflow::workflow_advance,
         workflow::workflow_delete,
+        telemetry::agent_quality_report,
     ])
 }

@@ -278,6 +278,7 @@ export const tauriApi: BraidApi = {
   workflowCreate: (input) => invoke("workflow_create", { input }),
   workflowAdvance: (input) => invoke("workflow_advance", { input }),
   workflowDelete: (workflowId) => invoke("workflow_delete", { workflowId }),
+  agentQualityReport: (query) => invoke("agent_quality_report", { query }),
 };
 
 interface TauriDebugWindow extends Window {

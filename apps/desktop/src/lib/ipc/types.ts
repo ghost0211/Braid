@@ -2,6 +2,8 @@ import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
   AdvanceWorkflowStageInput,
+  AgentQualityQuery,
+  AgentQualityReport,
   AttachmentImageData,
   CompareVerificationReport,
   Comparison,
@@ -365,4 +367,5 @@ export interface BraidApi {
   workflowCreate(input: CreateWorkflowRunInput): Promise<WorkflowRun>;
   workflowAdvance(input: AdvanceWorkflowStageInput): Promise<WorkflowRun>;
   workflowDelete(workflowId: string): Promise<void>;
+  agentQualityReport(query: AgentQualityQuery): Promise<AgentQualityReport>;
 }

@@ -227,6 +227,12 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::WorkflowRun,
         braid_protocol::CreateWorkflowRunInput,
         braid_protocol::AdvanceWorkflowStageInput,
+        braid_protocol::TaskCategoryTag,
+        braid_protocol::AgentQualityQuery,
+        braid_protocol::AgentQualityMetric,
+        braid_protocol::AgentRecommendation,
+        braid_protocol::CategoryQualitySummary,
+        braid_protocol::AgentQualityReport,
     );
 
     let mut index = String::from(GENERATED_HEADER);

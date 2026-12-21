@@ -1891,6 +1891,14 @@ impl BraidCore {
     pub async fn workflow_delete(&self, workflow_id: &str) -> Result<()> {
         crate::workflow::delete_workflow(&self.store, workflow_id).await
     }
+
+    /// Computes a read-only local Agent quality report without triggering background polling.
+    pub async fn agent_quality_report(
+        &self,
+        query: braid_protocol::AgentQualityQuery,
+    ) -> Result<braid_protocol::AgentQualityReport> {
+        crate::telemetry::generate_agent_quality_report(&self.store, &self.registry, query).await
+    }
 }
 
 #[cfg(test)]

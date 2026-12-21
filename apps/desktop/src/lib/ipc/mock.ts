@@ -2,6 +2,11 @@ import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
   AdvanceWorkflowStageInput,
+  AgentQualityMetric,
+  AgentQualityQuery,
+  AgentQualityReport,
+  AgentRecommendation,
+  CategoryQualitySummary,
   CompareCandidateCheckStatus,
   CompareCandidateMetrics,
   CompareVerificationReport,
@@ -48,6 +53,7 @@ import type {
   SshHostConfig,
   StartIndependentReviewInput,
   Task,
+  TaskCategoryTag,
   TaskCliResumeInfo,
   TaskEvent,
   TaskEventEnvelope,
@@ -6623,6 +6629,15 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("not_found", `协作流水线 '${workflowId}' 不存在。`);
       }
     },
+    agentQualityReport: async (
+      query: AgentQualityQuery,
+    ): Promise<AgentQualityReport> =>
+      computeMockAgentQualityReport(
+        query,
+        [...usageCycles.values()],
+        [...usageSubscriptions.values()],
+        (provider) => isProviderEffectivelyEnabled(provider),
+      ),
   };
 
   function isMockTaskActive(task: Task | undefined): boolean {
@@ -8625,5 +8640,501 @@ function transcribeMockVoice(
     engine: normalized.engine,
     durationMs: 120,
     language: effectiveLang,
+  };
+}
+
+interface MockQualitySeedTask {
+  workspaceId: string;
+  provider: string;
+  category: Exclude<TaskCategoryTag, "all">;
+  daysAgo: number;
+  turns: number;
+  ttftMs: number;
+  durationMs: number;
+  failed: boolean;
+  corrections: number;
+  compareParticipated: boolean;
+  compareWon: boolean;
+  checkRan: boolean;
+  firstPassOk: boolean;
+  compacted: boolean;
+}
+
+const MOCK_QUALITY_CATEGORIES: readonly Exclude<TaskCategoryTag, "all">[] = [
+  "rust",
+  "frontend",
+  "backend",
+  "docs",
+  "general",
+];
+
+function createMockQualitySeedTasks(): MockQualitySeedTask[] {
+  const rows: MockQualitySeedTask[] = [];
+  // ws-braid: 12 Rust tasks for codex (11/12 first-pass check -> 92%, 4/5 compare wins -> 80%).
+  const codexRustDays = [1, 2, 3, 5, 6, 9, 11, 14, 17, 20, 23, 27];
+  codexRustDays.forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "codex",
+      category: "rust",
+      daysAgo,
+      turns: idx % 3 === 0 ? 2 : 1,
+      ttftMs: 1150 + (idx % 5) * 140,
+      durationMs: 14_000 + (idx % 4) * 2_800,
+      failed: idx === 9,
+      corrections: idx % 3 === 0 ? 1 : idx === 4 ? 2 : 0,
+      compareParticipated: idx < 5,
+      compareWon: idx < 4,
+      checkRan: true,
+      firstPassOk: idx !== 6,
+      compacted: idx === 10,
+    });
+  });
+
+  // ws-braid: 3 Rust tasks for agy (moderate performance compared to codex).
+  [2, 12, 22].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "agy",
+      category: "rust",
+      daysAgo,
+      turns: 2,
+      ttftMs: 1050 + idx * 120,
+      durationMs: 19_500 + idx * 2_500,
+      failed: idx === 1,
+      corrections: idx === 1 ? 2 : 1,
+      compareParticipated: idx < 2,
+      compareWon: false,
+      checkRan: true,
+      firstPassOk: idx === 0,
+      compacted: idx === 2,
+    });
+  });
+
+  // ws-braid: 6 Frontend tasks for agy (high-confidence leader for frontend).
+  [1, 3, 5, 6, 15, 24].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "agy",
+      category: "frontend",
+      daysAgo,
+      turns: idx % 2 === 0 ? 1 : 2,
+      ttftMs: 920 + (idx % 3) * 160,
+      durationMs: 12_500 + (idx % 3) * 2_100,
+      failed: false,
+      corrections: idx % 2 === 0 ? 0 : 1,
+      compareParticipated: idx < 4,
+      compareWon: idx < 3,
+      checkRan: true,
+      firstPassOk: idx !== 4,
+      compacted: false,
+    });
+  });
+
+  // ws-braid: 2 Rust tasks for claude (< 3 samples -> forced lowConfidence = true).
+  [4, 18].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "claude",
+      category: "rust",
+      daysAgo,
+      turns: 1,
+      ttftMs: 1650 + idx * 180,
+      durationMs: 21_000 + idx * 1_500,
+      failed: false,
+      corrections: 0,
+      compareParticipated: false,
+      compareWon: false,
+      checkRan: true,
+      firstPassOk: true,
+      compacted: false,
+    });
+  });
+
+  // ws-braid: 3 Docs tasks for opencode (inside 30d window).
+  [5, 16, 26].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "opencode",
+      category: "docs",
+      daysAgo,
+      turns: 1,
+      ttftMs: 1320 + idx * 90,
+      durationMs: 9_800 + idx * 900,
+      failed: false,
+      corrections: idx === 2 ? 1 : 0,
+      compareParticipated: false,
+      compareWon: false,
+      checkRan: false,
+      firstPassOk: false,
+      compacted: false,
+    });
+  });
+
+  // ws-erow-api: 6 Backend tasks for codex (matches defaultProvider: "codex"), 2 for agy (lowConfidence).
+  [2, 4, 8, 13, 19, 25].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-erow-api",
+      provider: "codex",
+      category: "backend",
+      daysAgo,
+      turns: idx % 3 === 0 ? 2 : 1,
+      ttftMs: 1280 + (idx % 3) * 140,
+      durationMs: 16_200 + (idx % 3) * 1_800,
+      failed: false,
+      corrections: idx === 3 ? 1 : 0,
+      compareParticipated: idx < 3,
+      compareWon: idx < 2,
+      checkRan: true,
+      firstPassOk: idx !== 5,
+      compacted: false,
+    });
+  });
+  [6, 21].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-erow-api",
+      provider: "agy",
+      category: "backend",
+      daysAgo,
+      turns: 2,
+      ttftMs: 1180 + idx * 100,
+      durationMs: 17_400,
+      failed: idx === 1,
+      corrections: 1,
+      compareParticipated: false,
+      compareWon: false,
+      checkRan: true,
+      firstPassOk: idx === 0,
+      compacted: false,
+    });
+  });
+
+  // Historical tasks (> 90 days ago) so "All Time" (days = 0) differs from 30d/90d windows.
+  [115, 130].forEach((daysAgo, idx) => {
+    rows.push({
+      workspaceId: "ws-braid",
+      provider: "codex",
+      category: "general",
+      daysAgo,
+      turns: 1,
+      ttftMs: 1480 + idx * 60,
+      durationMs: 13_000,
+      failed: false,
+      corrections: 0,
+      compareParticipated: false,
+      compareWon: false,
+      checkRan: false,
+      firstPassOk: false,
+      compacted: false,
+    });
+  });
+
+  return rows;
+}
+
+function mockMedian(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return Math.floor((sorted[mid - 1] + sorted[mid]) / 2);
+}
+
+function mockRound(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function computeMockQuotaHealth(
+  cycles: readonly MockUsageCycleRecord[],
+  subscriptions: readonly MockUsageSubscription[],
+  nowMs: number,
+): Map<string, boolean> {
+  const subsById = new Map(subscriptions.map((s) => [s.id, s]));
+  const maxUsed = new Map<string, number>();
+
+  for (const cycle of cycles) {
+    if (cycle.status !== "active" || cycle.periodEndMs <= nowMs) continue;
+    if (cycle.usedPercent === undefined || cycle.usedPercent === null) continue;
+    const targets = new Set<string>();
+    const sub = cycle.subscriptionId
+      ? subsById.get(cycle.subscriptionId)
+      : undefined;
+    if (sub && sub.providers.length > 0) {
+      for (const p of sub.providers) targets.add(mockCanonicalProvider(p));
+    } else {
+      const lower = cycle.providerLabel.toLowerCase();
+      if (lower.includes("codex") || lower.includes("chatgpt"))
+        targets.add("codex");
+      else if (lower.includes("antigravity") || lower === "agy")
+        targets.add("agy");
+      else if (lower.includes("claude")) targets.add("claude");
+      else if (lower.includes("opencode")) targets.add("opencode");
+      else if (lower === "pi" || lower.includes("pi agent")) targets.add("pi");
+    }
+    for (const prov of targets) {
+      const prev = maxUsed.get(prov);
+      if (prev === undefined || cycle.usedPercent > prev) {
+        maxUsed.set(prov, cycle.usedPercent);
+      }
+    }
+  }
+
+  const health = new Map<string, boolean>();
+  for (const [prov, pct] of maxUsed.entries()) {
+    health.set(prov, pct < 90);
+  }
+  return health;
+}
+
+function aggregateMockQualityMetrics(
+  rows: readonly MockQualitySeedTask[],
+): AgentQualityMetric[] {
+  const byProvider = new Map<string, MockQualitySeedTask[]>();
+  for (const row of rows) {
+    const list = byProvider.get(row.provider) ?? [];
+    list.push(row);
+    byProvider.set(row.provider, list);
+  }
+
+  const metrics: AgentQualityMetric[] = [];
+  for (const [provider, list] of byProvider.entries()) {
+    const sampleTasks = list.length;
+    const sampleTurns = list.reduce((sum, item) => sum + item.turns, 0);
+    const lowConfidence = sampleTasks < 3;
+    const failedCount = list.filter((item) => item.failed).length;
+    const totalCorrections = list.reduce(
+      (sum, item) => sum + item.corrections,
+      0,
+    );
+    const compareItems = list.filter((item) => item.compareParticipated);
+    const compareWins = compareItems.filter((item) => item.compareWon).length;
+    const checkItems = list.filter((item) => item.checkRan);
+    const firstPassHits = checkItems.filter((item) => item.firstPassOk).length;
+    const compactedCount = list.filter((item) => item.compacted).length;
+
+    metrics.push({
+      provider,
+      sampleTasks,
+      sampleTurns,
+      lowConfidence,
+      medianFirstResponseMs: mockMedian(list.map((item) => item.ttftMs)),
+      medianTurnDurationMs: mockMedian(list.map((item) => item.durationMs)),
+      taskFailureRate: mockRound(failedCount / sampleTasks, 4),
+      avgCorrectionTurns: mockRound(totalCorrections / sampleTasks, 2),
+      compareAdoptionRate:
+        compareItems.length > 0
+          ? mockRound(compareWins / compareItems.length, 4)
+          : null,
+      compareSampleCount: compareItems.length,
+      firstPassCheckRate:
+        checkItems.length > 0
+          ? mockRound(firstPassHits / checkItems.length, 4)
+          : null,
+      checkSampleCount: checkItems.length,
+      compactionRate: mockRound(compactedCount / sampleTasks, 4),
+    });
+  }
+
+  metrics.sort((a, b) => {
+    if (a.lowConfidence !== b.lowConfidence) return a.lowConfidence ? 1 : -1;
+    if (b.sampleTasks !== a.sampleTasks) return b.sampleTasks - a.sampleTasks;
+    if (a.taskFailureRate !== b.taskFailureRate)
+      return a.taskFailureRate - b.taskFailureRate;
+    return a.provider.localeCompare(b.provider);
+  });
+  return metrics;
+}
+
+function scoreMockQualityMetric(
+  metric: AgentQualityMetric,
+  quotaHealthy: boolean | null,
+): number {
+  let sum = (1 - metric.taskFailureRate) * 0.3;
+  let weight = 0.3;
+  if (
+    metric.firstPassCheckRate !== null &&
+    metric.firstPassCheckRate !== undefined &&
+    metric.checkSampleCount >= 2
+  ) {
+    sum += metric.firstPassCheckRate * 0.28;
+    weight += 0.28;
+  }
+  if (
+    metric.compareAdoptionRate !== null &&
+    metric.compareAdoptionRate !== undefined &&
+    metric.compareSampleCount >= 2
+  ) {
+    sum += metric.compareAdoptionRate * 0.17;
+    weight += 0.17;
+  }
+  sum += (1 / (1 + metric.avgCorrectionTurns / 2)) * 0.13;
+  weight += 0.13;
+  if (
+    metric.medianFirstResponseMs !== null &&
+    metric.medianFirstResponseMs !== undefined
+  ) {
+    sum += (1 / (1 + metric.medianFirstResponseMs / 8000)) * 0.07;
+    weight += 0.07;
+  }
+  sum += (1 - metric.compactionRate) * 0.05;
+  weight += 0.05;
+  const base = weight > 0 ? sum / weight : 0;
+  return quotaHealthy === false ? base * 0.85 : base;
+}
+
+function pickMockQualityRecommendation(
+  metrics: readonly AgentQualityMetric[],
+  category: TaskCategoryTag,
+  workspaceScoped: boolean,
+  quotaHealth: Map<string, boolean>,
+  isEnabled: (provider: string) => boolean,
+): AgentRecommendation | null {
+  let winner: AgentQualityMetric | null = null;
+  let bestScore = -1;
+  let winnerQuota: boolean | null = null;
+
+  for (const metric of metrics) {
+    if (metric.sampleTasks < 3 || metric.lowConfidence) continue;
+    if (!isEnabled(metric.provider)) continue;
+    const qh = quotaHealth.has(metric.provider)
+      ? (quotaHealth.get(metric.provider) ?? null)
+      : null;
+    const score = scoreMockQualityMetric(metric, qh);
+    if (
+      winner === null ||
+      score > bestScore + 1e-6 ||
+      (Math.abs(score - bestScore) <= 1e-6 &&
+        metric.sampleTasks > winner.sampleTasks)
+    ) {
+      winner = metric;
+      bestScore = score;
+      winnerQuota = qh;
+    }
+  }
+
+  if (!winner) return null;
+
+  let headlineMetric = "taskSuccessRate";
+  let headlineValue = `${Math.round((1 - winner.taskFailureRate) * 100)}%`;
+  if (
+    winner.firstPassCheckRate !== null &&
+    winner.firstPassCheckRate !== undefined &&
+    winner.checkSampleCount >= 3
+  ) {
+    headlineMetric = "firstPassCheckRate";
+    headlineValue = `${Math.round(winner.firstPassCheckRate * 100)}%`;
+  } else if (
+    winner.compareAdoptionRate !== null &&
+    winner.compareAdoptionRate !== undefined &&
+    winner.compareSampleCount >= 3
+  ) {
+    headlineMetric = "compareAdoptionRate";
+    headlineValue = `${Math.round(winner.compareAdoptionRate * 100)}%`;
+  }
+
+  return {
+    provider: winner.provider,
+    category,
+    workspaceScoped,
+    sampleTasks: winner.sampleTasks,
+    lowConfidence: false,
+    headlineMetric,
+    headlineValue,
+    reason: `${winner.provider} reached ${headlineValue} (${headlineMetric}) across ${winner.sampleTasks} tasks`,
+    quotaHealthy: winnerQuota,
+  };
+}
+
+function computeMockAgentQualityReport(
+  query: AgentQualityQuery,
+  cycles: readonly MockUsageCycleRecord[],
+  subscriptions: readonly MockUsageSubscription[],
+  isEnabled: (provider: string) => boolean,
+): AgentQualityReport {
+  const nowMs = Date.now();
+  const windowDays = query.days ?? 30;
+  const workspaceId = query.workspaceId?.trim() || null;
+  const category: TaskCategoryTag = query.category ?? "all";
+
+  const scoped = createMockQualitySeedTasks().filter((item) => {
+    if (workspaceId && item.workspaceId !== workspaceId) return false;
+    if (windowDays > 0 && item.daysAgo > windowDays) return false;
+    return true;
+  });
+
+  const quotaHealth = computeMockQuotaHealth(cycles, subscriptions, nowMs);
+
+  const categoryBreakdown: CategoryQualitySummary[] = [];
+  for (const cat of MOCK_QUALITY_CATEGORIES) {
+    const catRows = scoped.filter((item) => item.category === cat);
+    if (catRows.length === 0) continue;
+    const catMetrics = aggregateMockQualityMetrics(catRows);
+    const top = pickMockQualityRecommendation(
+      catMetrics,
+      cat,
+      Boolean(workspaceId),
+      quotaHealth,
+      isEnabled,
+    );
+    categoryBreakdown.push({
+      category: cat,
+      totalTasks: catRows.length,
+      metrics: catMetrics,
+      topProvider: top?.provider ?? null,
+    });
+  }
+  categoryBreakdown.sort((a, b) => b.totalTasks - a.totalTasks);
+
+  const activeRows =
+    category === "all"
+      ? scoped
+      : scoped.filter((item) => item.category === category);
+  const metrics = aggregateMockQualityMetrics(activeRows);
+
+  let recommendation: AgentRecommendation | null;
+  if (category !== "all") {
+    recommendation = pickMockQualityRecommendation(
+      metrics,
+      category,
+      Boolean(workspaceId),
+      quotaHealth,
+      isEnabled,
+    );
+  } else {
+    const dominant = categoryBreakdown.find(
+      (entry) =>
+        entry.category !== "general" &&
+        activeRows.length > 0 &&
+        entry.totalTasks * 100 >= activeRows.length * 60,
+    );
+    recommendation =
+      (dominant
+        ? pickMockQualityRecommendation(
+            dominant.metrics,
+            dominant.category,
+            Boolean(workspaceId),
+            quotaHealth,
+            isEnabled,
+          )
+        : null) ??
+      pickMockQualityRecommendation(
+        metrics,
+        "all",
+        Boolean(workspaceId),
+        quotaHealth,
+        isEnabled,
+      );
+  }
+
+  return {
+    generatedAt: nowMs,
+    windowDays,
+    workspaceId,
+    category,
+    totalTasks: activeRows.length,
+    metrics,
+    categoryBreakdown,
+    recommendation,
   };
 }

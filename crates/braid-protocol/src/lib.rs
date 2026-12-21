@@ -8,6 +8,7 @@ mod events;
 mod ipc;
 mod project_hooks;
 mod review;
+mod telemetry;
 mod voice;
 mod workflow;
 
@@ -19,5 +20,6 @@ pub use events::*;
 pub use ipc::*;
 pub use project_hooks::*;
 pub use review::*;
+pub use telemetry::*;
 pub use voice::*;
 pub use workflow::*;
