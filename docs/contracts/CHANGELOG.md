@@ -404,7 +404,7 @@
 - 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
 - 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。
 
-## v1.36 · 2026-12-22 · WP-109 SSH 远程 Claude Code 一等支持（兼容追加）
+## v1.36 · 2026-12-21 · WP-109 SSH 远程 Claude Code 一等支持（兼容追加）
 
 依据 `02-architecture.md` 第 10 节流程，为 SSH 远程主机补齐内置 Claude Code Agent（`ssh:<host_id>:claude`）远端命令配置与连通性探测字段，零 SQLite 迁移、零新增依赖，不修改或删除任何既有类型、字段或命令语义。
 
