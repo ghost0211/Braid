@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、**`v0.6.0-W1`（WP-105 ~ WP-108，契约 `v1.35`）**、**`v0.6.0-W2`（WP-109 ~ WP-112，契约 `v1.37`）** 以及 **`v0.6.0-W3`（WP-113 ~ WP-116，契约 `v1.40`）** 全部合入并通过全量 `pnpm check`（70 前端测试文件 585 用例 + Rust 全 workspace 与 CI 空环境回归）。零破坏性变更、零新增 SQLite 迁移。下一步可推进 `v0.6.0-W4`（WP-117 ~ WP-120）或按需筹备 `v0.6.0` 发布。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、**`v0.6.0-W1`（WP-105 ~ WP-108，契约 `v1.35`）**、**`v0.6.0-W2`（WP-109 ~ WP-112，契约 `v1.37`）** 以及 **`v0.6.0-W3`（WP-113 ~ WP-116，契约 `v1.40`）** 全部合入并通过全量 `pnpm check`（70 前端测试文件 585 用例 + Rust 全 workspace 与 CI 空环境回归）。目前正在 Ubuntu 四路独立 worktree 推进 `v0.6.0-W4` 第四轮（WP-117 ~ WP-120，契约预留 `v1.41` / `v1.42` / `v1.43`）。零破坏性变更、零新增 SQLite 迁移。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -119,6 +119,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-114 | 一键切换回原生 CLI 接续与安全互斥保护 | v0.6.0-W3 | 已合并 | wp/114-native-cli-resume | 兼容追加契约 `v1.39`（零迁移，独立 `cli_resume.rs`）：全内置 Agent 本地/SSH 恢复命令与防注入转义、接续前释放 Braid 活跃句柄互斥保护、内置/系统终端一键继续与同步回 Braid |
 | WP-115 | 全局待办与通知中心升级 | v0.6.0-W3 | 已合并 | wp/115-action-inbox | 零契约变更、纯前端：五类待办聚合（审批/问卷/失败/停滞/完成未读）、Snooze 稍后提醒、单任务/工作区静音、已读/消解管理与 `Alt+Shift+N` 跳下一个待办 |
 | WP-116 | Agent 能力可视化（Skills / MCP / `/` 分组） | v0.6.0-W3 | 已合并 | wp/116-skills-mcp-panel | 兼容追加契约 `v1.40`（零迁移，独立 `capabilities.rs`）：Codex `skills/list`+`mcpServerStatus/list`、Claude `system:init` 零额外进程采集、Info 面板能力区块与 `/` 补全分组收藏 |
+| WP-117 | 多 Agent 对比自动验收、盲评与失败返工 | v0.6.0-W4 | 进行中 | wp/117-compare-verify | 兼容追加契约 `v1.41`（零迁移，独立 `compare_verify.rs`）：复用 `braid.json` `check` 脚本统一验收、指标对比排序矩阵、盲评模式、失败候选一键返工与独立审阅 |
+| WP-118 | 跨 Agent 协作模板（Workflow Templates） | v0.6.0-W4 | 进行中 | wp/118-collab-workflows | 兼容追加契约 `v1.42`（零迁移，独立 `workflow.rs`）：4 套固定协作模板（实现→审阅→修复 / 规划→实现→测试 / 双分析→汇总 / 开发→持续审阅）、人工可控推进与独立协作视图 |
+| WP-119 | 浏览器预览元素选择与上下文回传 | v0.6.0-W4 | 进行中 | wp/119-preview-inspector | 零契约变更、纯前端：本地开发页同源直连 + `braid:preview-inspector/v1` 跨源桥接双通道选元素、敏感信息脱敏与一键注入当前会话草稿 |
+| WP-120 | Agent 使用质量统计与基于实绩的任务推荐 | v0.6.0-W4 | 进行中 | wp/120-quality-telemetry | 兼容追加契约 `v1.43`（零迁移，独立 `telemetry.rs`）：SQLite 只读 7 项本地质量指标（首响/耗时/失败/纠偏/采纳/首测通过/压缩）、低样本量诚实标识与新建任务克制推荐条 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）

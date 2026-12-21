@@ -41,7 +41,8 @@
 | v0.5.0-W2 | 3（并行） | WP-102、WP-103、WP-104 | 已全部合入 `main` 并通过全量 `pnpm check`（58 文件 450 前端用例 + 575 Rust 用例；契约 `v1.30` / `v1.31`） |
 | v0.6.0-W1 | 4（并行） | WP-105、WP-106、WP-107、WP-108 | 已全部合入本地 `main` 并通过全量 `pnpm check`（61 文件 511 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.34` / `v1.35`） |
 | v0.6.0-W2 | 4（并行） | WP-109、WP-110、WP-111、WP-112 | 已全部合入本地 `main` 并通过全量 `pnpm check`（65 文件 544 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.36` / `v1.37`） |
-| v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 进行中（Ubuntu 独立 worktree：`Braid-wp113` ~ `Braid-wp116`，四路业务源码零交集；契约预留 `v1.38` / `v1.39` / `v1.40`） |
+| v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 已全部合入本地 `main` 并通过全量 `pnpm check`（70 文件 585 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.38` / `v1.39` / `v1.40`） |
+| v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 进行中（Ubuntu 独立 worktree：`Braid-wp117` ~ `Braid-wp120`，四路业务源码零交集；契约预留 `v1.41` / `v1.42` / `v1.43`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -152,6 +153,10 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-114 | `/home/chentao/projects/Braid-wp114` | `wp/114-native-cli-resume` |
 | WP-115 | `/home/chentao/projects/Braid-wp115` | `wp/115-action-inbox` |
 | WP-116 | `/home/chentao/projects/Braid-wp116` | `wp/116-skills-mcp-panel` |
+| WP-117 | `/home/chentao/projects/Braid-wp117` | `wp/117-compare-verify` |
+| WP-118 | `/home/chentao/projects/Braid-wp118` | `wp/118-collab-workflows` |
+| WP-119 | `/home/chentao/projects/Braid-wp119` | `wp/119-preview-inspector` |
+| WP-120 | `/home/chentao/projects/Braid-wp120` | `wp/120-quality-telemetry` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2666,4 +2671,95 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.40；CSS 严守 styles/tokens.css 变量。
 - 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
 - 完成后补全 Codex/Claude 离线协议测试、agent-inventory.test.tsx 与 suggestions.test.ts，运行完整 pnpm check 全绿，编写 docs/handoff/WP-116.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+---
+
+## 35. `v0.6.0-W4` 第四轮提示词（4 路独立 worktree 并行，零业务文件冲突）
+
+四个会话互不依赖，可直接分别在对应 worktree 中打开新会话粘贴发送：
+
+### WP-117 多 Agent 对比自动验收、盲评与失败返工（工作区 `/home/chentao/projects/Braid-wp117`）
+
+```text
+你负责 Braid 项目的工作包 WP-117（1. 契约兼容追加 v1.41 新增独立协议模块 compare_verify.rs 与 compare_verification_summary / compare_run_verification 命令，安全复用 braid.json 的 scripts.check 对对比候选统一验收并解析测试/Lint/日志尾与耗时/改动/Token 汇总；2. 在 features/compare 新增可排序验收对比矩阵与盲评模式，隐藏候选 Agent/Model 名称直至揭晓或采纳；3. 支持一键仅向失败候选发送修复要求，以及调用既有 taskStartIndependentReview 发起独立审阅）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp117），分支 wp/117-compare-verify，已基于最新 main（v1.40）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-117-compare-verify.md。
+2. 查看关键源码：
+   - Rust：crates/braid-core/src/{compare.rs, project_config.rs, review.rs, core.rs}、apps/desktop/src-tauri/src/commands/{compare.rs, review.rs, mod.rs}
+   - 前端：apps/desktop/src/features/compare/{CompareView.tsx, CompareColumn.tsx, AdoptWinnerDialog.tsx, compare.css, compare.test.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/compare_verify.rs，Rust 逻辑放独立 crates/braid-core/src/compare_verify.rs 与 commands/compare_verify.rs；严禁触碰 ipc.rs/events.rs/braid-store/AppShell.tsx/features/{composer,preview,usage,workflows}/docs/STATUS.md 及依赖文件。
+- 安全红线：严禁执行任意未受控 shell 命令，必须严格复用 project_config 对 braid.json 的校验与单命令文法；无 scripts.check / SSH / 运行中候选诚实标 unsupported/skipped；盲评期间不得在列头或矩阵泄露 Agent/Model 身份。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.41；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-117.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-118 跨 Agent 协作模板（工作区 `/home/chentao/projects/Braid-wp118`）
+
+```text
+你负责 Braid 项目的工作包 WP-118（1. 契约兼容追加 v1.42 新增独立协议模块 workflow.rs 与 workflow_list / workflow_create / workflow_advance / workflow_delete 命令，零 SQLite 迁移持久化在 settings 表独立 key "collab_workflows"，支持 4 套固定协作模板：实现→审阅→修复、规划→实现→测试、双 Agent 独立分析→第三 Agent 汇总、开发→持续审阅；2. 推进阶段时自动汇总上游任务结论与 Diff 上下文创建/驱动下游任务，上游运行中返 CONFLICT 保持人工可控；3. 新增独立 features/workflows 视图并在 AppShell 左侧导轨挂接入口）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp118），分支 wp/118-collab-workflows，已基于最新 main（v1.40）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-118-collab-workflows.md。
+2. 查看关键源码：
+   - Rust：crates/braid-core/src/{handoff.rs, review.rs, session.rs（只读参考 create_task/prompt）, core.rs}、apps/desktop/src-tauri/src/commands/mod.rs
+   - 前端：apps/desktop/src/app/AppShell.tsx、apps/desktop/src/stores/ui.ts、apps/desktop/src/components/ui/SecondarySidebar.tsx、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/workflow.rs，Rust 编排放独立 crates/braid-core/src/workflow.rs 与 commands/workflow.rs；前端放独立 features/workflows/** 与 stores/workflows.ts，仅最小化更新 stores/ui.ts 与 app/AppShell.tsx；严禁修改 ipc.rs/events.rs/braid-store/features/{compare,composer,preview,usage,changes,handoff,conversation}/docs/STATUS.md 及依赖文件。
+- 流程安全红线：推进下一阶段与复审必须由用户显式触发，严禁后台无人值守无限循环；删除编排记录不得误删关联任务。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.42；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-118.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-119 浏览器预览元素选择与上下文回传（工作区 `/home/chentao/projects/Braid-wp119`）
+
+```text
+你负责 Braid 项目的工作包 WP-119（纯前端：为右侧内置浏览器预览 PreviewPanel 新增「选择元素」能力，支持本地开发页同源直连拾取与 braid:preview-inspector/v1 跨源 postMessage 桥接双通道，采集稳定 CSS 选择器、精简脱敏 HTML、计算样式、页面坐标与可选预览图，并在选中确认卡中支持填写修改要求后通过既有 useDraftsStore 一键添加到当前会话输入框草稿）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp119），分支 wp/119-preview-inspector，已基于最新 main（v1.40），零契约变更、零 Rust 改动、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-119-preview-inspector.md。
+2. 查看关键源码：
+   - apps/desktop/src/features/preview/{PreviewPanel.tsx, url.ts, preview.css, preview.test.tsx, index.ts}
+   - apps/desktop/src/stores/drafts.ts（只读了解草稿更新接口）与 apps/desktop/src/features/composer/prompt.ts（只读了解 PromptDraft 结构）
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：只修改/新增 apps/desktop/src/features/preview/**、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 preview.picker.* 分区）与 docs/handoff/WP-119.md。
+- 严禁修改任何 Rust/协议/IPC/store/composer/AppShell 文件及 docs/STATUS.md。
+- 安全与诚实红线：仅本地开发 URL（isLocal === true）允许启用元素选择，外网页面禁用并提示；严格脱敏 password 与敏感 data-* 属性；跨源页面诚实展示桥接状态并提供一键复制轻量注入脚本；回传仅写入当前任务草稿，严禁自动触发发送。
+- CSS 严守 styles/tokens.css 变量，双语与无障碍门禁（tokens.test.ts、i18n.test.ts、a11y.test.tsx）全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 element-picker.test.ts 与 preview.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-119.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-120 Agent 使用质量统计与基于实绩的任务推荐（工作区 `/home/chentao/projects/Braid-wp120`）
+
+```text
+你负责 Braid 项目的工作包 WP-120（1. 契约兼容追加 v1.43 新增独立协议模块 telemetry.rs 与只读命令 agent_quality_report，零 SQLite 迁移在 braid-store/analytics.rs 只读扫描 tasks/turns/events/comparisons，于 braid-core/telemetry.rs 计算各 Agent 的首响中位数、耗时、失败率、平均纠偏次数、对比采纳率、首次测试通过率与压缩频率 7 项指标并按任务类型归类；2. 样本量 < 3 强制标记 lowConfidence，严禁后台静默轮询；3. 在用量统计页底部新增 Agent 质量统计面板，并在新建任务页 NewTaskView 对高置信度项目推荐展示克制提示条支持一键选用）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp120），分支 wp/120-quality-telemetry，已基于最新 main（v1.40）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-120-quality-telemetry.md。
+2. 查看关键源码：
+   - Rust：crates/braid-store/src/analytics.rs、crates/braid-core/src/{usage_analytics.rs, core.rs}、apps/desktop/src-tauri/src/commands/{usage.rs, mod.rs}
+   - 前端：apps/desktop/src/features/usage/{UsageDashboardView.tsx, usage-dashboard.css, UsageDashboardView.test.tsx}、apps/desktop/src/features/composer/{NewTaskView.tsx, composer.test.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/telemetry.rs，Rust 统计放独立 crates/braid-core/src/telemetry.rs 与 commands/telemetry.rs，Store 仅在 analytics.rs 追加只读查询（零 SQLite 迁移，不改 db.rs）；前端仅改 features/usage/** 与 features/composer/{AgentRecommendationBanner.tsx, NewTaskView.tsx}；严禁触碰 ipc.rs/events.rs/AppShell.tsx/features/{compare,preview,workflows}/docs/STATUS.md 及依赖文件。
+- 统计诚实与安全红线：始终展示样本量，样本 < 3 强制标 lowConfidence 且新建任务页静默不误导；额度健康度只读本地缓存记录，严禁触发静默 CLI/网络轮询；不读取凭据文件。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.43；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-120.md，向我汇报分支名、验收摘要与遗留问题。
 ```
