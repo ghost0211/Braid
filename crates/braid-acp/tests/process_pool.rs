@@ -473,20 +473,31 @@ async fn idle_process_exits_after_last_session_closes_and_reclaims_process_tree(
     let root_pid = extract_pid_from_messages(&msgs);
 
     // Extract grandchild PID from the cached process log (`initialize` response `_meta.grandchildPid`).
-    let proc_files: Vec<_> = fs::read_dir(dir.path().join("proc-idle"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    let proc_text = fs::read_to_string(&proc_files[0]).unwrap();
-    let grandchild_pid: u32 = proc_text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find_map(|v| {
-            v.pointer("/msg/result/_meta/grandchildPid")
-                .and_then(Value::as_u64)
-        })
-        .expect("grandchildPid recorded in initialize response")
-        as u32;
+    // `RawLogRouter` writes asynchronously on a blocking worker, so poll briefly until the
+    // directory and flushed `initialize` response appear on disk.
+    let proc_dir = dir.path().join("proc-idle");
+    let grandchild_pid: u32 = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(entries) = fs::read_dir(&proc_dir) {
+                for entry in entries.flatten() {
+                    if let Ok(proc_text) = fs::read_to_string(entry.path())
+                        && let Some(pid) = proc_text
+                            .lines()
+                            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                            .find_map(|v| {
+                                v.pointer("/msg/result/_meta/grandchildPid")
+                                    .and_then(Value::as_u64)
+                            })
+                    {
+                        return pid as u32;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("grandchildPid recorded in initialize response");
 
     // On Windows, capture the entire process tree (root, grandchild sleeper, conhost) before
     // idle reclaim so we can assert every single PID in the tree is gone afterward.
