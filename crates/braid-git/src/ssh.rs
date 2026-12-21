@@ -471,7 +471,7 @@ exec head -c "$limit" "$file"
             .next()
             .filter(|s| s.starts_with('/'))
             .map(str::to_owned);
-        let (git, agy, codex, opencode, pi) = tokio::join!(
+        let (git, agy, codex, claude, opencode, pi) = tokio::join!(
             self.agent_output("git", &["--version"]),
             self.agent_output(
                 self.host.agy_command.as_deref().unwrap_or("agy"),
@@ -479,6 +479,10 @@ exec head -c "$limit" "$file"
             ),
             self.agent_output(
                 self.host.codex_command.as_deref().unwrap_or("codex"),
+                &["--version"]
+            ),
+            self.agent_output(
+                self.host.claude_command.as_deref().unwrap_or("claude"),
                 &["--version"]
             ),
             self.agent_output(
@@ -512,6 +516,7 @@ exec head -c "$limit" "$file"
             opencode_version: version(opencode),
             pi_version: version(pi),
             error: None,
+            claude_version: version(claude),
         }
     }
 }
@@ -564,6 +569,7 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
                 &host.default_remote_root,
                 &host.agy_command,
                 &host.codex_command,
+                &host.claude_command,
                 &host.opencode_command,
                 &host.pi_command,
             ]
@@ -614,6 +620,7 @@ fn validate(host: &SshHostConfig) -> Result<(), SshError> {
         || [
             &host.agy_command,
             &host.codex_command,
+            &host.claude_command,
             &host.opencode_command,
             &host.pi_command,
         ]
@@ -732,6 +739,7 @@ mod tests {
             opencode_command: None,
             pi_command: None,
             enabled: true,
+            claude_command: None,
         }
     }
 
@@ -819,6 +827,46 @@ mod tests {
             assert!(
                 matches!(err, SshError::Invalid(_)),
                 "expected Invalid for opencode_command {invalid:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_accepts_safe_claude_command_and_rejects_unsafe_inputs() {
+        for valid in [
+            None,
+            Some("claude"),
+            Some("claude-beta_2.1"),
+            Some("/home/alice/.local/bin/claude"),
+            Some("/home/alice/.npm-global/bin/claude"),
+            Some("/opt/my tools/claude"),
+        ] {
+            let mut host = sample_host();
+            host.claude_command = valid.map(str::to_owned);
+            assert!(
+                validate(&host).is_ok(),
+                "expected valid claude_command {valid:?}"
+            );
+        }
+
+        for invalid in [
+            "",
+            "   ",
+            "-v",
+            "--version",
+            "claude;rm -rf /",
+            "claude $(whoami)",
+            "relative/bin/claude",
+            "/home/alice/../bin/claude",
+            "claude\nwhoami",
+            "-----BEGIN PRIVATE KEY-----",
+        ] {
+            let mut host = sample_host();
+            host.claude_command = Some(invalid.to_owned());
+            let err = validate(&host).unwrap_err();
+            assert!(
+                matches!(err, SshError::Invalid(_)),
+                "expected Invalid for claude_command {invalid:?}, got {err:?}"
             );
         }
     }

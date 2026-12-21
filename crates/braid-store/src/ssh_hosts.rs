@@ -57,3 +57,69 @@ impl SshHosts<'_> {
             .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn ssh_host_claude_command_roundtrips_and_loads_legacy_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+
+        // Insert a legacy JSON row missing `claudeCommand`, `opencodeCommand`, and `piCommand`.
+        let legacy_json = json!({
+            "id": "legacy-host",
+            "name": "Legacy Box",
+            "host": "legacy.example",
+            "port": 22,
+            "user": "dev",
+            "identityFile": null,
+            "extraSshArgs": [],
+            "defaultRemoteRoot": "/home/dev/work",
+            "agyCommand": null,
+            "codexCommand": null,
+            "enabled": true
+        })
+        .to_string();
+        store
+            .db
+            .run(move |db| {
+                db.execute(
+                    "INSERT INTO ssh_hosts (id, config_json) VALUES (?1, ?2)",
+                    params!["legacy-host", legacy_json],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let loaded_legacy = store
+            .ssh_hosts()
+            .get("legacy-host")
+            .await
+            .unwrap()
+            .expect("legacy row");
+        assert_eq!(loaded_legacy.claude_command, None);
+
+        let updated = SshHostConfig {
+            claude_command: Some("/home/dev/.local/bin/claude".into()),
+            ..loaded_legacy
+        };
+        store.ssh_hosts().save(&updated).await.unwrap();
+
+        let reloaded = store
+            .ssh_hosts()
+            .get("legacy-host")
+            .await
+            .unwrap()
+            .expect("updated row");
+        assert_eq!(reloaded, updated);
+        assert_eq!(
+            reloaded.claude_command.as_deref(),
+            Some("/home/dev/.local/bin/claude")
+        );
+    }
+}

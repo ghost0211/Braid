@@ -586,6 +586,9 @@ pub struct SshHostConfig {
     pub pi_command: Option<String>,
     #[serde(default = "ssh_host_enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub claude_command: Option<String>,
 }
 
 fn ssh_host_enabled() -> bool {
@@ -609,6 +612,9 @@ pub struct SshTestResult {
     #[ts(optional = nullable)]
     pub pi_version: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub claude_version: Option<String>,
 }
 
 /// An entry in a remote directory.
@@ -1898,6 +1904,67 @@ mod usage_cycle_tests {
         assert_eq!(
             serde_json::from_value::<UsageCycleObservedQuota>(snap_wire).unwrap(),
             snap
+        );
+    }
+
+    #[test]
+    fn v136_ssh_claude_fields_default_cleanly_and_roundtrip() {
+        let legacy_host_json = json!({
+            "id": "ubuntu-dev",
+            "name": "Ubuntu Dev",
+            "host": "ubuntu.example",
+            "port": 22,
+            "user": "dev",
+            "identityFile": null,
+            "extraSshArgs": [],
+            "defaultRemoteRoot": "/home/dev/projects",
+            "agyCommand": null,
+            "codexCommand": null,
+            "enabled": true
+        });
+        let legacy_host: SshHostConfig = serde_json::from_value(legacy_host_json.clone()).unwrap();
+        assert_eq!(legacy_host.claude_command, None);
+        let serialized_legacy = serde_json::to_value(&legacy_host).unwrap();
+        assert!(serialized_legacy.get("claudeCommand").is_none());
+
+        let with_claude = SshHostConfig {
+            claude_command: Some("/home/dev/.local/bin/claude".into()),
+            ..legacy_host
+        };
+        let wire_host = serde_json::to_value(&with_claude).unwrap();
+        assert_eq!(wire_host["claudeCommand"], "/home/dev/.local/bin/claude");
+        assert_eq!(
+            serde_json::from_value::<SshHostConfig>(wire_host).unwrap(),
+            with_claude
+        );
+
+        let legacy_result_json = json!({
+            "reachable": true,
+            "os": "Linux",
+            "remoteHome": "/home/dev",
+            "gitVersion": "git version 2.43.0",
+            "agyVersion": null,
+            "codexVersion": null,
+            "error": null
+        });
+        let legacy_result: SshTestResult = serde_json::from_value(legacy_result_json).unwrap();
+        assert_eq!(legacy_result.claude_version, None);
+        assert!(
+            serde_json::to_value(&legacy_result)
+                .unwrap()
+                .get("claudeVersion")
+                .is_none()
+        );
+
+        let with_claude_ver = SshTestResult {
+            claude_version: Some("2.1.341 (Claude Code)".into()),
+            ..legacy_result
+        };
+        let wire_result = serde_json::to_value(&with_claude_ver).unwrap();
+        assert_eq!(wire_result["claudeVersion"], "2.1.341 (Claude Code)");
+        assert_eq!(
+            serde_json::from_value::<SshTestResult>(wire_result).unwrap(),
+            with_claude_ver
         );
     }
 }

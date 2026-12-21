@@ -350,6 +350,7 @@ fn run_tests(current_exe: &Path) {
             opencode_command: Some(posix_path(&fake_oc)),
             pi_command: None,
             enabled: true,
+            claude_command: None,
         };
 
         let ssh = Ssh::with_executable(host.clone(), fake_ssh.clone()).unwrap();

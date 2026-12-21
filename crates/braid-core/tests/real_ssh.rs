@@ -21,6 +21,7 @@ async fn real_ssh_read_only_smoke() {
         codex_command: None,
         opencode_command: None,
         pi_command: None,
+        claude_command: None,
     })
     .unwrap();
     let result = ssh.test().await;

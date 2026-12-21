@@ -403,3 +403,13 @@
 - 动机：基于 MiniMax 已完成的上下文单独询问，不向运行中的主任务注入新指令。
 - 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
 - 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。
+
+## v1.36 · 2026-12-22 · WP-109 SSH 远程 Claude Code 一等支持（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，为 SSH 远程主机补齐内置 Claude Code Agent（`ssh:<host_id>:claude`）远端命令配置与连通性探测字段，零 SQLite 迁移、零新增依赖，不修改或删除任何既有类型、字段或命令语义。
+
+- **动机**：在 SSH 远程开发机上将 Claude Code 提升为一等内置远端 Agent，支持测试连接自动探测 `claude --version`、在编辑主机中指定远端 `claude` 命令路径并在设置页展示独立远程 Claude Code 卡片与远端登录引导。
+- **追加字段（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `SshHostConfig` 末尾追加可选可空字段 `claudeCommand?: string | null`（Rust `claude_command: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量 JSON 缺失时反序列化为 `None`）。
+  - `SshTestResult` 末尾追加可选可空字段 `claudeVersion?: string | null`（Rust `claude_version: Option<String>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
+- **影响的工作包**：WP-109、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`、`braid-git`、`braid-core`、`braid-provider-claude`、桌面端 `state.rs` 及前端设置/Mock/UI。均为向后兼容追加。

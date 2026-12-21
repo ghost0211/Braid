@@ -87,6 +87,7 @@ pub(crate) struct AppState {
 enum RemoteProviderKind {
     Agy,
     Codex,
+    Claude,
     OpenCode,
     Pi,
 }
@@ -100,6 +101,7 @@ fn parse_remote_provider_id(provider_id: &str) -> Option<(&str, RemoteProviderKi
     let kind = match kind {
         "agy" => RemoteProviderKind::Agy,
         "codex" => RemoteProviderKind::Codex,
+        "claude" => RemoteProviderKind::Claude,
         "opencode" => RemoteProviderKind::OpenCode,
         "pi" => RemoteProviderKind::Pi,
         _ => return None,
@@ -134,6 +136,7 @@ fn remote_ssh_for_agent(
         match kind {
             RemoteProviderKind::Agy => effective_host.agy_command = Some(custom_cmd.clone()),
             RemoteProviderKind::Codex => effective_host.codex_command = Some(custom_cmd.clone()),
+            RemoteProviderKind::Claude => effective_host.claude_command = Some(custom_cmd.clone()),
             RemoteProviderKind::OpenCode => {
                 effective_host.opencode_command = Some(custom_cmd.clone())
             }
@@ -147,6 +150,7 @@ struct RemoteProviders {
     host: SshHostConfig,
     agy: Arc<AgyProvider>,
     codex: Arc<CodexProvider>,
+    claude: Arc<ClaudeProvider>,
     opencode: Arc<OpenCodeProvider>,
     pi: Arc<PiProvider>,
 }
@@ -157,6 +161,7 @@ impl RemoteProviders {
         host: &SshHostConfig,
         agy_config: &ProviderConfig,
         codex_config: &ProviderConfig,
+        claude_config: &ProviderConfig,
         opencode_config: &ProviderConfig,
         pi_config: &ProviderConfig,
     ) -> Result<Self> {
@@ -176,6 +181,15 @@ impl RemoteProviders {
                     host_id = %host.id,
                     %error,
                     "Stored remote codex executable override is invalid; falling back to SSH host command"
+                );
+                base_ssh.clone()
+            });
+        let claude_ssh = remote_ssh_for_agent(host, RemoteProviderKind::Claude, claude_config)
+            .unwrap_or_else(|error| {
+                warn!(
+                    host_id = %host.id,
+                    %error,
+                    "Stored remote claude executable override is invalid; falling back to SSH host command"
                 );
                 base_ssh.clone()
             });
@@ -219,6 +233,10 @@ impl RemoteProviders {
                 ..CodexPoolConfig::default()
             },
         ));
+        let claude = Arc::new(claude_provider_with_config(to_remote_claude_settings(
+            claude_config,
+            claude_ssh,
+        )));
         let (opencode_cfg, opencode_mode) =
             to_remote_opencode_settings(opencode_config, opencode_ssh);
         let opencode = Arc::new(opencode_provider_with_config(
@@ -233,12 +251,14 @@ impl RemoteProviders {
         )));
         core.register_provider(Arc::clone(&agy) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&codex) as Arc<dyn Provider>);
+        core.register_provider(Arc::clone(&claude) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&opencode) as Arc<dyn Provider>);
         core.register_provider(Arc::clone(&pi) as Arc<dyn Provider>);
         let providers = Self {
             host: host.clone(),
             agy,
             codex,
+            claude,
             opencode,
             pi,
         };
@@ -246,6 +266,7 @@ impl RemoteProviders {
             core,
             agy_config.enabled,
             codex_config.enabled,
+            claude_config.enabled,
             opencode_config.enabled,
             pi_config.enabled,
         );
@@ -257,11 +278,13 @@ impl RemoteProviders {
         core: &BraidCore,
         agy_enabled: bool,
         codex_enabled: bool,
+        claude_enabled: bool,
         opencode_enabled: bool,
         pi_enabled: bool,
     ) {
         core.set_provider_enabled(&self.agy.id(), self.host.enabled && agy_enabled);
         core.set_provider_enabled(&self.codex.id(), self.host.enabled && codex_enabled);
+        core.set_provider_enabled(&self.claude.id(), self.host.enabled && claude_enabled);
         core.set_provider_enabled(&self.opencode.id(), self.host.enabled && opencode_enabled);
         core.set_provider_enabled(&self.pi.id(), self.host.enabled && pi_enabled);
     }
@@ -270,6 +293,7 @@ impl RemoteProviders {
         tokio::join!(
             self.agy.shutdown_pool(),
             self.codex.shutdown_pool(),
+            self.claude.shutdown_all(),
             self.opencode.shutdown_pool(),
             self.pi.shutdown_all()
         );
@@ -387,6 +411,7 @@ impl AppState {
             let id = host.id.clone();
             let agy_cfg = load_provider_config(&store, &format!("ssh:{id}:agy")).await?;
             let codex_cfg = load_provider_config(&store, &format!("ssh:{id}:codex")).await?;
+            let claude_cfg = load_provider_config(&store, &format!("ssh:{id}:claude")).await?;
             let opencode_cfg = load_provider_config(&store, &format!("ssh:{id}:opencode")).await?;
             let pi_cfg = load_provider_config(&store, &format!("ssh:{id}:pi")).await?;
             match RemoteProviders::register(
@@ -394,6 +419,7 @@ impl AppState {
                 &host,
                 &agy_cfg,
                 &codex_cfg,
+                &claude_cfg,
                 &opencode_cfg,
                 &pi_cfg,
             ) {
@@ -744,6 +770,8 @@ impl AppState {
             load_provider_config(self.core.store(), &format!("ssh:{}:agy", host.id)).await?;
         let codex_cfg =
             load_provider_config(self.core.store(), &format!("ssh:{}:codex", host.id)).await?;
+        let claude_cfg =
+            load_provider_config(self.core.store(), &format!("ssh:{}:claude", host.id)).await?;
         let opencode_cfg =
             load_provider_config(self.core.store(), &format!("ssh:{}:opencode", host.id)).await?;
         let pi_cfg =
@@ -754,6 +782,7 @@ impl AppState {
                 &self.core,
                 agy_cfg.enabled,
                 codex_cfg.enabled,
+                claude_cfg.enabled,
                 opencode_cfg.enabled,
                 pi_cfg.enabled,
             );
@@ -763,6 +792,7 @@ impl AppState {
                 &host,
                 &agy_cfg,
                 &codex_cfg,
+                &claude_cfg,
                 &opencode_cfg,
                 &pi_cfg,
             )?;
@@ -840,6 +870,7 @@ impl AppState {
         if let Some(old) = providers.remove(host_id) {
             self.core.registry().unregister(&old.agy.id());
             self.core.registry().unregister(&old.codex.id());
+            self.core.registry().unregister(&old.claude.id());
             self.core.registry().unregister(&old.opencode.id());
             self.core.registry().unregister(&old.pi.id());
             old.shutdown().await;
@@ -869,7 +900,7 @@ impl AppState {
     }
 
     async fn ensure_host_idle(&self, id: &str) -> Result<()> {
-        for kind in ["agy", "codex", "opencode", "pi"] {
+        for kind in ["agy", "codex", "claude", "opencode", "pi"] {
             if self
                 .core
                 .has_live_provider_tasks(&format!("ssh:{id}:{kind}"))
@@ -1024,6 +1055,11 @@ impl AppState {
                 ssh: Ssh,
                 host_enabled: bool,
             },
+            RemoteClaude {
+                provider: Arc<ClaudeProvider>,
+                ssh: Ssh,
+                host_enabled: bool,
+            },
             RemoteOpenCode {
                 provider: Arc<OpenCodeProvider>,
                 ssh: Ssh,
@@ -1066,12 +1102,13 @@ impl AppState {
                         entry.host.clone(),
                         Arc::clone(&entry.agy),
                         Arc::clone(&entry.codex),
+                        Arc::clone(&entry.claude),
                         Arc::clone(&entry.opencode),
                         Arc::clone(&entry.pi),
                     )
                 })
             };
-            if let Some((host, agy, codex, opencode, pi)) = remote_entry {
+            if let Some((host, agy, codex, claude, opencode, pi)) = remote_entry {
                 let ssh = remote_ssh_for_agent(&host, kind, &sanitized)?;
                 match kind {
                     RemoteProviderKind::Agy => LiveTarget::RemoteAgy {
@@ -1081,6 +1118,11 @@ impl AppState {
                     },
                     RemoteProviderKind::Codex => LiveTarget::RemoteCodex {
                         provider: codex,
+                        ssh,
+                        host_enabled: host.enabled,
+                    },
+                    RemoteProviderKind::Claude => LiveTarget::RemoteClaude {
+                        provider: claude,
                         ssh,
                         host_enabled: host.enabled,
                     },
@@ -1150,6 +1192,7 @@ impl AppState {
         let effective_enabled = match &target {
             LiveTarget::RemoteAgy { host_enabled, .. }
             | LiveTarget::RemoteCodex { host_enabled, .. }
+            | LiveTarget::RemoteClaude { host_enabled, .. }
             | LiveTarget::RemoteOpenCode { host_enabled, .. }
             | LiveTarget::RemotePi { host_enabled, .. } => *host_enabled && sanitized.enabled,
             _ => sanitized.enabled,
@@ -1293,6 +1336,18 @@ impl AppState {
                         "Applied updated provider_configs to remote CodexProvider"
                     );
                 }
+                LiveTarget::RemoteClaude { provider, ssh, .. } => {
+                    provider.set_config(to_remote_claude_settings(&sanitized, ssh.clone()));
+                    self.core
+                        .register_provider(Arc::clone(provider) as Arc<dyn Provider>);
+                    info!(
+                        provider_id = id,
+                        has_custom_executable = sanitized.executable.is_some(),
+                        extra_arg_count = sanitized.extra_args.len(),
+                        env_count = sanitized.env.len(),
+                        "Applied updated provider_configs to remote ClaudeProvider"
+                    );
+                }
                 LiveTarget::RemoteOpenCode { provider, ssh, .. } => {
                     let (opencode_cfg, pool_mode) =
                         to_remote_opencode_settings(&sanitized, ssh.clone());
@@ -1395,6 +1450,15 @@ impl AppState {
                         Ok(true) => {}
                         Err(err) => {
                             warn!(provider_id = id, error = %err, "Could not check whether remote provider pool is idle")
+                        }
+                    }
+                }
+                LiveTarget::RemoteClaude { provider, .. } => {
+                    match self.core.has_live_provider_tasks(id).await {
+                        Ok(false) => provider.shutdown_all().await,
+                        Ok(true) => {}
+                        Err(err) => {
+                            warn!(provider_id = id, error = %err, "Could not check whether remote Claude provider is idle")
                         }
                     }
                 }
@@ -1909,12 +1973,14 @@ impl AppState {
                     for provider in providers.values() {
                         let agy = Arc::clone(&provider.agy);
                         let codex = Arc::clone(&provider.codex);
+                        let claude = Arc::clone(&provider.claude);
                         let opencode = Arc::clone(&provider.opencode);
                         let pi = Arc::clone(&provider.pi);
                         drains.spawn(async move {
                             tokio::join!(
                                 agy.shutdown_pool(),
                                 codex.shutdown_pool(),
+                                claude.shutdown_all(),
                                 opencode.shutdown_pool(),
                                 pi.shutdown_all()
                             );
@@ -2129,6 +2195,11 @@ pub(crate) fn to_remote_codex_settings(
 ) -> (CodexConfig, CodexProcessMode) {
     let (codex, mode) = to_codex_settings(config);
     (codex.with_ssh(ssh), mode)
+}
+
+/// Converts persisted [`ProviderConfig`] into remote [`ClaudeConfig`].
+pub(crate) fn to_remote_claude_settings(config: &ProviderConfig, ssh: Ssh) -> ClaudeConfig {
+    to_claude_settings(config).with_ssh(ssh)
 }
 
 /// Converts persisted [`ProviderConfig`] into remote [`OpenCodeConfig`] and [`ProcessMode`].
@@ -4439,5 +4510,119 @@ mod tests {
         }
         rebooted.run_shutdown().await;
         assert!(!rebooted.gateway_status().running);
+    }
+
+    #[tokio::test]
+    async fn wp109_ssh_host_registers_hot_reloads_remote_claude_and_sanitizes_diagnostics() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_in(directory.path()).await.unwrap();
+        let state = AppState::initialize(store.clone()).await.unwrap();
+
+        let mut host: SshHostConfig = serde_json::from_value(json!({
+            "id": "ubuntu-claude",
+            "name": "Ubuntu Claude",
+            "host": "ubuntu.invalid",
+            "claudeCommand": "/home/dev/.local/bin/claude"
+        }))
+        .unwrap();
+        state.ssh_host_save(host.clone()).await.unwrap();
+
+        let claude_id = "ssh:ubuntu-claude:claude";
+        let registered = state.core().registry().get(claude_id).unwrap();
+        assert_eq!(registered.display_name(), "Claude Code · Ubuntu Claude");
+        assert!(state.core().is_provider_enabled(claude_id));
+
+        // Hot-reload remote Claude provider config with custom executable, extra args, and secret env.
+        let secret_val = "sk-ant-wp109-super-secret-value";
+        let saved_cfg = state
+            .provider_config_set(
+                claude_id,
+                ProviderConfig {
+                    process_mode: ProviderProcessMode::Shared,
+                    executable: Some("/opt/claude/bin/claude".into()),
+                    extra_args: vec!["--strict-mcp-config".into()],
+                    env: vec![ProviderEnvEntry {
+                        key: "ANTHROPIC_API_KEY".into(),
+                        value: secret_val.into(),
+                    }],
+                    enabled: true,
+                    disabled_models: vec!["haiku".into()],
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved_cfg.executable.as_deref(),
+            Some("/opt/claude/bin/claude")
+        );
+        {
+            let remote = state.ssh_providers.lock().await;
+            let cfg = remote.get("ubuntu-claude").unwrap().claude.config();
+            assert_eq!(cfg.ssh_program(), Some("/opt/claude/bin/claude"));
+            assert_eq!(cfg.extra_args, vec!["--strict-mcp-config".to_string()]);
+        }
+
+        // Exported diagnostics must include ssh:ubuntu-claude:claude metadata and NEVER leak secret env values.
+        let export_path = state.diagnostics_export().await.unwrap();
+        let exported_raw = fs::read_to_string(&export_path).unwrap();
+        assert!(
+            !exported_raw.contains(secret_val),
+            "diagnostics export must never leak secret env values"
+        );
+        let exported_json: Value = serde_json::from_str(&exported_raw).unwrap();
+        assert!(
+            exported_json["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["id"] == claude_id)
+        );
+
+        // Disabling host disables remote Claude; toggling back re-enables; restart preserves config.
+        host.enabled = false;
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(!state.core().is_provider_enabled(claude_id));
+
+        host.enabled = true;
+        host.name = "Ubuntu Claude v2".into();
+        state.ssh_host_save(host.clone()).await.unwrap();
+        assert!(state.core().is_provider_enabled(claude_id));
+        assert_eq!(
+            state
+                .core()
+                .registry()
+                .get(claude_id)
+                .unwrap()
+                .display_name(),
+            "Claude Code · Ubuntu Claude v2"
+        );
+
+        state.run_shutdown().await;
+
+        let restarted = AppState::initialize(store).await.unwrap();
+        assert!(restarted.core().registry().get(claude_id).is_ok());
+        assert_eq!(
+            restarted
+                .core()
+                .registry()
+                .get(claude_id)
+                .unwrap()
+                .display_name(),
+            "Claude Code · Ubuntu Claude v2"
+        );
+        assert_eq!(
+            restarted
+                .provider_config_get(claude_id)
+                .await
+                .unwrap()
+                .executable
+                .as_deref(),
+            Some("/opt/claude/bin/claude")
+        );
+
+        // Deleting SSH host unregisters ssh:ubuntu-claude:claude.
+        restarted.ssh_host_delete("ubuntu-claude").await.unwrap();
+        assert!(restarted.core().registry().get(claude_id).is_err());
+        restarted.run_shutdown().await;
     }
 }
