@@ -1,12 +1,13 @@
 //! Builds portable handoff context and prepares an independent copy of a local worktree.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use braid_git::{DiffTarget, Git};
 use braid_protocol::{
-    ContentBlock, FileChangeKind, HandoffPreview, PlanEntry, PlanStatus, Task, TaskEvent, Workspace,
+    ContentBlock, FileChangeKind, FileLocation, HandoffPreview, HandoffSections, PlanEntry,
+    PlanStatus, Task, TaskEvent, ToolKind, ToolOutput, ToolStatus, Workspace,
 };
 use braid_store::Store;
 use tracing::warn;
@@ -21,6 +22,17 @@ use crate::worktree::{PreparedWorktree, WorktreeService};
 const MAX_DIFF_BYTES: usize = 12 * 1024;
 const MAX_DIFF_LINES: usize = 500;
 const MAX_TEXT_CHARS: usize = 1600;
+const MAX_CONSTRAINT_CHARS: usize = 400;
+const MAX_CONSTRAINTS: usize = 30;
+const RECENT_TURNS_LIMIT: usize = 5;
+const MAX_TURN_USER_CHARS: usize = 240;
+const MAX_TURN_AGENT_CHARS: usize = 320;
+const MAX_TEST_OUTPUT_CHARS: usize = 600;
+const MAX_TOOL_HISTORY_ITEMS: usize = 40;
+const MAX_TOOL_LINE_CHARS: usize = 160;
+const MAX_OPEN_ISSUES: usize = 15;
+const MAX_RECENT_ERRORS: usize = 5;
+const MAX_FAILED_TOOLS_IN_ISSUES: usize = 3;
 
 pub(crate) fn title(source: &Task) -> String {
     format!("{} · 转交", source.title)
@@ -39,10 +51,7 @@ pub(crate) async fn preview(
     source: &Task,
     workspace: &Workspace,
 ) -> Result<HandoffPreview> {
-    let mut goal = None;
-    let mut plan: Vec<PlanEntry> = Vec::new();
-    let mut reply = String::new();
-    let mut pending = HashMap::<String, String>::new();
+    let mut collector = HistoryCollector::default();
     let mut cursor = 0;
     while cursor < source.last_event_seq {
         let page = store
@@ -56,108 +65,743 @@ pub(crate) async fn preview(
             .into_iter()
             .take_while(|event| event.seq <= source.last_event_seq)
         {
-            match envelope.event {
-                TaskEvent::TurnStarted { content, .. } if goal.is_none() => {
-                    let mut summary = String::new();
-                    for block in content {
-                        if !summary.is_empty() {
-                            append_excerpt(&mut summary, "\n");
-                        }
-                        match block {
-                            ContentBlock::Text { text } => append_excerpt(&mut summary, &text),
-                            ContentBlock::FileRef { path, .. } => {
-                                append_excerpt(&mut summary, "附件：");
-                                append_excerpt(&mut summary, &path);
-                            }
-                            ContentBlock::Image { .. } => {
-                                append_excerpt(&mut summary, "〔图片附件〕")
-                            }
-                        }
-                    }
-                    goal = Some(summary);
-                }
-                TaskEvent::PlanUpdated { entries } => plan = entries,
-                TaskEvent::MessageDelta { item_id, text } => {
-                    append_excerpt(pending.entry(item_id).or_default(), &text);
-                }
-                TaskEvent::MessageDone { item_id } => {
-                    if let Some(text) = pending
-                        .remove(&item_id)
-                        .filter(|text| !text.trim().is_empty())
-                    {
-                        reply = text;
-                    }
-                }
-                TaskEvent::TurnCompleted { .. } => pending.clear(),
-                _ => {}
-            }
+            collector.push(envelope.event);
         }
-    }
-
-    let goal = goal
-        .as_deref()
-        .map(str::trim)
-        .filter(|goal| !goal.is_empty())
-        .unwrap_or(&source.title);
-    let mut summary = format!("## 原任务目标\n\n{goal}\n\n## 已完成进展\n");
-    if !plan.is_empty() {
-        summary.push_str("\n最近一次计划\n\n");
-        for entry in plan.iter().take(30) {
-            let status = match entry.status {
-                PlanStatus::Pending => "[ ]",
-                PlanStatus::InProgress => "[ ]（进行中）",
-                PlanStatus::Completed => "[x]",
-            };
-            let mut content = String::new();
-            let line = entry.content.replace(['\r', '\n'], " ");
-            if let Some((offset, _)) = line.char_indices().nth(240) {
-                content.push_str(&line[..offset]);
-                content.push('…');
-            } else {
-                content = line;
-            }
-            let _ = writeln!(summary, "- {status} {content}");
-        }
-        if plan.len() > 30 {
-            let _ = writeln!(summary, "- 另有 {} 项，请查看原任务。", plan.len() - 30);
-        }
-    }
-    if reply.is_empty() {
-        summary.push_str("\n暂无已完成的 Agent 回复。\n");
-    } else {
-        let _ = writeln!(summary, "\n最近一次 Agent 回复\n\n{}", reply.trim());
     }
 
     let mut changed_files = Vec::new();
+    let mut diff_section: Option<String> = None;
+    let mut diff_summary_block: Option<String> = None;
     if !is_scratch_workspace_id(&source.workspace_id) {
-        summary.push_str("\n## 当前代码改动\n\n");
         if workspace.is_git || source.worktree.is_some() {
             match changes(store, git, source, workspace).await {
                 Ok((list, markdown)) => {
+                    if !list.is_empty() {
+                        diff_section = Some(markdown.trim().to_owned());
+                    }
                     changed_files = list;
-                    summary.push_str(&markdown);
+                    diff_summary_block = Some(markdown);
                 }
                 Err(error) => {
                     warn!(task_id = %source.id, %error, "Could not read Git changes for handoff");
-                    summary.push_str("暂时无法读取 Git 改动，请在任务目录中查看。\n");
+                    diff_summary_block =
+                        Some("暂时无法读取 Git 改动，请在任务目录中查看。\n".to_owned());
                 }
             }
         } else {
-            summary.push_str("当前工作区没有 Git 改动记录。\n");
+            diff_summary_block = Some("当前工作区没有 Git 改动记录。\n".to_owned());
         }
     }
-    summary.push_str("\n## 补充说明\n\n<!-- 在此填写下一步、验收条件或注意事项。 -->\n");
+
+    let (summary, sections) = collector.finish(&source.title, diff_section, diff_summary_block);
     Ok(HandoffPreview {
         title: title(source),
         summary,
         changed_files,
         has_worktree: source.worktree.is_some(),
         can_create_worktree: can_create_worktree(workspace, git),
+        sections: Some(sections),
     })
 }
 
-fn append_excerpt(output: &mut String, text: &str) {
-    let remaining = MAX_TEXT_CHARS.saturating_sub(output.chars().count());
+#[derive(Debug, Default)]
+struct TurnRecord {
+    index: usize,
+    user_prompt: String,
+    steered: Vec<String>,
+    agent_reply: String,
+}
+
+#[derive(Debug)]
+struct ToolRecord {
+    kind: ToolKind,
+    title: String,
+    input_summary: Option<String>,
+    status: ToolStatus,
+    output_summary: Option<String>,
+    exit_code: Option<i32>,
+}
+
+#[derive(Debug, Default)]
+struct HistoryCollector {
+    goal: Option<String>,
+    goal_key: Option<String>,
+    turns: Vec<TurnRecord>,
+    constraints: Vec<String>,
+    constraint_keys: HashSet<String>,
+    plan: Vec<PlanEntry>,
+    latest_reply: String,
+    pending: HashMap<String, String>,
+    tools: Vec<ToolRecord>,
+    tool_index: HashMap<String, usize>,
+    errors: Vec<String>,
+    error_keys: HashSet<String>,
+}
+
+impl HistoryCollector {
+    fn push(&mut self, event: TaskEvent) {
+        match event {
+            TaskEvent::TurnStarted { content, .. } => {
+                let text = render_content_blocks(&content, MAX_TEXT_CHARS);
+                let trimmed = text.trim();
+                let is_first_turn = self.turns.is_empty();
+                let turn_index = self.turns.len() + 1;
+                self.turns.push(TurnRecord {
+                    index: turn_index,
+                    user_prompt: trimmed.to_owned(),
+                    steered: Vec::new(),
+                    agent_reply: String::new(),
+                });
+                if is_first_turn && self.goal.is_none() {
+                    if !trimmed.is_empty() {
+                        self.goal_key = Some(normalize_dedup_key(trimmed));
+                    }
+                    self.goal = Some(text);
+                } else {
+                    self.push_constraint(trimmed);
+                }
+            }
+            TaskEvent::TurnSteered { text } => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.steered
+                        .push(truncate_chars(trimmed, MAX_TURN_USER_CHARS));
+                }
+                self.push_constraint(trimmed);
+            }
+            TaskEvent::PlanUpdated { entries } => {
+                self.plan = entries;
+            }
+            TaskEvent::MessageDelta { item_id, text } => {
+                append_excerpt(
+                    self.pending.entry(item_id).or_default(),
+                    &text,
+                    MAX_TEXT_CHARS,
+                );
+            }
+            TaskEvent::MessageDone { item_id } => {
+                if let Some(text) = self
+                    .pending
+                    .remove(&item_id)
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    if let Some(turn) = self.turns.last_mut() {
+                        turn.agent_reply.clone_from(&text);
+                    }
+                    self.latest_reply = text;
+                }
+            }
+            TaskEvent::TurnCompleted { .. } => {
+                self.pending.clear();
+            }
+            TaskEvent::ToolCallStarted {
+                item_id,
+                kind,
+                title,
+                input,
+                locations,
+                ..
+            } => {
+                let input_summary = summarize_tool_input(input.as_ref(), &locations);
+                let idx = self.tools.len();
+                self.tools.push(ToolRecord {
+                    kind,
+                    title,
+                    input_summary,
+                    status: ToolStatus::InProgress,
+                    output_summary: None,
+                    exit_code: None,
+                });
+                self.tool_index.insert(item_id, idx);
+            }
+            TaskEvent::ToolCallUpdated {
+                item_id,
+                status,
+                title,
+                output,
+                locations,
+            } => {
+                let idx = match self.tool_index.get(&item_id).copied() {
+                    Some(idx) => idx,
+                    None => {
+                        let idx = self.tools.len();
+                        let loc_summary = locations
+                            .as_deref()
+                            .and_then(|locs| locs.first())
+                            .map(|loc| loc.path.clone());
+                        self.tools.push(ToolRecord {
+                            kind: ToolKind::Other,
+                            title: title.clone().unwrap_or_else(|| item_id.clone()),
+                            input_summary: loc_summary,
+                            status: status.clone(),
+                            output_summary: None,
+                            exit_code: None,
+                        });
+                        self.tool_index.insert(item_id, idx);
+                        idx
+                    }
+                };
+                let record = &mut self.tools[idx];
+                record.status = status;
+                if let Some(next_title) = title.filter(|value| !value.trim().is_empty()) {
+                    record.title = next_title;
+                }
+                if record.input_summary.is_none()
+                    && let Some(first_loc) = locations.as_deref().and_then(|locs| locs.first())
+                {
+                    record.input_summary = Some(first_loc.path.clone());
+                }
+                if let Some(output) = output {
+                    match output {
+                        ToolOutput::Terminal { output, exit_code } => {
+                            if exit_code.is_some() {
+                                record.exit_code = exit_code;
+                            }
+                            let cleaned = output.trim();
+                            if !cleaned.is_empty() {
+                                record.output_summary =
+                                    Some(tail_excerpt(cleaned, MAX_TEST_OUTPUT_CHARS));
+                            }
+                        }
+                        ToolOutput::Text { text } => {
+                            let cleaned = text.trim();
+                            if !cleaned.is_empty() {
+                                record.output_summary =
+                                    Some(tail_excerpt(cleaned, MAX_TEST_OUTPUT_CHARS));
+                            }
+                        }
+                        ToolOutput::Diff { path, .. } => {
+                            if record.output_summary.is_none() {
+                                record.output_summary = Some(format!("diff: {path}"));
+                            }
+                        }
+                    }
+                }
+            }
+            TaskEvent::Error { message, .. } => {
+                let cleaned = compact_single_line(&message, 240);
+                if cleaned.is_empty() {
+                    return;
+                }
+                let key = normalize_dedup_key(&cleaned);
+                if self.error_keys.insert(key) {
+                    self.errors.push(cleaned);
+                    if self.errors.len() > MAX_RECENT_ERRORS {
+                        self.errors.remove(0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn push_constraint(&mut self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let excerpt = truncate_chars(trimmed, MAX_CONSTRAINT_CHARS);
+        let key = normalize_dedup_key(&excerpt);
+        if self.goal_key.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        if self.constraint_keys.insert(key) {
+            self.constraints.push(excerpt);
+        }
+    }
+
+    fn finish(
+        self,
+        fallback_title: &str,
+        diff_section: Option<String>,
+        diff_summary_block: Option<String>,
+    ) -> (String, HandoffSections) {
+        let goal_text = self
+            .goal
+            .as_deref()
+            .map(str::trim)
+            .filter(|goal| !goal.is_empty())
+            .unwrap_or(fallback_title);
+
+        let user_constraints = if self.constraints.len() > MAX_CONSTRAINTS {
+            self.constraints[self.constraints.len() - MAX_CONSTRAINTS..].to_vec()
+        } else {
+            self.constraints
+        };
+
+        let recent_turns = build_recent_turns(&self.turns);
+        let plan_section = build_plan_section(&self.plan);
+        let latest_test_result = build_latest_test_result(&self.tools);
+        let open_issues = build_open_issues(&self.plan, &self.errors, &self.tools);
+        let tool_history = build_tool_history(&self.tools);
+
+        // Preserve backward-compatible `summary` layout while enriching multi-turn sessions.
+        let mut summary = format!("## 原任务目标\n\n{goal_text}\n");
+        if !user_constraints.is_empty() {
+            summary.push_str("\n## 用户追加要求与约束\n\n");
+            for item in &user_constraints {
+                let _ = writeln!(summary, "- {}", item.replace('\n', "\n  "));
+            }
+        }
+        summary.push_str("\n## 已完成进展\n");
+        if !self.plan.is_empty() {
+            summary.push_str("\n最近一次计划\n\n");
+            format_plan_checklist(&mut summary, &self.plan);
+        }
+        if self.latest_reply.is_empty() {
+            summary.push_str("\n暂无已完成的 Agent 回复。\n");
+        } else {
+            let _ = writeln!(
+                summary,
+                "\n最近一次 Agent 回复\n\n{}",
+                self.latest_reply.trim()
+            );
+        }
+        if let Some(test_result) = &latest_test_result {
+            let _ = writeln!(summary, "\n## 最近一次测试结果\n\n{test_result}");
+        }
+        if !open_issues.is_empty() {
+            summary.push_str("\n## 尚未解决的问题\n\n");
+            for issue in &open_issues {
+                let _ = writeln!(summary, "- {issue}");
+            }
+        }
+        if let Some(diff_block) = diff_summary_block {
+            summary.push_str("\n## 当前代码改动\n\n");
+            summary.push_str(&diff_block);
+        }
+        summary.push_str("\n## 补充说明\n\n<!-- 在此填写下一步、验收条件或注意事项。 -->\n");
+
+        let sections = HandoffSections {
+            goal: (!goal_text.trim().is_empty()).then(|| goal_text.to_owned()),
+            user_constraints,
+            recent_turns,
+            plan: plan_section,
+            diff: diff_section,
+            latest_test_result,
+            open_issues,
+            tool_history,
+        };
+        (summary, sections)
+    }
+}
+
+fn render_content_blocks(content: &[ContentBlock], max_chars: usize) -> String {
+    let mut summary = String::new();
+    for block in content {
+        if !summary.is_empty() {
+            append_excerpt(&mut summary, "\n", max_chars);
+        }
+        match block {
+            ContentBlock::Text { text } => append_excerpt(&mut summary, text, max_chars),
+            ContentBlock::FileRef { path, .. } => {
+                append_excerpt(&mut summary, "附件：", max_chars);
+                append_excerpt(&mut summary, path, max_chars);
+            }
+            ContentBlock::Image { .. } => append_excerpt(&mut summary, "〔图片附件〕", max_chars),
+        }
+    }
+    summary
+}
+
+fn format_plan_checklist(output: &mut String, plan: &[PlanEntry]) {
+    for entry in plan.iter().take(30) {
+        let status = match entry.status {
+            PlanStatus::Pending => "[ ]",
+            PlanStatus::InProgress => "[ ]（进行中）",
+            PlanStatus::Completed => "[x]",
+        };
+        let content = compact_single_line(&entry.content, 240);
+        let _ = writeln!(output, "- {status} {content}");
+    }
+    if plan.len() > 30 {
+        let _ = writeln!(output, "- 另有 {} 项，请查看原任务。", plan.len() - 30);
+    }
+}
+
+fn build_plan_section(plan: &[PlanEntry]) -> Option<String> {
+    if plan.is_empty() {
+        return None;
+    }
+    let completed = plan
+        .iter()
+        .filter(|entry| matches!(entry.status, PlanStatus::Completed))
+        .count();
+    let mut out = format!("进度：{completed} / {} 已完成\n\n", plan.len());
+    format_plan_checklist(&mut out, plan);
+    Some(out.trim_end().to_owned())
+}
+
+fn build_recent_turns(turns: &[TurnRecord]) -> Vec<String> {
+    let start = turns.len().saturating_sub(RECENT_TURNS_LIMIT);
+    turns[start..]
+        .iter()
+        .filter_map(|turn| {
+            let user = compact_single_line(&turn.user_prompt, MAX_TURN_USER_CHARS);
+            let reply = compact_single_line(&turn.agent_reply, MAX_TURN_AGENT_CHARS);
+            if user.is_empty() && reply.is_empty() && turn.steered.is_empty() {
+                return None;
+            }
+            let mut block = String::new();
+            let _ = write!(block, "第 {} 轮 · 用户：", turn.index);
+            if user.is_empty() {
+                block.push_str("（无文本）");
+            } else {
+                block.push_str(&user);
+            }
+            if !turn.steered.is_empty() {
+                let steered = turn
+                    .steered
+                    .iter()
+                    .map(|item| compact_single_line(item, 120))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                let _ = write!(block, "（运行中追加：{steered}）");
+            }
+            if !reply.is_empty() {
+                let _ = write!(block, "\n助手：{reply}");
+            }
+            Some(block)
+        })
+        .collect()
+}
+
+fn build_latest_test_result(tools: &[ToolRecord]) -> Option<String> {
+    let candidate = tools
+        .iter()
+        .rev()
+        .find(|record| {
+            is_test_or_check_tool(record)
+                && matches!(record.status, ToolStatus::Completed | ToolStatus::Failed)
+        })
+        .or_else(|| {
+            tools
+                .iter()
+                .rev()
+                .find(|record| is_test_or_check_tool(record))
+        })?;
+
+    let command = format_tool_descriptor(candidate, 180);
+    let failed = matches!(candidate.status, ToolStatus::Failed)
+        || candidate.exit_code.is_some_and(|code| code != 0);
+    let status_label = match candidate.status {
+        ToolStatus::Failed => "失败",
+        ToolStatus::Completed if failed => "失败",
+        ToolStatus::Completed => "通过",
+        ToolStatus::InProgress => "进行中",
+        ToolStatus::Pending => "待执行",
+    };
+
+    let mut out = format!("命令：{command}\n状态：{status_label}");
+    if let Some(code) = candidate.exit_code {
+        let _ = write!(out, "（exit {code}）");
+    }
+    if let Some(output) = candidate
+        .output_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let fence = markdown_fence(output);
+        let _ = write!(out, "\n\n{fence}text\n{output}\n{fence}");
+    }
+    Some(out)
+}
+
+fn build_open_issues(plan: &[PlanEntry], errors: &[String], tools: &[ToolRecord]) -> Vec<String> {
+    let mut issues = Vec::new();
+    let mut seen = HashSet::new();
+
+    for entry in plan {
+        let prefix = match entry.status {
+            PlanStatus::InProgress => "[进行中计划] ",
+            PlanStatus::Pending => "[待完成计划] ",
+            PlanStatus::Completed => continue,
+        };
+        let line = compact_single_line(&entry.content, 200);
+        if line.is_empty() {
+            continue;
+        }
+        let item = format!("{prefix}{line}");
+        if seen.insert(normalize_dedup_key(&item)) {
+            issues.push(item);
+            if issues.len() >= MAX_OPEN_ISSUES {
+                return issues;
+            }
+        }
+    }
+
+    for err in errors {
+        let item = format!("错误：{err}");
+        if seen.insert(normalize_dedup_key(&item)) {
+            issues.push(item);
+            if issues.len() >= MAX_OPEN_ISSUES {
+                return issues;
+            }
+        }
+    }
+
+    let failed_tools: Vec<&ToolRecord> = tools
+        .iter()
+        .filter(|record| {
+            matches!(record.status, ToolStatus::Failed)
+                || record.exit_code.is_some_and(|code| code != 0)
+        })
+        .collect();
+    let start = failed_tools
+        .len()
+        .saturating_sub(MAX_FAILED_TOOLS_IN_ISSUES);
+    for record in &failed_tools[start..] {
+        let descriptor = format_tool_descriptor(record, 120);
+        let mut item = format!("失败工具：{descriptor}");
+        if let Some(code) = record.exit_code {
+            let _ = write!(item, "（exit {code}）");
+        }
+        if let Some(detail) = record
+            .output_summary
+            .as_deref()
+            .and_then(last_non_empty_line)
+        {
+            let snippet = compact_single_line(detail, 140);
+            if !snippet.is_empty() {
+                let _ = write!(item, " — {snippet}");
+            }
+        }
+        if seen.insert(normalize_dedup_key(&item)) {
+            issues.push(item);
+            if issues.len() >= MAX_OPEN_ISSUES {
+                return issues;
+            }
+        }
+    }
+
+    issues
+}
+
+fn build_tool_history(tools: &[ToolRecord]) -> Option<String> {
+    if tools.is_empty() {
+        return None;
+    }
+    let start = tools.len().saturating_sub(MAX_TOOL_HISTORY_ITEMS);
+    let mut out = String::new();
+    if start > 0 {
+        let _ = writeln!(
+            out,
+            "（已省略早期 {start} 条，以下为最近 {} 条工具执行记录）\n",
+            tools.len() - start
+        );
+    }
+    for record in &tools[start..] {
+        let failed = matches!(record.status, ToolStatus::Failed)
+            || record.exit_code.is_some_and(|code| code != 0);
+        let glyph = match record.status {
+            ToolStatus::Failed => "✗",
+            ToolStatus::Completed if failed => "✗",
+            ToolStatus::Completed => "✓",
+            ToolStatus::InProgress => "…",
+            ToolStatus::Pending => "·",
+        };
+        let kind = tool_kind_label(&record.kind);
+        let descriptor = format_tool_descriptor(record, MAX_TOOL_LINE_CHARS);
+        let _ = write!(out, "- [{glyph}] {kind}: {descriptor}");
+        if let Some(code) = record.exit_code {
+            let _ = write!(out, " (exit {code})");
+        }
+        out.push('\n');
+    }
+    Some(out.trim_end().to_owned())
+}
+
+fn is_test_or_check_tool(record: &ToolRecord) -> bool {
+    if !matches!(record.kind, ToolKind::Execute) {
+        return false;
+    }
+    let mut haystack = record.title.to_lowercase();
+    if let Some(input) = &record.input_summary {
+        haystack.push(' ');
+        haystack.push_str(&input.to_lowercase());
+    }
+    let tokens: Vec<&str> = haystack
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_')
+        .filter(|token| !token.is_empty())
+        .collect();
+
+    const DIRECT_KEYWORDS: &[&str] = &[
+        "test",
+        "tests",
+        "check",
+        "vitest",
+        "jest",
+        "mocha",
+        "pytest",
+        "unittest",
+        "clippy",
+        "lint",
+        "eslint",
+        "biome",
+        "tsc",
+        "typecheck",
+        "mypy",
+        "ruff",
+        "rspec",
+        "phpunit",
+        "playwright",
+        "cypress",
+        "nextest",
+        "ctest",
+    ];
+    if tokens.iter().any(|token| {
+        DIRECT_KEYWORDS.contains(token)
+            || token.starts_with("test:")
+            || token.ends_with(":test")
+            || token.starts_with("check:")
+            || token.ends_with(":check")
+            || token.starts_with("lint:")
+            || token.ends_with(":lint")
+    }) {
+        return true;
+    }
+    if tokens.contains(&"cargo") {
+        const NON_CHECK_CARGO: &[&str] = &["add", "install", "init", "new", "search", "publish"];
+        return !tokens.iter().any(|token| NON_CHECK_CARGO.contains(token));
+    }
+    false
+}
+
+fn summarize_tool_input(
+    input: Option<&serde_json::Value>,
+    locations: &[FileLocation],
+) -> Option<String> {
+    if let Some(value) = input {
+        if let Some(text) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(compact_single_line(text, MAX_TOOL_LINE_CHARS));
+        }
+        if let Some(map) = value.as_object() {
+            for key in [
+                "command",
+                "cmd",
+                "script",
+                "args",
+                "path",
+                "file_path",
+                "filePath",
+                "pattern",
+                "query",
+            ] {
+                if let Some(field) = map.get(key) {
+                    if let Some(s) = field.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        return Some(compact_single_line(s, MAX_TOOL_LINE_CHARS));
+                    }
+                    if let Some(arr) = field.as_array() {
+                        let joined = arr
+                            .iter()
+                            .filter_map(|item| item.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let joined = joined.trim();
+                        if !joined.is_empty() {
+                            return Some(compact_single_line(joined, MAX_TOOL_LINE_CHARS));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    locations
+        .first()
+        .map(|loc| compact_single_line(&loc.path, MAX_TOOL_LINE_CHARS))
+        .filter(|path| !path.is_empty())
+}
+
+fn format_tool_descriptor(record: &ToolRecord, max_chars: usize) -> String {
+    let title = compact_single_line(&record.title, max_chars);
+    let Some(input) = record
+        .input_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return title;
+    };
+    if title.is_empty() {
+        return compact_single_line(input, max_chars);
+    }
+    let title_lower = title.to_lowercase();
+    let input_lower = input.to_lowercase();
+    if title_lower.contains(&input_lower) {
+        title
+    } else if input_lower.contains(&title_lower) {
+        compact_single_line(input, max_chars)
+    } else {
+        compact_single_line(&format!("{title} — {input}"), max_chars)
+    }
+}
+
+fn tool_kind_label(kind: &ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "read",
+        ToolKind::Edit => "edit",
+        ToolKind::Delete => "delete",
+        ToolKind::Move => "move",
+        ToolKind::Search => "search",
+        ToolKind::Execute => "execute",
+        ToolKind::Fetch => "fetch",
+        ToolKind::Think => "think",
+        ToolKind::Mcp => "mcp",
+        ToolKind::Subagent => "subagent",
+        ToolKind::Other => "other",
+    }
+}
+
+fn last_non_empty_line(text: &str) -> Option<&str> {
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+}
+
+fn normalize_dedup_key(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn compact_single_line(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, max_chars)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((offset, _)) => format!("{}…", &text[..offset]),
+        None => text.to_owned(),
+    }
+}
+
+fn tail_excerpt(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    let skip = total - max_chars;
+    match text.char_indices().nth(skip) {
+        Some((offset, _)) => format!("…\n{}", text[offset..].trim_start_matches('\n')),
+        None => text.to_owned(),
+    }
+}
+
+fn markdown_fence(content: &str) -> String {
+    let max_ticks = content
+        .split(|ch| ch != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    "`".repeat(3.max(max_ticks + 1))
+}
+
+fn append_excerpt(output: &mut String, text: &str, max_chars: usize) {
+    let remaining = max_chars.saturating_sub(output.chars().count());
     if remaining == 0 {
         return;
     }
@@ -234,8 +878,7 @@ async fn changes(
         }
     }
     if include_patch && !patch.is_empty() {
-        let max_ticks = patch.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
-        let fence = "`".repeat(3.max(max_ticks + 1));
+        let fence = markdown_fence(&patch);
         let _ = writeln!(
             markdown,
             "\n{fence}diff\n{}\n{fence}",
@@ -359,5 +1002,233 @@ async fn same_path(left: &Path, right: &Path, remote: bool) -> bool {
     ) {
         (Ok(left), Ok(right)) => paths_equal(&left, &right),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use braid_protocol::{
+        ContentBlock, FileLocation, PlanEntry, PlanStatus, StopReason, TaskEvent, ToolKind,
+        ToolOutput, ToolStatus,
+    };
+    use serde_json::json;
+
+    use super::HistoryCollector;
+
+    fn text_blocks(text: &str) -> Vec<ContentBlock> {
+        vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }]
+    }
+
+    #[test]
+    fn extracts_constraints_recent_5_turns_tests_issues_and_tool_history() {
+        let mut collector = HistoryCollector::default();
+        // Push 7 turns so we verify only the latest 5 appear in recent_turns,
+        // while turn 1 becomes goal and turns 2..=7 + TurnSteered become user_constraints.
+        for turn in 1..=7 {
+            let turn_id = format!("t-{turn}");
+            let prompt = if turn == 1 {
+                "实现跨 Agent 交接预览结构化提取".to_owned()
+            } else {
+                format!("第 {turn} 轮纠偏要求：保持向后兼容 #{turn}")
+            };
+            collector.push(TaskEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                content: text_blocks(&prompt),
+            });
+            if turn == 2 {
+                collector.push(TaskEvent::TurnSteered {
+                    text: "不要修改 SQLite schema，也不要新增依赖".into(),
+                });
+                // Duplicate steered text should be deduplicated.
+                collector.push(TaskEvent::TurnSteered {
+                    text: "不要修改 SQLite schema，也不要新增依赖".into(),
+                });
+            }
+            let item_id = format!("msg-{turn}");
+            collector.push(TaskEvent::MessageDelta {
+                item_id: item_id.clone(),
+                text: format!("第 {turn} 轮已完成核心改动。"),
+            });
+            collector.push(TaskEvent::MessageDone { item_id });
+            collector.push(TaskEvent::TurnCompleted {
+                turn_id,
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 10,
+            });
+        }
+
+        // Read a test file should NOT count as latest_test_result.
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "tool-read".into(),
+            kind: ToolKind::Read,
+            title: "Read src/handoff.test.tsx".into(),
+            input: Some(json!({ "path": "src/handoff.test.tsx" })),
+            locations: vec![FileLocation {
+                path: "src/handoff.test.tsx".into(),
+                line: None,
+            }],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "tool-read".into(),
+            status: ToolStatus::Completed,
+            title: None,
+            output: Some(ToolOutput::Text {
+                text: "file content".into(),
+            }),
+            locations: None,
+        });
+
+        // First test command succeeds, second check command fails -> latest_test_result should pick the second.
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "tool-vitest".into(),
+            kind: ToolKind::Execute,
+            title: "Run command".into(),
+            input: Some(json!({ "command": "pnpm vitest run handoff.test.tsx" })),
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "tool-vitest".into(),
+            status: ToolStatus::Completed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "Tests  3 passed (3)".into(),
+                exit_code: Some(0),
+            }),
+            locations: None,
+        });
+        collector.push(TaskEvent::ToolCallStarted {
+            item_id: "tool-cargo".into(),
+            kind: ToolKind::Execute,
+            title: "cargo test -p braid-core".into(),
+            input: None,
+            locations: vec![],
+            parent_item_id: None,
+        });
+        collector.push(TaskEvent::ToolCallUpdated {
+            item_id: "tool-cargo".into(),
+            status: ToolStatus::Failed,
+            title: None,
+            output: Some(ToolOutput::Terminal {
+                output: "running 2 tests\ntest result: FAILED. 1 passed; 1 failed".into(),
+                exit_code: Some(101),
+            }),
+            locations: None,
+        });
+
+        // Plan with completed, in-progress, and pending items + an Error event.
+        collector.push(TaskEvent::PlanUpdated {
+            entries: vec![
+                PlanEntry {
+                    content: "更新协议类型".into(),
+                    status: PlanStatus::Completed,
+                    priority: None,
+                },
+                PlanEntry {
+                    content: "修复集成测试断言".into(),
+                    status: PlanStatus::InProgress,
+                    priority: None,
+                },
+                PlanEntry {
+                    content: "补充前端单测".into(),
+                    status: PlanStatus::Pending,
+                    priority: None,
+                },
+            ],
+        });
+        collector.push(TaskEvent::Error {
+            message: "连接上游工具超时".into(),
+            recoverable: true,
+            raw: None,
+        });
+
+        let (summary, sections) = collector.finish(
+            "回退标题",
+            Some("- src/handoff.rs（+20 / −5）".into()),
+            Some("- src/handoff.rs（+20 / −5）\n".into()),
+        );
+
+        assert_eq!(
+            sections.goal.as_deref(),
+            Some("实现跨 Agent 交接预览结构化提取")
+        );
+        // Turn 2..=7 (6 prompts) + 1 deduplicated TurnSteered = 7 constraints, preserving order.
+        assert_eq!(sections.user_constraints.len(), 7);
+        assert_eq!(
+            sections.user_constraints[0],
+            "第 2 轮纠偏要求：保持向后兼容 #2"
+        );
+        assert_eq!(
+            sections.user_constraints[1],
+            "不要修改 SQLite schema，也不要新增依赖"
+        );
+        assert_eq!(
+            sections.user_constraints[6],
+            "第 7 轮纠偏要求：保持向后兼容 #7"
+        );
+
+        // Recent turns capped at latest 5 (turns 3..=7).
+        assert_eq!(sections.recent_turns.len(), 5);
+        assert!(sections.recent_turns[0].contains("第 3 轮"));
+        assert!(sections.recent_turns[4].contains("第 7 轮"));
+        assert!(sections.recent_turns[4].contains("第 7 轮已完成核心改动。"));
+
+        let plan = sections.plan.as_deref().unwrap();
+        assert!(plan.contains("进度：1 / 3 已完成"));
+        assert!(plan.contains("- [x] 更新协议类型"));
+        assert!(plan.contains("- [ ]（进行中） 修复集成测试断言"));
+
+        assert_eq!(
+            sections.diff.as_deref(),
+            Some("- src/handoff.rs（+20 / −5）")
+        );
+
+        let test_result = sections.latest_test_result.as_deref().unwrap();
+        assert!(test_result.contains("cargo test -p braid-core"));
+        assert!(test_result.contains("失败（exit 101）"));
+        assert!(test_result.contains("test result: FAILED"));
+
+        assert_eq!(sections.open_issues.len(), 4);
+        assert!(sections.open_issues[0].contains("[进行中计划] 修复集成测试断言"));
+        assert!(sections.open_issues[1].contains("[待完成计划] 补充前端单测"));
+        assert!(sections.open_issues[2].contains("错误：连接上游工具超时"));
+        assert!(sections.open_issues[3].contains("失败工具：cargo test -p braid-core"));
+
+        let tool_history = sections.tool_history.as_deref().unwrap();
+        assert!(tool_history.contains("[✓] read: Read src/handoff.test.tsx"));
+        assert!(
+            tool_history
+                .contains("[✓] execute: Run command — pnpm vitest run handoff.test.tsx (exit 0)")
+        );
+        assert!(tool_history.contains("[✗] execute: cargo test -p braid-core (exit 101)"));
+
+        // Summary stays compatible and includes newly extracted highlights.
+        assert!(summary.contains("## 原任务目标"));
+        assert!(summary.contains("## 用户追加要求与约束"));
+        assert!(summary.contains("## 已完成进展"));
+        assert!(summary.contains("## 最近一次测试结果"));
+        assert!(summary.contains("## 尚未解决的问题"));
+        assert!(summary.contains("## 当前代码改动"));
+        assert!(summary.contains("## 补充说明"));
+    }
+
+    #[test]
+    fn falls_back_to_task_title_and_leaves_empty_sections_none() {
+        let collector = HistoryCollector::default();
+        let (summary, sections) = collector.finish("空白任务标题", None, None);
+        assert_eq!(sections.goal.as_deref(), Some("空白任务标题"));
+        assert!(sections.user_constraints.is_empty());
+        assert!(sections.recent_turns.is_empty());
+        assert!(sections.plan.is_none());
+        assert!(sections.diff.is_none());
+        assert!(sections.latest_test_result.is_none());
+        assert!(sections.open_issues.is_empty());
+        assert!(sections.tool_history.is_none());
+        assert!(summary.contains("空白任务标题"));
+        assert!(summary.contains("暂无已完成的 Agent 回复。"));
     }
 }

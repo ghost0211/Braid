@@ -50,6 +50,7 @@ export type { GitHubReviewComment } from "./GitHubReviewComment.js";
 export type { GitPushResult } from "./GitPushResult.js";
 export type { GitStatus } from "./GitStatus.js";
 export type { HandoffPreview } from "./HandoffPreview.js";
+export type { HandoffSections } from "./HandoffSections.js";
 export type { HandoffTaskInput } from "./HandoffTaskInput.js";
 export type { HandoffWorktreeMode } from "./HandoffWorktreeMode.js";
 export type { ImportExternalSessionInput } from "./ImportExternalSessionInput.js";

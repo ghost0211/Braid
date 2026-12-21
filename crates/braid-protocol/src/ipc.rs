@@ -100,6 +100,41 @@ pub enum HandoffWorktreeMode {
     NewWorktree,
 }
 
+/// Structured handoff sections extracted from a task's history and working tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSections {
+    /// Original task objective from the first turn prompt (or task title fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub goal: Option<String>,
+    /// Follow-up user requirements, corrections, and `TurnSteered` directives in chronological order.
+    #[serde(default)]
+    pub user_constraints: Vec<String>,
+    /// Compact summaries of up to the latest 5 turns (user intent and assistant outcome).
+    #[serde(default)]
+    pub recent_turns: Vec<String>,
+    /// Current plan checklist and completion progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub plan: Option<String>,
+    /// Changed files and inline diff summary (subject to byte/line budget).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub diff: Option<String>,
+    /// Result summary of the latest test, check, or lint tool execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub latest_test_result: Option<String>,
+    /// Unresolved issues such as unfinished plan entries, recent errors, or failed tools.
+    #[serde(default)]
+    pub open_issues: Vec<String>,
+    /// Compact chronological inventory of tool executions (opt-in on the frontend).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub tool_history: Option<String>,
+}
+
 /// Suggested title, editable context, and directory capabilities for a handoff.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +144,9 @@ pub struct HandoffPreview {
     pub changed_files: Vec<String>,
     pub has_worktree: bool,
     pub can_create_worktree: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sections: Option<HandoffSections>,
 }
 
 /// Parameters for starting a receiving task with the user's edited context.
@@ -1965,6 +2003,68 @@ mod usage_cycle_tests {
         assert_eq!(
             serde_json::from_value::<SshTestResult>(wire_result).unwrap(),
             with_claude_ver
+        );
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::{HandoffPreview, HandoffSections};
+    use serde_json::json;
+
+    #[test]
+    fn v138_handoff_sections_default_cleanly_and_roundtrip_camel_case() {
+        let legacy_json = json!({
+            "title": "登录方案 · 转交",
+            "summary": "## 原任务目标\n\n完成登录",
+            "changedFiles": ["src/login.ts"],
+            "hasWorktree": true,
+            "canCreateWorktree": true
+        });
+        let legacy: HandoffPreview = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.sections, None);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("sections")
+                .is_none()
+        );
+
+        let full = HandoffPreview {
+            sections: Some(HandoffSections {
+                goal: Some("完成登录方案".into()),
+                user_constraints: vec!["保留向后兼容".into()],
+                recent_turns: vec!["第 1 轮 · 用户：完成登录方案".into()],
+                plan: Some("进度：1 / 2 已完成".into()),
+                diff: Some("- src/login.ts（+5 / −1）".into()),
+                latest_test_result: Some("命令：pnpm test\n状态：通过（exit 0）".into()),
+                open_issues: vec!["[待完成计划] 补齐回归测试".into()],
+                tool_history: Some("- [✓] execute: pnpm test (exit 0)".into()),
+            }),
+            ..legacy
+        };
+        let wire = serde_json::to_value(&full).unwrap();
+        assert_eq!(wire["sections"]["goal"], "完成登录方案");
+        assert_eq!(wire["sections"]["userConstraints"], json!(["保留向后兼容"]));
+        assert_eq!(
+            wire["sections"]["recentTurns"],
+            json!(["第 1 轮 · 用户：完成登录方案"])
+        );
+        assert_eq!(
+            wire["sections"]["latestTestResult"],
+            "命令：pnpm test\n状态：通过（exit 0）"
+        );
+        assert_eq!(
+            wire["sections"]["openIssues"],
+            json!(["[待完成计划] 补齐回归测试"])
+        );
+        assert_eq!(
+            wire["sections"]["toolHistory"],
+            "- [✓] execute: pnpm test (exit 0)"
+        );
+        assert_eq!(
+            serde_json::from_value::<HandoffPreview>(wire).unwrap(),
+            full
         );
     }
 }

@@ -5,11 +5,12 @@ import type {
   HandoffWorktreeMode,
   Task,
 } from "@braid/protocol-ts";
-import { ArrowRight, RefreshCw } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import { Button, Dialog } from "../../components/ui";
-import { useT } from "../../i18n";
+import { ArrowRight, Check, Copy, Download, RefreshCw } from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Button, Dialog, toast } from "../../components/ui";
+import { type MessageKey, useI18n } from "../../i18n";
 import { api } from "../../lib/ipc";
+import { useTaskPinnedContext } from "../../stores/pinned-context";
 import { useProvidersStore } from "../../stores/providers";
 import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
@@ -30,7 +31,33 @@ import {
   parseRemoteProviderId,
   useProviderConfigsStore,
 } from "../settings/provider-meta";
+import {
+  buildHandoffMarkdownDocument,
+  buildHandoffSummary,
+  DEFAULT_HANDOFF_SELECTION,
+  estimateTokens,
+  formatTokenCount,
+  getHandoffSectionMeta,
+  type HandoffSectionKey,
+  type HandoffSectionSelection,
+  HIGH_TOKEN_BUDGET_THRESHOLD,
+  sanitizeMarkdownFilename,
+} from "./handoff-builder";
 import "./handoff.css";
+
+const COPY_FEEDBACK_MS = 1200;
+
+const SECTION_LABEL_KEYS: Record<HandoffSectionKey, MessageKey> = {
+  goal: "handoff.sections.goal",
+  pinned: "handoff.sections.pinned",
+  userConstraints: "handoff.sections.userConstraints",
+  recentTurns: "handoff.sections.recentTurns",
+  plan: "handoff.sections.plan",
+  diff: "handoff.sections.diff",
+  latestTestResult: "handoff.sections.latestTestResult",
+  openIssues: "handoff.sections.openIssues",
+  toolHistory: "handoff.sections.toolHistory",
+};
 
 function isActive(task: Task) {
   return (
@@ -40,7 +67,7 @@ function isActive(task: Task) {
   );
 }
 
-/** Previews, edits and sends the first prompt to the receiving task. */
+/** Previews, edits, exports, and sends the opening prompt to the receiving task. */
 export function HandoffDialog({
   task,
   onClose,
@@ -48,13 +75,14 @@ export function HandoffDialog({
   task: Task;
   onClose: () => void;
 }) {
-  const t = useT();
+  const { locale, t } = useI18n();
   const providers = useProvidersStore((state) => state.providers);
   const configs = useProviderConfigsStore((state) => state.configs);
   const hosts = useSshHostsStore((state) => state.hosts);
   const workspace = useWorkspacesStore((state) =>
     state.workspaces.find(({ id }) => id === task.workspaceId),
   );
+  const pinnedItems = useTaskPinnedContext(task.id);
   const isScratch = isScratchWorkspace(task.workspaceId);
   const enabledHostIds = new Set(
     hosts.filter((host) => host.enabled).map((host) => host.id),
@@ -89,11 +117,25 @@ export function HandoffDialog({
   const [preview, setPreview] = useState<HandoffPreview>();
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
+  const [selection, setSelection] = useState<HandoffSectionSelection>(() => ({
+    ...DEFAULT_HANDOFF_SELECTION,
+  }));
+  const [isManuallyEdited, setIsManuallyEdited] = useState(false);
+  const [copiedDoc, setCopiedDoc] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const submitting = useRef(false);
+  const copyTimer = useRef<number | undefined>(undefined);
+  const selectionRef = useRef(selection);
+  const pinnedRef = useRef(pinnedItems);
+  const localeRef = useRef(locale);
+  selectionRef.current = selection;
+  pinnedRef.current = pinnedItems;
+  localeRef.current = locale;
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   useEffect(() => {
     let active = true;
@@ -105,12 +147,19 @@ export function HandoffDialog({
           refresh === 0 ? next.title : current || next.title,
         );
         if (!next.canCreateWorktree) setWorktreeMode("reuse");
-        setSummary(next.summary);
+        const built = buildHandoffSummary(
+          next,
+          pinnedRef.current,
+          selectionRef.current,
+          localeRef.current,
+        );
+        setSummary(built);
+        setIsManuallyEdited(false);
         setLoading(false);
       },
-      (error: unknown) => {
+      (err: unknown) => {
         if (!active) return;
-        setError(promptError(error));
+        setError(promptError(err));
         setLoading(false);
       },
     );
@@ -118,6 +167,26 @@ export function HandoffDialog({
       active = false;
     };
   }, [task.id, refresh]);
+
+  // Keep auto-assembled summary synchronized if pinned items or locale change before manual edits.
+  useEffect(() => {
+    if (!preview || isManuallyEdited) return;
+    setSummary(buildHandoffSummary(preview, pinnedItems, selection, locale));
+  }, [preview, pinnedItems, selection, locale, isManuallyEdited]);
+
+  const sectionMeta = useMemo(() => {
+    if (!preview) return [];
+    const all = getHandoffSectionMeta(preview.sections, pinnedItems, locale);
+    return preview.sections
+      ? all
+      : all.filter((entry) => entry.key === "pinned");
+  }, [preview, pinnedItems, locale]);
+
+  const showSections = Boolean(
+    preview && (preview.sections || pinnedItems.length > 0),
+  );
+  const estimatedTokens = useMemo(() => estimateTokens(summary), [summary]);
+  const isHighBudget = estimatedTokens >= HIGH_TOKEN_BUDGET_THRESHOLD;
 
   const model =
     models.find(({ id }) => id === modelId) ??
@@ -128,6 +197,7 @@ export function HandoffDialog({
   const blocked = isActive(task);
   const allModelsDisabled = allModels.length > 0 && models.length === 0;
   const busy = loading || pending;
+  const canExport = !loading && Boolean(summary.trim());
   const canSubmit =
     !busy &&
     !blocked &&
@@ -135,6 +205,72 @@ export function HandoffDialog({
     provider &&
     summary.trim() &&
     !allModelsDisabled;
+
+  function toggleSection(key: HandoffSectionKey) {
+    setSelection((current) => ({ ...current, [key]: !current[key] }));
+  }
+
+  function handleSummaryChange(nextValue: string) {
+    setSummary(nextValue);
+    if (!preview) return;
+    const autoBuilt = buildHandoffSummary(
+      preview,
+      pinnedItems,
+      selection,
+      locale,
+    );
+    setIsManuallyEdited(nextValue !== autoBuilt);
+  }
+
+  function rebuildFromSelection() {
+    if (!preview) return;
+    setSummary(buildHandoffSummary(preview, pinnedItems, selection, locale));
+    setIsManuallyEdited(false);
+  }
+
+  async function handleCopyMarkdown() {
+    if (!canExport) return;
+    const doc = buildHandoffMarkdownDocument({
+      taskTitle: task.title,
+      targetTitle: title,
+      providerName: provider?.displayName,
+      summary,
+      locale,
+    });
+    try {
+      await navigator.clipboard.writeText(doc);
+      toast(t("handoff.export.copiedMarkdown"));
+      setCopiedDoc(true);
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(
+        () => setCopiedDoc(false),
+        COPY_FEEDBACK_MS,
+      );
+    } catch {
+      toast(t("common.copyFailed"), "error");
+    }
+  }
+
+  function handleSaveMarkdown() {
+    if (!canExport) return;
+    const doc = buildHandoffMarkdownDocument({
+      taskTitle: task.title,
+      targetTitle: title,
+      providerName: provider?.displayName,
+      summary,
+      locale,
+    });
+    const blob = new Blob([doc], { type: "text/markdown;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = sanitizeMarkdownFilename(title || task.title);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast(t("handoff.export.savedMarkdown"));
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -156,8 +292,8 @@ export function HandoffDialog({
       useTasksStore.getState().upsert(child);
       useUiStore.getState().selectTask(child.id);
       onClose();
-    } catch (error) {
-      setError(promptError(error));
+    } catch (err) {
+      setError(promptError(err));
       setPending(false);
       submitting.current = false;
     }
@@ -311,8 +447,82 @@ export function HandoffDialog({
             <p className="handoff-hint">{t("handoff.newWorktreeHint")}</p>
           )}
 
+          {showSections && (
+            <fieldset
+              className="handoff-sections"
+              aria-label={t("handoff.sections.ariaLabel")}
+            >
+              <legend className="handoff-sections-title">
+                {t("handoff.sections.title")}
+              </legend>
+              <div className="handoff-sections-grid">
+                {sectionMeta.map((meta) => {
+                  const checked = meta.available && selection[meta.key];
+                  return (
+                    <label
+                      key={meta.key}
+                      className="handoff-section-item"
+                      data-disabled={!meta.available || undefined}
+                      data-checked={checked || undefined}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={busy || !meta.available}
+                        onChange={() => toggleSection(meta.key)}
+                      />
+                      <span className="handoff-section-name">
+                        {t(SECTION_LABEL_KEYS[meta.key])}
+                      </span>
+                      {meta.count !== undefined && (
+                        <span className="handoff-section-badge">
+                          {meta.count}
+                        </span>
+                      )}
+                      <span className="handoff-section-meta">
+                        {meta.available
+                          ? t("handoff.tokens.sectionEstimate", {
+                              tokens: formatTokenCount(
+                                meta.estimatedTokens,
+                                locale,
+                              ),
+                            })
+                          : t("handoff.sections.empty")}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {isManuallyEdited && (
+                <div role="status" className="handoff-manual-banner">
+                  <span>{t("handoff.manualEdit.notice")}</span>
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={rebuildFromSelection}
+                  >
+                    {t("handoff.manualEdit.rebuild")}
+                  </Button>
+                </div>
+              )}
+            </fieldset>
+          )}
+
           <div className="handoff-summary-label">
-            <label htmlFor="handoff-summary">{t("handoff.summaryLabel")}</label>
+            <div className="handoff-summary-heading">
+              <label htmlFor="handoff-summary">
+                {t("handoff.summaryLabel")}
+              </label>
+              <span
+                className="handoff-token-budget"
+                data-high={isHighBudget || undefined}
+                title={isHighBudget ? t("handoff.tokens.highHint") : undefined}
+              >
+                {t("handoff.tokens.estimate", {
+                  tokens: formatTokenCount(estimatedTokens, locale),
+                })}
+              </span>
+            </div>
             <Button
               type="button"
               disabled={busy}
@@ -330,13 +540,13 @@ export function HandoffDialog({
             id="handoff-summary"
             value={summary}
             disabled={busy}
-            onChange={(event) => setSummary(event.target.value)}
+            onChange={(event) => handleSummaryChange(event.target.value)}
             placeholder={
               loading
                 ? t("handoff.generating")
                 : t("handoff.summaryPlaceholder")
             }
-            rows={11}
+            rows={10}
           />
           {loading && (
             <div role="status" className="handoff-hint">
@@ -353,14 +563,40 @@ export function HandoffDialog({
               {error}
             </div>
           )}
-          <div className="dialog-actions">
-            <Button type="button" disabled={pending} onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="submit" variant="primary" disabled={!canSubmit}>
-              {pending ? t("handoff.submitting") : t("handoff.submit")}
-              <ArrowRight size={14} aria-hidden="true" />
-            </Button>
+          <div className="dialog-actions handoff-footer">
+            <div className="handoff-export-actions">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!canExport}
+                onClick={() => void handleCopyMarkdown()}
+              >
+                {copiedDoc ? (
+                  <Check size={13} aria-hidden="true" />
+                ) : (
+                  <Copy size={13} aria-hidden="true" />
+                )}
+                {t("handoff.export.copyMarkdown")}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!canExport}
+                onClick={handleSaveMarkdown}
+              >
+                <Download size={13} aria-hidden="true" />
+                {t("handoff.export.saveMarkdown")}
+              </Button>
+            </div>
+            <div className="handoff-submit-actions">
+              <Button type="button" disabled={pending} onClick={onClose}>
+                {t("common.cancel")}
+              </Button>
+              <Button type="submit" variant="primary" disabled={!canSubmit}>
+                {pending ? t("handoff.submitting") : t("handoff.submit")}
+                <ArrowRight size={14} aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </form>
       </Dialog.Content>

@@ -40,6 +40,7 @@ import {
   type LucideIcon,
   MessageSquare,
   Pencil,
+  Pin,
   Plug,
   Search,
   SquareTerminal,
@@ -70,6 +71,10 @@ import {
 } from "../../components/ui";
 import { t, useI18n, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
+import {
+  useIsContextPinned,
+  usePinnedContextStore,
+} from "../../stores/pinned-context";
 import { canPrompt } from "../../stores/queue";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
@@ -391,6 +396,68 @@ function CopyMessageButton({
   );
 }
 
+function PinContextButton({
+  taskId,
+  itemId,
+  seq,
+  speakerRole,
+  text,
+}: {
+  taskId: string;
+  itemId: string;
+  seq: number;
+  speakerRole: "user" | "agent";
+  text: string;
+}) {
+  const tr = useT();
+  const pinned = useIsContextPinned(taskId, itemId);
+  const label = pinned
+    ? tr("handoff.pin.unpinContext")
+    : tr("handoff.pin.pinContext");
+  const disabled = !text.trim();
+
+  function toggle() {
+    if (disabled) return;
+    const next = usePinnedContextStore.getState().togglePin(taskId, {
+      itemId,
+      seq,
+      role: speakerRole,
+      text,
+    });
+    toast(
+      next ? tr("handoff.pin.pinnedToast") : tr("handoff.pin.unpinnedToast"),
+    );
+  }
+
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        className="conversation-row-icon-button"
+        aria-label={label}
+        aria-pressed={pinned}
+        data-pinned={pinned || undefined}
+        disabled={disabled}
+        style={
+          pinned
+            ? {
+                color: "var(--accent)",
+                background: "var(--bg-selected)",
+              }
+            : undefined
+        }
+        onClick={toggle}
+      >
+        <Pin
+          size={14}
+          aria-hidden="true"
+          fill={pinned ? "currentColor" : "none"}
+        />
+      </button>
+    </Tooltip>
+  );
+}
+
 function UserContent({
   itemId,
   text,
@@ -512,6 +579,7 @@ function UserAttachment({
 
 const UserRow = memo(function UserRow({
   item,
+  taskId,
   cwd,
   editable,
   onEdit,
@@ -520,6 +588,7 @@ const UserRow = memo(function UserRow({
   openExternal,
 }: {
   item: TranscriptUserItem;
+  taskId: string;
   cwd?: string;
   editable: boolean;
   onEdit: (item: TranscriptUserItem) => void;
@@ -652,6 +721,15 @@ const UserRow = memo(function UserRow({
           <CopyMessageButton
             text={copyText}
             image={copyText ? undefined : images[0]?.image}
+          />
+        )}
+        {copyText && (
+          <PinContextButton
+            taskId={taskId}
+            itemId={item.id}
+            seq={item.seq}
+            speakerRole="user"
+            text={copyText}
           />
         )}
         <button
@@ -898,6 +976,15 @@ const AgentRow = memo(function AgentRow({
       {showActions && (
         <div className="conversation-message-actions">
           <CopyMessageButton text={item.text} agent />
+          {item.text.trim() && (
+            <PinContextButton
+              taskId={taskId}
+              itemId={item.id}
+              seq={item.seq}
+              speakerRole="agent"
+              text={item.text}
+            />
+          )}
           <Tooltip content={tr("conversation.view.forkTooltip")}>
             <button
               type="button"
@@ -1851,6 +1938,7 @@ const SingleItemRow = memo(
         return onEdit && onResize ? (
           <UserRow
             item={item}
+            taskId={task.id}
             cwd={isScratchWorkspace(task.workspaceId) ? undefined : task.cwd}
             editable={canPrompt(task.status) && !task.archived}
             onEdit={onEdit}
