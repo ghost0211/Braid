@@ -3455,4 +3455,147 @@ export const en: Record<MessageKey, string> = {
     "Added selected element context and preview thumbnail to the current input draft",
   "preview.picker.addedImageLimitToast":
     "Added element context to draft (thumbnail skipped because image attachment limit was reached)",
+
+  // Cross-Agent Collaboration Workflows (WP-118)
+  "nav.workflows": "Workflows",
+  "nav.workflowsRunning": "Workflows · Running",
+  "command.workflowsOpen": "Open Cross-Agent Workflows",
+  "shell.collapseWorkflowsSidebar": "Collapse workflows sidebar",
+  "workflows.title": "Workflows",
+  "workflows.sidebarAria": "Workflows sidebar",
+  "workflows.searchAria": "Search workflows",
+  "workflows.searchPlaceholder": "Search title or goal…",
+  "workflows.new": "New Workflow",
+  "workflows.empty": "No workflows yet. Choose a template to start one.",
+  "workflows.emptyFiltered": "No matching workflows.",
+  "workflows.progress": "{done}/{total} stages",
+  "workflows.status.active": "Active",
+  "workflows.status.completed": "Completed",
+  "workflows.status.failed": "Failed",
+  "workflows.stageStatus.pending": "Pending",
+  "workflows.stageStatus.running": "Running",
+  "workflows.stageStatus.completed": "Completed",
+  "workflows.stageStatus.failed": "Failed",
+  "workflows.template.implementReviewFix.name": "Implement → Review → Fix",
+  "workflows.template.implementReviewFix.tagline":
+    "Implement first, have an independent agent review diffs read-only, then fix findings",
+  "workflows.template.implementReviewFix.badge": "3-Stage Loop",
+  "workflows.template.planImplementTest.name": "Plan → Implement → Test",
+  "workflows.template.planImplementTest.tagline":
+    "Produce an architecture plan, implement against it, then run independent verification",
+  "workflows.template.planImplementTest.badge": "Delivery Flow",
+  "workflows.template.dualAnalyzeSynthesize.name": "Dual Analysis → Synthesize",
+  "workflows.template.dualAnalyzeSynthesize.tagline":
+    "Two agents analyze the goal independently in parallel, then a third synthesizes",
+  "workflows.template.dualAnalyzeSynthesize.badge": "Parallel",
+  "workflows.template.devContinuousReview.name": "Dev → Continuous Review",
+  "workflows.template.devContinuousReview.tagline":
+    "Main dev task paired with repeatable diff review and one-click feedback return",
+  "workflows.template.devContinuousReview.badge": "Repeatable",
+  "workflows.stage.implement.title": "Implementation",
+  "workflows.stage.implement.role": "Implementer",
+  "workflows.stage.implement.prompt":
+    "Design and implement the collaboration goal, then concisely summarize key edits and verification.",
+  "workflows.stage.review.title": "Independent Review",
+  "workflows.stage.review.role": "Reviewer",
+  "workflows.stage.review.prompt":
+    "Perform a read-only code review (do not modify, format, or commit any files). Using upstream notes and diffs, list concrete defects, risks, and fix recommendations.",
+  "workflows.stage.fix.title": "Fix Findings",
+  "workflows.stage.fix.role": "Fixer",
+  "workflows.stage.fix.prompt":
+    "Address each upstream review finding, add tests where needed, and summarize the fixes and verification.",
+  "workflows.stage.plan.title": "Architecture Plan",
+  "workflows.stage.plan.role": "Planner",
+  "workflows.stage.plan.prompt":
+    "Analyze the goal and existing codebase to produce an actionable plan, module breakdown, and acceptance checklist (read-only; do not modify files).",
+  "workflows.stage.planImplement.title": "Implement Plan",
+  "workflows.stage.planImplement.prompt":
+    "Implement code changes following the upstream plan and report completed edits and test focus areas.",
+  "workflows.stage.test.title": "Test & Verify",
+  "workflows.stage.test.role": "Tester",
+  "workflows.stage.test.prompt":
+    "Write and run tests and regression checks for the upstream implementation, verifying edge cases and reporting results.",
+  "workflows.stage.analyzeA.title": "Independent Analysis A",
+  "workflows.stage.analyzeA.role": "Analyst A",
+  "workflows.stage.analyzeB.title": "Independent Analysis B",
+  "workflows.stage.analyzeB.role": "Analyst B",
+  "workflows.stage.analyze.prompt":
+    "Independently analyze the goal, covering options, trade-offs, risks, and your recommendation (read-only; do not modify files).",
+  "workflows.stage.synthesize.title": "Synthesize",
+  "workflows.stage.synthesize.role": "Synthesizer",
+  "workflows.stage.synthesize.prompt":
+    "Compare and synthesize both upstream analyses, highlight consensus and disagreements, and recommend a concrete action plan.",
+  "workflows.stage.dev.title": "Main Development",
+  "workflows.stage.dev.role": "Developer",
+  "workflows.stage.dev.prompt":
+    "Drive development of the goal; when review feedback arrives, address each finding and report the updated changes.",
+  "workflows.stage.continuousReview.title": "Continuous Review",
+  "workflows.stage.continuousReview.role": "Continuous Reviewer",
+  "workflows.stage.continuousReview.prompt":
+    "Perform a read-only review of the latest code changes (do not modify files), verifying prior feedback resolution and listing any remaining issues.",
+  "workflows.launcher.title": "Start Cross-Agent Workflow",
+  "workflows.launcher.subtitle":
+    "Pick a structured template and assign an agent per stage. Entry stages start immediately; downstream transitions and re-reviews require your explicit confirmation.",
+  "workflows.launcher.chooseTemplate": "Choose Template",
+  "workflows.launcher.titleLabel": "Workflow Title (optional)",
+  "workflows.launcher.titlePlaceholder": "Leave blank to derive from goal",
+  "workflows.launcher.workspaceLabel": "Target Project",
+  "workflows.launcher.workspaceAria": "Select target project",
+  "workflows.launcher.scratchWorkspace": "No project (text-only analysis)",
+  "workflows.launcher.approvalLabel": "Approval Policy",
+  "workflows.launcher.approvalAria": "Select approval policy",
+  "workflows.launcher.readOnlyHint":
+    "Read-only review, planning, and analysis stages always run in Ask mode to protect your workspace.",
+  "workflows.launcher.goalLabel": "Collaboration Goal",
+  "workflows.launcher.goalPlaceholder":
+    "Describe the feature to build, problem to analyze, or acceptance criteria…",
+  "workflows.launcher.stagesTitle": "Stage Assignments",
+  "workflows.launcher.providerAria": "Select agent for stage {stage}",
+  "workflows.launcher.modelAria": "Select model for stage {stage}",
+  "workflows.launcher.effortAria": "Select reasoning effort for stage {stage}",
+  "workflows.launcher.defaultModel": "Default model",
+  "workflows.launcher.defaultEffort": "Default effort",
+  "workflows.launcher.parallelTag": "Parallel",
+  "workflows.launcher.readOnlyTag": "Read-only",
+  "workflows.launcher.noReadyProviders":
+    "No ready agents available on this host. Install and sign in to at least one agent in Settings.",
+  "workflows.launcher.launch": "Launch Workflow",
+  "workflows.launcher.launching": "Launching…",
+  "workflows.launcher.createdToast": "Workflow launched",
+  "workflows.detail.goalTitle": "Goal",
+  "workflows.detail.pipelineAria": "Workflow stage pipeline",
+  "workflows.detail.refresh": "Refresh",
+  "workflows.detail.delete": "Delete",
+  "workflows.detail.deleteAria": "Delete workflow {title}",
+  "workflows.detail.deleteDialogTitle": "Delete workflow record?",
+  "workflows.detail.deleteDialogBody":
+    'This deletes only the orchestration record for "{title}". Linked agent tasks and conversation history will not be deleted.',
+  "workflows.detail.deleteConfirm": "Delete Record",
+  "workflows.detail.deletedToast":
+    "Workflow record deleted (linked tasks preserved)",
+  "workflows.detail.openChat": "Open Chat",
+  "workflows.detail.runCount": "Run #{count}",
+  "workflows.detail.dependsOn": "After: {deps}",
+  "workflows.detail.waitingUpstream":
+    "Waiting for upstream stages before manual advance",
+  "workflows.detail.runningHint":
+    "Stage is currently running; wait for this turn to complete…",
+  "workflows.detail.upstreamRunningHint":
+    "Upstream stage is still running; advance once complete",
+  "workflows.detail.noExcerpt":
+    "No summary excerpt yet. Open Chat to inspect full progress.",
+  "workflows.detail.manualGateHint":
+    "Human-in-the-loop: optionally add instructions before advancing; upstream conclusions and latest diffs are included automatically.",
+  "workflows.detail.notePlaceholder":
+    "Optional: add focus notes or instructions for this stage…",
+  "workflows.detail.noteAria": "Additional instructions for stage {stage}",
+  "workflows.detail.advanceBtn": "Advance to Stage",
+  "workflows.detail.reReviewBtn": "Re-review Latest Diff",
+  "workflows.detail.sendFeedbackBtn": "Send Feedback to Dev",
+  "workflows.detail.retryBtn": "Re-run Stage",
+  "workflows.detail.advancing": "Advancing…",
+  "workflows.detail.advancedToast": 'Advanced to stage "{stage}"',
+  "workflows.detail.textOnlyShort": "Text-only",
+  "workflows.detail.projectFallback": "Project",
+  "workflows.detail.parallelGroupHeader": "Parallel Stages",
 };

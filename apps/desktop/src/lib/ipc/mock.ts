@@ -1,6 +1,7 @@
 import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
+  AdvanceWorkflowStageInput,
   CompareCandidateCheckStatus,
   CompareCandidateMetrics,
   CompareVerificationReport,
@@ -10,6 +11,7 @@ import type {
   CreateComparisonInput,
   CreateScheduleInput,
   CreateTaskInput,
+  CreateWorkflowRunInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiffStats,
@@ -59,6 +61,11 @@ import type {
   VoiceProbeResult,
   VoiceTranscribeInput,
   VoiceTranscribeResult,
+  WorkflowRun,
+  WorkflowRunStatus,
+  WorkflowStageSpec,
+  WorkflowStageState,
+  WorkflowStageStatus,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -1002,6 +1009,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     Map<TaskId, MockCompareCheckCache>
   >();
   const repairedCompareTasks = new Set<TaskId>();
+  const workflows = new Map<string, WorkflowRun>();
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
   const taskUpdatedListeners = new Set<(payload: Task) => void>();
@@ -6352,7 +6360,475 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     taskOpenInExternalTerminal: async (taskId: TaskId): Promise<void> => {
       detachMockTaskForCli(taskId);
     },
+    workflowList: async (): Promise<WorkflowRun[]> => {
+      const list = [...workflows.values()].map((run) => {
+        syncMockWorkflowRun(run);
+        return structuredClone(run);
+      });
+      list.sort(
+        (a, b) => b.updatedAt - a.updatedAt || b.id.localeCompare(a.id),
+      );
+      return list;
+    },
+    workflowCreate: async (
+      input: CreateWorkflowRunInput,
+    ): Promise<WorkflowRun> => {
+      const goal = input.goal.trim();
+      if (!goal) {
+        throw makeError(
+          "conflict",
+          "协作目标不能为空，请先描述需要完成的任务。",
+        );
+      }
+      if (!input.stages.length) {
+        throw makeError("conflict", "协作流水线至少需要包含一个阶段。");
+      }
+      const isScratch = isScratchWorkspaceId(input.workspaceId);
+      const ws = isScratch
+        ? scratchWorkspace
+        : requireWorkspace(input.workspaceId);
+
+      const seenIds = new Set<string>();
+      const normalizedSpecs: WorkflowStageSpec[] = input.stages.map((spec) => {
+        const id = spec.id.trim();
+        if (!id || seenIds.has(id)) {
+          throw makeError("conflict", `阶段 ID '${id}' 无效或重复。`);
+        }
+        seenIds.add(id);
+        validateMockWorkflowProvider(
+          spec.provider.trim(),
+          isScratch,
+          ws.sshHostId ?? null,
+        );
+        return {
+          ...spec,
+          id,
+          role: spec.role.trim(),
+          title: spec.title.trim() || id,
+          provider: spec.provider.trim(),
+          model: spec.model?.trim() || null,
+          effort: spec.effort ?? null,
+          dependsOn: spec.dependsOn.map((d) => d.trim()).filter(Boolean),
+          parallelGroup: spec.parallelGroup?.trim() || null,
+          promptTemplate: spec.promptTemplate.trim(),
+        };
+      });
+
+      const entryStages = normalizedSpecs.filter(
+        (spec) => spec.dependsOn.length === 0,
+      );
+      if (entryStages.length === 0) {
+        throw makeError(
+          "conflict",
+          "协作流水线至少需要一个无前置依赖的首阶段。",
+        );
+      }
+
+      const now = Date.now();
+      const title =
+        input.title?.trim() ||
+        goal.split(/\r?\n/)[0]?.trim().slice(0, 48) ||
+        "跨 Agent 协作";
+
+      const stages: WorkflowStageState[] = normalizedSpecs.map((spec) => ({
+        spec,
+        status: "pending",
+        taskId: null,
+        startedAt: null,
+        completedAt: null,
+        summaryExcerpt: null,
+        error: null,
+        runCount: 0,
+      }));
+
+      for (const stage of stages) {
+        if (stage.spec.dependsOn.length > 0) continue;
+        const promptText = [
+          `# 跨 Agent 协作阶段：${stage.spec.title}`,
+          `- 协作任务：${title}`,
+          "",
+          "## 协作目标",
+          goal,
+          stage.spec.promptTemplate
+            ? `\n## 本阶段职责\n${stage.spec.promptTemplate}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const task = createMockWorkflowTask(
+          ws,
+          title,
+          stage.spec,
+          input.approvalPolicy ?? "ask",
+          promptText,
+          buildMockWorkflowStageReply(stage.spec, goal, 1),
+        );
+        stage.taskId = task.id;
+        stage.status = "completed";
+        stage.startedAt = now;
+        stage.completedAt = task.updatedAt;
+        stage.runCount = 1;
+        stage.summaryExcerpt = extractMockLatestReply(task.id);
+      }
+
+      const run: WorkflowRun = {
+        id: ulid(),
+        template: input.template,
+        title,
+        workspaceId: ws.id,
+        goal,
+        status: computeMockWorkflowStatus(stages),
+        stages,
+        createdAt: now,
+        updatedAt: now,
+      };
+      workflows.set(run.id, run);
+      return structuredClone(run);
+    },
+    workflowAdvance: async (
+      input: AdvanceWorkflowStageInput,
+    ): Promise<WorkflowRun> => {
+      const run = workflows.get(input.workflowId);
+      if (!run) {
+        throw makeError(
+          "not_found",
+          `协作流水线 '${input.workflowId}' 不存在。`,
+        );
+      }
+      syncMockWorkflowRun(run);
+      const targetIdx = run.stages.findIndex(
+        (stage) => stage.spec.id === input.stageId,
+      );
+      if (targetIdx < 0) {
+        throw makeError("not_found", `阶段 '${input.stageId}' 不存在。`);
+      }
+      const target = run.stages[targetIdx];
+      if (
+        target.status === "running" ||
+        (target.taskId && isMockTaskActive(tasks.get(target.taskId)))
+      ) {
+        throw makeError(
+          "conflict",
+          `阶段「${target.spec.title}」正在运行中，请等待本轮完成后再触发。`,
+        );
+      }
+
+      const upstreamStages =
+        target.spec.dependsOn.length > 0
+          ? target.spec.dependsOn
+              .map((depId) => run.stages.find((s) => s.spec.id === depId))
+              .filter((s): s is WorkflowStageState => Boolean(s))
+          : run.template === "devContinuousReview"
+            ? run.stages.filter(
+                (s, idx) =>
+                  idx !== targetIdx && Boolean(s.taskId) && s.runCount > 0,
+              )
+            : [];
+
+      for (const up of upstreamStages) {
+        if (!up.taskId || up.status === "pending") {
+          throw makeError(
+            "conflict",
+            `前置阶段「${up.spec.title}」尚未执行，请先完成前置阶段。`,
+          );
+        }
+        if (up.status === "running" || isMockTaskActive(tasks.get(up.taskId))) {
+          throw makeError(
+            "conflict",
+            `前置阶段「${up.spec.title}」仍在运行中，请等待其完成后再推进。`,
+          );
+        }
+        if (up.status === "failed") {
+          throw makeError(
+            "conflict",
+            `前置阶段「${up.spec.title}」执行失败或已取消，请先处理后再推进。`,
+          );
+        }
+      }
+
+      const isScratch = isScratchWorkspaceId(run.workspaceId);
+      const ws = isScratch
+        ? scratchWorkspace
+        : requireWorkspace(run.workspaceId);
+      validateMockWorkflowProvider(
+        target.spec.provider,
+        isScratch,
+        ws.sshHostId ?? null,
+      );
+
+      const nextRunNumber = target.runCount + 1;
+      const upstreamBlocks = upstreamStages.map((up) => {
+        const reply =
+          (up.taskId ? extractMockLatestReply(up.taskId) : null) ??
+          up.summaryExcerpt ??
+          "（无摘录）";
+        const diff = up.taskId ? diffsByTask.get(up.taskId) : undefined;
+        const filesNote =
+          diff && diff.summaries.length > 0
+            ? `\n改动文件：${diff.summaries.map((f) => f.path).join(", ")}`
+            : "";
+        return `### ${up.spec.title}（${up.spec.provider}）\n${reply}${filesNote}`;
+      });
+      const note = input.customPrompt?.trim() || "";
+      const promptText = [
+        `# 跨 Agent 协作阶段：${target.spec.title}${nextRunNumber > 1 ? `（第 ${nextRunNumber} 轮）` : ""}`,
+        `## 协作目标\n${run.goal}`,
+        target.spec.promptTemplate
+          ? `## 本阶段职责\n${target.spec.promptTemplate}`
+          : "",
+        upstreamBlocks.length > 0
+          ? `## 上游阶段结论与上下文\n${upstreamBlocks.join("\n\n")}`
+          : "",
+        note ? `## 用户补充说明\n${note}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const replyText = buildMockWorkflowStageReply(
+        target.spec,
+        run.goal,
+        nextRunNumber,
+        note,
+      );
+      const now = Date.now();
+      const existingTask = target.taskId ? tasks.get(target.taskId) : undefined;
+      let task: Task;
+      if (existingTask) {
+        appendMockWorkflowTurn(existingTask, promptText, replyText);
+        task = existingTask;
+      } else {
+        task = createMockWorkflowTask(
+          ws,
+          run.title,
+          target.spec,
+          "ask",
+          promptText,
+          replyText,
+        );
+      }
+
+      target.taskId = task.id;
+      target.startedAt = now;
+      target.completedAt = task.updatedAt;
+      target.status = "completed";
+      target.error = null;
+      target.runCount = nextRunNumber;
+      target.summaryExcerpt = extractMockLatestReply(task.id);
+      run.updatedAt = now;
+      run.status = computeMockWorkflowStatus(run.stages);
+      return structuredClone(run);
+    },
+    workflowDelete: async (workflowId: string): Promise<void> => {
+      if (!workflows.delete(workflowId)) {
+        throw makeError("not_found", `协作流水线 '${workflowId}' 不存在。`);
+      }
+    },
   };
+
+  function isMockTaskActive(task: Task | undefined): boolean {
+    if (!task) return false;
+    return (
+      task.status === "starting" ||
+      task.status === "running" ||
+      task.status === "awaitingApproval"
+    );
+  }
+
+  function validateMockWorkflowProvider(
+    providerId: string,
+    isScratch: boolean,
+    workspaceHostId: string | null,
+  ) {
+    if (!providerId) {
+      throw makeError("conflict", "每个阶段都必须指定一个可用的 Agent。");
+    }
+    const remote = parseRemoteProviderId(providerId);
+    if (!isScratch && (remote?.hostId ?? null) !== workspaceHostId) {
+      throw makeError("conflict", "请选择与工作区位于同一主机的可用 Agent。");
+    }
+    if (!isProviderEffectivelyEnabled(providerId)) {
+      throw makeError("conflict", `Agent '${providerId}' 已停用。`);
+    }
+    const info = remote
+      ? (() => {
+          const host = sshHosts.get(remote.hostId);
+          if (!host?.enabled) return undefined;
+          return remote.isCustomAcp
+            ? providers.get(providerId)
+            : (buildRemoteProviderInfo(host, remote.kind) ?? undefined);
+        })()
+      : (seedProviders.get(providerId) ?? providers.get(providerId));
+    if (info?.status !== "ready") {
+      throw makeError(
+        "provider_unavailable",
+        `Agent '${providerId}' 当前不可用。`,
+      );
+    }
+  }
+
+  function computeMockWorkflowStatus(
+    stages: WorkflowStageState[],
+  ): WorkflowRunStatus {
+    if (stages.some((s) => s.status === "running")) return "active";
+    if (stages.length > 0 && stages.every((s) => s.status === "completed")) {
+      return "completed";
+    }
+    if (stages.some((s) => s.status === "failed")) return "failed";
+    return "active";
+  }
+
+  function extractMockLatestReply(taskId: string): string | null {
+    const history = eventsByTask.get(taskId) ?? [];
+    const pending = new Map<string, string>();
+    let latest: string | null = null;
+    for (const env of history) {
+      if (env.event.type === "messageDelta") {
+        pending.set(
+          env.event.itemId,
+          (pending.get(env.event.itemId) ?? "") + env.event.text,
+        );
+      } else if (env.event.type === "messageDone") {
+        const text = pending.get(env.event.itemId)?.trim();
+        if (text) latest = text;
+        pending.delete(env.event.itemId);
+      }
+    }
+    if (!latest) return null;
+    return latest.length > 600 ? `${latest.slice(0, 600)}...` : latest;
+  }
+
+  function syncMockWorkflowRun(run: WorkflowRun) {
+    for (const stage of run.stages) {
+      if (!stage.taskId) continue;
+      const task = tasks.get(stage.taskId);
+      if (!task) {
+        if (stage.status === "running") {
+          stage.status = "failed";
+          stage.error = "关联任务已被删除。";
+        }
+        continue;
+      }
+      const nextStatus: WorkflowStageStatus = isMockTaskActive(task)
+        ? "running"
+        : task.status === "failed" || task.status === "cancelled"
+          ? "failed"
+          : "completed";
+      stage.status = nextStatus;
+      if (nextStatus === "completed" || nextStatus === "failed") {
+        stage.completedAt = task.updatedAt;
+      } else {
+        stage.completedAt = null;
+      }
+      const excerpt = extractMockLatestReply(task.id);
+      if (excerpt) stage.summaryExcerpt = excerpt;
+    }
+    run.status = computeMockWorkflowStatus(run.stages);
+  }
+
+  function buildMockWorkflowStageReply(
+    spec: WorkflowStageSpec,
+    goal: string,
+    runNumber: number,
+    customNote?: string,
+  ): string {
+    const noteSuffix = customNote ? ` 已结合补充要求「${customNote}」。` : "";
+    switch (spec.role) {
+      case "reviewer":
+      case "continuous_reviewer":
+        return `第 ${runNumber} 轮只读审阅完成（目标：${goal.slice(0, 48)}）：\n1. [重要] 建议补充边界条件与空值校验单测。\n2. [建议] 梳理错误处理路径并确认日志脱敏。${noteSuffix}`;
+      case "fixer":
+        return `已依据上游审阅意见完成修复并补充单元测试，验证通过。${noteSuffix}`;
+      case "planner":
+        return `已完成技术方案规划（目标：${goal.slice(0, 48)}）：拆分接口定义、核心逻辑与回归单测三步落地。${noteSuffix}`;
+      case "tester":
+        return `已完成独立测试与边界验证：核心用例与回归检查全部通过。${noteSuffix}`;
+      case "analyst_a":
+        return `独立分析 A 结论：推荐从架构简洁度与可维护性优先落地，关注状态一致性。${noteSuffix}`;
+      case "analyst_b":
+        return `独立分析 B 结论：建议优先保障安全隔离与失败回滚路径，并预留扩展点。${noteSuffix}`;
+      case "synthesizer":
+        return `综合汇总结论：结合分析 A 与分析 B 的共识，建议先落地核心闭环并辅以严格安全守卫。${noteSuffix}`;
+      default:
+        return `第 ${runNumber} 轮阶段「${spec.title}」已完成（目标：${goal.slice(0, 48)}），核心改动已就绪等待审阅。${noteSuffix}`;
+    }
+  }
+
+  function appendMockWorkflowTurn(
+    task: Task,
+    promptText: string,
+    replyText: string,
+  ) {
+    const turnId = ulid();
+    const itemId = `wf-msg-${ulid().slice(-6)}`;
+    emitTaskEvent(task, turnId, {
+      type: "turnStarted",
+      turnId,
+      content: [{ text: { text: promptText } }],
+    });
+    emitTaskEvent(task, turnId, {
+      type: "messageDelta",
+      itemId,
+      text: replyText,
+    });
+    emitTaskEvent(task, turnId, {
+      type: "messageDone",
+      itemId,
+    });
+    emitTaskEvent(task, turnId, {
+      type: "turnCompleted",
+      turnId,
+      stopReason: "endTurn",
+      usage: null,
+      durationMs: 360,
+    });
+    task.status = "idle";
+    emitTaskUpdated(task);
+  }
+
+  function createMockWorkflowTask(
+    ws: Workspace,
+    workflowTitle: string,
+    spec: WorkflowStageSpec,
+    approvalPolicy: CreateTaskInput["approvalPolicy"],
+    promptText: string,
+    replyText: string,
+  ): Task {
+    const now = Date.now();
+    const taskId = ulid();
+    const models =
+      seed.modelsByProvider[providerKind(spec.provider)] ??
+      seed.modelsByProvider.mock;
+    const task: Task = {
+      id: taskId,
+      workspaceId: ws.id,
+      title: `${spec.title} · ${workflowTitle}`,
+      provider: spec.provider,
+      model:
+        spec.model ??
+        models.find((m) => m.isDefault)?.id ??
+        models[0]?.id ??
+        null,
+      mode: null,
+      effort: spec.effort ?? null,
+      approvalPolicy,
+      status: "idle",
+      unread: false,
+      cwd: ws.path,
+      worktree: null,
+      providerSessionId: `mock-wf-${taskId.slice(-6)}`,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      pinned: false,
+      archived: false,
+      createdAt: now,
+      updatedAt: now,
+      lastEventSeq: 0,
+    };
+    tasks.set(taskId, task);
+    eventsByTask.set(taskId, []);
+    emitSessionStartup(task);
+    appendMockWorkflowTurn(task, promptText, replyText);
+    return task;
+  }
 
   function detachMockTaskForCli(taskId: TaskId): TaskCliResumeInfo {
     const task = requireTask(taskId);

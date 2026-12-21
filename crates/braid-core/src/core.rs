@@ -1831,6 +1831,66 @@ impl BraidCore {
     ) -> Result<Option<braid_protocol::UsageCycleObservedQuota>> {
         crate::usage_analytics::find_observed_cycle_quota(&self.store, query).await
     }
+
+    // -------------------------------------------------------------------------
+    // Cross-Agent Collaboration Workflows (IPC v1.42 — WP-118)
+    // -------------------------------------------------------------------------
+
+    /// Lists all persisted cross-agent workflow runs with refreshed stage statuses and excerpts.
+    pub async fn workflow_list(&self) -> Result<Vec<braid_protocol::WorkflowRun>> {
+        crate::workflow::list_workflows(crate::workflow::WorkflowContext {
+            store: &self.store,
+            git: self.git.as_ref(),
+            registry: &self.registry,
+            event_bus: &self.event_bus,
+            sessions: &self.sessions,
+            diffs: &self.diffs,
+        })
+        .await
+    }
+
+    /// Creates a workflow run and launches its entry stage(s) as real Braid tasks.
+    pub async fn workflow_create(
+        &self,
+        input: braid_protocol::CreateWorkflowRunInput,
+    ) -> Result<braid_protocol::WorkflowRun> {
+        crate::workflow::create_workflow(
+            crate::workflow::WorkflowContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+            },
+            input,
+        )
+        .await
+    }
+
+    /// Explicitly advances or re-triggers a stage in a workflow run.
+    pub async fn workflow_advance(
+        &self,
+        input: braid_protocol::AdvanceWorkflowStageInput,
+    ) -> Result<braid_protocol::WorkflowRun> {
+        crate::workflow::advance_workflow(
+            crate::workflow::WorkflowContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+            },
+            input,
+        )
+        .await
+    }
+
+    /// Deletes a workflow orchestration record without deleting any linked tasks.
+    pub async fn workflow_delete(&self, workflow_id: &str) -> Result<()> {
+        crate::workflow::delete_workflow(&self.store, workflow_id).await
+    }
 }
 
 #[cfg(test)]

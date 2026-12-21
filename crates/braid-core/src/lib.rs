@@ -45,3 +45,4 @@ pub use worktree::{PreparedWorktree, WorktreeService};
 pub mod ssh;
 pub mod usage_analytics;
 pub mod voice;
+pub mod workflow;

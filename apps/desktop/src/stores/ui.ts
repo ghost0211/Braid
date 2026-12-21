@@ -26,6 +26,7 @@ export type View =
   | "newTask"
   | "board"
   | "compare"
+  | "workflows"
   | "schedules"
   | "usage"
   | "review"
@@ -237,6 +238,7 @@ interface UiState {
   paletteOpen: boolean;
   selectedComparisonId: string | null;
   compareDraftPrefill: CompareDraftPrefill | null;
+  selectedWorkflowId: string | null;
   selectedScheduleId: string | null;
   scheduleDialogOpen: boolean;
   scheduleDialogInitial: ScheduleDialogInitial | null;
@@ -250,6 +252,8 @@ interface UiState {
   openNewCompare: (prefill?: CompareDraftPrefill | null) => void;
   selectComparison: (comparisonId: string | null) => void;
   clearCompareDraftPrefill: () => void;
+  openWorkflows: (workflowId?: string | null) => void;
+  selectWorkflow: (workflowId: string | null) => void;
   openSchedules: (scheduleId?: string | null) => void;
   openUsage: () => void;
   selectSchedule: (scheduleId: string | null) => void;
@@ -380,6 +384,7 @@ export const useUiStore = create<UiState>((set, get) => {
     paletteOpen: false,
     selectedComparisonId: null,
     compareDraftPrefill: null,
+    selectedWorkflowId: null,
     selectedScheduleId: null,
     scheduleDialogOpen: false,
     scheduleDialogInitial: null,
@@ -498,6 +503,21 @@ export const useUiStore = create<UiState>((set, get) => {
     selectComparison: (selectedComparisonId) =>
       set({ selectedComparisonId, sidebarMobileOpen: false }),
     clearCompareDraftPrefill: () => set({ compareDraftPrefill: null }),
+    openWorkflows: (workflowId) =>
+      set((state) => ({
+        view: "workflows",
+        selectedWorkflowId:
+          workflowId !== undefined ? workflowId : state.selectedWorkflowId,
+        sidebarMobileOpen: false,
+        wideViewSidebarExpanded: false,
+        ...pushNavSnapshot(state, {
+          view: "workflows",
+          selectedTaskId: state.selectedTaskId,
+          newTaskWorkspaceId: state.newTaskWorkspaceId,
+        }),
+      })),
+    selectWorkflow: (selectedWorkflowId) =>
+      set({ selectedWorkflowId, sidebarMobileOpen: false }),
     openSchedules: (scheduleId = null) =>
       set((state) => ({
         view: "schedules",
