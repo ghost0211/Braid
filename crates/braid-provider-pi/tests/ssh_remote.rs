@@ -96,6 +96,7 @@ fn make_remote_host(
         opencode_command: None,
         pi_command,
         enabled: true,
+        claude_command: None,
     }
 }
 

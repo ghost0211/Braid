@@ -89,17 +89,11 @@ impl ClaudeConfig {
 
     /// Returns the remote `claude` CLI command name or POSIX absolute path.
     pub fn ssh_program(&self) -> Option<&str> {
-        self.remote.as_ref()?;
+        let ssh = self.remote.as_ref()?;
         if let Some(cmd) = self.remote_command.as_deref() {
             return Some(cmd);
         }
-        if let Some(exe) = self.executable.as_deref().and_then(Path::to_str) {
-            let trimmed = exe.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-        Some("claude")
+        Some(ssh.host().claude_command.as_deref().unwrap_or("claude"))
     }
 
     /// Returns the Braid provider ID (`ssh:<host_id>:claude`) when configured for SSH.
@@ -914,10 +908,18 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
                 opencode_command: None,
                 pi_command: None,
                 enabled: true,
+                claude_command: Some("/home/alice/.local/bin/claude-from-host".into()),
             },
             PathBuf::from("fake-ssh"),
         )
         .unwrap();
+
+        // Host's `claude_command` is picked up automatically when `remote_command` is not set.
+        let cfg_from_host = ClaudeConfig::new().with_ssh(ssh.clone());
+        assert_eq!(
+            cfg_from_host.ssh_program(),
+            Some("/home/alice/.local/bin/claude-from-host")
+        );
 
         let cfg = ClaudeConfig::new()
             .with_ssh(ssh)

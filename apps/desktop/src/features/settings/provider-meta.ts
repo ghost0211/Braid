@@ -25,7 +25,12 @@ export const defaultProviderConfig: ProviderConfig = {
   disabledModels: [],
 };
 
-export type BuiltinRemoteProviderKind = "agy" | "codex" | "opencode" | "pi";
+export type BuiltinRemoteProviderKind =
+  | "agy"
+  | "codex"
+  | "claude"
+  | "opencode"
+  | "pi";
 
 export type RemoteProviderIdInfo =
   | { hostId: string; kind: BuiltinRemoteProviderKind; isCustomAcp: false }
@@ -56,7 +61,7 @@ export function isCustomAcpProviderId(providerId: ProviderId): boolean {
   return parsed?.isCustomAcp === true;
 }
 
-/** Parses `ssh:<host_id>:<agy|codex|opencode|pi|acp:<slug>>` remote provider identifiers. */
+/** Parses `ssh:<host_id>:<agy|codex|claude|opencode|pi|acp:<slug>>` remote provider identifiers. */
 export function parseRemoteProviderId(
   providerId: ProviderId,
 ): RemoteProviderIdInfo | null {
@@ -69,6 +74,7 @@ export function parseRemoteProviderId(
   if (
     kind === "agy" ||
     kind === "codex" ||
+    kind === "claude" ||
     kind === "opencode" ||
     kind === "pi"
   ) {
@@ -239,11 +245,13 @@ export function getProviderLoginCommand(
     const remoteCmd =
       remote.kind === "agy"
         ? `${sshHost?.agyCommand ?? "agy"} --login`
-        : remote.kind === "opencode"
-          ? `${sshHost?.opencodeCommand ?? "opencode"} auth login`
-          : remote.kind === "pi"
-            ? `${sshHost?.piCommand ?? "pi"} auth`
-            : `${sshHost?.codexCommand ?? "codex"} login`;
+        : remote.kind === "claude"
+          ? `${sshHost?.claudeCommand ?? "claude"} auth login`
+          : remote.kind === "opencode"
+            ? `${sshHost?.opencodeCommand ?? "opencode"} auth login`
+            : remote.kind === "pi"
+              ? `${sshHost?.piCommand ?? "pi"} auth`
+              : `${sshHost?.codexCommand ?? "codex"} login`;
     return `ssh${portArg} ${target} ${remoteCmd}`;
   }
   const fromDetail = provider.statusDetail?.match(/`([^`]+)`/)?.[1]?.trim();

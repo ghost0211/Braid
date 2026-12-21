@@ -613,6 +613,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
                 opencode_command: None,
                 pi_command: Some("/home/alice/.bun/bin/pi".into()),
                 enabled: true,
+                claude_command: None,
             },
             PathBuf::from("fake-ssh"),
         )

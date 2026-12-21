@@ -91,7 +91,7 @@ pub fn claude_capabilities() -> ProviderCapabilities {
         images: true,
         slash_commands: true,
         plan: true,
-        usage: false,
+        usage: true,
     }
 }
 

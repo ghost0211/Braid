@@ -782,6 +782,7 @@ test("checks enabled local and remote Agents on entry and forces checks on repro
         "claude",
         "codex",
         "ssh:update-host:agy",
+        "ssh:update-host:claude",
         "ssh:update-host:codex",
         "ssh:update-host:opencode",
         "ssh:update-host:pi",
@@ -2382,3 +2383,149 @@ test("general settings link open mode selector persists and is searchable in Set
   );
   expect(getLinkOpenMode()).toBe("alwaysPreview");
 });
+
+test("WP-109: SSH host tab exposes Claude Code with claudeCommand, version probe, remote login command, and independent controls", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  await useSshHostsStore.getState().save({
+    id: "ubuntu-claude-box",
+    name: "Ubuntu 开发机",
+    host: "ubuntu-claude",
+    port: 2222,
+    user: "ubuntu",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/ubuntu/work",
+    agyCommand: null,
+    codexCommand: null,
+    claudeCommand: null,
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useProvidersStore.getState().load();
+
+  const modelsSpy = vi.spyOn(api, "providerModels");
+  try {
+    renderSettings("providers");
+    selectEnvTab(/Ubuntu 开发机/);
+
+    const hostBar = await screen.findByRole("region", {
+      name: "Ubuntu 开发机 SSH 主机",
+    });
+
+    // All five built-in remote agent tabs render in the left rail, including Claude Code.
+    const agentRail = screen.getByRole("tablist", { name: "Agent 列表" });
+    expect(
+      within(agentRail).getByRole("tab", {
+        name: /Antigravity · Ubuntu 开发机/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /Codex · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", {
+        name: /Claude Code · Ubuntu 开发机/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /OpenCode · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+    expect(
+      within(agentRail).getByRole("tab", { name: /Pi · Ubuntu 开发机/ }),
+    ).toBeTruthy();
+
+    selectAgentTab(/Claude Code · Ubuntu 开发机/);
+    const remoteClaudeCard = await screen.findByLabelText(
+      "Claude Code · Ubuntu 开发机 配置卡片",
+    );
+    expect(within(remoteClaudeCard).getByText("ssh:claude")).toBeTruthy();
+
+    // Test Connection displays Claude Code version alongside other remote agents.
+    fireEvent.click(within(hostBar).getByRole("button", { name: "测试连接" }));
+    const connStatus = await within(hostBar).findByRole("status");
+    expect(within(connStatus).getByText("Claude Code")).toBeTruthy();
+    expect(within(connStatus).getByText("2.1.341 (Claude Code)")).toBeTruthy();
+
+    // Editing the host configures claudeCommand and updates the remote login command.
+    fireEvent.click(within(hostBar).getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog");
+    const claudeCmdInput =
+      within(dialog).getByLabelText<HTMLInputElement>("远端 claude 命令");
+    expect(claudeCmdInput.placeholder).toBe("claude");
+    fireEvent.change(claudeCmdInput, {
+      target: { value: "/home/ubuntu/.local/bin/claude" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存主机" }));
+
+    await waitFor(() =>
+      expect(
+        useSshHostsStore
+          .getState()
+          .hosts.find(({ id }) => id === "ubuntu-claude-box")?.claudeCommand,
+      ).toBe("/home/ubuntu/.local/bin/claude"),
+    );
+
+    const updatedClaudeCard = await screen.findByLabelText(
+      "Claude Code · Ubuntu 开发机 配置卡片",
+    );
+    expect(
+      within(updatedClaudeCard).getByText("/home/ubuntu/.local/bin/claude"),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(updatedClaudeCard).getByRole("button", {
+        name: "复制 Claude Code · Ubuntu 开发机 远端登录命令",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "ssh -p 2222 ubuntu@ubuntu-claude /home/ubuntu/.local/bin/claude auth login",
+      ),
+    );
+
+    // Refreshing models on remote Claude Code fetches Claude models.
+    const refreshModelsBtn = within(updatedClaudeCard).getByRole("button", {
+      name: "更新 Claude Code · Ubuntu 开发机 模型列表",
+    });
+    fireEvent.click(refreshModelsBtn);
+    await waitFor(() =>
+      expect(modelsSpy).toHaveBeenCalledWith(
+        "ssh:ubuntu-claude-box:claude",
+        true,
+      ),
+    );
+    expect(
+      await within(updatedClaudeCard).findByText("Claude Sonnet 4.5"),
+    ).toBeTruthy();
+
+    // Independent enable switch disables only remote Claude Code without affecting others.
+    const claudeToggle = within(updatedClaudeCard).getByRole<HTMLButtonElement>(
+      "switch",
+      { name: "启用 Claude Code · Ubuntu 开发机" },
+    );
+    await waitFor(() => expect(claudeToggle.disabled).toBe(false));
+    fireEvent.click(claudeToggle);
+    await waitFor(async () => {
+      expect(claudeToggle.getAttribute("aria-checked")).toBe("false");
+      expect(
+        (await api.providerConfigGet("ssh:ubuntu-claude-box:claude")).enabled,
+      ).toBe(false);
+    });
+    expect(updatedClaudeCard.getAttribute("data-status")).toBe("disabled");
+    selectAgentTab(/Codex · Ubuntu 开发机/);
+    expect(
+      (
+        await screen.findByLabelText("Codex · Ubuntu 开发机 配置卡片")
+      ).getAttribute("data-status"),
+    ).toBe("ready");
+  } finally {
+    dismissToasts();
+    cleanup();
+    await useSshHostsStore.getState().remove("ubuntu-claude-box");
+  }
+}, 15_000);

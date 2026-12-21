@@ -26,13 +26,20 @@ function newHost(): SshHostConfig {
     defaultRemoteRoot: null,
     agyCommand: null,
     codexCommand: null,
+    claudeCommand: null,
     opencodeCommand: null,
     piCommand: null,
     enabled: true,
   };
 }
 
-export const SSH_BUILTIN_KINDS = ["agy", "codex", "opencode", "pi"] as const;
+export const SSH_BUILTIN_KINDS = [
+  "agy",
+  "codex",
+  "claude",
+  "opencode",
+  "pi",
+] as const;
 
 export function sshHostAgentIds(hostId: string): readonly string[] {
   return SSH_BUILTIN_KINDS.map((kind) => `ssh:${hostId}:${kind}`);
@@ -72,6 +79,7 @@ const optionalFields: readonly {
     | "defaultRemoteRoot"
     | "agyCommand"
     | "codexCommand"
+    | "claudeCommand"
     | "opencodeCommand"
     | "piCommand";
   labelKey: MessageKey;
@@ -95,6 +103,11 @@ const optionalFields: readonly {
   },
   { key: "agyCommand", labelKey: "settings.ssh.agyCommand", hint: "agy" },
   { key: "codexCommand", labelKey: "settings.ssh.codexCommand", hint: "codex" },
+  {
+    key: "claudeCommand",
+    labelKey: "settings.ssh.claudeCommand",
+    hint: "claude",
+  },
   {
     key: "opencodeCommand",
     labelKey: "settings.ssh.opencodeCommand",
@@ -121,6 +134,7 @@ export function ConnectionResult({
   const agentCandidates: Array<[string, string | null]> = [
     ["Antigravity", result.agyVersion],
     ["Codex", result.codexVersion],
+    ["Claude Code", result.claudeVersion ?? null],
     ["OpenCode", result.opencodeVersion ?? null],
     ["Pi", result.piVersion ?? null],
   ];
@@ -220,6 +234,7 @@ export function HostEditor({
     user: draft.user?.trim() || null,
     agyCommand: draft.agyCommand?.trim() || null,
     codexCommand: draft.codexCommand?.trim() || null,
+    claudeCommand: draft.claudeCommand?.trim() || null,
     opencodeCommand: draft.opencodeCommand?.trim() || null,
     piCommand: draft.piCommand?.trim() || null,
   });
@@ -375,24 +390,28 @@ export function HostEditor({
 
 export function fallbackRemoteProvider(
   host: SshHostConfig,
-  kind: "agy" | "codex" | "opencode" | "pi",
+  kind: "agy" | "codex" | "claude" | "opencode" | "pi",
 ): ProviderInfo {
   const label =
     kind === "agy"
       ? "Antigravity"
-      : kind === "opencode"
-        ? "OpenCode"
-        : kind === "pi"
-          ? "Pi"
-          : "Codex";
+      : kind === "claude"
+        ? "Claude Code"
+        : kind === "opencode"
+          ? "OpenCode"
+          : kind === "pi"
+            ? "Pi"
+            : "Codex";
   const command =
     kind === "agy"
       ? host.agyCommand
-      : kind === "opencode"
-        ? host.opencodeCommand
-        : kind === "pi"
-          ? host.piCommand
-          : host.codexCommand;
+      : kind === "claude"
+        ? host.claudeCommand
+        : kind === "opencode"
+          ? host.opencodeCommand
+          : kind === "pi"
+            ? host.piCommand
+            : host.codexCommand;
   return {
     id: `ssh:${host.id}:${kind}`,
     displayName: `${label} · ${host.name}`,

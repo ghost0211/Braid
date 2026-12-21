@@ -2042,6 +2042,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       host.defaultRemoteRoot,
       host.agyCommand,
       host.codexCommand,
+      host.claudeCommand ?? null,
       host.opencodeCommand ?? null,
       host.piCommand ?? null,
       ...host.extraSshArgs,
@@ -2064,6 +2065,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     for (const cmd of [
       host.agyCommand,
       host.codexCommand,
+      host.claudeCommand,
       host.opencodeCommand,
       host.piCommand,
     ]) {
@@ -2076,7 +2078,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     }
   }
 
-  type BuiltinRemoteKind = "agy" | "codex" | "opencode" | "pi";
+  type BuiltinRemoteKind = "agy" | "codex" | "claude" | "opencode" | "pi";
   type ParsedRemote =
     | { hostId: string; kind: BuiltinRemoteKind; isCustomAcp: false }
     | {
@@ -2128,6 +2130,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     if (
       kind === "agy" ||
       kind === "codex" ||
+      kind === "claude" ||
       kind === "opencode" ||
       kind === "pi"
     ) {
@@ -2145,11 +2148,13 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   function remoteLabelForKind(kind: BuiltinRemoteKind): string {
     return kind === "agy"
       ? "Antigravity"
-      : kind === "opencode"
-        ? "OpenCode"
-        : kind === "pi"
-          ? "Pi"
-          : "Codex";
+      : kind === "claude"
+        ? "Claude Code"
+        : kind === "opencode"
+          ? "OpenCode"
+          : kind === "pi"
+            ? "Pi"
+            : "Codex";
   }
 
   function remoteCommandForHost(
@@ -2158,11 +2163,13 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   ): string | null | undefined {
     return kind === "agy"
       ? host.agyCommand
-      : kind === "opencode"
-        ? host.opencodeCommand
-        : kind === "pi"
-          ? host.piCommand
-          : host.codexCommand;
+      : kind === "claude"
+        ? host.claudeCommand
+        : kind === "opencode"
+          ? host.opencodeCommand
+          : kind === "pi"
+            ? host.piCommand
+            : host.codexCommand;
   }
 
   function isValidRemoteCommand(command: string): boolean {
@@ -2272,7 +2279,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     const latestVersion = currentVersion
       ? kind === "codex"
         ? "0.175.0"
-        : ["agy", "opencode", "pi"].includes(kind)
+        : ["agy", "claude", "opencode", "pi"].includes(kind)
           ? currentVersion
           : null
       : null;
@@ -2638,7 +2645,13 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     sshHostSave: async (host) => {
       validateSshHost(host);
       sshHosts.set(host.id, structuredClone(host));
-      for (const kind of ["agy", "codex", "opencode", "pi"] as const) {
+      for (const kind of [
+        "agy",
+        "codex",
+        "claude",
+        "opencode",
+        "pi",
+      ] as const) {
         const provider = buildRemoteProviderInfo(host, kind);
         if (provider) {
           providers.set(provider.id, provider);
@@ -2660,6 +2673,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       sshHosts.delete(hostId);
       providers.delete(`ssh:${hostId}:agy`);
       providers.delete(`ssh:${hostId}:codex`);
+      providers.delete(`ssh:${hostId}:claude`);
       providers.delete(`ssh:${hostId}:opencode`);
       providers.delete(`ssh:${hostId}:pi`);
       for (const id of [...providers.keys()]) {
@@ -2680,6 +2694,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         gitVersion: reachable ? "git version 2.43.0" : null,
         agyVersion: reachable ? "agy 1.5.24" : null,
         codexVersion: reachable ? "codex-cli 0.173.0" : null,
+        claudeVersion: reachable ? "2.1.341 (Claude Code)" : null,
         opencodeVersion: reachable ? "opencode v2.4.5" : null,
         piVersion: reachable ? "1.8.0" : null,
         error: reachable
@@ -3523,7 +3538,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
             ? "Antigravity CLI"
             : session.source === "codex"
               ? "Codex"
-              : (providers.get(task.provider)?.displayName ?? task.provider);
+              : session.source === "claude"
+                ? "Claude Code"
+                : (providers.get(task.provider)?.displayName ?? task.provider);
       emitTaskEvent(task, turnId, {
         type: "messageDelta",
         itemId,

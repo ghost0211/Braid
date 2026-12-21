@@ -378,6 +378,7 @@ fn host(root: &Path) -> SshHostConfig {
         opencode_command: None,
         pi_command: None,
         enabled: true,
+        claude_command: None,
     }
 }
 

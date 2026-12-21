@@ -198,6 +198,7 @@ mod tests {
                 opencode_command: Some("/home/dev/.local/bin/opencode".into()),
                 pi_command: None,
                 enabled: true,
+                claude_command: None,
             },
             PathBuf::from("fake-ssh"),
         )

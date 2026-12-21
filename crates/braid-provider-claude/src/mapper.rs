@@ -6,11 +6,12 @@
 //! drive the exact same state machine.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use braid_protocol::{
     ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode, StopReason,
-    TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId,
+    PlanStatus, ProviderUsage, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
+    StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -302,6 +303,7 @@ pub struct ClaudeMapper {
     known_context_window: Option<u64>,
     last_stop_reason: Option<String>,
     last_error_message: Option<String>,
+    last_rate_limit_usage: Option<ProviderUsage>,
 }
 
 impl Default for ClaudeMapper {
@@ -341,6 +343,7 @@ impl ClaudeMapper {
             known_context_window: None,
             last_stop_reason: None,
             last_error_message: None,
+            last_rate_limit_usage: None,
         }
     }
 
@@ -404,15 +407,34 @@ impl ClaudeMapper {
         }
     }
 
-    /// Maps non-terminal Claude Code frames (`system`, `stream_event`, `assistant`, `user`).
+    /// Maps non-terminal Claude Code frames (`system`, `stream_event`, `assistant`, `user`,
+    /// `rate_limit_event`).
     pub fn map_frame(&mut self, frame_type: &str, raw: &Value) -> Vec<TaskEvent> {
         match frame_type {
             "system" => self.map_system_non_init(raw),
             "stream_event" => self.map_stream_event(raw),
             "assistant" => self.map_assistant_message(raw),
             "user" => self.map_user_message(raw),
+            "rate_limit_event" | "rate_limits" | "rate_limit" => self.map_rate_limit_event(raw),
             _ => Vec::new(),
         }
+    }
+
+    fn map_rate_limit_event(&mut self, raw: &Value) -> Vec<TaskEvent> {
+        let Some(incoming) = parse_rate_limit_event(raw, now_epoch_ms()) else {
+            return Vec::new();
+        };
+        let merged = merge_provider_usage(self.last_rate_limit_usage.as_ref(), &incoming);
+        if self
+            .last_rate_limit_usage
+            .as_ref()
+            .is_some_and(|prev| prev.items == merged.items)
+        {
+            self.last_rate_limit_usage = Some(merged);
+            return Vec::new();
+        }
+        self.last_rate_limit_usage = Some(merged.clone());
+        vec![TaskEvent::UsageUpdated { usage: merged }]
     }
 
     /// Maps an inbound `can_use_tool` control request into either a [`PendingQuestion`]
@@ -1558,7 +1580,7 @@ fn extract_parent_tool_use_id(raw: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn format_tool_title(tool_name: &str, input: Option<&Value>) -> String {
+pub(crate) fn format_tool_title(tool_name: &str, input: Option<&Value>) -> String {
     let Some(obj) = input.and_then(Value::as_object) else {
         return tool_name.to_string();
     };
@@ -1618,7 +1640,7 @@ fn format_tool_title(tool_name: &str, input: Option<&Value>) -> String {
     tool_name.to_string()
 }
 
-fn extract_tool_locations(input: Option<&Value>) -> Vec<FileLocation> {
+pub(crate) fn extract_tool_locations(input: Option<&Value>) -> Vec<FileLocation> {
     let Some(obj) = input.and_then(Value::as_object) else {
         return Vec::new();
     };
@@ -1833,7 +1855,7 @@ fn build_permission_detail(
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-fn extract_tool_result_text(content: Option<&Value>) -> Option<String> {
+pub(crate) fn extract_tool_result_text(content: Option<&Value>) -> Option<String> {
     let val = content?;
     if let Some(s) = val.as_str() {
         return (!s.is_empty()).then(|| truncate_bytes(s, MAX_TOOL_OUTPUT_BYTES));
@@ -1871,7 +1893,11 @@ fn extract_tool_result_text(content: Option<&Value>) -> Option<String> {
     None
 }
 
-fn build_tool_output(kind: &ToolKind, text: String, exit_code: Option<i32>) -> ToolOutput {
+pub(crate) fn build_tool_output(
+    kind: &ToolKind,
+    text: String,
+    exit_code: Option<i32>,
+) -> ToolOutput {
     if matches!(kind, ToolKind::Execute) {
         ToolOutput::Terminal {
             output: text,
@@ -1921,6 +1947,507 @@ fn truncate_bytes(text: &str, max_bytes: usize) -> String {
     let mut out = text[..end].to_string();
     out.push_str("\n… [truncated]");
     out
+}
+
+/// Threshold below which a positive Unix timestamp is treated as seconds and scaled to ms.
+const UNIX_SECONDS_THRESHOLD: i64 = 10_000_000_000;
+
+/// Returns the current wall-clock timestamp in Unix epoch milliseconds.
+pub(crate) fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Parses an RFC-3339 timestamp string (e.g. `2026-12-22T15:30:45.123Z` or `+08:00`)
+/// into Unix epoch milliseconds without external date/time crates.
+pub(crate) fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: u32 = s.get(5..7)?.parse().ok()?;
+    let day: u32 = s.get(8..10)?.parse().ok()?;
+    let hour: u32 = s.get(11..13)?.parse().ok()?;
+    let minute: u32 = s.get(14..16)?.parse().ok()?;
+    let second_raw: u32 = s.get(17..19)?.parse().ok()?;
+
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second_raw > 60 {
+        return None;
+    }
+    let max_day = days_in_month(year, month);
+    if day == 0 || day > max_day {
+        return None;
+    }
+    let second = second_raw.min(59);
+
+    let mut rest = &s[19..];
+    let mut millis: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return None;
+        }
+        let frac = &after_dot[..frac_len];
+        let mut digits = [0u8; 3];
+        for (idx, dst) in digits.iter_mut().enumerate() {
+            if let Some(&b) = frac.as_bytes().get(idx) {
+                *dst = b - b'0';
+            }
+        }
+        millis = (digits[0] as i64) * 100 + (digits[1] as i64) * 10 + (digits[2] as i64);
+        rest = &after_dot[frac_len..];
+    }
+
+    let offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
+        0
+    } else if rest.len() == 6
+        && matches!(rest.as_bytes()[0], b'+' | b'-')
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign = if rest.as_bytes()[0] == b'+' { 1 } else { -1 };
+        let off_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let off_m: i64 = rest.get(4..6)?.parse().ok()?;
+        if off_h > 23 || off_m > 59 {
+            return None;
+        }
+        sign * (off_h * 3600 + off_m * 60)
+    } else {
+        return None;
+    };
+
+    let days = days_from_civil(year, month, day);
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add((hour as i64) * 3600 + (minute as i64) * 60 + (second as i64))?
+        .checked_sub(offset_secs)?;
+    secs.checked_mul(1000)?.checked_add(millis)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let m_adj = if month > 2 { month - 3 } else { month + 9 } as u64;
+    let doy = (153 * m_adj + 2) / 5 + (day as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + (doe as i64) - 719_468
+}
+
+/// Normalizes a Unix timestamp (seconds or milliseconds) or RFC-3339 string into epoch ms.
+pub(crate) fn normalize_epoch_ms(val: &Value) -> Option<i64> {
+    if let Some(n) = val.as_i64() {
+        return normalize_numeric_epoch_ms(n);
+    }
+    if let Some(f) = val.as_f64().filter(|f| f.is_finite() && *f > 0.0) {
+        return normalize_numeric_epoch_ms(f.round() as i64);
+    }
+    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(n) = s.parse::<i64>() {
+            return normalize_numeric_epoch_ms(n);
+        }
+        return parse_rfc3339_ms(s);
+    }
+    None
+}
+
+fn normalize_numeric_epoch_ms(ts: i64) -> Option<i64> {
+    if ts <= 0 {
+        return None;
+    }
+    if ts < UNIX_SECONDS_THRESHOLD {
+        ts.checked_mul(1000)
+    } else {
+        Some(ts)
+    }
+}
+
+/// Parses a Claude Code `rate_limit_event` (or compatible `rate_limits` / `rateLimitInfo`
+/// payload) into a normalized [`ProviderUsage`] snapshot.
+///
+/// Returns `None` when the frame carries no populated quota fields so empty placeholder
+/// frames never emit noisy updates.
+pub fn parse_rate_limit_event(raw: &Value, fetched_at: i64) -> Option<ProviderUsage> {
+    let mut items = Vec::new();
+
+    if let Some(info) = raw
+        .get("rate_limit_info")
+        .or_else(|| raw.get("rateLimitInfo"))
+        .and_then(Value::as_object)
+    {
+        append_rate_limit_window_obj(info, None, &mut items);
+        append_overage_item_from_info(info, &mut items);
+    }
+
+    if let Some(limits) = raw.get("rate_limits").or_else(|| raw.get("rateLimits")) {
+        match limits {
+            Value::Object(map) => {
+                // Distinguish a map of named windows (`{ "five_hour": { ... }, "seven_day": { ... } }`)
+                // from a single flat window object (`{ "rateLimitType": "five_hour", ... }`).
+                let has_nested_windows = map.values().any(Value::is_object);
+                if has_nested_windows {
+                    for (key, val) in map {
+                        if let Some(window_obj) = val.as_object() {
+                            append_rate_limit_window_obj(
+                                window_obj,
+                                Some(key.as_str()),
+                                &mut items,
+                            );
+                        }
+                    }
+                } else {
+                    append_rate_limit_window_obj(map, None, &mut items);
+                }
+            }
+            Value::Array(arr) => {
+                for entry in arr {
+                    if let Some(window_obj) = entry.as_object() {
+                        append_rate_limit_window_obj(window_obj, None, &mut items);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if items.is_empty()
+        && let Some(top_obj) = raw.as_object()
+    {
+        append_rate_limit_window_obj(top_obj, None, &mut items);
+    }
+
+    if items.is_empty() {
+        return None;
+    }
+
+    let items = dedup_and_sort_usage_items(items);
+    Some(ProviderUsage { items, fetched_at })
+}
+
+/// Merges newly observed [`ProviderUsage`] windows into an optional previous snapshot,
+/// preserving distinct windows (e.g. `5h 限额` + `7d 限额`) reported across separate
+/// `rate_limit_event` frames.
+pub fn merge_provider_usage(
+    existing: Option<&ProviderUsage>,
+    incoming: &ProviderUsage,
+) -> ProviderUsage {
+    let mut combined = Vec::new();
+    if let Some(prev) = existing {
+        combined.extend(prev.items.iter().cloned());
+    }
+    combined.extend(incoming.items.iter().cloned());
+    let items = dedup_and_sort_usage_items(combined);
+    ProviderUsage {
+        items,
+        fetched_at: incoming.fetched_at,
+    }
+}
+
+fn append_rate_limit_window_obj(
+    obj: &serde_json::Map<String, Value>,
+    key_hint: Option<&str>,
+    items: &mut Vec<UsageItem>,
+) {
+    let raw_type = [
+        "rateLimitType",
+        "rate_limit_type",
+        "windowType",
+        "window_type",
+        "limitType",
+        "limit_type",
+        "window",
+        "label",
+        "name",
+    ]
+    .into_iter()
+    .find_map(|k| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+    .or(key_hint);
+
+    let window_mins = [
+        "window_minutes",
+        "windowMinutes",
+        "window_duration_mins",
+        "windowDurationMins",
+    ]
+    .into_iter()
+    .find_map(|k| obj.get(k).and_then(Value::as_i64))
+    .or_else(|| {
+        ["window_hours", "windowHours"]
+            .into_iter()
+            .find_map(|k| obj.get(k).and_then(Value::as_i64))
+            .and_then(|h| h.checked_mul(60))
+    });
+
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let explicit_used_percent = extract_percent_100(obj, &["used_percent", "usedPercent"])
+        .or_else(|| extract_utilization_percent(obj, &["utilization", "usageRatio", "usage_ratio"]))
+        .or_else(|| {
+            extract_percent_100(obj, &["remaining_percent", "remainingPercent"])
+                .map(|rem| round_one_decimal((100.0 - rem).clamp(0.0, 100.0)))
+        });
+
+    let is_rejected = status.is_some_and(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "rejected" | "limit_reached" | "rate_limited" | "exhausted"
+        )
+    });
+    let is_warning = status.is_some_and(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "allowed_warning" | "warning" | "approaching_limit"
+        )
+    });
+
+    let used_percent = explicit_used_percent.or_else(|| is_rejected.then_some(100.0));
+
+    let resets_at = ["resetsAt", "resets_at", "resetAt", "reset_at"]
+        .into_iter()
+        .find_map(|k| obj.get(k).and_then(normalize_epoch_ms));
+
+    let extra_detail = ["detail", "message", "reason"].into_iter().find_map(|k| {
+        obj.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    });
+
+    // Skip empty placeholder objects with no quota percentage, reset time, warning/rejection, or detail.
+    if used_percent.is_none()
+        && resets_at.is_none()
+        && !is_warning
+        && !is_rejected
+        && extra_detail.is_none()
+    {
+        return;
+    }
+
+    let label = format_claude_rate_limit_label(raw_type, window_mins);
+    let detail = format_rate_limit_detail(used_percent, status, extra_detail);
+
+    items.push(UsageItem {
+        label,
+        used_percent,
+        resets_at,
+        detail,
+    });
+}
+
+fn append_overage_item_from_info(obj: &serde_json::Map<String, Value>, items: &mut Vec<UsageItem>) {
+    let is_using_overage = obj
+        .get("isUsingOverage")
+        .or_else(|| obj.get("is_using_overage"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let overage_status = obj
+        .get("overageStatus")
+        .or_else(|| obj.get("overage_status"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let overage_used = extract_percent_100(obj, &["overageUsedPercent", "overage_used_percent"])
+        .or_else(|| {
+            extract_utilization_percent(obj, &["overageUtilization", "overage_utilization"])
+        });
+    let overage_resets = obj
+        .get("overageResetsAt")
+        .or_else(|| obj.get("overage_resets_at"))
+        .and_then(normalize_epoch_ms);
+    let overage_reason = obj
+        .get("overageDisabledReason")
+        .or_else(|| obj.get("overage_disabled_reason"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if !is_using_overage && overage_used.is_none() && overage_resets.is_none() {
+        return;
+    }
+
+    let status_rejected = overage_status.is_some_and(|s| s.eq_ignore_ascii_case("rejected"));
+    let used_percent = overage_used.or_else(|| status_rejected.then_some(100.0));
+    let detail = format_rate_limit_detail(used_percent, overage_status, overage_reason);
+
+    items.push(UsageItem {
+        label: "超额配额".to_string(),
+        used_percent,
+        resets_at: overage_resets,
+        detail,
+    });
+}
+
+fn extract_percent_100(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f32> {
+    for key in keys {
+        if let Some(v) = obj.get(*key).and_then(Value::as_f64)
+            && v.is_finite()
+        {
+            return Some(round_one_decimal((v as f32).clamp(0.0, 100.0)));
+        }
+    }
+    None
+}
+
+fn extract_utilization_percent(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f32> {
+    for key in keys {
+        if let Some(v) = obj.get(*key).and_then(Value::as_f64)
+            && v.is_finite()
+            && v >= 0.0
+        {
+            let pct = if v <= 1.0 { v * 100.0 } else { v };
+            return Some(round_one_decimal((pct as f32).clamp(0.0, 100.0)));
+        }
+    }
+    None
+}
+
+fn round_one_decimal(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
+fn format_claude_rate_limit_label(raw_type: Option<&str>, window_mins: Option<i64>) -> String {
+    if let Some(raw) = raw_type {
+        let lower = raw.trim().to_ascii_lowercase().replace('-', "_");
+        match lower.as_str() {
+            "five_hour" | "5h" | "5_hour" | "5_hours" | "5hour" => return "5h 限额".to_string(),
+            "seven_day" | "7d" | "7_day" | "7_days" | "7day" | "weekly" => {
+                return "7d 限额".to_string();
+            }
+            "seven_day_sonnet" | "7d_sonnet" | "sonnet_7d" | "sonnet" => {
+                return "Sonnet · 7d".to_string();
+            }
+            "seven_day_opus" | "7d_opus" | "opus_7d" | "opus" => return "Opus · 7d".to_string(),
+            "seven_day_haiku" | "7d_haiku" | "haiku_7d" | "haiku" => {
+                return "Haiku · 7d".to_string();
+            }
+            "seven_day_oauth_apps" | "oauth_apps" => return "OAuth · 7d".to_string(),
+            "overage" | "extra_usage" | "extra" => return "超额配额".to_string(),
+            "daily" | "1d" | "24h" => return "24h 限额".to_string(),
+            "primary" => {
+                return format_duration_mins(window_mins)
+                    .map(|d| format!("{d} 限额"))
+                    .unwrap_or_else(|| "5h 限额".to_string());
+            }
+            "secondary" => {
+                return format_duration_mins(window_mins)
+                    .map(|d| format!("{d} 限额"))
+                    .unwrap_or_else(|| "7d 限额".to_string());
+            }
+            _ => {
+                if let Some(dur) = format_duration_mins(window_mins) {
+                    return format!("{} · {dur}", raw.trim());
+                }
+                return raw.trim().to_string();
+            }
+        }
+    }
+
+    format_duration_mins(window_mins)
+        .map(|d| format!("{d} 限额"))
+        .unwrap_or_else(|| "订阅限额".to_string())
+}
+
+fn format_duration_mins(mins: Option<i64>) -> Option<String> {
+    match mins {
+        Some(m) if m <= 0 => None,
+        Some(m) if m % 1440 == 0 => Some(format!("{}d", m / 1440)),
+        Some(m) if m % 60 == 0 => Some(format!("{}h", m / 60)),
+        Some(m) => Some(format!("{m}m")),
+        None => None,
+    }
+}
+
+fn format_rate_limit_detail(
+    used_percent: Option<f32>,
+    status: Option<&str>,
+    extra: Option<&str>,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(pct) = used_percent {
+        if (pct - pct.round()).abs() < 0.05 {
+            parts.push(format!("已用 {}%", pct.round() as u32));
+        } else {
+            parts.push(format!("已用 {pct:.1}%"));
+        }
+    }
+    if let Some(st) = status {
+        match st.to_ascii_lowercase().as_str() {
+            "allowed_warning" | "warning" | "approaching_limit" => {
+                parts.push("接近限额".to_string());
+            }
+            "rejected" | "limit_reached" | "rate_limited" | "exhausted" => {
+                parts.push("已触发限额".to_string());
+            }
+            "allowed" | "ok" => {}
+            other => parts.push(other.to_string()),
+        }
+    }
+    if let Some(text) = extra {
+        parts.push(text.to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn dedup_and_sort_usage_items(items: Vec<UsageItem>) -> Vec<UsageItem> {
+    let mut by_label: HashMap<String, UsageItem> = HashMap::new();
+    for item in items {
+        by_label.insert(item.label.clone(), item);
+    }
+    let mut out: Vec<UsageItem> = by_label.into_values().collect();
+    out.sort_by(|a, b| {
+        usage_item_sort_rank(&a.label)
+            .cmp(&usage_item_sort_rank(&b.label))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    out
+}
+
+fn usage_item_sort_rank(label: &str) -> u8 {
+    match label {
+        "5h 限额" => 0,
+        "7d 限额" => 1,
+        "Sonnet · 7d" => 2,
+        "Opus · 7d" => 3,
+        "Haiku · 7d" => 4,
+        "OAuth · 7d" => 5,
+        "超额配额" => 90,
+        _ => 50,
+    }
 }
 
 #[cfg(test)]
@@ -2577,5 +3104,128 @@ mod tests {
                 ..
             }] if item_id == "toolu_agent_1" && text.contains("src/auth.rs")
         ));
+    }
+
+    #[test]
+    fn parses_rate_limit_event_variants_merges_windows_and_skips_empty_frames() {
+        // 1. Official Claude Code SDK `rate_limit_info` (utilization 0..=1, seconds resetsAt)
+        let mut mapper = ClaudeMapper::new();
+        let ev1 = mapper.map_frame(
+            "rate_limit_event",
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed",
+                    "rateLimitType": "five_hour",
+                    "utilization": 0.425,
+                    "resetsAt": 1_796_400_000
+                }
+            }),
+        );
+        assert_eq!(ev1.len(), 1);
+        let TaskEvent::UsageUpdated { usage: u1 } = &ev1[0] else {
+            panic!("expected UsageUpdated, got {ev1:?}");
+        };
+        assert_eq!(u1.items.len(), 1);
+        assert_eq!(u1.items[0].label, "5h 限额");
+        assert_eq!(u1.items[0].used_percent, Some(42.5));
+        assert_eq!(u1.items[0].resets_at, Some(1_796_400_000_000));
+        assert_eq!(u1.items[0].detail.as_deref(), Some("已用 42.5%"));
+
+        // Identical consecutive event is deduplicated.
+        let dup = mapper.map_frame(
+            "rate_limit_event",
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed",
+                    "rateLimitType": "five_hour",
+                    "utilization": 0.425,
+                    "resetsAt": 1_796_400_000
+                }
+            }),
+        );
+        assert!(dup.is_empty());
+
+        // 2. Second window (`seven_day`) merges with `five_hour`, preserving both windows in order.
+        let ev2 = mapper.map_frame(
+            "rate_limit_event",
+            &json!({
+                "type": "rate_limit_event",
+                "rateLimitInfo": {
+                    "status": "allowed_warning",
+                    "rate_limit_type": "seven_day",
+                    "used_percent": 78,
+                    "resets_at": "2026-12-29T00:00:00Z"
+                }
+            }),
+        );
+        assert_eq!(ev2.len(), 1);
+        let TaskEvent::UsageUpdated { usage: u2 } = &ev2[0] else {
+            panic!("expected UsageUpdated, got {ev2:?}");
+        };
+        assert_eq!(u2.items.len(), 2);
+        assert_eq!(u2.items[0].label, "5h 限额");
+        assert_eq!(u2.items[1].label, "7d 限额");
+        assert_eq!(u2.items[1].used_percent, Some(78.0));
+        assert_eq!(
+            u2.items[1].resets_at,
+            parse_rfc3339_ms("2026-12-29T00:00:00Z")
+        );
+        assert_eq!(u2.items[1].detail.as_deref(), Some("已用 78% · 接近限额"));
+
+        // 3. `rate_limits` map format + rejected status fallback to 100%
+        let multi = parse_rate_limit_event(
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limits": {
+                    "seven_day_sonnet": {
+                        "status": "rejected",
+                        "resets_at": 1_796_900_000_000_i64
+                    },
+                    "five_hour": {
+                        "usedPercent": 91.2,
+                        "resetsAt": 1_796_410_000
+                    }
+                }
+            }),
+            1_796_386_000_000,
+        )
+        .expect("multi-window usage");
+        assert_eq!(multi.items.len(), 2);
+        assert_eq!(multi.items[0].label, "5h 限额");
+        assert_eq!(multi.items[0].used_percent, Some(91.2));
+        assert_eq!(multi.items[1].label, "Sonnet · 7d");
+        assert_eq!(multi.items[1].used_percent, Some(100.0));
+        assert_eq!(
+            multi.items[1].detail.as_deref(),
+            Some("已用 100% · 已触发限额")
+        );
+
+        // 4. Empty placeholder frames produce None and no events.
+        assert!(parse_rate_limit_event(&json!({ "type": "rate_limit_event" }), 0).is_none());
+        assert!(
+            parse_rate_limit_event(
+                &json!({ "type": "rate_limit_event", "rate_limit_info": { "status": "allowed" } }),
+                0
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rfc3339_parser_handles_utc_fractional_and_offsets() {
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00.25Z"), Some(250));
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-22T23:30:45+08:00"),
+            parse_rfc3339_ms("2026-12-22T15:30:45Z")
+        );
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-22T10:30:45-05:00"),
+            parse_rfc3339_ms("2026-12-22T15:30:45Z")
+        );
+        assert_eq!(parse_rfc3339_ms("not-a-timestamp"), None);
+        assert_eq!(parse_rfc3339_ms("2026-02-30T00:00:00Z"), None);
     }
 }

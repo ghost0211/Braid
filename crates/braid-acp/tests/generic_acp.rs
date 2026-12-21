@@ -400,6 +400,7 @@ async fn generic_acp_remote_ssh_full_lifecycle() {
         opencode_command: None,
         pi_command: None,
         enabled: true,
+        claude_command: None,
     };
 
     // 1. Remote custom ACP with explicit default_remote_root + --require-posix-cwd + safe env export.

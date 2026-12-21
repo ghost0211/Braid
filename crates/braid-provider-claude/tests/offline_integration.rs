@@ -89,6 +89,7 @@ async fn probe_covers_official_deepseek_not_logged_in_and_models_refresh() {
     assert!(info.capabilities.load_session);
     assert!(info.capabilities.plan);
     assert!(info.capabilities.slash_commands);
+    assert!(info.capabilities.usage);
 
     // Probe handshake must pass `--no-session-persistence`.
     let logged = std::fs::read_to_string(&argv_log).unwrap();
@@ -898,4 +899,234 @@ async fn live_model_and_mode_errors_preserve_state_and_honor_cli_resolved_model(
     assert_eq!(resolved.as_deref(), Some("claude-opus-4-5"));
     assert!(saw_default_budget);
     session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rate_limit_events_emit_usage_updated_and_populate_cached_usage_without_polling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![("FAKE_CLAUDE_AUTH_MODE".into(), "official".into())]),
+    );
+
+    // Before observing any live stream `rate_limit_event`, `usage()` returns `None` without polling.
+    assert!(provider.usage().await.unwrap().is_none());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_owned(), tmp.path().join("raw-usage.jsonl")),
+            EventSink::new("task-claude-usage".into(), tx),
+        )
+        .await
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+
+    session
+        .prompt(
+            "turn-rate-limit".into(),
+            vec![ContentBlock::Text {
+                text: "emit-rate-limit".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let events = recv_until_turn_completed(&mut rx).await;
+    let usage_events: Vec<_> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            TaskEvent::UsageUpdated { usage } => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage_events.len(),
+        2,
+        "expected two progressive UsageUpdated events"
+    );
+    assert_eq!(usage_events[0].items.len(), 1);
+    assert_eq!(usage_events[0].items[0].label, "5h 限额");
+    assert_eq!(usage_events[0].items[0].used_percent, Some(42.0));
+    assert_eq!(usage_events[0].items[0].resets_at, Some(1_796_400_000_000));
+
+    let latest = usage_events.last().unwrap();
+    assert_eq!(latest.items.len(), 2);
+    assert_eq!(latest.items[0].label, "5h 限额");
+    assert_eq!(latest.items[0].used_percent, Some(42.0));
+    assert_eq!(latest.items[1].label, "7d 限额");
+    assert_eq!(latest.items[1].used_percent, Some(68.5));
+    assert_eq!(latest.items[1].resets_at, Some(1_796_900_000_000));
+
+    // `Provider::usage()` serves the cached in-memory snapshot.
+    let snapshot = provider
+        .usage()
+        .await
+        .unwrap()
+        .expect("cached usage snapshot");
+    assert_eq!(snapshot.items, latest.items);
+
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn external_history_scan_replay_and_resume_roundtrip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let projects_dir = tmp.path().join("claude-projects");
+    let workspace_dir = tmp.path().join("项目 空间").join("demo app");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    let cwd_str = workspace_dir.to_string_lossy().into_owned();
+
+    let session_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let session_file = projects_dir
+        .join("encoded-demo-app")
+        .join(format!("{session_id}.jsonl"));
+    std::fs::create_dir_all(session_file.parent().unwrap()).unwrap();
+    let transcript = [
+        serde_json::json!({
+            "type": "user",
+            "sessionId": session_id,
+            "cwd": cwd_str,
+            "timestamp": "2026-12-22T09:00:00Z",
+            "message": { "role": "user", "content": "请检查构建脚本" }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": session_id,
+            "cwd": cwd_str,
+            "timestamp": "2026-12-22T09:00:05Z",
+            "message": {
+                "id": "msg_hist_1",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [
+                    { "type": "thinking", "thinking": "查看 package.json" },
+                    { "type": "tool_use", "id": "toolu_hist_1", "name": "Read", "input": { "file_path": "package.json" } }
+                ],
+                "stop_reason": "tool_use"
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "user",
+            "sessionId": session_id,
+            "cwd": cwd_str,
+            "timestamp": "2026-12-22T09:00:06Z",
+            "message": {
+                "role": "user",
+                "content": [{ "type": "tool_result", "tool_use_id": "toolu_hist_1", "content": "{\"name\":\"demo\"}", "is_error": false }]
+            }
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": session_id,
+            "cwd": cwd_str,
+            "timestamp": "2026-12-22T09:00:09Z",
+            "message": {
+                "id": "msg_hist_2",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [{ "type": "text", "text": "构建脚本正常。" }],
+                "stop_reason": "end_turn"
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n");
+    std::fs::write(&session_file, format!("{transcript}\n")).unwrap();
+
+    let argv_log = tmp.path().join("resume-argv.jsonl");
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                (
+                    braid_provider_claude::history::ENV_PROJECTS_DIR.into(),
+                    projects_dir.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_CLAUDE_ARGV_LOG".into(),
+                    argv_log.to_string_lossy().into_owned(),
+                ),
+            ]),
+    );
+
+    assert!(provider.supports_external_sessions());
+
+    // 1. List with matching CWD filter finds the session.
+    let sessions = provider
+        .list_external_sessions(Some(&workspace_dir))
+        .await
+        .unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].provider, "claude");
+    assert_eq!(sessions[0].source.as_deref(), Some("claude"));
+    assert_eq!(sessions[0].provider_session_id, session_id);
+    assert_eq!(sessions[0].title, "请检查构建脚本");
+
+    // 2. Load external history replays all turns and tool calls cleanly.
+    let history = provider
+        .load_external_history(session_id, &workspace_dir)
+        .await
+        .unwrap();
+    assert_eq!(history.model.as_deref(), Some("claude-sonnet-4-5"));
+    assert!(history.events.iter().any(|(_, e)| matches!(
+        e,
+        TaskEvent::ToolCallStarted {
+            item_id,
+            kind: ToolKind::Read,
+            ..
+        } if item_id == "toolu_hist_1"
+    )));
+    assert!(history.events.iter().any(|(_, e)| matches!(
+        e,
+        TaskEvent::MessageDelta { text, .. } if text == "构建脚本正常。"
+    )));
+
+    // 3. Resume the imported session seamlessly via `--resume <session_id>`.
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let resumed = provider
+        .resume(
+            make_spec(
+                workspace_dir.clone(),
+                tmp.path().join("raw-hist-resume.jsonl"),
+            ),
+            session_id,
+            EventSink::new("task-claude-hist-resume".into(), tx),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resumed.provider_session_id(), session_id);
+    resumed
+        .prompt(
+            "turn-followup".into(),
+            vec![ContentBlock::Text {
+                text: "echo-session".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let events = recv_until_turn_completed(&mut rx).await;
+    let reply: String = events
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reply.contains(&format!("sid={session_id}|fork=false")),
+        "{reply}"
+    );
+
+    let logged = std::fs::read_to_string(&argv_log).unwrap();
+    assert!(
+        logged.contains("--resume") && logged.contains(session_id),
+        "{logged}"
+    );
+
+    resumed.shutdown().await.unwrap();
 }

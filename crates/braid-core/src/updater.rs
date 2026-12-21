@@ -86,6 +86,7 @@ impl ReleaseSource {
                 ("", _) => None,
                 (_, "agy") => Some(Self::Agy { remote: true }),
                 (_, "codex") => Some(Self::Codex),
+                (_, "claude") => Some(Self::Claude),
                 (_, "opencode") => Some(Self::OpenCode),
                 (_, "pi") => Some(Self::Pi),
                 _ => None,
@@ -468,6 +469,12 @@ mod tests {
                 "/@anthropic-ai/claude-code/latest".into(),
                 r#"{"version":"2.1.342"}"#,
                 "2.1.342",
+            ),
+            (
+                "ssh:vm:claude",
+                "/@anthropic-ai/claude-code/latest".into(),
+                r#"{"version":"2.1.343"}"#,
+                "2.1.343",
             ),
             (
                 "opencode",

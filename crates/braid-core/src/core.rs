@@ -2043,6 +2043,7 @@ mod tests {
             opencode_command: None,
             pi_command: None,
             enabled: true,
+            claude_command: None,
         };
         store.ssh_hosts().save(&offline_host).await.unwrap();
         let remote_ws = Workspace {

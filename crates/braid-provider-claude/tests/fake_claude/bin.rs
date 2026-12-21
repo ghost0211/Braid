@@ -3,6 +3,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,7 +34,61 @@ fn log_argv_if_requested(args: &[String]) {
     }
 }
 
+fn run_fake_ssh_shim() -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(split) = args.iter().position(|arg| arg == "--") else {
+        eprintln!("fake_ssh: missing '--' option terminator in {args:?}");
+        return 255;
+    };
+    if !args[..split]
+        .windows(2)
+        .any(|pair| pair == ["-o", "BatchMode=yes"])
+    {
+        eprintln!("fake_ssh: expected -o BatchMode=yes");
+        return 255;
+    }
+    if args.len() != split + 3 {
+        eprintln!("fake_ssh: expected host and remote command after '--'");
+        return 255;
+    }
+    let host = args[split + 1].as_str();
+    if host == "unreachable-host" {
+        eprintln!("Permission denied (publickey).");
+        return 255;
+    }
+
+    let shell = std::env::var_os("BRAID_CLAUDE_TEST_SH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/sh"));
+
+    let status = std::process::Command::new(shell)
+        .env("MSYS2_ARG_CONV_EXCL", "*")
+        .env("MSYS_NO_PATHCONV", "1")
+        .arg("-c")
+        .arg(&args[split + 2])
+        .stdin(std::process::Stdio::inherit())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .status();
+
+    match status {
+        Ok(st) => st.code().unwrap_or(255),
+        Err(err) => {
+            eprintln!("fake_ssh: failed to spawn shell: {err}");
+            255
+        }
+    }
+}
+
 fn main() {
+    if std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("fake_ssh"))
+    {
+        std::process::exit(run_fake_ssh_shim());
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     log_argv_if_requested(&args);
 
@@ -900,6 +955,37 @@ fn handle_user_turn<R: BufRead>(
             Some("分析完源码和计划"),
             "计划与工具执行完成。",
         );
+        return;
+    }
+
+    if text.contains("emit-rate-limit") {
+        emit(
+            stdout,
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed",
+                    "rateLimitType": "five_hour",
+                    "utilization": 0.42,
+                    "resetsAt": 1_796_400_000
+                },
+                "session_id": state.session_id
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed_warning",
+                    "rateLimitType": "seven_day",
+                    "used_percent": 68.5,
+                    "resets_at": 1_796_900_000
+                },
+                "session_id": state.session_id
+            }),
+        );
+        emit_streamed_text_and_result(stdout, &msg_id, state, None, "已推送限额事件。");
         return;
     }
 

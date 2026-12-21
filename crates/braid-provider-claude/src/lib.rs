@@ -20,6 +20,7 @@
 //!   `claude update` self-updating
 //! - Remote SSH configuration hook via [`ClaudeConfig::with_ssh`]
 
+pub mod history;
 pub mod launch;
 pub mod mapper;
 pub mod models;
@@ -36,10 +37,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::process::spawn_agent_with_options;
-use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
-    QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
+    ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
+    ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
@@ -52,7 +53,7 @@ use crate::launch::{
 };
 use crate::mapper::{
     CanUseToolOutcome, ClaudeMapper, PendingPermission, PendingQuestion,
-    content_blocks_to_claude_content,
+    content_blocks_to_claude_content, merge_provider_usage,
 };
 use crate::models::{
     build_claude_models, claude_permission_mode, convert_claude_commands,
@@ -102,6 +103,7 @@ pub struct ClaudeProvider {
     cache_ttl: Duration,
     cached_models: Mutex<Option<CachedModels>>,
     cached_commands: Mutex<HashMap<String, CachedCommands>>,
+    cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
     active_transports: Arc<Mutex<Vec<Weak<LiveTransportSlot>>>>,
 }
 
@@ -128,6 +130,7 @@ impl ClaudeProvider {
             cache_ttl: DEFAULT_CACHE_TTL,
             cached_models: Mutex::new(None),
             cached_commands: Mutex::new(HashMap::new()),
+            cached_usage: Arc::new(Mutex::new(None)),
             active_transports: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -143,10 +146,17 @@ impl ClaudeProvider {
         self.clear_caches();
     }
 
-    /// Clears cached models and per-cwd slash commands.
+    /// Clears cached models, per-cwd slash commands, and observed usage snapshot.
     pub fn clear_caches(&self) {
         *self.cached_models.lock() = None;
         self.cached_commands.lock().clear();
+        *self.cached_usage.lock() = None;
+    }
+
+    /// Returns the latest passively observed [`ProviderUsage`] snapshot from active
+    /// `stream-json` sessions, if any.
+    pub fn cached_usage(&self) -> Option<ProviderUsage> {
+        self.cached_usage.lock().clone()
     }
 
     /// Returns cached models if populated and not expired.
@@ -241,6 +251,7 @@ impl ClaudeProvider {
         let handler = Arc::new(SessionTransportHandler {
             shared: Arc::clone(&shared),
             transport_slot: Arc::clone(&transport_slot),
+            cached_usage: Arc::clone(&self.cached_usage),
         });
         let transport = ClaudeTransport::spawn(
             process,
@@ -376,8 +387,55 @@ impl Provider for ClaudeProvider {
         Ok(commands)
     }
 
+    fn supports_external_sessions(&self) -> bool {
+        !self.config().is_remote()
+    }
+
+    async fn list_external_sessions(&self, cwd: Option<&Path>) -> Result<Vec<ExternalSessionInfo>> {
+        let cfg = self.config();
+        if cfg.is_remote() {
+            return Ok(Vec::new());
+        }
+        let provider_id = self.id();
+        let env = cfg.env;
+        let cwd_owned = cwd.map(Path::to_path_buf);
+        tokio::task::spawn_blocking(move || {
+            history::list_source_sessions_for_env(&provider_id, &env, cwd_owned.as_deref())
+        })
+        .await
+        .map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("扫描 Claude Code 历史会话失败：{err}"),
+            )
+        })?
+    }
+
+    async fn load_external_history(
+        &self,
+        provider_session_id: &str,
+        _cwd: &Path,
+    ) -> Result<ExternalHistory> {
+        let cfg = self.config();
+        if cfg.is_remote() {
+            return Err(BraidError::not_implemented("external history"));
+        }
+        let env = cfg.env;
+        let session_id = provider_session_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            history::load_external_history_for_env(&env, &session_id)
+        })
+        .await
+        .map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("读取 Claude Code 历史会话失败：{err}"),
+            )
+        })?
+    }
+
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
-        Ok(None)
+        Ok(self.cached_usage())
     }
 
     async fn drain_for_update(&self) {
@@ -557,6 +615,7 @@ impl SessionSharedState {
 struct SessionTransportHandler {
     shared: Arc<Mutex<SessionSharedState>>,
     transport_slot: Arc<LiveTransportSlot>,
+    cached_usage: Arc<Mutex<Option<ProviderUsage>>>,
 }
 
 impl ClaudeTransportHandler for SessionTransportHandler {
@@ -692,7 +751,18 @@ impl ClaudeTransportHandler for SessionTransportHandler {
         let turn_id = state.active_turn_id.clone();
         let events = state.mapper.map_frame(frame_type, &raw);
         for ev in events {
-            state.emit(turn_id.clone(), ev);
+            match ev {
+                TaskEvent::UsageUpdated { usage } => {
+                    let merged = {
+                        let mut guard = self.cached_usage.lock();
+                        let next = merge_provider_usage(guard.as_ref(), &usage);
+                        *guard = Some(next.clone());
+                        next
+                    };
+                    state.emit(turn_id.clone(), TaskEvent::UsageUpdated { usage: merged });
+                }
+                other => state.emit(turn_id.clone(), other),
+            }
         }
     }
 
