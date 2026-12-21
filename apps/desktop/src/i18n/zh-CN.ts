@@ -3173,4 +3173,43 @@ export const zhCN = {
   "inventory.category.extension": "扩展",
   "inventory.category.template": "模板",
   "inventory.favoriteBadge": "已收藏",
+  "preview.picker.toggle": "选择元素",
+  "preview.picker.toggleActive": "退出选择元素 (Esc)",
+  "preview.picker.disabledEmpty": "选择元素（请先打开本地开发页面）",
+  "preview.picker.disabledExternal": "选择元素（仅支持本地开发页面）",
+  "preview.picker.externalHint": "仅本地开发页面支持元素选择，外网页面已禁用",
+  "preview.picker.statusAria": "元素选择通道状态",
+  "preview.picker.status.sameOrigin": "同源直连就绪",
+  "preview.picker.status.sameOriginPicking":
+    "同源直连拾取中 · 点击页面元素采集，按 Esc 取消",
+  "preview.picker.status.bridgeConnected": "已连接开发页桥接",
+  "preview.picker.status.bridgePicking":
+    "开发页桥接拾取中 · 点击页面元素采集，按 Esc 取消",
+  "preview.picker.status.crossOrigin": "跨域限制：复制本地开发页桥接脚本",
+  "preview.picker.status.crossOriginPicking":
+    "等待开发页桥接连接 · 粘贴桥接脚本后自动生效，按 Esc 取消",
+  "preview.picker.cancel": "退出",
+  "preview.picker.copyScript": "复制桥接脚本",
+  "preview.picker.copyVitePlugin": "Vite 插件",
+  "preview.picker.scriptCopied": "已复制本地开发页 <script> 桥接脚本",
+  "preview.picker.vitePluginCopied": "已复制 Vite 开发期（serve）桥接插件片段",
+  "preview.picker.crossOriginToast":
+    "当前页面为跨域本地站点，请先复制并粘贴桥接脚本到开发页",
+  "preview.picker.cardAria": "已选中的预览元素",
+  "preview.picker.repick": "重新选择元素",
+  "preview.picker.dismissCard": "关闭元素卡片",
+  "preview.picker.bounds": "{width}×{height} · ({x}, {y})",
+  "preview.picker.thumbnailAlt": "选中元素区域预览图",
+  "preview.picker.htmlSummary": "查看精简脱敏 HTML",
+  "preview.picker.noteAria": "补充修改要求",
+  "preview.picker.notePlaceholder":
+    "补充修改要求（可选），例如：这个按钮向右移动 8px，颜色跟上面的按钮保持一致",
+  "preview.picker.draftOnlyHint": "仅添加到当前输入框草稿，不会自动发送",
+  "preview.picker.addToDraft": "添加到输入框",
+  "preview.picker.noTaskTooltip": "请先选择一个任务后再添加到输入框",
+  "preview.picker.addedToast": "已将选中元素上下文添加到当前输入框草稿",
+  "preview.picker.addedWithImageToast":
+    "已将选中元素上下文与预览图添加到当前输入框草稿",
+  "preview.picker.addedImageLimitToast":
+    "已将元素上下文添加到草稿（图片附件已达上限，已跳过缩略图）",
 } as const;

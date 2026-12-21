@@ -10,7 +10,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastViewport, TooltipProvider } from "../../components/ui";
+import { api } from "../../lib/ipc";
 import { createSeedState } from "../../lib/ipc/mock/seed";
+import { useDraftsStore } from "../../stores/drafts";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
@@ -32,12 +34,17 @@ import {
   openExternalPreviewUrl,
   openWebLink,
   PREVIEW_IFRAME_SANDBOX,
+  PREVIEW_INSPECTOR_PROTOCOL,
   PreviewPanel,
+  REDACTED_VALUE,
   rememberPreviewUrl,
   resetPreviewMemory,
   setLinkOpenMode,
   shouldOpenInPreview,
 } from "./index";
+
+const SAMPLE_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tauri-apps/api/core")>();
@@ -478,6 +485,7 @@ describe("PreviewPanel interactive behavior", () => {
       ready: true,
     });
     useTranscriptStore.setState({ tasks: {} });
+    useDraftsStore.setState({ drafts: {} });
     await useSettingsStore.getState().save({ locale: "zh-CN", theme: "dark" });
 
     useUiStore.setState({
@@ -782,5 +790,339 @@ describe("PreviewPanel interactive behavior", () => {
           .getAttribute("src"),
       ).toBe("http://localhost:5173/storybook");
     });
+  });
+
+  test("disables element picker on external URLs, enables on local URLs, and cancels picking on Escape", () => {
+    render(
+      <TooltipProvider>
+        <PreviewPanel />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    const addressInput = screen.getByRole("textbox", { name: "预览地址栏" });
+    const form = addressInput.closest("form") as HTMLFormElement;
+
+    // External URL disables element picker and shows explicit external-site hint.
+    fireEvent.change(addressInput, {
+      target: { value: "https://example.com/docs" },
+    });
+    fireEvent.submit(form);
+
+    const externalPickerBtn = screen.getByRole("button", {
+      name: "选择元素（仅支持本地开发页面）",
+    }) as HTMLButtonElement;
+    expect(externalPickerBtn.disabled).toBe(true);
+    expect(externalPickerBtn.getAttribute("aria-pressed")).toBe("false");
+
+    const externalBar = screen.getByTestId("preview-picker-bar");
+    expect(externalBar.dataset.channel).toBe("disabled-external");
+    expect(externalBar.textContent).toContain("外网页面已禁用");
+
+    // Local URL enables element picker; clicking toggles aria-pressed and Escape exits cleanly.
+    fireEvent.change(addressInput, { target: { value: "localhost:3000" } });
+    fireEvent.submit(form);
+
+    const localPickerBtn = screen.getByRole("button", {
+      name: "选择元素",
+    }) as HTMLButtonElement;
+    expect(localPickerBtn.disabled).toBe(false);
+    expect(localPickerBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(localPickerBtn);
+    const activePickerBtn = screen.getByRole("button", {
+      name: "退出选择元素 (Esc)",
+    });
+    expect(activePickerBtn.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(
+      screen
+        .getByRole("button", { name: "选择元素" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  test("captures a real same-origin iframe element, redacts secrets, and appends context to current task draft without auto-sending", async () => {
+    const taskId = useUiStore.getState().selectedTaskId as string;
+    expect(taskId).toBeTruthy();
+
+    useDraftsStore.getState().update(taskId, (draft) => ({
+      ...draft,
+      text: "请先看一下导航栏",
+    }));
+    const taskPromptSpy = vi.spyOn(api, "taskPrompt");
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+
+    render(
+      <TooltipProvider>
+        <PreviewPanel />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    const addressInput = screen.getByRole("textbox", { name: "预览地址栏" });
+    fireEvent.change(addressInput, {
+      target: { value: "http://localhost:5173/checkout" },
+    });
+    fireEvent.submit(addressInput.closest("form") as HTMLFormElement);
+
+    const iframe = screen.getByTitle(
+      "网页预览：http://localhost:5173/checkout",
+    ) as HTMLIFrameElement;
+    const iframeDoc = iframe.contentDocument as Document;
+    expect(iframeDoc).toBeTruthy();
+    iframeDoc.open();
+    iframeDoc.write(`<!doctype html>
+      <html>
+        <body>
+          <main id="checkout-page">
+            <button
+              data-testid="checkout-cta"
+              data-token="secret-token-999"
+              style="display: inline-flex; padding: 8px 16px; border-radius: 8px; font-size: 14px;"
+            >立即结算</button>
+          </main>
+        </body>
+      </html>`);
+    iframeDoc.close();
+    const targetBtn = iframeDoc.querySelector(
+      '[data-testid="checkout-cta"]',
+    ) as HTMLButtonElement;
+    vi.spyOn(targetBtn, "getBoundingClientRect").mockReturnValue({
+      x: 40,
+      y: 80,
+      width: 120,
+      height: 36,
+      left: 40,
+      top: 80,
+      right: 160,
+      bottom: 116,
+      toJSON: () => ({}),
+    });
+
+    fireEvent.load(iframe);
+    const channelBar = screen.getByTestId("preview-picker-bar");
+    expect(channelBar.dataset.channel).toBe("same-origin");
+    expect(channelBar.textContent).toContain("同源直连就绪");
+
+    // Enter picking mode and click the real element inside the iframe document.
+    fireEvent.click(screen.getByRole("button", { name: "选择元素" }));
+    act(() => {
+      targetBtn.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      );
+    });
+
+    const card = await screen.findByTestId("preview-picked-card");
+    expect(card.textContent).toContain('[data-testid="checkout-cta"]');
+    expect(card.textContent).toContain("120×36 · (40, 80)");
+    expect(card.textContent).toContain("display: inline-flex");
+    expect(card.textContent).not.toContain("secret-token-999");
+    expect(card.textContent).toContain(REDACTED_VALUE);
+
+    // Add a custom change request and append to draft (must NOT call api.taskPrompt).
+    const noteInput = within(card).getByRole("textbox", {
+      name: "补充修改要求",
+    });
+    fireEvent.change(noteInput, {
+      target: {
+        value: "这个按钮向右移动 8px，颜色跟上面的按钮保持一致",
+      },
+    });
+    fireEvent.click(within(card).getByRole("button", { name: "添加到输入框" }));
+
+    expect(screen.queryByTestId("preview-picked-card")).toBeNull();
+    const updatedDraft = useDraftsStore.getState().drafts[taskId];
+    expect(updatedDraft).toBeTruthy();
+    expect(updatedDraft?.text).toContain("请先看一下导航栏");
+    expect(updatedDraft?.text).toContain('[data-testid="checkout-cta"]');
+    expect(updatedDraft?.text).toContain(
+      "这个按钮向右移动 8px，颜色跟上面的按钮保持一致",
+    );
+    expect(updatedDraft?.text).not.toContain("secret-token-999");
+    expect(taskPromptSpy).not.toHaveBeenCalled();
+  });
+
+  test("handles cross-origin bridge status, copies bridge snippets, validates postMessage ready/picked, and attaches PNG thumbnail to draft", async () => {
+    const taskId = useUiStore.getState().selectedTaskId as string;
+    const taskPromptSpy = vi.spyOn(api, "taskPrompt");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const fakeFramePostMessage = vi.fn();
+    const fakeFrameWindow = {
+      postMessage: fakeFramePostMessage,
+    } as unknown as Window;
+
+    render(
+      <TooltipProvider>
+        <PreviewPanel />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+
+    const addressInput = screen.getByRole("textbox", { name: "预览地址栏" });
+    fireEvent.change(addressInput, {
+      target: { value: "http://localhost:5173/demo" },
+    });
+    fireEvent.submit(addressInput.closest("form") as HTMLFormElement);
+
+    const iframe = screen.getByTitle(
+      "网页预览：http://localhost:5173/demo",
+    ) as HTMLIFrameElement;
+    // Simulate a true cross-origin iframe where contentDocument is inaccessible.
+    Object.defineProperty(iframe, "contentDocument", {
+      configurable: true,
+      get: () => null,
+    });
+    Object.defineProperty(iframe, "contentWindow", {
+      configurable: true,
+      get: () => fakeFrameWindow,
+    });
+
+    fireEvent.load(iframe);
+
+    const channelBar = screen.getByTestId("preview-picker-bar");
+    expect(channelBar.dataset.channel).toBe("cross-origin");
+    expect(channelBar.textContent).toContain(
+      "跨域限制：复制本地开发页桥接脚本",
+    );
+
+    // Copy both <script> snippet and Vite dev-only plugin snippet.
+    fireEvent.click(
+      within(channelBar).getByRole("button", { name: "复制桥接脚本" }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining(PREVIEW_INSPECTOR_PROTOCOL),
+      );
+    });
+    expect(writeText.mock.calls[0][0]).toContain("<script>");
+
+    fireEvent.click(
+      within(channelBar).getByRole("button", { name: "Vite 插件" }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledTimes(2);
+    });
+    expect(writeText.mock.calls[1][0]).toContain('apply: "serve"');
+    expect(writeText.mock.calls[1][0]).toContain("transformIndexHtml");
+
+    // Untrusted messages (wrong origin or wrong source) must be ignored.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://evil.example.com",
+          source: fakeFrameWindow,
+          data: { protocol: PREVIEW_INSPECTOR_PROTOCOL, type: "ready" },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "http://localhost:5173",
+          source: window,
+          data: { protocol: PREVIEW_INSPECTOR_PROTOCOL, type: "ready" },
+        }),
+      );
+    });
+    expect(screen.getByTestId("preview-picker-bar").dataset.channel).toBe(
+      "cross-origin",
+    );
+
+    // Valid local bridge ready handshake transitions channel status honestly.
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "http://localhost:5173",
+          source: fakeFrameWindow,
+          data: {
+            protocol: PREVIEW_INSPECTOR_PROTOCOL,
+            type: "ready",
+            pageUrl: "http://localhost:5173/demo",
+          },
+        }),
+      );
+    });
+    expect(screen.getByTestId("preview-picker-bar").dataset.channel).toBe(
+      "bridge-connected",
+    );
+    expect(screen.getByTestId("preview-picker-bar").textContent).toContain(
+      "已连接开发页桥接",
+    );
+
+    // Clicking Pick Element sends typed start command to validated local origin only.
+    fakeFramePostMessage.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "选择元素" }));
+    expect(fakeFramePostMessage).toHaveBeenCalledWith(
+      { protocol: PREVIEW_INSPECTOR_PROTOCOL, type: "start" },
+      "http://localhost:5173",
+    );
+
+    // Receive picked element with valid PNG thumbnail and sensitive attr (re-redacted on host).
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "http://localhost:5173",
+          source: fakeFrameWindow,
+          data: {
+            protocol: PREVIEW_INSPECTOR_PROTOCOL,
+            type: "picked",
+            payload: {
+              selector: "#hero-cta",
+              tagName: "button",
+              classes: ["hero-btn"],
+              textSummary: "Start trial",
+              outerHtml:
+                '<button id="hero-cta" data-secret="bridge-secret-42">Start trial</button>',
+              computedStyles: {
+                display: "flex",
+                borderRadius: "10px",
+              },
+              boundingRect: { x: 20, y: 60, width: 140, height: 40 },
+              viewport: { width: 1280, height: 800 },
+              pageUrl: "http://localhost:5173/demo",
+              previewImage: {
+                mimeType: "image/png",
+                dataBase64: SAMPLE_PNG_BASE64,
+                width: 140,
+                height: 40,
+              },
+            },
+          },
+        }),
+      );
+    });
+
+    const card = await screen.findByTestId("preview-picked-card");
+    expect(card.textContent).toContain("#hero-cta");
+    expect(card.textContent).not.toContain("bridge-secret-42");
+    expect(card.textContent).toContain(REDACTED_VALUE);
+    const thumb = within(card).getByAltText("选中元素区域预览图");
+    expect(thumb.getAttribute("src")).toBe(
+      `data:image/png;base64,${SAMPLE_PNG_BASE64}`,
+    );
+
+    // Switch live to English to confirm picker card and status controls localize cleanly.
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+    expect(
+      within(card).getByRole("button", { name: "Add to input" }),
+    ).toBeTruthy();
+
+    fireEvent.click(within(card).getByRole("button", { name: "Add to input" }));
+    const draft = useDraftsStore.getState().drafts[taskId];
+    expect(draft?.text).toContain("#hero-cta");
+    expect(draft?.text).not.toContain("bridge-secret-42");
+    expect(draft?.images).toHaveLength(1);
+    expect(draft?.images[0]).toMatchObject({
+      mimeType: "image/png",
+      dataBase64: SAMPLE_PNG_BASE64,
+    });
+    expect(taskPromptSpy).not.toHaveBeenCalled();
   });
 });

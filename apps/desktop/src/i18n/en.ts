@@ -3324,4 +3324,49 @@ export const en: Record<MessageKey, string> = {
   "inventory.category.extension": "Extension",
   "inventory.category.template": "Template",
   "inventory.favoriteBadge": "Favorited",
+  "preview.picker.toggle": "Pick element",
+  "preview.picker.toggleActive": "Exit element picker (Esc)",
+  "preview.picker.disabledEmpty": "Pick element (open a local dev page first)",
+  "preview.picker.disabledExternal": "Pick element (local dev pages only)",
+  "preview.picker.externalHint":
+    "Element picker is available only on local dev pages (disabled on external sites)",
+  "preview.picker.statusAria": "Element picker channel status",
+  "preview.picker.status.sameOrigin": "Same-origin direct ready",
+  "preview.picker.status.sameOriginPicking":
+    "Picking (same-origin) · Click an element to capture, press Esc to cancel",
+  "preview.picker.status.bridgeConnected": "Dev page bridge connected",
+  "preview.picker.status.bridgePicking":
+    "Picking (bridge) · Click an element to capture, press Esc to cancel",
+  "preview.picker.status.crossOrigin":
+    "Cross-origin: copy local dev bridge script",
+  "preview.picker.status.crossOriginPicking":
+    "Waiting for dev page bridge · Paste the bridge snippet to connect, press Esc to cancel",
+  "preview.picker.cancel": "Cancel",
+  "preview.picker.copyScript": "Copy bridge script",
+  "preview.picker.copyVitePlugin": "Vite plugin",
+  "preview.picker.scriptCopied": "Copied local dev <script> bridge snippet",
+  "preview.picker.vitePluginCopied":
+    "Copied Vite dev-only (serve) bridge plugin snippet",
+  "preview.picker.crossOriginToast":
+    "Cross-origin local page detected. Copy and paste the bridge script into your dev page.",
+  "preview.picker.cardAria": "Selected preview element",
+  "preview.picker.repick": "Pick another element",
+  "preview.picker.dismissCard": "Dismiss element card",
+  "preview.picker.bounds": "{width}×{height} · ({x}, {y})",
+  "preview.picker.thumbnailAlt": "Selected element preview thumbnail",
+  "preview.picker.htmlSummary": "Inspect sanitized HTML",
+  "preview.picker.noteAria": "Additional change request",
+  "preview.picker.notePlaceholder":
+    "Add an optional change request, e.g., shift this button 8px right and match the button above",
+  "preview.picker.draftOnlyHint":
+    "Adds to current input draft only — never auto-sends",
+  "preview.picker.addToDraft": "Add to input",
+  "preview.picker.noTaskTooltip":
+    "Select a task before adding element context to the draft",
+  "preview.picker.addedToast":
+    "Added selected element context to the current input draft",
+  "preview.picker.addedWithImageToast":
+    "Added selected element context and preview thumbnail to the current input draft",
+  "preview.picker.addedImageLimitToast":
+    "Added element context to draft (thumbnail skipped because image attachment limit was reached)",
 };
