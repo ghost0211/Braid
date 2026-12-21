@@ -14,9 +14,10 @@ use braid_core::error::{BraidError, Result};
 use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
 use braid_git::Git;
 use braid_protocol::{
-    ApprovalPolicy, ContentBlock, CreateTaskInput, Effort, HandoffTaskInput, HandoffWorktreeMode,
-    ModelInfo, PlanEntry, PlanStatus, ProviderInfo, ProviderUsage, StopReason, Task, TaskEvent,
-    TaskParent, TaskParentKind, TaskPatch, TaskStatus, TurnId,
+    ApprovalPolicy, ContentBlock, CreateTaskInput, Effort, HandoffPreview, HandoffTaskInput,
+    HandoffWorktreeMode, ModelInfo, PlanEntry, PlanStatus, ProviderInfo, ProviderUsage, StopReason,
+    Task, TaskEvent, TaskParent, TaskParentKind, TaskPatch, TaskStatus, ToolKind, ToolOutput,
+    ToolStatus, TurnId,
 };
 use braid_provider_mock::MockProvider;
 use braid_store::Store;
@@ -87,6 +88,73 @@ impl ProviderSession for OfflineSession {
         if content == text("制定登录方案并修改示例文件") {
             fs::write(self.spec.cwd.join("现有文件.txt"), "updated by mock A\n").unwrap();
         } else if content == text("保持运行") {
+            return Ok(());
+        } else if content == text("多轮第 2 轮：补充测试与纠偏") {
+            fs::write(
+                self.spec.cwd.join("现有文件.txt"),
+                "updated for multi-turn\n",
+            )
+            .unwrap();
+            let sink = self.sink.clone();
+            tokio::spawn(async move {
+                let item_id = format!("reply-{turn_id}");
+                let emit = |event| sink.emit(Some(turn_id.clone()), event);
+                emit(TaskEvent::TurnStarted {
+                    turn_id: turn_id.clone(),
+                    content,
+                });
+                emit(TaskEvent::TurnSteered {
+                    text: "必须使用既有 tokens.css 变量，禁止新增依赖".into(),
+                });
+                emit(TaskEvent::ToolCallStarted {
+                    item_id: format!("exec-test-{turn_id}"),
+                    kind: ToolKind::Execute,
+                    title: "Run cargo test".into(),
+                    input: Some(serde_json::json!({ "command": "cargo test -p braid-core" })),
+                    locations: vec![],
+                    parent_item_id: None,
+                });
+                emit(TaskEvent::ToolCallUpdated {
+                    item_id: format!("exec-test-{turn_id}"),
+                    status: ToolStatus::Failed,
+                    title: None,
+                    output: Some(ToolOutput::Terminal {
+                        output: "test handoff::check ... FAILED\n1 passed; 1 failed".into(),
+                        exit_code: Some(101),
+                    }),
+                    locations: None,
+                });
+                emit(TaskEvent::PlanUpdated {
+                    entries: vec![
+                        PlanEntry {
+                            content: "实现结构化交接提取".into(),
+                            status: PlanStatus::Completed,
+                            priority: None,
+                        },
+                        PlanEntry {
+                            content: "修复剩余回归断言".into(),
+                            status: PlanStatus::InProgress,
+                            priority: None,
+                        },
+                    ],
+                });
+                emit(TaskEvent::Error {
+                    message: "集成验证发现未通过用例".into(),
+                    recoverable: true,
+                    raw: None,
+                });
+                emit(TaskEvent::MessageDelta {
+                    item_id: item_id.clone(),
+                    text: "已修改文件并运行 cargo test，当前仍有 1 个断言待修复。".into(),
+                });
+                emit(TaskEvent::MessageDone { item_id });
+                emit(TaskEvent::TurnCompleted {
+                    turn_id: turn_id.clone(),
+                    stop_reason: StopReason::EndTurn,
+                    usage: None,
+                    duration_ms: 2,
+                });
+            });
             return Ok(());
         }
         let sink = self.sink.clone();
@@ -493,6 +561,118 @@ async fn diff_above_byte_budget_retains_file_list() {
             .contains("请在任务目录中按需查看完整 diff。")
     );
     assert!(!preview.summary.contains("```diff"));
+}
+
+#[tokio::test]
+async fn structured_handoff_sections_extract_multi_turn_constraints_tests_issues_and_tools() {
+    let (_directory, core, workspace) = setup().await;
+    let source = create_source(
+        &core,
+        &workspace,
+        "第 1 轮原始目标：实现跨 Agent 上下文交接",
+    )
+    .await;
+    wait_for_idle(&core, &source.id).await;
+
+    core.task_prompt(&source.id, text("多轮第 2 轮：补充测试与纠偏"))
+        .await
+        .unwrap();
+    // Turn 2 intentionally emits a recoverable `TaskEvent::Error` before `TurnCompleted`,
+    // so wait for the turn to settle back to `Idle` without treating transient `Failed` as fatal.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let task = core.task_get(&source.id).await.unwrap();
+            let turns = core.store().turns().list_by_task(&source.id).await.unwrap();
+            if task.status == TaskStatus::Idle && turns.len() >= 2 && turns[1].ended_at.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    for turn in 3..=6 {
+        core.task_prompt(&source.id, text(&format!("第 {turn} 轮继续完善交接细节")))
+            .await
+            .unwrap();
+        wait_for_idle(&core, &source.id).await;
+    }
+
+    let preview = core.task_handoff_preview(&source.id).await.unwrap();
+    let sections = preview
+        .sections
+        .as_ref()
+        .expect("structured handoff sections should be populated");
+
+    assert_eq!(
+        sections.goal.as_deref(),
+        Some("第 1 轮原始目标：实现跨 Agent 上下文交接")
+    );
+    // Turns 2..=6 (5 follow-ups) + 1 TurnSteered directive = 6 constraints in order.
+    assert_eq!(sections.user_constraints.len(), 6);
+    assert_eq!(sections.user_constraints[0], "多轮第 2 轮：补充测试与纠偏");
+    assert_eq!(
+        sections.user_constraints[1],
+        "必须使用既有 tokens.css 变量，禁止新增依赖"
+    );
+    assert_eq!(sections.user_constraints[5], "第 6 轮继续完善交接细节");
+
+    // Recent turns capped to the latest 5 (turns 2..=6).
+    assert_eq!(sections.recent_turns.len(), 5);
+    assert!(sections.recent_turns[0].contains("第 2 轮"));
+    assert!(sections.recent_turns[0].contains("必须使用既有 tokens.css 变量，禁止新增依赖"));
+    assert!(sections.recent_turns[4].contains("第 6 轮"));
+
+    let test_result = sections
+        .latest_test_result
+        .as_deref()
+        .expect("latest_test_result should capture cargo test");
+    assert!(test_result.contains("cargo test -p braid-core"));
+    assert!(test_result.contains("失败（exit 101）"));
+    assert!(test_result.contains("1 passed; 1 failed"));
+
+    assert!(
+        sections
+            .open_issues
+            .iter()
+            .any(|issue| issue.contains("集成验证发现未通过用例"))
+    );
+    assert!(
+        sections
+            .open_issues
+            .iter()
+            .any(|issue| issue.contains("失败工具") && issue.contains("cargo test"))
+    );
+
+    let tool_history = sections
+        .tool_history
+        .as_deref()
+        .expect("tool_history should record executed tools");
+    assert!(tool_history.contains("execute"));
+    assert!(tool_history.contains("cargo test -p braid-core"));
+
+    let diff = sections
+        .diff
+        .as_deref()
+        .expect("diff section should contain modified file");
+    assert!(diff.contains("现有文件.txt"));
+    assert!(diff.contains("+updated for multi-turn"));
+
+    // Backward compatibility: summary retains all expected markers and legacy JSON without `sections` still deserializes.
+    assert!(preview.summary.contains("## 原任务目标"));
+    assert!(preview.summary.contains("## 当前代码改动"));
+    assert!(preview.summary.contains("## 补充说明"));
+
+    let legacy_json = serde_json::json!({
+        "title": "旧版转交",
+        "summary": "## 原任务目标\n\n旧版内容",
+        "changedFiles": [],
+        "hasWorktree": false,
+        "canCreateWorktree": false
+    });
+    let legacy: HandoffPreview = serde_json::from_value(legacy_json).unwrap();
+    assert!(legacy.sections.is_none());
 }
 
 #[cfg(windows)]

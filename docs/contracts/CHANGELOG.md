@@ -425,3 +425,13 @@
 - **新增 IPC Command**：
   - `task_start_independent_review(input: StartIndependentReviewInput) -> Task`（TS：`taskStartIndependentReview`）
 - **影响的工作包**：WP-110、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `review.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/review.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/changes` 及 `i18n`。均为向后兼容追加。
+
+## v1.38 · 2026-12-22 · WP-113 跨 Agent 上下文交接增强（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，在 `crates/braid-protocol/src/ipc.rs` 定义结构化交接分节类型 `HandoffSections` 并在 `HandoffPreview` 末尾追加可选可空字段 `sections`；零新增 IPC 命令、零 SQLite 表结构迁移、零新增第三方依赖，`HandoffPreview.summary` 与 `HandoffTaskInput` 保持 100% 向后兼容。
+
+- **动机**：多轮复杂会话跨 Agent 转交时，用户中途纠偏与 `TurnSteered` 约束、最近 5 轮问答、最近一次测试结果、未决问题与工具清单易在传统单回复摘要中丢失；结构化分节支持前端按需勾选、注入用户固定上下文、实时重拼正文与估算 Token 预算，并导出为可复用 Markdown 开发说明。
+- **新增 / 追加 DTO（`crates/braid-protocol/src/ipc.rs` → `@braid/protocol-ts`）**：
+  - 新增 `HandoffSections { goal?, userConstraints, recentTurns, plan?, diff?, latestTestResult?, openIssues, toolHistory? }`（全部 `camelCase` 序列化，缺省安全反序列化）。
+  - `HandoffPreview` 末尾追加可选可空字段 `sections?: HandoffSections | null`（Rust `sections: Option<HandoffSections>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
+- **影响的工作包**：WP-113、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（`handoff.rs`）、前端 `lib/ipc/mock.ts`、`stores/pinned-context.ts`、`features/handoff`、`features/conversation/ConversationView.tsx` 及 `i18n`。均为向后兼容追加。
