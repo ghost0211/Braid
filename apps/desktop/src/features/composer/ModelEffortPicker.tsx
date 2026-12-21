@@ -8,14 +8,35 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock3,
+  RotateCcw,
+  Search,
   Server,
   Settings,
+  Star,
+  X,
 } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import { useT } from "../../i18n";
+import {
+  getPreviousModelId,
+  getRememberedModelEffort,
+  recordRecentModel,
+  rememberModelEffort,
+  toggleFavoriteModel,
+  useProviderModelPrefs,
+} from "../../stores/model-prefs";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import "./model-picker.css";
 import {
   effortLabels,
   getCachedProviderModels,
@@ -24,6 +45,7 @@ import {
 } from "./options";
 
 const emptyDisabledModels: readonly string[] = [];
+const MODEL_SEARCH_THRESHOLD = 8;
 
 export interface ModelEffortPickerProps {
   /** All known providers (required when `allowProviderSwitch` is true). */
@@ -77,10 +99,97 @@ function indexFromClientX(
   return Math.round(ratio * (count - 1));
 }
 
+function extractVendorInfo(model: ModelInfo): {
+  vendor: string | null;
+  shortName: string;
+} {
+  const displayName = model.displayName.trim();
+  const slashSep = displayName.indexOf(" / ");
+  if (slashSep > 0) {
+    const vendor = displayName.slice(0, slashSep).trim();
+    const rest = displayName.slice(slashSep + 3).trim();
+    if (vendor) {
+      return {
+        vendor,
+        shortName: rest || displayName,
+      };
+    }
+  }
+
+  const idSlash = model.id.indexOf("/");
+  if (idSlash > 0) {
+    const vendor = model.id.slice(0, idSlash).trim();
+    if (vendor) {
+      const dotSuffix = ` · ${vendor}`;
+      const shortName = displayName
+        .toLowerCase()
+        .endsWith(dotSuffix.toLowerCase())
+        ? displayName.slice(0, displayName.length - dotSuffix.length).trim() ||
+          displayName
+        : displayName;
+      return { vendor, shortName };
+    }
+  }
+
+  return { vendor: null, shortName: displayName };
+}
+
+function formatContextWindowHint(model: ModelInfo): string | null {
+  const candidate = (model as ModelInfo & { contextWindow?: unknown })
+    .contextWindow;
+  if (typeof candidate !== "number" || !Number.isFinite(candidate)) {
+    return null;
+  }
+  if (candidate <= 0) return null;
+  if (candidate >= 1_000_000) {
+    const millions = Number((candidate / 1_000_000).toFixed(1));
+    return `${millions}M`;
+  }
+  if (candidate >= 1_000) {
+    return `${Math.round(candidate / 1_000)}K`;
+  }
+  return `${Math.round(candidate)}`;
+}
+
+function matchesModelQuery(
+  model: ModelInfo,
+  vendor: string | null,
+  query: string,
+): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const haystack =
+    `${model.displayName} ${model.id} ${vendor ?? ""}`.toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function groupModelsByVendor(
+  items: readonly ModelInfo[],
+  fallbackLabel: string,
+): Array<{ key: string; label: string; models: ModelInfo[] }> {
+  const groups: Array<{ key: string; label: string; models: ModelInfo[] }> = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const item of items) {
+    const { vendor } = extractVendorInfo(item);
+    const label = vendor ?? fallbackLabel;
+    const key = label.toLowerCase();
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      groups[existingIdx].models.push(item);
+    } else {
+      indexByKey.set(key, groups.length);
+      groups.push({ key, label, models: [item] });
+    }
+  }
+
+  return groups;
+}
+
 /**
  * Shared Codex-style model + reasoning effort picker for both New Chat and existing tasks.
  * Opens to the segmented effort slider when the current model supports efforts, or to the
- * model list view otherwise.
+ * enhanced model list view (search, favorites, recent, vendor groups, switch-back) otherwise.
  */
 export function ModelEffortPicker({
   providers = [],
@@ -100,11 +209,19 @@ export function ModelEffortPicker({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [panelView, setPanelView] = useState<"slider" | "models">("slider");
+  const [searchQuery, setSearchQuery] = useState("");
   const draggingRef = useRef(false);
   const lastDragIndexRef = useRef<number | null>(null);
   const suppressStopClickRef = useRef(false);
+  const pendingRestoreRef = useRef<{
+    providerId: string;
+    modelId: string;
+    effort: Effort;
+    sawDisabled: boolean;
+  } | null>(null);
 
   const providerId = provider?.id ?? providerFallbackId;
+  const modelPrefs = useProviderModelPrefs(providerId);
   const disabledModels = useProviderConfigsStore((state) =>
     providerId
       ? (state.configs[providerId]?.disabledModels ?? emptyDisabledModels)
@@ -126,6 +243,7 @@ export function ModelEffortPicker({
       ? (models.find((item) => item.isDefault) ?? models[0])
       : undefined);
 
+  const activeModelId = selectedModel?.id ?? selectedModelId ?? null;
   const isCurrentModelDisabled =
     !allowProviderSwitch &&
     Boolean(selectedModelId) &&
@@ -138,6 +256,39 @@ export function ModelEffortPicker({
   const supportsEffort = efforts.length > 0;
   const effectiveEffort =
     selectedEffort && efforts.includes(selectedEffort) ? selectedEffort : null;
+
+  useEffect(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending) return;
+    if ((providerId ?? "") !== pending.providerId) {
+      pendingRestoreRef.current = null;
+      return;
+    }
+    if (disabled) {
+      pending.sawDisabled = true;
+      return;
+    }
+    if (selectedModelId === pending.modelId) {
+      pendingRestoreRef.current = null;
+      if (
+        efforts.includes(pending.effort) &&
+        effectiveEffort !== pending.effort
+      ) {
+        onSelectEffort(pending.effort);
+      }
+      return;
+    }
+    if (pending.sawDisabled) {
+      pendingRestoreRef.current = null;
+    }
+  }, [
+    disabled,
+    efforts,
+    effectiveEffort,
+    onSelectEffort,
+    providerId,
+    selectedModelId,
+  ]);
 
   const providerName = provider
     ? providerLabel(provider)
@@ -157,8 +308,50 @@ export function ModelEffortPicker({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       setPanelView(supportsEffort ? "slider" : "models");
+    } else {
+      setSearchQuery("");
     }
     setOpen(nextOpen);
+  }
+
+  function handleSelectEffortWithMemory(nextEffort: Effort | null) {
+    pendingRestoreRef.current = null;
+    if (providerId && activeModelId) {
+      rememberModelEffort(providerId, activeModelId, nextEffort);
+    }
+    onSelectEffort(nextEffort);
+  }
+
+  function handleModelPick(item: ModelInfo) {
+    pendingRestoreRef.current = null;
+    const remembered = providerId
+      ? getRememberedModelEffort(providerId, item.id, item.efforts)
+      : null;
+
+    if (providerId) {
+      recordRecentModel(providerId, item.id, activeModelId);
+    }
+    setSearchQuery("");
+    onSelectModel(item);
+
+    if (remembered !== null && remembered !== effectiveEffort) {
+      if (allowProviderSwitch) {
+        onSelectEffort(remembered);
+      } else {
+        pendingRestoreRef.current = {
+          providerId: providerId ?? "",
+          modelId: item.id,
+          effort: remembered,
+          sawDisabled: false,
+        };
+      }
+    }
+
+    if (item.efforts.length > 0) {
+      setPanelView("slider");
+    } else {
+      setOpen(false);
+    }
   }
 
   const selectedIndex = effectiveEffort ? efforts.indexOf(effectiveEffort) : -1;
@@ -172,7 +365,7 @@ export function ModelEffortPicker({
     const clamped = Math.max(0, Math.min(efforts.length - 1, nextIndex));
     const nextEffort = efforts[clamped];
     if (!nextEffort || nextEffort === effectiveEffort) return;
-    onSelectEffort(nextEffort);
+    handleSelectEffortWithMemory(nextEffort);
   }
 
   function handleTrackPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -234,6 +427,155 @@ export function ModelEffortPicker({
       : (canSwitchModel && models.length > 0) ||
         supportsEffort ||
         allModelsDisabled);
+
+  const modelById = useMemo(
+    () => new Map(models.map((item) => [item.id, item])),
+    [models],
+  );
+  const availableModelIds = useMemo(
+    () => models.map((item) => item.id),
+    [models],
+  );
+  const vendorGroupingEnabled = useMemo(() => {
+    const vendors = new Set<string>();
+    for (const item of models) {
+      const { vendor } = extractVendorInfo(item);
+      if (vendor) vendors.add(vendor.toLowerCase());
+      if (vendors.size >= 2) return true;
+    }
+    return false;
+  }, [models]);
+
+  const previousModel = useMemo(() => {
+    if (!canSwitchModel || !providerId) return null;
+    const prevId = getPreviousModelId(
+      providerId,
+      activeModelId,
+      availableModelIds,
+    );
+    return prevId ? (modelById.get(prevId) ?? null) : null;
+  }, [canSwitchModel, providerId, activeModelId, availableModelIds, modelById]);
+
+  const favoriteSet = useMemo(
+    () => new Set(modelPrefs.favorites),
+    [modelPrefs.favorites],
+  );
+
+  const favoriteModels = useMemo(
+    () =>
+      modelPrefs.favorites
+        .map((id) => modelById.get(id))
+        .filter((item): item is ModelInfo => Boolean(item)),
+    [modelPrefs.favorites, modelById],
+  );
+
+  const recentOnlyModels = useMemo(
+    () =>
+      modelPrefs.recent
+        .filter((id) => !favoriteSet.has(id))
+        .map((id) => modelById.get(id))
+        .filter((item): item is ModelInfo => Boolean(item)),
+    [modelPrefs.recent, favoriteSet, modelById],
+  );
+
+  const remainingModels = useMemo(() => {
+    if (favoriteModels.length === 0 && recentOnlyModels.length === 0) {
+      return models;
+    }
+    const pinnedIds = new Set<string>();
+    for (const item of favoriteModels) pinnedIds.add(item.id);
+    for (const item of recentOnlyModels) pinnedIds.add(item.id);
+    return models.filter((item) => !pinnedIds.has(item.id));
+  }, [models, favoriteModels, recentOnlyModels]);
+
+  const showSearch = models.length >= MODEL_SEARCH_THRESHOLD;
+  const trimmedSearch = showSearch ? searchQuery.trim() : "";
+
+  const filteredModels = useMemo(() => {
+    if (!trimmedSearch) return models;
+    return models.filter((item) =>
+      matchesModelQuery(item, extractVendorInfo(item).vendor, trimmedSearch),
+    );
+  }, [models, trimmedSearch]);
+
+  const otherVendorLabel = t("composer.modelPicker.otherVendor");
+
+  const renderModelRow = (item: ModelInfo, useShortVendorLabel: boolean) => {
+    const active = item.id === activeModelId;
+    const isFavorite = favoriteSet.has(item.id);
+    const visualLabel = useShortVendorLabel
+      ? extractVendorInfo(item).shortName
+      : item.displayName;
+    const contextHint = formatContextWindowHint(item);
+    const tierList = item.efforts.map((tier) => effortLabels[tier]).join(" / ");
+
+    return (
+      <div key={item.id} className="model-picker-row">
+        <button
+          type="button"
+          className="composer-model-option"
+          aria-pressed={active}
+          aria-label={item.displayName}
+          title={item.displayName}
+          onClick={() => handleModelPick(item)}
+        >
+          <span className="model-picker-option-label">{visualLabel}</span>
+          {(item.efforts.length > 0 || contextHint) && (
+            <span className="model-picker-cap-tags" aria-hidden="true">
+              {item.efforts.length > 0 && (
+                <span
+                  className="model-picker-cap-tag"
+                  title={t("composer.modelPicker.reasoningTitle", {
+                    tiers: tierList,
+                  })}
+                >
+                  {t("composer.modelPicker.reasoningTag", {
+                    count: item.efforts.length,
+                  })}
+                </span>
+              )}
+              {contextHint && (
+                <span className="model-picker-cap-tag">
+                  {t("composer.modelPicker.contextWindowTag", {
+                    size: contextHint,
+                  })}
+                </span>
+              )}
+            </span>
+          )}
+          {active && (
+            <Check size={13} className="prompt-menu-check" aria-hidden="true" />
+          )}
+        </button>
+        {providerId && (
+          <button
+            type="button"
+            className="model-picker-star-btn"
+            aria-pressed={isFavorite}
+            aria-label={
+              isFavorite
+                ? t("composer.modelPicker.favoriteRemoveAria", {
+                    name: item.displayName,
+                  })
+                : t("composer.modelPicker.favoriteAddAria", {
+                    name: item.displayName,
+                  })
+            }
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleFavoriteModel(providerId, item.id);
+            }}
+          >
+            <Star
+              size={12}
+              fill={isFavorite ? "currentColor" : "none"}
+              aria-hidden="true"
+            />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <Popover.Root open={open} onOpenChange={handleOpenChange}>
@@ -330,7 +672,7 @@ export function ModelEffortPicker({
                         suppressStopClickRef.current = false;
                         return;
                       }
-                      onSelectEffort(value);
+                      handleSelectEffortWithMemory(value);
                     }}
                   >
                     <span className="effort-slider-dot" aria-hidden="true" />
@@ -346,16 +688,36 @@ export function ModelEffortPicker({
           </div>
         ) : (
           <div className="composer-model-panel">
-            {supportsEffort && (
-              <div className="composer-model-back-row">
-                <button
-                  type="button"
-                  className="composer-model-back"
-                  onClick={() => setPanelView("slider")}
-                >
-                  <ChevronLeft size={13} aria-hidden="true" />
-                  <span>{t("composer.modelPicker.backToEffort")}</span>
-                </button>
+            {(supportsEffort || previousModel) && (
+              <div className="model-picker-header-bar">
+                {supportsEffort && (
+                  <button
+                    type="button"
+                    className="composer-model-back"
+                    onClick={() => setPanelView("slider")}
+                  >
+                    <ChevronLeft size={13} aria-hidden="true" />
+                    <span>{t("composer.modelPicker.backToEffort")}</span>
+                  </button>
+                )}
+                {previousModel && (
+                  <button
+                    type="button"
+                    className="model-picker-quick-prev"
+                    disabled={disabled}
+                    title={t("composer.modelPicker.switchBack", {
+                      name: previousModel.displayName,
+                    })}
+                    onClick={() => handleModelPick(previousModel)}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    <span className="model-picker-quick-prev-label">
+                      {t("composer.modelPicker.switchBack", {
+                        name: previousModel.displayName,
+                      })}
+                    </span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -390,6 +752,7 @@ export function ModelEffortPicker({
                       }
                       onClick={() => {
                         if (disabled || reason || active) return;
+                        setSearchQuery("");
                         onSelectProvider?.(choice.id);
                       }}
                     >
@@ -482,36 +845,124 @@ export function ModelEffortPicker({
                     })}
                   </div>
                 )}
-                <div className="composer-model-list">
-                  {models.map((item) => {
-                    const active =
-                      item.id === (selectedModel?.id ?? selectedModelId);
-                    return (
+                {showSearch && (
+                  <div className="model-picker-search-row">
+                    <Search
+                      size={13}
+                      className="model-picker-search-icon"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      className="model-picker-search-input"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder={t("composer.modelPicker.searchPlaceholder")}
+                      aria-label={t("composer.modelPicker.searchAria")}
+                    />
+                    {searchQuery && (
                       <button
                         type="button"
-                        key={item.id}
-                        className="composer-model-option"
-                        aria-pressed={active}
-                        onClick={() => {
-                          onSelectModel(item);
-                          if (item.efforts.length > 0) {
-                            setPanelView("slider");
-                          } else {
-                            setOpen(false);
-                          }
-                        }}
+                        className="model-picker-search-clear"
+                        aria-label={t("composer.modelPicker.clearSearchAria")}
+                        onClick={() => setSearchQuery("")}
                       >
-                        <span>{item.displayName}</span>
-                        {active && (
-                          <Check
-                            size={13}
-                            className="prompt-menu-check"
-                            aria-hidden="true"
-                          />
-                        )}
+                        <X size={12} aria-hidden="true" />
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
+                )}
+
+                <div className="model-picker-scroll">
+                  {trimmedSearch ? (
+                    filteredModels.length === 0 ? (
+                      <div className="model-picker-empty" role="status">
+                        {t("composer.modelPicker.searchEmpty")}
+                      </div>
+                    ) : vendorGroupingEnabled ? (
+                      groupModelsByVendor(filteredModels, otherVendorLabel).map(
+                        (group) => (
+                          <div key={group.key} className="model-picker-group">
+                            <div className="model-picker-group-header">
+                              <span>{group.label}</span>
+                              <span className="model-picker-group-count">
+                                {group.models.length}
+                              </span>
+                            </div>
+                            {group.models.map((item) =>
+                              renderModelRow(item, true),
+                            )}
+                          </div>
+                        ),
+                      )
+                    ) : (
+                      <div className="model-picker-group">
+                        {filteredModels.map((item) =>
+                          renderModelRow(item, false),
+                        )}
+                      </div>
+                    )
+                  ) : (
+                    <>
+                      {favoriteModels.length > 0 && (
+                        <div className="model-picker-group">
+                          <div className="model-picker-group-header">
+                            <Star size={11} aria-hidden="true" />
+                            <span>{t("composer.modelPicker.favorites")}</span>
+                          </div>
+                          {favoriteModels.map((item) =>
+                            renderModelRow(item, false),
+                          )}
+                        </div>
+                      )}
+
+                      {recentOnlyModels.length > 0 && (
+                        <div className="model-picker-group">
+                          <div className="model-picker-group-header">
+                            <Clock3 size={11} aria-hidden="true" />
+                            <span>{t("composer.modelPicker.recent")}</span>
+                          </div>
+                          {recentOnlyModels.map((item) =>
+                            renderModelRow(item, false),
+                          )}
+                        </div>
+                      )}
+
+                      {remainingModels.length > 0 &&
+                        (vendorGroupingEnabled ? (
+                          groupModelsByVendor(
+                            remainingModels,
+                            otherVendorLabel,
+                          ).map((group) => (
+                            <div key={group.key} className="model-picker-group">
+                              <div className="model-picker-group-header">
+                                <span>{group.label}</span>
+                                <span className="model-picker-group-count">
+                                  {group.models.length}
+                                </span>
+                              </div>
+                              {group.models.map((item) =>
+                                renderModelRow(item, true),
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <div className="model-picker-group">
+                            {(favoriteModels.length > 0 ||
+                              recentOnlyModels.length > 0) && (
+                              <div className="model-picker-group-header">
+                                <span>
+                                  {t("composer.modelPicker.allModels")}
+                                </span>
+                              </div>
+                            )}
+                            {remainingModels.map((item) =>
+                              renderModelRow(item, false),
+                            )}
+                          </div>
+                        ))}
+                    </>
+                  )}
                 </div>
               </div>
             ) : (
