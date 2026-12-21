@@ -52,7 +52,10 @@ import {
   type PromptDraft,
   promptError,
 } from "../composer/prompt";
-import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  parseRemoteProviderId,
+  useProviderConfigsStore,
+} from "../settings/provider-meta";
 import "./compare.css";
 
 interface CandidateSlot {
@@ -283,23 +286,40 @@ export function CompareLauncher() {
   const sshHostId = workspace?.sshHostId ?? null;
   const sshHost = hosts.find((host) => host.id === sshHostId);
 
+  const enabledHostIds = useMemo(
+    () => new Set(hosts.filter((host) => host.enabled).map((host) => host.id)),
+    [hosts],
+  );
+
   const readyProviders = useMemo(
     () =>
       allProviders.filter((provider) => {
-        if (provider.status !== "ready") return false;
+        if (
+          provider.status !== "ready" ||
+          providerConfigs[provider.id]?.enabled === false
+        ) {
+          return false;
+        }
         if (sshHostId) {
           return (
             Boolean(sshHost?.enabled) &&
-            provider.id.startsWith(`ssh:${sshHostId}:`) &&
-            providerConfigs[provider.id]?.enabled !== false
+            provider.id.startsWith(`ssh:${sshHostId}:`)
           );
         }
-        return (
-          !provider.id.startsWith("ssh:") &&
-          providerConfigs[provider.id]?.enabled !== false
-        );
+        if (workspace) {
+          return !provider.id.startsWith("ssh:");
+        }
+        const remote = parseRemoteProviderId(provider.id);
+        return remote ? enabledHostIds.has(remote.hostId) : true;
       }),
-    [allProviders, sshHostId, sshHost?.enabled, providerConfigs],
+    [
+      allProviders,
+      workspace,
+      sshHostId,
+      sshHost?.enabled,
+      enabledHostIds,
+      providerConfigs,
+    ],
   );
 
   const draftId = `compare:${workspace?.id ?? SCRATCH_WORKSPACE_ID}`;

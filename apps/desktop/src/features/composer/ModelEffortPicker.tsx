@@ -4,7 +4,13 @@ import type {
   ProviderId,
   ProviderInfo,
 } from "@braid/protocol-ts";
-import { Check, ChevronLeft, ChevronRight, Settings } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Server,
+  Settings,
+} from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
 import { Popover, ProviderDot, Tooltip } from "../../components/ui";
 import { useT } from "../../i18n";
@@ -353,69 +359,112 @@ export function ModelEffortPicker({
               </div>
             )}
 
-            {allowProviderSwitch && providers.length > 0 && (
-              <div className="composer-model-section">
-                <div className="composer-model-section-title">Provider</div>
-                <div className="composer-provider-list">
-                  {providers.map((choice) => {
-                    const reason = providerUnavailable(choice);
-                    const label = providerLabel(choice);
-                    const active = choice.id === provider?.id;
-                    const btn = (
-                      <button
-                        type="button"
-                        key={choice.id}
-                        className="composer-model-option"
-                        aria-pressed={active}
-                        aria-disabled={Boolean(reason) || disabled}
-                        aria-label={
-                          reason
-                            ? t("composer.modelPicker.unavailableAria", {
-                                label,
-                                reason,
-                              })
-                            : label
-                        }
-                        onClick={() => {
-                          if (disabled || reason || active) return;
-                          onSelectProvider?.(choice.id);
-                        }}
-                      >
-                        <ProviderDot
-                          provider={choice.id}
-                          muted={Boolean(reason)}
+            {allowProviderSwitch &&
+              providers.length > 0 &&
+              (() => {
+                const localProviders = providers.filter(
+                  (choice) => !choice.id.startsWith("ssh:"),
+                );
+                const remoteProviders = providers.filter((choice) =>
+                  choice.id.startsWith("ssh:"),
+                );
+                const renderProviderOption = (choice: ProviderInfo) => {
+                  const reason = providerUnavailable(choice);
+                  const label = providerLabel(choice);
+                  const active = choice.id === provider?.id;
+                  const isRemote = choice.id.startsWith("ssh:");
+                  const btn = (
+                    <button
+                      type="button"
+                      key={choice.id}
+                      className="composer-model-option"
+                      aria-pressed={active}
+                      aria-disabled={Boolean(reason) || disabled}
+                      aria-label={
+                        reason
+                          ? t("composer.modelPicker.unavailableAria", {
+                              label,
+                              reason,
+                            })
+                          : label
+                      }
+                      onClick={() => {
+                        if (disabled || reason || active) return;
+                        onSelectProvider?.(choice.id);
+                      }}
+                    >
+                      <ProviderDot
+                        provider={choice.id}
+                        muted={Boolean(reason)}
+                      />
+                      {isRemote && (
+                        <Server
+                          size={12}
+                          className="composer-option-muted"
+                          aria-hidden="true"
                         />
-                        <span>{label}</span>
-                        {reason ? (
-                          <small className="composer-option-muted">
-                            {choice.status === "notLoggedIn"
-                              ? t("status.provider.notLoggedIn")
-                              : choice.status === "notInstalled"
-                                ? t("status.provider.notInstalled")
-                                : t("status.provider.unavailable")}
-                          </small>
-                        ) : (
-                          active && (
-                            <Check
-                              size={13}
-                              className="prompt-menu-check"
-                              aria-hidden="true"
-                            />
-                          )
-                        )}
-                      </button>
-                    );
-                    return reason ? (
-                      <Tooltip key={choice.id} content={reason} side="left">
-                        {btn}
-                      </Tooltip>
-                    ) : (
-                      btn
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                      )}
+                      <span>{label}</span>
+                      {reason ? (
+                        <small className="composer-option-muted">
+                          {choice.status === "notLoggedIn"
+                            ? t("status.provider.notLoggedIn")
+                            : choice.status === "notInstalled"
+                              ? t("status.provider.notInstalled")
+                              : t("status.provider.unavailable")}
+                        </small>
+                      ) : (
+                        active && (
+                          <Check
+                            size={13}
+                            className="prompt-menu-check"
+                            aria-hidden="true"
+                          />
+                        )
+                      )}
+                    </button>
+                  );
+                  return reason ? (
+                    <Tooltip key={choice.id} content={reason} side="left">
+                      {btn}
+                    </Tooltip>
+                  ) : (
+                    btn
+                  );
+                };
+
+                if (localProviders.length > 0 && remoteProviders.length > 0) {
+                  return (
+                    <>
+                      <div className="composer-model-section">
+                        <div className="composer-model-section-title">
+                          {t("composer.modelPicker.localProviders")}
+                        </div>
+                        <div className="composer-provider-list">
+                          {localProviders.map(renderProviderOption)}
+                        </div>
+                      </div>
+                      <div className="composer-model-section">
+                        <div className="composer-model-section-title">
+                          {t("composer.modelPicker.remoteProviders")}
+                        </div>
+                        <div className="composer-provider-list">
+                          {remoteProviders.map(renderProviderOption)}
+                        </div>
+                      </div>
+                    </>
+                  );
+                }
+
+                return (
+                  <div className="composer-model-section">
+                    <div className="composer-model-section-title">Provider</div>
+                    <div className="composer-provider-list">
+                      {providers.map(renderProviderOption)}
+                    </div>
+                  </div>
+                );
+              })()}
 
             {models.length > 0 ? (
               <div className="composer-model-section">

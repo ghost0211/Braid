@@ -30,7 +30,10 @@ import {
   providerLabel,
   useProviderModels,
 } from "../composer/options";
-import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  parseRemoteProviderId,
+  useProviderConfigsStore,
+} from "../settings/provider-meta";
 import {
   formatTimezoneLabel,
   notifyModeOptions,
@@ -152,16 +155,38 @@ function ScheduleFormDialogInner() {
     [hosts, sshHostId],
   );
 
+  const enabledHostIds = useMemo(
+    () => new Set(hosts.filter((host) => host.enabled).map((host) => host.id)),
+    [hosts],
+  );
+
   const compatibleProviders = useMemo(
     () =>
-      allProviders.filter(({ id, status }) =>
-        sshHostId
-          ? Boolean(sshHost?.enabled) &&
+      allProviders.filter(({ id, status }) => {
+        if (providerConfigs[id]?.enabled === false) return false;
+        if (sshHostId) {
+          return (
+            Boolean(sshHost?.enabled) &&
             status === "ready" &&
             id.startsWith(`ssh:${sshHostId}:`)
-          : !id.startsWith("ssh:") && providerConfigs[id]?.enabled !== false,
-      ),
-    [allProviders, sshHostId, sshHost, providerConfigs],
+          );
+        }
+        if (selectedWorkspace) {
+          return !id.startsWith("ssh:");
+        }
+        const remote = parseRemoteProviderId(id);
+        return remote
+          ? status === "ready" && enabledHostIds.has(remote.hostId)
+          : true;
+      }),
+    [
+      allProviders,
+      selectedWorkspace,
+      sshHostId,
+      sshHost,
+      enabledHostIds,
+      providerConfigs,
+    ],
   );
 
   const effectiveProviderId = useMemo(() => {
@@ -173,7 +198,12 @@ function ScheduleFormDialogInner() {
     ]
       .map((candidate) => ready.find((item) => item.id === candidate)?.id)
       .find(Boolean);
-    return preferred ?? ready[0]?.id ?? compatibleProviders[0]?.id;
+    return (
+      preferred ??
+      ready.find((item) => !item.id.startsWith("ssh:"))?.id ??
+      ready[0]?.id ??
+      compatibleProviders[0]?.id
+    );
   }, [
     provider,
     compatibleProviders,

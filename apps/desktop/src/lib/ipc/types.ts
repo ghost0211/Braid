@@ -302,6 +302,9 @@ export interface BraidApi {
   usageCycleEstimateTokens(
     query: import("@braid/protocol-ts").UsageCycleTokenEstimateQuery,
   ): Promise<import("@braid/protocol-ts").UsageTotals>;
+  usageCycleObservedQuota(
+    query: import("@braid/protocol-ts").UsageCycleTokenEstimateQuery,
+  ): Promise<import("@braid/protocol-ts").UsageCycleObservedQuota | null>;
   workspaceProjectConfig(
     taskId: TaskId,
   ): Promise<import("@braid/protocol-ts").ProjectConfigInfo | null>;

@@ -30,7 +30,14 @@ impl WorkspaceBackend {
             .await
             .map_err(map_store_error)?
             .ok_or_else(|| BraidError::new(BraidError::NOT_FOUND, "任务所属工作区不存在。"))?;
-        Self::for_workspace(store, &workspace).await
+        if let Some(host_id) = workspace
+            .ssh_host_id
+            .as_deref()
+            .or_else(|| crate::ssh::provider_host(&task.provider))
+        {
+            return Ok(Self::Remote(ssh_for_host(store, host_id).await?));
+        }
+        Ok(Self::Local)
     }
 
     pub(crate) fn git(&self, local: Option<&Git>) -> Result<Git> {

@@ -1672,6 +1672,14 @@ impl BraidCore {
     ) -> Result<braid_protocol::UsageTotals> {
         crate::usage_analytics::estimate_usage_cycle_tokens(&self.store, query).await
     }
+
+    /// Finds the latest locally recorded official quota percentage observed inside a cycle window.
+    pub async fn usage_cycle_observed_quota(
+        &self,
+        query: braid_protocol::UsageCycleTokenEstimateQuery,
+    ) -> Result<Option<braid_protocol::UsageCycleObservedQuota>> {
+        crate::usage_analytics::find_observed_cycle_quota(&self.store, query).await
+    }
 }
 
 #[cfg(test)]

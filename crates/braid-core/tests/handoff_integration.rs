@@ -397,7 +397,7 @@ async fn copy_failure_rolls_back_new_worktree_and_branch() {
 
 #[tokio::test]
 async fn rejects_active_disabled_and_cross_host_handoffs_and_omits_git_for_scratch() {
-    let (_directory, core, _) = setup().await;
+    let (_directory, core, local_ws_id) = setup().await;
     let active = create_source(&core, "", "保持运行").await;
     let error = core
         .task_handoff(transfer(&active, HandoffWorktreeMode::Reuse, "继续"))
@@ -424,9 +424,19 @@ async fn rejects_active_disabled_and_cross_host_handoffs_and_omits_git_for_scrat
     remote.target_provider = "ssh:other-host:codex".into();
     assert_eq!(
         core.task_handoff(remote).await.unwrap_err().code,
-        BraidError::CONFLICT
+        BraidError::NOT_FOUND
     );
     assert_eq!(core.task_list(None).await.unwrap().len(), 1);
+
+    // Project-bound local workspaces still reject cross-host remote handoffs with CONFLICT.
+    let local_idle = create_source(&core, &local_ws_id, "本地项目交接").await;
+    wait_for_idle(&core, &local_idle.id).await;
+    let mut cross_host = transfer(&local_idle, HandoffWorktreeMode::Reuse, "继续");
+    cross_host.target_provider = "ssh:other-host:codex".into();
+    assert_eq!(
+        core.task_handoff(cross_host).await.unwrap_err().code,
+        BraidError::CONFLICT
+    );
 }
 
 #[tokio::test]

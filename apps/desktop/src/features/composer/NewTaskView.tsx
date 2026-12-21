@@ -30,7 +30,10 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
-import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  parseRemoteProviderId,
+  useProviderConfigsStore,
+} from "../settings/provider-meta";
 import "../compare/compare.css";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { BranchPicker } from "./BranchPicker";
@@ -170,13 +173,28 @@ export function NewTaskView() {
     workspaces.find(({ id }) => id === selectedWorkspaceId) ?? null;
   const sshHostId = workspace?.sshHostId;
   const sshHost = hosts.find(({ id }) => id === sshHostId);
-  const providers = allProviders.filter(({ id, status }) =>
-    sshHostId
-      ? sshHost?.enabled &&
+  const enabledHostIds = useMemo(
+    () => new Set(hosts.filter((h) => h.enabled).map((h) => h.id)),
+    [hosts],
+  );
+  const providers = allProviders.filter(({ id, status }) => {
+    if (providerConfigs[id]?.enabled === false) return false;
+    if (sshHostId) {
+      return (
+        Boolean(sshHost?.enabled) &&
         status === "ready" &&
         id.startsWith(`ssh:${sshHostId}:`)
-      : !id.startsWith("ssh:") && providerConfigs[id]?.enabled !== false,
-  );
+      );
+    }
+    if (workspace) {
+      return !id.startsWith("ssh:");
+    }
+    const remote = parseRemoteProviderId(id);
+    if (remote) {
+      return status === "ready" && enabledHostIds.has(remote.hostId);
+    }
+    return true;
+  });
   const draftId = `new:${workspace?.id ?? SCRATCH_WORKSPACE_ID}`;
   const draft = useDraftsStore((state) => state.drafts[draftId] ?? emptyDraft);
 
@@ -236,7 +254,9 @@ export function NewTaskView() {
   const provider =
     [providerId, workspace?.defaultProvider, settings.defaultProvider]
       .map((preferred) => ready.find(({ id }) => id === preferred))
-      .find(Boolean) ?? ready[0];
+      .find(Boolean) ??
+    ready.find(({ id }) => !id.startsWith("ssh:")) ??
+    ready[0];
   const { models, failed: modelListFailed } = useProviderModels(provider?.id);
   const { commands, pending: commandsPending } = useProviderCommands(
     provider?.id,

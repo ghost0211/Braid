@@ -837,6 +837,38 @@ impl SessionManager {
         Ok(())
     }
 
+    async fn resolve_scratch_cwd(
+        &self,
+        local_scratch_path: &str,
+        provider_id: &str,
+    ) -> Result<String> {
+        let Some(host_id) = crate::ssh::provider_host(provider_id) else {
+            return Ok(local_scratch_path.to_owned());
+        };
+        let host = self
+            .store
+            .ssh_hosts()
+            .get(host_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    "SSH 主机已删除或不存在，请在设置中检查远程主机。",
+                )
+            })?;
+        if !host.enabled {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "该 SSH 远程主机已在设置中停用，请先启用后再使用。",
+            ));
+        }
+        let ssh = crate::ssh::Ssh::new(host).map_err(crate::ssh::map_ssh_error)?;
+        ssh.ensure_scratch_dir()
+            .await
+            .map_err(crate::ssh::map_ssh_error)
+    }
+
     /// Saves a task and its first prompt before starting the provider in the background.
     pub async fn create_task(self: &Arc<Self>, input: CreateTaskInput) -> Result<Task> {
         let is_scratch = is_scratch_workspace_id(&input.workspace_id);
@@ -856,7 +888,18 @@ impl SessionManager {
                 })?
         };
 
-        crate::ssh::ensure_provider_target(&input.provider, workspace.ssh_host_id.as_deref())?;
+        if is_scratch {
+            if input.provider.starts_with("ssh:")
+                && crate::ssh::provider_host(&input.provider).is_none()
+            {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "请选择有效的本地或 SSH 远程 Agent。",
+                ));
+            }
+        } else {
+            crate::ssh::ensure_provider_target(&input.provider, workspace.ssh_host_id.as_deref())?;
+        }
         let _activity = self.registry.try_activity(&input.provider)?;
         let provider = self.registry.get(&input.provider)?;
 
@@ -872,7 +915,13 @@ impl SessionManager {
 
         let task_id = Ulid::generate().to_string();
         let use_worktree = !is_scratch && input.use_worktree;
-        let (cwd, worktree) = if use_worktree {
+        let (cwd, worktree) = if is_scratch {
+            (
+                self.resolve_scratch_cwd(&workspace.path, &input.provider)
+                    .await?,
+                None,
+            )
+        } else if use_worktree {
             let title_hint = explicit_title.as_deref().or(fallback_title.as_deref());
             let prepared = self
                 .worktrees
@@ -1124,10 +1173,22 @@ impl SessionManager {
             ));
         }
         let workspace = self.handoff_workspace(&source).await?;
-        crate::ssh::ensure_provider_target(
-            &input.target_provider,
-            workspace.ssh_host_id.as_deref(),
-        )?;
+        let is_scratch = is_scratch_workspace_id(&source.workspace_id);
+        if is_scratch {
+            if input.target_provider.starts_with("ssh:")
+                && crate::ssh::provider_host(&input.target_provider).is_none()
+            {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "请选择有效的本地或 SSH 远程 Agent。",
+                ));
+            }
+        } else {
+            crate::ssh::ensure_provider_target(
+                &input.target_provider,
+                workspace.ssh_host_id.as_deref(),
+            )?;
+        }
         let _activity = self.registry.try_activity(&input.target_provider)?;
         let provider = self.registry.get(&input.target_provider)?;
         let turn_id = self
@@ -1145,27 +1206,42 @@ impl SessionManager {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| handoff::title(&source));
         let ownership = self.worktree_ownership.lock().await;
-        for other in self.list_tasks(None).await? {
-            if task_is_active(&other.status) && handoff::shares_directory(&source, &other).await {
-                return Err(BraidError::new(
-                    BraidError::CONFLICT,
-                    "同一目录下有任务正在运行，请等待其结束再转交。",
-                ));
+        if !is_scratch {
+            for other in self.list_tasks(None).await? {
+                if task_is_active(&other.status) && handoff::shares_directory(&source, &other).await
+                {
+                    return Err(BraidError::new(
+                        BraidError::CONFLICT,
+                        "同一目录下有任务正在运行，请等待其结束再转交。",
+                    ));
+                }
             }
         }
-        let (cwd, worktree) = match input.worktree_mode {
-            HandoffWorktreeMode::Reuse => (source.cwd.clone(), source.worktree.clone()),
-            HandoffWorktreeMode::NewWorktree => {
-                let prepared = handoff::prepare_worktree(
-                    &self.worktrees,
-                    self.git.as_ref(),
-                    &workspace,
-                    &source,
-                    &task_id,
-                    &title,
-                )
-                .await?;
-                (prepared.cwd, Some(prepared.info))
+        let (cwd, worktree) = if is_scratch {
+            let cwd = if crate::ssh::provider_host(&input.target_provider)
+                == crate::ssh::provider_host(&source.provider)
+            {
+                source.cwd.clone()
+            } else {
+                self.resolve_scratch_cwd(&workspace.path, &input.target_provider)
+                    .await?
+            };
+            (cwd, None)
+        } else {
+            match input.worktree_mode {
+                HandoffWorktreeMode::Reuse => (source.cwd.clone(), source.worktree.clone()),
+                HandoffWorktreeMode::NewWorktree => {
+                    let prepared = handoff::prepare_worktree(
+                        &self.worktrees,
+                        self.git.as_ref(),
+                        &workspace,
+                        &source,
+                        &task_id,
+                        &title,
+                    )
+                    .await?;
+                    (prepared.cwd, Some(prepared.info))
+                }
             }
         };
         let now = now_ms();

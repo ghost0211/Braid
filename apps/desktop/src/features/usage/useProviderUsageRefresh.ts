@@ -7,13 +7,26 @@ import { useCallback, useEffect, useState } from "react";
 import { en, zhCN } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
+import { useUsageAnalyticsStore } from "../../stores/usage-analytics";
 import { useProviderConfigsStore } from "../settings/provider-meta";
+import {
+  runExclusiveCycleSync,
+  syncCycleWithRollover,
+} from "./quota-cycle-rollover";
+import { findMatchingLiveQuotas } from "./usage-shared";
 
 const inflightSnapshots = new Map<string, ProviderUsage | null>();
 let lastManualRefreshAt: number | null = null;
 const lastRefreshAtByScope = new Map<string, number>();
 const refreshListeners = new Set<() => void>();
+const lastPassiveCycleSyncedAt = new Map<string, number>();
+
+export interface RefreshProviderUsageOptions {
+  /** Skip passive quota-cycle persistence when caller performs explicit full cycle sync. */
+  skipPassiveCycleSync?: boolean;
+}
 
 export function isQuotaProviderEnabled(
   provider: ProviderInfo,
@@ -52,7 +65,71 @@ export function resetManualUsageRefreshState(): void {
   inflightSnapshots.clear();
   lastManualRefreshAt = null;
   lastRefreshAtByScope.clear();
+  lastPassiveCycleSyncedAt.clear();
   notifyRefreshState();
+}
+
+/**
+ * Passively persists an already-observed live quota snapshot into matching active
+ * quota cycles (and auto-archives + opens a new cycle on rollover).
+ * Strictly NEVER invokes `api.providerUsage`.
+ */
+export function persistPassiveCycleSnapshot(
+  providerId: string,
+  snapshot: ProviderUsage | null | undefined,
+): Promise<void> {
+  if (!snapshot || snapshot.items.length === 0) return Promise.resolve();
+  const prevFetchedAt = lastPassiveCycleSyncedAt.get(providerId) ?? 0;
+  if (snapshot.fetchedAt > 0 && snapshot.fetchedAt <= prevFetchedAt) {
+    return Promise.resolve();
+  }
+  if (snapshot.fetchedAt > 0) {
+    lastPassiveCycleSyncedAt.set(providerId, snapshot.fetchedAt);
+  }
+  return runExclusiveCycleSync(async () => {
+    try {
+      const [subscriptions, cycles] = await Promise.all([
+        api.usageSubscriptionList(),
+        api.usageCycleList(),
+      ]);
+      const activeCycles = cycles.filter(
+        (record) => record.status === "active" && record.subscriptionId,
+      );
+      if (activeCycles.length === 0) return;
+
+      const usageMap: Record<string, ProviderUsage | null> = {
+        [providerId]: snapshot,
+      };
+      const locale =
+        useSettingsStore.getState().settings.locale === "en" ? "en" : "zh-CN";
+      let mutated = false;
+
+      for (const record of activeCycles) {
+        const sub = subscriptions.find(
+          (item) => item.id === record.subscriptionId,
+        );
+        if (!sub?.enabled) continue;
+        if (findMatchingLiveQuotas(sub, usageMap).length === 0) continue;
+        const outcome = await syncCycleWithRollover(record, sub, usageMap, {
+          saveCycle: api.usageCycleSave,
+          estimateCycleTokens: api.usageCycleEstimateTokens,
+          observedCycleQuota: api.usageCycleObservedQuota,
+          estimateOnSameWindow: false,
+          locale,
+        });
+        if (outcome.rolledOver || outcome.changed) {
+          mutated = true;
+        }
+      }
+
+      if (mutated) {
+        const refreshed = await api.usageCycleList();
+        useUsageAnalyticsStore.setState({ cycles: refreshed });
+      }
+    } catch {
+      // Passive retention must never interrupt active conversations or quota UI.
+    }
+  });
 }
 
 /**
@@ -62,6 +139,7 @@ export function resetManualUsageRefreshState(): void {
 export async function refreshProviderUsageFor(
   providerIds: readonly string[],
   scopeKey?: string,
+  options?: RefreshProviderUsageOptions,
 ): Promise<void> {
   const idSet = new Set(providerIds);
   const { providers, loadUsage, usage } = useProvidersStore.getState();
@@ -94,6 +172,10 @@ export async function refreshProviderUsageFor(
         await loadUsage(id);
         const snapshot = inflightSnapshots.get(id);
         if (snapshot) keepLatestUsage(id, snapshot);
+        if (!options?.skipPassiveCycleSync) {
+          const latest = useProvidersStore.getState().usage[id];
+          void persistPassiveCycleSnapshot(id, latest);
+        }
       } catch {
         // Keep previous snapshot or empty state on CLI failure without breaking other providers.
       } finally {
@@ -109,9 +191,15 @@ export async function refreshProviderUsageFor(
  * Manually fetches quota snapshots for all ready usage-capable providers.
  * Never called on timers, startup, or turn completion — strictly user-initiated.
  */
-export async function refreshAllProviderUsage(): Promise<void> {
+export async function refreshAllProviderUsage(
+  options?: RefreshProviderUsageOptions,
+): Promise<void> {
   const { providers } = useProvidersStore.getState();
-  await refreshProviderUsageFor(providers.map(({ id }) => id));
+  await refreshProviderUsageFor(
+    providers.map(({ id }) => id),
+    undefined,
+    options,
+  );
 }
 
 /** Returns manual refresh triggers (global and per-scope), loading state, and refresh timestamps. */
@@ -155,20 +243,27 @@ export function useManualProviderUsageRefresh() {
     });
   }, []);
 
-  const refreshAll = useCallback(async () => {
-    beginScope("__all__");
-    try {
-      await refreshAllProviderUsage();
-    } finally {
-      endScope("__all__");
-    }
-  }, [beginScope, endScope]);
+  const refreshAll = useCallback(
+    async (options?: RefreshProviderUsageOptions) => {
+      beginScope("__all__");
+      try {
+        await refreshAllProviderUsage(options);
+      } finally {
+        endScope("__all__");
+      }
+    },
+    [beginScope, endScope],
+  );
 
   const refreshFor = useCallback(
-    async (providerIds: readonly string[], scopeKey: string) => {
+    async (
+      providerIds: readonly string[],
+      scopeKey: string,
+      options?: RefreshProviderUsageOptions,
+    ) => {
       beginScope(scopeKey);
       try {
-        await refreshProviderUsageFor(providerIds, scopeKey);
+        await refreshProviderUsageFor(providerIds, scopeKey, options);
       } finally {
         endScope(scopeKey);
       }
@@ -214,6 +309,7 @@ export function useProviderUsageRefresh() {
           inflightSnapshots.set(providerId, event.usage);
         }
         keepLatestUsage(providerId, event.usage);
+        void persistPassiveCycleSnapshot(providerId, event.usage);
       };
 
       const task = useTasksStore

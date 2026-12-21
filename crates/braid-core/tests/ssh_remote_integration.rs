@@ -133,6 +133,9 @@ fn fake_ssh() -> i32 {
 
     let mut shell = Command::new(env::var_os(TEST_SH).unwrap());
     let root = PathBuf::from(env::var_os(TEST_ROOT).unwrap());
+    let fake_home = root.join("home");
+    let _ = fs::create_dir_all(&fake_home);
+    shell.env("HOME", posix(&fake_home));
     shell.env("XDG_DATA_HOME", posix(&root.join("data")));
     shell.env(
         "GIT_CONFIG_GLOBAL",
@@ -879,6 +882,54 @@ async fn scenario(root: &Path) {
             .status
             .success()
     );
+
+    // Remote SSH agents can also run in project-free (scratch) sessions using $HOME/.braid/scratch.
+    let scratch_spec = input("", "ssh:wp46:codex", "SSH Scratch Codex");
+    let scratch_task = core.task_create(scratch_spec).await.unwrap();
+    let expected_remote_scratch = posix(&root.join("home").join(".braid").join("scratch"));
+    assert_eq!(
+        scratch_task.workspace_id,
+        braid_core::workspace::SCRATCH_WORKSPACE_ID
+    );
+    assert_eq!(scratch_task.cwd, expected_remote_scratch);
+    assert!(root.join("home").join(".braid").join("scratch").is_dir());
+    assert!(scratch_task.worktree.is_none());
+    let seq = core
+        .task_get(&scratch_task.id)
+        .await
+        .unwrap()
+        .last_event_seq;
+    core.task_prompt(&scratch_task.id, prompt("hello scratch remote"))
+        .await
+        .unwrap();
+    wait_status(&core, &scratch_task.id, TaskStatus::Idle).await;
+    assert!(
+        core.task_get(&scratch_task.id)
+            .await
+            .unwrap()
+            .last_event_seq
+            > seq
+    );
+    let handed = core
+        .task_handoff(braid_protocol::HandoffTaskInput {
+            source_task_id: scratch_task.id.clone(),
+            target_provider: "ssh:wp46:agy".into(),
+            title: Some("SSH Scratch Handoff".into()),
+            model: None,
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            worktree_mode: braid_protocol::HandoffWorktreeMode::Reuse,
+            handoff_prompt: "continue on agy".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        handed.workspace_id,
+        braid_core::workspace::SCRATCH_WORKSPACE_ID
+    );
+    assert_eq!(handed.cwd, expected_remote_scratch);
+    wait_status(&core, &handed.id, TaskStatus::Idle).await;
 
     let seq = core.task_get(&task.id).await.unwrap().last_event_seq;
     core.task_prompt(&task.id, prompt("disconnect"))

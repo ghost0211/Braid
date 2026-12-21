@@ -3,4 +3,9 @@
 /**
  * Query for estimating local deduplicated tokens inside a custom cycle window (v1.26).
  */
-export type UsageCycleTokenEstimateQuery = { subscriptionId: string, fromMs: number, toMs: number, includeExternalLogs: boolean, };
+export type UsageCycleTokenEstimateQuery = { subscriptionId: string, fromMs: number, toMs: number, includeExternalLogs: boolean, 
+/**
+ * Optional target quota window length in hours (e.g. `5`, `168`) used when matching
+ * multi-window historical quota snapshots (v1.33).
+ */
+windowHours?: number | null, };

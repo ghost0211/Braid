@@ -2312,7 +2312,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       ? input.provider.split(":")[1]
       : null;
     if (
-      remoteHostId !== (ws.sshHostId ?? null) ||
+      (!isScratch && remoteHostId !== (ws.sshHostId ?? null)) ||
       (remoteHostId &&
         (!requireSshHost(remoteHostId).enabled ||
           !isProviderEffectivelyEnabled(input.provider)))
@@ -2367,7 +2367,18 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       approvalPolicy: input.approvalPolicy,
       status: input.initialPrompt.length > 0 ? "starting" : "idle",
       unread: false,
-      cwd: reuse ? reuse.cwd : worktree ? worktree.path : ws.path,
+      cwd:
+        reuse &&
+        (!isScratch ||
+          (reuse.provider.startsWith("ssh:")
+            ? reuse.provider.split(":")[1]
+            : null) === remoteHostId)
+          ? reuse.cwd
+          : worktree
+            ? worktree.path
+            : isScratch && remoteHostId
+              ? "/home/dev/.braid/scratch"
+              : ws.path,
       worktree: reuse ? reuse.worktree : worktree,
       parent: parent ?? undefined,
       providerSessionId: null,
@@ -3621,31 +3632,36 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     taskHandoff: async (input) => {
       const source = requireTask(input.sourceTaskId);
       const active = ["running", "starting", "awaitingApproval"];
+      const isScratch = isScratchWorkspaceId(source.workspaceId);
       if (
         active.includes(source.status) ||
-        [...tasks.values()].some(
-          (task) =>
-            task.id !== source.id &&
-            task.workspaceId === source.workspaceId &&
-            task.cwd === source.cwd &&
-            active.includes(task.status),
-        )
+        (!isScratch &&
+          [...tasks.values()].some(
+            (task) =>
+              task.id !== source.id &&
+              task.workspaceId === source.workspaceId &&
+              task.cwd === source.cwd &&
+              active.includes(task.status),
+          ))
       ) {
         throw makeError("conflict", "请等待当前目录的任务结束，再转交。");
       }
       if (!input.handoffPrompt.trim())
         throw makeError("invalid_input", "请填写交接说明。");
-      const workspace = isScratchWorkspaceId(source.workspaceId)
+      const workspace = isScratch
         ? scratchWorkspace
         : requireWorkspace(source.workspaceId);
       const remote = parseRemoteProviderId(input.targetProvider);
+      const remoteHost = remote ? requireSshHost(remote.hostId) : null;
       const provider = remote
         ? remote.isCustomAcp
           ? providers.get(input.targetProvider)
           : buildRemoteProviderInfo(requireSshHost(remote.hostId), remote.kind)
         : seedProviders.get(input.targetProvider);
       if (
-        (remote?.hostId ?? null) !== (workspace.sshHostId ?? null) ||
+        (!isScratch &&
+          (remote?.hostId ?? null) !== (workspace.sshHostId ?? null)) ||
+        (remoteHost && !remoteHost.enabled) ||
         !provider ||
         provider.status !== "ready" ||
         !isProviderEffectivelyEnabled(input.targetProvider)
@@ -4681,15 +4697,23 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
             if (p.status !== "ready" || !isProviderEffectivelyEnabled(p.id)) {
               return false;
             }
-            return ws?.sshHostId
+            if (!ws) {
+              const hostId = p.id.startsWith("ssh:")
+                ? p.id.split(":")[1]
+                : null;
+              return !hostId || Boolean(sshHosts.get(hostId)?.enabled);
+            }
+            return ws.sshHostId
               ? p.id.startsWith(`ssh:${ws.sshHostId}:`)
               : !p.id.startsWith("ssh:");
           });
+          const preferredFallback =
+            allReady.find((p) => !p.id.startsWith("ssh:")) ?? allReady[0];
           const providerId =
             schedule.provider ??
             ws?.defaultProvider ??
             settings.defaultProvider ??
-            allReady[0]?.id ??
+            preferredFallback?.id ??
             "agy";
           const created = await mockApi.taskCreate({
             workspaceId: ws?.id ?? SCRATCH_WORKSPACE_ID,
@@ -4787,7 +4811,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         const remoteHostId = candidate.provider.startsWith("ssh:")
           ? candidate.provider.split(":")[1]
           : null;
-        if (remoteHostId !== (ws.sshHostId ?? null)) {
+        if (
+          (!isScratch && remoteHostId !== (ws.sshHostId ?? null)) ||
+          (remoteHostId && !requireSshHost(remoteHostId).enabled)
+        ) {
           throw makeError(
             "conflict",
             "请选择与工作区位于同一主机的可用 Agent。",
@@ -5184,6 +5211,74 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         throw makeError("conflict", "Cycle end must not precede cycle start.");
       }
       return estimateMockCycleTokens(sub, query, [...workspaces.values()]);
+    },
+    usageCycleObservedQuota: async (query) => {
+      const sub = usageSubscriptions.get(query.subscriptionId.trim());
+      if (!sub) {
+        throw makeError(
+          "not_found",
+          `Usage subscription '${query.subscriptionId}' not found`,
+        );
+      }
+      if (query.toMs < query.fromMs) {
+        throw makeError("conflict", "Cycle end must not precede cycle start.");
+      }
+      const matchesSubProvider = (providerId: string) => {
+        if (sub.providers.length === 0) return true;
+        const canon = providerId.startsWith("ssh:")
+          ? providerId.split(":").slice(2).join(":")
+          : providerId;
+        return sub.providers.some((p) => {
+          const pCanon = p.startsWith("ssh:")
+            ? p.split(":").slice(2).join(":")
+            : p;
+          return p === providerId || (sub.includeRemote && canon === pCanon);
+        });
+      };
+      let best: {
+        usedPercent: number;
+        observedAtMs: number;
+        resetsAtMs: number | null;
+        label: string | null;
+        source: string;
+      } | null = null;
+      const spanMs = Math.max(
+        60_000,
+        query.windowHours
+          ? query.windowHours * 3_600_000
+          : query.toMs - query.fromMs,
+      );
+      const toleranceMs = Math.min(600_000, Math.max(120_000, spanMs * 0.05));
+      for (const [taskId, envelopes] of eventsByTask.entries()) {
+        const task = tasks.get(taskId);
+        if (!task || !matchesSubProvider(task.provider)) continue;
+        for (const env of envelopes) {
+          if (env.event.type !== "usageUpdated") continue;
+          const observedAtMs = env.event.usage.fetchedAt || env.ts;
+          if (observedAtMs < query.fromMs || observedAtMs > query.toMs) {
+            continue;
+          }
+          for (const item of env.event.usage.items) {
+            if (item.usedPercent == null) continue;
+            if (
+              item.resetsAt != null &&
+              item.resetsAt > query.fromMs + spanMs + toleranceMs
+            ) {
+              continue;
+            }
+            if (!best || observedAtMs >= best.observedAtMs) {
+              best = {
+                usedPercent: Math.round(item.usedPercent * 10) / 10,
+                observedAtMs,
+                resetsAtMs: item.resetsAt ?? null,
+                label: item.label || null,
+                source: "braid",
+              };
+            }
+          }
+        }
+      }
+      return best;
     },
     workspaceProjectConfig: async (taskId) => {
       const task = requireTask(taskId);

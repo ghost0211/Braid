@@ -11,6 +11,7 @@ import { Button, Dialog } from "../../components/ui";
 import { useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import {
@@ -50,18 +51,29 @@ export function HandoffDialog({
   const t = useT();
   const providers = useProvidersStore((state) => state.providers);
   const configs = useProviderConfigsStore((state) => state.configs);
+  const hosts = useSshHostsStore((state) => state.hosts);
   const workspace = useWorkspacesStore((state) =>
     state.workspaces.find(({ id }) => id === task.workspaceId),
   );
-  const sshHostId =
-    workspace?.sshHostId ?? parseRemoteProviderId(task.provider)?.hostId;
-  const candidates = providers.filter(
-    ({ id, status }) =>
-      configs[id]?.enabled !== false &&
-      (sshHostId
-        ? status === "ready" && id.startsWith(`ssh:${sshHostId}:`)
-        : !id.startsWith("ssh:")),
+  const isScratch = isScratchWorkspace(task.workspaceId);
+  const enabledHostIds = new Set(
+    hosts.filter((host) => host.enabled).map((host) => host.id),
   );
+  const sshHostId = isScratch
+    ? null
+    : (workspace?.sshHostId ?? parseRemoteProviderId(task.provider)?.hostId);
+  const candidates = providers.filter(({ id, status }) => {
+    if (configs[id]?.enabled === false) return false;
+    if (isScratch) {
+      const remote = parseRemoteProviderId(id);
+      return remote
+        ? status === "ready" && enabledHostIds.has(remote.hostId)
+        : true;
+    }
+    return sshHostId
+      ? status === "ready" && id.startsWith(`ssh:${sshHostId}:`)
+      : !id.startsWith("ssh:");
+  });
   const ready = candidates.filter(({ status }) => status === "ready");
   const [providerId, setProviderId] = useState("");
   const provider =

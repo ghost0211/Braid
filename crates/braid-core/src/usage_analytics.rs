@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use braid_protocol::{
     SubscriptionBillingCycle, SubscriptionUsageSummary, TokenUsage, UsageAnalyticsQuery,
-    UsageAnalyticsReport, UsageCycleRecord, UsageCycleTokenEstimateQuery, UsageDailyPoint,
-    UsageModelBreakdown, UsageProviderBreakdown, UsageSourceSummary, UsageSubscription,
-    UsageTotals, UsageWorkspaceBreakdown,
+    UsageAnalyticsReport, UsageCycleObservedQuota, UsageCycleRecord, UsageCycleTokenEstimateQuery,
+    UsageDailyPoint, UsageModelBreakdown, UsageProviderBreakdown, UsageSourceSummary,
+    UsageSubscription, UsageTotals, UsageWorkspaceBreakdown,
 };
 use braid_store::{Store, StoreError, default_user_home_dir, read_opencode_db_readonly};
 use serde_json::Value;
@@ -364,6 +364,414 @@ pub async fn estimate_usage_cycle_tokens_with_roots(
             && subscription_matches_record(&sub, rec)
     });
     Ok(aggregate_totals(matched, 0))
+}
+
+/// Finds the latest locally recorded official quota percentage observed inside `[from_ms, to_ms]`
+/// by reading persisted Braid `usageUpdated` events and (when enabled) external Codex session logs.
+///
+/// Strictly read-only: never spawns provider CLIs or issues network requests.
+pub async fn find_observed_cycle_quota(
+    store: &Store,
+    query: UsageCycleTokenEstimateQuery,
+) -> Result<Option<UsageCycleObservedQuota>> {
+    let roots = if query.include_external_logs {
+        ExternalLogRoots::discover()
+    } else {
+        ExternalLogRoots::default()
+    };
+    find_observed_cycle_quota_with_roots(store, query, roots).await
+}
+
+/// Deterministic variant of [`find_observed_cycle_quota`] with injectable external log roots.
+pub async fn find_observed_cycle_quota_with_roots(
+    store: &Store,
+    query: UsageCycleTokenEstimateQuery,
+    external_roots: ExternalLogRoots,
+) -> Result<Option<UsageCycleObservedQuota>> {
+    if query.to_ms < query.from_ms {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "周期结束时间不能早于开始时间。",
+        ));
+    }
+    let id = query.subscription_id.trim();
+    let sub = store
+        .usage_subscriptions()
+        .get(id)
+        .await
+        .map_err(map_analytics_store_error)?
+        .ok_or_else(|| {
+            BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("Usage subscription '{id}' not found"),
+            )
+        })?;
+
+    let target_window_hours = resolve_target_window_hours(&query, &sub);
+    let context_text = subscription_context_text(&sub);
+    let span_ms = target_window_hours
+        .map(|h| i64::from(h) * MS_PER_HOUR)
+        .unwrap_or_else(|| (query.to_ms - query.from_ms).max(MS_PER_HOUR));
+
+    let mut best: Option<UsageCycleObservedQuota> = None;
+
+    // 1. Persisted Braid `usageUpdated` task events inside `[from_ms, to_ms]`.
+    let db_events = store
+        .events()
+        .list_usage_updated_in_range(query.from_ms, query.to_ms)
+        .await
+        .map_err(map_store_error)?;
+    for (provider, ts, usage) in db_events {
+        if !subscription_matches_provider(&sub, &provider) {
+            continue;
+        }
+        let item_count = usage.items.len();
+        for item in usage.items {
+            let Some(pct) = item.used_percent else {
+                continue;
+            };
+            if !pct.is_finite() {
+                continue;
+            }
+            if !matches_bucket_preference(&provider, &item.label, &context_text) {
+                continue;
+            }
+            let item_hours = infer_quota_item_window_hours(&item.label);
+            if let Some(target) = target_window_hours {
+                match item_hours {
+                    Some(hours) if hours != target => continue,
+                    None if item_count > 1 => continue,
+                    _ => {}
+                }
+            }
+            if !resets_at_belongs_to_window(item.resets_at, query.from_ms, query.to_ms, span_ms) {
+                continue;
+            }
+            let candidate = UsageCycleObservedQuota {
+                used_percent: round_percent_tenth(pct),
+                observed_at_ms: ts,
+                resets_at_ms: item.resets_at,
+                label: Some(item.label),
+                source: "braid:events".into(),
+            };
+            update_best_observed_quota(&mut best, candidate);
+        }
+    }
+
+    // 2. External Codex JSONL `event_msg(token_count).rate_limits` snapshots inside `[from_ms, to_ms]`.
+    if query.include_external_logs
+        && subscription_matches_provider(&sub, "codex")
+        && let Some(codex_dir) = external_roots.codex_sessions_dir
+    {
+        let from_ms = query.from_ms;
+        let to_ms = query.to_ms;
+        let ctx_clone = context_text.clone();
+        let ext_best = tokio::task::spawn_blocking(move || {
+            scan_codex_observed_quota(
+                &codex_dir,
+                from_ms,
+                to_ms,
+                target_window_hours,
+                span_ms,
+                &ctx_clone,
+            )
+        })
+        .await
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))?;
+        if let Some(candidate) = ext_best {
+            update_best_observed_quota(&mut best, candidate);
+        }
+    }
+
+    Ok(best)
+}
+
+fn round_percent_tenth(pct: f32) -> f32 {
+    (pct.clamp(0.0, 100.0) * 10.0).round() / 10.0
+}
+
+fn update_best_observed_quota(
+    best: &mut Option<UsageCycleObservedQuota>,
+    candidate: UsageCycleObservedQuota,
+) {
+    let replace = match best.as_ref() {
+        None => true,
+        Some(prev) => {
+            candidate.observed_at_ms > prev.observed_at_ms
+                || (candidate.observed_at_ms == prev.observed_at_ms
+                    && candidate.used_percent > prev.used_percent)
+        }
+    };
+    if replace {
+        *best = Some(candidate);
+    }
+}
+
+fn subscription_matches_provider(sub: &UsageSubscription, provider: &str) -> bool {
+    if sub.providers.is_empty() {
+        return true;
+    }
+    let rec_canon = canonical_provider(provider);
+    sub.providers.iter().any(|p| {
+        let p_trimmed = p.trim();
+        if p_trimmed.is_empty() {
+            return false;
+        }
+        if provider == p_trimmed {
+            return true;
+        }
+        sub.include_remote && rec_canon == canonical_provider(p_trimmed)
+    })
+}
+
+fn subscription_context_text(sub: &UsageSubscription) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(sub.model_patterns.len() + 2);
+    parts.push(sub.name.as_str());
+    if let Some(short) = sub.cycle_short_label.as_deref() {
+        parts.push(short);
+    }
+    for pat in &sub.model_patterns {
+        parts.push(pat.as_str());
+    }
+    parts.join(" ").to_ascii_lowercase()
+}
+
+fn resolve_target_window_hours(
+    query: &UsageCycleTokenEstimateQuery,
+    sub: &UsageSubscription,
+) -> Option<u32> {
+    if let Some(hours) = query.window_hours.filter(|&h| h > 0) {
+        return Some(hours);
+    }
+    let span_hours = (query.to_ms - query.from_ms) as f64 / MS_PER_HOUR as f64;
+    if (span_hours - 168.0).abs() <= 1.0 {
+        return Some(168);
+    }
+    if (span_hours - 5.0).abs() <= 0.25 {
+        return Some(5);
+    }
+    match sub.billing_cycle {
+        SubscriptionBillingCycle::CustomHours => {
+            sub.custom_cycle_hours.filter(|&h| h > 0).or(Some(5))
+        }
+        SubscriptionBillingCycle::Weekly => Some(168),
+        _ => None,
+    }
+}
+
+fn matches_bucket_preference(provider: &str, label: &str, context_lower: &str) -> bool {
+    let canon = canonical_provider(provider);
+    let label_lower = label.to_ascii_lowercase();
+    if canon == "codex" {
+        let wants_spark = context_lower.contains("spark");
+        let is_spark = label_lower.contains("spark");
+        return wants_spark == is_spark;
+    }
+    if canon == "agy" {
+        let is_third_party = [
+            "claude",
+            "gpt",
+            "openai",
+            "anthropic",
+            "third-party",
+            "third party",
+        ]
+        .iter()
+        .any(|kw| label_lower.contains(kw));
+        let wants_third_party = ["claude", "gpt", "openai", "anthropic"]
+            .iter()
+            .any(|kw| context_lower.contains(kw))
+            && !context_lower.contains("gemini");
+        return if wants_third_party {
+            is_third_party
+        } else {
+            !is_third_party
+        };
+    }
+    true
+}
+
+fn infer_quota_item_window_hours(label: &str) -> Option<u32> {
+    let lower = label.to_ascii_lowercase();
+    // Parse explicit `<num>h` / `<num> 小时` / `<num>d` / `<num> 天` tokens.
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(num) = lower[start..i].parse::<u32>() {
+                let rest = lower[i..].trim_start();
+                if rest.starts_with("小时")
+                    || rest.starts_with("hours")
+                    || rest.starts_with("hour")
+                    || rest.starts_with("hr")
+                    || (rest.starts_with('h')
+                        && !rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
+                {
+                    return Some(num);
+                }
+                if rest.starts_with("天")
+                    || rest.starts_with("days")
+                    || rest.starts_with("day")
+                    || (rest.starts_with('d')
+                        && !rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic))
+                {
+                    return num.checked_mul(24);
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    if lower.contains("weekly")
+        || lower.contains("week")
+        || lower.contains("周窗口")
+        || lower.contains("每周")
+        || lower.contains("周限")
+    {
+        return Some(168);
+    }
+    if lower.contains("主窗口") || lower.contains("short") || lower.contains("primary") {
+        return Some(5);
+    }
+    None
+}
+
+fn resets_at_belongs_to_window(
+    resets_at_ms: Option<i64>,
+    from_ms: i64,
+    to_ms: i64,
+    span_ms: i64,
+) -> bool {
+    let Some(resets) = resets_at_ms else {
+        return true;
+    };
+    if resets <= from_ms {
+        return false;
+    }
+    // Exclude snapshots whose reset timestamp already belongs to a subsequent rolled-over cycle.
+    // For early resets (`to_ms < original_end`), allow up to `span_ms` beyond `from_ms`
+    // while still rejecting windows resetting strictly after `max(to_ms, from_ms + span_ms) + tol`.
+    let tol = (span_ms / 4).max(30 * MS_PER_MINUTE);
+    let expected_end = (from_ms.saturating_add(span_ms)).max(to_ms);
+    resets <= expected_end.saturating_add(tol)
+}
+
+fn normalize_codex_reset_ms(raw: i64) -> Option<i64> {
+    if raw <= 0 {
+        return None;
+    }
+    if raw < 10_000_000_000 {
+        raw.checked_mul(1000)
+    } else {
+        Some(raw)
+    }
+}
+
+fn scan_codex_observed_quota(
+    codex_dir: &Path,
+    from_ms: i64,
+    to_ms: i64,
+    target_window_hours: Option<u32>,
+    span_ms: i64,
+    context_lower: &str,
+) -> Option<UsageCycleObservedQuota> {
+    if !codex_dir.is_dir() {
+        return None;
+    }
+    let files = collect_jsonl_files(codex_dir);
+    let mut best: Option<UsageCycleObservedQuota> = None;
+
+    for path in files {
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let reader = BufReader::new(file);
+        for line in reader.lines().map_while(std::result::Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.contains("rate_limits") {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let Some(ts) = value
+                .get("timestamp")
+                .and_then(parse_json_timestamp_ms)
+                .filter(|&t| t >= from_ms && t <= to_ms)
+            else {
+                continue;
+            };
+            let payload = value.get("payload").unwrap_or(&value);
+            let rate_limits = payload
+                .get("rate_limits")
+                .or_else(|| payload.pointer("/info/rate_limits"));
+            let Some(rl) = rate_limits.and_then(Value::as_object) else {
+                continue;
+            };
+            let bucket_name = rl
+                .get("limit_name")
+                .or_else(|| rl.get("limit_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("codex");
+            if !matches_bucket_preference("codex", bucket_name, context_lower) {
+                continue;
+            }
+
+            for (slot_key, default_hours, default_label) in [
+                ("primary", 5u32, "5 小时窗口"),
+                ("secondary", 168u32, "7 天窗口"),
+            ] {
+                let Some(win) = rl.get(slot_key).and_then(Value::as_object) else {
+                    continue;
+                };
+                let Some(pct) = win
+                    .get("used_percent")
+                    .or_else(|| win.get("usedPercent"))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as f32)
+                else {
+                    continue;
+                };
+                let mins = win
+                    .get("window_minutes")
+                    .or_else(|| win.get("window_duration_mins"))
+                    .or_else(|| win.get("windowDurationMins"))
+                    .and_then(Value::as_i64)
+                    .filter(|&m| m > 0);
+                let win_hours = mins
+                    .map(|m| ((m as f64) / 60.0).round().max(1.0) as u32)
+                    .unwrap_or(default_hours);
+                if let Some(target) = target_window_hours
+                    && win_hours != target
+                {
+                    continue;
+                }
+                let resets_at = win
+                    .get("resets_at")
+                    .or_else(|| win.get("resetsAt"))
+                    .and_then(Value::as_i64)
+                    .and_then(normalize_codex_reset_ms);
+                if !resets_at_belongs_to_window(resets_at, from_ms, to_ms, span_ms) {
+                    continue;
+                }
+                let candidate = UsageCycleObservedQuota {
+                    used_percent: round_percent_tenth(pct),
+                    observed_at_ms: ts,
+                    resets_at_ms: resets_at,
+                    label: Some(default_label.into()),
+                    source: "external:codex".into(),
+                };
+                update_best_observed_quota(&mut best, candidate);
+            }
+        }
+    }
+
+    best
 }
 
 /// Builds a complete usage analytics and subscription billing-cycle report using default host paths.
@@ -2307,6 +2715,7 @@ mod tests {
             from_ms,
             to_ms,
             include_external_logs,
+            window_hours: None,
         };
         let from = utc_ms(2026, 12, 3, 9, 0, 0);
         let to = utc_ms(2026, 12, 3, 17, 0, 0);
@@ -2412,5 +2821,177 @@ mod tests {
                 .code,
             BraidError::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn finds_latest_observed_quota_from_braid_events_and_codex_logs_excluding_next_cycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path()).await.unwrap();
+
+        let ws = Workspace {
+            id: "ws-q".into(),
+            name: "Repo".into(),
+            path: dir.path().to_string_lossy().into_owned(),
+            ssh_host_id: None,
+            is_git: false,
+            default_provider: None,
+            default_model: None,
+            default_effort: None,
+            default_approval_policy: None,
+            default_use_worktree: None,
+            pinned: false,
+            archived: false,
+            created_at: 1,
+        };
+        store.workspaces().insert(&ws).await.unwrap();
+        let task = Task {
+            id: "task-codex-q".into(),
+            workspace_id: "ws-q".into(),
+            title: "Codex work".into(),
+            provider: "codex".into(),
+            model: Some("gpt-5.4".into()),
+            mode: None,
+            effort: None,
+            approval_policy: ApprovalPolicy::Ask,
+            status: TaskStatus::Idle,
+            unread: false,
+            cwd: ws.path.clone(),
+            worktree: None,
+            provider_session_id: Some("codex-sess-q".into()),
+            diff_stats: DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            pinned: false,
+            archived: false,
+            created_at: 1,
+            updated_at: 1,
+            last_event_seq: 0,
+            parent: None,
+        };
+        store.tasks().insert(&task).await.unwrap();
+
+        let mut sub = base_sub(SubscriptionBillingCycle::Weekly, 1);
+        sub.id = "sub-codex-q".into();
+        sub.name = "ChatGPT / Codex".into();
+        sub.providers = vec!["codex".into()];
+        let sub = save_subscription(&store, sub).await.unwrap();
+
+        let from = utc_ms(2026, 12, 16, 2, 44, 0);
+        let old_reset = utc_ms(2026, 12, 23, 2, 44, 0);
+        let early_reset_end = utc_ms(2026, 12, 20, 6, 11, 0);
+        let next_cycle_reset = utc_ms(2026, 12, 27, 6, 11, 0);
+
+        // Braid persisted event at Dec 18: 62% weekly, 40% 5h.
+        let ev1_ts = utc_ms(2026, 12, 18, 12, 0, 0);
+        // Boundary event at Dec 20 06:11 belonging to the NEXT cycle (1%, resets Dec 27): must be excluded!
+        let next_ev_ts = early_reset_end;
+        store
+            .events()
+            .append(
+                "task-codex-q",
+                vec![
+                    (
+                        None,
+                        TaskEvent::UsageUpdated {
+                            usage: braid_protocol::ProviderUsage {
+                                fetched_at: ev1_ts,
+                                items: vec![
+                                    braid_protocol::UsageItem {
+                                        label: "5 小时窗口".into(),
+                                        used_percent: Some(40.0),
+                                        resets_at: Some(ev1_ts + 3 * MS_PER_HOUR),
+                                        detail: None,
+                                    },
+                                    braid_protocol::UsageItem {
+                                        label: "7 天窗口".into(),
+                                        used_percent: Some(62.0),
+                                        resets_at: Some(old_reset),
+                                        detail: None,
+                                    },
+                                ],
+                            },
+                        },
+                        ev1_ts,
+                    ),
+                    (
+                        None,
+                        TaskEvent::UsageUpdated {
+                            usage: braid_protocol::ProviderUsage {
+                                fetched_at: next_ev_ts,
+                                items: vec![braid_protocol::UsageItem {
+                                    label: "7 天窗口".into(),
+                                    used_percent: Some(1.0),
+                                    resets_at: Some(next_cycle_reset),
+                                    detail: None,
+                                }],
+                            },
+                        },
+                        next_ev_ts,
+                    ),
+                ],
+            )
+            .await
+            .unwrap();
+
+        // Newer external Codex log at Dec 19 21:30 reporting 79% weekly (still resetting Dec 23).
+        let codex_dir = dir.path().join("codex-sessions").join("2026").join("12");
+        fs::create_dir_all(&codex_dir).unwrap();
+        let old_reset_sec = old_reset / 1000;
+        let next_reset_sec = next_cycle_reset / 1000;
+        fs::write(
+            codex_dir.join("sess.jsonl"),
+            format!(
+                concat!(
+                    "{{\"timestamp\":\"2026-12-19T21:30:00Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"primary\":{{\"used_percent\":25,\"window_minutes\":300}},\"secondary\":{{\"used_percent\":79,\"window_minutes\":10080,\"resets_at\":{old_reset_sec}}}}}}}}}\n",
+                    "{{\"timestamp\":\"2026-12-20T06:11:00Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{{\"secondary\":{{\"used_percent\":1,\"window_minutes\":10080,\"resets_at\":{next_reset_sec}}}}}}}}}\n"
+                ),
+                old_reset_sec = old_reset_sec,
+                next_reset_sec = next_reset_sec
+            ),
+        )
+        .unwrap();
+
+        let roots = ExternalLogRoots {
+            codex_sessions_dir: Some(dir.path().join("codex-sessions")),
+            ..ExternalLogRoots::default()
+        };
+
+        // With external logs: picks Dec 19 21:30 (79%) and ignores Dec 20 06:11 next-cycle 1%.
+        let observed = find_observed_cycle_quota_with_roots(
+            &store,
+            UsageCycleTokenEstimateQuery {
+                subscription_id: sub.id.clone(),
+                from_ms: from,
+                to_ms: early_reset_end,
+                include_external_logs: true,
+                window_hours: Some(168),
+            },
+            roots.clone(),
+        )
+        .await
+        .unwrap()
+        .expect("observed quota from external codex");
+        assert_eq!(observed.used_percent, 79.0);
+        assert_eq!(observed.source, "external:codex");
+
+        // Without external logs: falls back to Braid events Dec 18 (62%) and still ignores next-cycle 1%.
+        let db_only = find_observed_cycle_quota_with_roots(
+            &store,
+            UsageCycleTokenEstimateQuery {
+                subscription_id: sub.id.clone(),
+                from_ms: from,
+                to_ms: early_reset_end,
+                include_external_logs: false,
+                window_hours: Some(168),
+            },
+            roots,
+        )
+        .await
+        .unwrap()
+        .expect("observed quota from braid events");
+        assert_eq!(db_only.used_percent, 62.0);
+        assert_eq!(db_only.source, "braid:events");
     }
 }

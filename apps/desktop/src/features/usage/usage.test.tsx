@@ -786,3 +786,84 @@ test("AccountQuotaRing splits local and SSH host tabs, refreshes only active tab
     "ssh:host-1:codex",
   ]);
 });
+
+test("passive Codex usageUpdated silently updates matching active quota cycle with zero providerUsage calls", async () => {
+  const { emit } = captureTaskEvents();
+  const usageSpy = vi.spyOn(api, "providerUsage");
+  const now = Date.now();
+  const startMs = now - 2 * 86_400_000;
+  const endMs = startMs + 7 * 86_400_000;
+
+  const sub = await api.usageSubscriptionSave({
+    id: "sub-passive-codex",
+    name: "Passive Codex Weekly",
+    billingCycle: "weekly",
+    customCycleDays: null,
+    customCycleHours: null,
+    cycleAnchorDay: 1,
+    feeAmount: 0,
+    currency: "USD",
+    providers: ["codex"],
+    modelPatterns: [],
+    includeRemote: true,
+    enabled: true,
+    accountLabel: "passive-acct",
+    cycleShortLabel: "周",
+  });
+  const cycle = await api.usageCycleSave({
+    id: "cyc-passive-codex",
+    subscriptionId: sub.id,
+    providerLabel: "Codex",
+    accountLabel: "passive-acct",
+    cycleLabel: "周",
+    periodStartMs: startMs,
+    periodEndMs: endMs,
+    usedPercent: 30,
+    tokensTotal: 12_000_000,
+    tokensEffective: 500_000,
+    status: "active",
+    endedAtMs: null,
+    note: null,
+    createdAt: 0,
+    updatedAt: 0,
+  });
+
+  const tasks = await api.taskList();
+  const codexTask = tasks.find((item) => item.provider === "codex");
+  if (!codexTask) throw new Error("Expected a mock Codex task");
+  useTasksStore.setState({ tasks: [codexTask] });
+  await act(() => useProvidersStore.getState().load());
+
+  const { unmount } = renderHook(() => useProviderUsageRefresh());
+  try {
+    emit(codexTask.id, {
+      type: "usageUpdated",
+      usage: {
+        fetchedAt: now + 5_000,
+        items: [
+          {
+            label: "Codex · 每周",
+            usedPercent: 64.5,
+            resetsAt: endMs,
+            detail: null,
+          },
+        ],
+      },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+
+    const updated = (await api.usageCycleList()).find((c) => c.id === cycle.id);
+    expect(updated?.usedPercent).toBe(64.5);
+    expect(updated?.status).toBe("active");
+    expect(usageSpy).not.toHaveBeenCalled();
+  } finally {
+    unmount();
+    await api.usageCycleDelete(cycle.id).catch(() => undefined);
+    await api.usageSubscriptionDelete(sub.id).catch(() => undefined);
+  }
+});

@@ -16,6 +16,7 @@ import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
 import { useReviewCommentsStore } from "../../stores/review-comments";
 import { useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTasksStore } from "../../stores/tasks";
 import {
   applySequentialEvents,
@@ -2022,5 +2023,94 @@ test("NewTaskView supports voice transcription preserving existing draft", async
   } finally {
     transcribeSpy.mockRestore();
     vi.unstubAllGlobals();
+  }
+}, 20_000);
+
+test("project-free scratch session allows selecting enabled SSH remote agents and creates a remote scratch task", async () => {
+  const hostId = "scratch-remote-box";
+  await api.sshHostSave({
+    id: hostId,
+    name: "Ubuntu Dev",
+    host: "ubuntu-dev.local",
+    port: 22,
+    user: "dev",
+    identityFile: null,
+    extraSshArgs: [],
+    defaultRemoteRoot: "/home/dev",
+    agyCommand: "agy",
+    codexCommand: "codex",
+    opencodeCommand: null,
+    piCommand: null,
+    enabled: true,
+  });
+  await useSshHostsStore.getState().load();
+  await useProvidersStore.getState().load();
+
+  const taskCreateSpy = vi.spyOn(api, "taskCreate");
+  try {
+    useUiStore.getState().openNewTask(null);
+    render(
+      <TooltipProvider>
+        <NewTaskView />
+      </TooltipProvider>,
+    );
+
+    const picker = await screen.findByRole(
+      "button",
+      { name: "选择 Provider 与模型" },
+      waitOptions,
+    );
+    await waitFor(
+      () => expect((picker as HTMLButtonElement).disabled).toBe(false),
+      waitOptions,
+    );
+
+    // Open picker -> switch to model/provider list view if slider opened first.
+    fireEvent.click(picker);
+    const switchBtn = screen.queryByRole("button", { name: /^切换模型：/ });
+    if (switchBtn) fireEvent.click(switchBtn);
+
+    // Both Local and SSH Remote sections are shown in scratch mode.
+    expect(
+      await screen.findByText("本地 Provider", {}, waitOptions),
+    ).toBeTruthy();
+    expect(screen.getByText("SSH 远程 Provider")).toBeTruthy();
+
+    const remoteCodexBtn = screen.getByRole("button", {
+      name: /Codex · Ubuntu Dev/,
+    });
+    fireEvent.click(remoteCodexBtn);
+
+    await waitFor(
+      () => expect(picker.textContent).toContain("Codex · Ubuntu Dev"),
+      waitOptions,
+    );
+
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "描述任务",
+    });
+    type(input, "/mock basic-chat 远端无项目临时会话");
+    enter(input);
+
+    await waitFor(
+      () =>
+        expect(taskCreateSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workspaceId: "",
+            provider: `ssh:${hostId}:codex`,
+            useWorktree: false,
+          }),
+        ),
+      waitOptions,
+    );
+    const createdTask = await taskCreateSpy.mock.results[0]?.value;
+    expect(createdTask.workspaceId).toBe("__scratch__");
+    expect(createdTask.cwd).toBe("/home/dev/.braid/scratch");
+    await api.taskDelete(createdTask.id).catch(() => undefined);
+  } finally {
+    taskCreateSpy.mockRestore();
+    await api.sshHostDelete(hostId).catch(() => undefined);
+    await useSshHostsStore.getState().load();
+    await useProvidersStore.getState().load();
   }
 }, 20_000);

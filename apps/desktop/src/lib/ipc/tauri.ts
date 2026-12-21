@@ -235,6 +235,8 @@ export const tauriApi: BraidApi = {
   usageCycleDelete: (id) => invoke("usage_cycle_delete", { id }),
   usageCycleEstimateTokens: (query) =>
     invoke("usage_cycle_estimate_tokens", { query }),
+  usageCycleObservedQuota: (query) =>
+    invoke("usage_cycle_observed_quota", { query }),
   workspaceProjectConfig: (taskId) =>
     invoke("workspace_project_config", { taskId }),
   workspaceRunScript: (taskId, kind, sha256) =>

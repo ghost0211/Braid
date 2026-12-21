@@ -380,6 +380,38 @@ impl Events<'_> {
             })
             .await
     }
+
+    /// Lists persisted `usageUpdated` events within `[from_ms, to_ms]` joined with their task provider.
+    pub async fn list_usage_updated_in_range(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<Vec<(String, i64, braid_protocol::ProviderUsage)>> {
+        self.0
+            .run(move |db| {
+                let mut statement = db.prepare_cached(
+                    "SELECT t.provider, e.ts, e.payload
+                     FROM events e
+                     JOIN tasks t ON t.id = e.task_id
+                     WHERE e.type = 'usageUpdated' AND e.ts >= ?1 AND e.ts <= ?2
+                     ORDER BY e.ts ASC, e.seq ASC",
+                )?;
+                let mut rows = statement.query(params![from_ms, to_ms])?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let provider: String = row.get(0)?;
+                    let ts: i64 = row.get(1)?;
+                    let payload: String = row.get(2)?;
+                    if let Ok(TaskEvent::UsageUpdated { usage }) =
+                        serde_json::from_str::<TaskEvent>(&payload)
+                    {
+                        out.push((provider, ts, usage));
+                    }
+                }
+                Ok(out)
+            })
+            .await
+    }
 }
 
 #[cfg(test)]

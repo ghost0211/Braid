@@ -172,10 +172,21 @@ impl CompareService {
         for candidate in &input.candidates {
             self.registry.ensure_enabled(&candidate.provider)?;
             let provider = self.registry.get(&candidate.provider)?;
-            crate::ssh::ensure_provider_target(
-                &candidate.provider,
-                workspace.ssh_host_id.as_deref(),
-            )?;
+            if is_scratch {
+                if candidate.provider.starts_with("ssh:")
+                    && crate::ssh::provider_host(&candidate.provider).is_none()
+                {
+                    return Err(BraidError::new(
+                        BraidError::CONFLICT,
+                        "请选择有效的本地或 SSH 远程 Agent。",
+                    ));
+                }
+            } else {
+                crate::ssh::ensure_provider_target(
+                    &candidate.provider,
+                    workspace.ssh_host_id.as_deref(),
+                )?;
+            }
             *provider_counts
                 .entry(candidate.provider.as_str())
                 .or_insert(0) += 1;

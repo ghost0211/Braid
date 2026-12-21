@@ -2498,7 +2498,31 @@ export const zhCN = {
   "usage.cycle.toast.cycleSynced": "已同步该周期的实时额度、时间与 Token",
   "usage.cycle.toast.allSynced":
     "已同步 {count} 个当前周期的实时额度、时间与 Token",
+  "usage.cycle.toast.allSyncedWithRollover":
+    "已同步 {count} 个当前周期（其中 {rolled} 个已自动归档旧周期并开启新周期）",
+  "usage.cycle.toast.rolledOver":
+    "检测到周期重置：已自动归档旧周期并开启新周期",
   "usage.cycle.toast.noLinkedCycles": "当前没有关联订阅的周期可同步",
+  "usage.cycle.rollover.noteRecovered":
+    "跨周期同步自动归档；使用率恢复自本地日志（观测于 {time}）",
+  "usage.cycle.rollover.noteLastKnown":
+    "跨周期同步自动归档；使用率保留最后记录值（更新于 {time}）",
+  "usage.cycle.rollover.noteAutoArchived": "跨周期同步自动归档",
+  "usage.cycle.rollover.noteUnrecorded":
+    "跨周期同步自动归档；重置前未记录使用率，可按记忆手工补充",
+  "usage.cycle.reminder.expired": "已到期 · 点同步自动归档",
+  "usage.cycle.reminder.soon": "临近重置 · 建议同步留档",
+  "usage.cycle.gap.title": "检测到 {count} 个未记录的周期空档",
+  "usage.cycle.gap.desc":
+    "这些区间位于历史周期与当前周期之间，可一键按本地日志补录 Token 与已观测使用率。",
+  "usage.cycle.gap.backfill": "一键补录",
+  "usage.cycle.dialog.observedRecovered":
+    "已从本地日志恢复使用率 {percent}%（观测于 {time}）",
+  "usage.cycle.dialog.rolloverDetected":
+    "检测到实时额度已进入新周期（{start} → {end}，当前 {percent}%），为防止覆盖旧周期未自动改写表单。",
+  "usage.cycle.dialog.rolloverArchiveNow": "自动归档旧周期并开启新周期",
+  "composer.modelPicker.localProviders": "本地 Provider",
+  "composer.modelPicker.remoteProviders": "SSH 远程 Provider",
   "usage.cycle.dialog.addTitle": "录入额度周期",
   "usage.cycle.dialog.addHistoryTitle": "补录历史周期",
   "usage.cycle.dialog.editTitle": "编辑额度周期",

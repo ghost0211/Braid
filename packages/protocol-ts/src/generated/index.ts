@@ -117,6 +117,7 @@ export type { ToolStatus } from "./ToolStatus.js";
 export type { UpdateSchedulePatch } from "./UpdateSchedulePatch.js";
 export type { UsageAnalyticsQuery } from "./UsageAnalyticsQuery.js";
 export type { UsageAnalyticsReport } from "./UsageAnalyticsReport.js";
+export type { UsageCycleObservedQuota } from "./UsageCycleObservedQuota.js";
 export type { UsageCycleRecord } from "./UsageCycleRecord.js";
 export type { UsageCycleStatus } from "./UsageCycleStatus.js";
 export type { UsageCycleTokenEstimateQuery } from "./UsageCycleTokenEstimateQuery.js";

@@ -5,12 +5,14 @@ import type {
   UsageSubscription,
 } from "@braid/protocol-ts";
 import {
+  AlertCircle,
   Archive,
   ArrowRight,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Clock,
   Pencil,
   Plus,
   RefreshCw,
@@ -29,6 +31,10 @@ import {
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
+import {
+  type CycleGapSuggestion,
+  isCycleNearResetAndStale,
+} from "./quota-cycle-rollover";
 import {
   cycleWindowHours,
   formatCycleDateTime,
@@ -360,6 +366,7 @@ export function CurrentCyclesSection({
                 const isSyncingRow = Boolean(
                   syncingAll || syncingCycleIds?.has(record.id),
                 );
+                const reminder = isCycleNearResetAndStale(record, nowMs);
                 return (
                   <tr key={record.id} data-testid="current-cycle-row">
                     <CycleIdentityCells
@@ -383,6 +390,21 @@ export function CurrentCyclesSection({
                       >
                         {countdown.text}
                       </span>
+                      {reminder && (
+                        <span
+                          className="quota-reset-reminder"
+                          data-kind={reminder}
+                        >
+                          <Clock size={11} aria-hidden="true" />
+                          <span>
+                            {t(
+                              reminder === "expired"
+                                ? "usage.cycle.reminder.expired"
+                                : "usage.cycle.reminder.soon",
+                            )}
+                          </span>
+                        </span>
+                      )}
                     </td>
                     <td className="quota-col-actions">
                       <div className="quota-row-actions">
@@ -446,6 +468,8 @@ export function CurrentCyclesSection({
 export interface HistoryCyclesSectionProps {
   cycles: readonly UsageCycleRecord[];
   subscriptions: readonly UsageSubscription[];
+  gaps?: readonly CycleGapSuggestion[];
+  onBackfillGap?: (gap: CycleGapSuggestion) => void;
   onAddHistory: () => void;
   onEditCycle: (record: UsageCycleRecord) => void;
   onDeleteCycle: (record: UsageCycleRecord) => void;
@@ -457,6 +481,8 @@ const UNLINKED = "__unlinked__";
 export function HistoryCyclesSection({
   cycles,
   subscriptions,
+  gaps = [],
+  onBackfillGap,
   onAddHistory,
   onEditCycle,
   onDeleteCycle,
@@ -535,6 +561,49 @@ export function HistoryCyclesSection({
           </Button>
         </div>
       </div>
+
+      {gaps.length > 0 && onBackfillGap && (
+        <section
+          className="quota-gap-banner"
+          aria-label={t("usage.cycle.gap.title", { count: gaps.length })}
+        >
+          <div className="quota-gap-banner-head">
+            <AlertCircle size={14} aria-hidden="true" />
+            <div>
+              <strong>
+                {t("usage.cycle.gap.title", { count: gaps.length })}
+              </strong>
+              <p>{t("usage.cycle.gap.desc")}</p>
+            </div>
+          </div>
+          <ul className="quota-gap-list">
+            {gaps.map((gap) => (
+              <li key={gap.key} className="quota-gap-item">
+                <div className="quota-gap-item-info">
+                  <ProviderDot
+                    provider={gap.subscription.providers[0] ?? "acp:custom"}
+                  />
+                  <span className="quota-gap-item-name">
+                    {gap.draft.providerLabel}
+                    {gap.draft.accountLabel
+                      ? ` · ${gap.draft.accountLabel}`
+                      : ""}
+                  </span>
+                  <span className="quota-cell-period">
+                    <span>{formatCycleDateTime(gap.draft.periodStartMs)}</span>
+                    <ArrowRight size={11} aria-hidden="true" />
+                    <span>{formatCycleDateTime(gap.estimateEndMs)}</span>
+                  </span>
+                  <ReasonBadge status={gap.draft.status} />
+                </div>
+                <Button onClick={() => onBackfillGap(gap)}>
+                  {t("usage.cycle.gap.backfill")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="usage-panel-card usage-table-scroll">
         {filtered.length === 0 ? (

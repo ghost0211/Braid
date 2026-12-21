@@ -925,9 +925,13 @@ impl ScheduleRunner {
         }
 
         let providers = self.registry.list().await;
+        let is_scratch = workspace.is_none();
         let is_eligible = |id: &str, status: &ProviderStatus| {
             if !self.registry.is_enabled(id) || *status != ProviderStatus::Ready {
                 return false;
+            }
+            if is_scratch {
+                return true;
             }
             match workspace.and_then(|ws| ws.ssh_host_id.as_deref()) {
                 Some(host_id) => id.starts_with(&format!("ssh:{host_id}:")),
@@ -954,9 +958,14 @@ impl ScheduleRunner {
         }
 
         providers
-            .into_iter()
-            .find(|info| is_eligible(&info.id, &info.status))
-            .map(|info| info.id)
+            .iter()
+            .find(|info| !info.id.starts_with("ssh:") && is_eligible(&info.id, &info.status))
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|info| is_eligible(&info.id, &info.status))
+            })
+            .map(|info| info.id.clone())
             .ok_or_else(|| {
                 BraidError::new(
                     BraidError::PROVIDER_UNAVAILABLE,

@@ -1,13 +1,21 @@
 import type {
   ProviderUsage,
+  UsageCycleObservedQuota,
   UsageCycleRecord,
   UsageCycleStatus,
   UsageCycleTokenEstimateQuery,
   UsageSubscription,
   UsageTotals,
 } from "@braid/protocol-ts";
-import { RefreshCw, Sparkles, X } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, RefreshCw, Sparkles, X } from "lucide-react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Button,
   Dialog,
@@ -18,9 +26,11 @@ import {
 } from "../../components/ui";
 import { formatNumber, useI18n } from "../../i18n";
 import { QuotaUsageDonut } from "./QuotaUsageDonut";
+import { detectCycleRollover } from "./quota-cycle-rollover";
 import {
   cycleWindowHours,
   effectiveTokensFromTotals,
+  formatCycleDateTime,
   formatTokensFull,
   fromDatetimeLocalValue,
   MS_PER_DAY,
@@ -55,15 +65,21 @@ export interface QuotaCycleDialogProps {
   draft?: UsageCycleRecord | null;
   /** Creates a closed record (history back-fill) instead of a current cycle. */
   historyMode?: boolean;
+  /** Automatically fills tokens & observed quota from local logs when opened (e.g. gap backfill). */
+  autoFillOnOpen?: boolean;
   subscriptions: readonly UsageSubscription[];
   liveUsage: Record<string, ProviderUsage | null>;
   saving?: boolean;
   onOpenChange: (open: boolean) => void;
   onSave: (record: UsageCycleRecord) => Promise<void>;
   onEstimate: (query: UsageCycleTokenEstimateQuery) => Promise<UsageTotals>;
+  onObservedQuota?: (
+    query: UsageCycleTokenEstimateQuery,
+  ) => Promise<UsageCycleObservedQuota | null>;
   onRefreshLive?: (
     sub: UsageSubscription,
   ) => Promise<Record<string, ProviderUsage | null>>;
+  onSyncRollover?: (record: UsageCycleRecord) => Promise<void>;
 }
 
 interface Breakdown {
@@ -84,13 +100,16 @@ export function QuotaCycleDialog({
   editing,
   draft = null,
   historyMode = false,
+  autoFillOnOpen = false,
   subscriptions,
   liveUsage,
   saving = false,
   onOpenChange,
   onSave,
   onEstimate,
+  onObservedQuota,
   onRefreshLive,
+  onSyncRollover,
 }: QuotaCycleDialogProps) {
   const { locale, t } = useI18n();
 
@@ -108,16 +127,31 @@ export function QuotaCycleDialog({
   const [endedAt, setEndedAt] = useState("");
   const [note, setNote] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [observedNote, setObservedNote] = useState<string | null>(null);
+  const [rolloverWarning, setRolloverWarning] = useState<{
+    startMs: number;
+    endMs: number;
+    percent: number;
+  } | null>(null);
   const [filling, setFilling] = useState(false);
   const [autoFetching, setAutoFetching] = useState(false);
+  const [rollingOver, setRollingOver] = useState(false);
+  const didAutoFillRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      didAutoFillRef.current = false;
+      return;
+    }
     const now = Date.now();
     const source = editing ?? draft;
     setFormError(null);
+    setObservedNote(null);
+    setRolloverWarning(null);
     setFilling(false);
     setAutoFetching(false);
+    setRollingOver(false);
+    didAutoFillRef.current = false;
     setSubscriptionId(source?.subscriptionId ?? "");
     setProvider(source?.providerLabel ?? "");
     setAccount(source?.accountLabel ?? "");
@@ -215,17 +249,35 @@ export function QuotaCycleDialog({
     }
   }
 
-  async function handleFillTokens() {
+  const handleFillTokens = useCallback(async () => {
     if (!linkedSub || startMs === null || endMs === null) return;
     setFilling(true);
     setFormError(null);
+    setObservedNote(null);
+    const closedMs =
+      status !== "active" ? fromDatetimeLocalValue(endedAt) : null;
+    const queryEndMs =
+      closedMs !== null && closedMs >= startMs
+        ? Math.min(endMs, closedMs)
+        : endMs;
     try {
-      const totals = await onEstimate({
-        subscriptionId: linkedSub.id,
-        fromMs: startMs,
-        toMs: endMs,
-        includeExternalLogs: true,
-      });
+      const [totals, observed] = await Promise.all([
+        onEstimate({
+          subscriptionId: linkedSub.id,
+          fromMs: startMs,
+          toMs: queryEndMs,
+          includeExternalLogs: true,
+        }),
+        status !== "active" && onObservedQuota
+          ? onObservedQuota({
+              subscriptionId: linkedSub.id,
+              fromMs: startMs,
+              toMs: queryEndMs,
+              includeExternalLogs: true,
+              windowHours,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setTokensTotal(String(totals.totalTokens));
       setTokensEffective(String(effectiveTokensFromTotals(totals)));
       setBreakdown({
@@ -233,6 +285,22 @@ export function QuotaCycleDialog({
         cached: totals.cachedTokens,
         output: totals.outputTokens,
       });
+      if (observed) {
+        const rounded = Math.round(observed.usedPercent * 10) / 10;
+        setPercent((current) =>
+          current.trim() === "" ? String(rounded) : current,
+        );
+        setObservedNote(
+          t("usage.cycle.dialog.observedRecovered", {
+            percent: formatNumber(
+              rounded,
+              { maximumFractionDigits: 1 },
+              locale,
+            ),
+            time: formatCycleDateTime(observed.observedAtMs),
+          }),
+        );
+      }
     } catch (err) {
       setFormError(
         t("usage.cycle.dialog.fillFailed", {
@@ -245,7 +313,27 @@ export function QuotaCycleDialog({
     } finally {
       setFilling(false);
     }
-  }
+  }, [
+    linkedSub,
+    startMs,
+    endMs,
+    status,
+    endedAt,
+    windowHours,
+    onEstimate,
+    onObservedQuota,
+    locale,
+    t,
+  ]);
+
+  useEffect(() => {
+    if (!open || !autoFillOnOpen || didAutoFillRef.current) return;
+    if (!linkedSub || startMs === null || endMs === null || endMs < startMs) {
+      return;
+    }
+    didAutoFillRef.current = true;
+    void handleFillTokens();
+  }, [open, autoFillOnOpen, linkedSub, startMs, endMs, handleFillTokens]);
 
   function handleApplyLive(candidate: LiveQuotaCandidate) {
     setPercent(String(Math.round(candidate.percent * 10) / 10));
@@ -267,6 +355,7 @@ export function QuotaCycleDialog({
     if (!linkedSub || startMs === null || endMs === null) return;
     setAutoFetching(true);
     setFormError(null);
+    setRolloverWarning(null);
     try {
       let latestUsage = liveUsage;
       if (onRefreshLive) {
@@ -281,6 +370,28 @@ export function QuotaCycleDialog({
         hintText: matchHintText,
         preferredResetsAt: endMs,
       });
+
+      if (matched && editing?.status === "active") {
+        const rollover = detectCycleRollover(
+          {
+            periodStartMs: editing.periodStartMs,
+            periodEndMs: editing.periodEndMs,
+            usedPercent: editing.usedPercent ?? null,
+            tokensTotal: editing.tokensTotal,
+            cycleLabel: editing.cycleLabel,
+          },
+          matched,
+          windowHours,
+        );
+        if (rollover) {
+          setRolloverWarning({
+            startMs: rollover.nextWindow.startMs,
+            endMs: rollover.nextWindow.endMs,
+            percent: Math.round(matched.percent * 10) / 10,
+          });
+          return;
+        }
+      }
 
       let nextStartMs = startMs;
       let nextEndMs = endMs;
@@ -337,6 +448,17 @@ export function QuotaCycleDialog({
       );
     } finally {
       setAutoFetching(false);
+    }
+  }
+
+  async function handleConfirmRollover() {
+    if (!editing || !onSyncRollover) return;
+    setRollingOver(true);
+    try {
+      await onSyncRollover(editing);
+      onOpenChange(false);
+    } finally {
+      setRollingOver(false);
     }
   }
 
@@ -454,28 +576,57 @@ export function QuotaCycleDialog({
           </div>
 
           {status === "active" && (
-            <div className="quota-cycle-autofetch-row">
-              <Button
-                disabled={!canFill || autoFetching || filling}
-                onClick={() => void handleAutoFetchAll()}
-              >
-                <RefreshCw
-                  size={13}
-                  className={autoFetching ? "account-quota-spin" : undefined}
-                  aria-hidden="true"
-                />
-                <span>
-                  {autoFetching
-                    ? t("usage.cycle.dialog.autoFetching")
-                    : t("usage.cycle.dialog.autoFetchAll")}
+            <>
+              <div className="quota-cycle-autofetch-row">
+                <Button
+                  disabled={!canFill || autoFetching || filling || rollingOver}
+                  onClick={() => void handleAutoFetchAll()}
+                >
+                  <RefreshCw
+                    size={13}
+                    className={autoFetching ? "account-quota-spin" : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {autoFetching
+                      ? t("usage.cycle.dialog.autoFetching")
+                      : t("usage.cycle.dialog.autoFetchAll")}
+                  </span>
+                </Button>
+                <span className="quota-cycle-hint">
+                  {canFill
+                    ? t("usage.cycle.dialog.autoFetchHint")
+                    : t("usage.cycle.dialog.fillDisabledHint")}
                 </span>
-              </Button>
-              <span className="quota-cycle-hint">
-                {canFill
-                  ? t("usage.cycle.dialog.autoFetchHint")
-                  : t("usage.cycle.dialog.fillDisabledHint")}
-              </span>
-            </div>
+              </div>
+              {rolloverWarning && (
+                <div className="quota-rollover-warning" role="status">
+                  <div className="quota-rollover-warning-body">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    <span>
+                      {t("usage.cycle.dialog.rolloverDetected", {
+                        start: formatCycleDateTime(rolloverWarning.startMs),
+                        end: formatCycleDateTime(rolloverWarning.endMs),
+                        percent: formatNumber(
+                          rolloverWarning.percent,
+                          { maximumFractionDigits: 1 },
+                          locale,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                  {editing && onSyncRollover && (
+                    <Button
+                      variant="primary"
+                      disabled={rollingOver}
+                      onClick={() => void handleConfirmRollover()}
+                    >
+                      {t("usage.cycle.dialog.rolloverArchiveNow")}
+                    </Button>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           <div className="usage-sub-grid-2">
@@ -731,6 +882,11 @@ export function QuotaCycleDialog({
             {!canFill && (
               <span className="quota-cycle-hint">
                 {t("usage.cycle.dialog.fillDisabledHint")}
+              </span>
+            )}
+            {observedNote && (
+              <span className="quota-observed-note" role="status">
+                {observedNote}
               </span>
             )}
           </div>

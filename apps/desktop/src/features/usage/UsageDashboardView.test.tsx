@@ -788,4 +788,223 @@ describe("UsageDashboardView quota cycle ledger", () => {
       await api.usageCycleDelete("cyc-agy-week-live").catch(() => undefined);
     }
   });
+
+  test("auto-archives rolled-over cycle instead of overwriting it, and surfaces gap backfill with auto-filled observed quota", async () => {
+    const now = Date.now();
+    const oldStart = now - 8 * 86_400_000;
+    const oldEnd = oldStart + 7 * 86_400_000; // expired 1 day ago
+    const nextEnd = now + 6 * 86_400_000; // new weekly window
+
+    vi.spyOn(api, "providerUsage").mockImplementation(async (id) =>
+      id === "codex"
+        ? {
+            fetchedAt: now,
+            items: [
+              {
+                label: "7 天窗口",
+                usedPercent: 1,
+                resetsAt: nextEnd,
+                detail: null,
+              },
+            ],
+          }
+        : null,
+    );
+    vi.spyOn(api, "usageCycleEstimateTokens").mockImplementation(async (q) =>
+      q.fromMs === oldStart
+        ? {
+            inputTokens: 80_000_000,
+            cachedTokens: 78_000_000,
+            outputTokens: 600_000,
+            reasoningTokens: 0,
+            totalTokens: 80_600_000,
+            turnCount: 42,
+            taskCount: 5,
+            activeDays: 4,
+            totalDurationMs: 60_000,
+          }
+        : {
+            inputTokens: 1_000_000,
+            cachedTokens: 800_000,
+            outputTokens: 50_000,
+            reasoningTokens: 0,
+            totalTokens: 1_050_000,
+            turnCount: 3,
+            taskCount: 1,
+            activeDays: 1,
+            totalDurationMs: 5_000,
+          },
+    );
+    vi.spyOn(api, "usageCycleObservedQuota").mockResolvedValue({
+      usedPercent: 86.5,
+      observedAtMs: oldEnd - 3_600_000,
+      resetsAtMs: oldEnd,
+      label: "7 天窗口",
+      source: "codex-log",
+    });
+
+    const sub = await api.usageSubscriptionSave({
+      id: "sub-rollover-test",
+      name: "Rollover Codex Weekly",
+      billingCycle: "weekly",
+      customCycleDays: null,
+      customCycleHours: null,
+      cycleAnchorDay: 1,
+      feeAmount: 0,
+      currency: "USD",
+      providers: ["codex"],
+      modelPatterns: [],
+      includeRemote: true,
+      enabled: true,
+      accountLabel: "rollover-acct",
+      cycleShortLabel: "周",
+    });
+    const oldCycle = await api.usageCycleSave({
+      id: "cyc-rollover-old",
+      subscriptionId: sub.id,
+      providerLabel: "Codex",
+      accountLabel: "rollover-acct",
+      cycleLabel: "周",
+      periodStartMs: oldStart,
+      periodEndMs: oldEnd,
+      usedPercent: 52,
+      tokensTotal: 40_000_000,
+      tokensEffective: 2_000_000,
+      status: "active",
+      endedAtMs: null,
+      note: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+
+    // Also seed a separate subscription with a historical gap between history and active cycles.
+    const gapSub = await api.usageSubscriptionSave({
+      id: "sub-gap-test",
+      name: "Gap Codex Weekly",
+      billingCycle: "weekly",
+      customCycleDays: null,
+      customCycleHours: null,
+      cycleAnchorDay: 1,
+      feeAmount: 0,
+      currency: "USD",
+      providers: ["codex"],
+      modelPatterns: [],
+      includeRemote: true,
+      enabled: true,
+      accountLabel: "gap-acct",
+      cycleShortLabel: "周",
+    });
+    const gapHist = await api.usageCycleSave({
+      id: "cyc-gap-hist",
+      subscriptionId: gapSub.id,
+      providerLabel: "Codex",
+      accountLabel: "gap-acct",
+      cycleLabel: "周",
+      periodStartMs: now - 14 * 86_400_000,
+      periodEndMs: now - 7 * 86_400_000,
+      usedPercent: 75,
+      tokensTotal: 90_000_000,
+      tokensEffective: 3_000_000,
+      status: "earlyReset",
+      endedAtMs: now - 5 * 86_400_000,
+      note: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    const gapActive = await api.usageCycleSave({
+      id: "cyc-gap-active",
+      subscriptionId: gapSub.id,
+      providerLabel: "Codex",
+      accountLabel: "gap-acct",
+      cycleLabel: "周",
+      periodStartMs: now - 86_400_000,
+      periodEndMs: now + 6 * 86_400_000,
+      usedPercent: 2,
+      tokensTotal: 0,
+      tokensEffective: 0,
+      status: "active",
+      endedAtMs: null,
+      note: null,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+
+    try {
+      renderView();
+      await waitForLedger();
+
+      // 1. Expired active cycle shows pure-local reminder badge and rolls over safely on sync.
+      const rolloverRow = currentRows().find((row) =>
+        within(row).queryByText("rollover-acct"),
+      );
+      expect(rolloverRow).toBeTruthy();
+      expect(
+        within(rolloverRow as HTMLElement).getByText("已到期 · 点同步自动归档"),
+      ).toBeTruthy();
+
+      fireEvent.click(
+        within(rolloverRow as HTMLElement).getByRole("button", {
+          name: /^一键同步全部信息/,
+        }),
+      );
+
+      await waitFor(() => {
+        const cycles = useUsageAnalyticsStore.getState().cycles;
+        const archived = cycles.find((c) => c.id === oldCycle.id);
+        const created = cycles.find(
+          (c) =>
+            c.subscriptionId === sub.id &&
+            c.status === "active" &&
+            c.id !== oldCycle.id,
+        );
+        expect(archived?.status).toBe("naturalRefresh");
+        expect(archived?.usedPercent).toBe(86.5);
+        expect(archived?.tokensTotal).toBe(80_600_000);
+        expect(created?.usedPercent).toBe(1);
+        expect(created?.periodEndMs).toBe(nextEnd);
+      });
+
+      // 2. Gap banner appears above history table and one-click backfill auto-fills tokens & observed quota.
+      const gapBanner = await screen.findByRole("region", {
+        name: /未记录的周期空档/,
+      });
+      expect(within(gapBanner).getByText(/gap-acct/)).toBeTruthy();
+      fireEvent.click(
+        within(gapBanner).getByRole("button", { name: "一键补录" }),
+      );
+
+      const backfillDialog = await screen.findByRole("dialog");
+      await waitFor(() => {
+        expect(
+          within(backfillDialog).getByLabelText<HTMLInputElement>("使用率 %")
+            .value,
+        ).toBe("86.5");
+        expect(
+          within(backfillDialog).getByLabelText<HTMLInputElement>("总 Tokens")
+            .value,
+        ).toBe("1050000");
+      });
+      expect(
+        within(backfillDialog).getByText(/已从本地日志恢复使用率 86\.5%/),
+      ).toBeTruthy();
+      fireEvent.click(
+        within(backfillDialog).getByRole("button", { name: "取消" }),
+      );
+    } finally {
+      const all = await api.usageCycleList();
+      for (const c of all) {
+        if (
+          c.subscriptionId === sub.id ||
+          c.subscriptionId === gapSub.id ||
+          c.id === oldCycle.id ||
+          c.id === gapHist.id ||
+          c.id === gapActive.id
+        ) {
+          await api.usageCycleDelete(c.id).catch(() => undefined);
+        }
+      }
+      await api.usageSubscriptionDelete(sub.id).catch(() => undefined);
+      await api.usageSubscriptionDelete(gapSub.id).catch(() => undefined);
+    }
+  });
 });

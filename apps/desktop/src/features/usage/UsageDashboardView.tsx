@@ -32,8 +32,14 @@ import {
   recordDisplayName,
 } from "./QuotaCycleSections";
 import {
+  type CycleGapSuggestion,
+  detectCycleGaps,
+  runExclusiveCycleSync,
+  type SyncCycleOutcome,
+  syncCycleWithRollover,
+} from "./quota-cycle-rollover";
+import {
   buildNextCycle,
-  cycleWindowHours,
   draftFromSubscription,
   MS_PER_MINUTE,
 } from "./quota-cycle-utils";
@@ -47,14 +53,10 @@ import {
   formatSourceLabel,
 } from "./usage-export";
 import {
-  applyCycleTokenEstimate,
-  cycleMatchHintText,
   cycleShortLabel,
   formatProviderName,
-  pickLiveQuotaItem,
   providerColorVar,
   providerIdsForSubscription,
-  resolveLiveCycleWindow,
   subscriptionProviderLabel,
 } from "./usage-shared";
 import { useManualProviderUsageRefresh } from "./useProviderUsageRefresh";
@@ -313,6 +315,7 @@ export function UsageDashboardView() {
     saveCycle,
     deleteCycle,
     estimateCycleTokens,
+    observedCycleQuota,
   } = useUsageAnalyticsStore();
 
   const usageByProvider = useProvidersStore((state) => state.usage);
@@ -337,6 +340,7 @@ export function UsageDashboardView() {
   );
   const [cycleDraft, setCycleDraft] = useState<UsageCycleRecord | null>(null);
   const [cycleHistoryMode, setCycleHistoryMode] = useState(false);
+  const [cycleAutoFillOnOpen, setCycleAutoFillOnOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<UsageCycleRecord | null>(
     null,
   );
@@ -369,6 +373,10 @@ export function UsageDashboardView() {
     () => cycles.filter((record) => record.status !== "active"),
     [cycles],
   );
+  const cycleGaps = useMemo(
+    () => detectCycleGaps(subscriptions, cycles, locale),
+    [subscriptions, cycles, locale],
+  );
 
   function openAddSubscription(presetKey: SubscriptionPresetKey | null = null) {
     setEditingSub(null);
@@ -385,6 +393,7 @@ export function UsageDashboardView() {
   function openAddCycle(sub?: UsageSubscription) {
     setEditingCycle(null);
     setCycleHistoryMode(false);
+    setCycleAutoFillOnOpen(false);
     setCycleDraft(
       sub
         ? draftFromSubscription(
@@ -402,6 +411,15 @@ export function UsageDashboardView() {
     setEditingCycle(null);
     setCycleDraft(null);
     setCycleHistoryMode(true);
+    setCycleAutoFillOnOpen(false);
+    setCycleDialogOpen(true);
+  }
+
+  function openBackfillGap(gap: CycleGapSuggestion) {
+    setEditingCycle(null);
+    setCycleDraft(gap.draft);
+    setCycleHistoryMode(true);
+    setCycleAutoFillOnOpen(true);
     setCycleDialogOpen(true);
   }
 
@@ -409,6 +427,7 @@ export function UsageDashboardView() {
     setEditingCycle(record);
     setCycleDraft(null);
     setCycleHistoryMode(record.status !== "active");
+    setCycleAutoFillOnOpen(false);
     setCycleDialogOpen(true);
   }
 
@@ -447,7 +466,9 @@ export function UsageDashboardView() {
     const allProviders = useProvidersStore.getState().providers;
     const targetIds = providerIdsForSubscription(sub, allProviders);
     if (targetIds.length > 0) {
-      await refreshFor(targetIds, `cycle-sub:${sub.id}`);
+      await refreshFor(targetIds, `cycle-sub:${sub.id}`, {
+        skipPassiveCycleSync: true,
+      });
     }
     return useProvidersStore.getState().usage;
   }
@@ -456,46 +477,16 @@ export function UsageDashboardView() {
     record: UsageCycleRecord,
     sub: UsageSubscription,
     usageSnapshot: Record<string, ProviderUsage | null>,
-  ): Promise<UsageCycleRecord> {
-    const windowHours = cycleWindowHours(
-      record.periodEndMs - record.periodStartMs,
-      record.cycleLabel ?? "",
+  ): Promise<SyncCycleOutcome> {
+    return runExclusiveCycleSync(() =>
+      syncCycleWithRollover(record, sub, usageSnapshot, {
+        saveCycle,
+        estimateCycleTokens,
+        observedCycleQuota,
+        estimateOnSameWindow: true,
+        locale,
+      }),
     );
-    const live = pickLiveQuotaItem(sub, usageSnapshot, windowHours, {
-      hintText: cycleMatchHintText(record),
-      preferredResetsAt: record.periodEndMs,
-    });
-    const nextWindow = live
-      ? resolveLiveCycleWindow(
-          live,
-          windowHours,
-          record.periodStartMs,
-          record.periodEndMs,
-        )
-      : { startMs: record.periodStartMs, endMs: record.periodEndMs };
-    const nextUsedPercent = live
-      ? Math.min(100, Math.max(0, Math.round(live.percent * 10) / 10))
-      : (record.usedPercent ?? null);
-
-    const totals = await estimateCycleTokens({
-      subscriptionId: sub.id,
-      fromMs: nextWindow.startMs,
-      toMs: nextWindow.endMs,
-      includeExternalLogs: true,
-    });
-    const tokenFields = applyCycleTokenEstimate(record, nextWindow, totals);
-
-    return saveCycle({
-      ...record,
-      periodStartMs: nextWindow.startMs,
-      periodEndMs: nextWindow.endMs,
-      usedPercent: nextUsedPercent,
-      tokensTotal: tokenFields.tokensTotal,
-      tokensEffective: tokenFields.tokensEffective,
-      tokensInput: tokenFields.tokensInput,
-      tokensCached: tokenFields.tokensCached,
-      tokensOutput: tokenFields.tokensOutput,
-    });
   }
 
   async function handleSyncCycle(record: UsageCycleRecord) {
@@ -508,8 +499,15 @@ export function UsageDashboardView() {
     });
     try {
       const freshUsage = await handleRefreshLiveForSubscription(sub);
-      await syncSingleCycleRecord(record, sub, freshUsage);
-      toast(t("usage.cycle.toast.cycleSynced"), "info");
+      const outcome = await syncSingleCycleRecord(record, sub, freshUsage);
+      toast(
+        t(
+          outcome.rolledOver
+            ? "usage.cycle.toast.rolledOver"
+            : "usage.cycle.toast.cycleSynced",
+        ),
+        "info",
+      );
     } catch (err) {
       toast(errorMessage(err, t("common.operationFailedRetry")), "error");
     } finally {
@@ -526,7 +524,7 @@ export function UsageDashboardView() {
     if (syncingAllCycles) return;
     setSyncingAllCycles(true);
     try {
-      await refreshAll();
+      await refreshAll({ skipPassiveCycleSync: true });
       const freshUsage = useProvidersStore.getState().usage;
       const targets = currentCycles
         .map((record) => ({
@@ -551,16 +549,26 @@ export function UsageDashboardView() {
         return;
       }
       let synced = 0;
+      let rolled = 0;
       for (const { record, sub } of targets) {
         try {
-          await syncSingleCycleRecord(record, sub, freshUsage);
+          const outcome = await syncSingleCycleRecord(record, sub, freshUsage);
           synced += 1;
+          if (outcome.rolledOver) rolled += 1;
         } catch {
           // Continue syncing remaining cycles if one subscription fails.
         }
       }
       if (synced > 0) {
-        toast(t("usage.cycle.toast.allSynced", { count: synced }), "info");
+        toast(
+          rolled > 0
+            ? t("usage.cycle.toast.allSyncedWithRollover", {
+                count: synced,
+                rolled,
+              })
+            : t("usage.cycle.toast.allSynced", { count: synced }),
+          "info",
+        );
       } else {
         toast(t("common.operationFailedRetry"), "error");
       }
@@ -974,6 +982,8 @@ export function UsageDashboardView() {
           <HistoryCyclesSection
             cycles={historyCycles}
             subscriptions={subscriptions}
+            gaps={cycleGaps}
+            onBackfillGap={openBackfillGap}
             onAddHistory={openAddHistory}
             onEditCycle={openEditCycle}
             onDeleteCycle={setDeleteTarget}
@@ -1243,13 +1253,16 @@ export function UsageDashboardView() {
         editing={editingCycle}
         draft={cycleDraft}
         historyMode={cycleHistoryMode}
+        autoFillOnOpen={cycleAutoFillOnOpen}
         subscriptions={subscriptions}
         liveUsage={usageByProvider}
         saving={saving}
         onOpenChange={setCycleDialogOpen}
         onSave={handleSaveCycle}
         onEstimate={estimateCycleTokens}
+        onObservedQuota={observedCycleQuota}
         onRefreshLive={handleRefreshLiveForSubscription}
+        onSyncRollover={handleSyncCycle}
       />
 
       <Dialog.Root

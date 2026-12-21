@@ -249,6 +249,32 @@ printf '%s\0' "$PWD""#,
         Ok(path.to_owned())
     }
 
+    /// Ensures the remote user's isolated `$HOME/.braid/scratch` directory exists and
+    /// returns its canonical physical POSIX path.
+    pub async fn ensure_scratch_dir(&self) -> Result<String, SshError> {
+        let output = self
+            .output(
+                r#"base="${HOME:-/tmp}"
+dir="${base%/}/.braid/scratch"
+mkdir -p "$dir" || exit 48
+cd -P "$dir" || exit 44
+case "$PWD/" in */.[sS][sS][hH]/*) exit 45;; esac
+printf '%s\0' "$PWD""#,
+                &[],
+            )
+            .await?;
+        if !output.status.success() {
+            return Err(SshError::Failed(failure_message(&output)));
+        }
+        let path = output
+            .stdout
+            .strip_suffix(&[0])
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .filter(|path| valid_absolute_path(path))
+            .ok_or(SshError::Invalid("远端临时目录输出无效。"))?;
+        Ok(path.to_owned())
+    }
+
     /// Lists immediate directories and regular files below the selected path.
     pub async fn list_dir(&self, path: Option<&str>) -> Result<Vec<RemoteDirEntry>, SshError> {
         let dir = self

@@ -1,6 +1,7 @@
 import type {
   UsageAnalyticsQuery,
   UsageAnalyticsReport,
+  UsageCycleObservedQuota,
   UsageCycleRecord,
   UsageCycleTokenEstimateQuery,
   UsageSubscription,
@@ -173,6 +174,9 @@ interface UsageAnalyticsState {
   estimateCycleTokens: (
     query: UsageCycleTokenEstimateQuery,
   ) => Promise<UsageTotals>;
+  observedCycleQuota: (
+    query: UsageCycleTokenEstimateQuery,
+  ) => Promise<UsageCycleObservedQuota | null>;
 }
 
 const initialRange = resolveRangePreset("thisMonth");
@@ -336,6 +340,7 @@ export const useUsageAnalyticsStore = create<UsageAnalyticsState>(
       },
 
       estimateCycleTokens: (query) => api.usageCycleEstimateTokens(query),
+      observedCycleQuota: (query) => api.usageCycleObservedQuota(query),
     };
   },
 );

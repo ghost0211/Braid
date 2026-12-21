@@ -1759,6 +1759,26 @@ pub struct UsageCycleTokenEstimateQuery {
     pub to_ms: i64,
     #[serde(default = "default_true")]
     pub include_external_logs: bool,
+    /// Optional target quota window length in hours (e.g. `5`, `168`) used when matching
+    /// multi-window historical quota snapshots (v1.33).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub window_hours: Option<u32>,
+}
+
+/// Last locally persisted official quota percentage observed inside a cycle window (v1.33).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCycleObservedQuota {
+    pub used_percent: f32,
+    pub observed_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub resets_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub label: Option<String>,
+    pub source: String,
 }
 
 #[cfg(test)]
@@ -1858,9 +1878,26 @@ mod usage_cycle_tests {
         assert!(q.include_external_logs);
         let wire = serde_json::to_value(&q).unwrap();
         assert_eq!(wire["subscriptionId"], "s1");
+        assert!(wire.get("windowHours").is_none());
         assert_eq!(
             serde_json::from_value::<UsageCycleTokenEstimateQuery>(wire).unwrap(),
             q
+        );
+
+        let snap = UsageCycleObservedQuota {
+            used_percent: 84.5,
+            observed_at_ms: 1_796_000_000_000,
+            resets_at_ms: Some(1_796_500_000_000),
+            label: Some("7 天窗口".into()),
+            source: "braid:events".into(),
+        };
+        let snap_wire = serde_json::to_value(&snap).unwrap();
+        assert_eq!(snap_wire["usedPercent"], 84.5);
+        assert_eq!(snap_wire["observedAtMs"], 1_796_000_000_000_i64);
+        assert_eq!(snap_wire["resetsAtMs"], 1_796_500_000_000_i64);
+        assert_eq!(
+            serde_json::from_value::<UsageCycleObservedQuota>(snap_wire).unwrap(),
+            snap
         );
     }
 }

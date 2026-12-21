@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use braid_core::error::Result;
 use braid_protocol::{
-    UsageAnalyticsQuery, UsageAnalyticsReport, UsageCycleRecord, UsageCycleTokenEstimateQuery,
-    UsageSubscription, UsageTotals,
+    UsageAnalyticsQuery, UsageAnalyticsReport, UsageCycleObservedQuota, UsageCycleRecord,
+    UsageCycleTokenEstimateQuery, UsageSubscription, UsageTotals,
 };
 use tauri::State;
 
@@ -67,4 +67,12 @@ pub(super) async fn usage_cycle_estimate_tokens(
     query: UsageCycleTokenEstimateQuery,
 ) -> Result<UsageTotals> {
     state.core().usage_cycle_estimate_tokens(query).await
+}
+
+#[tauri::command]
+pub(super) async fn usage_cycle_observed_quota(
+    state: State<'_, Arc<AppState>>,
+    query: UsageCycleTokenEstimateQuery,
+) -> Result<Option<UsageCycleObservedQuota>> {
+    state.core().usage_cycle_observed_quota(query).await
 }

@@ -2620,8 +2620,32 @@ export const en: Record<MessageKey, string> = {
   "usage.cycle.toast.cycleSynced": "Synced cycle quota, period, and tokens",
   "usage.cycle.toast.allSynced":
     "Synced quota, period, and tokens for {count} current cycle(s)",
+  "usage.cycle.toast.allSyncedWithRollover":
+    "Synced {count} current cycle(s) ({rolled} rolled over and auto-archived)",
+  "usage.cycle.toast.rolledOver":
+    "Cycle reset detected: archived the previous cycle and opened a new one",
   "usage.cycle.toast.noLinkedCycles":
     "No subscription-linked current cycles to sync",
+  "usage.cycle.rollover.noteRecovered":
+    "Auto-archived on cycle rollover; usage recovered from local logs (observed {time})",
+  "usage.cycle.rollover.noteLastKnown":
+    "Auto-archived on cycle rollover; usage kept from last recorded value (updated {time})",
+  "usage.cycle.rollover.noteAutoArchived": "Auto-archived on cycle rollover",
+  "usage.cycle.rollover.noteUnrecorded":
+    "Auto-archived on cycle rollover; usage was not recorded before reset",
+  "usage.cycle.reminder.expired": "Expired · sync to auto-archive",
+  "usage.cycle.reminder.soon": "Resetting soon · sync to snapshot",
+  "usage.cycle.gap.title": "Detected {count} unrecorded cycle gap(s)",
+  "usage.cycle.gap.desc":
+    "These intervals sit between your history and active cycles. Backfill tokens and observed usage from local logs in one click.",
+  "usage.cycle.gap.backfill": "Backfill",
+  "usage.cycle.dialog.observedRecovered":
+    "Recovered {percent}% usage from local logs (observed {time})",
+  "usage.cycle.dialog.rolloverDetected":
+    "Live quota has already rolled over to a new cycle ({start} → {end}, now {percent}%). Form fields were kept untouched to protect the old cycle.",
+  "usage.cycle.dialog.rolloverArchiveNow": "Auto-archive & Open New Cycle",
+  "composer.modelPicker.localProviders": "Local Providers",
+  "composer.modelPicker.remoteProviders": "SSH Remote Providers",
   "usage.cycle.dialog.addTitle": "Add Quota Cycle",
   "usage.cycle.dialog.addHistoryTitle": "Add History Cycle",
   "usage.cycle.dialog.editTitle": "Edit Quota Cycle",

@@ -379,3 +379,14 @@
   - `ToolKind` 新增变体 `Subagent`（TS：`"subagent"`）。
   - `TaskEvent::ToolCallStarted` 末尾兼容追加可选可空字段 `parentItemId?: ItemId | null`（Rust `parent_item_id: Option<ItemId>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量事件缺失时反序列化为 `None` 且序列化省略）。
 - **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`、`braid-acp`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-pi`、`braid-provider-mock` 与前端 `stores/transcript`、`features/conversation` 及 i18n。均为向后兼容追加。
+
+## v1.33 · 2026-12-21 · 额度周期历史使用率反查（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加额度周期历史使用率反查 DTO 与只读 IPC 命令，零 SQLite 表结构迁移、零新增第三方依赖，不修改或删除任何既有类型、字段或命令语义。
+
+- **动机**：当订阅周期在无人值守期间（如周末）发生刷新或提前重置时，自动归档与历史断档一键补录可从本地已持久化的 SQLite `events`（`usageUpdated`）及 `~/.codex/sessions/*.jsonl`（`rate_limits`）中只读反查重置前最后一次观测到的精确使用率百分比，零额外上游请求、零后台轮询。
+- **变更内容（`braid-protocol` → `@braid/protocol-ts`）**：
+  - `UsageCycleTokenEstimateQuery` 末尾兼容追加可选可空字段 `windowHours?: number | null`（Rust `window_hours: Option<u32>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`）。
+  - 新增 `UsageCycleObservedQuota { usedPercent, observedAtMs, resetsAtMs?, label?, source }`。
+  - 新增 IPC Command：`usage_cycle_observed_quota(query: UsageCycleTokenEstimateQuery) -> UsageCycleObservedQuota | null`（TS：`usageCycleObservedQuota`）。
+- **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-store`、`braid-core`、Tauri 命令桥接与前端 `lib/ipc`、`stores/usage-analytics`、`features/usage`。均为向后兼容追加。
