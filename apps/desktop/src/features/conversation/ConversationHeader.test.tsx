@@ -514,3 +514,167 @@ describe("ConversationHeader manual source sync", () => {
     );
   });
 });
+
+describe("ConversationHeader MiniMax side question", () => {
+  test("hides the side question button for non-MiniMax providers", () => {
+    silenceTranscriptLoads();
+    for (const provider of ["agy", "codex", "kimi"] as const) {
+      const task = makeTask({ id: `non-btw-${provider}`, provider });
+      useTasksStore.getState().upsert(task);
+      const { unmount } = render(
+        <TooltipProvider>
+          <ConversationHeader taskId={task.id} />
+        </TooltipProvider>,
+      );
+      expect(screen.queryByRole("button", { name: "旁路提问" })).toBeNull();
+      unmount();
+    }
+  });
+
+  test("MiniMax asks independently, preserves failed questions, handles no-reply/unsupported errors, and leaves primary turn untouched", async () => {
+    const task = makeTask({
+      id: "btw-test-main",
+      provider: "minimax",
+      status: "running",
+    });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+    const primary = vi.spyOn(api, "taskPrompt");
+    const ask = vi
+      .spyOn(api, "taskSideQuestion")
+      .mockRejectedValueOnce({
+        code: "not_implemented",
+        message: "unsupported",
+      })
+      .mockRejectedValueOnce({
+        code: "internal",
+        message: "No settled reply yet",
+      })
+      .mockResolvedValueOnce("独立答复");
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
+    const question = await screen.findByRole("textbox", { name: "独立问题" });
+    fireEvent.change(question, { target: { value: "  当前进度？  " } });
+
+    // Old CLI without mcode/session/btw -> explicit guidance, question text preserved.
+    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "不支持旁路提问",
+    );
+    expect((question as HTMLTextAreaElement).value).toBe("  当前进度？  ");
+
+    // No settled reply yet -> localized hint, question text preserved.
+    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "首次回复完成",
+    );
+    expect((question as HTMLTextAreaElement).value).toBe("  当前进度？  ");
+
+    // Retry succeeds -> renders independent answer without touching primary prompt or transcript.
+    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
+    expect(await screen.findByRole("status")).toBeDefined();
+    expect(screen.getByText("独立答复")).toBeDefined();
+    expect(ask).toHaveBeenLastCalledWith(task.id, "当前进度？");
+    expect(primary).not.toHaveBeenCalled();
+    expect(useTranscriptStore.getState().tasks[task.id]?.items ?? []).toEqual(
+      [],
+    );
+
+    // Clear resets both answer and draft.
+    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(screen.queryByText("独立答复")).toBeNull();
+    expect((question as HTMLTextAreaElement).value).toBe("");
+  });
+
+  test("preserves an in-flight side question reply across switching tasks and returning", async () => {
+    const minimaxTask = makeTask({
+      id: "btw-switch-minimax",
+      provider: "minimax",
+      status: "running",
+    });
+    const otherTask = makeTask({
+      id: "btw-switch-other",
+      provider: "agy",
+      status: "idle",
+    });
+    useTasksStore.getState().upsert(minimaxTask);
+    useTasksStore.getState().upsert(otherTask);
+    silenceTranscriptLoads();
+
+    let resolveReply: (value: string) => void = () => {};
+    const pendingPromise = new Promise<string>((resolve) => {
+      resolveReply = resolve;
+    });
+    vi.spyOn(api, "taskSideQuestion").mockReturnValueOnce(pendingPromise);
+
+    const { rerender } = render(
+      <TooltipProvider>
+        <ConversationHeader taskId={minimaxTask.id} />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "独立问题" }), {
+      target: { value: "切换任务会丢吗？" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
+    expect(
+      await screen.findByRole("button", { name: "等待回答…" }),
+    ).toBeDefined();
+
+    // Switch away to another task while the side question is still pending.
+    rerender(
+      <TooltipProvider>
+        <ConversationHeader taskId={otherTask.id} />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "旁路提问" })).toBeNull();
+
+    // Resolve the reply while the user is viewing another task.
+    resolveReply("切回后仍在的独立回答");
+    await Promise.resolve();
+
+    // Switch back to the MiniMax task and reopen the popover: the reply must be preserved.
+    rerender(
+      <TooltipProvider>
+        <ConversationHeader taskId={minimaxTask.id} />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
+    expect(await screen.findByText("切回后仍在的独立回答")).toBeDefined();
+  });
+
+  test("disables asking when the MiniMax session is offline", async () => {
+    const offlineTask = makeTask({
+      id: "btw-offline-task",
+      provider: "minimax",
+      status: "disconnected",
+    });
+    useTasksStore.getState().upsert(offlineTask);
+    silenceTranscriptLoads();
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={offlineTask.id} />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
+    expect(
+      await screen.findByText("请先在主会话发送消息并等待首次回复完成。"),
+    ).toBeDefined();
+    fireEvent.change(screen.getByRole("textbox", { name: "独立问题" }), {
+      target: { value: "离线能问吗" },
+    });
+    expect(
+      (screen.getByRole("button", { name: "单独提问" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+});

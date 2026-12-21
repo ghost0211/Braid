@@ -173,6 +173,8 @@ export interface BraidApi {
   attachmentReadImage(path: string): Promise<AttachmentImageData>;
   /** Forks persisted history through an optional inclusive sequence. */
   taskFork(taskId: TaskId, upToSeq?: number): Promise<Task>;
+  /** Asks an isolated question without starting a main turn. */
+  taskSideQuestion(taskId: TaskId, question: string): Promise<string>;
   taskHandoffPreview(taskId: TaskId): Promise<HandoffPreview>;
   taskHandoff(input: HandoffTaskInput): Promise<Task>;
   taskEvents(

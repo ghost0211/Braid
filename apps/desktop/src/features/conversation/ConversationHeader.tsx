@@ -40,6 +40,7 @@ import {
 import { setReviewEntryHint } from "../changes/review/utils";
 import { HandoffDialog, TaskLineage } from "../handoff";
 import { parseRemoteProviderId } from "../settings/provider-meta";
+import { SideQuestion } from "./SideQuestion";
 import "./conversation-header.css";
 
 function modeLabel(modeId: string): string {
@@ -188,7 +189,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
 
   const canSyncSource = Boolean(
     task?.providerSessionId &&
-      ["agy", "codex", "opencode"].includes(task.provider) &&
+      ["agy", "codex", "opencode", "kimi"].includes(task.provider) &&
       !workspace?.sshHostId,
   );
   const imported = transcript?.items.some(
@@ -601,6 +602,9 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       </div>
 
       <div className="conversation-header-actions">
+        {task.provider === "minimax" && (
+          <SideQuestion key={task.id} task={task} />
+        )}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <IconButton

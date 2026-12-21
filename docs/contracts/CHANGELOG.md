@@ -379,3 +379,9 @@
   - `ToolKind` 新增变体 `Subagent`（TS：`"subagent"`）。
   - `TaskEvent::ToolCallStarted` 末尾兼容追加可选可空字段 `parentItemId?: ItemId | null`（Rust `parent_item_id: Option<ItemId>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量事件缺失时反序列化为 `None` 且序列化省略）。
 - **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`、`braid-acp`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-pi`、`braid-provider-mock` 与前端 `stores/transcript`、`features/conversation` 及 i18n。均为向后兼容追加。
+
+## v1.35 · 2026-12-21 · WP-108 MiniMax 旁路提问（兼容追加）
+
+- 动机：基于 MiniMax 已完成的上下文单独询问，不向运行中的主任务注入新指令。
+- 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
+- 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。

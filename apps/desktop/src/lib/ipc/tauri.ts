@@ -122,6 +122,8 @@ export const tauriApi: BraidApi = {
     invoke("task_open_file", { taskId, path, target }),
   attachmentReadImage: (path) => invoke("attachment_read_image", { path }),
   taskFork: (taskId, upToSeq) => invoke("task_fork", { taskId, upToSeq }),
+  taskSideQuestion: (taskId, question) =>
+    invoke("task_side_question", { taskId, question }),
   taskHandoffPreview: (taskId) => invoke("task_handoff_preview", { taskId }),
   taskHandoff: (input) => invoke("task_handoff", { input }),
   taskEditAndResend: (input) => invoke("task_edit_and_resend", { input }),

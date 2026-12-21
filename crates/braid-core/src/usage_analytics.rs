@@ -1431,7 +1431,8 @@ fn parse_json_timestamp_ms(val: &Value) -> Option<i64> {
     val.as_str().and_then(parse_rfc3339_ms)
 }
 
-fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
+/// Parses a provider RFC 3339 timestamp as Unix milliseconds.
+pub fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
     if bytes.len() < 20 {

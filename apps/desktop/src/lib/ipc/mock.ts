@@ -2769,6 +2769,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
     providerListExternalSessions: async (providerId, workspaceId) =>
       seed.externalSessions
+        .filter(
+          (session) =>
+            session.provider !== "kimi" || isProviderEffectivelyEnabled("kimi"),
+        )
         .filter((session) => !providerId || session.provider === providerId)
         .map((session) => ({
           ...session,
@@ -3523,6 +3527,21 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     taskCreate: (input) => createTask(input),
+
+    taskSideQuestion: async (taskId, question) => {
+      const task = requireTask(taskId);
+      if (task.provider !== "minimax")
+        throw makeError("not_implemented", "mcode/session/btw");
+      if (
+        task.archived ||
+        !task.providerSessionId ||
+        !["idle", "running", "awaitingApproval"].includes(task.status) ||
+        !question.trim() ||
+        question.trim().length > 4096
+      )
+        throw makeError("conflict", "No live session or invalid question");
+      return `MiniMax Code · /btw · ${question.trim()}`;
+    },
 
     taskHandoffPreview: async (taskId) => {
       const source = requireTask(taskId);

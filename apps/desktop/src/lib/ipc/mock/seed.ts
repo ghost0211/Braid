@@ -1882,6 +1882,24 @@ export function createSeedState(): SeedState {
     commandsByProvider,
     externalSessions: [
       [
+        "kimi",
+        "kimi-history-1",
+        "kimi",
+        "检查 Kimi 历史回放",
+        workspaces[0]?.path,
+        null,
+        4,
+      ],
+      [
+        "kimi",
+        "kimi-history-2",
+        "kimi",
+        "整理 Kimi 会话同步边界",
+        workspaces[1]?.path,
+        null,
+        18,
+      ],
+      [
         "agy",
         "desktop:agy-desktop-1",
         "antigravity-desktop",

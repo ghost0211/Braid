@@ -264,4 +264,88 @@ describe("导入历史会话", () => {
     expect(dialog.getByText("排查 OpenCode ACP 历史导入链路")).toBeDefined();
     expect(dialog.getAllByText("OpenCode").length).toBeGreaterThanOrEqual(2);
   });
+
+  it("Kimi Code 支持来源与项目筛选、防重复导入以及导入后恢复续聊", async () => {
+    const config = await api.providerConfigGet("kimi");
+    await api.providerConfigSet("kimi", { ...config, enabled: true });
+    try {
+      const scan = vi.spyOn(api, "providerListExternalSessions");
+      const dialog = await showDialog();
+
+      // 切换到 Kimi Code 来源，展示来自不同项目的 2 条 Kimi 会话
+      fireEvent.click(dialog.getByRole("button", { name: "Kimi Code" }));
+      await waitFor(() =>
+        expect(dialog.getAllByRole("listitem")).toHaveLength(2),
+      );
+      expect(scan).toHaveBeenLastCalledWith("kimi", undefined);
+      expect(dialog.getByText("检查 Kimi 历史回放")).toBeDefined();
+      expect(dialog.getByText("整理 Kimi 会话同步边界")).toBeDefined();
+
+      // 勾选仅当前项目，过滤为当前工作区 ws-braid 下的 1 条 Kimi 会话
+      fireEvent.click(dialog.getByRole("checkbox", { name: "仅当前项目" }));
+      await waitFor(() =>
+        expect(dialog.getAllByRole("listitem")).toHaveLength(1),
+      );
+      expect(scan).toHaveBeenLastCalledWith("kimi", "ws-braid");
+      expect(dialog.queryByText("整理 Kimi 会话同步边界")).toBeNull();
+
+      // 执行导入，校验落盘状态与历史回放事件
+      fireEvent.click(
+        dialog.getByRole("button", { name: "导入 检查 Kimi 历史回放" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      const importedTaskId = useUiStore.getState().selectedTaskId;
+      expect(importedTaskId).toBeTruthy();
+      if (!importedTaskId) throw new Error("Imported Kimi task was not opened");
+
+      const task = await api.taskGet(importedTaskId);
+      expect(task.provider).toBe("kimi");
+      expect(task.providerSessionId).toBe("kimi-history-1");
+      expect(task.status).toBe("disconnected");
+      expect(
+        (await api.taskEvents(importedTaskId, 0, 100)).some(
+          ({ event }) => event.type === "messageDone",
+        ),
+      ).toBe(true);
+
+      // 重复导入同一会话返回原任务（防重复导入）
+      const duplicate = await api.taskImportExternalSession({
+        provider: "kimi",
+        providerSessionId: "kimi-history-1",
+        autoAddWorkspace: false,
+      });
+      expect(duplicate.id).toBe(importedTaskId);
+
+      // 重新打开弹窗：同一会话显示「已导入 · 打开」，点击直接回到原任务
+      useUiStore.setState({ selectedTaskId: null });
+      act(() => {
+        openImportSessions();
+      });
+      const reopenedDialog = await screen.findByRole("dialog", {
+        name: "导入历史会话",
+      });
+      const reopened = within(reopenedDialog);
+      await reopened.findByRole("list", { name: "历史会话" });
+      fireEvent.click(reopened.getByRole("button", { name: "Kimi Code" }));
+      fireEvent.click(reopened.getByRole("checkbox", { name: "仅当前项目" }));
+      await waitFor(() =>
+        expect(
+          reopened.getByRole("button", { name: "已导入 · 打开" }),
+        ).toBeDefined(),
+      );
+      fireEvent.click(reopened.getByRole("button", { name: "已导入 · 打开" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(useUiStore.getState().selectedTaskId).toBe(importedTaskId);
+
+      // 导入后的 Kimi 会话可正常恢复并续聊
+      const turnId = await api.taskPrompt(importedTaskId, [
+        { text: { text: "继续排查回放边界" } },
+      ]);
+      expect(turnId).toBeTruthy();
+      await api.taskCancel(importedTaskId);
+    } finally {
+      await api.providerConfigSet("kimi", config);
+    }
+  });
 });
