@@ -233,6 +233,10 @@ pub struct SkillMetadata {
     #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    #[serde(default)]
     pub interface: Option<SkillInterface>,
 }
 
@@ -246,6 +250,33 @@ pub struct SkillInterface {
     pub short_description: Option<String>,
     #[serde(default)]
     pub default_prompt: Option<String>,
+}
+
+/// Result of `mcpServerStatus/list`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMcpServerStatusResponse {
+    #[serde(default)]
+    pub data: Vec<CodexMcpServerStatus>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
+/// Read-only status summary for a single MCP server returned by `mcpServerStatus/list`.
+///
+/// Deliberately omits endpoint origins, headers, and opaque auth metadata.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexMcpServerStatus {
+    pub name: String,
+    #[serde(default)]
+    pub auth_status: Option<String>,
+    #[serde(default)]
+    pub runtime_status: Option<String>,
+    #[serde(default)]
+    pub tools: HashMap<String, Value>,
+    #[serde(default)]
+    pub tools_error: Option<String>,
 }
 
 /// Result of `thread/start` and `thread/resume`.

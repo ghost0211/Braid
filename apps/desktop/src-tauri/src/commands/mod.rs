@@ -10,6 +10,7 @@ mod file;
 mod gateway;
 mod git;
 mod github;
+mod inventory;
 mod provider;
 mod question;
 mod review;
@@ -153,5 +154,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         cli_resume::task_cli_resume_info,
         cli_resume::task_detach_for_cli,
         cli_resume::task_open_in_external_terminal,
+        inventory::provider_inventory,
     ])
 }

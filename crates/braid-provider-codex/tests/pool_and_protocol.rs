@@ -1460,3 +1460,112 @@ async fn thread_fork_degrades_to_none_on_legacy_method_not_found_or_unsupported(
     assert_eq!(res2, None);
     unsupported_provider.shutdown_pool().await;
 }
+
+#[tokio::test]
+async fn inventory_collects_skills_and_paginated_mcp_server_statuses() {
+    use braid_protocol::McpServerStatus;
+
+    let dir = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-inventory")),
+            ..Default::default()
+        },
+    );
+
+    let inv = provider
+        .inventory(Some(dir.path()))
+        .await
+        .expect("Codex inventory should succeed");
+    assert_eq!(inv.provider_id, "codex");
+    assert!(inv.supports_mcp_inspection);
+    assert!(inv.fetched_at > 0);
+
+    // Skills include both enabled (`review-pr`) and disabled (`disabled-skill`) entries.
+    assert_eq!(inv.skills.len(), 2);
+    let review_pr = inv.skills.iter().find(|s| s.name == "review-pr").unwrap();
+    assert!(review_pr.enabled);
+    assert_eq!(review_pr.source.as_deref(), Some("user"));
+    assert_eq!(review_pr.input_hint.as_deref(), Some("[pr-number]"));
+    let disabled = inv
+        .skills
+        .iter()
+        .find(|s| s.name == "disabled-skill")
+        .unwrap();
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.source.as_deref(), Some("repo"));
+
+    // Commands include built-ins + enabled skills only (never disabled skills).
+    assert!(inv.commands.iter().any(|c| c.name == "compact"));
+    assert!(inv.commands.iter().any(|c| c.name == "review-pr"));
+    assert!(!inv.commands.iter().any(|c| c.name == "disabled-skill"));
+
+    // Paginated `mcpServerStatus/list` aggregates both pages and maps every status cleanly.
+    assert_eq!(inv.mcp_servers.len(), 4);
+    let c7 = inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "context7")
+        .unwrap();
+    assert_eq!(c7.status, McpServerStatus::Connected);
+    assert_eq!(c7.tool_count, Some(3));
+    assert_eq!(c7.error, None);
+
+    let pg = inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "postgres-readonly")
+        .unwrap();
+    assert_eq!(pg.status, McpServerStatus::Failed);
+    assert_eq!(pg.tool_count, None);
+    assert_eq!(
+        pg.error.as_deref(),
+        Some("Connection refused on 127.0.0.1:5432")
+    );
+
+    let pw = inv
+        .mcp_servers
+        .iter()
+        .find(|m| m.name == "playwright")
+        .unwrap();
+    assert_eq!(pw.status, McpServerStatus::Disconnected);
+
+    let gh = inv.mcp_servers.iter().find(|m| m.name == "github").unwrap();
+    assert_eq!(gh.status, McpServerStatus::Failed);
+    assert_eq!(gh.error.as_deref(), Some("Authentication required"));
+
+    provider.shutdown_pool().await;
+}
+
+#[tokio::test]
+async fn inventory_gracefully_degrades_when_mcp_server_status_returns_method_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::with_config(
+        CodexConfig::new()
+            .with_executable(fake_codex_exe())
+            .with_env(vec![("FAKE_CODEX_MCP_MODE".into(), "unsupported".into())]),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-inventory-legacy")),
+            ..Default::default()
+        },
+    );
+
+    let inv = provider
+        .inventory(Some(dir.path()))
+        .await
+        .expect("-32601 on mcpServerStatus/list must not fail inventory");
+    assert_eq!(inv.provider_id, "codex");
+    assert!(!inv.supports_mcp_inspection);
+    assert!(inv.mcp_servers.is_empty());
+    // Skills and built-in commands are still collected cleanly.
+    assert_eq!(inv.skills.len(), 2);
+    assert!(inv.commands.iter().any(|c| c.name == "compact"));
+    assert!(inv.commands.iter().any(|c| c.name == "review-pr"));
+
+    provider.shutdown_pool().await;
+}

@@ -9,15 +9,19 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use braid_protocol::{
-    ContentBlock, FileLocation, NoticeLevel, PermissionKind, PermissionOption, PlanEntry,
-    PlanStatus, ProviderUsage, QuestionAnswer, QuestionItem, QuestionOption, QuestionReplyMode,
-    StopReason, TaskEvent, TokenUsage, ToolKind, ToolOutput, ToolStatus, TurnId, UsageItem,
+    ContentBlock, FileLocation, McpServerItem, McpServerStatus, NoticeLevel, PermissionKind,
+    PermissionOption, PlanEntry, PlanStatus, ProviderUsage, QuestionAnswer, QuestionItem,
+    QuestionOption, QuestionReplyMode, SkillItem, StopReason, TaskEvent, TokenUsage, ToolKind,
+    ToolOutput, ToolStatus, TurnId, UsageItem,
 };
 use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::models::infer_context_window;
-use crate::types::{ClaudeInboundControlRequest, ClaudeResultFrame, ClaudeSystemInit, ClaudeUsage};
+use crate::types::{
+    ClaudeInboundControlRequest, ClaudeMcpServerEntry, ClaudeResultFrame, ClaudeSystemInit,
+    ClaudeSystemSkillEntry, ClaudeUsage,
+};
 
 /// Upper bound on displayed live tool output (256 KiB).
 const MAX_TOOL_OUTPUT_BYTES: usize = 256 * 1024;
@@ -75,6 +79,124 @@ pub fn content_blocks_to_claude_content(content: &[ContentBlock]) -> Value {
     }
 
     Value::Array(blocks)
+}
+
+/// Maps Claude Code `system:init` `mcp_servers` entries into read-only [`McpServerItem`]s.
+pub fn map_claude_mcp_servers(entries: &[ClaudeMcpServerEntry]) -> Vec<McpServerItem> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let name = entry.name.trim();
+        if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let raw_error = entry
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 280));
+        let status_lower = entry
+            .status
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase());
+
+        let (status, error) = match status_lower.as_deref() {
+            Some("connected" | "ready" | "ok") => (McpServerStatus::Connected, raw_error),
+            Some("failed" | "error") => (McpServerStatus::Failed, raw_error),
+            Some("needs-auth" | "needs_auth" | "auth_required" | "authentication_required") => (
+                McpServerStatus::Failed,
+                raw_error.or_else(|| Some("Authentication required".to_string())),
+            ),
+            Some("disconnected" | "disabled" | "closed" | "stopped" | "pending") => {
+                (McpServerStatus::Disconnected, raw_error)
+            }
+            _ => {
+                if raw_error.is_some() {
+                    (McpServerStatus::Failed, raw_error)
+                } else {
+                    (McpServerStatus::Unknown, None)
+                }
+            }
+        };
+
+        let tool_count = entry
+            .tool_count
+            .or_else(|| entry.tools.as_ref().map(|tools| tools.len() as u32));
+
+        out.push(McpServerItem {
+            name: name.to_string(),
+            status,
+            tool_count,
+            error,
+        });
+    }
+
+    out
+}
+
+/// Maps Claude Code `system:init` `skills` entries into [`SkillItem`]s.
+pub fn map_claude_system_skills(entries: &[ClaudeSystemSkillEntry]) -> Vec<SkillItem> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        match entry {
+            ClaudeSystemSkillEntry::Name(raw_name) => {
+                let name = raw_name.trim().trim_start_matches('/');
+                if name.is_empty()
+                    || name.starts_with("__")
+                    || !seen.insert(name.to_ascii_lowercase())
+                {
+                    continue;
+                }
+                out.push(SkillItem {
+                    name: name.to_string(),
+                    description: None,
+                    source: Some("skill".to_string()),
+                    enabled: true,
+                    input_hint: None,
+                });
+            }
+            ClaudeSystemSkillEntry::Detail {
+                name,
+                description,
+                source,
+                enabled,
+                argument_hint,
+            } => {
+                let name = name.trim().trim_start_matches('/');
+                if name.is_empty()
+                    || name.starts_with("__")
+                    || !seen.insert(name.to_ascii_lowercase())
+                {
+                    continue;
+                }
+                out.push(SkillItem {
+                    name: name.to_string(),
+                    description: description
+                        .as_deref()
+                        .and_then(|d| d.lines().map(str::trim).find(|l| !l.is_empty()))
+                        .map(|s| truncate_chars(s, 160)),
+                    source: source
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| Some("skill".to_string())),
+                    enabled: enabled.unwrap_or(true),
+                    input_hint: argument_hint
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string),
+                });
+            }
+        }
+    }
+
+    out
 }
 
 /// Classifies a Claude Code tool name into a Braid [`ToolKind`].

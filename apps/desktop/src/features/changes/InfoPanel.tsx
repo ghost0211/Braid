@@ -34,6 +34,7 @@ import {
   formatTokens,
   normalizeContextWindow,
 } from "../usage/ContextWindowRing";
+import { AgentInventorySection } from "./AgentInventorySection";
 import "./changes.css";
 
 interface LiveContextSnapshot {
@@ -791,6 +792,7 @@ export function InfoPanel() {
             )}
           </div>
         </dl>
+        <AgentInventorySection task={task} />
       </ScrollArea>
     </section>
   );

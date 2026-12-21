@@ -548,17 +548,59 @@ fn handle_user_turn<R: BufRead>(
     state.turn_counter += 1;
     let msg_id = format!("msg_fake_{}", state.turn_counter);
 
-    emit(
-        stdout,
-        &json!({
-            "type": "system",
-            "subtype": "init",
-            "session_id": state.session_id,
-            "model": state.model,
-            "permissionMode": state.mode,
-            "slash_commands": ["code-review", "compact"]
-        }),
-    );
+    let mut init_frame = json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": state.session_id,
+        "model": state.model,
+        "permissionMode": state.mode,
+        "slash_commands": ["code-review", "compact"]
+    });
+    if std::env::var("FAKE_CLAUDE_INIT_INVENTORY").ok().as_deref() == Some("1")
+        && let Some(obj) = init_frame.as_object_mut()
+    {
+        obj.insert(
+            "mcp_servers".into(),
+            json!([
+                {
+                    "name": "filesystem",
+                    "status": "connected",
+                    "tool_count": 11
+                },
+                {
+                    "name": "postgres",
+                    "status": "failed",
+                    "error": "connection refused"
+                },
+                {
+                    "name": "github",
+                    "status": "needs-auth"
+                },
+                {
+                    "name": "playwright",
+                    "status": "disconnected"
+                }
+            ]),
+        );
+        obj.insert(
+            "skills".into(),
+            json!([
+                "tdd-guide",
+                {
+                    "name": "deploy-check",
+                    "description": "Validate deployment readiness",
+                    "source": "project",
+                    "enabled": true,
+                    "argumentHint": "[env]"
+                }
+            ]),
+        );
+        obj.insert(
+            "slash_commands".into(),
+            json!(["code-review", "compact", "release-notes"]),
+        );
+    }
+    emit(stdout, &init_frame);
 
     if text.contains("trigger-error") {
         emit(

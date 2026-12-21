@@ -13,9 +13,10 @@ use braid_protocol::{
     EditAndResendInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget,
     FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
     ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
-    ProviderConfig, ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult,
-    ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand,
-    StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope, TaskFilter, TaskId,
+    ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus, ProviderUpdateInfo,
+    ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings,
+    SlashCommand, StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope,
+    TaskFilter, TaskId,
     TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
     WorkspacePatch, WorktreePruneResult,
 };
@@ -812,6 +813,17 @@ impl BraidCore {
         };
         self.registry
             .list_commands(provider_id, cwd.as_deref())
+            .await
+    }
+
+    /// Returns a read-only capability inventory (skills, MCP servers, slash commands)
+    /// for `provider_id`, optionally scoped to a non-scratch workspace.
+    pub async fn provider_inventory(
+        &self,
+        provider_id: &str,
+        workspace_id: Option<&str>,
+    ) -> Result<ProviderInventory> {
+        crate::inventory::provider_inventory(&self.store, &self.registry, provider_id, workspace_id)
             .await
     }
 

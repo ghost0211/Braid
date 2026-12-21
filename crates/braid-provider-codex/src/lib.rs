@@ -39,7 +39,8 @@ use braid_core::provider::{
 use braid_core::ssh::Ssh;
 use braid_protocol::{
     ApprovalPolicy, ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId,
-    ProviderInfo, ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
+    ProviderInfo, ProviderInventory, ProviderUsage, QuestionAnswer, SlashCommand, StopReason,
+    TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
@@ -498,6 +499,81 @@ impl Provider for CodexProvider {
         }
 
         Ok(builtin_codex_commands())
+    }
+
+    async fn inventory(&self, cwd: Option<&Path>) -> Result<ProviderInventory> {
+        let fetched_at = crate::usage::now_epoch_ms();
+        if let Some(conn) = self.pool.any_live_connection() {
+            let (skills, skill_commands) = conn.list_skills_detailed(cwd).await;
+            let (mcp_servers, supports_mcp_inspection) = conn.list_mcp_server_statuses().await;
+            return Ok(ProviderInventory {
+                provider_id: self.id(),
+                skills,
+                mcp_servers,
+                commands: merge_builtin_and_skill_commands(skill_commands),
+                supports_mcp_inspection,
+                fetched_at,
+            });
+        }
+
+        let cfg = self.config();
+        if cfg.resolved_executable().is_some() {
+            let probe_cwd = cwd
+                .filter(|dir| cfg.remote.is_some() || dir.exists())
+                .map(Path::to_path_buf)
+                .unwrap_or_else(std::env::temp_dir);
+            let probe_log_path = std::env::temp_dir()
+                .join("braid-codex-logs")
+                .join("inventory-probe.jsonl");
+            let spec = SessionSpec {
+                task_id: "__codex_inventory_probe__".into(),
+                cwd: probe_cwd,
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                extra_args: Vec::new(),
+                env: Vec::new(),
+                raw_log_path: probe_log_path.clone(),
+            };
+            let launch = build_launch(&cfg, &spec);
+            match self
+                .pool
+                .acquire(&self.id, &launch, &spec.task_id, &probe_log_path)
+                .await
+            {
+                Ok(lease) => {
+                    let conn = lease.connection();
+                    let (skills, skill_commands) = conn.list_skills_detailed(cwd).await;
+                    let (mcp_servers, supports_mcp_inspection) =
+                        conn.list_mcp_server_statuses().await;
+                    lease.release();
+                    return Ok(ProviderInventory {
+                        provider_id: self.id(),
+                        skills,
+                        mcp_servers,
+                        commands: merge_builtin_and_skill_commands(skill_commands),
+                        supports_mcp_inspection,
+                        fetched_at,
+                    });
+                }
+                Err(err) => {
+                    debug!(
+                        error = %err,
+                        "Failed to acquire pooled codex process for inventory; returning built-in commands"
+                    );
+                }
+            }
+        }
+
+        Ok(ProviderInventory {
+            provider_id: self.id(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            commands: builtin_codex_commands(),
+            supports_mcp_inspection: false,
+            fetched_at,
+        })
     }
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {

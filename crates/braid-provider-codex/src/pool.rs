@@ -26,8 +26,8 @@ use braid_core::error::{BraidError, Result};
 use braid_core::process::{SpawnOptions, spawn_agent_with_options};
 use braid_core::provider::EventSink;
 use braid_protocol::{
-    ModelInfo, NoticeLevel, ProviderId, ProviderUsage, QuestionAnswer, SlashCommand, TaskEvent,
-    TurnId,
+    McpServerItem, McpServerStatus, ModelInfo, NoticeLevel, ProviderId, ProviderUsage,
+    QuestionAnswer, SkillItem, SlashCommand, TaskEvent, TurnId,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -44,10 +44,11 @@ use crate::transport::{
     JSONRPC_METHOD_NOT_FOUND, TransportHandler, extract_thread_id,
 };
 use crate::types::{
-    AccountRateLimitsUpdatedNotification, GetAccountRateLimitsResponse, HistoryThread,
-    InitializeResponse, ModelListResponse, ReviewStartResponse, ServerRequestResolvedNotification,
-    SkillsListResponse, ThreadForkParams, ThreadForkResponse, ThreadListResponse,
-    ThreadReadResponse, ThreadSetupResponse, TurnLifecycleNotification, TurnStartResponse,
+    AccountRateLimitsUpdatedNotification, CodexMcpServerStatus, GetAccountRateLimitsResponse,
+    HistoryThread, InitializeResponse, ListMcpServerStatusResponse, ModelListResponse,
+    ReviewStartResponse, ServerRequestResolvedNotification, SkillsListResponse, ThreadForkParams,
+    ThreadForkResponse, ThreadListResponse, ThreadReadResponse, ThreadSetupResponse,
+    TurnLifecycleNotification, TurnStartResponse,
 };
 use crate::usage::{now_epoch_ms, response_to_provider_usage, snapshot_to_provider_usage};
 
@@ -659,6 +660,15 @@ impl CodexConnection {
     /// Queries enabled Codex skills for an optional `cwd` (`None` queries user/global skills)
     /// and converts them to [`SlashCommand`]s.
     pub async fn list_skills_as_commands_opt(&self, cwd: Option<&Path>) -> Vec<SlashCommand> {
+        self.list_skills_detailed(cwd).await.1
+    }
+
+    /// Queries Codex `skills/list` for an optional `cwd` and returns both the full
+    /// [`SkillItem`] catalog (including disabled skills) and enabled [`SlashCommand`] entries.
+    pub async fn list_skills_detailed(
+        &self,
+        cwd: Option<&Path>,
+    ) -> (Vec<SkillItem>, Vec<SlashCommand>) {
         let cwds: Vec<String> = cwd
             .map(|dir| vec![dir.to_string_lossy().into_owned()])
             .unwrap_or_default();
@@ -677,20 +687,19 @@ impl CodexConnection {
             )
             .await
         else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let Ok(resp) = serde_json::from_value::<SkillsListResponse>(val) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
 
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
+        let mut items = Vec::new();
         let mut commands = Vec::new();
         for entry in resp.data {
             for skill in entry.skills {
-                if !skill.enabled || skill.name.trim().is_empty() {
-                    continue;
-                }
-                if !seen.insert(skill.name.clone()) {
+                let name = skill.name.trim();
+                if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
                     continue;
                 }
                 let raw_desc = skill
@@ -703,15 +712,115 @@ impl CodexConnection {
                 let input_hint = skill
                     .interface
                     .as_ref()
-                    .and_then(|i| i.default_prompt.clone());
-                commands.push(SlashCommand {
-                    name: skill.name,
-                    description,
-                    input_hint,
+                    .and_then(|i| i.default_prompt.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let source = skill
+                    .plugin_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|pid| format!("plugin:{pid}"))
+                    .or_else(|| {
+                        skill
+                            .scope
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToString::to_string)
+                    });
+
+                items.push(SkillItem {
+                    name: name.to_string(),
+                    description: (!description.is_empty()).then(|| description.clone()),
+                    source,
+                    enabled: skill.enabled,
+                    input_hint: input_hint.clone(),
                 });
+
+                if skill.enabled {
+                    commands.push(SlashCommand {
+                        name: name.to_string(),
+                        description,
+                        input_hint,
+                    });
+                }
             }
         }
-        commands
+        (items, commands)
+    }
+
+    /// Queries official Codex v2 `mcpServerStatus/list` across all pages.
+    ///
+    /// Returns `(servers, true)` when the RPC is supported, or `(Vec::new(), false)`
+    /// on older Codex releases returning `-32601` / unsupported method errors.
+    pub async fn list_mcp_server_statuses(&self) -> (Vec<McpServerItem>, bool) {
+        let timeout = self.request_timeout.min(Duration::from_secs(10));
+        let mut servers = Vec::new();
+        let mut seen_names = HashSet::new();
+        let mut seen_cursors = HashSet::new();
+        let mut cursor: Option<String> = None;
+
+        for page_idx in 0..16 {
+            let mut params = serde_json::Map::new();
+            if let Some(c) = cursor.take() {
+                params.insert("cursor".to_string(), Value::String(c));
+            }
+            match self
+                .transport
+                .request(
+                    "mcpServerStatus/list",
+                    Value::Object(params),
+                    Some(timeout),
+                    Some(LogTarget::Process),
+                )
+                .await
+            {
+                Ok(val) => {
+                    let Ok(page) = serde_json::from_value::<ListMcpServerStatusResponse>(val)
+                    else {
+                        return (servers, page_idx > 0);
+                    };
+                    for entry in page.data {
+                        let trimmed_name = entry.name.trim();
+                        if trimmed_name.is_empty()
+                            || !seen_names.insert(trimmed_name.to_ascii_lowercase())
+                        {
+                            continue;
+                        }
+                        servers.push(map_codex_mcp_server(entry));
+                    }
+                    match page.next_cursor {
+                        Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
+                            cursor = Some(next);
+                        }
+                        _ => return (servers, true),
+                    }
+                }
+                Err(err) if is_thread_fork_unavailable(&err) => {
+                    debug!(
+                        error = %err,
+                        "Codex CLI does not support mcpServerStatus/list; degrading smoothly"
+                    );
+                    return (Vec::new(), false);
+                }
+                Err(err) => {
+                    debug!(
+                        error = %err,
+                        page_idx,
+                        "Codex mcpServerStatus/list failed; returning partial or empty inventory"
+                    );
+                    return if page_idx > 0 {
+                        (servers, true)
+                    } else {
+                        (Vec::new(), false)
+                    };
+                }
+            }
+        }
+
+        (servers, true)
     }
 
     /// Pages through native interactive history, including archived threads.
@@ -1590,6 +1699,60 @@ fn is_thread_fork_unavailable(err: &CodexError) -> bool {
                 || lower.contains("not available")
         }
         _ => false,
+    }
+}
+
+fn map_codex_mcp_server(entry: CodexMcpServerStatus) -> McpServerItem {
+    let tools_error = entry
+        .tools_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| summarize_skill_description(s, 280));
+    let runtime = entry.runtime_status.as_deref().map(str::trim);
+    let auth = entry.auth_status.as_deref().map(str::trim);
+
+    let (status, error) = match runtime {
+        Some("connected") => {
+            if let Some(err) = tools_error {
+                (McpServerStatus::Failed, Some(err))
+            } else {
+                (McpServerStatus::Connected, None)
+            }
+        }
+        Some("failed") => (McpServerStatus::Failed, tools_error),
+        Some("authenticationRequired") => (
+            McpServerStatus::Failed,
+            tools_error.or_else(|| Some("Authentication required".to_string())),
+        ),
+        Some("notStarted" | "cancelled" | "disabled") => {
+            (McpServerStatus::Disconnected, tools_error)
+        }
+        Some("starting") => (McpServerStatus::Unknown, tools_error),
+        _ => {
+            if let Some(err) = tools_error {
+                (McpServerStatus::Failed, Some(err))
+            } else if !entry.tools.is_empty() {
+                (McpServerStatus::Connected, None)
+            } else if matches!(auth, Some("notLoggedIn")) {
+                (McpServerStatus::Disconnected, None)
+            } else {
+                (McpServerStatus::Unknown, None)
+            }
+        }
+    };
+
+    let tool_count = if status == McpServerStatus::Connected || !entry.tools.is_empty() {
+        Some(entry.tools.len() as u32)
+    } else {
+        None
+    };
+
+    McpServerItem {
+        name: entry.name.trim().to_string(),
+        status,
+        tool_count,
+        error,
     }
 }
 

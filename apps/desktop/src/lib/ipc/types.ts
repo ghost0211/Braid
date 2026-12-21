@@ -32,6 +32,7 @@ import type {
   ProviderConfig,
   ProviderId,
   ProviderInfo,
+  ProviderInventory,
   ProviderUpdateInfo,
   ProviderUpdateResult,
   ProviderUsage,
@@ -97,6 +98,10 @@ export interface BraidApi {
     providerId: ProviderId,
     workspaceId?: WorkspaceId | null,
   ): Promise<SlashCommand[]>;
+  providerInventory(
+    providerId: ProviderId,
+    workspaceId?: WorkspaceId | null,
+  ): Promise<ProviderInventory>;
   providerConfigGet(providerId: ProviderId): Promise<ProviderConfig>;
   providerConfigSet(
     providerId: ProviderId,
