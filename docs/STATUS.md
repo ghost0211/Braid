@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**`v0.6.0-W1`（WP-105 ~ WP-108，契约 `v1.35`）** 以及 **`v0.6.0-W2`（WP-109 ~ WP-112，契约 `v1.37`）** 全部合入并通过全量 `pnpm check`（65 前端测试文件 544 用例 + Rust 全 workspace 与 CI 空环境回归）。目前正在 Ubuntu 四路独立 worktree 推进 `v0.6.0-W3` 第三轮（WP-113 ~ WP-116，契约预留 `v1.38` / `v1.39` / `v1.40`）。零破坏性变更、零新增 SQLite 迁移。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、**`v0.6.0-W1`（WP-105 ~ WP-108，契约 `v1.35`）**、**`v0.6.0-W2`（WP-109 ~ WP-112，契约 `v1.37`）** 以及 **`v0.6.0-W3`（WP-113 ~ WP-116，契约 `v1.40`）** 全部合入并通过全量 `pnpm check`（70 前端测试文件 585 用例 + Rust 全 workspace 与 CI 空环境回归）。零破坏性变更、零新增 SQLite 迁移。下一步可推进 `v0.6.0-W4`（WP-117 ~ WP-120）或按需筹备 `v0.6.0` 发布。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -115,10 +115,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-110 | Codex 原生 `thread/fork` 分叉与独立代码审阅工作流 | v0.6.0-W2 | 已合并 | wp/110-codex-fork-review | 兼容追加契约 `v1.37`（零迁移，独立 `review.rs` 模块）：Codex 原生 `thread/fork`（含旧版 `-32601` 降级）+ `ChangesPanel` 发起跨 Agent 独立审阅与审阅意见勾选/编辑一键回传源任务修复（运行中自动落草稿） |
 | WP-111 | Antigravity 实施计划与产物审阅增强 | v0.6.0-W2 | 已合并 | wp/111-agy-plan-review | 零契约变更、纯前端：`implementation_plan.md` / `task.md` / `walkthrough.md` 置顶分类、任务清单进度条、10 版本快照与行级 LCS Diff、段落批注与批准实施/要求修改闭环、Walkthrough 截图聚合与顶部 `PlanArtifactBanner` |
 | WP-112 | Pi & OpenCode 原生能力增强与模型选择器升级 | v0.6.0-W2 | 已合并 | wp/112-pi-opencode-picker | 零契约变更：Pi 重试次数/倒计时、压缩摘要、扩展命令来源与 hint、扩展确认审批区分；OpenCode 自定义 Agent/Mode 透传与切模型动态同步档位；`ModelEffortPicker` 搜索/收藏/最近 5 个/供应商分组/一键切回/按模型记档位 |
-| WP-113 | 跨 Agent 上下文交接增强（Portable Handoffs） | v0.6.0-W3 | 进行中 | wp/113-portable-handoff | 兼容追加契约 `v1.38`（零迁移）：结构化交接模块（含中途纠偏/`TurnSteered`/近 5 轮/测试结果/未决问题）、消息固定为重要上下文、模块勾选与 Token 预算估算 |
-| WP-114 | 一键切换回原生 CLI 接续与安全互斥保护 | v0.6.0-W3 | 进行中 | wp/114-native-cli-resume | 兼容追加契约 `v1.39`（零迁移，独立 `cli_resume.rs`）：原生恢复命令生成、接续前释放 Braid 活跃句柄互斥防写坏、内置/系统终端一键继续与同步回 Braid |
-| WP-115 | 全局待办与通知中心升级 | v0.6.0-W3 | 进行中 | wp/115-action-inbox | 零契约变更、纯前端：五类待办聚合（审批/问卷/失败/停滞/完成未读）、Snooze 稍后提醒、单任务/工作区静音、已读管理与快捷键跳下一个待办 |
-| WP-116 | Agent 能力可视化（Skills / MCP / `/` 分组） | v0.6.0-W3 | 进行中 | wp/116-skills-mcp-panel | 兼容追加契约 `v1.40`（零迁移，独立 `capabilities.rs`）：Codex `skills/list`+`mcpServerStatus/list`、Claude `system:init` 采集、Info 面板能力区块与 `/` 补全分组收藏 |
+| WP-113 | 跨 Agent 上下文交接增强（Portable Handoffs） | v0.6.0-W3 | 已合并 | wp/113-portable-handoff | 兼容追加契约 `v1.38`（零迁移）：结构化交接模块（含中途纠偏/`TurnSteered`/近 5 轮/测试结果/未决问题）、消息固定为重要上下文、模块勾选与 Token 预算估算、Markdown 导出 |
+| WP-114 | 一键切换回原生 CLI 接续与安全互斥保护 | v0.6.0-W3 | 已合并 | wp/114-native-cli-resume | 兼容追加契约 `v1.39`（零迁移，独立 `cli_resume.rs`）：全内置 Agent 本地/SSH 恢复命令与防注入转义、接续前释放 Braid 活跃句柄互斥保护、内置/系统终端一键继续与同步回 Braid |
+| WP-115 | 全局待办与通知中心升级 | v0.6.0-W3 | 已合并 | wp/115-action-inbox | 零契约变更、纯前端：五类待办聚合（审批/问卷/失败/停滞/完成未读）、Snooze 稍后提醒、单任务/工作区静音、已读/消解管理与 `Alt+Shift+N` 跳下一个待办 |
+| WP-116 | Agent 能力可视化（Skills / MCP / `/` 分组） | v0.6.0-W3 | 已合并 | wp/116-skills-mcp-panel | 兼容追加契约 `v1.40`（零迁移，独立 `capabilities.rs`）：Codex `skills/list`+`mcpServerStatus/list`、Claude `system:init` 零额外进程采集、Info 面板能力区块与 `/` 补全分组收藏 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
