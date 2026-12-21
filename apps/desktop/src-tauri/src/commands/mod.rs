@@ -11,6 +11,7 @@ mod git;
 mod github;
 mod provider;
 mod question;
+mod review;
 mod schedules;
 mod search;
 mod settings;
@@ -147,5 +148,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         voice::voice_config_set,
         voice::voice_probe,
         voice::voice_transcribe,
+        review::task_start_independent_review,
     ])
 }

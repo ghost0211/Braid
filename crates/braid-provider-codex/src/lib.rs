@@ -54,6 +54,7 @@ use crate::pool::{
     ThreadSessionState, UsageCallback,
 };
 use crate::probe::{fetch_codex_models, fetch_codex_usage, find_codex_executable, probe_codex};
+use crate::types::ThreadForkParams;
 
 /// Stable Braid provider identifier for OpenAI Codex CLI.
 pub const PROVIDER_ID: &str = "codex";
@@ -606,6 +607,67 @@ impl Provider for CodexProvider {
                 local_turn_count,
             )
             .await
+    }
+
+    async fn fork_session(
+        &self,
+        spec: &SessionSpec,
+        provider_session_id: &str,
+    ) -> Result<Option<String>> {
+        let source_thread_id = provider_session_id.trim();
+        if source_thread_id.is_empty() {
+            return Ok(None);
+        }
+
+        let cfg = self.config();
+        let launch = build_launch(&cfg, spec);
+        let lease = self
+            .pool
+            .acquire(&self.id, &launch, &spec.task_id, &spec.raw_log_path)
+            .await?;
+        let conn = lease.connection();
+
+        let policy_map = CodexPolicyMapping::from_braid(&spec.approval_policy);
+        let initial_mode = normalize_initial_mode(spec.mode.as_deref());
+        let effective_policy = effective_policy_for_mode(policy_map, &initial_mode);
+
+        let params = ThreadForkParams {
+            thread_id: source_thread_id.to_string(),
+            cwd: Some(spec.cwd.to_string_lossy().into_owned()),
+            model: trimmed_non_empty(spec.model.as_deref()).map(ToString::to_string),
+            approval_policy: Some(effective_policy.approval_policy.to_string()),
+            approvals_reviewer: Some("user".to_string()),
+            sandbox: Some(effective_policy.sandbox_mode.to_string()),
+            ephemeral: false,
+            exclude_turns: true,
+        };
+
+        let Some(resp) = conn
+            .thread_fork(&params, &spec.raw_log_path)
+            .await
+            .map_err(BraidError::from)?
+        else {
+            debug!(
+                source_thread_id = %source_thread_id,
+                "Codex CLI does not support thread/fork; falling back to summary fork"
+            );
+            return Ok(None);
+        };
+
+        let forked_id = resp.thread.id.trim().to_string();
+        if forked_id.is_empty() || forked_id == source_thread_id {
+            warn!(
+                source_thread_id = %source_thread_id,
+                forked_id = %forked_id,
+                "Codex thread/fork returned an empty or identical thread.id; falling back"
+            );
+            return Ok(None);
+        }
+
+        // Unsubscribe immediately so the newly forked persistent thread does not stay live
+        // until the user actually resumes the forked task.
+        let _ = conn.thread_unsubscribe(&forked_id).await;
+        Ok(Some(forked_id))
     }
 
     async fn start(&self, spec: SessionSpec, sink: EventSink) -> Result<Box<dyn ProviderSession>> {

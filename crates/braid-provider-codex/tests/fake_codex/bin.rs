@@ -28,6 +28,7 @@ struct ServerState {
     next_turn_num: AtomicI64,
     next_server_req_id: AtomicI64,
     threads: Mutex<HashMap<String, ThreadRecord>>,
+    persisted_forks: Mutex<HashMap<String, String>>,
     pending_server_reqs: Mutex<HashMap<i64, oneshot::Sender<Value>>>,
     cancel_tokens: Mutex<HashMap<String, oneshot::Sender<()>>>,
     out_tx: mpsc::UnboundedSender<Value>,
@@ -85,6 +86,7 @@ pub async fn main() {
         // Start at 0 just like real codex app-server!
         next_server_req_id: AtomicI64::new(0),
         threads: Mutex::new(HashMap::new()),
+        persisted_forks: Mutex::new(HashMap::new()),
         pending_server_reqs: Mutex::new(HashMap::new()),
         cancel_tokens: Mutex::new(HashMap::new()),
         out_tx,
@@ -363,6 +365,119 @@ pub async fn main() {
                     state.send(json!({ "id": id, "error": {
                         "code": -32602, "message": "Expected second native turn of a loaded thread"
                     }}));
+                }
+            }
+            "thread/fork" => {
+                let mode = std::env::var("FAKE_CODEX_DISABLE_THREAD_FORK").unwrap_or_default();
+                if mode == "1" {
+                    if let Some(req_id) = id {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": {
+                                "code": -32601,
+                                "message": "Method not found: thread/fork"
+                            }
+                        }));
+                    }
+                    continue;
+                }
+                if mode == "unsupported" {
+                    if let Some(req_id) = id {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": {
+                                "code": -32600,
+                                "message": "thread/fork is unsupported on this CLI build"
+                            }
+                        }));
+                    }
+                    continue;
+                }
+                let source_tid = params
+                    .get("threadId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if source_tid.is_empty() {
+                    if let Some(req_id) = id {
+                        state.send(json!({
+                            "id": req_id,
+                            "error": { "code": -32602, "message": "missing threadId" }
+                        }));
+                    }
+                    continue;
+                }
+                let n = state.next_thread_num.fetch_add(1, Ordering::Relaxed);
+                let forked_tid = format!("thr-fork-{}-{n}", std::process::id());
+                let source_rec = state.threads.lock().get(&source_tid).cloned();
+                let cwd = params
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| source_rec.as_ref().map(|r| r.cwd.clone()))
+                    .unwrap_or_else(|| ".".to_string());
+                let model = params
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| source_rec.as_ref().map(|r| r.model.clone()))
+                    .unwrap_or_else(|| "codex/gpt-6-luna".to_string());
+                let approval_policy = params
+                    .get("approvalPolicy")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .or_else(|| source_rec.as_ref().map(|r| r.approval_policy.clone()))
+                    .unwrap_or_else(|| "untrusted".to_string());
+                let effort = source_rec
+                    .as_ref()
+                    .map(|r| r.effort.clone())
+                    .unwrap_or_else(|| "low".to_string());
+                state.threads.lock().insert(
+                    forked_tid.clone(),
+                    ThreadRecord {
+                        cwd: cwd.clone(),
+                        model: model.clone(),
+                        mode: source_rec
+                            .as_ref()
+                            .map(|r| r.mode.clone())
+                            .unwrap_or_else(|| "default".into()),
+                        approval_policy: approval_policy.clone(),
+                        effort: effort.clone(),
+                        goal: source_rec.as_ref().and_then(|r| r.goal.clone()),
+                        turn_count: source_rec.as_ref().map(|r| r.turn_count).unwrap_or(0),
+                        cumulative_input: source_rec
+                            .as_ref()
+                            .map(|r| r.cumulative_input)
+                            .unwrap_or(0),
+                        cumulative_output: source_rec
+                            .as_ref()
+                            .map(|r| r.cumulative_output)
+                            .unwrap_or(0),
+                    },
+                );
+                state
+                    .persisted_forks
+                    .lock()
+                    .insert(forked_tid.clone(), source_tid.clone());
+                if let Some(req_id) = id {
+                    state.send(json!({
+                        "id": req_id,
+                        "result": {
+                            "thread": {
+                                "id": forked_tid,
+                                "forkedFromId": source_tid,
+                                "cwd": cwd,
+                                "model": model,
+                                "reasoningEffort": effort,
+                            },
+                            "model": model,
+                            "modelProvider": "openai",
+                            "reasoningEffort": effort,
+                            "approvalPolicy": approval_policy,
+                            "cwd": cwd,
+                        }
+                    }));
                 }
             }
             "thread/resume" => {
@@ -1116,8 +1231,14 @@ async fn run_turn(
         .as_deref()
         .map(|g| format!(" goal={g}"))
         .unwrap_or_default();
+    let fork_suffix = state
+        .persisted_forks
+        .lock()
+        .get(&tid)
+        .map(|parent| format!(" forked_from={parent}"))
+        .unwrap_or_default();
     let body = format!(
-        "reply tid={tid} pid={pid} model={} mode={} effort={} policy={}{goal_suffix} prompt={prompt}",
+        "reply tid={tid} pid={pid} model={} mode={} effort={} policy={}{goal_suffix}{fork_suffix} prompt={prompt}",
         rec.model, rec.mode, rec.effort, rec.approval_policy
     );
     state.send(json!({

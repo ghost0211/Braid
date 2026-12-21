@@ -14,6 +14,7 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reportError } from "../../app/actions";
@@ -28,20 +29,28 @@ import {
 } from "../../components/ui";
 import { t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
+import { useProvidersStore } from "../../stores/providers";
 import { useSettingsStore } from "../../stores/settings";
+import { useSshHostsStore } from "../../stores/ssh-hosts";
 import { useTranscriptItems, useTurns } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import {
   isScratchWorkspace,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { useProviderConfigsStore } from "../settings/provider-meta";
 import { GitHubPrPanel } from "./GitHubPrPanel";
+import {
+  getReadyReviewProviders,
+  IndependentReviewDialog,
+} from "./IndependentReviewDialog";
 import {
   FileCommentsList,
   InlineCommentBar,
   useInlineComments,
 } from "./InlineCommentBar";
 import { ProjectScriptsBar } from "./ProjectScriptsBar";
+import { ReviewFeedbackBar } from "./ReviewFeedbackBar";
 import { useNonGitTask } from "./useNonGitTask";
 import "./changes.css";
 import { RevertConfirmDialog } from "./review/RevertConfirmDialog";
@@ -198,6 +207,22 @@ function TaskChangesPanel({ task }: { task: Task }) {
   const [gitRevision, setGitRevision] = useState(0);
   const [revertTarget, setRevertTarget] = useState<FileDiffSummary | null>(
     null,
+  );
+  const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
+  const providers = useProvidersStore((s) => s.providers);
+  const providerConfigs = useProviderConfigsStore((s) => s.configs);
+  const sshHosts = useSshHostsStore((s) => s.hosts);
+  const isScratch = isScratchWorkspace(task.workspaceId);
+  const readyReviewProviders = useMemo(
+    () =>
+      getReadyReviewProviders(
+        task,
+        workspace,
+        providers,
+        providerConfigs,
+        sshHosts,
+      ),
+    [task, workspace, providers, providerConfigs, sshHosts],
   );
   const inlineComments = useInlineComments(task.id, selectedPath);
   const { commentCounts, fileComments } = inlineComments;
@@ -437,16 +462,31 @@ function TaskChangesPanel({ task }: { task: Task }) {
     fileDiff.newText === null &&
     fileDiff.unified.trim().length === 0;
 
+  const independentReviewBlockedReason = useMemo(() => {
+    if (readyReviewProviders.length === 0) {
+      return tr("changes.independentReview.noReviewerTooltip");
+    }
+    if (isNonGit && summaries.length === 0 && task.diffStats.files === 0) {
+      return tr("changes.independentReview.noChangesTooltip");
+    }
+    return null;
+  }, [
+    readyReviewProviders.length,
+    isNonGit,
+    summaries.length,
+    task.diffStats.files,
+    tr,
+  ]);
+
   return (
     <section className="changes-panel" aria-label={tr("changes.panelAria")}>
-      {workspace &&
-        !workspace.sshHostId &&
-        !isScratchWorkspace(task.workspaceId) && (
-          <div className="changes-project" key={task.cwd}>
-            <ProjectScriptsBar task={task} />
-            {!isNonGit && <GitHubPrPanel key={gitRevision} task={task} />}
-          </div>
-        )}
+      <ReviewFeedbackBar task={task} />
+      {workspace && !workspace.sshHostId && !isScratch && (
+        <div className="changes-project" key={task.cwd}>
+          <ProjectScriptsBar task={task} />
+          {!isNonGit && <GitHubPrPanel key={gitRevision} task={task} />}
+        </div>
+      )}
       <div className="changes-toolbar">
         <Select
           label={tr("changes.scopeAria")}
@@ -459,6 +499,20 @@ function TaskChangesPanel({ task }: { task: Task }) {
           <span className="diff-add">+{totals.additions}</span>
           <span className="diff-del">−{totals.deletions}</span>
         </span>
+        {!isScratch && !task.archived && (
+          <Button
+            className="changes-independent-review-btn"
+            disabled={independentReviewBlockedReason !== null}
+            title={
+              independentReviewBlockedReason ??
+              tr("changes.independentReview.triggerTooltip")
+            }
+            onClick={() => setReviewDialogOpen(true)}
+          >
+            <ShieldCheck size={12} aria-hidden="true" />
+            {tr("changes.independentReview.trigger")}
+          </Button>
+        )}
         <Button
           className="changes-review-btn"
           onClick={() => {
@@ -741,6 +795,14 @@ function TaskChangesPanel({ task }: { task: Task }) {
         onClose={() => setRevertTarget(null)}
         onReverted={handleReverted}
       />
+      {reviewDialogOpen && (
+        <IndependentReviewDialog
+          task={task}
+          workspace={workspace}
+          isNonGit={isNonGit}
+          onClose={() => setReviewDialogOpen(false)}
+        />
+      )}
     </section>
   );
 }

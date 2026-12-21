@@ -1270,3 +1270,193 @@ async fn request_user_input_blocking_roundtrip_answers_and_dismiss() {
     session.shutdown().await.unwrap();
     provider.shutdown_pool().await;
 }
+
+#[tokio::test]
+async fn thread_fork_returns_new_thread_id_and_continues_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = CodexProvider::with_config(
+        CodexConfig::new().with_executable(fake_codex_exe()),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-fork")),
+            ..Default::default()
+        },
+    );
+
+    let (tx_orig, mut rx_orig) = mpsc::unbounded_channel();
+    let orig_session = provider
+        .start(
+            make_spec(
+                "fork-source",
+                dir.path(),
+                ApprovalPolicy::Ask,
+                dir.path().join("fork-source.jsonl"),
+            ),
+            EventSink::new("fork-source".into(), tx_orig),
+        )
+        .await
+        .unwrap();
+    let orig_tid = orig_session.provider_session_id().to_string();
+
+    orig_session
+        .prompt(
+            "t-orig-1".into(),
+            vec![ContentBlock::Text {
+                text: "initial-question".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let orig_evs = collect_until_turn_completed(&mut rx_orig, Duration::from_secs(5)).await;
+    assert!(orig_evs.iter().any(|e| matches!(
+        e,
+        TaskEvent::TurnCompleted {
+            stop_reason: StopReason::EndTurn,
+            ..
+        }
+    )));
+
+    // Native `thread/fork` returns a distinct persisted thread ID.
+    let fork_spec = make_spec(
+        "fork-child",
+        dir.path(),
+        ApprovalPolicy::Ask,
+        dir.path().join("fork-child.jsonl"),
+    );
+    let forked_tid = provider
+        .fork_session(&fork_spec, &orig_tid)
+        .await
+        .expect("fork_session should succeed")
+        .expect("fake_codex should return a native forked threadId");
+    assert_ne!(forked_tid, orig_tid);
+    assert!(forked_tid.starts_with("thr-fork-"));
+
+    // Resume the forked thread and continue the conversation on it.
+    let (tx_fork, mut rx_fork) = mpsc::unbounded_channel();
+    let forked_session = provider
+        .resume(
+            make_spec(
+                "fork-child",
+                dir.path(),
+                ApprovalPolicy::Ask,
+                dir.path().join("fork-child-resume.jsonl"),
+            ),
+            &forked_tid,
+            EventSink::new("fork-child".into(), tx_fork),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forked_session.provider_session_id(), forked_tid);
+
+    forked_session
+        .prompt(
+            "t-fork-1".into(),
+            vec![ContentBlock::Text {
+                text: "continue-on-fork".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let fork_evs = collect_until_turn_completed(&mut rx_fork, Duration::from_secs(5)).await;
+    let fork_reply: String = fork_evs
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        fork_reply.contains(&format!("tid={forked_tid}"))
+            && fork_reply.contains(&format!("forked_from={orig_tid}"))
+            && fork_reply.contains("prompt=continue-on-fork"),
+        "unexpected fork reply: {fork_reply}"
+    );
+
+    // Original thread remains unaffected and continues on its original threadId.
+    orig_session
+        .prompt(
+            "t-orig-2".into(),
+            vec![ContentBlock::Text {
+                text: "continue-on-source".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let orig_evs_2 = collect_until_turn_completed(&mut rx_orig, Duration::from_secs(5)).await;
+    let orig_reply_2: String = orig_evs_2
+        .iter()
+        .filter_map(|e| match e {
+            TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        orig_reply_2.contains(&format!("tid={orig_tid}"))
+            && !orig_reply_2.contains("forked_from=")
+            && orig_reply_2.contains("prompt=continue-on-source"),
+        "unexpected source reply: {orig_reply_2}"
+    );
+
+    forked_session.shutdown().await.unwrap();
+    orig_session.shutdown().await.unwrap();
+    provider.shutdown_pool().await;
+}
+
+#[tokio::test]
+async fn thread_fork_degrades_to_none_on_legacy_method_not_found_or_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Legacy CLI returning JSON-RPC `-32601 Method not found` -> graceful `Ok(None)`.
+    let legacy_provider = CodexProvider::with_config(
+        CodexConfig::new()
+            .with_executable(fake_codex_exe())
+            .with_env(vec![("FAKE_CODEX_DISABLE_THREAD_FORK".into(), "1".into())]),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-legacy-32601")),
+            ..Default::default()
+        },
+    );
+    let legacy_spec = make_spec(
+        "fork-legacy",
+        dir.path(),
+        ApprovalPolicy::Ask,
+        dir.path().join("fork-legacy.jsonl"),
+    );
+    let res = legacy_provider
+        .fork_session(&legacy_spec, "thr-legacy-src")
+        .await
+        .expect("-32601 must degrade gracefully rather than error");
+    assert_eq!(res, None);
+    legacy_provider.shutdown_pool().await;
+
+    // 2. CLI returning method-unavailable / unsupported RPC error -> graceful `Ok(None)`.
+    let unsupported_provider = CodexProvider::with_config(
+        CodexConfig::new()
+            .with_executable(fake_codex_exe())
+            .with_env(vec![(
+                "FAKE_CODEX_DISABLE_THREAD_FORK".into(),
+                "unsupported".into(),
+            )]),
+        CodexPoolConfig {
+            process_mode: ProcessMode::Shared,
+            idle_timeout: Duration::from_secs(30),
+            process_log_dir: Some(dir.path().join("proc-legacy-unsupported")),
+            ..Default::default()
+        },
+    );
+    let unsupported_spec = make_spec(
+        "fork-unsupported",
+        dir.path(),
+        ApprovalPolicy::Ask,
+        dir.path().join("fork-unsupported.jsonl"),
+    );
+    let res2 = unsupported_provider
+        .fork_session(&unsupported_spec, "thr-unsupported-src")
+        .await
+        .expect("unsupported method error must degrade gracefully rather than error");
+    assert_eq!(res2, None);
+    unsupported_provider.shutdown_pool().await;
+}

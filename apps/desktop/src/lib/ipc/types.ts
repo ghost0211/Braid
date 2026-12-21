@@ -48,6 +48,7 @@ import type {
   SlashCommand,
   SshHostConfig,
   SshTestResult,
+  StartIndependentReviewInput,
   Task,
   TaskEventEnvelope,
   TaskFilter,
@@ -339,4 +340,5 @@ export interface BraidApi {
   voiceConfigSet(config: VoiceConfig): Promise<VoiceConfig>;
   voiceProbe(config?: VoiceConfig | null): Promise<VoiceProbeResult>;
   voiceTranscribe(input: VoiceTranscribeInput): Promise<VoiceTranscribeResult>;
+  taskStartIndependentReview(input: StartIndependentReviewInput): Promise<Task>;
 }

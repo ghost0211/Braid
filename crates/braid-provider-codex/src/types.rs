@@ -263,11 +263,49 @@ pub struct ThreadSetupResponse {
     pub cwd: String,
 }
 
-/// Minimal thread metadata returned inside `thread/start` / `thread/resume`.
+/// Request parameters for `thread/fork`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadForkParams {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvals_reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(default)]
+    pub exclude_turns: bool,
+}
+
+/// Result of `thread/fork`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadForkResponse {
+    pub thread: ThreadInfo,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub model_provider: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub cwd: String,
+}
+
+/// Minimal thread metadata returned inside `thread/start`, `thread/resume`, and `thread/fork`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadInfo {
     pub id: String,
+    #[serde(default)]
+    pub forked_from_id: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -868,5 +906,43 @@ mod tests {
                 move_path: Some("src/new.js".into())
             }
         );
+    }
+
+    #[test]
+    fn thread_fork_params_and_response_roundtrip() {
+        let params = ThreadForkParams {
+            thread_id: "thr-origin".into(),
+            cwd: Some("/tmp/repo".into()),
+            model: Some("codex/gpt-6-luna".into()),
+            approval_policy: Some("untrusted".into()),
+            approvals_reviewer: Some("user".into()),
+            sandbox: Some("workspace-write".into()),
+            ephemeral: false,
+            exclude_turns: true,
+        };
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["threadId"], "thr-origin");
+        assert_eq!(wire["cwd"], "/tmp/repo");
+        assert_eq!(wire["approvalPolicy"], "untrusted");
+        assert_eq!(wire["approvalsReviewer"], "user");
+        assert_eq!(wire["excludeTurns"], true);
+        assert_eq!(wire["ephemeral"], false);
+
+        let resp: ThreadForkResponse = serde_json::from_value(json!({
+            "thread": {
+                "id": "thr-forked",
+                "forkedFromId": "thr-origin",
+                "cwd": "/tmp/repo",
+                "model": "codex/gpt-6-luna"
+            },
+            "model": "codex/gpt-6-luna",
+            "modelProvider": "openai",
+            "reasoningEffort": "medium",
+            "cwd": "/tmp/repo"
+        }))
+        .unwrap();
+        assert_eq!(resp.thread.id, "thr-forked");
+        assert_eq!(resp.thread.forked_from_id.as_deref(), Some("thr-origin"));
+        assert_eq!(resp.reasoning_effort.as_deref(), Some("medium"));
     }
 }
