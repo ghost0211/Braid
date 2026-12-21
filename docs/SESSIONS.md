@@ -41,6 +41,7 @@
 | v0.5.0-W2 | 3（并行） | WP-102、WP-103、WP-104 | 已全部合入 `main` 并通过全量 `pnpm check`（58 文件 450 前端用例 + 575 Rust 用例；契约 `v1.30` / `v1.31`） |
 | v0.6.0-W1 | 4（并行） | WP-105、WP-106、WP-107、WP-108 | 已全部合入本地 `main` 并通过全量 `pnpm check`（61 文件 511 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.34` / `v1.35`） |
 | v0.6.0-W2 | 4（并行） | WP-109、WP-110、WP-111、WP-112 | 已全部合入本地 `main` 并通过全量 `pnpm check`（65 文件 544 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.36` / `v1.37`） |
+| v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 进行中（Ubuntu 独立 worktree：`Braid-wp113` ~ `Braid-wp116`，四路业务源码零交集；契约预留 `v1.38` / `v1.39` / `v1.40`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -147,6 +148,10 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-110 | `/home/chentao/projects/Braid-wp110` | `wp/110-codex-fork-review` |
 | WP-111 | `/home/chentao/projects/Braid-wp111` | `wp/111-agy-plan-review` |
 | WP-112 | `/home/chentao/projects/Braid-wp112` | `wp/112-pi-opencode-picker` |
+| WP-113 | `/home/chentao/projects/Braid-wp113` | `wp/113-portable-handoff` |
+| WP-114 | `/home/chentao/projects/Braid-wp114` | `wp/114-native-cli-resume` |
+| WP-115 | `/home/chentao/projects/Braid-wp115` | `wp/115-action-inbox` |
+| WP-116 | `/home/chentao/projects/Braid-wp116` | `wp/116-skills-mcp-panel` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2571,4 +2576,94 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - ModelEffortPicker 必须保持原有 props 与滑条行为 100% 向后兼容，保证既有 composer.test.tsx 全部零回归；model-picker.css 严格使用 styles/tokens.css 变量，双语与无障碍门禁全绿。
 - 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
 - 完成后补全 Pi/OpenCode 离线测试、model-prefs.test.ts 与 ModelEffortPicker.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-112.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+---
+
+## v0.6.0-W3 跨 Agent 协作体验、原生 CLI 接续、待办中心与能力可视化（WP-113 / WP-114 / WP-115 / WP-116）
+
+> 已基于最新 `main`（含 `v1.37` 与 WP-105~112）创建四个专用 Ubuntu git worktree，四包在业务源码文件 100% 零交集（WP-115 零契约变更；WP-113 预留 `v1.38` 仅扩展 `HandoffPreview`；WP-114 预留 `v1.39` 新增独立 `cli_resume.rs`；WP-116 预留 `v1.40` 新增独立 `capabilities.rs`），可同时四路并行开发。
+
+### WP-113 跨 Agent 上下文交接增强（工作区 `/home/chentao/projects/Braid-wp113`）
+
+```text
+你负责 Braid 项目的工作包 WP-113（跨 Agent 上下文交接增强：1. 契约兼容追加 v1.38 在 HandoffPreview 末尾追加结构化 sections 字段，提取原始目标、用户中途纠偏与 TurnSteered 约束、最近 5 轮问答、计划进度、Diff、最近测试结果、未决问题与工具清单；2. 新增 stores/pinned-context.ts 并在会话消息操作栏提供「固定为交接上下文」按钮；3. 升级 HandoffDialog 支持模块勾选、实时重拼与 Token 预算估算，以及复制/保存为 Markdown 开发说明）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp113），分支 wp/113-portable-handoff，已基于最新 main（v1.37）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-113-portable-handoff.md。
+2. 查看关键源码：
+   - Rust：crates/braid-protocol/src/ipc.rs（HandoffPreview）、crates/braid-core/src/handoff.rs、crates/braid-core/tests/handoff_integration.rs
+   - 前端：apps/desktop/src/features/handoff/{HandoffDialog.tsx, handoff.css, handoff.test.tsx}、apps/desktop/src/features/conversation/ConversationView.tsx、apps/desktop/src/lib/ipc/mock.ts
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：不新增 IPC 命令、不改 HandoffTaskInput、不触碰 events.rs/review.rs/cli_resume.rs/capabilities.rs、不改 ConversationHeader.tsx 与其他 feature 目录、不改 docs/STATUS.md 与依赖文件。
+- ConversationView.tsx 仅在消息操作栏追加「固定为交接上下文」图标按钮，严禁改动滚动跟随状态机、Ctrl+F 搜索与 PlanArtifactBanner。
+- 保持 HandoffPreview.summary 100% 向后兼容，协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.38；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-113.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-114 一键切换回原生 CLI 接续与安全互斥保护（工作区 `/home/chentao/projects/Braid-wp114`）
+
+```text
+你负责 Braid 项目的工作包 WP-114（1. 契约兼容追加 v1.39 新增独立协议模块 cli_resume.rs 与 task_cli_resume_info / task_detach_for_cli / task_open_in_external_terminal 命令，为 Codex/Claude/OpenCode/Pi/Kimi/agy 及 SSH 远端生成安全转义的原生恢复命令，并在接续前执行互斥保护释放 Braid 活跃会话句柄防止并发写坏历史；2. 扩展右面板内置终端 store 支持一键开终端跑原生 CLI；3. 在侧栏任务右键菜单与会话顶栏提供「在内置终端继续」「在系统终端继续」「复制原生恢复命令」「复制会话 ID」及「完成后同步回 Braid」快捷入口）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp114），分支 wp/114-native-cli-resume，已基于最新 main（v1.37）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-114-native-cli-resume.md。
+2. 查看关键源码：
+   - Rust：crates/braid-core/src/{session.rs（只读查看活跃会话 map 如何安全断开）, core.rs, ssh.rs}、apps/desktop/src-tauri/src/commands/{terminal.rs, mod.rs}
+   - 前端：apps/desktop/src/features/terminal/{store.ts, TerminalPanel.tsx, terminal.test.tsx}、apps/desktop/src/features/sidebar/{TaskRow.tsx, TaskRow.test.tsx}、apps/desktop/src/features/conversation/{ConversationHeader.tsx, ConversationHeader.test.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/cli_resume.rs，Rust 逻辑放独立 crates/braid-core/src/cli_resume.rs 与 commands/cli_resume.rs；严禁触碰 ipc.rs/events.rs/state.rs/ConversationView.tsx/docs/STATUS.md 及无关 feature。
+- 互斥安全红线：运行中或待审批的任务必须拒绝接续并返 CONFLICT 提示先停止；空闲任务在打开原生 CLI 前必须释放 Braid 侧活跃句柄；所有命令路径与 sessionId 必须安全转义严禁 shell 注入（覆盖中文与空格路径）。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.39；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整离线测试（不真实弹起系统 GUI 终端），运行完整 pnpm check 全绿，编写 docs/handoff/WP-114.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-115 全局待办与通知中心升级（工作区 `/home/chentao/projects/Braid-wp115`）
+
+```text
+你负责 Braid 项目的工作包 WP-115（纯前端：将全局审批收件箱升级为统一「需要我处理」待办与通知中心，按优先级聚合审批、阻塞问卷、任务失败、长时无进展停滞与完成未读 5 类状态，展示最近工具摘要与等待时长，新增 stores/attention-prefs.ts 支持稍后提醒 Snooze、单任务/工作区静音与已读未读管理，并新增快捷键/命令一键跳转到下一个待处理任务）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp115），分支 wp/115-action-inbox，已基于最新 main（v1.37），零契约变更、零 Rust 改动、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-115-action-inbox.md。
+2. 查看关键源码：
+   - apps/desktop/src/features/approvals/{ApprovalInbox.tsx, ApprovalBadge.tsx, ApprovalCard.tsx, pending-count.ts, shortcuts.ts, approvals.css, approvals.test.tsx}
+   - apps/desktop/src/app/commands.ts、apps/desktop/src/styles/tokens.css
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：只修改/新增 apps/desktop/src/stores/attention-prefs{.ts,.test.ts}、apps/desktop/src/features/approvals/**、apps/desktop/src/app/commands.ts（仅追加 1 条跳转命令）、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 approvals.inbox.* 与 attention.* 分区）与 docs/handoff/WP-115.md。
+- 严禁修改任何 Rust/协议/IPC/其他 store 或 feature 目录及 docs/STATUS.md。
+- 停滞检测仅按本地时间差计算，严禁任何后台网络轮询；保持既有审批/问卷快捷键与角标阻塞语义向后兼容；CSS 严守 styles/tokens.css 变量，双语与无障碍门禁（i18n.test.ts、tokens.test.ts、a11y.test.tsx）全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 attention-prefs.test.ts、inbox-items.test.ts 与 approvals.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-115.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-116 Agent 能力可视化：Skills、MCP Servers 与 `/` 命令分组（工作区 `/home/chentao/projects/Braid-wp116`）
+
+```text
+你负责 Braid 项目的工作包 WP-116（1. 契约兼容追加 v1.40 新增独立协议模块 capabilities.rs 与 provider_inventory 命令，为 Codex 接入 skills/list + 官方 v2 mcpServerStatus/list，为 Claude Code 从 system:init 解析缓存 mcp_servers 与命令，其余 Agent 基于 list_commands 诚实归类兜底；2. 在右侧 InfoPanel 新增可折叠「Agent 能力」区块展示 Skills/MCP Servers/Slash Commands 与常用技能收藏及一键插入；3. 升级 `/` 命令补全按「已收藏 / 技能 / 项目扩展 / 内置」分组并展示参数 hint）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp116），分支 wp/116-skills-mcp-panel，已基于最新 main（v1.37）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-116-skills-mcp-panel.md。
+2. 查看关键源码：
+   - Rust：crates/braid-provider-codex/src/{pool.rs, types.rs, lib.rs}（重点看已有 skills/list 与 schema 中 mcpServerStatus/list）、crates/braid-provider-claude/src/{types.rs, mapper.rs, lib.rs}、crates/braid-core/src/{provider.rs, core.rs}
+   - 前端：apps/desktop/src/features/changes/InfoPanel.tsx、apps/desktop/src/features/composer/{suggestions.ts, PromptEditor.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/capabilities.rs，Rust 聚合放独立 crates/braid-core/src/inventory.rs 与 commands/inventory.rs；严禁修改 ipc.rs/events.rs/session.rs/handoff.rs/state.rs/ChangesPanel.tsx/docs/STATUS.md 及依赖文件。
+- 安全红线：严禁读取任何外部凭据、MCP token 或环境变量密钥；不虚构未支持 Agent 的 MCP 状态；PromptEditor.tsx 仅做斜杠补全弹窗分组标题与收藏微标展示，严禁影响既有发送/steering/队列/composer.test.tsx。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.40；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Codex/Claude 离线协议测试、agent-inventory.test.tsx 与 suggestions.test.ts，运行完整 pnpm check 全绿，编写 docs/handoff/WP-116.md，向我汇报分支名、验收摘要与遗留问题。
 ```
