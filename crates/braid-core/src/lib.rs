@@ -42,5 +42,6 @@ pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
 
 pub mod ssh;
+pub mod telemetry;
 pub mod usage_analytics;
 pub mod voice;

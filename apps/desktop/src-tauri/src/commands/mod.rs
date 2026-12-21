@@ -19,6 +19,7 @@ mod search;
 mod settings;
 mod ssh;
 mod task;
+mod telemetry;
 mod terminal;
 mod usage;
 mod voice;
@@ -155,5 +156,6 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         cli_resume::task_detach_for_cli,
         cli_resume::task_open_in_external_terminal,
         inventory::provider_inventory,
+        telemetry::agent_quality_report,
     ])
 }

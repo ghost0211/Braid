@@ -1795,6 +1795,14 @@ impl BraidCore {
     ) -> Result<Option<braid_protocol::UsageCycleObservedQuota>> {
         crate::usage_analytics::find_observed_cycle_quota(&self.store, query).await
     }
+
+    /// Computes a read-only local Agent quality report without triggering background polling.
+    pub async fn agent_quality_report(
+        &self,
+        query: braid_protocol::AgentQualityQuery,
+    ) -> Result<braid_protocol::AgentQualityReport> {
+        crate::telemetry::generate_agent_quality_report(&self.store, &self.registry, query).await
+    }
 }
 
 #[cfg(test)]

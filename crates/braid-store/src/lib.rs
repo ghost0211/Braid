@@ -26,8 +26,9 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub use analytics::{
-    Analytics, ExternalOpenCodeRecord, StoredTurnUsage, StoredUsageSnapshot, default_user_home_dir,
-    read_opencode_db_readonly,
+    Analytics, ExternalOpenCodeRecord, StoredQualityCheckCall, StoredQualityComparison,
+    StoredQualitySnapshot, StoredQualityTask, StoredQualityTurn, StoredTurnUsage,
+    StoredUsageSnapshot, default_user_home_dir, read_opencode_db_readonly,
 };
 pub use comparisons::Comparisons;
 pub use custom_acp::CustomAcpProviders;
