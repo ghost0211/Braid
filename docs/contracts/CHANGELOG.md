@@ -463,3 +463,17 @@
 - **新增 IPC Command**：
   - `provider_inventory(providerId: ProviderId, workspaceId?: WorkspaceId | null) -> ProviderInventory`（TS：`providerInventory`）
 - **影响的工作包**：WP-116、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `inventory.rs`、`Provider::inventory` 默认方法与 `core.rs` 薄代理）、`braid-provider-codex`（接入 `mcpServerStatus/list` + `skills/list`）、`braid-provider-claude`（解析缓存 `system:init` 的 `mcp_servers` 与命令）、Tauri 桌面宿主（`commands/inventory.rs`）与前端 `lib/ipc`、`features/{changes,composer}` 及 `i18n`。均为向后兼容追加。
+
+## v1.41 · 2026-12-21 · WP-117 多 Agent 对比自动验收、盲评与失败返工（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/compare_verify.rs`（不触碰 `ipc.rs` 与 `events.rs`），为多 Agent 对比工作区的只读指标聚合、受控 `braid.json` `scripts.check` 统一验收与持久化缓存提供 DTO 与桌面 IPC 命令；零 SQLite 表结构迁移、零新增第三方依赖，与既有契约完全向后兼容。
+
+- **动机**：在多 Agent 对比中直接汇总各候选耗时、改动文件/增删行、Token 消耗与项目 `braid.json` `scripts.check` 的编译/单测/Lint 验收结果，支撑可排序验收对比矩阵、盲评模式与失败候选一键返工，同时严守单命令文法校验、无配置/SSH/运行中候选诚实降级与人工最终采纳权。
+- **新增 DTO（`crates/braid-protocol/src/compare_verify.rs` → `@braid/protocol-ts`）**：
+  - `CompareCandidateCheckStatus`（`"notRun" | "running" | "passed" | "failed" | "skipped" | "unsupported"`）
+  - `CompareCandidateMetrics { taskId, provider, model?, label, position, taskStatus, durationMs?, filesChanged, additions, deletions, totalTokens, checkStatus, checkExitCode?, checkDurationMs?, checkCommand?, checkSummary?, checkLogTail?, testsPassed?, testsTotal?, lintWarnings?, skipReason? }`
+  - `CompareVerificationReport { comparisonId, workspaceId, checkCommand?, generatedAt, candidates }`
+- **新增 IPC Commands**：
+  - `compare_verification_summary(comparisonId: ComparisonId) -> CompareVerificationReport`（TS：`compareVerificationSummary`，纯只读汇总，不执行任何外部脚本）
+  - `compare_run_verification(comparisonId: ComparisonId, candidateTaskIds?: TaskId[] | null) -> CompareVerificationReport`（TS：`compareRunVerification`，用户显式触发后复用 `project_config` 校验并执行 `braid.json` `scripts.check`，解析测试/Lint 摘要并持久化结果）
+- **影响的工作包**：WP-117、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `compare_verify.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/compare_verify.rs`）与前端 `lib/ipc`（`types.ts`、`tauri.ts`、`mock.ts`）、`features/compare` 及 `i18n`。均为向后兼容追加。

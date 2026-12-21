@@ -4,6 +4,7 @@ pub(crate) mod app;
 mod approval;
 mod cli_resume;
 mod compare;
+mod compare_verify;
 mod diagnostics;
 mod diff;
 mod file;
@@ -155,5 +156,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         cli_resume::task_detach_for_cli,
         cli_resume::task_open_in_external_terminal,
         inventory::provider_inventory,
+        compare_verify::compare_verification_summary,
+        compare_verify::compare_run_verification,
     ])
 }

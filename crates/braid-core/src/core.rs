@@ -8,16 +8,16 @@ use std::time::Duration;
 use crate::workspace_backend::{WorkspaceBackend, ssh_for_host};
 use braid_git::Git;
 use braid_protocol::{
-    AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, Comparison, ContentBlock,
-    CreateComparisonInput, CreateScheduleInput, CreateTaskInput, DiscardComparisonInput,
-    EditAndResendInput, Effort, ExternalSessionInfo, FileDiff, FileDiffSummary, FileOpenTarget,
-    FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
-    ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
-    ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus, ProviderUpdateInfo,
-    ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings,
-    SlashCommand, StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope,
-    TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace,
-    WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    AdoptComparisonInput, AdoptComparisonResult, AttachmentImageData, CompareVerificationReport,
+    Comparison, ContentBlock, CreateComparisonInput, CreateScheduleInput, CreateTaskInput,
+    DiscardComparisonInput, EditAndResendInput, Effort, ExternalSessionInfo, FileDiff,
+    FileDiffSummary, FileOpenTarget, FileReadResult, GitBranchList, GitStatus, HandoffPreview,
+    HandoffTaskInput, ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval,
+    PendingQuestion, ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus,
+    ProviderUpdateInfo, ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask,
+    ScheduledTaskRun, Settings, SlashCommand, StartIndependentReviewInput, Task, TaskCliResumeInfo,
+    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
+    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -1727,6 +1727,42 @@ impl BraidCore {
         delete_tasks: Option<bool>,
     ) -> Result<()> {
         self.comparisons.delete(comparison_id, delete_tasks).await
+    }
+
+    /// Aggregates read-only metrics and cached verification results for a comparison without
+    /// executing any external scripts.
+    pub async fn compare_verification_summary(
+        &self,
+        comparison_id: &str,
+    ) -> Result<CompareVerificationReport> {
+        crate::compare_verify::compare_verification_summary(
+            crate::compare_verify::CompareVerifyContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                event_bus: &self.event_bus,
+            },
+            comparison_id,
+        )
+        .await
+    }
+
+    /// Runs the project's validated `braid.json` `scripts.check` against selected or all
+    /// eligible comparison candidates and persists the refreshed verification report.
+    pub async fn compare_run_verification(
+        &self,
+        comparison_id: &str,
+        candidate_task_ids: Option<Vec<TaskId>>,
+    ) -> Result<CompareVerificationReport> {
+        crate::compare_verify::compare_run_verification(
+            crate::compare_verify::CompareVerifyContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                event_bus: &self.event_bus,
+            },
+            comparison_id,
+            candidate_task_ids,
+        )
+        .await
     }
 
     // -------------------------------------------------------------------------

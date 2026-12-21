@@ -2,6 +2,7 @@ import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
   AttachmentImageData,
+  CompareVerificationReport,
   Comparison,
   ComparisonId,
   ContentBlock,
@@ -281,6 +282,13 @@ export interface BraidApi {
     comparisonId: ComparisonId,
     deleteTasks?: boolean | null,
   ): Promise<void>;
+  compareVerificationSummary(
+    comparisonId: ComparisonId,
+  ): Promise<CompareVerificationReport>;
+  compareRunVerification(
+    comparisonId: ComparisonId,
+    candidateTaskIds?: TaskId[] | null,
+  ): Promise<CompareVerificationReport>;
 
   onTaskEvent(callback: (payload: TaskEventEnvelope) => void): Unsubscribe;
   onTaskUpdated(callback: (payload: Task) => void): Unsubscribe;
