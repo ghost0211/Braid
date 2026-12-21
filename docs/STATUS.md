@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent** 以及 **`v0.6.0-W1` 第一轮精细化打磨（WP-105 ~ WP-108，契约 `v1.35`）** 合入并通过全量 `pnpm check`（61 前端测试文件 511 用例 + Rust 全 workspace 与 CI 空环境回归）。目前正在 Ubuntu 四路独立 worktree 推进 `v0.6.0-W2` 第二轮 Agent 专项能力增强（WP-109 ~ WP-112，契约预留 `v1.36` / `v1.37`）。零破坏性变更、零新增 SQLite 迁移。
+`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**`v0.6.0-W1`（WP-105 ~ WP-108，契约 `v1.35`）** 以及 **`v0.6.0-W2`（WP-109 ~ WP-112，契约 `v1.37`）** 全部合入并通过全量 `pnpm check`（Biome 315 文件、65 前端测试文件 544 用例、Rust 全 workspace clippy/test 与 CI 同口径空环境回归全绿）。零破坏性变更、零新增 SQLite 迁移。待确认推送、发版或启动下一批。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -111,10 +111,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-106 | 运行时配置真实生效状态与能力反馈 | v0.6.0-W1 | 已合并 | wp/106-effective-config | 零契约变更：修复 Claude 控制请求拒绝/超时静默成功、统一 agy/OpenCode 配置降级与档位映射反馈，新增 `configNotice.ts` 本地化解析，右侧 `InfoPanel` 诚实区分已确认/已映射/偏好未验证/降级告警与能力清单 |
 | WP-107 | 消息队列持久化、快捷编辑与发送确认状态 | v0.6.0-W1 | 已合并 | wp/107-queue | 零契约变更、纯前端：`queue-storage.ts` 按任务隔离持久化（1 MiB/条上限与超限/损坏兜底）、严禁重启或丢回执自动重发、等待/发送中/失败/待确认四态 UI 与 `Alt+↑` 快捷编辑 |
 | WP-108 | Kimi Code 历史导入与 MiniMax 旁路提问 | v0.6.0-W1 | 已合并 | wp/108-acp-extras | 兼容追加契约 `v1.35`（零迁移）：Kimi ACP 按握手能力开放历史会话导入与续聊 + MiniMax 原生 `mcode/session/btw` 独立旁路提问弹窗（不干扰主轮次、失败不回退普通 prompt） |
-| WP-109 | Claude Code 历史导入、实时限额与 SSH 远程支持 | v0.6.0-W2 | 进行中 | wp/109-claude-parity | 兼容追加契约 `v1.36`（零迁移）：`ssh:<host>:claude` 远程接入与设置卡片、`rate_limit_event` 实时额度快照、只读扫描本机 `.jsonl` 外部历史导入与续聊 |
-| WP-110 | Codex 原生 `thread/fork` 分叉与独立代码审阅工作流 | v0.6.0-W2 | 进行中 | wp/110-codex-fork-review | 兼容追加契约 `v1.37`（零迁移，独立 `review.rs` 模块）：Codex 原生 `thread/fork` + 跨 Agent 独立审阅任务发起与审阅意见勾选回传原任务修复 |
-| WP-111 | Antigravity 实施计划与产物审阅增强 | v0.6.0-W2 | 进行中 | wp/111-agy-plan-review | 零契约变更、纯前端：`implementation_plan.md` / `task.md` / `walkthrough.md` 置顶分类、任务进度条、计划版本 Diff、段落批注与批准实施/要求修改闭环 |
-| WP-112 | Pi & OpenCode 原生能力增强与模型选择器升级 | v0.6.0-W2 | 进行中 | wp/112-pi-opencode-picker | 零契约变更：Pi 重试倒计时/扩展命令 hint/确认弹窗区分、OpenCode 自定义模式透传与模型联动档位、`ModelEffortPicker` 搜索/收藏/最近/分组/按模型记档位 |
+| WP-109 | Claude Code 历史导入、实时限额与 SSH 远程支持 | v0.6.0-W2 | 已合并 | wp/109-claude-parity | 兼容追加契约 `v1.36`（零迁移）：`ssh:<host>:claude` 一等远端注册/探测/设置卡片、stream-json `rate_limit_event` 实时额度与 `usage()` 缓存（零凭据/零轮询）、`~/.claude/projects` 只读历史导入与 `--resume` 续聊 |
+| WP-110 | Codex 原生 `thread/fork` 分叉与独立代码审阅工作流 | v0.6.0-W2 | 已合并 | wp/110-codex-fork-review | 兼容追加契约 `v1.37`（零迁移，独立 `review.rs` 模块）：Codex 原生 `thread/fork`（含旧版 `-32601` 降级）+ `ChangesPanel` 发起跨 Agent 独立审阅与审阅意见勾选/编辑一键回传源任务修复（运行中自动落草稿） |
+| WP-111 | Antigravity 实施计划与产物审阅增强 | v0.6.0-W2 | 已合并 | wp/111-agy-plan-review | 零契约变更、纯前端：`implementation_plan.md` / `task.md` / `walkthrough.md` 置顶分类、任务清单进度条、10 版本快照与行级 LCS Diff、段落批注与批准实施/要求修改闭环、Walkthrough 截图聚合与顶部 `PlanArtifactBanner` |
+| WP-112 | Pi & OpenCode 原生能力增强与模型选择器升级 | v0.6.0-W2 | 已合并 | wp/112-pi-opencode-picker | 零契约变更：Pi 重试次数/倒计时、压缩摘要、扩展命令来源与 hint、扩展确认审批区分；OpenCode 自定义 Agent/Mode 透传与切模型动态同步档位；`ModelEffortPicker` 搜索/收藏/最近 5 个/供应商分组/一键切回/按模型记档位 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
