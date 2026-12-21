@@ -256,6 +256,8 @@ export const tauriApi: BraidApi = {
   voiceConfigSet: (config) => invoke("voice_config_set", { config }),
   voiceProbe: (config) => invoke("voice_probe", { config: config ?? null }),
   voiceTranscribe: (input) => invoke("voice_transcribe", { input }),
+  taskStartIndependentReview: (input) =>
+    invoke("task_start_independent_review", { input }),
 };
 
 interface TauriDebugWindow extends Window {

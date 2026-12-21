@@ -1900,6 +1900,75 @@ export const en: Record<MessageKey, string> = {
   "changes.commentBackAndSendTooltip":
     "Return to chat to review and send these comments",
   "changes.commentPendingCount": "{count} pending",
+  "changes.independentReview.titlePrefix": "Review · ",
+  "changes.independentReview.trigger": "Independent Review",
+  "changes.independentReview.triggerTooltip":
+    "Ask a same-host agent (Codex by default) to independently review current code changes",
+  "changes.independentReview.noReviewerTooltip":
+    "No ready same-host review agent available; install or sign in to Codex or enable another agent",
+  "changes.independentReview.noChangesTooltip":
+    "No file changes to review in this non-Git task",
+  "changes.independentReview.dialogTitle": "Start Independent Code Review",
+  "changes.independentReview.dialogDesc":
+    'Run a detached read-only code review for "{title}" reusing the same working directory without interrupting or modifying the source task.',
+  "changes.independentReview.reviewerLabel": "Reviewer Agent",
+  "changes.independentReview.reviewerPlaceholder": "Select reviewer agent",
+  "changes.independentReview.noReviewerAvailable":
+    "No ready same-host reviewer agent",
+  "changes.independentReview.modelLabel": "Model",
+  "changes.independentReview.modelDefault": "Agent default",
+  "changes.independentReview.effortLabel": "Reasoning Effort",
+  "changes.independentReview.effortDefault": "Model default",
+  "changes.independentReview.scopeLabel": "Review Scope",
+  "changes.independentReview.scopeUncommitted": "Uncommitted changes",
+  "changes.independentReview.scopeBaseBranch": "Compare against base branch",
+  "changes.independentReview.baseBranchLabel": "Base Branch",
+  "changes.independentReview.baseBranchPlaceholder": "e.g. main",
+  "changes.independentReview.focusLabel": "Focus Note (optional)",
+  "changes.independentReview.focusPlaceholder":
+    "e.g. Focus on concurrency safety, edge cases, error recovery, or security regressions...",
+  "changes.independentReview.cwdHint":
+    "Read-only reuse of working directory: {cwd}",
+  "changes.independentReview.submit": "Start Review",
+  "changes.independentReview.submitting": "Starting review…",
+  "changes.independentReview.startedToast":
+    "Independent review started: {title}",
+  "changes.independentReview.feedbackAria": "Independent review feedback",
+  "changes.independentReview.feedbackBadge": "Independent Review",
+  "changes.independentReview.sourceLabel": "Source: {title}",
+  "changes.independentReview.sourceDeleted": "Source task deleted",
+  "changes.independentReview.viewSource": "View Source Task",
+  "changes.independentReview.waitingReply":
+    "Waiting for review output. Once complete, select and edit findings to send back to the source task.",
+  "changes.independentReview.findingsSummary":
+    "{selected} of {total} findings selected",
+  "changes.independentReview.selectAll": "Select all",
+  "changes.independentReview.deselectAll": "Clear all",
+  "changes.independentReview.toggleItemAria": "Select review finding {index}",
+  "changes.independentReview.editItemAria": "Edit review finding {index}",
+  "changes.independentReview.doneEdit": "Done",
+  "changes.independentReview.editInputAria": "Edit review finding content",
+  "changes.independentReview.severityHigh": "Critical",
+  "changes.independentReview.severityMedium": "Major",
+  "changes.independentReview.severityLow": "Suggestion",
+  "changes.independentReview.severityInfo": "Note",
+  "changes.independentReview.sendToSource": "Send to Source Task to Fix",
+  "changes.independentReview.sendingToSource": "Sending…",
+  "changes.independentReview.writeDraftRunning": "Save to Source Draft",
+  "changes.independentReview.sourceRunningNotice":
+    "The source task is currently running. Findings will be saved safely to its draft without interrupting it.",
+  "changes.independentReview.sourceArchivedNotice":
+    "The source task is archived. Findings will be saved to its draft without dispatching.",
+  "changes.independentReview.sentToast":
+    "Sent {count} review findings to source task for repair",
+  "changes.independentReview.savedDraftRunningToast":
+    "Source task is running; saved {count} review findings to its draft without interrupting",
+  "changes.independentReview.savedDraftToast":
+    "Saved {count} review findings to source task draft",
+  "changes.independentReview.repairPromptHeader":
+    'Please review and address the following findings from independent review "{reviewTitle}":',
+  "changes.independentReview.repairPromptFooter":
+    "After fixing, run relevant checks/tests and summarize the changes.",
   "files.panelAria": "File preview",
   "files.breadcrumbAria": "File path breadcrumb",
   "files.workspaceFiles": "Workspace files",

@@ -1800,6 +1800,72 @@ export const zhCN = {
   "changes.commentBackAndSendTooltip":
     "返回主会话界面并在输入框查看或发送这些代码批注",
   "changes.commentPendingCount": "{count} 条待发批注",
+  "changes.independentReview.titlePrefix": "审阅 · ",
+  "changes.independentReview.trigger": "独立审阅",
+  "changes.independentReview.triggerTooltip":
+    "请同主机其他 Agent（默认 Codex）独立只读审阅当前代码改动",
+  "changes.independentReview.noReviewerTooltip":
+    "当前主机暂无可用审阅 Agent，请先安装或登录 Codex / 启用其他 Agent",
+  "changes.independentReview.noChangesTooltip":
+    "当前非 Git 任务暂无可审阅的文件改动",
+  "changes.independentReview.dialogTitle": "发起独立代码审阅",
+  "changes.independentReview.dialogDesc":
+    "针对「{title}」发起独立的只读代码审阅，复用当前工作目录，不会中断或修改源任务。",
+  "changes.independentReview.reviewerLabel": "审阅 Agent",
+  "changes.independentReview.reviewerPlaceholder": "选择审阅 Agent",
+  "changes.independentReview.noReviewerAvailable": "同主机暂无就绪的审阅 Agent",
+  "changes.independentReview.modelLabel": "模型",
+  "changes.independentReview.modelDefault": "跟随 Agent 默认",
+  "changes.independentReview.effortLabel": "思考强度",
+  "changes.independentReview.effortDefault": "跟随模型默认",
+  "changes.independentReview.scopeLabel": "审阅范围",
+  "changes.independentReview.scopeUncommitted": "当前未提交改动",
+  "changes.independentReview.scopeBaseBranch": "对比基线分支",
+  "changes.independentReview.baseBranchLabel": "基线分支",
+  "changes.independentReview.baseBranchPlaceholder": "例如 main",
+  "changes.independentReview.focusLabel": "重点关注说明（可选）",
+  "changes.independentReview.focusPlaceholder":
+    "例如：检查并发锁、边界条件、错误恢复或安全回归…",
+  "changes.independentReview.cwdHint": "只读复用工作目录：{cwd}",
+  "changes.independentReview.submit": "开始独立审阅",
+  "changes.independentReview.submitting": "正在创建审阅…",
+  "changes.independentReview.startedToast": "已发起独立审阅：{title}",
+  "changes.independentReview.feedbackAria": "独立审阅结果回传",
+  "changes.independentReview.feedbackBadge": "独立审阅",
+  "changes.independentReview.sourceLabel": "源任务：{title}",
+  "changes.independentReview.sourceDeleted": "源任务已删除",
+  "changes.independentReview.viewSource": "查看源任务",
+  "changes.independentReview.waitingReply":
+    "正在等待审阅结果生成，完成后可勾选意见一键回传源任务修复。",
+  "changes.independentReview.findingsSummary":
+    "已选 {selected} / {total} 条审阅意见",
+  "changes.independentReview.selectAll": "全选",
+  "changes.independentReview.deselectAll": "取消全选",
+  "changes.independentReview.toggleItemAria": "选择第 {index} 条审阅意见",
+  "changes.independentReview.editItemAria": "编辑第 {index} 条审阅意见",
+  "changes.independentReview.doneEdit": "完成",
+  "changes.independentReview.editInputAria": "编辑审阅意见内容",
+  "changes.independentReview.severityHigh": "严重",
+  "changes.independentReview.severityMedium": "重要",
+  "changes.independentReview.severityLow": "建议",
+  "changes.independentReview.severityInfo": "意见",
+  "changes.independentReview.sendToSource": "发送给源任务修复",
+  "changes.independentReview.sendingToSource": "正在发送…",
+  "changes.independentReview.writeDraftRunning": "写入源任务草稿",
+  "changes.independentReview.sourceRunningNotice":
+    "源任务当前正在运行，为避免打断执行，提交后将安全写入源任务草稿箱。",
+  "changes.independentReview.sourceArchivedNotice":
+    "源任务已归档，将仅写入其草稿箱，不会自动派发。",
+  "changes.independentReview.sentToast":
+    "已将 {count} 条审阅意见发送给源任务修复",
+  "changes.independentReview.savedDraftRunningToast":
+    "源任务正在运行，未打断当前轮次，已将 {count} 条审阅意见安全写入其草稿箱",
+  "changes.independentReview.savedDraftToast":
+    "已将 {count} 条审阅意见写入源任务草稿箱",
+  "changes.independentReview.repairPromptHeader":
+    "以下是来自独立审阅会话「{reviewTitle}」的审阅意见，请逐条核实并修复：",
+  "changes.independentReview.repairPromptFooter":
+    "修复完成后请运行相关检查/测试并简要说明改动。",
   "files.panelAria": "文件预览",
   "files.breadcrumbAria": "文件路径面包屑",
   "files.workspaceFiles": "工作区文件",

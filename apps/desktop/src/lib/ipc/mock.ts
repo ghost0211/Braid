@@ -39,6 +39,7 @@ import type {
   ScheduledTaskRun,
   Settings,
   SshHostConfig,
+  StartIndependentReviewInput,
   Task,
   TaskEvent,
   TaskEventEnvelope,
@@ -5423,6 +5424,199 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     voiceProbe: async (candidate) =>
       probeMockVoiceConfig(candidate ?? voiceConfig),
     voiceTranscribe: async (input) => transcribeMockVoice(voiceConfig, input),
+    taskStartIndependentReview: async (
+      input: StartIndependentReviewInput,
+    ): Promise<Task> => {
+      const source = requireTask(input.sourceTaskId);
+      if (source.archived) {
+        throw makeError(
+          "conflict",
+          "已归档任务无法发起独立审阅，请先取消归档。",
+        );
+      }
+      if (isScratchWorkspaceId(source.workspaceId)) {
+        throw makeError(
+          "conflict",
+          "自由聊天没有关联项目目录，无法发起独立代码审阅。",
+        );
+      }
+      const workspace = requireWorkspace(source.workspaceId);
+      const hasGit = workspace.isGit || source.worktree !== null;
+      if (input.scope === "baseBranch" && !hasGit) {
+        throw makeError(
+          "conflict",
+          "当前工作区不是 Git 仓库，无法按基线分支对比审阅。",
+        );
+      }
+      const sourceDiff = diffsByTask.get(source.id);
+      const changedFiles = sourceDiff ? sourceDiff.summaries : [];
+      if (
+        !hasGit &&
+        changedFiles.length === 0 &&
+        source.diffStats.files === 0
+      ) {
+        throw makeError(
+          "conflict",
+          "当前任务不在 Git 仓库中且暂无可审阅的文件改动。",
+        );
+      }
+
+      const sourceHost =
+        workspace.sshHostId ??
+        parseRemoteProviderId(source.provider)?.hostId ??
+        null;
+      const resolveProviderInfo = (
+        id: ProviderId,
+      ): ProviderInfo | undefined => {
+        const remote = parseRemoteProviderId(id);
+        if (remote) {
+          const host = sshHosts.get(remote.hostId);
+          if (!host?.enabled) return undefined;
+          return remote.isCustomAcp
+            ? providers.get(id)
+            : (buildRemoteProviderInfo(host, remote.kind) ?? undefined);
+        }
+        return seedProviders.get(id) ?? providers.get(id);
+      };
+
+      let reviewerId = input.reviewerProvider?.trim() || "";
+      if (reviewerId) {
+        const remote = parseRemoteProviderId(reviewerId);
+        if ((remote?.hostId ?? null) !== sourceHost) {
+          throw makeError("conflict", "请选择与工作区位于同一主机的 Agent。");
+        }
+        if (!isProviderEffectivelyEnabled(reviewerId)) {
+          throw makeError("conflict", "所选审阅 Agent 已停用。");
+        }
+        const info = resolveProviderInfo(reviewerId);
+        if (info?.status !== "ready") {
+          throw makeError(
+            "provider_unavailable",
+            "所选审阅 Agent 当前不可用。",
+          );
+        }
+      } else {
+        const preferred = sourceHost ? `ssh:${sourceHost}:codex` : "codex";
+        const preferredInfo = isProviderEffectivelyEnabled(preferred)
+          ? resolveProviderInfo(preferred)
+          : undefined;
+        if (preferredInfo?.status === "ready") {
+          reviewerId = preferred;
+        } else {
+          const allCandidates = [
+            ...seedProviders.values(),
+            ...providers.values(),
+          ];
+          const readySameHost = allCandidates.find((p) => {
+            if (p.status !== "ready" || !isProviderEffectivelyEnabled(p.id)) {
+              return false;
+            }
+            const remote = parseRemoteProviderId(p.id);
+            return (remote?.hostId ?? null) === sourceHost;
+          });
+          if (!readySameHost) {
+            throw makeError(
+              "provider_unavailable",
+              "未找到与源任务位于同一主机且已就绪的审阅 Agent。",
+            );
+          }
+          reviewerId = readySameHost.id;
+        }
+      }
+
+      const lastTurn = [...(eventsByTask.get(source.id) ?? [])]
+        .reverse()
+        .find(({ event }) => event.type === "turnStarted");
+      const now = Date.now();
+      const reviewId = ulid();
+      const models =
+        seed.modelsByProvider[providerKind(reviewerId)] ??
+        seed.modelsByProvider.mock;
+      const reviewTitle = source.title.startsWith("审阅 · ")
+        ? source.title
+        : `审阅 · ${source.title}`;
+      const reviewTask: Task = {
+        id: reviewId,
+        workspaceId: source.workspaceId,
+        title: reviewTitle,
+        provider: reviewerId,
+        model:
+          input.model?.trim() ||
+          models.find((m) => m.isDefault)?.id ||
+          models[0]?.id ||
+          null,
+        mode: null,
+        effort: input.effort ?? null,
+        approvalPolicy: "ask",
+        status: "idle",
+        unread: false,
+        cwd: source.cwd,
+        worktree: source.worktree ? structuredClone(source.worktree) : null,
+        parent: {
+          taskId: source.id,
+          kind: "handoff",
+          turnId: lastTurn?.turnId ?? null,
+        },
+        providerSessionId: `mock-review-${reviewId.slice(-6)}`,
+        diffStats: structuredClone(source.diffStats),
+        pinned: false,
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+        lastEventSeq: 0,
+      };
+      tasks.set(reviewId, reviewTask);
+      eventsByTask.set(reviewId, []);
+      if (sourceDiff) {
+        diffsByTask.set(reviewId, structuredClone(sourceDiff));
+      }
+      emitSessionStartup(reviewTask);
+
+      const scopeText =
+        input.scope === "baseBranch"
+          ? `对比基线分支 ${input.baseBranch?.trim() || source.worktree?.baseBranch || "main"}`
+          : "当前未提交改动";
+      const focusLine = input.focusNote?.trim()
+        ? `\n重点关注：${input.focusNote.trim()}`
+        : "";
+      const promptText = `独立代码审阅（${scopeText}）· 源任务：${source.title}${focusLine}`;
+      const turnId = ulid();
+      const itemId = `review-msg-${reviewId.slice(-6)}`;
+      const sampleFile = changedFiles[0]?.path ?? "src/auth/login.ts";
+      const secondFile = changedFiles[1]?.path ?? "src/auth/otp.ts";
+      const reviewBody = [
+        `已完成对「${source.title}」的独立代码审阅（${scopeText}）：`,
+        "",
+        `1. [严重] \`${sampleFile}:42\` 缺少空值与边界校验 — 建议在入口处显式校验输入并补充错误分支单测。`,
+        `2. [重要] \`${secondFile}:18\` 异步状态更新未处理竞态取消 — 建议使用取消标记避免过期响应覆盖最新状态。`,
+        `3. [建议] \`${sampleFile}:76\` 可提取重复的格式化辅助函数以提升可读性。`,
+      ].join("\n");
+
+      emitTaskEvent(reviewTask, turnId, {
+        type: "turnStarted",
+        turnId,
+        content: [{ text: { text: promptText } }],
+      });
+      emitTaskEvent(reviewTask, turnId, {
+        type: "messageDelta",
+        itemId,
+        text: reviewBody,
+      });
+      emitTaskEvent(reviewTask, turnId, {
+        type: "messageDone",
+        itemId,
+      });
+      emitTaskEvent(reviewTask, turnId, {
+        type: "turnCompleted",
+        turnId,
+        stopReason: "endTurn",
+        usage: null,
+        durationMs: 420,
+      });
+      reviewTask.status = "idle";
+      emitTaskUpdated(reviewTask);
+      return structuredClone(reviewTask);
+    },
   };
 
   const mockPrs = new Map<string, import("@braid/protocol-ts").CreatePrInput>();
