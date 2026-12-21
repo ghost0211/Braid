@@ -38,8 +38,10 @@ import {
 import { useTasksStore } from "../../stores/tasks";
 import {
   useAvailableCommands,
+  usePendingPermissions,
   usePendingQuestions,
   useTranscriptItems,
+  useTurns,
 } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
@@ -112,6 +114,8 @@ function TaskComposer({ task }: { task: Task }) {
   const imageSupport = provider?.capabilities.images === true;
   const isScratch = isScratchWorkspace(task.workspaceId);
   const transcriptItems = useTranscriptItems(task.id);
+  const currentTurn = useTurns(task.id).at(-1);
+  const permissions = usePendingPermissions(task.id);
   const pendingQuestions = usePendingQuestions(task.id);
   const hasPendingPromptQuestion = pendingQuestions.some(
     (item) => item.mode === "promptReply",
@@ -146,9 +150,63 @@ function TaskComposer({ task }: { task: Task }) {
     base: Effort | null;
     value: Effort | null;
   } | null>(null);
+  const [steering, setSteering] = useState(false);
+  const [steerableTurn, setSteerableTurn] = useState<string | null>(null);
+  // Bind the control to the visible turn, even if the task starts a new turn
+  // before the capability probe or the steer RPC returns.
+  const visibleTurn =
+    task.status === "running" &&
+    !task.archived &&
+    !permissions.length &&
+    !pendingQuestions.length &&
+    currentTurn?.stopReason === null
+      ? currentTurn.id
+      : null;
+  useEffect(() => {
+    setSteerableTurn(null);
+    if (!visibleTurn) return;
+    let cancelled = false;
+    void api
+      .taskSteeringTurn(task.id)
+      .then((id) => {
+        if (!cancelled && id === visibleTurn) setSteerableTurn(id);
+      })
+      .catch(() => {
+        /* Leave the normal queue available on old hosts. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [task.id, visibleTurn]);
+
+  async function steer() {
+    if (
+      !visibleTurn ||
+      steerableTurn !== visibleTurn ||
+      steering ||
+      draft.images.length > 0 ||
+      draft.files?.length ||
+      !draft.text.trim() ||
+      draft.text.trimStart().startsWith("/")
+    )
+      return;
+    const expectedDraft = draft;
+    const text = draft.text;
+    setSteering(true);
+    setError("");
+    try {
+      await api.taskSteer(task.id, visibleTurn, text);
+      useDraftsStore.getState().clear(task.id, expectedDraft);
+    } catch (failure) {
+      setError(t("composer.task.steerFailed", { error: promptError(failure) }));
+    } finally {
+      setSteering(false);
+    }
+  }
+
   const canSend = canPrompt(task.status);
   const running = !canSend;
-  const editable = !task.archived;
+  const editable = !task.archived && !steering;
   const canSwitchPolicy =
     canSend &&
     editable &&
@@ -494,6 +552,9 @@ function TaskComposer({ task }: { task: Task }) {
         history={promptHistory}
         historyKey={task.id}
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
+        onSteer={
+          visibleTurn && steerableTurn === visibleTurn ? steer : undefined
+        }
         onSubmit={submit}
         onStop={
           running

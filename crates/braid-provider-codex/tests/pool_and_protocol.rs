@@ -451,6 +451,7 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
                 ..
             } => {
                 saw_perm = true;
+                assert!(session.steering_turn().is_none());
                 let allow = options
                     .iter()
                     .find(|o| o.kind == PermissionKind::AllowOnce)
@@ -546,7 +547,8 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
         "expected effort=default after set_effort(None), got: {reset_reply}"
     );
 
-    // 3. Cancellation
+    assert!(session.steering_turn().is_none());
+    // 3. Cancellation & native steering
     session
         .prompt(
             "t-cancel".into(),
@@ -556,7 +558,7 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
         )
         .await
         .unwrap();
-    // Wait for first delta then cancel
+    // Wait for first delta then test steering before cancelling
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
@@ -567,7 +569,14 @@ async fn approval_cancel_file_edit_settings_resume_and_crash_flow() {
             break;
         }
     }
+    assert_eq!(session.steering_turn().as_deref(), Some("t-cancel"));
+    assert!(session.steer("stale", "只改前端").await.is_err());
+    assert!(session.steer("t-cancel", "mismatch-ack").await.is_err());
+    assert!(session.steer("t-cancel", "bad-param").await.is_err());
+    session.steer("t-cancel", "只改前端").await.unwrap();
     session.cancel().await.unwrap();
+    assert!(session.steering_turn().is_none());
+    assert!(session.steer("t-cancel", "只改前端").await.is_err());
     let cancel_evs = collect_until_turn_completed(&mut rx, Duration::from_secs(5)).await;
     assert!(cancel_evs.iter().any(|e| matches!(
         e,

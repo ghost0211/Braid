@@ -150,6 +150,7 @@ pub(crate) struct ThreadSessionState {
     pub(crate) turn_started_at: Option<Instant>,
     pub(crate) cancel_requested: bool,
     pub(crate) compact_turn_active: bool,
+    pub(crate) review_turn_active: bool,
     pub(crate) compact_notice_emitted: bool,
     pub(crate) compact_saw_async_turn: bool,
     pub(crate) buffering_startup: bool,
@@ -170,6 +171,7 @@ impl ThreadSessionState {
             turn_started_at: None,
             cancel_requested: false,
             compact_turn_active: false,
+            review_turn_active: false,
             compact_notice_emitted: false,
             compact_saw_async_turn: false,
             buffering_startup: true,
@@ -344,6 +346,7 @@ impl TransportHandler for ConnectionDispatcher {
                 state.active_codex_turn_id = None;
                 state.cancel_requested = false;
                 state.compact_turn_active = false;
+                state.review_turn_active = false;
                 state.compact_notice_emitted = false;
                 state.compact_saw_async_turn = false;
                 state.pending_approvals.clear();
@@ -892,6 +895,29 @@ impl CodexConnection {
             .await?;
         serde_json::from_value(raw)
             .map_err(|e| CodexError::Protocol(format!("Invalid turn/start response: {e}")))
+    }
+
+    pub(crate) async fn turn_steer(
+        &self,
+        thread_id: &str,
+        expected_id: &str,
+        input: Vec<Value>,
+    ) -> std::result::Result<(), CodexError> {
+        let response = self
+            .transport
+            .request(
+                "turn/steer",
+                json!({"threadId":thread_id,"expectedTurnId":expected_id,"input":input}),
+                Some(self.request_timeout),
+                Some(LogTarget::Thread(thread_id.to_string())),
+            )
+            .await?;
+        if response.get("turnId").and_then(Value::as_str) != Some(expected_id) {
+            return Err(CodexError::Protocol(
+                "Unexpected turn/steer acknowledgement".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Triggers thread context compaction (`thread/compact/start`).

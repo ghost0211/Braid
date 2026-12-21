@@ -379,3 +379,10 @@
   - `ToolKind` 新增变体 `Subagent`（TS：`"subagent"`）。
   - `TaskEvent::ToolCallStarted` 末尾兼容追加可选可空字段 `parentItemId?: ItemId | null`（Rust `parent_item_id: Option<ItemId>`，`#[serde(default, skip_serializing_if = "Option::is_none")]`、`#[ts(optional = nullable)]`，存量事件缺失时反序列化为 `None` 且序列化省略）。
 - **影响范围**：`braid-protocol`、`@braid/protocol-ts`、`braid-core`、`braid-acp`、`braid-provider-codex`、`braid-provider-claude`、`braid-provider-pi`、`braid-provider-mock` 与前端 `stores/transcript`、`features/conversation` 及 i18n。均为向后兼容追加。
+
+## v1.34 · 2026-12-21 · WP-105 运行中追加（兼容追加）
+
+- 动机：当前轮次需要纠偏时允许追加纯文本，仍保留原排队行为。禁止把过期追加自动转换为新轮次。
+- 桌面 IPC 新增 `task_steering_turn(taskId) -> TurnId | null`，仅活跃且适配器支持时返回轮次。新增 `task_steer(taskId, turnId, text) -> void`，要求客户端绑定已显示的轮次。后端校验后仅转发到原生 steering 接口。
+- 新增事件 `TaskEvent::TurnSteered { text }`，TS 标签 `turnSteered`，信封 turnId 指向被追加的轮次，表示适配器确认接收，不能推定模型已执行。无数据表迁移。
+- 影响范围：braid-protocol、protocol-ts、braid-core、Codex、Pi、ACP、Tauri 桥接、桌面 IPC、mock、会话展示与输入框。无原有命令或字段变更。

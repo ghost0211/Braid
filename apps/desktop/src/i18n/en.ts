@@ -1467,6 +1467,12 @@ export const en: Record<MessageKey, string> = {
   "composer.task.cancelEdit": "Cancel edit",
   "composer.task.queueAria": "Send queue",
   "composer.task.queuedHeading": "Queued ({count})",
+  "composer.task.steer": "Steer this turn",
+  "composer.task.steerHint":
+    "Ctrl/⌘ + Enter · Add plain text to this turn. Enter still queues a follow-up.",
+  "composer.task.steerAccepted": "Steer accepted · {text}",
+  "composer.task.steerFailed":
+    "Steering not confirmed. Draft kept. Check the conversation before retrying. {error}",
   "composer.task.sending": "Sending…",
   "composer.task.editQueuedAria": "Edit queued message #{index}",
   "composer.task.removeQueuedAria": "Remove queued message #{index}",

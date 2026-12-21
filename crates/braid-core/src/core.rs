@@ -1318,6 +1318,16 @@ impl BraidCore {
         self.sessions.prompt(task_id, content).await
     }
 
+    /// Reports whether the current session accepts native steering.
+    pub async fn task_steering_turn(&self, task_id: &str) -> Result<Option<TurnId>> {
+        self.sessions.steering_turn(task_id).await
+    }
+
+    /// Sends text to a running turn without starting or queueing a prompt.
+    pub async fn task_steer(&self, task_id: &str, turn_id: &str, text: &str) -> Result<()> {
+        self.sessions.steer(task_id, turn_id, text).await
+    }
+
     /// Cancels the currently active turn of a task.
     pub async fn task_cancel(&self, task_id: &str) -> Result<()> {
         self.sessions.cancel(task_id).await

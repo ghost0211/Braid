@@ -520,6 +520,7 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
             _ => None,
         })
         .unwrap();
+    assert!(session.steering_turn().is_none());
     session
         .respond_question(
             &editor_req_id,
@@ -581,6 +582,7 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
     assert!(switch_text.contains("tools=read,grep,find,ls"));
 
     // 8. Cancel running turn -> StopReason::Cancelled.
+    assert!(session.steering_turn().is_none());
     session
         .prompt(
             "turn-cancel".into(),
@@ -591,7 +593,20 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
         .await
         .unwrap();
     let _ = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::MessageDelta { .. })).await;
+    assert_eq!(session.steering_turn().as_deref(), Some("turn-cancel"));
+    assert!(session.steer("stale", "只改前端").await.is_err());
+    assert!(
+        session
+            .steer("turn-cancel", "unknown-disposition")
+            .await
+            .is_err()
+    );
+    assert!(session.steer("turn-cancel", "reject").await.is_err());
+    session.steer("turn-cancel", "只改前端").await.unwrap();
+    session.steer("turn-cancel", "handled-steer").await.unwrap();
     session.cancel().await.unwrap();
+    assert!(session.steering_turn().is_none());
+    assert!(session.steer("turn-cancel", "只改前端").await.is_err());
     let cancelled = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
     assert!(cancelled.iter().any(|m| matches!(
         &m.event,

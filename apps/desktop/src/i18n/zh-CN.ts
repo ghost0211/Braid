@@ -1390,6 +1390,12 @@ export const zhCN = {
   "composer.task.cancelEdit": "取消编辑",
   "composer.task.queueAria": "发送队列",
   "composer.task.queuedHeading": "排队中 ({count})",
+  "composer.task.steer": "本轮追加",
+  "composer.task.steerHint":
+    "Ctrl/⌘ + Enter · 追加纯文本到本轮，普通发送仍然排队",
+  "composer.task.steerAccepted": "已接收本轮追加 · {text}",
+  "composer.task.steerFailed":
+    "未确认追加成功，草稿已保留。重试前请核对会话。{error}",
   "composer.task.sending": "发送中…",
   "composer.task.editQueuedAria": "编辑第 {index} 条排队消息",
   "composer.task.removeQueuedAria": "删除第 {index} 条排队消息",

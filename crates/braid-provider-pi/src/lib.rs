@@ -519,6 +519,7 @@ struct SessionSharedState {
     active_turn_id: Option<TurnId>,
     turn_started_at: Option<Instant>,
     cancel_requested: bool,
+    steerable: bool,
     finalizing_turn: bool,
     buffering_startup: bool,
     startup_buffer: Vec<(Option<TurnId>, TaskEvent)>,
@@ -534,6 +535,7 @@ impl SessionSharedState {
             active_turn_id: None,
             turn_started_at: None,
             cancel_requested: false,
+            steerable: false,
             finalizing_turn: false,
             buffering_startup: true,
             startup_buffer: Vec::new(),
@@ -691,6 +693,7 @@ impl PiTransportHandler for SessionTransportHandler {
                 state.active_turn_id = None;
                 state.turn_started_at = None;
                 state.cancel_requested = false;
+                state.steerable = false;
                 state.finalizing_turn = false;
                 state.pending_dialogs.clear();
                 state.pending_questions.clear();
@@ -752,6 +755,7 @@ impl PiTransportHandler for SessionTransportHandler {
                 .unwrap_or(0);
             let cancel_requested = state.cancel_requested;
             state.cancel_requested = false;
+            state.steerable = false;
             state.finalizing_turn = false;
 
             let closing = state.mapper.finish_open_streams();
@@ -1171,6 +1175,7 @@ impl PiSession {
         }
         let started_at = Instant::now();
         state.active_turn_id = Some(turn_id.clone());
+        state.steerable = false;
         state.turn_started_at = Some(started_at);
         state.cancel_requested = false;
         state.finalizing_turn = false;
@@ -1506,6 +1511,7 @@ impl ProviderSession for PiSession {
             state.turn_started_at = Some(Instant::now());
             state.cancel_requested = false;
             state.finalizing_turn = false;
+            state.steerable = true;
             state.mapper.begin_turn(baseline_tokens);
             state.emit(
                 Some(turn_id.clone()),
@@ -1533,6 +1539,7 @@ impl ProviderSession for PiSession {
                     state.active_turn_id = None;
                     state.turn_started_at = None;
                     state.cancel_requested = false;
+                    state.steerable = false;
                     state.finalizing_turn = false;
                 }
                 return Err(BraidError::from(err));
@@ -1555,6 +1562,7 @@ impl ProviderSession for PiSession {
                     .unwrap_or(0);
                 state.active_turn_id = None;
                 state.cancel_requested = false;
+                state.steerable = false;
                 state.finalizing_turn = false;
                 let events =
                     state
@@ -1571,6 +1579,49 @@ impl ProviderSession for PiSession {
 
     fn has_active_turn(&self) -> bool {
         self.shared.lock().active_turn_id.is_some()
+    }
+
+    fn steering_turn(&self) -> Option<TurnId> {
+        if self.active_transport().is_err() {
+            return None;
+        }
+        let state = self.shared.lock();
+        if !state.steerable
+            || state.cancel_requested
+            || state.finalizing_turn
+            || !state.pending_dialogs.is_empty()
+            || !state.pending_questions.is_empty()
+        {
+            return None;
+        }
+        state.active_turn_id.clone()
+    }
+
+    async fn steer(&self, turn_id: &str, text: &str) -> Result<()> {
+        let transport = self.active_transport()?;
+        let mut fields = Map::new();
+        fields.insert("message".into(), Value::String(text.into()));
+        if self.steering_turn().as_deref() != Some(turn_id) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Pi turn is unavailable",
+            ));
+        }
+        let data = transport
+            .request("steer", fields, Some(RPC_CONTROL_TIMEOUT))
+            .await?;
+        if !matches!(
+            data.as_ref()
+                .and_then(|data| data.get("disposition"))
+                .and_then(Value::as_str),
+            Some("queued" | "handled")
+        ) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Unknown Pi steer acknowledgement",
+            ));
+        }
+        Ok(())
     }
 
     async fn cancel(&self) -> Result<()> {
@@ -1649,6 +1700,7 @@ impl ProviderSession for PiSession {
                     .unwrap_or(0);
                 state.active_turn_id = None;
                 state.cancel_requested = false;
+                state.steerable = false;
                 state.pending_dialogs.clear();
                 state.pending_questions.clear();
                 let closing = state.mapper.finish_open_streams();

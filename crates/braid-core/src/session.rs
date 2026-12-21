@@ -1753,6 +1753,65 @@ impl SessionManager {
         Ok(())
     }
 
+    async fn steerable_session(&self, task_id: &str) -> Result<Option<Arc<dyn ProviderSession>>> {
+        let task = self.get_task(task_id).await?;
+        if task.status != TaskStatus::Running
+            || task.archived
+            || self.approvals.has_pending(task_id)
+            || self.questions.has_pending_blocking(task_id)
+            || self.questions.has_pending_prompt_reply(task_id)
+        {
+            return Ok(None);
+        }
+        Ok(self.sessions.read().get(task_id).cloned())
+    }
+
+    /// Wait for prepared starts to finish their initial provider request before probing.
+    pub async fn steering_turn(&self, task_id: &str) -> Result<Option<TurnId>> {
+        let lock = self.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.event_bus.flush().await;
+        Ok(self
+            .steerable_session(task_id)
+            .await?
+            .and_then(|session| session.steering_turn()))
+    }
+
+    /// Serialize with cancel and new prompts. Never replay an ambiguous delivery.
+    pub async fn steer(&self, task_id: &str, turn_id: &str, text: &str) -> Result<()> {
+        let text = text.trim();
+        if text.is_empty() || text.starts_with('/') {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "Steering requires plain text, not a command",
+            ));
+        }
+        let lock = self.task_lock(task_id);
+        let _guard = lock.lock().await;
+        self.event_bus.flush().await;
+        let session = self
+            .steerable_session(task_id)
+            .await?
+            .filter(|session| session.steering_turn().as_deref() == Some(turn_id))
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::CONFLICT,
+                    "Turn is no longer available for steering",
+                )
+            })?;
+        session.steer(turn_id, text).await?;
+        // Delivery has succeeded. A persistence failure must not invite a duplicate retry.
+        self.publish_best_effort(
+            task_id.to_owned(),
+            Some(turn_id.to_owned()),
+            TaskEvent::TurnSteered {
+                text: text.to_owned(),
+            },
+        )
+        .await;
+        Ok(())
+    }
+
     /// Cancels the currently running or queued turn for a task.
     pub async fn cancel(&self, task_id: &str) -> Result<()> {
         // Prepared starts must cancel without waiting for the background resume/start lock.
@@ -3470,6 +3529,9 @@ mod tests {
         name: Option<&'static str>,
         sinks: Arc<Mutex<HashMap<TaskId, EventSink>>>,
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
+        active_turn: Arc<Mutex<Option<TurnId>>>,
+        steered: Arc<Mutex<Vec<(TurnId, String)>>>,
+        disable_steering: bool,
         question_responses: QuestionResponseLog,
         setup: Mutex<Option<SessionSpec>>,
         reverted: Mutex<Vec<(String, usize)>>,
@@ -3491,6 +3553,9 @@ mod tests {
     struct ControlledSession {
         session_id: String,
         prompts: Arc<Mutex<HashMap<TurnId, Vec<ContentBlock>>>>,
+        active_turn: Arc<Mutex<Option<TurnId>>>,
+        steered: Arc<Mutex<Vec<(TurnId, String)>>>,
+        disable_steering: bool,
         question_responses: QuestionResponseLog,
         sink: Option<EventSink>,
         shutdowns: Arc<std::sync::atomic::AtomicUsize>,
@@ -3607,6 +3672,9 @@ mod tests {
             Ok(Box::new(ControlledSession {
                 session_id,
                 prompts: self.prompts.clone(),
+                active_turn: self.active_turn.clone(),
+                steered: self.steered.clone(),
+                disable_steering: self.disable_steering,
                 question_responses: self.question_responses.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
@@ -3628,6 +3696,9 @@ mod tests {
             Ok(Box::new(ControlledSession {
                 session_id: provider_session_id.to_owned(),
                 prompts: self.prompts.clone(),
+                active_turn: self.active_turn.clone(),
+                steered: self.steered.clone(),
+                disable_steering: self.disable_steering,
                 question_responses: self.question_responses.clone(),
                 sink: self.emit_prompts.then_some(sink),
                 shutdowns: self.shutdowns.clone(),
@@ -3658,7 +3729,26 @@ mod tests {
                     },
                 );
             }
+            *self.active_turn.lock() = Some(turn_id.clone());
             self.prompts.lock().insert(turn_id, content);
+            Ok(())
+        }
+
+        fn steering_turn(&self) -> Option<TurnId> {
+            if self.disable_steering {
+                return None;
+            }
+            self.active_turn.lock().clone()
+        }
+
+        async fn steer(&self, turn: &str, text: &str) -> Result<()> {
+            if self.disable_steering {
+                return Err(BraidError::not_implemented("steer"));
+            }
+            if text == "reject" {
+                return Err(BraidError::new(BraidError::CONFLICT, "rejected"));
+            }
+            self.steered.lock().push((turn.to_owned(), text.to_owned()));
             Ok(())
         }
 
@@ -4748,6 +4838,212 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn steering_only_records_accepted_input_on_the_same_active_turn() {
+        let (_dir, core, provider, workspace_id) = setup_test_core().await;
+        let task = create_edit_task(&core, workspace_id, "codex").await;
+        let id = &task.id;
+        assert!(core.task_steering_turn(id).await.unwrap().is_none());
+        let turn = core.task_prompt(id, prompt_text("开始")).await.unwrap();
+        wait_for_prompt(&provider, &turn).await;
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_steering_turn(id).await.unwrap().as_ref(),
+            Some(&turn)
+        );
+        assert!(core.task_steer(id, "stale", "不要变更").await.is_err());
+        for text in ["reject", " ", "/compact"] {
+            assert!(core.task_steer(id, &turn, text).await.is_err());
+        }
+        core.task_steer(id, &turn, "只改前端").await.unwrap();
+        let events = core.task_events(id, 0, 100).await.unwrap();
+        let accepted: Vec<_> = events
+            .iter()
+            .filter(|e| matches!(e.event, TaskEvent::TurnSteered { .. }))
+            .collect();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].turn_id.as_ref(), Some(&turn));
+        assert!(matches!(&accepted[0].event,TaskEvent::TurnSteered{text} if text=="只改前端"));
+        assert_eq!(provider.prompts.lock().len(), 1);
+        assert_eq!(
+            provider.steered.lock().as_slice(),
+            &[(turn.clone(), "只改前端".to_string())]
+        );
+        assert_eq!(core.task_get(id).await.unwrap().status, TaskStatus::Running);
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn steering_rejects_expired_turns_approvals_questions_archived_and_unsupported_providers()
+    {
+        use braid_protocol::{PermissionKind, PermissionOption, QuestionOption};
+
+        let (_dir, core, provider, workspace_id) = setup_test_core().await;
+        let unsupported = Arc::new(ControlledProvider {
+            name: Some("agy"),
+            disable_steering: true,
+            ..Default::default()
+        });
+        core.register_provider(unsupported.clone());
+
+        // 1. Unsupported provider returns None and rejects steer without creating a new turn.
+        let agy_task = create_edit_task(&core, workspace_id.clone(), "agy").await;
+        let agy_turn = core
+            .task_prompt(&agy_task.id, prompt_text("开始"))
+            .await
+            .unwrap();
+        wait_for_prompt(&unsupported, &agy_turn).await;
+        core.event_bus().flush().await;
+        assert!(
+            core.task_steering_turn(&agy_task.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let err = core
+            .task_steer(&agy_task.id, &agy_turn, "改用原生实现")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, BraidError::CONFLICT);
+        assert_eq!(unsupported.prompts.lock().len(), 1);
+        assert!(unsupported.steered.lock().is_empty());
+        assert_eq!(
+            core.task_get(&agy_task.id).await.unwrap().status,
+            TaskStatus::Running
+        );
+        assert!(
+            !core
+                .task_events(&agy_task.id, 0, 100)
+                .await
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.event, TaskEvent::TurnSteered { .. }))
+        );
+
+        // 2. Pending approval blocks steering, then unblocks cleanly on approval_respond.
+        let task = create_edit_task(&core, workspace_id, "codex").await;
+        let id = &task.id;
+        let turn1 = core.task_prompt(id, prompt_text("第一轮")).await.unwrap();
+        wait_for_prompt(&provider, &turn1).await;
+        core.event_bus().flush().await;
+        let sink = provider.sinks.lock().get(id).unwrap().clone();
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::PermissionRequested {
+                request_id: "perm-steer-1".into(),
+                item_id: Some("tool-1".into()),
+                title: "执行命令".into(),
+                detail: Some("cargo test".into()),
+                options: vec![PermissionOption {
+                    id: "allow".into(),
+                    label: "允许".into(),
+                    kind: PermissionKind::AllowOnce,
+                }],
+            },
+        );
+        assert!(core.task_steering_turn(id).await.unwrap().is_none());
+        assert!(core.task_steer(id, &turn1, "审批中不能追加").await.is_err());
+        assert!(provider.steered.lock().is_empty());
+
+        core.approval_respond(id, "perm-steer-1", "allow")
+            .await
+            .unwrap();
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_steering_turn(id).await.unwrap().as_ref(),
+            Some(&turn1)
+        );
+        core.task_steer(id, &turn1, "审批通过后追加").await.unwrap();
+        assert_eq!(provider.steered.lock().len(), 1);
+
+        // 3. Pending PromptReply questionnaire while still Running also blocks steering.
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::QuestionRequested {
+                request_id: "q-prompt-reply-1".into(),
+                item_id: Some("item-q-pr".into()),
+                title: Some("补充信息".into()),
+                mode: QuestionReplyMode::PromptReply,
+                questions: vec![QuestionItem {
+                    id: "target".into(),
+                    header: Some("目标".into()),
+                    prompt: "选择平台".into(),
+                    options: vec![QuestionOption {
+                        id: "web".into(),
+                        label: "Web".into(),
+                        description: None,
+                        recommended: true,
+                    }],
+                    multi_select: false,
+                    allow_other: false,
+                    is_secret: false,
+                }],
+            },
+        );
+        assert_eq!(core.task_get(id).await.unwrap().status, TaskStatus::Running);
+        assert!(core.task_steering_turn(id).await.unwrap().is_none());
+        assert!(core.task_steer(id, &turn1, "问卷阻塞追加").await.is_err());
+        assert_eq!(provider.steered.lock().len(), 1);
+
+        // 4. Completing turn 1 expires turn 1; steering with turn 1 fails while Idle and
+        // still fails after turn 2 starts (never downgrading to a new turn).
+        *provider.active_turn.lock() = None;
+        sink.emit(
+            Some(turn1.clone()),
+            TaskEvent::TurnCompleted {
+                turn_id: turn1.clone(),
+                stop_reason: StopReason::EndTurn,
+                usage: None,
+                duration_ms: 100,
+            },
+        );
+        core.event_bus().flush().await;
+        assert_eq!(core.task_get(id).await.unwrap().status, TaskStatus::Idle);
+        assert!(core.task_steering_turn(id).await.unwrap().is_none());
+        assert!(core.task_steer(id, &turn1, "已结束轮次").await.is_err());
+        assert_eq!(provider.prompts.lock().len(), 1);
+
+        let turn2 = core.task_prompt(id, prompt_text("第二轮")).await.unwrap();
+        wait_for_prompt(&provider, &turn2).await;
+        core.event_bus().flush().await;
+        assert_eq!(
+            core.task_steering_turn(id).await.unwrap().as_ref(),
+            Some(&turn2)
+        );
+        assert!(core.task_steer(id, &turn1, "过期轮次 ID").await.is_err());
+        assert_eq!(provider.prompts.lock().len(), 2);
+        core.task_steer(id, &turn2, "当前轮次追加").await.unwrap();
+        assert_eq!(provider.prompts.lock().len(), 2);
+
+        // 5. Archived task blocks steering even if running.
+        core.task_update(
+            id,
+            TaskPatch {
+                title: None,
+                pinned: None,
+                archived: Some(true),
+                unread: None,
+                approval_policy: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(core.task_steering_turn(id).await.unwrap().is_none());
+        assert!(core.task_steer(id, &turn2, "归档后不能追加").await.is_err());
+
+        let steered_events: Vec<_> = core
+            .task_events(id, 0, 200)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.event, TaskEvent::TurnSteered { .. }))
+            .collect();
+        assert_eq!(steered_events.len(), 2);
+        assert_eq!(steered_events[0].turn_id.as_ref(), Some(&turn1));
+        assert_eq!(steered_events[1].turn_id.as_ref(), Some(&turn2));
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn blocking_rpc_questionnaire_transitions_running_awaiting_approval_running() {
         use braid_protocol::QuestionOption;
 
@@ -4816,6 +5112,12 @@ mod tests {
         assert_eq!(
             core.task_get(&task.id).await.unwrap().status,
             TaskStatus::AwaitingApproval
+        );
+        assert!(core.task_steering_turn(&task.id).await.unwrap().is_none());
+        assert!(
+            core.task_steer(&task.id, &turn_id, "blocked")
+                .await
+                .is_err()
         );
         let pending = core.question_list_pending().await.unwrap();
         assert_eq!(pending.len(), 1);
