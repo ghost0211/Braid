@@ -402,8 +402,8 @@ impl PiMapper {
             "tool_execution_end" => self.map_tool_execution_end(raw),
             "auto_retry_start" => self.map_auto_retry_start(raw),
             "auto_retry_end" => self.map_auto_retry_end(raw),
-            "compaction_start" => self.map_compaction_start(raw),
-            "compaction_end" => self.map_compaction_end(raw),
+            "compaction_start" | "auto_compaction_start" => self.map_compaction_start(raw),
+            "compaction_end" | "auto_compaction_end" => self.map_compaction_end(raw),
             "extension_error" => self.map_extension_error(raw),
             "session_info_changed" => self.map_session_info_changed(raw),
             _ => Vec::new(),
@@ -440,19 +440,39 @@ impl PiMapper {
             }
             "confirm" => {
                 let request_id = Ulid::generate().to_string();
-                let title = req
+                let ext_source = req.effective_extension_source();
+                let prefix = match ext_source {
+                    Some(ext) => format!("[Pi 扩展确认 · {ext}]"),
+                    None => "[Pi 扩展确认]".to_string(),
+                };
+                let raw_title = req
                     .title
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Pi 扩展确认")
-                    .to_string();
-                let detail = req
+                    .filter(|s| !s.is_empty());
+                let title = match raw_title {
+                    Some(t) if t.starts_with("[Pi 扩展确认") || t.starts_with("Pi 扩展确认") => {
+                        t.to_string()
+                    }
+                    Some(t) => format!("{prefix} {t}"),
+                    None => match ext_source {
+                        Some(ext) => format!("Pi 扩展确认 · {ext}"),
+                        None => "Pi 扩展确认".to_string(),
+                    },
+                };
+                let source_line = match ext_source {
+                    Some(ext) => format!("来源：Pi 扩展（{ext}）确认请求，非工具调用审批"),
+                    None => "来源：Pi 扩展确认请求，非工具调用审批".to_string(),
+                };
+                let detail = match req
                     .message
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(ToString::to_string);
+                {
+                    Some(msg) => Some(format!("{source_line}\n{msg}")),
+                    None => Some(source_line),
+                };
                 let options = vec![
                     PermissionOption {
                         id: "confirm".into(),
@@ -1309,69 +1329,173 @@ impl PiMapper {
     }
 
     fn map_auto_retry_start(&self, raw: &Value) -> Vec<TaskEvent> {
-        let attempt = raw.get("attempt").and_then(Value::as_u64).unwrap_or(1);
-        let max_attempts = raw.get("maxAttempts").and_then(Value::as_u64).unwrap_or(1);
+        let attempt = raw
+            .get("attempt")
+            .or_else(|| raw.get("attemptNumber"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1);
+        let max_attempts = raw
+            .get("maxAttempts")
+            .or_else(|| raw.get("max_attempts"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0);
+        let delay_ms = extract_retry_delay_ms(raw);
         let err_msg = raw
             .get("errorMessage")
+            .or_else(|| raw.get("error_message"))
+            .or_else(|| raw.get("reason"))
+            .or_else(|| raw.get("error"))
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("临时错误");
+
+        let attempt_text = match max_attempts {
+            Some(max) => format!("第 {attempt}/{max} 次"),
+            None => format!("第 {attempt} 次"),
+        };
+        let delay_text = delay_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| format!("（{} 后重试）", format_retry_delay(ms)))
+            .unwrap_or_default();
+
         vec![TaskEvent::Notice {
             level: NoticeLevel::Warning,
-            message: format!(
-                "Pi 遇到临时错误，正在第 {attempt}/{max_attempts} 次自动重试：{err_msg}"
-            ),
+            message: format!("Pi 遇到临时错误，{attempt_text}自动重试{delay_text}：{err_msg}"),
         }]
     }
 
     fn map_auto_retry_end(&self, raw: &Value) -> Vec<TaskEvent> {
         let success = raw.get("success").and_then(Value::as_bool).unwrap_or(true);
+        let attempt = raw
+            .get("attempt")
+            .or_else(|| raw.get("attemptNumber"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0);
+        let max_attempts = raw
+            .get("maxAttempts")
+            .or_else(|| raw.get("max_attempts"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0);
+
         if success {
-            return Vec::new();
+            let message = match attempt {
+                Some(n) => format!("Pi 自动重试成功（第 {n} 次尝试恢复）。"),
+                None => "Pi 自动重试已恢复。".to_string(),
+            };
+            return vec![TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message,
+            }];
         }
+
         let final_error = raw
             .get("finalError")
+            .or_else(|| raw.get("final_error"))
+            .or_else(|| raw.get("errorMessage"))
+            .or_else(|| raw.get("error"))
             .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or("重试次数已耗尽");
+        let attempt_suffix = match (attempt, max_attempts) {
+            (Some(n), Some(max)) => format!("（第 {n}/{max} 次）"),
+            (Some(n), None) => format!("（已尝试 {n} 次）"),
+            _ => String::new(),
+        };
         vec![TaskEvent::Notice {
             level: NoticeLevel::Error,
-            message: format!("Pi 自动重试失败：{final_error}"),
+            message: format!("Pi 自动重试失败{attempt_suffix}：{final_error}"),
         }]
     }
 
     fn map_compaction_start(&self, raw: &Value) -> Vec<TaskEvent> {
-        let reason = match raw.get("reason").and_then(Value::as_str) {
-            Some("overflow") => "上下文超限，正在自动压缩…",
-            Some("manual") => "正在压缩会话上下文…",
-            _ => "正在自动压缩会话上下文…",
+        let reason_raw = raw
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let base = match reason_raw.map(str::to_ascii_lowercase).as_deref() {
+            Some("overflow") => "上下文超限，正在自动压缩…".to_string(),
+            Some("threshold") => "上下文达到阈值，正在自动压缩…".to_string(),
+            Some("manual") => "正在手动压缩会话上下文…".to_string(),
+            Some("auto") => "正在自动压缩会话上下文…".to_string(),
+            Some(_) => format!(
+                "正在压缩会话上下文（原因：{}）…",
+                reason_raw.unwrap_or_default()
+            ),
+            None => "正在自动压缩会话上下文…".to_string(),
         };
+        let tokens_hint = raw
+            .get("tokensBefore")
+            .or_else(|| raw.get("tokens"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+            .map(|n| format!("（当前约 {n} tokens）"))
+            .unwrap_or_default();
         vec![TaskEvent::Notice {
             level: NoticeLevel::Info,
-            message: format!("Pi {reason}"),
+            message: format!("Pi {base}{tokens_hint}"),
         }]
     }
 
     fn map_compaction_end(&self, raw: &Value) -> Vec<TaskEvent> {
+        let will_retry = raw
+            .get("willRetry")
+            .or_else(|| raw.get("will_retry"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let retry_hint = if will_retry {
+            "（将自动重试）"
+        } else {
+            ""
+        };
+
         let aborted = raw.get("aborted").and_then(Value::as_bool).unwrap_or(false);
         if aborted {
             return vec![TaskEvent::Notice {
                 level: NoticeLevel::Info,
-                message: "Pi 上下文压缩已取消。".into(),
+                message: format!("Pi 上下文压缩已取消{retry_hint}。"),
             }];
         }
         if let Some(err_msg) = raw
             .get("errorMessage")
+            .or_else(|| raw.get("error_message"))
+            .or_else(|| raw.get("error"))
             .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         {
             return vec![TaskEvent::Notice {
                 level: NoticeLevel::Warning,
-                message: format!("Pi 上下文压缩失败：{err_msg}"),
+                message: format!("Pi 上下文压缩失败{retry_hint}：{err_msg}"),
             }];
         }
-        let tokens_before = raw.pointer("/result/tokensBefore").and_then(Value::as_u64);
-        let message = match tokens_before {
-            Some(tokens) => format!("Pi 上下文压缩完成（压缩前 {tokens} tokens）。"),
-            None => "Pi 上下文压缩完成。".into(),
+        let tokens_before = raw
+            .pointer("/result/tokensBefore")
+            .or_else(|| raw.get("tokensBefore"))
+            .and_then(Value::as_u64);
+        let tokens_after = raw
+            .pointer("/result/tokensAfter")
+            .or_else(|| raw.get("tokensAfter"))
+            .and_then(Value::as_u64);
+        let summary = raw
+            .pointer("/result/summary")
+            .or_else(|| raw.get("summary"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| truncate_chars(s, 120));
+
+        let token_detail = match (tokens_before, tokens_after) {
+            (Some(before), Some(after)) => format!("（压缩前 {before} → 压缩后 {after} tokens）"),
+            (Some(before), None) => format!("（压缩前 {before} tokens）"),
+            (None, Some(after)) => format!("（压缩后 {after} tokens）"),
+            (None, None) => String::new(),
+        };
+        let message = match summary {
+            Some(excerpt) => format!("Pi 上下文压缩完成{token_detail}：{excerpt}"),
+            None => format!("Pi 上下文压缩完成{token_detail}。"),
         };
         vec![TaskEvent::Notice {
             level: NoticeLevel::Info,
@@ -1698,6 +1822,53 @@ fn build_tool_output(kind: &ToolKind, text: String, exit_code: Option<i32>) -> T
     }
 }
 
+fn extract_retry_delay_ms(raw: &Value) -> Option<u64> {
+    for key in [
+        "delayMs",
+        "delay_ms",
+        "retryAfterMs",
+        "retry_after_ms",
+        "waitMs",
+    ] {
+        if let Some(val) = raw.get(key) {
+            if let Some(ms) = val.as_u64() {
+                return Some(ms);
+            }
+            if let Some(ms) = val.as_f64()
+                && ms.is_finite()
+                && ms > 0.0
+            {
+                return Some(ms.round() as u64);
+            }
+        }
+    }
+    for key in ["delaySeconds", "delay_seconds", "retryAfterSeconds"] {
+        if let Some(val) = raw.get(key)
+            && let Some(secs) = val.as_f64()
+            && secs.is_finite()
+            && secs > 0.0
+        {
+            return Some((secs * 1000.0).round() as u64);
+        }
+    }
+    None
+}
+
+fn format_retry_delay(delay_ms: u64) -> String {
+    if delay_ms < 1000 {
+        if delay_ms.is_multiple_of(100) {
+            return format!("{:.1}s", delay_ms as f64 / 1000.0);
+        }
+        return format!("{delay_ms}ms");
+    }
+    let tenths = (delay_ms + 50) / 100;
+    if tenths.is_multiple_of(10) {
+        format!("{}s", tenths / 10)
+    } else {
+        format!("{}.{}s", tenths / 10, tenths % 10)
+    }
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let single_line = s.replace(['\r', '\n'], " ");
     let mut out = String::new();
@@ -1932,12 +2103,13 @@ mod tests {
     fn maps_extension_ui_confirm_select_input_editor_and_notify() {
         let mapper = PiMapper::new();
 
-        // confirm -> PermissionRequested + confirmed true/false replies (unchanged)
+        // confirm -> PermissionRequested with distinct extension confirm prefix + detail source
         let confirm_req = PiExtensionUiRequest {
             id: "ui-1".into(),
             method: "confirm".into(),
             title: Some("Clear session?".into()),
             message: Some("All messages will be lost.".into()),
+            extension_name: Some("session-guard".into()),
             ..Default::default()
         };
         match mapper.map_extension_ui_request(&confirm_req) {
@@ -1947,7 +2119,10 @@ mod tests {
                 assert!(matches!(
                     &events[..],
                     [TaskEvent::PermissionRequested { title, detail: Some(detail), options, .. }]
-                        if title == "Clear session?" && detail == "All messages will be lost." && options.len() == 2
+                        if title == "[Pi 扩展确认 · session-guard] Clear session?"
+                            && detail.contains("来源：Pi 扩展（session-guard）确认请求")
+                            && detail.contains("All messages will be lost.")
+                            && options.len() == 2
                 ));
                 assert_eq!(
                     pending.build_reply("confirm"),
@@ -1959,6 +2134,25 @@ mod tests {
                 );
             }
             other => panic!("unexpected confirm outcome: {other:?}"),
+        }
+
+        // confirm without extensionName still distinguishes itself from tool approvals
+        let plain_confirm = PiExtensionUiRequest {
+            id: "ui-1b".into(),
+            method: "confirm".into(),
+            title: Some("Proceed?".into()),
+            ..Default::default()
+        };
+        match mapper.map_extension_ui_request(&plain_confirm) {
+            ExtensionUiOutcome::PromptPermission { events, .. } => {
+                assert!(matches!(
+                    &events[..],
+                    [TaskEvent::PermissionRequested { title, detail: Some(detail), .. }]
+                        if title == "[Pi 扩展确认] Proceed?"
+                            && detail.contains("来源：Pi 扩展确认请求")
+                ));
+            }
+            other => panic!("unexpected plain confirm outcome: {other:?}"),
         }
 
         // select -> QuestionRequested (BlockingRpc) + exact option value reply (never auto-clicked by FullAuto)
@@ -2146,32 +2340,88 @@ mod tests {
 
         let retry = mapper.map_event(
             "auto_retry_start",
-            &json!({"attempt": 1, "maxAttempts": 3, "errorMessage": "529 overloaded"}),
+            &json!({
+                "attempt": 2,
+                "maxAttempts": 3,
+                "delayMs": 3000,
+                "errorMessage": "529 overloaded"
+            }),
         );
         assert!(matches!(
             &retry[..],
             [TaskEvent::Notice {
                 level: NoticeLevel::Warning,
-                ..
-            }]
+                message
+            }] if message.contains("第 2/3 次")
+                && message.contains("3s 后重试")
+                && message.contains("529 overloaded")
         ));
 
-        let compact_s = mapper.map_event("compaction_start", &json!({"reason": "overflow"}));
+        let retry_ok = mapper.map_event("auto_retry_end", &json!({"success": true, "attempt": 2}));
+        assert!(matches!(
+            &retry_ok[..],
+            [TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message
+            }] if message.contains("自动重试成功") && message.contains("第 2 次")
+        ));
+
+        let retry_fail = mapper.map_event(
+            "auto_retry_end",
+            &json!({
+                "success": false,
+                "attempt": 3,
+                "maxAttempts": 3,
+                "finalError": "529 persistent overload"
+            }),
+        );
+        assert!(matches!(
+            &retry_fail[..],
+            [TaskEvent::Notice {
+                level: NoticeLevel::Error,
+                message
+            }] if message.contains("第 3/3 次") && message.contains("529 persistent overload")
+        ));
+
+        let compact_s = mapper.map_event(
+            "auto_compaction_start",
+            &json!({"reason": "threshold", "tokensBefore": 150000}),
+        );
         assert!(matches!(
             &compact_s[..],
             [TaskEvent::Notice {
                 level: NoticeLevel::Info,
-                ..
-            }]
+                message
+            }] if message.contains("达到阈值") && message.contains("150000")
         ));
 
         let compact_e = mapper.map_event(
-            "compaction_end",
-            &json!({"aborted": false, "result": {"tokensBefore": 120000}}),
+            "auto_compaction_end",
+            &json!({
+                "aborted": false,
+                "result": {
+                    "tokensBefore": 120000,
+                    "tokensAfter": 34000,
+                    "summary": "Kept API contract & error handling decisions"
+                }
+            }),
         );
         assert!(matches!(
             &compact_e[..],
-            [TaskEvent::Notice { level: NoticeLevel::Info, message }] if message.contains("120000")
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }]
+                if message.contains("120000")
+                    && message.contains("34000")
+                    && message.contains("Kept API contract")
+        ));
+
+        let compact_aborted = mapper.map_event(
+            "compaction_end",
+            &json!({"aborted": true, "willRetry": true}),
+        );
+        assert!(matches!(
+            &compact_aborted[..],
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }]
+                if message.contains("已取消") && message.contains("将自动重试")
         ));
 
         let ext_err = mapper.map_event(

@@ -173,19 +173,62 @@ pub fn builtin_pi_commands() -> Vec<SlashCommand> {
     vec![
         SlashCommand {
             name: "reload".to_string(),
-            description: "重新加载 Pi 扩展、技能、提示词模板与模型（保留当前会话）".to_string(),
+            description: "[内置] 重新加载 Pi 扩展、技能、提示词模板与模型（保留当前会话）"
+                .to_string(),
             input_hint: None,
         },
         SlashCommand {
             name: "compact".to_string(),
-            description: "压缩当前会话上下文".to_string(),
+            description: "[内置] 压缩当前会话上下文".to_string(),
             input_hint: Some("[可选压缩指令]".to_string()),
         },
     ]
 }
 
+fn format_command_source_tag(source: Option<&str>) -> Option<String> {
+    let raw = source.map(str::trim).filter(|s| !s.is_empty())?;
+    let label = match raw.to_ascii_lowercase().as_str() {
+        "extension" | "ext" => "扩展",
+        "prompt" | "template" | "prompt_template" | "prompt-template" => "模板",
+        "skill" => "技能",
+        "builtin" | "built-in" | "built_in" => "内置",
+        _ => raw,
+    };
+    Some(label.to_string())
+}
+
+fn format_command_description(entry: &PiCommandInfo) -> String {
+    let source_tag = format_command_source_tag(entry.source.as_deref());
+    let desc = entry
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (source_tag, desc) {
+        (Some(tag), Some(text)) => {
+            let prefix = format!("[{tag}]");
+            if text.starts_with(&prefix) {
+                text.to_string()
+            } else {
+                format!("{prefix} {text}")
+            }
+        }
+        (None, Some(text)) => text.to_string(),
+        (Some(tag), None) => match tag.as_str() {
+            "扩展" => "[扩展] Pi 扩展命令".to_string(),
+            "模板" => "[模板] Pi 提示词模板".to_string(),
+            "技能" => "[技能] Pi 技能命令".to_string(),
+            "内置" => "[内置] Pi 内置命令".to_string(),
+            other => format!("[{other}] Pi 命令"),
+        },
+        (None, None) => "Pi 命令".to_string(),
+    }
+}
+
 /// Converts Pi `get_commands` entries into Braid [`SlashCommand`] items,
-/// automatically appending missing built-in commands (`/reload`, `/compact`)
+/// preserving command source tags (`[扩展]`/`[模板]`/`[技能]`/`[内置]`) and argument
+/// hints while automatically appending missing built-in commands (`/reload`, `/compact`)
 /// without creating duplicates.
 pub fn convert_pi_commands(raw: &[PiCommandInfo]) -> Vec<SlashCommand> {
     let mut out = Vec::with_capacity(raw.len() + 2);
@@ -201,23 +244,10 @@ pub fn convert_pi_commands(raw: &[PiCommandInfo]) -> Vec<SlashCommand> {
             continue;
         }
 
-        let description = entry
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| match entry.source.as_deref() {
-                Some("extension") => "Pi 扩展命令".to_string(),
-                Some("prompt") => "Pi 提示词模板".to_string(),
-                Some("skill") => "Pi 技能命令".to_string(),
-                _ => "Pi 命令".to_string(),
-            });
-
         out.push(SlashCommand {
             name: name.to_string(),
-            description,
-            input_hint: None,
+            description: format_command_description(entry),
+            input_hint: entry.effective_input_hint(),
         });
     }
 
@@ -348,33 +378,66 @@ mod tests {
     }
 
     #[test]
-    fn converts_commands_stripping_leading_slash_and_deduplicating() {
+    fn converts_commands_preserving_source_tags_input_hints_and_deduplicating() {
+        use crate::types::PiCommandInput;
+
         let cmds = convert_pi_commands(&[
             PiCommandInfo {
                 name: "/review".into(),
                 description: Some("Review code".into()),
                 source: Some("extension".into()),
+                input_hint: Some("<path>".into()),
+                ..Default::default()
             },
             PiCommandInfo {
                 name: "review".into(),
                 description: Some("Duplicate".into()),
                 source: Some("prompt".into()),
+                ..Default::default()
+            },
+            PiCommandInfo {
+                name: "fix-tests".into(),
+                description: Some("Fix failing tests".into()),
+                source: Some("prompt".into()),
+                hint: Some("[filter]".into()),
+                ..Default::default()
             },
             PiCommandInfo {
                 name: "skill:rust".into(),
                 description: None,
                 source: Some("skill".into()),
+                input: Some(PiCommandInput {
+                    hint: Some("<crate>".into()),
+                }),
+                ..Default::default()
+            },
+            PiCommandInfo {
+                name: "prefixed".into(),
+                description: Some("[扩展] Already tagged".into()),
+                source: Some("extension".into()),
+                argument_hint: Some("--dry-run".into()),
+                ..Default::default()
             },
         ]);
-        assert_eq!(cmds.len(), 4);
+        assert_eq!(cmds.len(), 6);
         assert_eq!(cmds[0].name, "review");
-        assert_eq!(cmds[0].description, "Review code");
-        assert_eq!(cmds[1].name, "skill:rust");
-        assert_eq!(cmds[1].description, "Pi 技能命令");
-        assert_eq!(cmds[2].name, "reload");
-        assert!(cmds[2].description.contains("重新加载"));
-        assert_eq!(cmds[3].name, "compact");
-        assert_eq!(cmds[3].input_hint.as_deref(), Some("[可选压缩指令]"));
+        assert_eq!(cmds[0].description, "[扩展] Review code");
+        assert_eq!(cmds[0].input_hint.as_deref(), Some("<path>"));
+        assert_eq!(cmds[1].name, "fix-tests");
+        assert_eq!(cmds[1].description, "[模板] Fix failing tests");
+        assert_eq!(cmds[1].input_hint.as_deref(), Some("[filter]"));
+        assert_eq!(cmds[2].name, "skill:rust");
+        assert_eq!(cmds[2].description, "[技能] Pi 技能命令");
+        assert_eq!(cmds[2].input_hint.as_deref(), Some("<crate>"));
+        assert_eq!(cmds[3].name, "prefixed");
+        assert_eq!(cmds[3].description, "[扩展] Already tagged");
+        assert_eq!(cmds[3].input_hint.as_deref(), Some("--dry-run"));
+        assert_eq!(cmds[4].name, "reload");
+        assert!(cmds[4].description.starts_with("[内置]"));
+        assert!(cmds[4].description.contains("重新加载"));
+        assert_eq!(cmds[5].name, "compact");
+        assert!(cmds[5].description.starts_with("[内置]"));
+        assert_eq!(cmds[5].input_hint.as_deref(), Some("[可选压缩指令]"));
 
         // Existing `reload` or `compact` from `get_commands` must not be duplicated.
         let with_existing = convert_pi_commands(&[
@@ -382,16 +445,21 @@ mod tests {
                 name: "/reload".into(),
                 description: Some("Custom reload".into()),
                 source: Some("extension".into()),
+                ..Default::default()
             },
             PiCommandInfo {
                 name: "COMPACT".into(),
                 description: Some("Custom compact".into()),
-                source: Some("extension".into()),
+                source: Some("builtin".into()),
+                usage: Some("[focus]".into()),
+                ..Default::default()
             },
         ]);
         assert_eq!(with_existing.len(), 2);
         assert_eq!(with_existing[0].name, "reload");
-        assert_eq!(with_existing[0].description, "Custom reload");
+        assert_eq!(with_existing[0].description, "[扩展] Custom reload");
         assert_eq!(with_existing[1].name, "COMPACT");
+        assert_eq!(with_existing[1].description, "[内置] Custom compact");
+        assert_eq!(with_existing[1].input_hint.as_deref(), Some("[focus]"));
     }
 }

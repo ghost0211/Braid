@@ -110,18 +110,36 @@ async fn probe_models_and_commands_use_no_session_and_survive_async_ui_interleav
     assert_eq!(models[2].id, "local/llama-fast");
     assert!(models[2].efforts.is_empty());
 
-    // list_commands runs in target cwd and caches per cwd.
+    // list_commands runs in target cwd and caches per cwd, preserving source tags and argument hints.
     let sub_cwd = dir.path().join("项目 空间");
     std::fs::create_dir_all(&sub_cwd).unwrap();
     let cmds = provider.list_commands(Some(&sub_cwd)).await.unwrap();
+    assert!(cmds.iter().any(|c| {
+        c.name == "ext-handled"
+            && c.description.starts_with("[扩展]")
+            && c.description.contains("项目 空间")
+            && c.input_hint.as_deref() == Some("<target>")
+    }));
+    assert!(cmds.iter().any(|c| {
+        c.name == "fix-tests"
+            && c.description.starts_with("[模板]")
+            && c.input_hint.as_deref() == Some("[filter]")
+    }));
     assert!(
         cmds.iter()
-            .any(|c| c.name == "ext-handled" && c.description.contains("项目 空间"))
+            .any(|c| c.name == "skill:rust" && c.description.starts_with("[技能]"))
     );
-    assert!(cmds.iter().any(|c| c.name == "fix-tests"));
-    assert!(cmds.iter().any(|c| c.name == "skill:rust"));
-    assert!(cmds.iter().any(|c| c.name == "reload"));
-    assert!(cmds.iter().any(|c| c.name == "compact"));
+    assert_eq!(cmds.iter().filter(|c| c.name == "reload").count(), 1);
+    assert_eq!(cmds.iter().filter(|c| c.name == "compact").count(), 1);
+    assert!(
+        cmds.iter()
+            .any(|c| c.name == "reload" && c.description.starts_with("[内置]"))
+    );
+    assert!(cmds.iter().any(|c| {
+        c.name == "compact"
+            && c.description.starts_with("[内置]")
+            && c.input_hint.as_deref() == Some("[可选压缩指令]")
+    }));
 
     // Verify every RPC metadata invocation passed `--mode rpc --no-session`.
     let log_text = std::fs::read_to_string(&args_log).unwrap();
@@ -337,7 +355,24 @@ async fn end_to_end_session_streaming_tools_dialogs_handled_cancel_resume_and_fo
     let confirm_req_id = confirm_wait
         .iter()
         .find_map(|m| match &m.event {
-            TaskEvent::PermissionRequested { request_id, .. } => Some(request_id.clone()),
+            TaskEvent::PermissionRequested {
+                request_id,
+                title,
+                detail,
+                ..
+            } => {
+                assert!(
+                    title.contains("[Pi 扩展确认 · deploy-guard]"),
+                    "confirm title should distinguish extension confirmation: {title}"
+                );
+                assert!(
+                    detail
+                        .as_deref()
+                        .is_some_and(|d| d.contains("来源：Pi 扩展（deploy-guard）确认请求")),
+                    "confirm detail should distinguish extension confirmation: {detail:?}"
+                );
+                Some(request_id.clone())
+            }
             _ => None,
         })
         .unwrap();
@@ -1417,6 +1452,100 @@ async fn chinese_utf8_prompt_and_idle_abort_watchdog_recover_cleanly() {
             stop_reason: StopReason::EndTurn,
             ..
         } if turn_id == "turn-after-idle-cancel"
+    )));
+
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_countdown_compaction_summary_and_command_consistency_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions_dir = dir.path().join("sessions");
+    let cfg = PiConfig::new()
+        .with_executable(fake_pi_bin())
+        .with_env(vec![(
+            "FAKE_PI_SESSIONS_DIR".into(),
+            sessions_dir.to_string_lossy().into_owned(),
+        )]);
+    let provider = PiProvider::with_config(cfg);
+
+    let cold_cmds = provider.list_commands(Some(dir.path())).await.unwrap();
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let spec = make_spec(
+        "task-retry-compact",
+        dir.path(),
+        dir.path().join("retry-compact.jsonl"),
+    );
+    let session = provider
+        .start(spec, EventSink::new("task-retry-compact".into(), tx))
+        .await
+        .unwrap();
+
+    let startup = recv_until(&mut rx, |ev| {
+        matches!(ev, TaskEvent::CommandsAvailable { .. })
+    })
+    .await;
+    let hot_cmds = startup
+        .iter()
+        .find_map(|m| match &m.event {
+            TaskEvent::CommandsAvailable { commands } => Some(commands.clone()),
+            _ => None,
+        })
+        .expect("hot session should emit CommandsAvailable");
+
+    // Cold probe and hot session must produce identical command metadata (source tags & hints)
+    // without duplicating `/reload` or `/compact`.
+    assert_eq!(hot_cmds, cold_cmds);
+    assert_eq!(hot_cmds.iter().filter(|c| c.name == "reload").count(), 1);
+    assert_eq!(hot_cmds.iter().filter(|c| c.name == "compact").count(), 1);
+
+    session
+        .prompt(
+            "turn-retry-compact".into(),
+            vec![ContentBlock::Text {
+                text: "[retry-compaction-test]".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    let events = recv_until(&mut rx, |ev| matches!(ev, TaskEvent::TurnCompleted { .. })).await;
+
+    assert!(events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Warning,
+            message
+        } if message.contains("第 2/3 次")
+            && message.contains("3s 后重试")
+            && message.contains("429 rate limited")
+    )));
+    assert!(events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message
+        } if message.contains("自动重试成功") && message.contains("第 2 次")
+    )));
+    assert!(events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message
+        } if message.contains("上下文超限") && message.contains("180000")
+    )));
+    assert!(events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message
+        } if message.contains("180000")
+            && message.contains("42000")
+            && message.contains("Retained key architecture decisions")
+    )));
+    assert!(events.iter().any(|m| matches!(
+        &m.event,
+        TaskEvent::MessageDelta { text, .. } if text == "recovered-after-retry"
     )));
 
     session.shutdown().await.unwrap();

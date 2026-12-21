@@ -552,12 +552,14 @@ async fn async_main() {
                     json!({
                         "name": "ext-handled",
                         "description": format!("Extension command in {cwd_name}"),
-                        "source": "extension"
+                        "source": "extension",
+                        "inputHint": "<target>"
                     }),
                     json!({
                         "name": "fix-tests",
                         "description": "Fix failing tests",
-                        "source": "prompt"
+                        "source": "prompt",
+                        "hint": "[filter]"
                     }),
                     json!({
                         "name": "skill:rust",
@@ -861,6 +863,7 @@ async fn run_fake_turn(state: Arc<ServerState>, message: String, image_count: us
                     "type": "extension_ui_request",
                     "id": "dialog-confirm-1",
                     "method": "confirm",
+                    "extensionName": "deploy-guard",
                     "title": "Run deployment?",
                     "message": "Confirm deployment to staging"
                 }),
@@ -989,6 +992,54 @@ async fn run_fake_turn(state: Arc<ServerState>, message: String, image_count: us
         state.send(json!({
             "type": "message_update",
             "assistantMessageEvent": {"type": "text_end", "contentIndex": 0, "content": text}
+        }));
+        state.is_streaming.store(false, Ordering::Release);
+        state.send(json!({"type": "agent_settled", "aborted": false}));
+        return;
+    }
+
+    if message.contains("[retry-compaction-test]") {
+        state.send(json!({
+            "type": "auto_retry_start",
+            "attempt": 2,
+            "maxAttempts": 3,
+            "delayMs": 3000,
+            "errorMessage": "429 rate limited"
+        }));
+        state.send(json!({
+            "type": "auto_retry_end",
+            "success": true,
+            "attempt": 2
+        }));
+        state.send(json!({
+            "type": "compaction_start",
+            "reason": "overflow",
+            "tokensBefore": 180_000
+        }));
+        state.send(json!({
+            "type": "compaction_end",
+            "aborted": false,
+            "result": {
+                "tokensBefore": 180_000,
+                "tokensAfter": 42_000,
+                "summary": "Retained key architecture decisions"
+            }
+        }));
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "text_delta",
+                "contentIndex": 0,
+                "delta": "recovered-after-retry"
+            }
+        }));
+        state.send(json!({
+            "type": "message_update",
+            "assistantMessageEvent": {
+                "type": "text_end",
+                "contentIndex": 0,
+                "content": "recovered-after-retry"
+            }
         }));
         state.is_streaming.store(false, Ordering::Release);
         state.send(json!({"type": "agent_settled", "aborted": false}));
