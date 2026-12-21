@@ -404,7 +404,7 @@
 - 桌面 IPC 新增 `task_side_question(taskId: string, question: string) -> string`，TS 为 `taskSideQuestion`。仅转发到已连接的 MiniMax 会话，失败返回现有 BraidError，不退回普通 prompt。
 - 影响 WP-108、braid-core、braid-acp、桌面 Tauri 与 mock。仅使用已有基本类型，不新增 TaskEvent、DTO、存储或远控接口。
 
-## v1.37 · 2026-12-22 · WP-110 跨 Agent 独立代码审阅（兼容追加）
+## v1.37 · 2026-12-21 · WP-110 跨 Agent 独立代码审阅（兼容追加）
 
 依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/review.rs`（不触碰 `ipc.rs` 与 `events.rs`），为跨 Agent 独立代码审阅工作流提供 DTO 与桌面 IPC 命令；零 SQLite 表结构迁移、零新增第三方依赖，与既有契约完全向后兼容。
 
