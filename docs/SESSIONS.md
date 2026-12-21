@@ -42,7 +42,8 @@
 | v0.6.0-W1 | 4（并行） | WP-105、WP-106、WP-107、WP-108 | 已全部合入本地 `main` 并通过全量 `pnpm check`（61 文件 511 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.34` / `v1.35`） |
 | v0.6.0-W2 | 4（并行） | WP-109、WP-110、WP-111、WP-112 | 已全部合入本地 `main` 并通过全量 `pnpm check`（65 文件 544 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.36` / `v1.37`） |
 | v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 已全部合入本地 `main` 并通过全量 `pnpm check`（70 文件 585 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.38` / `v1.39` / `v1.40`） |
-| v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 进行中（Ubuntu 独立 worktree：`Braid-wp117` ~ `Braid-wp120`，四路业务源码零交集；契约预留 `v1.41` / `v1.42` / `v1.43`） |
+| v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 已全部合入本地 `main` 并通过全量 `pnpm check`（73 文件 616 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.41` / `v1.42` / `v1.43`） |
+| v0.6.0-Skins | 2（串行） | WP-121 → WP-122 | 进行中：先在 `Braid-wp121` 落地皮肤引擎、背景图/字体/图标插槽与本地安装导出（`v1.44`），合并后再开 `Braid-wp122` 落地皮肤工坊与在线皮肤商店（`v1.45`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -157,6 +158,8 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-118 | `/home/chentao/projects/Braid-wp118` | `wp/118-collab-workflows` |
 | WP-119 | `/home/chentao/projects/Braid-wp119` | `wp/119-preview-inspector` |
 | WP-120 | `/home/chentao/projects/Braid-wp120` | `wp/120-quality-telemetry` |
+| WP-121 | `/home/chentao/projects/Braid-wp121` | `wp/121-skin-engine` |
+| WP-122 | `/home/chentao/projects/Braid-wp122` | `wp/122-skin-studio-store` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2762,4 +2765,38 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.43；CSS 严守 styles/tokens.css 变量。
 - 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
 - 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-120.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+---
+
+## 36. `v0.6.0-Skins` 自定义可安装皮肤系统（WP-121 → WP-122 串行两步）
+
+因为 `WP-122`（可视化皮肤工坊 + 在线社区商店）直接复用 `WP-121` 的 `SkinManifest`、`skin_save_custom`、验包安全管线与前端皮肤运行时，采用**先合 `WP-121` 再开 `WP-122`** 的串行节奏，零重复造轮子、零合并冲突。
+
+### WP-121 自定义皮肤包引擎、本地安装/导出与全链路渲染（工作区 `/home/chentao/projects/Braid-wp121`）
+
+```text
+你负责 Braid 项目的工作包 WP-121（自定义皮肤包引擎、本地安装/导出与全链路渲染：1. 契约兼容追加 v1.44 新增独立协议模块 skins.rs 与 10 个皮肤管理 IPC，在 braid-core/skins.rs 实现 .braid-skin ZIP / .braid-theme.json / 目录的安全验包安装、导出、卸载、受控资产读取与 5 套内置精选预设，落盘在 $BRAID_DATA_DIR/themes/<id>/；2. 支持明暗双变体/单极性 tokens、整窗/侧栏/对话区自定义背景图与毛玻璃/遮罩、自定义 woff2/ttf/otf 字体 @font-face、自定义 SVG/PNG 图标插槽 SkinIcon、受控可选 custom.css；3. 全链路联动 xterm 终端、Shiki 代码高亮与 CodeMirror，并在外观页新增皮肤库管理及标题栏「恢复默认皮肤」兜底）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp121），分支 wp/121-skin-engine，已基于最新 main（v1.43）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-121-skin-engine.md。
+2. 查看关键源码：
+   - Rust：Cargo.toml、crates/braid-core/{Cargo.toml, src/core.rs}、apps/desktop/src-tauri/src/{state.rs, commands/mod.rs}
+   - 前端：apps/desktop/src/styles/tokens.css、apps/desktop/src/components/ui/tokens.test.ts、apps/desktop/src/features/settings/AppearanceSection.tsx、apps/desktop/src/features/terminal/xterm.ts、apps/desktop/src/components/markdown/{Markdown.tsx, highlight.ts}、apps/desktop/src/app/{AppShell.tsx, Titlebar.tsx}、apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：协议放独立 crates/braid-protocol/src/skins.rs，Rust 逻辑放独立 crates/braid-core/src/skins.rs 与 commands/skins.rs；允许在 Cargo.toml 与 braid-core/Cargo.toml 复用 Cargo.lock 中已有的 zip/base64/sha2（需在 handoff 列出），绝不改 package.json/pnpm-lock.yaml/ipc.rs/events.rs/braid-store/docs/STATUS.md。
+- 安全红线：严禁皮肤包包含或执行 JS/HTML；严防 Zip-Slip (`..`/绝对路径/symlink/压缩炸弹/超体积)；SVG 强清洗剥离 <script>/on*/<foreignObject>/javascript:/外链；Token 键严守 tokens.css 白名单，Token 值与 custom.css 拒绝 @import 与 url(http/https/file/协议外链)；custom.css 默认关闭需用户显式开启；提供标题栏「恢复默认皮肤」与 BRAID_SAFE_SKIN=1 启动兜底。
+- 兼容性红线：绝不破坏既有 tokens.css 色值与 tokens.test.ts / a11y.test.tsx 对比度断言；保留现有 dark/light/system 行为与全部既有测试全绿；皮肤运行时释放旧 Blob URL 防止内存泄漏。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.44；CSS 严守 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 与前端完整单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-121.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-122 可视化皮肤工坊与在线社区皮肤商店（待 `WP-121` 合并后创建 `/home/chentao/projects/Braid-wp122`）
+
+```text
+（待 WP-121 合入 main 后再开启，届时协调会话将基于最新 main 创建 Braid-wp122 worktree 并激活完整提示词；详细规格已存档于 docs/tasks/WP-122-skin-studio-store.md。）
 ```
