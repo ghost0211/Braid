@@ -7,6 +7,7 @@ mod events;
 mod ipc;
 mod project_hooks;
 mod review;
+mod telemetry;
 mod voice;
 
 pub use capabilities::*;
@@ -16,4 +17,5 @@ pub use events::*;
 pub use ipc::*;
 pub use project_hooks::*;
 pub use review::*;
+pub use telemetry::*;
 pub use voice::*;

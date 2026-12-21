@@ -216,6 +216,12 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::McpServerItem,
         braid_protocol::CommandCategory,
         braid_protocol::ProviderInventory,
+        braid_protocol::TaskCategoryTag,
+        braid_protocol::AgentQualityQuery,
+        braid_protocol::AgentQualityMetric,
+        braid_protocol::AgentRecommendation,
+        braid_protocol::CategoryQualitySummary,
+        braid_protocol::AgentQualityReport,
     );
 
     let mut index = String::from(GENERATED_HEADER);

@@ -463,3 +463,19 @@
 - **新增 IPC Command**：
   - `provider_inventory(providerId: ProviderId, workspaceId?: WorkspaceId | null) -> ProviderInventory`（TS：`providerInventory`）
 - **影响的工作包**：WP-116、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `inventory.rs`、`Provider::inventory` 默认方法与 `core.rs` 薄代理）、`braid-provider-codex`（接入 `mcpServerStatus/list` + `skills/list`）、`braid-provider-claude`（解析缓存 `system:init` 的 `mcp_servers` 与命令）、Tauri 桌面宿主（`commands/inventory.rs`）与前端 `lib/ipc`、`features/{changes,composer}` 及 `i18n`。均为向后兼容追加。
+
+## v1.43 · 2026-12-21 · WP-120 Agent 使用质量统计与基于实绩的任务推荐（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/telemetry.rs`（不触碰 `ipc.rs` 与 `events.rs`），为本地只读 Agent 质量统计与基于实绩的任务推荐提供 DTO 与只读 IPC 命令；零 SQLite 表结构迁移、零新增第三方依赖、零后台轮询，与既有契约完全向后兼容。
+
+- **动机**：基于本地 SQLite 既有 `tasks` / `turns` / `events` / `comparisons` / `comparison_tasks` 与本地缓存周期记录，客观统计各 Agent 的首响中位数、轮次完成耗时、失败率、平均纠偏次数（含 `TurnSteered`）、多 Agent 对比采纳率、首次测试通过率与上下文压缩频率 7 项指标，并按确定性本地任务类型归类；样本量 `< 3` 强制标记 `lowConfidence = true` 绝不误导用户，并在新建任务页对高置信度项目推荐提供可一键选用、可关闭的克制提示条。
+- **新增 DTO（`crates/braid-protocol/src/telemetry.rs` → `@braid/protocol-ts`）**：
+  - `TaskCategoryTag`（`"all" | "rust" | "frontend" | "backend" | "docs" | "general"`，缺省 `"all"`）
+  - `AgentQualityQuery { workspaceId?, days?, category? }`
+  - `AgentQualityMetric { provider, sampleTasks, sampleTurns, lowConfidence, medianFirstResponseMs?, medianTurnDurationMs?, taskFailureRate, avgCorrectionTurns, compareAdoptionRate?, compareSampleCount, firstPassCheckRate?, checkSampleCount, compactionRate }`
+  - `AgentRecommendation { provider, category, workspaceScoped, sampleTasks, lowConfidence, headlineMetric, headlineValue, reason, quotaHealthy? }`
+  - `CategoryQualitySummary { category, totalTasks, metrics, topProvider? }`
+  - `AgentQualityReport { generatedAt, windowDays, workspaceId?, category, totalTasks, metrics, categoryBreakdown, recommendation? }`
+- **新增 IPC Command**：
+  - `agent_quality_report(query: AgentQualityQuery) -> AgentQualityReport`（TS：`agentQualityReport`，只读，严禁触发后台 CLI/网络轮询）
+- **影响的工作包**：WP-120、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（仅追加只读查询 `analytics.rs`）、`braid-core`（独立模块 `telemetry.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/telemetry.rs`）与前端 `lib/ipc`、`features/usage`、`features/composer/{AgentRecommendationBanner.tsx, NewTaskView.tsx}` 及 `i18n`。均为向后兼容追加。
