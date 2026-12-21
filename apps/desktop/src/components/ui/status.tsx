@@ -7,7 +7,12 @@ import {
   Triangle,
   X,
 } from "lucide-react";
+import {
+  providerToSkinIconSlot,
+  SkinIcon,
+} from "../../features/skins/SkinIcon";
 import { t, useT } from "../../i18n";
+import { useSkinsStore } from "../../stores/skins";
 
 export const taskStatusLabels: Record<TaskStatus, string> = {
   get idle() {
@@ -84,6 +89,24 @@ export function ProviderDot({
   label?: string;
   muted?: boolean;
 }) {
+  const slot = providerToSkinIconSlot(provider);
+  const customIcon = useSkinsStore((state) => state.iconAssets[slot]);
+  if (customIcon) {
+    const customProps = {
+      className: "ui-provider-dot ui-provider-dot--custom",
+      "data-provider": provider,
+      "data-muted": muted || undefined,
+    };
+    return label ? (
+      <span {...customProps} role="img" aria-label={label}>
+        <SkinIcon slot={slot} size={13} />
+      </span>
+    ) : (
+      <span {...customProps} aria-hidden="true">
+        <SkinIcon slot={slot} size={13} />
+      </span>
+    );
+  }
   const props = {
     className: "ui-provider-dot",
     "data-provider": provider,

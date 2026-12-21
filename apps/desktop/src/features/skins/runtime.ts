@@ -1,0 +1,510 @@
+import type {
+  SkinAssetData,
+  SkinBackgroundLayer,
+  SkinDetail,
+  SkinIconSlot,
+} from "@braid/protocol-ts";
+import { api } from "../../lib/ipc";
+import {
+  subscribeSystemTheme,
+  systemTheme,
+  useSettingsStore,
+} from "../../stores/settings";
+import {
+  ALLOWED_SHIKI_THEMES,
+  filterSafeTokens,
+  normalizeSafeAssetPath,
+  sanitizeAndRewriteCustomCss,
+} from "./contrast";
+
+export const ACTIVE_SKIN_STYLE_ID = "braid-active-skin";
+
+export type ResolvedSkinIcon =
+  | { kind: "svg"; markup: string; url: string }
+  | { kind: "image"; url: string };
+
+export interface AppliedSkinRuntimeState {
+  skinId: string;
+  effectiveTheme: "dark" | "light";
+  lockedPolarity: "dark" | "light" | null;
+  codeTheme: string | null;
+  iconAssets: Partial<Record<SkinIconSlot, ResolvedSkinIcon>>;
+  iconStrokeWidth: number | null;
+}
+
+interface LoadedSkinAssets {
+  cacheKey: string;
+  blobUrls: Set<string>;
+  assetUrlByPath: Map<string, string>;
+  svgMarkupByPath: Map<string, string>;
+}
+
+let activeAssets: LoadedSkinAssets | null = null;
+let activeSkinDetail: SkinDetail | null = null;
+let activeAllowCustomCss = false;
+let activeSafeMode = false;
+let applySequence = 0;
+let styleRevision = 0;
+
+function resolveUserTheme(): "dark" | "light" {
+  const theme = useSettingsStore.getState().settings.theme;
+  if (theme === "light") return "light";
+  if (theme === "dark") return "dark";
+  return systemTheme();
+}
+
+function revokeBlobUrls(urls: Iterable<string>) {
+  if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") {
+    return;
+  }
+  for (const url of urls) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* Ignore already-revoked or invalid URLs. */
+    }
+  }
+}
+
+function decodeBase64ToBytes(dataBase64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(dataBase64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function createAssetBlobUrl(asset: SkinAssetData): {
+  url: string;
+  svgMarkup?: string;
+} {
+  const bytes = decodeBase64ToBytes(asset.dataBase64);
+  const blob = new Blob([bytes], { type: asset.mimeType });
+  const url = URL.createObjectURL(blob);
+  let svgMarkup: string | undefined;
+  if (asset.mimeType === "image/svg+xml") {
+    svgMarkup = new TextDecoder("utf-8").decode(bytes);
+  }
+  return { url, svgMarkup };
+}
+
+function collectReferencedAssetPaths(detail: SkinDetail): string[] {
+  const paths = new Set<string>();
+  const bg = detail.manifest.background;
+  if (bg?.app?.asset) paths.add(bg.app.asset);
+  if (bg?.sidebar?.asset) paths.add(bg.sidebar.asset);
+  if (bg?.conversation?.asset) paths.add(bg.conversation.asset);
+  for (const font of detail.manifest.fonts) {
+    if (font.src) paths.add(font.src);
+  }
+  for (const iconPath of Object.values(detail.manifest.icons)) {
+    if (iconPath) paths.add(iconPath);
+  }
+  if (detail.customCss) {
+    for (const match of detail.customCss.matchAll(
+      /url\(\s*['"]?asset:\/\/([^'")\s]+)['"]?\s*\)/gi,
+    )) {
+      const normalized = normalizeSafeAssetPath(match[1]);
+      if (normalized) paths.add(normalized);
+    }
+  }
+  return [...paths].filter((p) => normalizeSafeAssetPath(p) !== null);
+}
+
+function fontFormatHint(relativePath: string): string {
+  const ext = relativePath.split(".").pop()?.toLowerCase();
+  if (ext === "woff2") return "woff2";
+  if (ext === "otf") return "opentype";
+  return "truetype";
+}
+
+function sanitizeFontFamilyForCss(family: string): string {
+  return family.replace(/["'\\;{}<>@]/g, "").trim();
+}
+
+function buildBackgroundLayerVars(
+  prefix: "app" | "sidebar" | "conversation",
+  layer: SkinBackgroundLayer | null | undefined,
+  urlMap: Map<string, string>,
+): { active: boolean; declarations: string[] } {
+  if (!layer) return { active: false, declarations: [] };
+  const blobUrl = urlMap.get(layer.asset);
+  if (!blobUrl) return { active: false, declarations: [] };
+
+  const size =
+    layer.fit === "contain"
+      ? "contain"
+      : layer.fit === "tile"
+        ? "auto"
+        : "cover";
+  const repeat = layer.fit === "tile" ? "repeat" : "no-repeat";
+  const position = layer.position?.trim() || "center";
+  const opacity = Math.min(1, Math.max(0, layer.opacity));
+  const blur = Math.min(24, Math.max(0, layer.blurPx));
+  const scrim = Math.min(0.9, Math.max(0, layer.scrimOpacity));
+
+  return {
+    active: true,
+    declarations: [
+      `  --skin-bg-${prefix}-image: url("${blobUrl}");`,
+      `  --skin-bg-${prefix}-size: ${size};`,
+      `  --skin-bg-${prefix}-position: ${position};`,
+      `  --skin-bg-${prefix}-repeat: ${repeat};`,
+      `  --skin-bg-${prefix}-opacity: ${opacity};`,
+      `  --skin-bg-${prefix}-blur: ${blur}px;`,
+      `  --skin-bg-${prefix}-scrim-opacity: ${scrim};`,
+    ],
+  };
+}
+
+function ensureStyleElement(): HTMLStyleElement | null {
+  if (typeof document === "undefined") return null;
+  let el = document.getElementById(
+    ACTIVE_SKIN_STYLE_ID,
+  ) as HTMLStyleElement | null;
+  if (!el) {
+    el = document.createElement("style");
+    el.id = ACTIVE_SKIN_STYLE_ID;
+    document.head.appendChild(el);
+  }
+  return el;
+}
+
+function clearSkinDomAttributes(root: HTMLElement) {
+  delete root.dataset.skinLockedTheme;
+  delete root.dataset.skinCodeTheme;
+  delete root.dataset.skinBgApp;
+  delete root.dataset.skinBgSidebar;
+  delete root.dataset.skinBgConversation;
+  delete root.dataset.skinGlass;
+}
+
+function buildResolvedIcons(
+  detail: SkinDetail,
+  assets: LoadedSkinAssets | null,
+): Partial<Record<SkinIconSlot, ResolvedSkinIcon>> {
+  const icons: Partial<Record<SkinIconSlot, ResolvedSkinIcon>> = {};
+  if (!assets) return icons;
+  for (const [slot, relPath] of Object.entries(detail.manifest.icons)) {
+    if (!relPath) continue;
+    const url = assets.assetUrlByPath.get(relPath);
+    if (!url) continue;
+    const markup = assets.svgMarkupByPath.get(relPath);
+    if (markup) {
+      icons[slot as SkinIconSlot] = { kind: "svg", markup, url };
+    } else {
+      icons[slot as SkinIconSlot] = { kind: "image", url };
+    }
+  }
+  return icons;
+}
+
+function renderActiveSkinToDom(): AppliedSkinRuntimeState {
+  const userTheme = resolveUserTheme();
+  if (typeof document === "undefined") {
+    return {
+      skinId: activeSkinDetail?.summary.id ?? "default",
+      effectiveTheme: userTheme,
+      lockedPolarity: null,
+      codeTheme: null,
+      iconAssets: {},
+      iconStrokeWidth: null,
+    };
+  }
+
+  const root = document.documentElement;
+  const detail = activeSkinDetail;
+
+  // Built-in default skin: remove custom overrides and restore pure tokens.css behavior.
+  if (!detail || detail.summary.id === "default" || activeSafeMode) {
+    const existing = document.getElementById(ACTIVE_SKIN_STYLE_ID);
+    if (existing) existing.textContent = "";
+    clearSkinDomAttributes(root);
+    root.dataset.theme = userTheme;
+    root.dataset.skin = "default";
+    styleRevision += 1;
+    root.dataset.skinRev = String(styleRevision);
+    return {
+      skinId: "default",
+      effectiveTheme: userTheme,
+      lockedPolarity: null,
+      codeTheme: null,
+      iconAssets: {},
+      iconStrokeWidth: null,
+    };
+  }
+
+  const hasDark = Boolean(detail.manifest.variants.dark);
+  const hasLight = Boolean(detail.manifest.variants.light);
+  let lockedPolarity: "dark" | "light" | null = null;
+  let effectiveTheme: "dark" | "light" = userTheme;
+
+  if (hasDark && !hasLight) {
+    lockedPolarity = "dark";
+    effectiveTheme = "dark";
+  } else if (!hasDark && hasLight) {
+    lockedPolarity = "light";
+    effectiveTheme = "light";
+  }
+
+  const rawTokens =
+    effectiveTheme === "light"
+      ? detail.manifest.variants.light
+      : detail.manifest.variants.dark;
+  const safeTokens = filterSafeTokens(rawTokens);
+  const urlMap = activeAssets?.assetUrlByPath ?? new Map<string, string>();
+
+  const cssBlocks: string[] = [];
+
+  // 1. Custom @font-face declarations
+  for (const font of detail.manifest.fonts) {
+    const blobUrl = urlMap.get(font.src);
+    const family = sanitizeFontFamilyForCss(font.family);
+    if (!blobUrl || !family) continue;
+    const weightRule = font.weight ? `  font-weight: ${font.weight};\n` : "";
+    const styleRule = font.style ? `  font-style: ${font.style};\n` : "";
+    cssBlocks.push(
+      `@font-face {\n  font-family: "${family}";\n  src: url("${blobUrl}") format("${fontFormatHint(font.src)}");\n${weightRule}${styleRule}  font-display: swap;\n}`,
+    );
+  }
+
+  // 2. Semantic CSS variables & background/glass/icon vars on :root[data-theme="..."]
+  const rootDecls: string[] = [];
+  for (const [tokenKey, tokenVal] of Object.entries(safeTokens)) {
+    rootDecls.push(`  ${tokenKey}: ${tokenVal};`);
+  }
+
+  const bg = detail.manifest.background;
+  const appBg = buildBackgroundLayerVars("app", bg?.app, urlMap);
+  const sidebarBg = buildBackgroundLayerVars("sidebar", bg?.sidebar, urlMap);
+  const convBg = buildBackgroundLayerVars(
+    "conversation",
+    bg?.conversation,
+    urlMap,
+  );
+  rootDecls.push(
+    ...appBg.declarations,
+    ...sidebarBg.declarations,
+    ...convBg.declarations,
+  );
+
+  const hasGlass = Boolean(
+    bg &&
+      ((typeof bg.panelOpacity === "number" && bg.panelOpacity < 0.999) ||
+        (typeof bg.panelBlurPx === "number" && bg.panelBlurPx > 0)),
+  );
+  if (typeof bg?.panelOpacity === "number") {
+    const clamped = Math.min(1, Math.max(0.55, bg.panelOpacity));
+    rootDecls.push(`  --skin-panel-opacity: ${clamped};`);
+  }
+  if (typeof bg?.panelBlurPx === "number") {
+    const clamped = Math.min(24, Math.max(0, bg.panelBlurPx));
+    rootDecls.push(`  --skin-panel-blur: ${clamped}px;`);
+  }
+  if (typeof detail.manifest.iconStrokeWidth === "number") {
+    const clamped = Math.min(
+      2.4,
+      Math.max(1.2, detail.manifest.iconStrokeWidth),
+    );
+    rootDecls.push(`  --icon-stroke-width: ${clamped};`);
+  }
+
+  if (rootDecls.length > 0) {
+    cssBlocks.push(
+      `:root, :root[data-theme="${effectiveTheme}"] {\n${rootDecls.join("\n")}\n}`,
+    );
+  }
+
+  // 3. Optional controlled custom.css (disabled by default; requires explicit opt-in)
+  if (activeAllowCustomCss && !activeSafeMode && detail.customCss) {
+    const rewritten = sanitizeAndRewriteCustomCss(detail.customCss, (rel) =>
+      urlMap.get(rel),
+    );
+    if (rewritten) {
+      cssBlocks.push(rewritten);
+    }
+  }
+
+  const styleEl = ensureStyleElement();
+  if (styleEl) {
+    styleEl.textContent = cssBlocks.join("\n\n");
+  }
+
+  // Update root dataset attributes for full-chain consumers (xterm, Shiki, CodeMirror, skins.css).
+  clearSkinDomAttributes(root);
+  root.dataset.theme = effectiveTheme;
+  if (lockedPolarity) {
+    root.dataset.skinLockedTheme = lockedPolarity;
+  }
+  if (appBg.active) root.dataset.skinBgApp = "true";
+  if (sidebarBg.active) root.dataset.skinBgSidebar = "true";
+  if (convBg.active) root.dataset.skinBgConversation = "true";
+  if (hasGlass) root.dataset.skinGlass = "true";
+
+  const candidateCodeTheme =
+    effectiveTheme === "light"
+      ? detail.manifest.codeTheme?.light
+      : detail.manifest.codeTheme?.dark;
+  const resolvedCodeTheme =
+    candidateCodeTheme && ALLOWED_SHIKI_THEMES.has(candidateCodeTheme)
+      ? candidateCodeTheme
+      : null;
+  if (resolvedCodeTheme) {
+    root.dataset.skinCodeTheme = resolvedCodeTheme;
+  }
+
+  root.dataset.skin = detail.summary.id;
+  styleRevision += 1;
+  root.dataset.skinRev = String(styleRevision);
+
+  return {
+    skinId: detail.summary.id,
+    effectiveTheme,
+    lockedPolarity,
+    codeTheme: resolvedCodeTheme,
+    iconAssets: buildResolvedIcons(detail, activeAssets),
+    iconStrokeWidth: detail.manifest.iconStrokeWidth ?? null,
+  };
+}
+
+/**
+ * Loads assets for `detail` into Blob URLs (revoking old Blob URLs cleanly) and applies
+ * the skin to `document.documentElement` and `<style id="braid-active-skin">`.
+ */
+export async function applySkinRuntime(
+  detail: SkinDetail | null,
+  options: { allowCustomCss: boolean; safeMode: boolean },
+): Promise<AppliedSkinRuntimeState | null> {
+  const seq = ++applySequence;
+
+  // Built-in default or safe mode: drop all custom assets and restore pure default tokens.
+  if (!detail || detail.summary.id === "default" || options.safeMode) {
+    const previous = activeAssets;
+    activeAssets = null;
+    activeSkinDetail = detail;
+    activeAllowCustomCss = false;
+    activeSafeMode = options.safeMode;
+    const state = renderActiveSkinToDom();
+    if (previous) revokeBlobUrls(previous.blobUrls);
+    return state;
+  }
+
+  const cacheKey = `${detail.summary.id}:${detail.summary.sha256 ?? "builtin"}:${detail.manifest.version}`;
+  let nextAssets: LoadedSkinAssets | null = activeAssets;
+  let newlyCreatedAssets: LoadedSkinAssets | null = null;
+
+  if (!activeAssets || activeAssets.cacheKey !== cacheKey) {
+    const referenced = detail.summary.builtin
+      ? []
+      : collectReferencedAssetPaths(detail);
+    const blobUrls = new Set<string>();
+    const assetUrlByPath = new Map<string, string>();
+    const svgMarkupByPath = new Map<string, string>();
+
+    if (referenced.length > 0) {
+      const loaded = await Promise.allSettled(
+        referenced.map((relPath) =>
+          api.skinReadAsset(detail.summary.id, relPath),
+        ),
+      );
+      for (const result of loaded) {
+        if (result.status !== "fulfilled") continue;
+        try {
+          const created = createAssetBlobUrl(result.value);
+          blobUrls.add(created.url);
+          assetUrlByPath.set(result.value.relativePath, created.url);
+          if (created.svgMarkup !== undefined) {
+            svgMarkupByPath.set(result.value.relativePath, created.svgMarkup);
+          }
+        } catch {
+          /* Skip malformed asset cleanly without blocking skin activation. */
+        }
+      }
+    }
+
+    // Abort if another skin switch superseded this async load; free leaked Blob URLs immediately.
+    if (seq !== applySequence) {
+      revokeBlobUrls(blobUrls);
+      return null;
+    }
+
+    newlyCreatedAssets = {
+      cacheKey,
+      blobUrls,
+      assetUrlByPath,
+      svgMarkupByPath,
+    };
+    nextAssets = newlyCreatedAssets;
+  }
+
+  const previousAssets =
+    newlyCreatedAssets && activeAssets !== newlyCreatedAssets
+      ? activeAssets
+      : null;
+
+  activeAssets = nextAssets;
+  activeSkinDetail = detail;
+  activeAllowCustomCss = options.allowCustomCss;
+  activeSafeMode = options.safeMode;
+
+  const applied = renderActiveSkinToDom();
+
+  // Revoke previous Blob URLs AFTER the new stylesheet and icon state are active.
+  if (previousAssets) {
+    revokeBlobUrls(previousAssets.blobUrls);
+  }
+
+  return applied;
+}
+
+/** Re-renders the currently active skin when Braid's dark/light/system preference changes. */
+export function reapplyActiveSkinForThemeChange(): AppliedSkinRuntimeState {
+  return renderActiveSkinToDom();
+}
+
+/** Tears down injected `<style>`, attributes, and all Blob URLs (used on unmount/test reset). */
+export function teardownSkinRuntime() {
+  applySequence += 1;
+  const previous = activeAssets;
+  activeAssets = null;
+  activeSkinDetail = null;
+  activeAllowCustomCss = false;
+  activeSafeMode = false;
+  if (typeof document !== "undefined") {
+    document.getElementById(ACTIVE_SKIN_STYLE_ID)?.remove();
+    const root = document.documentElement;
+    clearSkinDomAttributes(root);
+    delete root.dataset.skin;
+    delete root.dataset.skinRev;
+    root.dataset.theme = resolveUserTheme();
+  }
+  if (previous) revokeBlobUrls(previous.blobUrls);
+}
+
+/** Subscribes to Settings theme changes and OS `prefers-color-scheme` so dual/single polarity stays in sync. */
+export function bindSkinThemeSync(
+  onApplied?: (state: AppliedSkinRuntimeState) => void,
+): () => void {
+  const sync = () => {
+    if (!activeSkinDetail && !activeSafeMode) return;
+    const applied = reapplyActiveSkinForThemeChange();
+    onApplied?.(applied);
+  };
+  const unsubSettings = useSettingsStore.subscribe((state, prev) => {
+    if (state.settings.theme !== prev.settings.theme) {
+      sync();
+    }
+  });
+  const unsubSystem = subscribeSystemTheme(sync);
+  return () => {
+    unsubSettings();
+    unsubSystem();
+  };
+}
+
+/** Returns count of currently retained Blob URLs (exposed for leak-prevention testing). */
+export function getActiveSkinBlobCount(): number {
+  return activeAssets?.blobUrls.size ?? 0;
+}

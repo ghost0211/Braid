@@ -514,3 +514,28 @@
 - **新增 IPC Command**：
   - `agent_quality_report(query: AgentQualityQuery) -> AgentQualityReport`（TS：`agentQualityReport`，只读，严禁触发后台 CLI/网络轮询）
 - **影响的工作包**：WP-120、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-store`（仅追加只读查询 `analytics.rs`）、`braid-core`（独立模块 `telemetry.rs` 与 `core.rs` 薄代理）、Tauri 桌面宿主（`commands/telemetry.rs`）与前端 `lib/ipc`、`features/usage`、`features/composer/{AgentRecommendationBanner.tsx, NewTaskView.tsx}` 及 `i18n`。均为向后兼容追加。
+
+## v1.44 · 2026-12-21 · WP-121 自定义皮肤包引擎、本地安装/导出与全链路渲染（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/skins.rs`（不触碰 `ipc.rs` 与 `events.rs`），为声明式便携皮肤包（`.braid-skin` ZIP / `.braid-theme.json` / 目录）、安全验包安装/导出/卸载、受控资产读取、内置 5 套精选预设及皮肤偏好持久化提供 DTO 与桌面 IPC 命令；零 SQLite 表结构迁移（偏好持久化在独立 KV key `"skin_settings"`），不修改任何既有类型或命令语义。
+
+- **动机**：支持明暗双变体与单极性 `tokens.css` 语义覆写、整窗/侧栏/对话区自定义背景图与毛玻璃/遮罩、自定义 `.woff2`/`.ttf`/`.otf` `@font-face`、自定义 SVG/PNG/WebP 图标插槽（`SkinIconSlot`）、Shiki/xterm/CodeMirror 全链路主题联动及默认关闭的受控 `custom.css`；严禁皮肤包包含或执行 JS/HTML，强制防 Zip-Slip/symlink/压缩炸弹、SVG 强清洗、Token 白名单与 CSS 外链拦截，并提供标题栏「恢复默认皮肤」与 `BRAID_SAFE_SKIN=1` 启动自救兜底。
+- **新增 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinIconSlot`（19 个核心图标插槽：`appLogo`、`nav*`、`provider*`、`composerSend`、`emptyStateEmblem`）
+  - `SkinBackgroundFit`（`"cover" | "contain" | "tile"`）、`SkinBackgroundLayer`、`SkinBackgroundConfig`
+  - `SkinCodeTheme`、`SkinFontFace`、`SkinVariants`、`SkinManifest`（`schemaVersion: 1`）
+  - `SkinPolarity`（`"dual" | "dark" | "light"`）、`SkinContrastWarning`、`SkinSummary`、`SkinDetail`
+  - `SkinSettings { activeSkinId, allowCustomCss, registryUrls, safeMode }`（`allowCustomCss` 默认 `false`）
+  - `SkinAssetInput`、`SaveCustomSkinInput`、`SkinAssetData`
+- **新增 IPC Commands**：
+  - `skin_list() -> SkinSummary[]`（TS：`skinList`）
+  - `skin_get(skinId: string) -> SkinDetail`（TS：`skinGet`）
+  - `skin_settings_get() -> SkinSettings` / `skin_settings_set(settings: SkinSettings) -> SkinSettings`（TS：`skinSettingsGet` / `skinSettingsSet`）
+  - `skin_install_from_path(path: string) -> SkinSummary`（TS：`skinInstallFromPath`）
+  - `skin_install_from_json(json: string) -> SkinSummary`（TS：`skinInstallFromJson`）
+  - `skin_save_custom(input: SaveCustomSkinInput) -> SkinSummary`（TS：`skinSaveCustom`，供 WP-122 皮肤工坊直接复用）
+  - `skin_export(skinId: string, destPath: string) -> string`（TS：`skinExport`）
+  - `skin_delete(skinId: string) -> ()`（TS：`skinDelete`）
+  - `skin_read_asset(skinId: string, relativePath: string) -> SkinAssetData`（TS：`skinReadAsset`）
+  - `skin_open_dir() -> ()`（TS：`skinOpenDir`）
+- **影响的工作包**：WP-121（及下游 WP-122 皮肤工坊与商店）、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `skins.rs` 与 `core.rs` 代理）、Tauri 桌面宿主（`commands/skins.rs`、`state.rs`）与前端 `lib/ipc`、`stores/skins.ts`、`features/skins/**`、`styles/tokens.css`、`app/{AppShell.tsx, Titlebar.tsx}`、`features/settings/AppearanceSection.tsx`、`features/terminal/xterm.ts`、`components/markdown/{Markdown.tsx, highlight.ts}`、`components/ui/status.tsx` 及 `i18n`。均为向后兼容追加。

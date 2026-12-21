@@ -47,9 +47,15 @@ import type {
   RemoteGatewayConfig,
   RemoteGatewayDevice,
   RemoteGatewayStatus,
+  SaveCustomSkinInput,
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
+  SkinAssetData,
+  SkinDetail,
+  SkinManifest,
+  SkinSettings,
+  SkinSummary,
   SshHostConfig,
   StartIndependentReviewInput,
   Task,
@@ -79,6 +85,18 @@ import type {
   WorktreePruneResult,
 } from "@braid/protocol-ts";
 import { ulid } from "ulid";
+import {
+  computeSkinContrastWarnings,
+  filterSafeTokens,
+  normalizeSafeAssetPath,
+  sanitizeAndRewriteCustomCss,
+} from "../../features/skins/contrast";
+import {
+  buildSkinSummary,
+  getBuiltinSkinDetail,
+  getBuiltinSkinDetails,
+  isBuiltinSkinId,
+} from "../../features/skins/presets";
 import {
   conditionMatches,
   type FixtureStep,
@@ -1016,6 +1034,123 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
   >();
   const repairedCompareTasks = new Set<TaskId>();
   const workflows = new Map<string, WorkflowRun>();
+  interface MockInstalledSkin {
+    detail: SkinDetail;
+    assets: Map<string, SkinAssetData>;
+  }
+  const installedSkins = new Map<string, MockInstalledSkin>();
+  let skinSettings: SkinSettings = {
+    activeSkinId: "default",
+    allowCustomCss: false,
+    registryUrls: [],
+    safeMode: false,
+  };
+
+  function validateMockSkinId(id: string): string {
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) {
+      throw makeError(
+        "invalid_path",
+        `Invalid skin ID '${id}': must match [a-z0-9][a-z0-9_-]{0,63}.`,
+      );
+    }
+    return id;
+  }
+
+  function mimeFromMockAssetPath(path: string): string {
+    const ext = path.split(".").pop()?.toLowerCase() ?? "";
+    const map: Record<string, string> = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      webp: "image/webp",
+      avif: "image/avif",
+      svg: "image/svg+xml",
+      woff2: "font/woff2",
+      ttf: "font/ttf",
+      otf: "font/otf",
+    };
+    return map[ext] ?? "application/octet-stream";
+  }
+
+  function normalizeMockSkinManifest(
+    raw: SkinManifest,
+    availableAssets: Set<string>,
+    customCss: string | null,
+  ): SkinDetail {
+    const id = validateMockSkinId(raw.id);
+    if (isBuiltinSkinId(id)) {
+      throw makeError(
+        "conflict",
+        `Skin ID '${id}' is reserved for a built-in preset.`,
+      );
+    }
+    if (raw.schemaVersion !== undefined && raw.schemaVersion !== 1) {
+      throw makeError(
+        "invalid_path",
+        `Unsupported schemaVersion ${raw.schemaVersion} (expected 1).`,
+      );
+    }
+    const name = raw.name?.trim();
+    if (!name) {
+      throw makeError("invalid_path", "Skin manifest name must not be empty.");
+    }
+    const dark = raw.variants?.dark
+      ? filterSafeTokens(raw.variants.dark)
+      : null;
+    const light = raw.variants?.light
+      ? filterSafeTokens(raw.variants.light)
+      : null;
+    if (!dark && !light) {
+      throw makeError(
+        "invalid_path",
+        "Skin manifest must declare variants.dark and/or variants.light.",
+      );
+    }
+    if (customCss) {
+      const validated = sanitizeAndRewriteCustomCss(customCss, (rel) =>
+        availableAssets.has(rel) ? `blob:mock/${rel}` : undefined,
+      );
+      if (validated === null) {
+        throw makeError(
+          "invalid_path",
+          "custom.css contains forbidden directives or external URLs.",
+        );
+      }
+    }
+    const manifest: SkinManifest = {
+      schemaVersion: 1,
+      id,
+      name,
+      author: raw.author ?? null,
+      version: raw.version?.trim() || "1.0.0",
+      description: raw.description ?? null,
+      tags: Array.isArray(raw.tags) ? raw.tags : [],
+      previewSwatches: Array.isArray(raw.previewSwatches)
+        ? raw.previewSwatches
+        : [],
+      variants: { dark, light },
+      codeTheme: raw.codeTheme ?? null,
+      background: raw.background ?? null,
+      fonts: Array.isArray(raw.fonts) ? raw.fonts : [],
+      icons: raw.icons ?? {},
+      iconStrokeWidth: raw.iconStrokeWidth ?? null,
+      customCssPath: customCss ? (raw.customCssPath ?? "custom.css") : null,
+    };
+    const contrastWarnings = computeSkinContrastWarnings(manifest.variants);
+    const summary = buildSkinSummary(manifest, {
+      builtin: false,
+      hasCustomCss: Boolean(customCss),
+      installedAt: Date.now(),
+      sha256: `mock-${id}-${Date.now()}`,
+    });
+    return {
+      summary,
+      manifest,
+      customCss,
+      contrastWarnings,
+      assetFiles: [...availableAssets].sort(),
+    };
+  }
 
   const taskEventListeners = new Set<(payload: TaskEventEnvelope) => void>();
   const taskUpdatedListeners = new Set<(payload: Task) => void>();
@@ -6638,6 +6773,179 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         [...usageSubscriptions.values()],
         (provider) => isProviderEffectivelyEnabled(provider),
       ),
+    skinList: async (): Promise<SkinSummary[]> => {
+      const builtins = getBuiltinSkinDetails().map((d) => d.summary);
+      const custom = [...installedSkins.values()].map((item) =>
+        structuredClone(item.detail.summary),
+      );
+      return [...builtins, ...custom];
+    },
+    skinGet: async (skinId: string): Promise<SkinDetail> => {
+      const builtin = getBuiltinSkinDetail(skinId);
+      if (builtin) return builtin;
+      const found = installedSkins.get(skinId);
+      if (!found) {
+        throw makeError("not_found", `Skin '${skinId}' is not installed.`);
+      }
+      return structuredClone(found.detail);
+    },
+    skinSettingsGet: async (): Promise<SkinSettings> =>
+      structuredClone(skinSettings),
+    skinSettingsSet: async (next: SkinSettings): Promise<SkinSettings> => {
+      const id = validateMockSkinId(next.activeSkinId.trim());
+      if (!isBuiltinSkinId(id) && !installedSkins.has(id)) {
+        throw makeError("not_found", `Skin '${id}' is not installed.`);
+      }
+      skinSettings = {
+        activeSkinId: id,
+        allowCustomCss: Boolean(next.allowCustomCss),
+        registryUrls: Array.isArray(next.registryUrls) ? next.registryUrls : [],
+        safeMode: Boolean(skinSettings.safeMode),
+      };
+      return structuredClone(skinSettings);
+    },
+    skinInstallFromPath: async (path: string): Promise<SkinSummary> => {
+      const trimmed = path.trim();
+      if (!trimmed) {
+        throw makeError("invalid_path", "Skin source path must not be empty.");
+      }
+      const slug =
+        trimmed
+          .replace(/^.*[/\\]/, "")
+          .replace(/\.(braid-skin|braid-theme\.json|zip|json)$/i, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^[-_]+|[-_]+$/g, "") || "imported-skin";
+      const safeId = isBuiltinSkinId(slug) ? `${slug}-custom` : slug;
+      const detail = normalizeMockSkinManifest(
+        {
+          schemaVersion: 1,
+          id: safeId,
+          name: `Imported (${safeId})`,
+          author: "Local Import",
+          version: "1.0.0",
+          description: `Installed from ${trimmed}`,
+          tags: ["imported"],
+          previewSwatches: ["#141824", "#1d2335", "#e8eefc", "#38bdf8"],
+          variants: {
+            dark: {
+              "--bg-app": "#141824",
+              "--bg-panel": "#1d2335",
+              "--text-primary": "#e8eefc",
+              "--accent": "#38bdf8",
+              "--text-on-accent": "#0e1320",
+            },
+          },
+          codeTheme: { dark: "tokyo-night" },
+          background: null,
+          fonts: [],
+          icons: {},
+          iconStrokeWidth: null,
+          customCssPath: null,
+        },
+        new Set(),
+        null,
+      );
+      installedSkins.set(safeId, { detail, assets: new Map() });
+      return structuredClone(detail.summary);
+    },
+    skinInstallFromJson: async (json: string): Promise<SkinSummary> => {
+      let parsed: SkinManifest;
+      try {
+        parsed = JSON.parse(json) as SkinManifest;
+      } catch (err) {
+        throw makeError("invalid_path", `Invalid skin JSON: ${String(err)}`);
+      }
+      const detail = normalizeMockSkinManifest(parsed, new Set(), null);
+      installedSkins.set(detail.summary.id, { detail, assets: new Map() });
+      return structuredClone(detail.summary);
+    },
+    skinSaveCustom: async (
+      input: SaveCustomSkinInput,
+    ): Promise<SkinSummary> => {
+      const id = validateMockSkinId(input.manifest.id);
+      const existing = installedSkins.get(id);
+      const assetMap = new Map<string, SkinAssetData>();
+      if (input.preserveExistingAssets && existing) {
+        for (const [k, v] of existing.assets.entries()) {
+          assetMap.set(k, structuredClone(v));
+        }
+      }
+      for (const asset of input.assets ?? []) {
+        const rel = normalizeSafeAssetPath(asset.relativePath);
+        if (!rel) {
+          throw makeError(
+            "invalid_path",
+            `Unsafe asset path '${asset.relativePath}'.`,
+          );
+        }
+        assetMap.set(rel, {
+          relativePath: rel,
+          mimeType: mimeFromMockAssetPath(rel),
+          dataBase64: asset.dataBase64,
+          size: Math.floor((asset.dataBase64.length * 3) / 4),
+        });
+      }
+      const css = input.customCss?.trim() ? input.customCss : null;
+      const detail = normalizeMockSkinManifest(
+        input.manifest,
+        new Set(assetMap.keys()),
+        css,
+      );
+      installedSkins.set(id, { detail, assets: assetMap });
+      return structuredClone(detail.summary);
+    },
+    skinExport: async (skinId: string, destPath: string): Promise<string> => {
+      if (!isBuiltinSkinId(skinId) && !installedSkins.has(skinId)) {
+        throw makeError("not_found", `Skin '${skinId}' is not installed.`);
+      }
+      const trimmed = destPath.trim();
+      if (!trimmed) {
+        throw makeError(
+          "invalid_path",
+          "Export destination must not be empty.",
+        );
+      }
+      return trimmed.endsWith(".braid-skin")
+        ? trimmed
+        : `${trimmed.replace(/[/\\]+$/, "")}/${skinId}.braid-skin`;
+    },
+    skinDelete: async (skinId: string): Promise<void> => {
+      if (isBuiltinSkinId(skinId)) {
+        throw makeError(
+          "conflict",
+          `Built-in skin '${skinId}' cannot be deleted.`,
+        );
+      }
+      if (!installedSkins.delete(skinId)) {
+        throw makeError("not_found", `Skin '${skinId}' is not installed.`);
+      }
+      if (skinSettings.activeSkinId === skinId) {
+        skinSettings = { ...skinSettings, activeSkinId: "default" };
+      }
+    },
+    skinReadAsset: async (
+      skinId: string,
+      relativePath: string,
+    ): Promise<SkinAssetData> => {
+      const rel = normalizeSafeAssetPath(relativePath);
+      if (!rel) {
+        throw makeError(
+          "invalid_path",
+          `Unsafe skin asset path '${relativePath}'.`,
+        );
+      }
+      const found = installedSkins.get(skinId);
+      const asset = found?.assets.get(rel);
+      if (!asset) {
+        throw makeError(
+          "not_found",
+          `Asset '${rel}' not found in skin '${skinId}'.`,
+        );
+      }
+      return structuredClone(asset);
+    },
+    skinOpenDir: async (): Promise<void> => undefined,
   };
 
   function isMockTaskActive(task: Task | undefined): boolean {

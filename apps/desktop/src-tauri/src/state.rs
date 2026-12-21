@@ -1758,6 +1758,16 @@ impl AppState {
         }
     }
 
+    /// Resolves `$BRAID_DATA_DIR/themes` where portable custom skins are installed.
+    pub(crate) fn themes_dir(&self) -> PathBuf {
+        braid_core::skins::themes_dir_for_store(self.core.store())
+    }
+
+    /// Returns whether `BRAID_SAFE_SKIN` safe startup fallback is active.
+    pub(crate) fn is_safe_skin_mode(&self) -> bool {
+        braid_core::skins::is_safe_skin_mode()
+    }
+
     /// Writes a sanitized diagnostic summary JSON file inside `<logs_dir>` and returns its path.
     ///
     /// Strictly excludes credentials, environment variable values, and user prompt transcripts.

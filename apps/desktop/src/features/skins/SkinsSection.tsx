@@ -1,0 +1,468 @@
+import type { SkinSummary } from "@braid/protocol-ts";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  AlertTriangle,
+  Code2,
+  Download,
+  FileJson,
+  FolderOpen,
+  Image as ImageIcon,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Type as TypeIcon,
+  Upload,
+} from "lucide-react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { reportError } from "../../app/actions";
+import {
+  Button,
+  Dialog,
+  DialogFooter,
+  IconButton,
+  Switch,
+  toast,
+} from "../../components/ui";
+import { type MessageKey, useT } from "../../i18n";
+import { isMockApi } from "../../lib/ipc";
+import { useSkinsStore } from "../../stores/skins";
+import { isBuiltinSkinId } from "./presets";
+import "./skins.css";
+
+const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
+
+function localizedSkinName(
+  skin: SkinSummary,
+  t: (key: MessageKey) => string,
+): string {
+  if (skin.builtin && isBuiltinSkinId(skin.id)) {
+    return t(`skins.preset.${skin.id}.name` as MessageKey);
+  }
+  return skin.name;
+}
+
+function localizedSkinDescription(
+  skin: SkinSummary,
+  t: (key: MessageKey) => string,
+): string | null {
+  if (skin.builtin && isBuiltinSkinId(skin.id)) {
+    return t(`skins.preset.${skin.id}.desc` as MessageKey);
+  }
+  return skin.description ?? null;
+}
+
+/** Skin library & security controls rendered inside Settings -> Appearance. */
+export function SkinsSection() {
+  const t = useT();
+  const skins = useSkinsStore((state) => state.skins);
+  const settings = useSkinsStore((state) => state.settings);
+  const lockedPolarity = useSkinsStore((state) => state.lockedPolarity);
+  const ready = useSkinsStore((state) => state.ready);
+  const load = useSkinsStore((state) => state.load);
+  const selectSkin = useSkinsStore((state) => state.selectSkin);
+  const setAllowCustomCss = useSkinsStore((state) => state.setAllowCustomCss);
+  const restoreDefault = useSkinsStore((state) => state.restoreDefault);
+  const installFromPath = useSkinsStore((state) => state.installFromPath);
+  const installFromJson = useSkinsStore((state) => state.installFromJson);
+  const exportSkin = useSkinsStore((state) => state.exportSkin);
+  const deleteSkin = useSkinsStore((state) => state.deleteSkin);
+  const openThemesDir = useSkinsStore((state) => state.openThemesDir);
+
+  const [jsonDialogOpen, setJsonDialogOpen] = useState(false);
+  const [jsonDraft, setJsonDraft] = useState("");
+  const [jsonError, setJsonError] = useState<string | null>(null);
+  const [importingJson, setImportingJson] = useState(false);
+  const [busySkinId, setBusySkinId] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!ready) {
+      void load().catch(() => undefined);
+    }
+  }, [load, ready]);
+
+  const handleSelectSkin = async (skin: SkinSummary) => {
+    try {
+      setBusySkinId(skin.id);
+      await selectSkin(skin.id);
+      toast(t("skins.toast.applied", { name: localizedSkinName(skin, t) }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusySkinId(null);
+    }
+  };
+
+  const handleRestoreDefault = async () => {
+    try {
+      await restoreDefault();
+      toast(t("skins.toast.restoredDefault"));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleImportFileClick = async () => {
+    if (isMockApi) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const selected = await invoke<string | null>("plugin:dialog|open", {
+        options: {
+          multiple: false,
+          directory: false,
+          title: t("skins.dialog.importTitle"),
+          filters: [
+            {
+              name: "Braid Skin Package",
+              extensions: ["braid-skin", "zip", "json"],
+            },
+          ],
+        },
+      });
+      if (!selected?.trim()) return;
+      const summary = await installFromPath(selected.trim());
+      toast(t("skins.toast.installed", { name: summary.name }));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleBrowserFileSelected = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const summary = file.name.toLowerCase().endsWith(".json")
+        ? await installFromJson(await file.text())
+        : await installFromPath(file.name);
+      toast(t("skins.toast.installed", { name: summary.name }));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleInstallJsonSubmit = async () => {
+    const trimmed = jsonDraft.trim();
+    if (!trimmed) {
+      setJsonError(t("skins.importDialog.emptyError"));
+      return;
+    }
+    setImportingJson(true);
+    setJsonError(null);
+    try {
+      const summary = await installFromJson(trimmed);
+      setJsonDialogOpen(false);
+      setJsonDraft("");
+      toast(t("skins.toast.installed", { name: summary.name }));
+    } catch (error) {
+      const message =
+        error && typeof error === "object" && "message" in error
+          ? String(error.message)
+          : String(error);
+      setJsonError(message);
+    } finally {
+      setImportingJson(false);
+    }
+  };
+
+  const handleExportSkin = async (skin: SkinSummary) => {
+    try {
+      const dest = isMockApi
+        ? window.prompt(t("skins.prompt.exportPath"), `${skin.id}.braid-skin`)
+        : await invoke<string | null>("plugin:dialog|open", {
+            options: {
+              directory: true,
+              multiple: false,
+              title: t("skins.dialog.exportDirTitle"),
+            },
+          });
+      if (!dest?.trim()) return;
+      const exportedPath = await exportSkin(skin.id, dest.trim());
+      toast(t("skins.toast.exported", { path: exportedPath }));
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  const handleDeleteSkin = async (skin: SkinSummary) => {
+    try {
+      setBusySkinId(skin.id);
+      await deleteSkin(skin.id);
+      toast(t("skins.toast.deleted", { name: localizedSkinName(skin, t) }));
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setBusySkinId(null);
+    }
+  };
+
+  const handleOpenDir = async () => {
+    try {
+      await openThemesDir();
+      if (isMockApi) {
+        toast(t("skins.toast.mockOpenDir"));
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
+  return (
+    <div data-setting="skins" className="settings-row settings-row--stacked">
+      <div className="skins-section">
+        <div className="skins-toolbar">
+          <div className="settings-row-info">
+            <span className="settings-row-label">
+              {t("skins.sectionTitle")}
+            </span>
+            <span className="settings-row-desc">{t("skins.sectionDesc")}</span>
+          </div>
+          <div className="skins-toolbar-actions">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".braid-skin,.zip,.json"
+              className="skin-hidden-file-input"
+              aria-hidden="true"
+              tabIndex={-1}
+              onChange={(event) => void handleBrowserFileSelected(event)}
+            />
+            <Button onClick={() => void handleImportFileClick()}>
+              <Upload size={14} aria-hidden="true" />
+              {t("skins.action.importFile")}
+            </Button>
+            <Button
+              onClick={() => {
+                setJsonError(null);
+                setJsonDialogOpen(true);
+              }}
+            >
+              <FileJson size={14} aria-hidden="true" />
+              {t("skins.action.importJson")}
+            </Button>
+            <Button onClick={() => void handleOpenDir()}>
+              <FolderOpen size={14} aria-hidden="true" />
+              {t("skins.action.openDir")}
+            </Button>
+            {settings.activeSkinId !== "default" && (
+              <Button
+                variant="ghost"
+                onClick={() => void handleRestoreDefault()}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                {t("skins.action.restoreDefault")}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {settings.safeMode && (
+          <div className="skins-safe-banner" role="status">
+            <span>{t("skins.safeModeBanner")}</span>
+          </div>
+        )}
+
+        {lockedPolarity && (
+          <div className="settings-row-desc" data-testid="skin-polarity-hint">
+            {t("skins.lockedPolarityHint", {
+              polarity:
+                lockedPolarity === "dark"
+                  ? t("skins.polarity.dark")
+                  : t("skins.polarity.light"),
+            })}
+          </div>
+        )}
+
+        <ul className="skins-grid" aria-label={t("skins.sectionTitle")}>
+          {skins.map((skin) => {
+            const active =
+              !settings.safeMode && settings.activeSkinId === skin.id;
+            const displayName = localizedSkinName(skin, t);
+            const description = localizedSkinDescription(skin, t);
+            const polarityLabel =
+              skin.polarity === "dual"
+                ? t("skins.badge.polarityDual")
+                : skin.polarity === "dark"
+                  ? t("skins.badge.polarityDark")
+                  : t("skins.badge.polarityLight");
+
+            return (
+              <li
+                key={skin.id}
+                className="skin-card"
+                data-skin-id={skin.id}
+                data-active={active || undefined}
+              >
+                <button
+                  type="button"
+                  className="skin-card-select"
+                  aria-pressed={active}
+                  disabled={busySkinId === skin.id}
+                  onClick={() => void handleSelectSkin(skin)}
+                >
+                  <div className="skin-swatches" aria-hidden="true">
+                    {skin.previewSwatches.slice(0, 5).map((color, pos) => (
+                      <span
+                        key={`${skin.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
+                        className="skin-swatch"
+                        style={{ backgroundColor: color }}
+                      />
+                    ))}
+                  </div>
+                  <div className="skin-card-head">
+                    <span className="skin-card-name">{displayName}</span>
+                    <span className="skin-card-version">v{skin.version}</span>
+                  </div>
+                  {description && (
+                    <p className="skin-card-desc">{description}</p>
+                  )}
+                  <div className="skin-card-badges">
+                    {active && (
+                      <span className="skin-badge skin-badge--active">
+                        {t("skins.badge.active")}
+                      </span>
+                    )}
+                    {skin.builtin && (
+                      <span className="skin-badge">
+                        {t("skins.badge.builtin")}
+                      </span>
+                    )}
+                    <span className="skin-badge">{polarityLabel}</span>
+                    {skin.hasBackground && (
+                      <span className="skin-badge">
+                        <ImageIcon size={11} aria-hidden="true" />
+                        {t("skins.badge.background")}
+                      </span>
+                    )}
+                    {skin.hasFonts && (
+                      <span className="skin-badge">
+                        <TypeIcon size={11} aria-hidden="true" />
+                        {t("skins.badge.fonts")}
+                      </span>
+                    )}
+                    {skin.hasIcons && (
+                      <span className="skin-badge">
+                        <Sparkles size={11} aria-hidden="true" />
+                        {t("skins.badge.icons")}
+                      </span>
+                    )}
+                    {skin.hasCustomCss && (
+                      <span className="skin-badge">
+                        <Code2 size={11} aria-hidden="true" />
+                        {t("skins.badge.customCss")}
+                      </span>
+                    )}
+                    {skin.contrastWarningCount > 0 && (
+                      <span
+                        className="skin-badge skin-badge--warn"
+                        data-testid={`skin-contrast-warn-${skin.id}`}
+                      >
+                        <AlertTriangle size={11} aria-hidden="true" />
+                        {t("skins.badge.contrastWarn", {
+                          count: skin.contrastWarningCount,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                </button>
+
+                <div className="skin-card-footer">
+                  <span className="skin-card-author">
+                    {skin.author ?? skin.id}
+                  </span>
+                  <div className="skin-card-actions">
+                    <IconButton
+                      label={t("skins.action.exportAria", {
+                        name: displayName,
+                      })}
+                      onClick={() => void handleExportSkin(skin)}
+                    >
+                      <Download size={13} aria-hidden="true" />
+                    </IconButton>
+                    {!skin.builtin && (
+                      <IconButton
+                        label={t("skins.action.deleteAria", {
+                          name: displayName,
+                        })}
+                        disabled={busySkinId === skin.id}
+                        onClick={() => void handleDeleteSkin(skin)}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </IconButton>
+                    )}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="settings-row" data-setting="allowSkinCustomCss">
+          <div className="settings-row-info">
+            <span className="settings-row-label">
+              {t("skins.customCss.label")}
+            </span>
+            <span className="settings-row-desc">
+              {t("skins.customCss.desc")}
+            </span>
+          </div>
+          <Switch
+            aria-label={t("skins.customCss.aria")}
+            checked={settings.allowCustomCss}
+            onCheckedChange={(checked) => {
+              void setAllowCustomCss(checked).catch(reportError);
+            }}
+          />
+        </div>
+      </div>
+
+      <Dialog.Root open={jsonDialogOpen} onOpenChange={setJsonDialogOpen}>
+        <Dialog.Content size="md">
+          <Dialog.Title className="ui-dialog-title">
+            {t("skins.importDialog.title")}
+          </Dialog.Title>
+          <Dialog.Description className="ui-dialog-description">
+            {t("skins.importDialog.desc")}
+          </Dialog.Description>
+          <textarea
+            className="skin-json-textarea"
+            aria-label={t("skins.importDialog.textareaAria")}
+            placeholder={t("skins.importDialog.placeholder")}
+            value={jsonDraft}
+            onChange={(event) => {
+              setJsonDraft(event.target.value);
+              if (jsonError) setJsonError(null);
+            }}
+          />
+          {jsonError && (
+            <p className="skin-import-error" role="alert">
+              {jsonError}
+            </p>
+          )}
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              onClick={() => setJsonDialogOpen(false)}
+              disabled={importingJson}
+            >
+              {t("skins.importDialog.cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={importingJson}
+              onClick={() => void handleInstallJsonSubmit()}
+            >
+              {importingJson
+                ? t("skins.importDialog.submitting")
+                : t("skins.importDialog.submit")}
+            </Button>
+          </DialogFooter>
+        </Dialog.Content>
+      </Dialog.Root>
+    </div>
+  );
+}

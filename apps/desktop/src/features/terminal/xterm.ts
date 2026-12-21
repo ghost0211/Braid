@@ -188,10 +188,13 @@ export function createXterm(callbacks: XtermCallbacks): XtermHandle {
   const observer =
     typeof MutationObserver === "undefined"
       ? undefined
-      : new MutationObserver(applyTheme);
+      : new MutationObserver(() => {
+          applyTheme();
+          void document.fonts?.ready?.then(applyTheme).catch(() => undefined);
+        });
   observer?.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ["data-theme"],
+    attributeFilter: ["data-theme", "data-skin", "data-skin-rev"],
   });
 
   return {

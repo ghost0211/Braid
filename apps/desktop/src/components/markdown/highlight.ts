@@ -43,17 +43,49 @@ const languageLoaders: Record<string, LanguageLoader> = {
   yaml: () => import("shiki/langs/yaml.mjs"),
 };
 
-const themeLoaders = {
-  dark: () => import("shiki/themes/github-dark.mjs"),
-  light: () => import("shiki/themes/github-light.mjs"),
-} satisfies Record<MarkdownTheme, () => Promise<unknown>>;
+type ShikiThemeLoader = () => Promise<unknown>;
+
+const namedThemeLoaders: Record<string, ShikiThemeLoader> = {
+  "ayu-dark": () => import("shiki/themes/ayu-dark.mjs"),
+  "ayu-light": () => import("shiki/themes/ayu-light.mjs"),
+  "catppuccin-frappe": () => import("shiki/themes/catppuccin-frappe.mjs"),
+  "catppuccin-latte": () => import("shiki/themes/catppuccin-latte.mjs"),
+  "catppuccin-macchiato": () => import("shiki/themes/catppuccin-macchiato.mjs"),
+  "catppuccin-mocha": () => import("shiki/themes/catppuccin-mocha.mjs"),
+  dracula: () => import("shiki/themes/dracula.mjs"),
+  "everforest-dark": () => import("shiki/themes/everforest-dark.mjs"),
+  "everforest-light": () => import("shiki/themes/everforest-light.mjs"),
+  "github-dark": () => import("shiki/themes/github-dark.mjs"),
+  "github-dark-dimmed": () => import("shiki/themes/github-dark-dimmed.mjs"),
+  "github-light": () => import("shiki/themes/github-light.mjs"),
+  "gruvbox-dark-medium": () => import("shiki/themes/gruvbox-dark-medium.mjs"),
+  "gruvbox-light-medium": () => import("shiki/themes/gruvbox-light-medium.mjs"),
+  "kanagawa-lotus": () => import("shiki/themes/kanagawa-lotus.mjs"),
+  "kanagawa-wave": () => import("shiki/themes/kanagawa-wave.mjs"),
+  monokai: () => import("shiki/themes/monokai.mjs"),
+  "night-owl": () => import("shiki/themes/night-owl.mjs"),
+  "night-owl-light": () => import("shiki/themes/night-owl-light.mjs"),
+  nord: () => import("shiki/themes/nord.mjs"),
+  "one-dark-pro": () => import("shiki/themes/one-dark-pro.mjs"),
+  "one-light": () => import("shiki/themes/one-light.mjs"),
+  poimandres: () => import("shiki/themes/poimandres.mjs"),
+  "rose-pine": () => import("shiki/themes/rose-pine.mjs"),
+  "rose-pine-dawn": () => import("shiki/themes/rose-pine-dawn.mjs"),
+  "rose-pine-moon": () => import("shiki/themes/rose-pine-moon.mjs"),
+  "solarized-dark": () => import("shiki/themes/solarized-dark.mjs"),
+  "solarized-light": () => import("shiki/themes/solarized-light.mjs"),
+  "tokyo-night": () => import("shiki/themes/tokyo-night.mjs"),
+  vesper: () => import("shiki/themes/vesper.mjs"),
+  "vitesse-dark": () => import("shiki/themes/vitesse-dark.mjs"),
+  "vitesse-light": () => import("shiki/themes/vitesse-light.mjs"),
+};
 
 interface HighlighterEntry {
   highlighter: HighlighterCore;
   loadedLanguages: Set<string>;
 }
 
-const highlighters = new Map<MarkdownTheme, Promise<HighlighterEntry>>();
+const highlighters = new Map<string, Promise<HighlighterEntry>>();
 const htmlCache = new Map<string, string>();
 const MAX_HTML_CACHE = 200;
 
@@ -63,13 +95,27 @@ export function normalizeLanguage(language: string | null | undefined) {
   return languageAliases[normalized] ?? normalized;
 }
 
-async function createHighlighter(theme: MarkdownTheme) {
+/** Resolves an optional skin Shiki theme name against the safe built-in allowlist. */
+export function resolveShikiThemeId(
+  theme: MarkdownTheme,
+  skinCodeTheme?: string | null,
+): string {
+  const candidate = skinCodeTheme?.trim().toLowerCase();
+  if (candidate && candidate in namedThemeLoaders) {
+    return candidate;
+  }
+  return theme === "light" ? "github-light" : "github-dark";
+}
+
+async function createHighlighter(shikiThemeId: string) {
   const [{ createHighlighterCore }, { createJavaScriptRegexEngine }] =
     await Promise.all([
       import("shiki/core"),
       import("shiki/engine/javascript"),
     ]);
-  const themeModule = (await themeLoaders[theme]()) as {
+  const loader =
+    namedThemeLoaders[shikiThemeId] ?? namedThemeLoaders["github-dark"];
+  const themeModule = (await loader()) as {
     default: Parameters<typeof createHighlighterCore>[0]["themes"] extends
       | (infer T)[]
       | undefined
@@ -85,11 +131,11 @@ async function createHighlighter(theme: MarkdownTheme) {
   return { highlighter, loadedLanguages: new Set<string>() };
 }
 
-function getHighlighter(theme: MarkdownTheme) {
-  let entry = highlighters.get(theme);
+function getHighlighter(shikiThemeId: string) {
+  let entry = highlighters.get(shikiThemeId);
   if (!entry) {
-    entry = createHighlighter(theme);
-    highlighters.set(theme, entry);
+    entry = createHighlighter(shikiThemeId);
+    highlighters.set(shikiThemeId, entry);
   }
   return entry;
 }
@@ -106,15 +152,17 @@ export async function highlightCode(
   code: string,
   language: string | null | undefined,
   theme: MarkdownTheme,
+  skinCodeTheme?: string | null,
 ): Promise<string | null> {
   const normalized = normalizeLanguage(language);
   if (!normalized || !languageLoaders[normalized]) return null;
 
-  const cacheKey = `${theme}\u0000${normalized}\u0000${code}`;
+  const shikiThemeId = resolveShikiThemeId(theme, skinCodeTheme);
+  const cacheKey = `${shikiThemeId}\u0000${normalized}\u0000${code}`;
   const cached = htmlCache.get(cacheKey);
   if (cached) return cached;
 
-  const { highlighter, loadedLanguages } = await getHighlighter(theme);
+  const { highlighter, loadedLanguages } = await getHighlighter(shikiThemeId);
   if (!loadedLanguages.has(normalized)) {
     const registration = await languageLoaders[normalized]();
     await highlighter.loadLanguage(registration.default);
@@ -123,7 +171,7 @@ export async function highlightCode(
 
   const html = highlighter.codeToHtml(code, {
     lang: normalized,
-    theme,
+    theme: shikiThemeId,
   });
   cacheHtml(cacheKey, html);
   return html;

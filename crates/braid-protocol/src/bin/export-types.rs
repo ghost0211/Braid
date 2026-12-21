@@ -233,6 +233,22 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::AgentRecommendation,
         braid_protocol::CategoryQualitySummary,
         braid_protocol::AgentQualityReport,
+        braid_protocol::SkinIconSlot,
+        braid_protocol::SkinBackgroundFit,
+        braid_protocol::SkinBackgroundLayer,
+        braid_protocol::SkinBackgroundConfig,
+        braid_protocol::SkinCodeTheme,
+        braid_protocol::SkinFontFace,
+        braid_protocol::SkinVariants,
+        braid_protocol::SkinManifest,
+        braid_protocol::SkinPolarity,
+        braid_protocol::SkinContrastWarning,
+        braid_protocol::SkinSummary,
+        braid_protocol::SkinDetail,
+        braid_protocol::SkinSettings,
+        braid_protocol::SkinAssetInput,
+        braid_protocol::SaveCustomSkinInput,
+        braid_protocol::SkinAssetData,
     );
 
     let mut index = String::from(GENERATED_HEADER);

@@ -18,6 +18,7 @@ mod review;
 mod schedules;
 mod search;
 mod settings;
+mod skins;
 mod ssh;
 mod task;
 mod telemetry;
@@ -165,5 +166,16 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         workflow::workflow_advance,
         workflow::workflow_delete,
         telemetry::agent_quality_report,
+        skins::skin_list,
+        skins::skin_get,
+        skins::skin_settings_get,
+        skins::skin_settings_set,
+        skins::skin_install_from_path,
+        skins::skin_install_from_json,
+        skins::skin_save_custom,
+        skins::skin_export,
+        skins::skin_delete,
+        skins::skin_read_asset,
+        skins::skin_open_dir,
     ])
 }
