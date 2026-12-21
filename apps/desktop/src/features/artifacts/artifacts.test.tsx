@@ -15,9 +15,12 @@ import {
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AppShell } from "../../app/AppShell";
-import { TooltipProvider } from "../../components/ui";
+import { ToastViewport, TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useDraftsStore } from "../../stores/drafts";
 import { useProvidersStore } from "../../stores/providers";
+import { useQueueStore } from "../../stores/queue";
+import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
 import {
   createTranscriptState,
@@ -26,12 +29,14 @@ import {
 } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
 import { useWorkspacesStore } from "../../stores/workspaces";
+import { ConversationView } from "../conversation/ConversationView";
 import {
   ArtifactsPanel,
   collectArtifacts,
   extractPathsFromMarkdown,
   filterArtifacts,
   normalizeArtifactPath,
+  resetPlanArtifactState,
   resolveRelativeArtifactPath,
   sortArtifacts,
 } from "./index";
@@ -112,6 +117,9 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  resetPlanArtifactState(true);
+  useDraftsStore.setState({ drafts: {} });
+  useQueueStore.setState({ queues: {}, direct: {} });
   localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -119,6 +127,7 @@ afterEach(() => {
   useUiStore.setState({
     view: "main",
     selectedTaskId: null,
+    pendingScrollTarget: null,
     rightPanelOpen: false,
     rightTab: "changes",
     rightPanelPayload: undefined,
@@ -570,5 +579,504 @@ describe("WP-43 ArtifactsPanel UI & previews", () => {
     expect(svg.mimeType).toBe("image/svg+xml");
     expect(svg.text).toContain("<svg");
     expect(svg.dataBase64).toBeTruthy();
+  });
+});
+
+describe("WP-111 plan review, diff, walkthrough screenshots, and conversation banner", () => {
+  const BRAIN_DIR = "/home/tester/.gemini/antigravity-cli/brain/conv-wp111";
+  const PLAN_PATH = `${BRAIN_DIR}/implementation_plan.md`;
+  const TASKS_PATH = `${BRAIN_DIR}/task.md`;
+  const WALKTHROUGH_PATH = `${BRAIN_DIR}/walkthrough.md`;
+  const SHOT_PATH = `${BRAIN_DIR}/verify-ui.png`;
+
+  const PLAN_V1 = [
+    "# 实施计划",
+    "",
+    "## 架构设计",
+    "使用定时轮询刷新状态。",
+    "",
+    "## 验证步骤",
+    "运行核心单测。",
+  ].join("\n");
+
+  const PLAN_V2 = [
+    "# 实施计划",
+    "",
+    "## 架构设计",
+    "改用事件订阅同步状态。",
+    "新增多版本 Diff 视图。",
+    "",
+    "## 验证步骤",
+    "运行核心单测。",
+  ].join("\n");
+
+  const TASK_MD = [
+    "# 任务清单",
+    "- [x] 识别三类核心产物",
+    "- [x] 解析复选框进度",
+    "- [x] 支持计划行级 Diff",
+    "- [ ] 完善批注回传",
+    "- [ ] 补充交接文档",
+  ].join("\n");
+
+  const WALKTHROUGH_MD = [
+    "# 验收演练",
+    "已完成界面验收，截图见 ![验收截图](verify-ui.png)。",
+  ].join("\n");
+
+  test("pins plan/tasks/walkthrough with checklist progress, shows v1->v2 diff, and jumps to turn", async () => {
+    const task = makeTask({
+      id: "task-wp111-diff",
+      cwd: "/repo/Braid",
+      lastEventSeq: 6,
+    });
+    useTasksStore.getState().upsert(task);
+    seedTranscript(
+      task.id,
+      [
+        {
+          id: "agent:plan-1",
+          kind: "agent",
+          seq: 2,
+          ts: Date.now() - 60_000,
+          turnId: "t1",
+          itemId: "msg-plan",
+          streaming: false,
+          text: `已生成 [实施计划](file://${PLAN_PATH}) 与 [任务清单](file://${TASKS_PATH})。`,
+        },
+        {
+          id: "agent:walk-1",
+          kind: "agent",
+          seq: 4,
+          ts: Date.now() - 30_000,
+          turnId: "t2",
+          itemId: "msg-walk",
+          streaming: false,
+          text: `验收报告 [walkthrough.md](file://${WALKTHROUGH_PATH})，截图 [verify-ui.png](file://${SHOT_PATH})，另附 README.md。`,
+        },
+      ],
+      6,
+    );
+
+    act(() => {
+      useUiStore.getState().selectTask(task.id);
+      useUiStore.getState().openRightPanel("artifacts");
+    });
+
+    vi.spyOn(api, "diffTask").mockResolvedValue([]);
+    let planContent = PLAN_V1;
+    vi.spyOn(api, "fileRead").mockImplementation(async (_tid, filePath) => {
+      if (filePath === PLAN_PATH) {
+        return {
+          text: planContent,
+          binary: false,
+          size: planContent.length,
+          dataBase64: null,
+          mimeType: null,
+        };
+      }
+      if (filePath === TASKS_PATH) {
+        return {
+          text: TASK_MD,
+          binary: false,
+          size: TASK_MD.length,
+          dataBase64: null,
+          mimeType: null,
+        };
+      }
+      if (filePath === WALKTHROUGH_PATH) {
+        return {
+          text: WALKTHROUGH_MD,
+          binary: false,
+          size: WALKTHROUGH_MD.length,
+          dataBase64: null,
+          mimeType: null,
+        };
+      }
+      if (filePath === SHOT_PATH) {
+        return {
+          text: undefined,
+          binary: true,
+          size: 120,
+          dataBase64: SAMPLE_INLINE_PNG,
+          mimeType: "image/png",
+        };
+      }
+      return {
+        text: "# Readme",
+        binary: false,
+        size: 8,
+        dataBase64: null,
+        mimeType: null,
+      };
+    });
+
+    renderWithUi(<ArtifactsPanel />);
+
+    // Pinned section shows plan, tasks with 3/5 checklist progress, and walkthrough.
+    const pinnedSection = await screen.findByRole("region", {
+      name: "计划与演练置顶产物",
+    });
+    expect(within(pinnedSection).getByText("实施计划")).toBeTruthy();
+    expect(within(pinnedSection).getByText("任务清单")).toBeTruthy();
+    expect(within(pinnedSection).getByText("验收演练")).toBeTruthy();
+    await within(pinnedSection).findByText("已完成 3 / 5");
+    expect(
+      within(pinnedSection).getByRole("progressbar", {
+        name: "任务清单完成进度：3 / 5",
+      }),
+    ).toBeTruthy();
+
+    // Clicking jump-to-turn sets pendingScrollTarget to that artifact's lastSeq.
+    fireEvent.click(
+      within(pinnedSection).getByRole("button", {
+        name: "定位到 implementation_plan.md 所在会话轮次",
+      }),
+    );
+    expect(useUiStore.getState().pendingScrollTarget).toMatchObject({
+      taskId: task.id,
+      seq: 2,
+    });
+
+    // Agent updates implementation_plan.md -> refresh captures v2 snapshot.
+    planContent = PLAN_V2;
+    fireEvent.click(screen.getByRole("button", { name: "刷新产物列表" }));
+    await within(pinnedSection).findByText("v2");
+
+    // Open plan detail view and toggle "查看变更" to inspect line-level diff.
+    fireEvent.click(
+      within(pinnedSection).getByRole("button", {
+        name: /实施计划.*implementation_plan\.md/,
+      }),
+    );
+    const diffBtn = await screen.findByRole("button", { name: "查看变更" });
+    fireEvent.click(diffBtn);
+
+    const diffView = await screen.findByTestId("plan-diff-view");
+    expect(within(diffView).getByText("v1 → v2")).toBeTruthy();
+    expect(within(diffView).getByText("+2")).toBeTruthy();
+    expect(within(diffView).getByText("-1")).toBeTruthy();
+    expect(within(diffView).getByText("使用定时轮询刷新状态。")).toBeTruthy();
+    expect(within(diffView).getByText("改用事件订阅同步状态。")).toBeTruthy();
+
+    // Return to list, open walkthrough, and verify related screenshot strip opens image preview.
+    fireEvent.click(screen.getByRole("button", { name: "返回产物列表" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /验收演练.*walkthrough\.md/,
+      }),
+    );
+    const strip = await screen.findByRole("region", {
+      name: "验收演练关联截图",
+    });
+    expect(within(strip).getByText("关联截图 (1)")).toBeTruthy();
+
+    fireEvent.click(
+      within(strip).getByRole("button", { name: "查看截图 verify-ui.png" }),
+    );
+    const shotImg = await screen.findByRole("img", { name: "verify-ui.png" });
+    expect(shotImg.getAttribute("src")).toMatch(
+      /^data:image\/png;base64,iVBOR/,
+    );
+  });
+
+  test("supports plan annotations with revision submission (preserves on failure, clears on success) and safe approve/draft fallback", async () => {
+    const task = makeTask({
+      id: "task-wp111-review",
+      cwd: "/repo/Braid",
+      status: "idle",
+      lastEventSeq: 3,
+    });
+    useTasksStore.getState().upsert(task);
+    seedTranscript(
+      task.id,
+      [
+        {
+          id: "agent:plan-review",
+          kind: "agent",
+          seq: 3,
+          ts: Date.now(),
+          turnId: "t1",
+          itemId: "msg-plan-review",
+          streaming: false,
+          text: `计划已写入 [implementation_plan.md](file://${PLAN_PATH})`,
+        },
+      ],
+      3,
+    );
+
+    act(() => {
+      useUiStore.getState().selectTask(task.id);
+      useUiStore.getState().openRightPanel("artifacts", { path: PLAN_PATH });
+    });
+
+    vi.spyOn(api, "diffTask").mockResolvedValue([]);
+    vi.spyOn(api, "fileRead").mockResolvedValue({
+      text: PLAN_V1,
+      binary: false,
+      size: PLAN_V1.length,
+      dataBase64: null,
+      mimeType: null,
+    });
+
+    const promptSpy = vi
+      .spyOn(api, "taskPrompt")
+      .mockRejectedValueOnce(new Error("agent disconnected"))
+      .mockResolvedValueOnce("turn-rev-1")
+      .mockResolvedValueOnce("turn-app-1");
+
+    renderWithUi(
+      <>
+        <ArtifactsPanel />
+        <ToastViewport />
+      </>,
+    );
+
+    await screen.findByRole("region", { name: "实施计划审阅操作栏" });
+
+    // Add two annotations, delete one, keeping one active note.
+    fireEvent.click(screen.getByRole("button", { name: "添加批注" }));
+    fireEvent.change(screen.getByLabelText("批注内容"), {
+      target: { value: "请改用事件驱动而非定时轮询" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "添加批注" }));
+    fireEvent.change(screen.getByLabelText("批注内容"), {
+      target: { value: "临时批注稍后删除" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    expect(screen.getByText("请改用事件驱动而非定时轮询")).toBeTruthy();
+    expect(screen.getByText("临时批注稍后删除")).toBeTruthy();
+
+    const deleteBtns = screen.getAllByRole("button", { name: "删除批注" });
+    fireEvent.click(deleteBtns[1]);
+    expect(screen.queryByText("临时批注稍后删除")).toBeNull();
+
+    // First revision submission fails -> error toast shown and annotation MUST remain intact.
+    fireEvent.click(screen.getByRole("button", { name: "按批注修改计划 (1)" }));
+    await waitFor(() => {
+      expect(promptSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText("请改用事件驱动而非定时轮询")).toBeTruthy();
+
+    // Second revision submission succeeds -> structured prompt sent and annotations cleared.
+    fireEvent.click(screen.getByRole("button", { name: "按批注修改计划 (1)" }));
+    await waitFor(() => {
+      expect(promptSpy).toHaveBeenCalledTimes(2);
+    });
+    const sentBlocks = promptSpy.mock.calls[1]?.[1];
+    const sentText =
+      sentBlocks && "text" in sentBlocks[0] ? sentBlocks[0].text.text : "";
+    expect(sentText).toContain("implementation_plan.md");
+    expect(sentText).toContain("请改用事件驱动而非定时轮询");
+
+    await waitFor(() => {
+      expect(screen.queryByText("请改用事件驱动而非定时轮询")).toBeNull();
+    });
+
+    // Advance lastEventSeq as the backend would after a turn, then test idle "批准实施".
+    act(() => {
+      useTasksStore.getState().upsert({ ...task, lastEventSeq: 4 });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "批准实施" }));
+    await waitFor(() => {
+      expect(promptSpy).toHaveBeenCalledTimes(3);
+    });
+    const approveBlocks = promptSpy.mock.calls[2]?.[1];
+    const approveText =
+      approveBlocks && "text" in approveBlocks[0]
+        ? approveBlocks[0].text.text
+        : "";
+    expect(approveText).toContain("批准");
+    expect(approveText).toContain("implementation_plan.md");
+
+    // When task is running, clicking "批准实施" MUST NOT call taskPrompt; writes to draft safely.
+    act(() => {
+      useTasksStore
+        .getState()
+        .upsert({ ...task, status: "running", lastEventSeq: 5 });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "批准实施" }));
+    expect(promptSpy).toHaveBeenCalledTimes(3);
+    expect(useDraftsStore.getState().drafts[task.id]?.text).toContain(
+      "implementation_plan.md",
+    );
+
+    // Running task with annotations: editing note and clicking revision writes to draft & preserves note.
+    fireEvent.click(screen.getByRole("button", { name: "添加批注" }));
+    fireEvent.change(screen.getByLabelText("批注内容"), {
+      target: { value: "运行中补充批注" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑批注" }));
+    fireEvent.change(screen.getByLabelText("批注内容"), {
+      target: { value: "运行中修改后的批注" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存批注" }));
+    expect(screen.getByText("运行中修改后的批注")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "按批注修改计划 (1)" }));
+    expect(promptSpy).toHaveBeenCalledTimes(3);
+    expect(useDraftsStore.getState().drafts[task.id]?.text).toContain(
+      "运行中修改后的批注",
+    );
+    expect(screen.getByText("运行中修改后的批注")).toBeTruthy();
+  });
+
+  test("renders compact PlanArtifactBanner in ConversationView and opens plan review on click", async () => {
+    const task = makeTask({
+      id: "task-wp111-banner",
+      cwd: "/repo/Braid",
+      lastEventSeq: 4,
+    });
+    useTasksStore.getState().upsert(task);
+    seedTranscript(
+      task.id,
+      [
+        {
+          id: "user:b1",
+          kind: "user",
+          seq: 1,
+          ts: 1000,
+          turnId: "t1",
+          content: [{ text: { text: "请先起草实施计划" } }],
+        },
+        {
+          id: "agent:b2",
+          kind: "agent",
+          seq: 2,
+          ts: 2000,
+          turnId: "t1",
+          itemId: "msg-b2",
+          streaming: false,
+          text: `计划已生成：[implementation_plan.md](file://${PLAN_PATH})，任务进度见 [task.md](file://${TASKS_PATH})。`,
+        },
+      ],
+      4,
+    );
+
+    act(() => {
+      useUiStore.getState().selectTask(task.id);
+      useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
+    });
+
+    vi.spyOn(api, "fileRead").mockImplementation(async (_tid, filePath) => {
+      if (filePath === PLAN_PATH) {
+        return {
+          text: PLAN_V1,
+          binary: false,
+          size: PLAN_V1.length,
+          dataBase64: null,
+          mimeType: null,
+        };
+      }
+      return {
+        text: TASK_MD,
+        binary: false,
+        size: TASK_MD.length,
+        dataBase64: null,
+        mimeType: null,
+      };
+    });
+
+    renderWithUi(<ConversationView taskId={task.id} />);
+
+    const banner = await screen.findByRole("region", {
+      name: "实施计划快捷入口",
+    });
+    expect(within(banner).getByText("实施计划")).toBeTruthy();
+    expect(within(banner).getByText("v1")).toBeTruthy();
+    await within(banner).findByText("任务进度 3/5");
+
+    fireEvent.click(within(banner).getByRole("button", { name: "打开审阅" }));
+    expect(useUiStore.getState().rightPanelOpen).toBe(true);
+    expect(useUiStore.getState().rightTab).toBe("artifacts");
+    expect(useUiStore.getState().rightPanelPayload).toEqual({
+      path: PLAN_PATH,
+    });
+
+    // Once right panel is open on Artifacts tab, banner hides automatically.
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("region", { name: "实施计划快捷入口" }),
+      ).toBeNull();
+    });
+  });
+
+  test("exposes localized English labels and accessible button names across plan review and banner", async () => {
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("en");
+    });
+
+    const task = makeTask({
+      id: "task-wp111-en-a11y",
+      cwd: "/repo/Braid",
+      lastEventSeq: 3,
+    });
+    useTasksStore.getState().upsert(task);
+    seedTranscript(
+      task.id,
+      [
+        {
+          id: "agent:en-1",
+          kind: "agent",
+          seq: 2,
+          ts: Date.now(),
+          turnId: "t1",
+          itemId: "msg-en-1",
+          streaming: false,
+          text: `Plan: [implementation_plan.md](file://${PLAN_PATH}) and [task.md](file://${TASKS_PATH}).`,
+        },
+      ],
+      3,
+    );
+
+    act(() => {
+      useUiStore.getState().selectTask(task.id);
+      useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
+    });
+
+    vi.spyOn(api, "diffTask").mockResolvedValue([]);
+    vi.spyOn(api, "fileRead").mockImplementation(async (_tid, filePath) => ({
+      text: filePath === PLAN_PATH ? PLAN_V1 : TASK_MD,
+      binary: false,
+      size: 64,
+      dataBase64: null,
+      mimeType: null,
+    }));
+
+    const { container } = renderWithUi(
+      <>
+        <ConversationView taskId={task.id} />
+        <ArtifactsPanel />
+      </>,
+    );
+
+    await screen.findByRole("region", {
+      name: "Implementation plan quick banner",
+    });
+    await screen.findByRole("region", {
+      name: "Pinned plan and walkthrough artifacts",
+    });
+    await screen.findByText("3 / 5 completed");
+
+    const buttons = container.querySelectorAll<HTMLButtonElement>("button");
+    for (const btn of buttons) {
+      const hasName = Boolean(
+        (btn.textContent ?? "").trim() ||
+          btn.getAttribute("aria-label")?.trim() ||
+          btn.getAttribute("aria-labelledby")?.trim(),
+      );
+      expect(hasName, `Button missing accessible name: ${btn.outerHTML}`).toBe(
+        true,
+      );
+    }
+
+    await act(async () => {
+      await useSettingsStore.getState().setLocale("zh-CN");
+    });
   });
 });
