@@ -19,6 +19,7 @@ import type {
   FileReadResult,
   GitBranchList,
   GitStatus,
+  HandoffSections,
   LocalMcpStatus,
   MergeStrategy,
   Notification,
@@ -3598,57 +3599,324 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
         ? scratchWorkspace
         : requireWorkspace(source.workspaceId);
       const history = eventsByTask.get(taskId) ?? [];
-      const latest = [...history].reverse();
-      const goal = history.find(
-        ({ event }) => event.type === "turnStarted",
-      )?.event;
-      const goalText =
-        goal?.type === "turnStarted"
-          ? goal.content
-              .map((block) =>
-                "text" in block
-                  ? block.text.text
-                  : "fileRef" in block
-                    ? block.fileRef.path
-                    : "〔图片附件〕",
-              )
-              .join("\n")
-              .slice(0, 1600)
-          : source.title;
-      const plan = latest.find(
-        ({ event }) => event.type === "planUpdated",
-      )?.event;
-      const reply = latest.find(
-        ({ event }) => event.type === "messageDone",
-      )?.event;
-      const replyText =
-        reply?.type === "messageDone"
-          ? history
-              .map(({ event }) =>
-                event.type === "messageDelta" && event.itemId === reply.itemId
-                  ? event.text
-                  : "",
-              )
-              .join("")
-              .slice(0, 1600)
+
+      const renderBlocks = (blocks: ContentBlock[], limit: number) =>
+        blocks
+          .map((block) =>
+            "text" in block
+              ? block.text.text
+              : "fileRef" in block
+                ? `附件：${block.fileRef.path}`
+                : "〔图片附件〕",
+          )
+          .join("\n")
+          .slice(0, limit)
+          .trim();
+
+      const compact = (text: string, limit: number) => {
+        const clean = text.replace(/\s+/g, " ").trim();
+        return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
+      };
+
+      const turns: Array<{
+        index: number;
+        user: string;
+        steered: string[];
+        reply: string;
+      }> = [];
+      const constraints: string[] = [];
+      const constraintKeys = new Set<string>();
+      let goalText = "";
+      let goalKey = "";
+      const pendingReplies = new Map<string, string>();
+      let latestReply = "";
+      let latestPlan: Array<{ content: string; status: string }> = [];
+      const errors: string[] = [];
+      const errorKeys = new Set<string>();
+      const tools: Array<{
+        kind: string;
+        title: string;
+        inputSummary?: string;
+        status: string;
+        outputSummary?: string;
+        exitCode?: number | null;
+      }> = [];
+      const toolIdx = new Map<string, number>();
+
+      const pushConstraint = (raw: string) => {
+        const trimmed = raw.trim();
+        if (!trimmed) return;
+        const excerpt =
+          trimmed.length > 400 ? `${trimmed.slice(0, 400)}…` : trimmed;
+        const key = excerpt.replace(/\s+/g, " ");
+        if (key === goalKey || constraintKeys.has(key)) return;
+        constraintKeys.add(key);
+        constraints.push(excerpt);
+      };
+
+      for (const { event } of history) {
+        switch (event.type) {
+          case "turnStarted": {
+            const text = renderBlocks(event.content, 1600);
+            const first = turns.length === 0;
+            turns.push({
+              index: turns.length + 1,
+              user: text,
+              steered: [],
+              reply: "",
+            });
+            if (first && !goalText) {
+              goalText = text;
+              goalKey = text.replace(/\s+/g, " ");
+            } else {
+              pushConstraint(text);
+            }
+            break;
+          }
+          case "turnSteered": {
+            const trimmed = event.text.trim();
+            if (!trimmed) break;
+            const currentTurn = turns.at(-1);
+            if (currentTurn) currentTurn.steered.push(compact(trimmed, 240));
+            pushConstraint(trimmed);
+            break;
+          }
+          case "messageDelta": {
+            const prev = pendingReplies.get(event.itemId) ?? "";
+            if (prev.length < 1600) {
+              pendingReplies.set(
+                event.itemId,
+                (prev + event.text).slice(0, 1600),
+              );
+            }
+            break;
+          }
+          case "messageDone": {
+            const text = pendingReplies.get(event.itemId);
+            pendingReplies.delete(event.itemId);
+            if (text?.trim()) {
+              latestReply = text.trim();
+              const currentTurn = turns.at(-1);
+              if (currentTurn) currentTurn.reply = latestReply;
+            }
+            break;
+          }
+          case "turnCompleted":
+            pendingReplies.clear();
+            break;
+          case "planUpdated":
+            latestPlan = event.entries;
+            break;
+          case "toolCallStarted": {
+            let inputSummary: string | undefined;
+            if (event.input && typeof event.input === "object") {
+              const obj = event.input as Record<string, unknown>;
+              for (const key of [
+                "command",
+                "cmd",
+                "script",
+                "path",
+                "filePath",
+                "query",
+              ]) {
+                const value = obj[key];
+                if (typeof value === "string" && value.trim()) {
+                  inputSummary = compact(value, 160);
+                  break;
+                }
+              }
+            }
+            if (!inputSummary && event.locations[0]?.path) {
+              inputSummary = compact(event.locations[0].path, 160);
+            }
+            toolIdx.set(event.itemId, tools.length);
+            tools.push({
+              kind: event.kind,
+              title: event.title,
+              inputSummary,
+              status: "inProgress",
+            });
+            break;
+          }
+          case "toolCallUpdated": {
+            let idx = toolIdx.get(event.itemId);
+            if (idx === undefined) {
+              idx = tools.length;
+              toolIdx.set(event.itemId, idx);
+              tools.push({
+                kind: "other",
+                title: event.title ?? event.itemId,
+                status: event.status,
+              });
+            }
+            const record = tools[idx];
+            record.status = event.status;
+            if (event.title?.trim()) record.title = event.title;
+            if (event.output) {
+              if ("terminal" in event.output) {
+                record.exitCode = event.output.terminal.exitCode;
+                const text = event.output.terminal.output.trim();
+                if (text) {
+                  record.outputSummary =
+                    text.length > 600 ? `…\n${text.slice(-600)}` : text;
+                }
+              } else if ("text" in event.output) {
+                const text = event.output.text.text.trim();
+                if (text) {
+                  record.outputSummary =
+                    text.length > 600 ? `…\n${text.slice(-600)}` : text;
+                }
+              } else if ("diff" in event.output && !record.outputSummary) {
+                record.outputSummary = `diff: ${event.output.diff.path}`;
+              }
+            }
+            break;
+          }
+          case "error": {
+            const msg = compact(event.message, 240);
+            const key = msg.replace(/\s+/g, " ");
+            if (msg && !errorKeys.has(key)) {
+              errorKeys.add(key);
+              errors.push(msg);
+              if (errors.length > 5) errors.shift();
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
+
+      const resolvedGoal = goalText || source.title;
+      const planChecklist = latestPlan
+        .slice(0, 30)
+        .map(
+          ({ status, content }) =>
+            `- ${status === "completed" ? "[x]" : "[ ]"} ${status === "inProgress" ? "（进行中）" : ""}${compact(content, 240)}`,
+        )
+        .join("\n");
+      const planSection = latestPlan.length
+        ? `进度：${latestPlan.filter((entry) => entry.status === "completed").length} / ${latestPlan.length} 已完成\n\n${planChecklist}`
+        : null;
+
+      const recentTurns = turns.slice(-5).map((turn) => {
+        const steeredSuffix = turn.steered.length
+          ? `（运行中追加：${turn.steered.join("；")}）`
           : "";
-      const planText =
-        plan?.type === "planUpdated"
-          ? plan.entries
-              .map(
-                ({ status, content }) =>
-                  `- ${status === "completed" ? "[x]" : "[ ]"} ${status === "inProgress" ? "（进行中）" : ""}${content}`,
-              )
-              .join("\n")
-          : "";
-      const summary = [`## 原任务目标\n\n${goalText}`, "## 已完成进展"];
-      if (planText) summary.push(`最近一次计划\n\n${planText}`);
+        const userLine = `第 ${turn.index} 轮 · 用户：${compact(turn.user, 240) || "（无文本）"}${steeredSuffix}`;
+        return turn.reply
+          ? `${userLine}\n助手：${compact(turn.reply, 320)}`
+          : userLine;
+      });
+
+      const isTestTool = (record: (typeof tools)[number]) => {
+        if (record.kind !== "execute") return false;
+        const hay =
+          `${record.title} ${record.inputSummary ?? ""}`.toLowerCase();
+        return /\b(test|tests|check|vitest|jest|pytest|clippy|lint|eslint|biome|tsc|typecheck|cargo)\b/.test(
+          hay,
+        );
+      };
+      const formatDescriptor = (record: (typeof tools)[number]) =>
+        record.inputSummary &&
+        !record.title.toLowerCase().includes(record.inputSummary.toLowerCase())
+          ? `${record.title} — ${record.inputSummary}`
+          : record.title;
+
+      const latestTestTool =
+        [...tools]
+          .reverse()
+          .find(
+            (record) =>
+              isTestTool(record) &&
+              (record.status === "completed" || record.status === "failed"),
+          ) ?? [...tools].reverse().find((record) => isTestTool(record));
+
+      const latestTestResult = latestTestTool
+        ? (() => {
+            const failed =
+              latestTestTool.status === "failed" ||
+              (latestTestTool.exitCode != null &&
+                latestTestTool.exitCode !== 0);
+            const statusLabel = failed
+              ? "失败"
+              : latestTestTool.status === "completed"
+                ? "通过"
+                : "进行中";
+            const exitText =
+              latestTestTool.exitCode != null
+                ? `（exit ${latestTestTool.exitCode}）`
+                : "";
+            const header = `命令：${formatDescriptor(latestTestTool)}\n状态：${statusLabel}${exitText}`;
+            return latestTestTool.outputSummary
+              ? `${header}\n\n\`\`\`text\n${latestTestTool.outputSummary}\n\`\`\``
+              : header;
+          })()
+        : null;
+
+      const openIssues: string[] = [];
+      for (const entry of latestPlan) {
+        if (entry.status === "inProgress") {
+          openIssues.push(`[进行中计划] ${compact(entry.content, 200)}`);
+        } else if (entry.status === "pending") {
+          openIssues.push(`[待完成计划] ${compact(entry.content, 200)}`);
+        }
+      }
+      for (const err of errors) openIssues.push(`错误：${err}`);
+      for (const record of tools
+        .filter(
+          (item) =>
+            item.status === "failed" ||
+            (item.exitCode != null && item.exitCode !== 0),
+        )
+        .slice(-3)) {
+        const exitText =
+          record.exitCode != null ? `（exit ${record.exitCode}）` : "";
+        openIssues.push(`失败工具：${formatDescriptor(record)}${exitText}`);
+      }
+
+      const toolHistory = tools.length
+        ? tools
+            .slice(-40)
+            .map((record) => {
+              const failed =
+                record.status === "failed" ||
+                (record.exitCode != null && record.exitCode !== 0);
+              const glyph = failed
+                ? "✗"
+                : record.status === "completed"
+                  ? "✓"
+                  : "…";
+              const exitText =
+                record.exitCode != null ? ` (exit ${record.exitCode})` : "";
+              return `- [${glyph}] ${record.kind}: ${formatDescriptor(record)}${exitText}`;
+            })
+            .join("\n")
+        : null;
+
+      const summary = [`## 原任务目标\n\n${resolvedGoal}`];
+      if (constraints.length) {
+        summary.push(
+          `## 用户追加要求与约束\n\n${constraints.map((item) => `- ${item}`).join("\n")}`,
+        );
+      }
+      summary.push("## 已完成进展");
+      if (planChecklist) summary.push(`最近一次计划\n\n${planChecklist}`);
       summary.push(
-        replyText
-          ? `最近一次 Agent 回复\n\n${replyText}`
+        latestReply
+          ? `最近一次 Agent 回复\n\n${latestReply}`
           : "暂无已完成的 Agent 回复。",
       );
+      if (latestTestResult) {
+        summary.push(`## 最近一次测试结果\n\n${latestTestResult}`);
+      }
+      if (openIssues.length) {
+        summary.push(
+          `## 尚未解决的问题\n\n${openIssues.map((item) => `- ${item}`).join("\n")}`,
+        );
+      }
       const diffs = scratch ? [] : await mockApi.diffTask(taskId);
+      let diffSection: string | null = null;
       if (!scratch) {
         const list = diffs
           .map(
@@ -3665,23 +3933,38 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           patch.trim() &&
           new TextEncoder().encode(patch).length <= 12 * 1024 &&
           !diffs.some(({ binary }) => binary);
-        summary.push(`## 当前代码改动\n\n${list || "暂无改动。"}`);
-        if (diffs.length)
-          summary.push(
+        const diffBlockParts = [list || "暂无改动。"];
+        if (diffs.length) {
+          diffBlockParts.push(
             inline
               ? `~~~diff\n${patch.trimEnd()}\n~~~`
               : "请在任务目录中按需查看完整 diff。",
           );
+          diffSection = diffBlockParts.join("\n\n");
+        }
+        summary.push(`## 当前代码改动\n\n${diffBlockParts.join("\n\n")}`);
       }
       summary.push(
         "## 补充说明\n\n<!-- 在此填写下一步、验收条件或注意事项。 -->",
       );
+
+      const sections: HandoffSections = {
+        goal: resolvedGoal || null,
+        userConstraints: constraints.slice(-30),
+        recentTurns,
+        plan: planSection,
+        diff: diffSection,
+        latestTestResult,
+        openIssues: openIssues.slice(0, 15),
+        toolHistory,
+      };
       return {
         title: `${source.title} · 转交`,
         summary: summary.join("\n\n"),
         changedFiles: diffs.map(({ path }) => path),
         hasWorktree: Boolean(source.worktree),
         canCreateWorktree: !scratch && workspace.isGit && !workspace.sshHostId,
+        sections,
       };
     },
 
