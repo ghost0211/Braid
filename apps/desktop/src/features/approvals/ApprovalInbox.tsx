@@ -1,11 +1,18 @@
-import type { PendingApproval, PendingQuestion } from "@braid/protocol-ts";
+import clsx from "clsx";
 import {
+  AlertOctagon,
+  BellOff,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock3,
+  CornerDownRight,
   FileDiff,
   HelpCircle,
   LoaderCircle,
+  MoreHorizontal,
+  Triangle,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -15,16 +22,47 @@ import {
   useRef,
   useState,
 } from "react";
-import { Button, IconButton, Kbd, ProviderDot } from "../../components/ui";
-import { formatClockTime, useI18n, useT } from "../../i18n";
+import {
+  Button,
+  DropdownMenu,
+  IconButton,
+  Kbd,
+  ProviderDot,
+  toast,
+} from "../../components/ui";
+import {
+  formatClockTime,
+  formatElapsedCompact,
+  type Locale,
+  type MessageKey,
+  useI18n,
+  useT,
+} from "../../i18n";
+import { platformShortcut, shortcutLabel } from "../../lib/platform";
 import { approvalKey, useApprovalsStore } from "../../stores/approvals";
+import {
+  SNOOZE_1H_MS,
+  SNOOZE_15M_MS,
+  useAttentionPrefsStore,
+} from "../../stores/attention-prefs";
 import { questionKey, useQuestionsStore } from "../../stores/questions";
 import { useTasksStore } from "../../stores/tasks";
 import { useUiStore } from "../../stores/ui";
 import { parseApprovalDetail } from "./detail";
 import {
+  filterInboxItems,
+  INBOX_FILTER_ORDER,
+  type InboxFilter,
+  type InboxItemKind,
+  jumpToNextAttentionTask,
+  type UnifiedInboxItem,
+} from "./inbox-items";
+import { useAttentionInbox } from "./pending-count";
+import {
   localizeOptionLabel,
   matchApprovalShortcutEvent,
+  matchNextAttentionShortcutEvent,
+  NEXT_ATTENTION_SHORTCUT,
   shortcutHintsForOptions,
 } from "./shortcuts";
 import "./approvals.css";
@@ -34,82 +72,356 @@ export interface ApprovalInboxProps {
   autoFocus?: boolean;
 }
 
-function InboxItemRow({
-  item,
-  active,
-  taskTitle,
-  provider,
-  submittingOptionId,
-  onSelect,
-  onOpenTask,
-  onRespond,
-  registerRef,
+const FILTER_LABEL_KEYS: Readonly<Record<InboxFilter, MessageKey>> = {
+  all: "attention.filter.all",
+  action: "attention.filter.action",
+  problem: "attention.filter.problem",
+  completed: "attention.filter.completed",
+  muted: "attention.filter.muted",
+};
+
+const EMPTY_FILTER_KEYS: Readonly<Record<InboxFilter, MessageKey>> = {
+  all: "approvals.badgeEmptyTitle",
+  action: "attention.empty.action",
+  problem: "attention.empty.problem",
+  completed: "attention.empty.completed",
+  muted: "attention.empty.muted",
+};
+
+function KindBadge({
+  kind,
+  disconnected,
 }: {
-  item: PendingApproval;
+  kind: InboxItemKind;
+  disconnected: boolean;
+}) {
+  const t = useT();
+  let labelKey: MessageKey;
+  let icon = <Triangle size={10} aria-hidden="true" />;
+  switch (kind) {
+    case "approval":
+      labelKey = "attention.kind.approval";
+      icon = <Triangle size={10} aria-hidden="true" />;
+      break;
+    case "question":
+      labelKey = "attention.kind.question";
+      icon = <HelpCircle size={11} aria-hidden="true" />;
+      break;
+    case "failed":
+      labelKey = disconnected
+        ? "attention.kind.disconnected"
+        : "attention.kind.failed";
+      icon = disconnected ? (
+        <WifiOff size={11} aria-hidden="true" />
+      ) : (
+        <AlertOctagon size={11} aria-hidden="true" />
+      );
+      break;
+    case "stalled":
+      labelKey = "attention.kind.stalled";
+      icon = <Clock3 size={11} aria-hidden="true" />;
+      break;
+    case "completed":
+      labelKey = "attention.kind.completed";
+      icon = <CheckCircle2 size={11} aria-hidden="true" />;
+      break;
+  }
+
+  return (
+    <span
+      className={clsx("attention-kind-badge", `attention-kind-badge--${kind}`)}
+      data-kind={kind}
+    >
+      {icon}
+      <span>{t(labelKey)}</span>
+    </span>
+  );
+}
+
+function AttentionItemControls({
+  item,
+  isTaskDirectlyMuted,
+  isWorkspaceMuted,
+  onSnooze,
+  onMarkRead,
+  onMarkUnread,
+  onToggleMuteTask,
+  onToggleMuteWorkspace,
+}: {
+  item: UnifiedInboxItem;
+  isTaskDirectlyMuted: boolean;
+  isWorkspaceMuted: boolean;
+  onSnooze: (durationMs: number) => void;
+  onMarkRead: () => void;
+  onMarkUnread: () => void;
+  onToggleMuteTask: () => void;
+  onToggleMuteWorkspace: () => void;
+}) {
+  const t = useT();
+  return (
+    <div className="attention-item-controls">
+      {!item.muted && (
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <Button
+              variant="ghost"
+              className="ui-icon-button attention-row-icon-btn"
+              aria-label={t("attention.action.snooze")}
+              title={t("attention.action.snooze")}
+            >
+              <Clock3 size={13} aria-hidden="true" />
+            </Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content align="end">
+            <DropdownMenu.Item onSelect={() => onSnooze(SNOOZE_15M_MS)}>
+              {t("attention.action.snooze15m")}
+            </DropdownMenu.Item>
+            <DropdownMenu.Item onSelect={() => onSnooze(SNOOZE_1H_MS)}>
+              {t("attention.action.snooze1h")}
+            </DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      )}
+
+      <DropdownMenu.Root>
+        <DropdownMenu.Trigger asChild>
+          <Button
+            variant="ghost"
+            className="ui-icon-button attention-row-icon-btn"
+            aria-label={t("attention.action.muteOptions")}
+            title={t("attention.action.muteOptions")}
+          >
+            <MoreHorizontal size={13} aria-hidden="true" />
+          </Button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Content align="end">
+          {item.task &&
+            (item.unread ? (
+              <DropdownMenu.Item onSelect={onMarkRead}>
+                {t("attention.action.markRead")}
+              </DropdownMenu.Item>
+            ) : (
+              <DropdownMenu.Item onSelect={onMarkUnread}>
+                {t("attention.action.markUnread")}
+              </DropdownMenu.Item>
+            ))}
+          <DropdownMenu.Item onSelect={onToggleMuteTask}>
+            {isTaskDirectlyMuted
+              ? t("attention.action.unmuteTask")
+              : t("attention.action.muteTask")}
+          </DropdownMenu.Item>
+          {item.workspaceId && item.workspaceName && (
+            <DropdownMenu.Item onSelect={onToggleMuteWorkspace}>
+              {isWorkspaceMuted
+                ? t("attention.action.unmuteWorkspace", {
+                    name: item.workspaceName,
+                  })
+                : t("attention.action.muteWorkspace", {
+                    name: item.workspaceName,
+                  })}
+            </DropdownMenu.Item>
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+    </div>
+  );
+}
+
+function formatWaitLabel(
+  waitingSince: number,
+  nowMs: number,
+  locale: Locale,
+  t: (key: MessageKey, params?: Record<string, string | number>) => string,
+): string {
+  const duration = formatElapsedCompact(waitingSince, nowMs, locale);
+  return t("attention.waitingFor", { duration });
+}
+
+interface UnifiedRowProps {
+  item: UnifiedInboxItem;
   active: boolean;
-  taskTitle: string;
-  provider: string;
+  nowMs: number;
   submittingOptionId: string | null;
+  submittingQuestion: boolean;
+  isTaskDirectlyMuted: boolean;
+  isWorkspaceMuted: boolean;
   onSelect: () => void;
   onOpenTask: () => void;
-  onRespond: (optionId: string) => void;
+  onRespondApproval: (optionId: string) => void;
+  onSkipQuestion: () => void;
+  onMarkRead: () => void;
+  onMarkUnread: () => void;
+  onSnooze: (durationMs: number) => void;
+  onToggleMuteTask: () => void;
+  onToggleMuteWorkspace: () => void;
+  onUnmutePrimary: () => void;
   registerRef: (node: HTMLLIElement | null) => void;
-}) {
+}
+
+function UnifiedInboxRow({
+  item,
+  active,
+  nowMs,
+  submittingOptionId,
+  submittingQuestion,
+  isTaskDirectlyMuted,
+  isWorkspaceMuted,
+  onSelect,
+  onOpenTask,
+  onRespondApproval,
+  onSkipQuestion,
+  onMarkRead,
+  onMarkUnread,
+  onSnooze,
+  onToggleMuteTask,
+  onToggleMuteWorkspace,
+  onUnmutePrimary,
+  registerRef,
+}: UnifiedRowProps) {
   const { locale, t } = useI18n();
   const [showDiff, setShowDiff] = useState(false);
-  const parsed = useMemo(
-    () => parseApprovalDetail({ title: item.title, detail: item.detail }),
-    [item.title, item.detail],
+
+  const parsedApproval = useMemo(
+    () =>
+      item.approval
+        ? parseApprovalDetail({
+            title: item.approval.title,
+            detail: item.approval.detail,
+          })
+        : null,
+    [item.approval],
   );
   const shortcutHints = useMemo(
-    () => shortcutHintsForOptions(item.options),
-    [item.options],
+    () =>
+      item.approval
+        ? shortcutHintsForOptions(item.approval.options)
+        : new Map<string, string>(),
+    [item.approval],
   );
+
+  const elapsedDuration = formatElapsedCompact(
+    item.waitingSince,
+    nowMs,
+    locale,
+  );
+  const waitLabel = formatWaitLabel(item.waitingSince, nowMs, locale, t);
+  const exactClock = formatClockTime(item.waitingSince, locale);
+
+  let headline = item.title;
+  if (item.kind === "question" && item.question) {
+    const summaryTitle =
+      item.question.title?.trim() ||
+      item.question.questions[0]?.prompt?.trim() ||
+      t("question.card.defaultTitle");
+    const countLabel =
+      item.question.questions.length === 1
+        ? t("question.card.singleQuestionCount")
+        : t("question.card.countBadge", {
+            count: item.question.questions.length,
+          });
+    headline = `${summaryTitle} · ${countLabel}`;
+  } else if (item.kind === "failed") {
+    headline = item.disconnected
+      ? t("attention.disconnected.title")
+      : t("attention.failed.title");
+  } else if (item.kind === "stalled") {
+    headline = t("attention.stalled.title", { duration: elapsedDuration });
+  } else if (item.kind === "completed") {
+    headline = t("attention.completed.title");
+  }
 
   return (
     <li
       ref={registerRef}
-      className="approval-inbox-item"
+      className={clsx(
+        "approval-inbox-item",
+        `approval-inbox-item--${item.kind}`,
+        item.muted && "approval-inbox-item--muted",
+      )}
+      data-kind={item.kind}
       data-active={active ? "true" : undefined}
       aria-current={active ? "true" : undefined}
       onMouseDown={onSelect}
     >
       <div className="approval-inbox-meta">
-        <ProviderDot provider={provider} />
-        <span className="approval-inbox-provider">{provider}</span>
+        <KindBadge kind={item.kind} disconnected={item.disconnected} />
+        <ProviderDot provider={item.provider} />
+        <span className="approval-inbox-provider">{item.provider}</span>
+        {item.workspaceName && (
+          <span className="attention-workspace-tag" title={item.workspaceName}>
+            {item.workspaceName}
+          </span>
+        )}
         <button
           type="button"
           className="approval-inbox-task"
-          title={t("approvals.switchTaskTitle", { title: taskTitle })}
+          title={t("approvals.switchTaskTitle", { title: item.taskTitle })}
           onClick={onOpenTask}
         >
-          {taskTitle}
+          {item.taskTitle}
         </button>
-        <time className="approval-inbox-time">
-          {formatClockTime(item.requestedAt, locale)}
+        <time className="approval-inbox-time" title={exactClock}>
+          {waitLabel}
         </time>
       </div>
 
-      <div className="approval-inbox-title">{item.title}</div>
+      <div className="approval-inbox-title">{headline}</div>
 
-      {parsed.command && (
+      {item.muted && item.mutedBy && (
+        <div className="attention-muted-pill">
+          <BellOff size={11} aria-hidden="true" />
+          <span>
+            {item.mutedBy === "workspace"
+              ? t("attention.mutedBy.workspace")
+              : t("attention.mutedBy.task")}
+          </span>
+        </div>
+      )}
+
+      {item.kind === "completed" &&
+        (item.diffFiles > 0 || item.planTotal > 0) && (
+          <div className="attention-completed-metrics">
+            {item.diffFiles > 0 && (
+              <span className="attention-metric-chip">
+                {t("attention.completed.filesSummary", {
+                  files: item.diffFiles,
+                  additions: item.diffAdditions,
+                  deletions: item.diffDeletions,
+                })}
+              </span>
+            )}
+            {item.planTotal > 0 && (
+              <span className="attention-metric-chip">
+                {t("attention.completed.planSummary", {
+                  done: item.planDone,
+                  total: item.planTotal,
+                })}
+              </span>
+            )}
+          </div>
+        )}
+
+      {parsedApproval?.command && (
         <pre className="approval-command approval-command--compact">
-          <code>{parsed.command}</code>
+          <code>{parsedApproval.command}</code>
         </pre>
       )}
 
-      {parsed.diff && (
+      {parsedApproval?.diff && (
         <div className="approval-diff-box">
           <div className="approval-diff-summary">
             <FileDiff size={12} aria-hidden="true" />
-            {parsed.diff.path && (
-              <span className="approval-diff-path" title={parsed.diff.path}>
-                {parsed.diff.path}
+            {parsedApproval.diff.path && (
+              <span
+                className="approval-diff-path"
+                title={parsedApproval.diff.path}
+              >
+                {parsedApproval.diff.path}
               </span>
             )}
             <span className="approval-diff-stats">
-              <span className="diff-add">+{parsed.diff.additions}</span>
-              <span className="diff-del">−{parsed.diff.deletions}</span>
+              <span className="diff-add">+{parsedApproval.diff.additions}</span>
+              <span className="diff-del">−{parsedApproval.diff.deletions}</span>
             </span>
             <button
               type="button"
@@ -127,169 +439,223 @@ function InboxItemRow({
           </div>
           {showDiff && (
             <pre className="approval-diff-preview approval-diff-preview--compact">
-              {parsed.diff.unified}
+              {parsedApproval.diff.unified}
             </pre>
           )}
         </div>
       )}
 
-      {parsed.description && (
-        <p className="approval-description">{parsed.description}</p>
+      {parsedApproval?.description && (
+        <p className="approval-description">{parsedApproval.description}</p>
       )}
 
-      {parsed.rawCode && (
+      {parsedApproval?.rawCode && (
         <pre className="approval-command approval-command--compact">
-          <code>{parsed.rawCode}</code>
+          <code>{parsedApproval.rawCode}</code>
         </pre>
       )}
 
+      {item.lastActivityText && (
+        <p className="attention-activity-summary" title={item.lastActivityText}>
+          <span className="attention-activity-label">
+            {t("approvals.inbox.activityLabel")}
+          </span>
+          <span className="attention-activity-text">
+            {item.lastActivityText}
+          </span>
+        </p>
+      )}
+
       <div className="approval-actions">
-        {item.options.map((option) => {
-          const shortcut = shortcutHints.get(option.id);
-          const isPrimary = option.kind === "allowOnce";
-          const isPendingThis = submittingOptionId === option.id;
-          const label = localizeOptionLabel(option, locale);
-          return (
+        {item.kind === "approval" &&
+          item.approval?.options.map((option) => {
+            const shortcut = shortcutHints.get(option.id);
+            const isPrimary = option.kind === "allowOnce";
+            const isPendingThis = submittingOptionId === option.id;
+            const label = localizeOptionLabel(option, locale);
+            return (
+              <Button
+                key={option.id}
+                variant={isPrimary ? "primary" : "default"}
+                className="approval-option-button"
+                disabled={Boolean(submittingOptionId)}
+                data-option-kind={option.kind}
+                onClick={() => onRespondApproval(option.id)}
+              >
+                {isPendingThis && (
+                  <LoaderCircle
+                    size={12}
+                    className="approval-spin"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{label}</span>
+                {shortcut && active && (
+                  <Kbd
+                    className={
+                      isPrimary
+                        ? "approval-kbd approval-kbd--primary"
+                        : "approval-kbd"
+                    }
+                  >
+                    {shortcut}
+                  </Kbd>
+                )}
+              </Button>
+            );
+          })}
+
+        {item.kind === "question" && (
+          <>
             <Button
-              key={option.id}
-              variant={isPrimary ? "primary" : "default"}
+              variant="primary"
               className="approval-option-button"
-              disabled={Boolean(submittingOptionId)}
-              data-option-kind={option.kind}
-              onClick={() => onRespond(option.id)}
+              disabled={submittingQuestion}
+              onClick={onOpenTask}
             >
-              {isPendingThis && (
+              {t("question.inbox.openAction")}
+            </Button>
+            <Button
+              variant="default"
+              className="approval-option-button"
+              disabled={submittingQuestion}
+              onClick={onSkipQuestion}
+            >
+              {submittingQuestion && (
                 <LoaderCircle
                   size={12}
                   className="approval-spin"
                   aria-hidden="true"
                 />
               )}
-              <span>{label}</span>
-              {shortcut && active && (
-                <Kbd
-                  className={
-                    isPrimary
-                      ? "approval-kbd approval-kbd--primary"
-                      : "approval-kbd"
-                  }
-                >
-                  {shortcut}
-                </Kbd>
-              )}
+              {t("question.inbox.skipAction")}
             </Button>
-          );
-        })}
-      </div>
-    </li>
-  );
-}
+          </>
+        )}
 
-function BlockingQuestionInboxRow({
-  item,
-  taskTitle,
-  provider,
-  submitting,
-  onOpenTask,
-  onSkip,
-}: {
-  item: PendingQuestion;
-  taskTitle: string;
-  provider: string;
-  submitting: boolean;
-  onOpenTask: () => void;
-  onSkip: () => void;
-}) {
-  const { locale, t } = useI18n();
-  const summaryTitle =
-    item.title?.trim() ||
-    item.questions[0]?.prompt?.trim() ||
-    t("question.card.defaultTitle");
-  const countLabel =
-    item.questions.length === 1
-      ? t("question.card.singleQuestionCount")
-      : t("question.card.countBadge", { count: item.questions.length });
+        {(item.kind === "failed" || item.kind === "stalled") && (
+          <>
+            <Button
+              variant="primary"
+              className="approval-option-button"
+              onClick={onOpenTask}
+            >
+              {t("attention.action.openTask")}
+            </Button>
+            <Button
+              variant="default"
+              className="approval-option-button"
+              onClick={onMarkRead}
+            >
+              {item.unread
+                ? t("attention.action.markRead")
+                : t("attention.action.dismiss")}
+            </Button>
+            {!item.unread && (
+              <Button
+                variant="ghost"
+                className="approval-option-button"
+                onClick={onMarkUnread}
+              >
+                {t("attention.action.markUnread")}
+              </Button>
+            )}
+          </>
+        )}
 
-  return (
-    <li className="approval-inbox-item approval-inbox-item--question">
-      <div className="approval-inbox-meta">
-        <HelpCircle
-          size={12}
-          className="approval-inbox-question-icon"
-          aria-hidden="true"
+        {item.kind === "completed" && (
+          <>
+            <Button
+              variant="primary"
+              className="approval-option-button"
+              onClick={onOpenTask}
+            >
+              {t("attention.action.reviewTask")}
+            </Button>
+            <Button
+              variant="default"
+              className="approval-option-button"
+              onClick={onMarkRead}
+            >
+              {t("attention.action.markRead")}
+            </Button>
+          </>
+        )}
+
+        {item.muted && (
+          <Button
+            variant="default"
+            className="approval-option-button"
+            onClick={onUnmutePrimary}
+          >
+            {t("attention.action.unmute")}
+          </Button>
+        )}
+
+        <AttentionItemControls
+          item={item}
+          isTaskDirectlyMuted={isTaskDirectlyMuted}
+          isWorkspaceMuted={isWorkspaceMuted}
+          onSnooze={onSnooze}
+          onMarkRead={onMarkRead}
+          onMarkUnread={onMarkUnread}
+          onToggleMuteTask={onToggleMuteTask}
+          onToggleMuteWorkspace={onToggleMuteWorkspace}
         />
-        <ProviderDot provider={provider} />
-        <span className="approval-inbox-provider">{provider}</span>
-        <button
-          type="button"
-          className="approval-inbox-task"
-          title={t("approvals.switchTaskTitle", { title: taskTitle })}
-          onClick={onOpenTask}
-        >
-          {taskTitle}
-        </button>
-        <time className="approval-inbox-time">
-          {formatClockTime(item.requestedAt, locale)}
-        </time>
-      </div>
-      <div className="approval-inbox-title">
-        {summaryTitle} · {countLabel}
-      </div>
-      <div className="approval-actions">
-        <Button
-          variant="primary"
-          className="approval-option-button"
-          disabled={submitting}
-          onClick={onOpenTask}
-        >
-          {t("question.inbox.openAction")}
-        </Button>
-        <Button
-          variant="default"
-          className="approval-option-button"
-          disabled={submitting}
-          onClick={onSkip}
-        >
-          {submitting && (
-            <LoaderCircle
-              size={12}
-              className="approval-spin"
-              aria-hidden="true"
-            />
-          )}
-          {t("question.inbox.skipAction")}
-        </Button>
       </div>
     </li>
   );
 }
 
-/** Global approval inbox listing pending requests across all tasks. */
+/** Unified global action inbox & attention center listing all 5 prioritized categories. */
 export function ApprovalInbox({
   onClose,
   autoFocus = true,
 }: ApprovalInboxProps = {}) {
-  const t = useT();
-  const pending = useApprovalsStore((state) => state.pending);
+  const { locale, t } = useI18n();
+  const [filter, setFilter] = useState<InboxFilter>("all");
+  const [snoozedOpen, setSnoozedOpen] = useState(false);
+  const [clockTick, setClockTick] = useState(0);
+
   const responding = useApprovalsStore((state) => state.responding);
   const respond = useApprovalsStore((state) => state.respond);
-  const allPendingQuestions = useQuestionsStore((state) => state.pending);
   const submittingQuestions = useQuestionsStore((state) => state.submitting);
   const respondQuestion = useQuestionsStore((state) => state.respond);
-  const blockingQuestions = useMemo(
-    () => allPendingQuestions.filter((item) => item.mode === "blockingRpc"),
-    [allPendingQuestions],
+  const mutedTaskIds = useAttentionPrefsStore((state) => state.mutedTaskIds);
+  const mutedWorkspaceIds = useAttentionPrefsStore(
+    (state) => state.mutedWorkspaceIds,
   );
-  const totalCount = pending.length + blockingQuestions.length;
-  const tasks = useTasksStore((state) => state.tasks);
+
+  // Pure local wall-clock refresh for waiting duration, stall detection, and snooze expiry.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      useAttentionPrefsStore.getState().pruneExpired(now);
+      setClockTick((value) => value + 1);
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const aggregation = useAttentionInbox(undefined, clockTick);
+  const { counts, snoozedItems } = aggregation;
+  const visibleItems = useMemo(
+    () => filterInboxItems(aggregation, filter),
+    [aggregation, filter],
+  );
+  const nowMs = Date.now();
 
   const [activeIndex, setActiveIndex] = useState(0);
   const containerRef = useRef<HTMLElement>(null);
+  const tabRefs = useRef<
+    Partial<Record<InboxFilter, HTMLButtonElement | null>>
+  >({});
   const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
 
   const safeIndex =
-    pending.length === 0 ? -1 : Math.min(activeIndex, pending.length - 1);
-  const prevCountRef = useRef(pending.length);
+    visibleItems.length === 0
+      ? -1
+      : Math.min(activeIndex, visibleItems.length - 1);
+  const prevCountRef = useRef(visibleItems.length);
 
   useEffect(() => {
     if (autoFocus) {
@@ -299,8 +665,8 @@ export function ApprovalInbox({
 
   useEffect(() => {
     const previousCount = prevCountRef.current;
-    prevCountRef.current = pending.length;
-    if (!autoFocus || pending.length >= previousCount) return;
+    prevCountRef.current = visibleItems.length;
+    if (!autoFocus || visibleItems.length >= previousCount) return;
     const container = containerRef.current;
     if (!container) return;
     if (
@@ -310,30 +676,80 @@ export function ApprovalInbox({
     ) {
       container.focus();
     }
-  }, [autoFocus, pending.length]);
+  }, [autoFocus, visibleItems.length]);
 
   useEffect(() => {
     if (safeIndex < 0) return;
-    const active = pending[safeIndex];
+    const active = visibleItems[safeIndex];
     if (!active) return;
-    const node = itemRefs.current.get(
-      approvalKey(active.taskId, active.requestId),
-    );
+    const node = itemRefs.current.get(active.id);
     node?.scrollIntoView?.({ block: "nearest" });
-  }, [pending, safeIndex]);
+  }, [visibleItems, safeIndex]);
 
-  const tasksById = useMemo(
-    () => new Map(tasks.map((task) => [task.id, task])),
-    [tasks],
-  );
+  const handleMarkRead = (item: UnifiedInboxItem) => {
+    useAttentionPrefsStore
+      .getState()
+      .dismissTask(item.taskId, item.lastEventSeq);
+    if (item.task?.unread) {
+      void useTasksStore
+        .getState()
+        .update(item.taskId, { unread: false })
+        .catch(() => toast(t("store.ui.markReadFailed"), "error"));
+    }
+  };
+
+  const handleMarkUnread = (item: UnifiedInboxItem) => {
+    useAttentionPrefsStore.getState().undismissTask(item.taskId);
+    if (item.task && !item.task.unread) {
+      void useTasksStore
+        .getState()
+        .update(item.taskId, { unread: true })
+        .catch(() => toast(t("store.ui.markReadFailed"), "error"));
+    }
+  };
+
+  const handleFilterTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    current: InboxFilter,
+  ) => {
+    const idx = INBOX_FILTER_ORDER.indexOf(current);
+    let nextFilter: InboxFilter | null = null;
+    if (event.key === "ArrowRight") {
+      nextFilter = INBOX_FILTER_ORDER[(idx + 1) % INBOX_FILTER_ORDER.length];
+    } else if (event.key === "ArrowLeft") {
+      nextFilter =
+        INBOX_FILTER_ORDER[
+          (idx - 1 + INBOX_FILTER_ORDER.length) % INBOX_FILTER_ORDER.length
+        ];
+    } else if (event.key === "Home") {
+      nextFilter = INBOX_FILTER_ORDER[0];
+    } else if (event.key === "End") {
+      nextFilter = INBOX_FILTER_ORDER[INBOX_FILTER_ORDER.length - 1];
+    }
+    if (!nextFilter) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setFilter(nextFilter);
+    setActiveIndex(0);
+    tabRefs.current[nextFilter]?.focus();
+  };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "ArrowDown" && pending.length > 0) {
+    if (matchNextAttentionShortcutEvent(event.nativeEvent)) {
       event.preventDefault();
-      setActiveIndex((current) => Math.min(pending.length - 1, current + 1));
+      event.stopPropagation();
+      const target = jumpToNextAttentionTask({ closeInbox: Boolean(onClose) });
+      if (target) onClose?.();
       return;
     }
-    if (event.key === "ArrowUp" && pending.length > 0) {
+    if (event.key === "ArrowDown" && visibleItems.length > 0) {
+      event.preventDefault();
+      setActiveIndex((current) =>
+        Math.min(visibleItems.length - 1, current + 1),
+      );
+      return;
+    }
+    if (event.key === "ArrowUp" && visibleItems.length > 0) {
       event.preventDefault();
       setActiveIndex((current) => Math.max(0, current - 1));
       return;
@@ -344,22 +760,46 @@ export function ApprovalInbox({
       return;
     }
     if (safeIndex < 0) return;
-    const activeItem = pending[safeIndex];
+    const activeItem = visibleItems[safeIndex];
     if (!activeItem) return;
-    const key = approvalKey(activeItem.taskId, activeItem.requestId);
+
+    if (
+      event.key === "Enter" &&
+      event.target === containerRef.current &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      useUiStore.getState().selectTask(activeItem.taskId);
+      onClose?.();
+      return;
+    }
+
+    if (activeItem.kind !== "approval" || !activeItem.approval) return;
+    const key = approvalKey(
+      activeItem.approval.taskId,
+      activeItem.approval.requestId,
+    );
     if (responding[key]) return;
 
     const matched = matchApprovalShortcutEvent(
       event.nativeEvent,
-      activeItem.options,
+      activeItem.approval.options,
     );
     if (!matched) return;
     event.preventDefault();
     event.stopPropagation();
-    void respond(activeItem.taskId, activeItem.requestId, matched.id).catch(
-      () => undefined,
-    );
+    void respond(
+      activeItem.approval.taskId,
+      activeItem.approval.requestId,
+      matched.id,
+    ).catch(() => undefined);
   };
+
+  const nextShortcutText = shortcutLabel(
+    platformShortcut(NEXT_ATTENTION_SHORTCUT),
+  );
 
   return (
     <section
@@ -372,88 +812,295 @@ export function ApprovalInbox({
       <div className="approval-inbox-header">
         <div className="approval-inbox-heading">
           <h2>{t("approvals.inboxTitle")}</h2>
-          <span className="approval-inbox-count">{totalCount}</span>
+          {counts.blocking > 0 ? (
+            <span
+              className="approval-inbox-count approval-inbox-count--urgent"
+              data-blocking-count={counts.blocking}
+              title={t("approvals.inbox.urgentCount", {
+                count: counts.blocking,
+              })}
+            >
+              {counts.blocking}
+            </span>
+          ) : (
+            <span
+              className="approval-inbox-count approval-inbox-count--calm"
+              data-blocking-count={0}
+            >
+              {counts.all}
+            </span>
+          )}
+          {counts.all > counts.blocking && counts.blocking > 0 && (
+            <span
+              className="approval-inbox-total"
+              data-total-count={counts.all}
+            >
+              {t("approvals.inbox.totalCount", { count: counts.all })}
+            </span>
+          )}
         </div>
-        {onClose && (
-          <IconButton label={t("approvals.closeInbox")} onClick={onClose}>
-            <X size={14} aria-hidden="true" />
-          </IconButton>
-        )}
+        <div className="approval-inbox-header-actions">
+          <Button
+            variant="ghost"
+            className="attention-jump-btn"
+            disabled={counts.all === 0}
+            title={t("attention.jump.tooltip", { shortcut: nextShortcutText })}
+            aria-label={t("attention.command.next")}
+            onClick={() => {
+              const target = jumpToNextAttentionTask({
+                closeInbox: Boolean(onClose),
+              });
+              if (target) onClose?.();
+            }}
+          >
+            <CornerDownRight size={13} aria-hidden="true" />
+            <span>{t("attention.jump.short")}</span>
+          </Button>
+          {onClose && (
+            <IconButton label={t("approvals.closeInbox")} onClick={onClose}>
+              <X size={14} aria-hidden="true" />
+            </IconButton>
+          )}
+        </div>
       </div>
 
-      {totalCount === 0 ? (
-        <div className="approval-inbox-empty" role="status">
-          <CheckCircle2
-            size={20}
-            className="approval-inbox-empty-icon"
-            aria-hidden="true"
-          />
-          <p>{t("approvals.badgeEmptyTitle")}</p>
-        </div>
-      ) : (
-        <ul
-          className="approval-inbox-list"
-          aria-label={t("approvals.listAria")}
-        >
-          {pending.map((item, index) => {
-            const key = approvalKey(item.taskId, item.requestId);
-            const task = tasksById.get(item.taskId);
-            const taskTitle = task?.title ?? item.taskTitle;
-            const provider = task?.provider ?? item.provider;
-            return (
-              <InboxItemRow
-                key={key}
-                item={item}
-                active={index === safeIndex}
-                taskTitle={taskTitle}
-                provider={provider}
-                submittingOptionId={responding[key] ?? null}
-                onSelect={() => setActiveIndex(index)}
-                onOpenTask={() => {
-                  useUiStore.getState().selectTask(item.taskId);
-                  onClose?.();
-                }}
-                onRespond={(optionId) => {
-                  void respond(item.taskId, item.requestId, optionId).catch(
-                    () => undefined,
+      <div
+        className="attention-filter-bar"
+        role="tablist"
+        aria-label={t("attention.filter.aria")}
+      >
+        {INBOX_FILTER_ORDER.map((tab) => {
+          const selected = filter === tab;
+          const tabCount = counts[tab];
+          return (
+            <button
+              key={tab}
+              ref={(node) => {
+                tabRefs.current[tab] = node;
+              }}
+              id={`attention-tab-${tab}`}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              aria-controls="attention-inbox-panel"
+              tabIndex={selected ? 0 : -1}
+              className="attention-filter-pill"
+              data-filter={tab}
+              data-active={selected ? "true" : undefined}
+              onClick={() => {
+                setFilter(tab);
+                setActiveIndex(0);
+              }}
+              onKeyDown={(event) => handleFilterTabKeyDown(event, tab)}
+            >
+              <span>{t(FILTER_LABEL_KEYS[tab])}</span>
+              {(tabCount > 0 || tab === "all") && (
+                <span className="attention-filter-count">{tabCount}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      <div
+        id="attention-inbox-panel"
+        role="tabpanel"
+        aria-labelledby={`attention-tab-${filter}`}
+        className="approval-inbox-body"
+      >
+        {visibleItems.length === 0 ? (
+          <div className="approval-inbox-empty" role="status">
+            <CheckCircle2
+              size={20}
+              className="approval-inbox-empty-icon"
+              aria-hidden="true"
+            />
+            <p>{t(EMPTY_FILTER_KEYS[filter])}</p>
+            {filter === "all" && (counts.snoozed > 0 || counts.muted > 0) && (
+              <div className="attention-empty-hints">
+                {counts.snoozed > 0 && (
+                  <span>
+                    {t("attention.snoozed.hint", { count: counts.snoozed })}
+                  </span>
+                )}
+                {counts.muted > 0 && (
+                  <button
+                    type="button"
+                    className="attention-empty-link"
+                    onClick={() => {
+                      setFilter("muted");
+                      setActiveIndex(0);
+                    }}
+                  >
+                    {t("attention.muted.hint", { count: counts.muted })}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <ul
+            className="approval-inbox-list"
+            aria-label={t("approvals.listAria")}
+          >
+            {visibleItems.map((item, index) => {
+              const appKey = item.approval
+                ? approvalKey(item.approval.taskId, item.approval.requestId)
+                : "";
+              const qKey = item.question
+                ? questionKey(item.question.taskId, item.question.requestId)
+                : "";
+              const isTaskDirectlyMuted = mutedTaskIds.includes(item.taskId);
+              const isWorkspaceMuted = Boolean(
+                item.workspaceId &&
+                  mutedWorkspaceIds.includes(item.workspaceId),
+              );
+              return (
+                <UnifiedInboxRow
+                  key={item.id}
+                  item={item}
+                  active={index === safeIndex}
+                  nowMs={nowMs}
+                  submittingOptionId={
+                    appKey ? (responding[appKey] ?? null) : null
+                  }
+                  submittingQuestion={Boolean(
+                    qKey && submittingQuestions[qKey],
+                  )}
+                  isTaskDirectlyMuted={isTaskDirectlyMuted}
+                  isWorkspaceMuted={isWorkspaceMuted}
+                  onSelect={() => setActiveIndex(index)}
+                  onOpenTask={() => {
+                    useUiStore.getState().selectTask(item.taskId);
+                    onClose?.();
+                  }}
+                  onRespondApproval={(optionId) => {
+                    if (!item.approval) return;
+                    void respond(
+                      item.approval.taskId,
+                      item.approval.requestId,
+                      optionId,
+                    ).catch(() => undefined);
+                  }}
+                  onSkipQuestion={() => {
+                    if (!item.question) return;
+                    void respondQuestion(
+                      item.question.taskId,
+                      item.question.requestId,
+                      [],
+                      true,
+                    ).catch(() => undefined);
+                  }}
+                  onMarkRead={() => handleMarkRead(item)}
+                  onMarkUnread={() => handleMarkUnread(item)}
+                  onSnooze={(durationMs) => {
+                    useAttentionPrefsStore
+                      .getState()
+                      .snoozeItem(item.id, durationMs);
+                  }}
+                  onToggleMuteTask={() => {
+                    useAttentionPrefsStore
+                      .getState()
+                      .toggleMuteTask(item.taskId);
+                  }}
+                  onToggleMuteWorkspace={() => {
+                    if (!item.workspaceId) return;
+                    useAttentionPrefsStore
+                      .getState()
+                      .toggleMuteWorkspace(item.workspaceId);
+                  }}
+                  onUnmutePrimary={() => {
+                    const prefs = useAttentionPrefsStore.getState();
+                    if (isTaskDirectlyMuted) {
+                      prefs.unmuteTask(item.taskId);
+                    } else if (item.workspaceId && isWorkspaceMuted) {
+                      prefs.unmuteWorkspace(item.workspaceId);
+                    }
+                  }}
+                  registerRef={(node) => {
+                    if (node) itemRefs.current.set(item.id, node);
+                    else itemRefs.current.delete(item.id);
+                  }}
+                />
+              );
+            })}
+          </ul>
+        )}
+
+        {filter !== "muted" && snoozedItems.length > 0 && (
+          <div className="attention-snoozed-section">
+            <button
+              type="button"
+              className="attention-snoozed-toggle"
+              aria-expanded={snoozedOpen}
+              onClick={() => setSnoozedOpen((open) => !open)}
+            >
+              {snoozedOpen ? (
+                <ChevronDown size={12} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={12} aria-hidden="true" />
+              )}
+              <Clock3 size={12} aria-hidden="true" />
+              <span>
+                {t("attention.snoozed.heading", { count: snoozedItems.length })}
+              </span>
+            </button>
+            {snoozedOpen && (
+              <ul
+                className="attention-snoozed-list"
+                aria-label={t("attention.snoozed.heading", {
+                  count: snoozedItems.length,
+                })}
+              >
+                {snoozedItems.map((item) => {
+                  const remaining = item.snoozedUntil
+                    ? formatElapsedCompact(nowMs, item.snoozedUntil, locale)
+                    : "";
+                  return (
+                    <li key={item.id} className="attention-snoozed-row">
+                      <KindBadge
+                        kind={item.kind}
+                        disconnected={item.disconnected}
+                      />
+                      <button
+                        type="button"
+                        className="approval-inbox-task"
+                        title={t("approvals.switchTaskTitle", {
+                          title: item.taskTitle,
+                        })}
+                        onClick={() => {
+                          useUiStore.getState().selectTask(item.taskId);
+                          onClose?.();
+                        }}
+                      >
+                        {item.taskTitle}
+                      </button>
+                      {remaining && (
+                        <span className="attention-snoozed-remaining">
+                          {t("attention.snoozed.remaining", {
+                            duration: remaining,
+                          })}
+                        </span>
+                      )}
+                      <Button
+                        variant="ghost"
+                        className="attention-wake-btn"
+                        onClick={() => {
+                          useAttentionPrefsStore
+                            .getState()
+                            .unsnoozeItem(item.id, item.taskId);
+                        }}
+                      >
+                        {t("attention.action.wake")}
+                      </Button>
+                    </li>
                   );
-                }}
-                registerRef={(node) => {
-                  if (node) itemRefs.current.set(key, node);
-                  else itemRefs.current.delete(key);
-                }}
-              />
-            );
-          })}
-          {blockingQuestions.map((item) => {
-            const key = questionKey(item.taskId, item.requestId);
-            const task = tasksById.get(item.taskId);
-            const taskTitle = task?.title ?? item.taskTitle;
-            const provider = task?.provider ?? item.provider;
-            return (
-              <BlockingQuestionInboxRow
-                key={`q:${key}`}
-                item={item}
-                taskTitle={taskTitle}
-                provider={provider}
-                submitting={Boolean(submittingQuestions[key])}
-                onOpenTask={() => {
-                  useUiStore.getState().selectTask(item.taskId);
-                  onClose?.();
-                }}
-                onSkip={() => {
-                  void respondQuestion(
-                    item.taskId,
-                    item.requestId,
-                    [],
-                    true,
-                  ).catch(() => undefined);
-                }}
-              />
-            );
-          })}
-        </ul>
-      )}
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="approval-inbox-footer">
         <span>
@@ -462,6 +1109,9 @@ export function ApprovalInbox({
         <span>
           <Kbd>Y</Kbd> / <Kbd>A</Kbd> / <Kbd>N</Kbd>{" "}
           {t("approvals.footer.decide")}
+        </span>
+        <span>
+          <Kbd>{NEXT_ATTENTION_SHORTCUT}</Kbd> {t("attention.footer.next")}
         </span>
         <span>
           <Kbd>Esc</Kbd> {t("approvals.footer.close")}
