@@ -52,6 +52,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         ssh::ssh_config_aliases,
         ssh::ssh_list_dir,
         ssh::ssh_create_dir,
+        ssh::ssh_upload_attachment,
         ssh::workspace_add_remote,
         workspace::workspace_list,
         workspace::workspace_add,

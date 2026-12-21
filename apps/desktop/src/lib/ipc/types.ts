@@ -131,6 +131,7 @@ export interface BraidApi {
     remotePath?: string | null,
   ): Promise<RemoteDirEntry[]>;
   sshCreateDir(sshHostId: string, remotePath: string): Promise<string>;
+  sshUploadAttachment(sshHostId: string, localPath: string): Promise<string>;
 
   workspaceAddRemote(
     sshHostId: string,

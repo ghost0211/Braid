@@ -3313,6 +3313,29 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       addRemoteDirWithAncestors(knownDirs, normalized);
       return normalized;
     },
+    sshUploadAttachment: async (sshHostId, localPath) => {
+      const host = requireSshHost(sshHostId);
+      if (!host.enabled) {
+        throw makeError("conflict", "SSH 主机已停用，请在设置中启用。");
+      }
+      const trimmed = localPath.trim();
+      if (!trimmed) {
+        throw makeError("invalid_path", "本机附件路径不能为空。");
+      }
+      const rawBasename =
+        trimmed.replaceAll("\\", "/").split("/").filter(Boolean).pop() ?? "";
+      const cleaned = Array.from(rawBasename, (ch) => {
+        const code = ch.charCodeAt(0);
+        return code < 0x20 || code === 0x7f ? "_" : ch;
+      })
+        .join("")
+        .trim();
+      const safeName =
+        !cleaned || cleaned === "." || cleaned === ".."
+          ? "attachment"
+          : cleaned;
+      return `/home/mock/.braid/attachments/mock/${safeName}`;
+    },
     workspaceAddRemote: async (sshHostId, path, name) => {
       const host = requireSshHost(sshHostId);
       if (!host.enabled) throw makeError("conflict", "SSH 主机已停用。");

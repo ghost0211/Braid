@@ -1,14 +1,27 @@
 //! Non-interactive OpenSSH transport for POSIX workspaces and agent stdio.
 
 use std::{
-    path::{Path, PathBuf},
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hash, Hasher},
+    path::{Component, Path, PathBuf},
     process::{Output, Stdio},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use braid_protocol::{FileReadResult, RemoteDirEntry, SshHostConfig, SshTestResult};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+
+/// Maximum size (20 MiB) of a local attachment streamed to a remote SSH host.
+pub const MAX_SSH_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_NAME_CHARS: usize = 160;
+const MAX_ATTACHMENT_NAME_BYTES: usize = 200;
+const ULID_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+static ULID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const PATH_SETUP: &str = r#"
 export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
@@ -24,6 +37,70 @@ if { ! command -v "$1" >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; } &
 fi
 "#;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(45);
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+const UPLOAD_ATTACHMENT_SCRIPT: &str = r#"set -eu
+umask 077
+home="${HOME:-}"
+[ -n "$home" ] || exit 41
+case "$home" in /*) ;; *) exit 41;; esac
+real_home=$(cd -P "$home" 2>/dev/null && printf '%s' "$PWD") || exit 41
+case "$real_home/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+base="${real_home%/}/.braid"
+root="${base}/attachments"
+dir="${root}/$1"
+if [ -L "$base" ] || [ -L "$root" ] || [ -L "$dir" ]; then exit 45; fi
+mkdir -p -- "$dir" || exit 48
+chmod 700 -- "$root" "$dir" 2>/dev/null || :
+cd -P "$dir" || exit 44
+case "$PWD/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+case "$PWD" in
+    "${real_home%/}/.braid/attachments/$1") ;;
+    *) exit 45;;
+esac
+tmp=".braid-upload.tmp.$$"
+if [ "$2" = "$tmp" ]; then tmp=".braid-upload-alt.tmp.$$"; fi
+trap 'rm -f -- "$tmp"' EXIT INT TERM HUP
+head -c 20971521 > "$tmp" || exit 49
+size=$(stat -c %s "$tmp" 2>/dev/null || stat -f %z "$tmp") || exit 49
+[ "$size" -le 20971520 ] || exit 42
+chmod 600 -- "$tmp" || exit 49
+mv -f -- "$tmp" "$2" || exit 49
+trap - EXIT INT TERM HUP
+printf '%s/%s\0' "$PWD" "$2""#;
+
+const READ_ATTACHMENT_SCRIPT: &str = r#"home="${HOME:-}"
+[ -n "$home" ] || exit 45
+case "$home" in /*) ;; *) exit 45;; esac
+real_home=$(cd -P "$home" 2>/dev/null && printf '%s' "$PWD") || exit 45
+case "$real_home/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+base="${real_home%/}/.braid"
+root="${base}/attachments"
+dir="${root}/$2"
+expected="${dir}/$3"
+[ "$1" = "$expected" ] || exit 45
+if [ -L "$base" ] || [ -L "$root" ] || [ -L "$dir" ]; then exit 45; fi
+cd -P "$dir" || exit 44
+[ "$PWD" = "$dir" ] || exit 45
+case "$PWD/" in
+    */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
+esac
+file="./$3"
+case "$PWD/$3" in */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*|*/.[cC][oO][dD][eE][xX]/[aA][uU][tT][hH].[jJ][sS][oO][nN]|*/.[gG][eE][mM][iI][nN][iI]/[oO][aA][uU][tT][hH]_[cC][rR][eE][dD][sS].[jJ][sS][oO][nN]|*/.[cC][lL][aA][uU][dD][eE]/.[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS].[jJ][sS][oO][nN]) exit 45;; esac
+[ ! -L "$file" ] || exit 45
+[ -e "$file" ] || exit 44
+[ -f "$file" ] || exit 45
+size=$(stat -c %s "$file" 2>/dev/null || stat -f %z "$file") || exit 46
+printf '%s\n' "$size"
+limit=2097152
+[ "$size" -le "$limit" ] || limit=8192
+exec head -c "$limit" "$file""#;
 
 const CREATE_DIR_SCRIPT: &str = r#"case "$1/" in
     */.[sS][sS][hH]/*|*/.[gG][iI][tT]/*) exit 45;;
@@ -408,30 +485,258 @@ exec head -c "$limit" "$file"
             Some(0) => {}
             _ => return Err(SshError::Failed(failure_message(&output))),
         }
-        let end = output
-            .stdout
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or(SshError::Invalid("远端文件预览输出无效。"))?;
-        let header = &output.stdout[..end];
-        let bytes = &output.stdout[end + 1..];
-        let size = std::str::from_utf8(header)
-            .ok()
-            .and_then(|s| s.parse::<u64>().ok())
-            .ok_or(SshError::Invalid("远端文件大小无效。"))?;
-        let decoded = std::str::from_utf8(bytes).ok();
-        let binary = bytes.contains(&0) || (size <= 2_097_152 && decoded.is_none());
-        Ok(Some(FileReadResult {
-            text: if !binary && size <= 2_097_152 {
-                decoded.map(str::to_owned)
+        parse_file_read_output(&output.stdout).map(Some)
+    }
+
+    /// Streams a validated local regular file over SSH `stdin` into the remote user's
+    /// isolated `$HOME/.braid/attachments/<ulid>/<safe_filename>` directory and returns
+    /// its canonical POSIX path.
+    pub async fn upload_attachment(&self, local_path: &Path) -> Result<String, SshError> {
+        if local_path.as_os_str().is_empty() || local_path.to_string_lossy().contains('\0') {
+            return Err(SshError::Invalid("本机附件路径不能为空或包含非法字符。"));
+        }
+        let normalized = normalize_local_path(local_path);
+        if is_forbidden_local_path(&normalized) {
+            return Err(SshError::Invalid(
+                "出于安全限制，不允许上传 .ssh、.git 或 Agent 凭据文件。",
+            ));
+        }
+        let sym_meta = tokio::fs::symlink_metadata(&normalized)
+            .await
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    SshError::Invalid("本机附件文件不存在。")
+                } else {
+                    SshError::Failed(format!("无法读取本机附件信息：{err}"))
+                }
+            })?;
+        if sym_meta.file_type().is_symlink() {
+            return Err(SshError::Invalid("出于安全限制，不允许上传符号链接文件。"));
+        }
+        if sym_meta.is_dir() {
+            return Err(SshError::Invalid("不支持上传目录，请选择单个常规文件。"));
+        }
+        if !sym_meta.is_file() {
+            return Err(SshError::Invalid("仅支持上传本机常规文件。"));
+        }
+        if sym_meta.len() > MAX_SSH_ATTACHMENT_BYTES {
+            return Err(SshError::Invalid(
+                "附件大小超过 20 MiB 上限，无法上传到远端主机。",
+            ));
+        }
+
+        if let Ok(canonical) = tokio::fs::canonicalize(&normalized).await
+            && is_forbidden_local_path(&canonical)
+        {
+            return Err(SshError::Invalid(
+                "出于安全限制，不允许上传 .ssh、.git 或 Agent 凭据文件。",
+            ));
+        }
+
+        let mut file = tokio::fs::File::open(&normalized).await.map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                SshError::Invalid("本机附件文件不存在。")
             } else {
-                None
-            },
-            binary,
-            size,
-            data_base64: None,
-            mime_type: None,
-        }))
+                SshError::Failed(format!("无法打开本机附件文件：{err}"))
+            }
+        })?;
+        let file_meta = file
+            .metadata()
+            .await
+            .map_err(|err| SshError::Failed(format!("无法校验本机附件信息：{err}")))?;
+        if !file_meta.is_file() {
+            return Err(SshError::Invalid("仅支持上传本机常规文件。"));
+        }
+        if file_meta.len() > MAX_SSH_ATTACHMENT_BYTES {
+            return Err(SshError::Invalid(
+                "附件大小超过 20 MiB 上限，无法上传到远端主机。",
+            ));
+        }
+
+        let raw_name = normalized.file_name().map(|name| name.to_string_lossy());
+        let safe_name = sanitize_attachment_filename(raw_name.as_deref().unwrap_or(""));
+        let id = generate_ulid();
+        let argv = self.argv(UPLOAD_ATTACHMENT_SCRIPT, &[&id, &safe_name]);
+
+        let mut command = Command::new(self.executable());
+        command
+            .args(argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+
+        let mut child = command.spawn()?;
+        let mut child_stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| SshError::Failed("无法建立 SSH 标准输入管道。".into()))?;
+        let mut child_stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SshError::Failed("无法建立 SSH 标准输出管道。".into()))?;
+        let mut child_stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| SshError::Failed("无法建立 SSH 标准错误管道。".into()))?;
+
+        enum CopyOutcome {
+            Completed,
+            TooLarge,
+            BrokenPipe,
+            Io(std::io::Error),
+        }
+
+        let transfer = async {
+            let read_stdout = async {
+                let mut buf = Vec::new();
+                child_stdout.read_to_end(&mut buf).await.map(|_| buf)
+            };
+            let read_stderr = async {
+                let mut buf = Vec::new();
+                child_stderr.read_to_end(&mut buf).await.map(|_| buf)
+            };
+            let write_stdin = async {
+                let mut chunk = vec![0u8; 64 * 1024];
+                let mut total: u64 = 0;
+                loop {
+                    let n = match file.read(&mut chunk).await {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(err) => return CopyOutcome::Io(err),
+                    };
+                    total = total.saturating_add(n as u64);
+                    if total > MAX_SSH_ATTACHMENT_BYTES {
+                        // Send one excess byte so remote size check rejects and removes temp file.
+                        let _ = child_stdin.write_all(&[0u8]).await;
+                        drop(child_stdin);
+                        return CopyOutcome::TooLarge;
+                    }
+                    if let Err(err) = child_stdin.write_all(&chunk[..n]).await {
+                        if err.kind() == std::io::ErrorKind::BrokenPipe {
+                            drop(child_stdin);
+                            return CopyOutcome::BrokenPipe;
+                        }
+                        return CopyOutcome::Io(err);
+                    }
+                }
+                if let Err(err) = child_stdin.flush().await {
+                    if err.kind() == std::io::ErrorKind::BrokenPipe {
+                        drop(child_stdin);
+                        return CopyOutcome::BrokenPipe;
+                    }
+                    return CopyOutcome::Io(err);
+                }
+                drop(child_stdin);
+                CopyOutcome::Completed
+            };
+
+            let (copy_outcome, stdout_res, stderr_res) =
+                tokio::join!(write_stdin, read_stdout, read_stderr);
+
+            if matches!(copy_outcome, CopyOutcome::TooLarge) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(SshError::Invalid(
+                    "附件大小超过 20 MiB 上限，无法上传到远端主机。",
+                ));
+            }
+
+            let status = child.wait().await?;
+            let stdout = stdout_res?;
+            let stderr = stderr_res?;
+            let output = Output {
+                status,
+                stdout,
+                stderr,
+            };
+
+            if output.status.code() == Some(255) {
+                return Err(SshError::Failed(connection_hint(&String::from_utf8_lossy(
+                    &output.stderr,
+                ))));
+            }
+            match output.status.code() {
+                Some(0) => {}
+                Some(41) => {
+                    return Err(SshError::Failed(
+                        "远端主机未配置有效的 HOME 目录，无法保存附件。".into(),
+                    ));
+                }
+                Some(42) => {
+                    return Err(SshError::Invalid(
+                        "附件大小超过 20 MiB 上限，无法上传到远端主机。",
+                    ));
+                }
+                Some(45) => {
+                    return Err(SshError::Invalid(
+                        "远端附件目录指向符号链接或受保护路径（.ssh / .git），已拒绝上传。",
+                    ));
+                }
+                _ => return Err(SshError::Failed(failure_message(&output))),
+            }
+
+            match copy_outcome {
+                CopyOutcome::Completed => {}
+                CopyOutcome::BrokenPipe => {
+                    return Err(SshError::Failed("SSH 附件流在写入完成前意外断开。".into()));
+                }
+                CopyOutcome::Io(err) => {
+                    return Err(SshError::Failed(format!("上传附件流式传输失败：{err}")));
+                }
+                CopyOutcome::TooLarge => {
+                    return Err(SshError::Invalid(
+                        "附件大小超过 20 MiB 上限，无法上传到远端主机。",
+                    ));
+                }
+            }
+
+            let remote_path = output
+                .stdout
+                .strip_suffix(&[0])
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .filter(|path| valid_absolute_path(path))
+                .ok_or(SshError::Invalid("远端附件路径输出无效。"))?;
+            if !remote_path.ends_with(&format!("/.braid/attachments/{id}/{safe_name}")) {
+                return Err(SshError::Invalid(
+                    "远端返回的附件路径与目标隔离目录不匹配。",
+                ));
+            }
+            Ok(remote_path.to_owned())
+        };
+
+        tokio::time::timeout(UPLOAD_TIMEOUT, transfer)
+            .await
+            .map_err(|_| SshError::Timeout)?
+    }
+
+    /// Reads a controlled read-only preview of a regular file previously uploaded to
+    /// `$HOME/.braid/attachments/<ulid>/<file>` on this SSH host.
+    pub async fn read_attachment_file(
+        &self,
+        path: &str,
+    ) -> Result<Option<FileReadResult>, SshError> {
+        let Some((ulid_seg, file_seg)) = parse_remote_attachment_path(path) else {
+            return Err(SshError::Invalid(
+                "远端附件路径不在受控目录 $HOME/.braid/attachments 内或属于受保护路径。",
+            ));
+        };
+        let output = self
+            .output(READ_ATTACHMENT_SCRIPT, &[path, ulid_seg, file_seg])
+            .await?;
+        match output.status.code() {
+            Some(44) => return Ok(None),
+            Some(45) => {
+                return Err(SshError::Invalid(
+                    "远端附件越出受控目录、指向符号链接或属于受保护路径。",
+                ));
+            }
+            Some(0) => {}
+            _ => return Err(SshError::Failed(failure_message(&output))),
+        }
+        parse_file_read_output(&output.stdout).map(Some)
     }
 
     /// Executes a remote operation, requiring a successful exit code.
@@ -713,6 +1018,263 @@ pub fn validate_create_dir_path(path: &str) -> Result<(), SshError> {
     Ok(())
 }
 
+fn parse_file_read_output(stdout: &[u8]) -> Result<FileReadResult, SshError> {
+    let end = stdout
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .ok_or(SshError::Invalid("远端文件预览输出无效。"))?;
+    let header = &stdout[..end];
+    let bytes = &stdout[end + 1..];
+    let size = std::str::from_utf8(header)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or(SshError::Invalid("远端文件大小无效。"))?;
+    let decoded = std::str::from_utf8(bytes).ok();
+    let binary = bytes.contains(&0) || (size <= 2_097_152 && decoded.is_none());
+    Ok(FileReadResult {
+        text: if !binary && size <= 2_097_152 {
+            decoded.map(str::to_owned)
+        } else {
+            None
+        },
+        binary,
+        size,
+        data_base64: None,
+        mime_type: None,
+    })
+}
+
+fn generate_ulid() -> String {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+        & ((1u64 << 48) - 1);
+    let seq = ULID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+
+    let mut h1 = RandomState::new().build_hasher();
+    seq.hash(&mut h1);
+    pid.hash(&mut h1);
+    now_ms.hash(&mut h1);
+    let r_hi = h1.finish();
+
+    let mut h2 = RandomState::new().build_hasher();
+    r_hi.hash(&mut h2);
+    seq.wrapping_mul(0x9E37_79B9_7F4A_7C15).hash(&mut h2);
+    let r_lo = h2.finish();
+
+    let value: u128 = ((now_ms as u128) << 80) | ((r_hi as u128) << 16) | ((r_lo as u128) & 0xFFFF);
+
+    let mut buf = [0u8; 26];
+    for (i, slot) in buf.iter_mut().enumerate() {
+        let shift = (25 - i) * 5;
+        let idx = ((value >> shift) & 0x1f) as usize;
+        *slot = ULID_ALPHABET[idx];
+    }
+    String::from_utf8(buf.to_vec()).expect("ASCII Crockford Base32")
+}
+
+fn is_valid_ulid(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() == 26 && bytes[0] <= b'7' && bytes.iter().all(|b| ULID_ALPHABET.contains(b))
+}
+
+fn normalize_local_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix("//?/UNC/") {
+        return PathBuf::from(format!(r"\\{unc}"));
+    }
+    if let Some(rest) = raw.strip_prefix("//?/") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+fn is_forbidden_local_path(path: &Path) -> bool {
+    let mut prev: Option<String> = None;
+    for component in path.components() {
+        if let Component::Normal(segment) = component {
+            let lower = segment.to_string_lossy().to_ascii_lowercase();
+            if lower == ".ssh" || lower == ".git" {
+                return true;
+            }
+            if let Some(parent) = prev.as_deref()
+                && matches!(
+                    (parent, lower.as_str()),
+                    (".codex", "auth.json")
+                        | (".gemini", "oauth_creds.json")
+                        | (".claude", ".credentials.json")
+                )
+            {
+                return true;
+            }
+            prev = Some(lower);
+        } else {
+            prev = None;
+        }
+    }
+    false
+}
+
+fn is_sensitive_credential_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "id_rsa"
+            | "id_rsa.pub"
+            | "id_dsa"
+            | "id_ecdsa"
+            | "id_ed25519"
+            | "authorized_keys"
+            | "known_hosts"
+            | "auth.json"
+            | "oauth_creds.json"
+            | "credentials.json"
+            | "credentials"
+            | "passwd"
+            | "shadow"
+    ) {
+        return true;
+    }
+    matches!(
+        lower.rsplit_once('.').map(|(_, ext)| ext),
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "kdbx" | "ppk")
+    )
+}
+
+/// Extracts a safe remote attachment filename from a raw basename or path, replacing
+/// separators/control characters/NUL, falling back to `attachment` for empty/`.`/`..`,
+/// and bounding length while preserving the original extension.
+pub fn sanitize_attachment_filename(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '/' | '\\' | '\0') || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "attachment".to_owned();
+    }
+    truncate_filename_preserving_ext(trimmed)
+}
+
+/// Extracts the basename from a local Windows or POSIX path (including `\\?\` verbatim
+/// paths) and sanitizes it for remote storage.
+pub fn attachment_filename_from_path(raw_path: &str) -> String {
+    let stripped = raw_path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| raw_path.strip_prefix(r"\\?\"))
+        .or_else(|| raw_path.strip_prefix("//?/UNC/"))
+        .or_else(|| raw_path.strip_prefix("//?/"))
+        .unwrap_or(raw_path);
+    let basename = stripped.rsplit(['/', '\\']).next().unwrap_or("");
+    sanitize_attachment_filename(basename)
+}
+
+fn truncate_to_limits(input: &str, max_chars: usize, max_bytes: usize) -> &str {
+    let mut end = 0;
+    for (chars, (idx, ch)) in input.char_indices().enumerate() {
+        let next_end = idx + ch.len_utf8();
+        if chars >= max_chars || next_end > max_bytes {
+            break;
+        }
+        end = next_end;
+    }
+    &input[..end]
+}
+
+fn truncate_filename_preserving_ext(name: &str) -> String {
+    if name.chars().count() <= MAX_ATTACHMENT_NAME_CHARS && name.len() <= MAX_ATTACHMENT_NAME_BYTES
+    {
+        return name.to_owned();
+    }
+    if let Some(dot_idx) = name.rfind('.')
+        && dot_idx > 0
+        && dot_idx + 1 < name.len()
+    {
+        let stem = &name[..dot_idx];
+        let ext = &name[dot_idx..]; // includes leading '.'
+        let ext_chars = ext.chars().count();
+        let ext_bytes = ext.len();
+        if !ext.chars().any(char::is_whitespace)
+            && ext_chars <= 25
+            && ext_bytes <= 33
+            && ext_chars < MAX_ATTACHMENT_NAME_CHARS
+            && ext_bytes < MAX_ATTACHMENT_NAME_BYTES
+        {
+            let max_stem_chars = MAX_ATTACHMENT_NAME_CHARS - ext_chars;
+            let max_stem_bytes = MAX_ATTACHMENT_NAME_BYTES - ext_bytes;
+            let truncated_stem =
+                truncate_to_limits(stem, max_stem_chars, max_stem_bytes).trim_end();
+            let safe_stem =
+                if truncated_stem.is_empty() || truncated_stem == "." || truncated_stem == ".." {
+                    "attachment"
+                } else {
+                    truncated_stem
+                };
+            let candidate = format!("{safe_stem}{ext}");
+            if candidate.chars().count() <= MAX_ATTACHMENT_NAME_CHARS
+                && candidate.len() <= MAX_ATTACHMENT_NAME_BYTES
+            {
+                return candidate;
+            }
+        }
+    }
+    let truncated =
+        truncate_to_limits(name, MAX_ATTACHMENT_NAME_CHARS, MAX_ATTACHMENT_NAME_BYTES).trim_end();
+    if truncated.is_empty() || truncated == "." || truncated == ".." {
+        "attachment".to_owned()
+    } else {
+        truncated.to_owned()
+    }
+}
+
+/// Validates and parses a remote controlled attachment path of the form
+/// `<home>/.braid/attachments/<ulid>/<filename>`, returning `(<ulid>, <filename>)`.
+pub fn parse_remote_attachment_path(path: &str) -> Option<(&str, &str)> {
+    if !valid_absolute_path(path) || path.chars().any(char::is_control) || path.contains('\\') {
+        return None;
+    }
+    let (prefix, rest) = path.rsplit_once("/.braid/attachments/")?;
+    if !prefix.is_empty() {
+        if !prefix.starts_with('/') || prefix.contains("/.braid/attachments") {
+            return None;
+        }
+        for part in prefix.split('/').filter(|p| !p.is_empty()) {
+            if matches!(part, "." | "..")
+                || part.eq_ignore_ascii_case(".ssh")
+                || part.eq_ignore_ascii_case(".git")
+            {
+                return None;
+            }
+        }
+    }
+    let (ulid_seg, file_seg) = rest.split_once('/')?;
+    if file_seg.is_empty()
+        || file_seg.contains('/')
+        || file_seg == "."
+        || file_seg == ".."
+        || file_seg.starts_with('.')
+        || !is_valid_ulid(ulid_seg)
+        || is_sensitive_credential_filename(file_seg)
+    {
+        return None;
+    }
+    Some((ulid_seg, file_seg))
+}
+
+/// Returns `true` when `path` is a structurally valid remote controlled attachment path
+/// under `<home>/.braid/attachments/<ulid>/<file>`.
+pub fn is_remote_attachment_path(path: &str) -> bool {
+    parse_remote_attachment_path(path).is_some()
+}
+
 fn nul_strings(bytes: &[u8]) -> impl Iterator<Item = &str> {
     bytes
         .split(|b| *b == 0)
@@ -924,5 +1486,416 @@ mod tests {
         assert!(remote_cmd.contains("mkdir -p -- \"$1\""));
         assert!(remote_cmd.contains("cd -P \"$1\""));
         assert!(remote_cmd.ends_with(&posix_quote(path)));
+    }
+
+    #[test]
+    fn generate_ulid_produces_unique_valid_26_char_ids() {
+        let first = generate_ulid();
+        let second = generate_ulid();
+        assert_eq!(first.len(), 26);
+        assert_eq!(second.len(), 26);
+        assert!(is_valid_ulid(&first), "invalid ulid: {first}");
+        assert!(is_valid_ulid(&second), "invalid ulid: {second}");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn sanitize_attachment_filename_handles_special_chars_unicode_and_length() {
+        assert_eq!(
+            sanitize_attachment_filename("产品 需求说明书 v2.docx"),
+            "产品 需求说明书 v2.docx"
+        );
+        assert_eq!(
+            sanitize_attachment_filename("a/b\\c\0\n\t.md"),
+            "a_b_c___.md"
+        );
+        assert_eq!(sanitize_attachment_filename(""), "attachment");
+        assert_eq!(sanitize_attachment_filename("   "), "attachment");
+        assert_eq!(sanitize_attachment_filename("."), "attachment");
+        assert_eq!(sanitize_attachment_filename(".."), "attachment");
+
+        let long_ascii = format!("{}.pdf", "a".repeat(220));
+        let cleaned_ascii = sanitize_attachment_filename(&long_ascii);
+        assert!(cleaned_ascii.ends_with(".pdf"));
+        assert!(cleaned_ascii.chars().count() <= MAX_ATTACHMENT_NAME_CHARS);
+        assert!(cleaned_ascii.len() <= MAX_ATTACHMENT_NAME_BYTES);
+
+        let long_cjk = format!("{}.md", "中".repeat(120));
+        let cleaned_cjk = sanitize_attachment_filename(&long_cjk);
+        assert!(cleaned_cjk.ends_with(".md"));
+        assert!(cleaned_cjk.chars().count() <= MAX_ATTACHMENT_NAME_CHARS);
+        assert!(cleaned_cjk.len() <= MAX_ATTACHMENT_NAME_BYTES);
+
+        assert_eq!(
+            attachment_filename_from_path(r"C:\Users\alice\测试 报告.pdf"),
+            "测试 报告.pdf"
+        );
+        assert_eq!(
+            attachment_filename_from_path(r"\\?\D:\docs\设计 规范.docx"),
+            "设计 规范.docx"
+        );
+        assert_eq!(
+            attachment_filename_from_path("//?/C:/共享资料/query.sql"),
+            "query.sql"
+        );
+        assert_eq!(
+            attachment_filename_from_path("/tmp/notes/spec.md"),
+            "spec.md"
+        );
+    }
+
+    #[test]
+    fn parse_remote_attachment_path_validates_strict_structure_and_rejects_escapes() {
+        let valid_id = "01JABCDEFGHJKMNPQRSTVWXYZ0";
+        assert_eq!(
+            parse_remote_attachment_path(&format!(
+                "/home/alice/.braid/attachments/{valid_id}/测试 报告.pdf"
+            )),
+            Some((valid_id, "测试 报告.pdf"))
+        );
+        assert!(is_remote_attachment_path(&format!(
+            "/Users/alice/.braid/attachments/{valid_id}/spec.md"
+        )));
+
+        for rejected in [
+            "relative/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/a.md",
+            "/home/alice/.ssh/id_rsa",
+            "/home/alice/.braid/attachments/../../.ssh/id_rsa",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/../secret.md",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/sub/spec.md",
+            "/home/alice/.braid/attachments/short/spec.md",
+            "/home/alice/.braid/attachments/01jabcdefghjkmnpqrstvwxyz0/spec.md",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/.env",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/.braid-upload.tmp.12",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/auth.json",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/id_rsa",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/private.pem",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/key.key",
+            "/home/alice/.ssh/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/spec.md",
+            "/home/alice/.git/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/spec.md",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/a\nb.md",
+        ] {
+            assert!(
+                !is_remote_attachment_path(rejected),
+                "expected remote attachment path to be rejected: {rejected}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_attachment_local_prechecks_reject_missing_dir_oversized_symlink_and_credentials()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ssh =
+            Ssh::with_executable(sample_host(), PathBuf::from("nonexistent-ssh-bin")).expect("ssh");
+
+        // 1. Missing file
+        let err = ssh
+            .upload_attachment(&dir.path().join("does-not-exist.md"))
+            .await
+            .expect_err("missing file must fail");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+
+        // 2. Directory
+        let subdir = dir.path().join("folder");
+        std::fs::create_dir(&subdir).unwrap();
+        let err = ssh
+            .upload_attachment(&subdir)
+            .await
+            .expect_err("directory must fail");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+
+        // 3. Oversized (> 20 MiB)
+        let big = dir.path().join("oversized.bin");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(MAX_SSH_ATTACHMENT_BYTES + 1).unwrap();
+        drop(file);
+        let err = ssh
+            .upload_attachment(&big)
+            .await
+            .expect_err("oversized file must fail");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+
+        // 4. Protected local credential paths (.ssh / .git / .codex/auth.json)
+        for rel in [".ssh/id_rsa", ".git/config", ".codex/auth.json"] {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "secret").unwrap();
+            let err = ssh
+                .upload_attachment(&path)
+                .await
+                .expect_err("protected path must fail");
+            assert!(
+                matches!(err, SshError::Invalid(_)),
+                "expected Invalid for {rel}, got {err:?}"
+            );
+        }
+
+        // 5. Local symlink rejection (cross-platform)
+        let target = dir.path().join("real.md");
+        std::fs::write(&target, "# real").unwrap();
+        let link = dir.path().join("linked.md");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let err = ssh
+                .upload_attachment(&link)
+                .await
+                .expect_err("symlink must fail");
+            assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+        }
+        #[cfg(windows)]
+        {
+            if let Err(win_err) = std::os::windows::fs::symlink_file(&target, &link) {
+                assert_eq!(win_err.raw_os_error(), Some(1314));
+                let junction = dir.path().join("linked_dir");
+                let status = std::process::Command::new("cmd")
+                    .args(["/d", "/c", "mklink", "/J"])
+                    .arg(&junction)
+                    .arg(&subdir)
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+                let err = ssh
+                    .upload_attachment(&junction)
+                    .await
+                    .expect_err("junction must fail");
+                assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+            } else {
+                let err = ssh
+                    .upload_attachment(&link)
+                    .await
+                    .expect_err("symlink must fail");
+                assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn create_fake_ssh_shim(dir: &Path, remote_home: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let shim = dir.join("fake-ssh.sh");
+        let quoted_home = posix_quote(remote_home.to_str().expect("utf8 remote home"));
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+seen_batch=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o)
+            shift
+            if [ "${{1:-}}" = "BatchMode=yes" ]; then seen_batch=1; fi
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        *)
+            shift
+            ;;
+    esac
+done
+[ "$seen_batch" -eq 1 ] || {{ echo "missing BatchMode=yes" >&2; exit 255; }}
+[ "$#" -eq 2 ] || {{ echo "unexpected ssh positional count: $#" >&2; exit 255; }}
+remote_cmd=$2
+export HOME={quoted_home}
+exec /bin/sh -c "$remote_cmd"
+"#
+        );
+        std::fs::write(&shim, script).expect("write fake ssh shim");
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).expect("chmod fake ssh shim");
+        shim
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_attachment_streams_text_and_binary_with_unicode_spaces_and_strict_perms() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_home = dir.path().join("remote home");
+        std::fs::create_dir_all(&remote_home).unwrap();
+        let shim = create_fake_ssh_shim(dir.path(), &remote_home);
+        let ssh = Ssh::with_executable(sample_host(), shim).unwrap();
+
+        // 1. Text file with Chinese characters, spaces, and apostrophe
+        let local_doc = dir.path().join("测试 '设计' 方案.md");
+        let doc_content = "# 架构方案\n支持中文、空格与 '单引号'。\n";
+        std::fs::write(&local_doc, doc_content).unwrap();
+
+        let remote_doc_path = ssh
+            .upload_attachment(&local_doc)
+            .await
+            .expect("upload text doc");
+        assert!(
+            is_remote_attachment_path(&remote_doc_path),
+            "unexpected path: {remote_doc_path}"
+        );
+        assert!(remote_doc_path.ends_with("/测试 '设计' 方案.md"));
+        let on_disk_doc = PathBuf::from(&remote_doc_path);
+        assert_eq!(std::fs::read_to_string(&on_disk_doc).unwrap(), doc_content);
+        let file_mode = std::fs::metadata(&on_disk_doc)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        let dir_mode = std::fs::metadata(on_disk_doc.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        // Ensure no leftover temp files in the upload directory
+        let entries: Vec<_> = std::fs::read_dir(on_disk_doc.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+
+        // 2. Binary file containing NUL bytes across multiple 64 KiB chunks
+        let local_bin = dir.path().join("报表 数据.xlsx");
+        let mut bin_bytes = Vec::with_capacity(140 * 1024);
+        for i in 0..(140 * 1024) {
+            bin_bytes.push(if i % 17 == 0 { 0u8 } else { (i % 251) as u8 });
+        }
+        std::fs::write(&local_bin, &bin_bytes).unwrap();
+        let remote_bin_path = ssh
+            .upload_attachment(&local_bin)
+            .await
+            .expect("upload binary file");
+        assert!(is_remote_attachment_path(&remote_bin_path));
+        assert_eq!(std::fs::read(&remote_bin_path).unwrap(), bin_bytes);
+
+        // 3. Empty file (0 bytes)
+        let local_empty = dir.path().join("empty.txt");
+        std::fs::write(&local_empty, b"").unwrap();
+        let remote_empty_path = ssh
+            .upload_attachment(&local_empty)
+            .await
+            .expect("upload empty file");
+        assert_eq!(std::fs::read(&remote_empty_path).unwrap(), b"");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_attachment_rejects_remote_symlink_tampering() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_home = dir.path().join("remote-home");
+        let outside = dir.path().join("outside-target");
+        std::fs::create_dir_all(remote_home.join(".braid")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, remote_home.join(".braid/attachments")).unwrap();
+
+        let shim = create_fake_ssh_shim(dir.path(), &remote_home);
+        let ssh = Ssh::with_executable(sample_host(), shim).unwrap();
+
+        let local_doc = dir.path().join("spec.md");
+        std::fs::write(&local_doc, "hello").unwrap();
+
+        let err = ssh
+            .upload_attachment(&local_doc)
+            .await
+            .expect_err("symlinked attachments dir must be rejected");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_attachment_file_allows_regular_attachments_and_blocks_escapes_and_symlinks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_home = dir.path().join("remote-home");
+        let remote_ssh_dir = remote_home.join(".ssh");
+        std::fs::create_dir_all(&remote_ssh_dir).unwrap();
+        std::fs::write(remote_ssh_dir.join("id_rsa"), "FAKE-KEY").unwrap();
+
+        let shim = create_fake_ssh_shim(dir.path(), &remote_home);
+        let ssh = Ssh::with_executable(sample_host(), shim).unwrap();
+
+        // Upload a text doc and a binary doc
+        let local_md = dir.path().join("SQL 查询.sql");
+        std::fs::write(&local_md, "SELECT * FROM users;\n").unwrap();
+        let remote_md = ssh.upload_attachment(&local_md).await.unwrap();
+
+        let local_bin = dir.path().join("blob.pdf");
+        std::fs::write(&local_bin, b"%PDF-1.7\x00\x01\x02\xff").unwrap();
+        let remote_bin = ssh.upload_attachment(&local_bin).await.unwrap();
+
+        // 1. Preview regular text attachment
+        let md_res = ssh
+            .read_attachment_file(&remote_md)
+            .await
+            .unwrap()
+            .expect("md preview");
+        assert!(!md_res.binary);
+        assert_eq!(md_res.text.as_deref(), Some("SELECT * FROM users;\n"));
+        assert_eq!(md_res.size, "SELECT * FROM users;\n".len() as u64);
+
+        // 2. Preview binary attachment
+        let bin_res = ssh
+            .read_attachment_file(&remote_bin)
+            .await
+            .unwrap()
+            .expect("bin preview");
+        assert!(bin_res.binary);
+        assert_eq!(bin_res.text, None);
+
+        // 3. Large text file (> 2 MiB) returns truncated metadata without text
+        let big_ulid = generate_ulid();
+        let big_dir = remote_home.join(".braid/attachments").join(&big_ulid);
+        std::fs::create_dir_all(&big_dir).unwrap();
+        let big_file = big_dir.join("large.log");
+        std::fs::write(&big_file, vec![b'x'; 2 * 1024 * 1024 + 128]).unwrap();
+        let canonical_home = std::fs::canonicalize(&remote_home).unwrap();
+        let big_remote_path = format!(
+            "{}/.braid/attachments/{big_ulid}/large.log",
+            canonical_home.to_string_lossy()
+        );
+        let big_res = ssh
+            .read_attachment_file(&big_remote_path)
+            .await
+            .unwrap()
+            .expect("large log preview");
+        assert!(!big_res.binary);
+        assert_eq!(big_res.text, None);
+        assert_eq!(big_res.size, 2 * 1024 * 1024 + 128);
+
+        // 4. Missing valid attachment returns Ok(None)
+        let missing_path = format!(
+            "{}/.braid/attachments/{big_ulid}/missing.md",
+            canonical_home.to_string_lossy()
+        );
+        assert!(
+            ssh.read_attachment_file(&missing_path)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 5. Symlink inside attachment dir pointing to .ssh/id_rsa is rejected
+        let symlink_file = big_dir.join("notes.md");
+        std::os::unix::fs::symlink(remote_ssh_dir.join("id_rsa"), &symlink_file).unwrap();
+        let symlink_remote_path = format!(
+            "{}/.braid/attachments/{big_ulid}/notes.md",
+            canonical_home.to_string_lossy()
+        );
+        let err = ssh
+            .read_attachment_file(&symlink_remote_path)
+            .await
+            .expect_err("symlink attachment must fail");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
+
+        // 6. Forged different HOME prefix is rejected on the remote side
+        let forged_path = format!("/home/other/.braid/attachments/{big_ulid}/large.log");
+        let err = ssh
+            .read_attachment_file(&forged_path)
+            .await
+            .expect_err("mismatched HOME prefix must fail");
+        assert!(matches!(err, SshError::Invalid(_)), "got {err:?}");
     }
 }

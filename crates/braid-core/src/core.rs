@@ -987,6 +987,25 @@ impl BraidCore {
             .map_err(crate::ssh::map_ssh_error)
     }
 
+    /// Streams a validated local attachment to an isolated directory on a saved SSH host
+    /// (`$HOME/.braid/attachments/<ulid>/<safe_filename>`) and returns its canonical POSIX path.
+    pub async fn ssh_upload_attachment(
+        &self,
+        ssh_host_id: &str,
+        local_path: &str,
+    ) -> Result<String> {
+        let ssh = ssh_for_host(&self.store, ssh_host_id).await?;
+        if !ssh.host().enabled {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "SSH 主机已停用，请在设置中启用。",
+            ));
+        }
+        ssh.upload_attachment(Path::new(local_path))
+            .await
+            .map_err(crate::ssh::map_ssh_error)
+    }
+
     /// Updates mutable workspace metadata (display name, default provider, pinned, archived).
     pub async fn workspace_update(
         &self,
