@@ -20,6 +20,7 @@
 //!   `claude update` self-updating
 //! - Remote SSH configuration hook via [`ClaudeConfig::with_ssh`]
 
+pub mod history;
 pub mod launch;
 pub mod mapper;
 pub mod models;
@@ -36,10 +37,10 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use braid_core::error::{BraidError, Result};
 use braid_core::process::spawn_agent_with_options;
-use braid_core::provider::{EventSink, Provider, ProviderSession, SessionSpec};
+use braid_core::provider::{EventSink, ExternalHistory, Provider, ProviderSession, SessionSpec};
 use braid_protocol::{
-    ContentBlock, Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, ProviderUsage,
-    QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
+    ContentBlock, Effort, ExternalSessionInfo, ModelInfo, NoticeLevel, ProviderId, ProviderInfo,
+    ProviderUsage, QuestionAnswer, SlashCommand, StopReason, TaskEvent, TurnId,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
@@ -384,6 +385,53 @@ impl Provider for ClaudeProvider {
             },
         );
         Ok(commands)
+    }
+
+    fn supports_external_sessions(&self) -> bool {
+        !self.config().is_remote()
+    }
+
+    async fn list_external_sessions(&self, cwd: Option<&Path>) -> Result<Vec<ExternalSessionInfo>> {
+        let cfg = self.config();
+        if cfg.is_remote() {
+            return Ok(Vec::new());
+        }
+        let provider_id = self.id();
+        let env = cfg.env;
+        let cwd_owned = cwd.map(Path::to_path_buf);
+        tokio::task::spawn_blocking(move || {
+            history::list_source_sessions_for_env(&provider_id, &env, cwd_owned.as_deref())
+        })
+        .await
+        .map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("扫描 Claude Code 历史会话失败：{err}"),
+            )
+        })?
+    }
+
+    async fn load_external_history(
+        &self,
+        provider_session_id: &str,
+        _cwd: &Path,
+    ) -> Result<ExternalHistory> {
+        let cfg = self.config();
+        if cfg.is_remote() {
+            return Err(BraidError::not_implemented("external history"));
+        }
+        let env = cfg.env;
+        let session_id = provider_session_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            history::load_external_history_for_env(&env, &session_id)
+        })
+        .await
+        .map_err(|err| {
+            BraidError::new(
+                BraidError::INTERNAL,
+                format!("读取 Claude Code 历史会话失败：{err}"),
+            )
+        })?
     }
 
     async fn usage(&self) -> Result<Option<ProviderUsage>> {
