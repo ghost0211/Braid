@@ -14,9 +14,10 @@ use braid_protocol::{
     FileReadResult, GitBranchList, GitStatus, HandoffPreview, HandoffTaskInput,
     ImportExternalSessionInput, MergeStrategy, ModelInfo, PendingApproval, PendingQuestion,
     ProviderConfig, ProviderInfo, ProviderStatus, ProviderUpdateInfo, ProviderUpdateResult,
-    ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand, Task,
-    TaskEventEnvelope, TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch,
-    Workspace, WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
+    ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings, SlashCommand,
+    StartIndependentReviewInput, Task, TaskEventEnvelope, TaskFilter, TaskId, TaskPatch,
+    TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget, WorkspacePatch,
+    WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};
@@ -1301,6 +1302,25 @@ impl BraidCore {
     /// Creates a linked task and starts its target provider with the edited summary.
     pub async fn task_handoff(&self, input: HandoffTaskInput) -> Result<Task> {
         self.sessions.task_handoff(input).await
+    }
+
+    /// Launches a detached independent code review task reusing the source task's working directory.
+    pub async fn task_start_independent_review(
+        &self,
+        input: StartIndependentReviewInput,
+    ) -> Result<Task> {
+        crate::review::start_independent_review(
+            crate::review::ReviewContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+                scheduler: &self.scheduler,
+            },
+            input,
+        )
+        .await
     }
 
     /// Replaces a historical prompt and starts its replacement turn.

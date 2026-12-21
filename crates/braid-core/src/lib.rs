@@ -14,6 +14,7 @@ mod project_config;
 pub mod provider;
 pub mod question;
 pub mod registry;
+pub mod review;
 pub mod scheduler;
 pub mod schedules;
 pub mod session;
