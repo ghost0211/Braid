@@ -29,6 +29,7 @@ import type {
   ProviderEnvEntry,
   ProviderId,
   ProviderInfo,
+  ProviderInventory,
   ProviderUpdateInfo,
   QuestionAnswer,
   QuestionItem,
@@ -2948,6 +2949,143 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       return structuredClone(
         seed.commandsByProvider[providerKind(providerId)] ?? seed.commands,
       );
+    },
+
+    providerInventory: async (providerId, _workspaceId) => {
+      if (!providers.has(providerId)) {
+        throw makeError("not_found", `Provider '${providerId}' not found`);
+      }
+      const kind = providerKind(providerId);
+      const commands = structuredClone(
+        seed.commandsByProvider[kind] ?? seed.commands,
+      );
+      const fetchedAt = Date.now();
+
+      if (kind === "codex") {
+        const inventory: ProviderInventory = {
+          providerId,
+          skills: [
+            {
+              name: "review-pr",
+              description: "审阅当前 Pull Request 并输出风险与修复建议",
+              source: "user",
+              enabled: true,
+              inputHint: "[pr-number]",
+            },
+            {
+              name: "release-check",
+              description: "校验版本变更日志、契约导出与测试门禁",
+              source: "repo",
+              enabled: true,
+              inputHint: "<version>",
+            },
+            {
+              name: "legacy-lint",
+              description: "旧版静态检查技能（已在配置中禁用）",
+              source: "user",
+              enabled: false,
+              inputHint: null,
+            },
+          ],
+          mcpServers: [
+            {
+              name: "context7",
+              status: "connected",
+              toolCount: 4,
+              error: null,
+            },
+            {
+              name: "postgres-readonly",
+              status: "failed",
+              toolCount: null,
+              error: "Connection refused on 127.0.0.1:5432",
+            },
+            {
+              name: "playwright",
+              status: "disconnected",
+              toolCount: null,
+              error: null,
+            },
+          ],
+          commands,
+          supportsMcpInspection: true,
+          fetchedAt,
+        };
+        return inventory;
+      }
+
+      if (kind === "claude") {
+        const inventory: ProviderInventory = {
+          providerId,
+          skills: [
+            {
+              name: "code-review",
+              description: "对当前工作区改动执行只读结构化代码审阅",
+              source: "project",
+              enabled: true,
+              inputHint: "[--fix]",
+            },
+            {
+              name: "tdd-guide",
+              description: "按测试先行流程拆分需求并补充回归用例",
+              source: "user",
+              enabled: true,
+              inputHint: null,
+            },
+          ],
+          mcpServers: [
+            {
+              name: "filesystem",
+              status: "connected",
+              toolCount: 11,
+              error: null,
+            },
+            {
+              name: "github",
+              status: "connected",
+              toolCount: 8,
+              error: null,
+            },
+          ],
+          commands,
+          supportsMcpInspection: true,
+          fetchedAt,
+        };
+        return inventory;
+      }
+
+      const skills = commands.flatMap((cmd) => {
+        const tagMatch = /^\s*\[(?:技能|skill)\]\s*/i.exec(cmd.description);
+        const isNamespacedSkill = cmd.name.includes("::");
+        if (!tagMatch && !isNamespacedSkill) {
+          return [];
+        }
+        const cleanDesc = tagMatch
+          ? cmd.description.slice(tagMatch[0].length).trim()
+          : cmd.description.trim();
+        const source = isNamespacedSkill
+          ? cmd.name.split("::")[0] || "skill"
+          : "skill";
+        return [
+          {
+            name: cmd.name,
+            description: cleanDesc || null,
+            source,
+            enabled: true,
+            inputHint: cmd.inputHint ?? null,
+          },
+        ];
+      });
+
+      const inventory: ProviderInventory = {
+        providerId,
+        skills,
+        mcpServers: [],
+        commands,
+        supportsMcpInspection: false,
+        fetchedAt,
+      };
+      return inventory;
     },
 
     providerConfigGet: async (providerId) => {

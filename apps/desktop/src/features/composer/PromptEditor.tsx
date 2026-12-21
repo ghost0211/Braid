@@ -8,10 +8,12 @@ import {
   LoaderCircle,
   Plus,
   Square,
+  Star,
   X,
   Zap,
 } from "lucide-react";
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useEffect,
@@ -50,6 +52,7 @@ import {
   promptError,
 } from "./prompt";
 import { type Suggestion, suggestionAt, useSuggestions } from "./suggestions";
+import "../changes/agent-inventory.css";
 
 interface PromptEditorProps {
   draft: PromptDraft;
@@ -780,22 +783,61 @@ export function PromptEditor({
                 : t("composer.editor.commandsAria")
             }
           >
-            {options.map((option, index) => (
-              <button
-                key={option.value}
-                id={`${listId}-${index}`}
-                type="button"
-                role="option"
-                aria-selected={index === selected}
-                tabIndex={-1}
-                onPointerDown={(event) => event.preventDefault()}
-                onPointerMove={() => setHighlight(index)}
-                onClick={() => choose(option)}
-              >
-                <span>{option.label}</span>
-                {option.detail && <small>{option.detail}</small>}
-              </button>
-            ))}
+            {options.map((option, index) => {
+              const showGroupHeader =
+                option.group !== undefined &&
+                option.group !== options[index - 1]?.group;
+              return (
+                <Fragment key={option.value}>
+                  {showGroupHeader && option.group && (
+                    <div
+                      className="prompt-suggestion-group"
+                      role="presentation"
+                    >
+                      {t(`inventory.group.${option.group}`)}
+                    </div>
+                  )}
+                  <button
+                    id={`${listId}-${index}`}
+                    type="button"
+                    role="option"
+                    aria-selected={index === selected}
+                    tabIndex={-1}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onPointerMove={() => setHighlight(index)}
+                    onClick={() => choose(option)}
+                  >
+                    <span className="prompt-suggestion-head">
+                      <span className="prompt-suggestion-label">
+                        {option.label}
+                      </span>
+                      {option.inputHint && (
+                        <code className="prompt-suggestion-hint">
+                          {option.inputHint}
+                        </code>
+                      )}
+                      {option.category && (
+                        <span
+                          className="prompt-suggestion-badge"
+                          data-category={option.category}
+                        >
+                          {t(`inventory.category.${option.category}`)}
+                        </span>
+                      )}
+                      {option.favorite && (
+                        <Star
+                          size={11}
+                          className="prompt-suggestion-fav"
+                          fill="currentColor"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                    {option.detail && <small>{option.detail}</small>}
+                  </button>
+                </Fragment>
+              );
+            })}
           </div>
           {!options.length && (
             <div className="prompt-suggestion-status" role="status">
