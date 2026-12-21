@@ -4,12 +4,16 @@ import {
   ArrowUpDown,
   Check,
   ChevronRight,
+  ClipboardCheck,
   Copy,
   FileCode2,
   FileText,
   FileWarning,
+  GitCompareArrows,
   Image as ImageIcon,
   Layers,
+  ListChecks,
+  LocateFixed,
   Maximize2,
   RefreshCw,
   X,
@@ -24,14 +28,25 @@ import {
   EmptyState,
   IconButton,
   ScrollArea,
+  Select,
   Skeleton,
   Tooltip,
   toast,
 } from "../../components/ui";
-import { t, useLocale, useT } from "../../i18n";
+import {
+  formatRelativeTime,
+  type MessageKey,
+  t,
+  useLocale,
+  useT,
+} from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useTranscript } from "../../stores/transcript";
-import { useSelectedTask, useUiStore } from "../../stores/ui";
+import {
+  type RightPanelPayload,
+  useSelectedTask,
+  useUiStore,
+} from "../../stores/ui";
 import {
   ARTIFACT_SOURCE_LABELS,
   type ArtifactFilter,
@@ -47,12 +62,29 @@ import {
   resolveRelativeArtifactPath,
   sortArtifacts,
 } from "./artifacts";
+import { PlanReviewToolbar } from "./PlanReviewToolbar";
+import {
+  classifyPlanArtifact,
+  findWalkthroughScreenshots,
+  type PlanArtifactEntry,
+  type PlanArtifactRole,
+  type PlanVersionSnapshot,
+  parseTaskChecklist,
+  partitionPlanArtifacts,
+  recordPlanSnapshot,
+  setTaskChecklistCache,
+  type TaskChecklistProgress,
+  usePlanAnnotations,
+  usePlanVersions,
+  useTaskChecklist,
+} from "./plan-artifacts";
+import { computePlanDiff } from "./plan-diff";
 import "./artifacts.css";
 
 const REFRESH_THROTTLE_MS = 800;
 const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
 
-type MarkdownViewMode = "rendered" | "source";
+type MarkdownViewMode = "rendered" | "source" | "diff";
 type ImageZoom = "fit" | number;
 
 function errorMessage(err: unknown): string {
@@ -80,6 +112,20 @@ function stepZoom(current: ImageZoom, direction: -1 | 1): number {
 
 function formatZoomLabel(zoom: ImageZoom): string {
   return zoom === "fit" ? t("artifacts.zoomFit") : `${Math.round(zoom * 100)}%`;
+}
+
+function planRoleLabelKey(role: PlanArtifactRole): MessageKey {
+  if (role === "plan") return "artifacts.plan.role.plan";
+  if (role === "tasks") return "artifacts.plan.role.tasks";
+  return "artifacts.plan.role.walkthrough";
+}
+
+function PlanRoleIcon({ role }: { role: PlanArtifactRole }) {
+  if (role === "tasks") return <ListChecks size={14} aria-hidden="true" />;
+  if (role === "walkthrough") {
+    return <ClipboardCheck size={14} aria-hidden="true" />;
+  }
+  return <FileText size={14} aria-hidden="true" />;
 }
 
 function resolveImageDataUrl(
@@ -119,6 +165,360 @@ function resolveImageDataUrl(
     };
   }
   return null;
+}
+
+function PlanChecklistBar({ progress }: { progress: TaskChecklistProgress }) {
+  const tr = useT();
+  if (progress.total <= 0) return null;
+
+  return (
+    <div className="artifacts-plan-progress">
+      <div className="artifacts-plan-progress-row">
+        <span className="artifacts-plan-progress-text">
+          {tr("artifacts.plan.checklistProgress", {
+            done: progress.done,
+            total: progress.total,
+          })}
+        </span>
+        {progress.inProgress > 0 && (
+          <span className="artifacts-plan-progress-active">
+            {tr("artifacts.plan.checklistInProgress", {
+              count: progress.inProgress,
+            })}
+          </span>
+        )}
+        <span className="artifacts-plan-progress-pct">{progress.percent}%</span>
+      </div>
+      <div
+        className="artifacts-plan-progress-track"
+        role="progressbar"
+        aria-valuenow={progress.done}
+        aria-valuemin={0}
+        aria-valuemax={progress.total}
+        aria-label={tr("artifacts.plan.checklistProgressAria", {
+          done: progress.done,
+          total: progress.total,
+        })}
+      >
+        <div
+          className="artifacts-plan-progress-fill"
+          style={{ width: `${progress.percent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function PlanDiffViewer({
+  versions,
+}: {
+  versions: readonly PlanVersionSnapshot[];
+}) {
+  const tr = useT();
+  const latest = versions[versions.length - 1];
+  const baseCandidates = versions.slice(0, -1);
+  const defaultBase = baseCandidates[baseCandidates.length - 1];
+  const [selectedBaseVersion, setSelectedBaseVersion] = useState<string>(
+    String(defaultBase?.version ?? ""),
+  );
+
+  useEffect(() => {
+    if (
+      !baseCandidates.some(
+        (entry) => String(entry.version) === selectedBaseVersion,
+      )
+    ) {
+      setSelectedBaseVersion(String(defaultBase?.version ?? ""));
+    }
+  }, [baseCandidates, defaultBase?.version, selectedBaseVersion]);
+
+  const base =
+    baseCandidates.find(
+      (entry) => String(entry.version) === selectedBaseVersion,
+    ) ?? defaultBase;
+
+  const diff = useMemo(
+    () =>
+      base && latest ? computePlanDiff(base.content, latest.content) : null,
+    [base, latest],
+  );
+
+  if (!base || !latest || !diff) return null;
+
+  const baseOptions = [...baseCandidates].reverse().map((entry) => ({
+    value: String(entry.version),
+    label: tr("artifacts.plan.diffCompareOption", { version: entry.version }),
+  }));
+
+  return (
+    <section
+      className="artifacts-diff-view"
+      aria-label={tr("artifacts.plan.diffRegionAria")}
+      data-testid="plan-diff-view"
+    >
+      <div className="artifacts-diff-header">
+        <span className="artifacts-diff-versions">
+          <GitCompareArrows size={12} aria-hidden="true" />
+          <span>
+            {tr("artifacts.plan.diffHeader", {
+              from: base.version,
+              to: latest.version,
+            })}
+          </span>
+        </span>
+        <span className="artifacts-diff-stats">
+          <span className="artifacts-diff-stat-add">+{diff.additions}</span>
+          <span className="artifacts-diff-stat-del">-{diff.deletions}</span>
+        </span>
+        {baseOptions.length > 1 && (
+          <Select
+            label={tr("artifacts.plan.diffCompareAria")}
+            value={String(base.version)}
+            onValueChange={setSelectedBaseVersion}
+            options={baseOptions}
+            className="artifacts-diff-select"
+          />
+        )}
+      </div>
+
+      {!diff.hasChanges ? (
+        <div className="artifacts-diff-empty">
+          {tr("artifacts.plan.diffNoChanges")}
+        </div>
+      ) : (
+        <ScrollArea className="artifacts-diff-scroll">
+          <div className="artifacts-diff-lines">
+            {diff.lines.map((line) => {
+              const marker =
+                line.kind === "added"
+                  ? "+"
+                  : line.kind === "removed"
+                    ? "-"
+                    : " ";
+              return (
+                <div
+                  key={`${line.kind}:${line.oldLine ?? "x"}:${line.newLine ?? "x"}`}
+                  className="artifacts-diff-line"
+                  data-diff-kind={line.kind}
+                >
+                  <span className="artifacts-diff-ln">
+                    {line.oldLine ?? ""}
+                  </span>
+                  <span className="artifacts-diff-ln">
+                    {line.newLine ?? ""}
+                  </span>
+                  <span className="artifacts-diff-marker" aria-hidden="true">
+                    {marker}
+                  </span>
+                  <span className="artifacts-diff-text">
+                    {line.text || " "}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      )}
+    </section>
+  );
+}
+
+function WalkthroughScreenshotThumb({
+  taskId,
+  image,
+  onSelect,
+}: {
+  taskId: string;
+  image: ArtifactItem;
+  onSelect: (id: string) => void;
+}) {
+  const tr = useT();
+  const [src, setSrc] = useState<string | null>(() =>
+    image.inlineImage
+      ? `data:${image.inlineImage.mimeType};base64,${image.inlineImage.dataBase64}`
+      : null,
+  );
+
+  useEffect(() => {
+    if (image.inlineImage) {
+      setSrc(
+        `data:${image.inlineImage.mimeType};base64,${image.inlineImage.dataBase64}`,
+      );
+      return;
+    }
+    let cancelled = false;
+    void api
+      .fileRead(taskId, image.path)
+      .then((res) => {
+        if (cancelled) return;
+        const resolved = resolveImageDataUrl(image, res);
+        setSrc(resolved?.src ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setSrc(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [image, taskId]);
+
+  return (
+    <button
+      type="button"
+      className="artifacts-walkthrough-thumb-btn"
+      title={image.path}
+      aria-label={tr("artifacts.plan.walkthroughOpenScreenshotAria", {
+        name: image.name,
+      })}
+      onClick={() => onSelect(image.id)}
+    >
+      <span className="artifacts-walkthrough-thumb-frame">
+        {src ? (
+          <img
+            src={src}
+            alt={image.name}
+            className="artifacts-walkthrough-thumb-img"
+          />
+        ) : (
+          <ImageIcon size={16} aria-hidden="true" />
+        )}
+      </span>
+      <span className="artifacts-walkthrough-thumb-name">{image.name}</span>
+    </button>
+  );
+}
+
+function WalkthroughScreenshotsStrip({
+  taskId,
+  images,
+  onSelectArtifact,
+}: {
+  taskId: string;
+  images: readonly ArtifactItem[];
+  onSelectArtifact: (id: string) => void;
+}) {
+  const tr = useT();
+  if (images.length === 0) return null;
+
+  return (
+    <section
+      className="artifacts-walkthrough-strip"
+      aria-label={tr("artifacts.plan.walkthroughScreenshotsAria")}
+    >
+      <div className="artifacts-walkthrough-strip-head">
+        <ImageIcon size={12} aria-hidden="true" />
+        <span>
+          {tr("artifacts.plan.walkthroughScreenshotsTitle", {
+            count: images.length,
+          })}
+        </span>
+      </div>
+      <div className="artifacts-walkthrough-strip-list">
+        {images.map((img) => (
+          <WalkthroughScreenshotThumb
+            key={img.id}
+            taskId={taskId}
+            image={img}
+            onSelect={onSelectArtifact}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PinnedPlanCard({
+  task,
+  entry,
+  onSelect,
+  onJumpToTurn,
+}: {
+  task: Task;
+  entry: PlanArtifactEntry;
+  onSelect: (id: string) => void;
+  onJumpToTurn: (artifact: ArtifactItem) => void;
+}) {
+  const locale = useLocale();
+  const tr = useT();
+  const { artifact, role } = entry;
+  const versions = usePlanVersions(task.id, artifact.path);
+  const annotations = usePlanAnnotations(
+    task.id,
+    role === "plan" ? artifact.path : null,
+  );
+  const cachedChecklist = useTaskChecklist(
+    task.id,
+    role === "tasks" ? artifact.path : null,
+  );
+
+  const latestVersion = versions[versions.length - 1]?.version ?? 1;
+  const relTime =
+    artifact.lastTs > 0
+      ? formatRelativeTime(artifact.lastTs, Date.now(), locale)
+      : null;
+
+  return (
+    <li className="artifacts-plan-card" data-plan-role={role}>
+      <div className="artifacts-plan-card-row">
+        <button
+          type="button"
+          className="artifacts-plan-card-main"
+          title={artifact.path}
+          onClick={() => onSelect(artifact.id)}
+        >
+          <span className="artifacts-plan-card-top">
+            <span className="artifacts-plan-role-pill" data-plan-role={role}>
+              <PlanRoleIcon role={role} />
+              <span>{tr(planRoleLabelKey(role))}</span>
+            </span>
+            <span
+              className="artifacts-plan-version-badge"
+              title={tr("artifacts.plan.versionTooltip", {
+                version: latestVersion,
+                count: Math.max(1, versions.length),
+              })}
+            >
+              {tr("artifacts.plan.versionBadge", { version: latestVersion })}
+            </span>
+            {role === "plan" && annotations.length > 0 && (
+              <span className="artifacts-plan-note-chip">
+                {tr("artifacts.plan.annotationsCount", {
+                  count: annotations.length,
+                })}
+              </span>
+            )}
+          </span>
+
+          <span className="artifacts-plan-card-meta">
+            <span className="artifacts-plan-card-name">{artifact.name}</span>
+            {relTime && (
+              <span className="artifacts-plan-card-time">{relTime}</span>
+            )}
+          </span>
+
+          {role === "tasks" &&
+            cachedChecklist &&
+            cachedChecklist.progress.total > 0 && (
+              <PlanChecklistBar progress={cachedChecklist.progress} />
+            )}
+        </button>
+
+        {artifact.lastSeq > 0 && (
+          <Tooltip content={tr("artifacts.plan.jumpToTurn")}>
+            <IconButton
+              label={tr("artifacts.plan.jumpToTurnAria", {
+                name: artifact.name,
+              })}
+              className="artifacts-plan-jump-btn"
+              onClick={() => onJumpToTurn(artifact)}
+            >
+              <LocateFixed size={13} aria-hidden="true" />
+            </IconButton>
+          </Tooltip>
+        )}
+      </div>
+    </li>
+  );
 }
 
 function ImageStage({
@@ -180,12 +580,14 @@ function ArtifactDetailView({
   allArtifacts,
   onBack,
   onSelectArtifact,
+  onJumpToTurn,
 }: {
   task: Task;
   artifact: ArtifactItem;
   allArtifacts: readonly ArtifactItem[];
   onBack: () => void;
   onSelectArtifact: (id: string) => void;
+  onJumpToTurn: (artifact: ArtifactItem) => void;
 }) {
   const tr = useT();
   const openRightPanel = useUiStore((state) => state.openRightPanel);
@@ -203,6 +605,24 @@ function ArtifactDetailView({
     height: number;
   } | null>(null);
 
+  const planRole = useMemo(
+    () =>
+      artifact.kind === "markdown" && !artifact.inlineImage
+        ? classifyPlanArtifact(artifact.path)
+        : null,
+    [artifact.inlineImage, artifact.kind, artifact.path],
+  );
+
+  const versions = usePlanVersions(task.id, planRole ? artifact.path : null);
+  const latestVersion = versions[versions.length - 1]?.version ?? 1;
+  const hasDiff = versions.length >= 2;
+
+  useEffect(() => {
+    if (mdMode === "diff" && !hasDiff) {
+      setMdMode("rendered");
+    }
+  }, [hasDiff, mdMode]);
+
   useEffect(() => {
     if (artifact.inlineImage) {
       setResult(null);
@@ -213,6 +633,7 @@ function ArtifactDetailView({
 
     let cancelled = false;
     void reloadTick;
+    void artifact.lastSeq;
     setLoading(true);
     setError(null);
 
@@ -222,6 +643,19 @@ function ArtifactDetailView({
         if (cancelled) return;
         setResult(res);
         setLoading(false);
+        if (planRole && !res.binary && res.text != null) {
+          recordPlanSnapshot(task.id, artifact.path, res.text, {
+            seq: artifact.lastSeq,
+          });
+          if (planRole === "tasks") {
+            setTaskChecklistCache(
+              task.id,
+              artifact.path,
+              parseTaskChecklist(res.text),
+              artifact.lastSeq,
+            );
+          }
+        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -233,7 +667,30 @@ function ArtifactDetailView({
     return () => {
       cancelled = true;
     };
-  }, [task.id, artifact.path, artifact.inlineImage, reloadTick]);
+  }, [
+    task.id,
+    artifact.path,
+    artifact.inlineImage,
+    artifact.lastSeq,
+    planRole,
+    reloadTick,
+  ]);
+
+  const checklistProgress = useMemo(() => {
+    if (planRole !== "tasks" || !result || result.binary || result.text == null)
+      return null;
+    return parseTaskChecklist(result.text);
+  }, [planRole, result]);
+
+  const walkthroughImages = useMemo(() => {
+    if (planRole !== "walkthrough") return [];
+    return findWalkthroughScreenshots(
+      artifact,
+      allArtifacts,
+      result?.text ?? null,
+      task.cwd,
+    );
+  }, [allArtifacts, artifact, planRole, result?.text, task.cwd]);
 
   const handleCopyPath = useCallback(() => {
     void navigator.clipboard
@@ -308,7 +765,11 @@ function ArtifactDetailView({
   }, []);
 
   return (
-    <div className="artifacts-detail" data-artifact-kind={artifact.kind}>
+    <div
+      className="artifacts-detail"
+      data-artifact-kind={artifact.kind}
+      data-plan-role={planRole ?? undefined}
+    >
       <header className="artifacts-detail-bar">
         <Button
           variant="ghost"
@@ -322,7 +783,30 @@ function ArtifactDetailView({
         <span className="artifacts-detail-title" title={artifact.path}>
           {artifact.name}
         </span>
+        {planRole && (
+          <span
+            className="artifacts-plan-version-badge"
+            title={tr("artifacts.plan.versionTooltip", {
+              version: latestVersion,
+              count: Math.max(1, versions.length),
+            })}
+          >
+            {tr("artifacts.plan.versionBadge", { version: latestVersion })}
+          </span>
+        )}
         <div className="artifacts-detail-actions">
+          {artifact.lastSeq > 0 && (
+            <Tooltip content={tr("artifacts.plan.jumpToTurn")}>
+              <IconButton
+                label={tr("artifacts.plan.jumpToTurnAria", {
+                  name: artifact.name,
+                })}
+                onClick={() => onJumpToTurn(artifact)}
+              >
+                <LocateFixed size={13} aria-hidden="true" />
+              </IconButton>
+            </Tooltip>
+          )}
           {!artifact.inlineImage && (
             <>
               <IconButton
@@ -379,9 +863,26 @@ function ArtifactDetailView({
             >
               {tr("artifacts.modeSource")}
             </button>
+            {hasDiff && (
+              <button
+                type="button"
+                aria-pressed={mdMode === "diff"}
+                onClick={() => setMdMode("diff")}
+              >
+                {tr("artifacts.plan.viewDiff")}
+              </button>
+            )}
           </fieldset>
         )}
       </div>
+
+      {planRole === "tasks" &&
+        checklistProgress &&
+        checklistProgress.total > 0 && (
+          <div className="artifacts-detail-checklist">
+            <PlanChecklistBar progress={checklistProgress} />
+          </div>
+        )}
 
       {artifact.kind === "image" && imagePreview && (
         <div
@@ -468,6 +969,8 @@ function ArtifactDetailView({
               </span>
               <code>{artifact.path}</code>
             </div>
+          ) : mdMode === "diff" && hasDiff ? (
+            <PlanDiffViewer versions={versions} />
           ) : mdMode === "source" ? (
             <pre
               className="artifacts-source"
@@ -517,6 +1020,31 @@ function ArtifactDetailView({
           </div>
         )}
       </div>
+
+      {planRole === "walkthrough" &&
+        !loading &&
+        !error &&
+        walkthroughImages.length > 0 && (
+          <WalkthroughScreenshotsStrip
+            taskId={task.id}
+            images={walkthroughImages}
+            onSelectArtifact={onSelectArtifact}
+          />
+        )}
+
+      {planRole === "plan" &&
+        !loading &&
+        !error &&
+        result &&
+        !result.binary &&
+        result.text != null && (
+          <PlanReviewToolbar
+            task={task}
+            artifactPath={artifact.path}
+            markdownText={result.text}
+            version={latestVersion}
+          />
+        )}
 
       {artifact.kind === "image" && imagePreview && (
         <Dialog.Root open={lightboxOpen} onOpenChange={setLightboxOpen}>
@@ -616,6 +1144,8 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
   const lastRefreshAtRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedSignalRef = useRef(false);
+  const syncedPlanKeysRef = useRef(new Set<string>());
+  const consumedPayloadRef = useRef<RightPanelPayload | undefined>(undefined);
 
   const scheduleThrottledRefresh = useCallback(() => {
     const now = Date.now();
@@ -698,6 +1228,47 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
     return sortArtifacts(collected, sort);
   }, [diffs, transcript?.items, task.cwd, sort, locale]);
 
+  const { pinned: pinnedPlans, regular: regularArtifacts } = useMemo(
+    () => partitionPlanArtifacts(artifacts),
+    [artifacts],
+  );
+
+  // Background-sync version snapshots and task.md checklist progress for pinned cards.
+  useEffect(() => {
+    if (pinnedPlans.length === 0) return;
+    let cancelled = false;
+
+    for (const { artifact, role } of pinnedPlans) {
+      const syncKey = `${task.id}:${artifact.path}:${artifact.lastSeq}:${refreshTick}`;
+      if (syncedPlanKeysRef.current.has(syncKey)) continue;
+      syncedPlanKeysRef.current.add(syncKey);
+
+      void api
+        .fileRead(task.id, artifact.path)
+        .then((res) => {
+          if (cancelled || res.binary || res.text == null) return;
+          recordPlanSnapshot(task.id, artifact.path, res.text, {
+            seq: artifact.lastSeq,
+          });
+          if (role === "tasks") {
+            setTaskChecklistCache(
+              task.id,
+              artifact.path,
+              parseTaskChecklist(res.text),
+              artifact.lastSeq,
+            );
+          }
+        })
+        .catch(() => {
+          // Silently ignore background metadata fetch failures; detail view surfaces errors.
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pinnedPlans, refreshTick, task.id]);
+
   const counts = useMemo(() => {
     let markdown = 0;
     let image = 0;
@@ -708,14 +1279,25 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
     return { all: artifacts.length, markdown, image };
   }, [artifacts]);
 
-  const visibleArtifacts = useMemo(
-    () => filterArtifacts(artifacts, filter),
-    [artifacts, filter],
+  const visiblePinned = useMemo(
+    () => (filter === "image" ? [] : pinnedPlans),
+    [filter, pinnedPlans],
   );
 
-  // Respond to openRightPanel("artifacts", { path }) requests.
+  const visibleRegular = useMemo(
+    () => filterArtifacts(regularArtifacts, filter),
+    [regularArtifacts, filter],
+  );
+
+  // Respond to openRightPanel("artifacts", { path }) requests once per payload object.
   useEffect(() => {
-    if (rightTab !== "artifacts" || !payload?.path) return;
+    if (
+      rightTab !== "artifacts" ||
+      !payload?.path ||
+      consumedPayloadRef.current === payload
+    ) {
+      return;
+    }
     const normalized = normalizeArtifactPath(payload.path, task.cwd);
     if (!normalized) return;
     const match = artifacts.find(
@@ -724,9 +1306,10 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
         item.path.toLowerCase() === normalized.toLowerCase(),
     );
     if (match) {
+      consumedPayloadRef.current = payload;
       setSelectedId(match.id);
     }
-  }, [rightTab, payload?.path, artifacts, task.cwd]);
+  }, [rightTab, payload, artifacts, task.cwd]);
 
   const selectedArtifact = useMemo(
     () => artifacts.find((item) => item.id === selectedId) ?? null,
@@ -737,6 +1320,14 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
     lastRefreshAtRef.current = Date.now();
     setRefreshTick((tick) => tick + 1);
   }, []);
+
+  const handleJumpToTurn = useCallback(
+    (artifact: ArtifactItem) => {
+      if (artifact.lastSeq <= 0) return;
+      useUiStore.getState().selectTaskAtSeq(task.id, artifact.lastSeq);
+    },
+    [task.id],
+  );
 
   if (selectedArtifact) {
     return (
@@ -751,6 +1342,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
           allArtifacts={artifacts}
           onBack={() => setSelectedId(null)}
           onSelectArtifact={setSelectedId}
+          onJumpToTurn={handleJumpToTurn}
         />
       </section>
     );
@@ -857,7 +1449,7 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
         >
           <p className="artifacts-empty-desc">{tr("artifacts.emptyDesc")}</p>
         </EmptyState>
-      ) : visibleArtifacts.length === 0 ? (
+      ) : visiblePinned.length === 0 && visibleRegular.length === 0 ? (
         <EmptyState
           icon={
             filter === "image" ? (
@@ -878,70 +1470,112 @@ function TaskArtifactsPanel({ task }: { task: Task }) {
         </EmptyState>
       ) : (
         <ScrollArea className="artifacts-scroll">
-          <ul className="artifacts-list" aria-label={tr("artifacts.listAria")}>
-            {visibleArtifacts.map((item) => {
-              const changeBadge = item.change
-                ? formatArtifactChangeKind(item.change)
-                : null;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className="artifacts-item-btn"
-                    title={item.path}
-                    onClick={() => setSelectedId(item.id)}
-                  >
-                    <span
-                      className="artifacts-item-icon"
-                      data-kind={item.kind}
-                      aria-hidden="true"
-                    >
-                      {item.inlineImage ? (
-                        <img
-                          className="artifacts-item-thumb"
-                          src={`data:${item.inlineImage.mimeType};base64,${item.inlineImage.dataBase64}`}
-                          alt=""
-                        />
-                      ) : item.kind === "markdown" ? (
-                        <FileText size={15} />
-                      ) : (
-                        <ImageIcon size={15} />
-                      )}
-                    </span>
-                    <span className="artifacts-item-main">
-                      <span className="artifacts-item-top">
-                        <span className="artifacts-item-name">{item.name}</span>
-                        {changeBadge && (
-                          <span
-                            className="artifacts-change-badge"
-                            data-kind={changeBadge.letter}
-                            title={changeBadge.label}
-                          >
-                            {changeBadge.letter}
+          {visiblePinned.length > 0 && (
+            <section
+              className="artifacts-plan-section"
+              aria-label={tr("artifacts.plan.sectionAria")}
+            >
+              <div className="artifacts-plan-section-head">
+                <span className="artifacts-plan-section-title">
+                  {tr("artifacts.plan.sectionTitle")}
+                </span>
+                <span className="artifacts-plan-section-count">
+                  {visiblePinned.length}
+                </span>
+              </div>
+              <ul className="artifacts-plan-cards">
+                {visiblePinned.map((entry) => (
+                  <PinnedPlanCard
+                    key={entry.artifact.id}
+                    task={task}
+                    entry={entry}
+                    onSelect={setSelectedId}
+                    onJumpToTurn={handleJumpToTurn}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {visibleRegular.length > 0 && (
+            <>
+              {visiblePinned.length > 0 && (
+                <div className="artifacts-list-divider">
+                  <span>{tr("artifacts.plan.otherArtifacts")}</span>
+                </div>
+              )}
+              <ul
+                className="artifacts-list"
+                aria-label={tr("artifacts.listAria")}
+              >
+                {visibleRegular.map((item) => {
+                  const changeBadge = item.change
+                    ? formatArtifactChangeKind(item.change)
+                    : null;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        className="artifacts-item-btn"
+                        title={item.path}
+                        onClick={() => setSelectedId(item.id)}
+                      >
+                        <span
+                          className="artifacts-item-icon"
+                          data-kind={item.kind}
+                          aria-hidden="true"
+                        >
+                          {item.inlineImage ? (
+                            <img
+                              className="artifacts-item-thumb"
+                              src={`data:${item.inlineImage.mimeType};base64,${item.inlineImage.dataBase64}`}
+                              alt=""
+                            />
+                          ) : item.kind === "markdown" ? (
+                            <FileText size={15} />
+                          ) : (
+                            <ImageIcon size={15} />
+                          )}
+                        </span>
+                        <span className="artifacts-item-main">
+                          <span className="artifacts-item-top">
+                            <span className="artifacts-item-name">
+                              {item.name}
+                            </span>
+                            {changeBadge && (
+                              <span
+                                className="artifacts-change-badge"
+                                data-kind={changeBadge.letter}
+                                title={changeBadge.label}
+                              >
+                                {changeBadge.letter}
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
-                      <span className="artifacts-item-bottom">
-                        <span className="artifacts-item-dir">
-                          {item.inlineImage
-                            ? item.inlineImage.mimeType
-                            : item.directory || tr("artifacts.workspaceRoot")}
+                          <span className="artifacts-item-bottom">
+                            <span className="artifacts-item-dir">
+                              {item.inlineImage
+                                ? item.inlineImage.mimeType
+                                : item.directory ||
+                                  tr("artifacts.workspaceRoot")}
+                            </span>
+                            <span className="artifacts-source-badge">
+                              {ARTIFACT_SOURCE_LABELS[item.source]}
+                            </span>
+                          </span>
                         </span>
-                        <span className="artifacts-source-badge">
-                          {ARTIFACT_SOURCE_LABELS[item.source]}
-                        </span>
-                      </span>
-                    </span>
-                    <ChevronRight
-                      size={14}
-                      className="artifacts-item-chevron"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                        <ChevronRight
+                          size={14}
+                          className="artifacts-item-chevron"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
         </ScrollArea>
       )}
     </section>

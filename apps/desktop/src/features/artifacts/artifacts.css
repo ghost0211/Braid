@@ -603,3 +603,616 @@
 .artifacts-lightbox-stage .artifacts-image-el {
   cursor: default;
 }
+
+/* WP-111: Pinned plan / tasks / walkthrough cards */
+.artifacts-plan-section {
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.artifacts-plan-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px 6px;
+}
+
+.artifacts-plan-section-title {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.artifacts-plan-section-count {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.artifacts-plan-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.artifacts-plan-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+
+.artifacts-plan-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.artifacts-plan-card-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 8px;
+}
+
+.artifacts-plan-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.artifacts-plan-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.artifacts-plan-role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.artifacts-plan-role-pill[data-plan-role="plan"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-panel));
+}
+
+.artifacts-plan-role-pill[data-plan-role="tasks"] {
+  color: var(--status-done);
+  background: var(--diff-add-bg);
+}
+
+.artifacts-plan-role-pill[data-plan-role="walkthrough"] {
+  color: var(--status-approval-text);
+  background: var(--status-approval-bg);
+}
+
+.artifacts-plan-version-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.artifacts-plan-note-chip {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.artifacts-plan-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.artifacts-plan-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+
+.artifacts-plan-card-time {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.artifacts-plan-jump-btn {
+  flex: none;
+  width: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+  color: var(--text-secondary);
+}
+
+.artifacts-list-divider {
+  padding: 8px 10px 2px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+/* Task checklist progress bar */
+.artifacts-plan-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.artifacts-plan-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.artifacts-plan-progress-text {
+  font-weight: 500;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.artifacts-plan-progress-active {
+  color: var(--status-approval-text);
+}
+
+.artifacts-plan-progress-pct {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.artifacts-plan-progress-track {
+  height: 5px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.artifacts-plan-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--status-done);
+  transition: width var(--motion-standard);
+}
+
+.artifacts-detail-checklist {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+/* Plan revision line-level LCS diff */
+.artifacts-diff-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-code);
+}
+
+.artifacts-diff-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  font-size: var(--text-xs);
+}
+
+.artifacts-diff-versions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+.artifacts-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.artifacts-diff-stat-add {
+  padding: 1px 5px;
+  border-radius: var(--radius-chip);
+  background: var(--diff-add-bg);
+  color: var(--status-done);
+}
+
+.artifacts-diff-stat-del {
+  padding: 1px 5px;
+  border-radius: var(--radius-chip);
+  background: var(--diff-del-bg);
+  color: var(--status-error);
+}
+
+.artifacts-diff-select {
+  margin-left: auto;
+  min-height: var(--control-h-sm);
+  padding: 0 8px;
+  font-size: var(--text-xs);
+}
+
+.artifacts-diff-scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.artifacts-diff-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.artifacts-diff-line {
+  display: grid;
+  grid-template-columns: 32px 32px 16px minmax(0, 1fr);
+  align-items: baseline;
+  padding: 0 8px;
+  color: var(--text-code);
+}
+
+.artifacts-diff-line[data-diff-kind="added"] {
+  background: var(--diff-add-bg);
+}
+
+.artifacts-diff-line[data-diff-kind="removed"] {
+  background: var(--diff-del-bg);
+}
+
+.artifacts-diff-ln {
+  padding-right: 6px;
+  text-align: right;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.artifacts-diff-marker {
+  text-align: center;
+  font-weight: 600;
+  user-select: none;
+}
+
+.artifacts-diff-line[data-diff-kind="added"] .artifacts-diff-marker {
+  color: var(--status-done);
+}
+
+.artifacts-diff-line[data-diff-kind="removed"] .artifacts-diff-marker {
+  color: var(--status-error);
+}
+
+.artifacts-diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.artifacts-diff-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* Walkthrough related screenshots strip */
+.artifacts-walkthrough-strip {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.artifacts-walkthrough-strip-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.artifacts-walkthrough-strip-list {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.artifacts-walkthrough-thumb-btn {
+  flex: none;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  text-align: left;
+  transition:
+    border-color var(--motion-fast),
+    background-color var(--motion-fast);
+}
+
+.artifacts-walkthrough-thumb-btn:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.artifacts-walkthrough-thumb-frame {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 54px;
+  border-radius: var(--radius-chip);
+  background: var(--bg-code);
+  color: var(--text-tertiary);
+  overflow: hidden;
+}
+
+.artifacts-walkthrough-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.artifacts-walkthrough-thumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+/* Plan review annotations and action toolbar */
+.plan-review-toolbar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.plan-review-notes-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.plan-review-notes-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: var(--control-h-sm);
+  padding: 0 4px;
+  border-radius: var(--radius-chip);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.plan-review-notes-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.plan-review-notes-title {
+  color: var(--text-primary);
+}
+
+.plan-review-notes-badge {
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--status-approval-bg);
+  color: var(--status-approval-text);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-review-notes-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plan-review-mini-btn {
+  min-height: var(--control-h-sm);
+  padding: 0 8px;
+  font-size: var(--text-xs);
+}
+
+.plan-review-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.plan-review-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-review-field-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.plan-review-section-select {
+  width: 100%;
+  justify-content: space-between;
+  min-height: var(--control-h-md);
+  font-size: var(--text-sm);
+}
+
+.plan-review-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.plan-review-notes-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 10px;
+  max-height: 168px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.plan-review-note-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+}
+
+.plan-review-note-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plan-review-note-section {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.plan-review-note-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.plan-review-note-btns .ui-icon-button {
+  width: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+  color: var(--text-secondary);
+}
+
+.plan-review-note-quote {
+  margin: 0;
+  padding: 2px 8px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-review-note-body {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.plan-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+}
+
+.plan-review-action-btn {
+  flex: 1;
+  min-height: var(--control-h-md);
+  justify-content: center;
+  font-size: var(--text-sm);
+}
+
+.plan-review-archived-hint {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
