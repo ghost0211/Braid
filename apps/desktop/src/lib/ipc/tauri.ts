@@ -267,6 +267,10 @@ export const tauriApi: BraidApi = {
   taskDetachForCli: (taskId) => invoke("task_detach_for_cli", { taskId }),
   taskOpenInExternalTerminal: (taskId) =>
     invoke("task_open_in_external_terminal", { taskId }),
+  workflowList: () => invoke("workflow_list"),
+  workflowCreate: (input) => invoke("workflow_create", { input }),
+  workflowAdvance: (input) => invoke("workflow_advance", { input }),
+  workflowDelete: (workflowId) => invoke("workflow_delete", { workflowId }),
 };
 
 interface TauriDebugWindow extends Window {

@@ -10,6 +10,7 @@ import {
   Moon,
   Settings,
   Sun,
+  Workflow,
 } from "lucide-react";
 import {
   lazy,
@@ -63,6 +64,7 @@ import {
   useSelectedTask,
   useUiStore,
 } from "../stores/ui";
+import { useWorkflowsStore } from "../stores/workflows";
 import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
 import { isNarrowViewport, RIGHT_DRAWER_BREAKPOINT } from "./breakpoints";
@@ -146,6 +148,16 @@ const PreviewPanel = lazy(() =>
 const UsageDashboardView = lazy(() =>
   import("../features/usage/UsageDashboardView").then((m) => ({
     default: m.UsageDashboardView,
+  })),
+);
+const WorkflowSidebar = lazy(() =>
+  import("../features/workflows/WorkflowsView").then((m) => ({
+    default: m.WorkflowSidebar,
+  })),
+);
+const WorkflowsView = lazy(() =>
+  import("../features/workflows/WorkflowsView").then((m) => ({
+    default: m.WorkflowsView,
   })),
 );
 
@@ -242,9 +254,12 @@ function AppIconRail({
   );
   const setView = useUiStore((state) => state.setView);
   const openCompare = useUiStore((state) => state.openCompare);
+  const openWorkflows = useUiStore((state) => state.openWorkflows);
+  const selectedWorkflowId = useUiStore((state) => state.selectedWorkflowId);
   const toggleSidebar = useUiStore((state) => state.toggleSidebar);
   const tasks = useTasksStore((state) => state.tasks);
   const comparisons = useCompareStore((state) => state.comparisons);
+  const workflows = useWorkflowsStore((state) => state.workflows);
   const pendingCount = usePendingInboxCount();
   const inboxOpen = useApprovalsStore((state) => state.inboxOpen);
   const setInboxOpen = useApprovalsStore((state) => state.setInboxOpen);
@@ -293,6 +308,24 @@ function AppIconRail({
       keywords: commandSearchSynonyms.usageOpen,
       run: () => useUiStore.getState().openUsage(),
     });
+    const unregisterWorkflowsOpen = registerCommand({
+      id: "workflows.open",
+      title: zhCN["command.workflowsOpen"],
+      titleKey: "command.workflowsOpen",
+      keywords: [
+        "workflow",
+        "workflows",
+        "collab",
+        "template",
+        "pipeline",
+        "review",
+      ],
+      run: () => {
+        const list = useWorkflowsStore.getState().workflows;
+        const current = useUiStore.getState().selectedWorkflowId;
+        useUiStore.getState().openWorkflows(current ?? list[0]?.id ?? null);
+      },
+    });
     const unregisterPreviewOpen = registerCommand({
       id: "preview.open",
       title: zhCN["preview.command.open"],
@@ -320,6 +353,7 @@ function AppIconRail({
     });
     return () => {
       unregisterPreviewOpen();
+      unregisterWorkflowsOpen();
       unregisterUsageOpen();
       unregisterCompareNew();
       unregisterCompareOpen();
@@ -345,6 +379,9 @@ function AppIconRail({
   );
   const compareHasRunning = activeCompareTasks.some(
     (task) => task.status === "running" || task.status === "starting",
+  );
+  const workflowsHasRunning = workflows.some((wf) =>
+    wf.stages.some((st) => st.status === "running"),
   );
   const isChatView = view === "main" || view === "newTask";
 
@@ -449,6 +486,42 @@ function AppIconRail({
                 aria-hidden="true"
               />
             ) : null}
+          </button>
+        </Tooltip>
+
+        <Tooltip
+          content={
+            workflowsHasRunning ? t("nav.workflowsRunning") : t("nav.workflows")
+          }
+          side="right"
+        >
+          <button
+            type="button"
+            className="app-rail-btn"
+            aria-label={t("nav.workflows")}
+            aria-current={view === "workflows" ? "page" : undefined}
+            data-active={view === "workflows" || undefined}
+            onClick={() => {
+              if (view !== "workflows") {
+                const defaultId =
+                  selectedWorkflowId ?? workflows[0]?.id ?? null;
+                openWorkflows(defaultId);
+              } else if (narrow) {
+                toggleSidebar();
+              }
+            }}
+          >
+            <Workflow
+              size={17}
+              strokeWidth={view === "workflows" ? 2.1 : 1.75}
+              aria-hidden="true"
+            />
+            {workflowsHasRunning && (
+              <span
+                className="app-rail-dot app-rail-dot--running"
+                aria-hidden="true"
+              />
+            )}
           </button>
         </Tooltip>
 
@@ -667,6 +740,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
       .getState()
       .load()
       .catch(() => undefined);
+    void useWorkflowsStore
+      .getState()
+      .load()
+      .catch(() => undefined);
     return disconnect;
   }, []);
 
@@ -728,6 +805,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const isSettings = view === "settings";
   const isSchedules = view === "schedules";
   const isCompare = view === "compare";
+  const isWorkflows = view === "workflows";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
   const showRight = view === "main" && Boolean(task) && rightPanelOpen;
@@ -758,6 +836,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
     view === "newTask" ||
     view === "settings" ||
     view === "compare" ||
+    view === "workflows" ||
     view === "schedules"
       ? null
       : pageViews[view];
@@ -782,6 +861,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               <Suspense fallback={<FeatureLoading />}>
                 <CompareSidebar />
               </Suspense>
+            ) : isWorkflows ? (
+              <Suspense fallback={<FeatureLoading />}>
+                <WorkflowSidebar />
+              </Suspense>
             ) : isSchedules ? (
               <Suspense fallback={<FeatureLoading />}>
                 <ScheduleSidebar />
@@ -796,9 +879,11 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   ? "braid-settings-nav"
                   : isCompare
                     ? "braid-compare-sidebar"
-                    : isSchedules
-                      ? "braid-schedule-sidebar"
-                      : "braid-sidebar"
+                    : isWorkflows
+                      ? "braid-workflow-sidebar"
+                      : isSchedules
+                        ? "braid-schedule-sidebar"
+                        : "braid-sidebar"
               }
               side="left"
               value={sidebar}
@@ -818,9 +903,11 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   ? t("shell.collapseSettingsSidebar")
                   : isCompare
                     ? t("shell.collapseCompareSidebar")
-                    : isSchedules
-                      ? t("shell.collapseSchedulesSidebar")
-                      : t("shell.collapseTaskSidebar")
+                    : isWorkflows
+                      ? t("shell.collapseWorkflowsSidebar")
+                      : isSchedules
+                        ? t("shell.collapseSchedulesSidebar")
+                        : t("shell.collapseTaskSidebar")
               }
               onClick={toggleSidebar}
             />
@@ -833,6 +920,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               ) : isCompare ? (
                 <Suspense fallback={<FeatureLoading />}>
                   <CompareSidebar />
+                </Suspense>
+              ) : isWorkflows ? (
+                <Suspense fallback={<FeatureLoading />}>
+                  <WorkflowSidebar />
                 </Suspense>
               ) : isSchedules ? (
                 <Suspense fallback={<FeatureLoading />}>
@@ -858,6 +949,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
               ) : view === "compare" ? (
                 <div className="feature-page feature-page--compare">
                   <CompareView />
+                </div>
+              ) : view === "workflows" ? (
+                <div className="feature-page feature-page--workflows">
+                  <WorkflowsView />
                 </div>
               ) : view === "schedules" ? (
                 <div className="feature-page feature-page--schedules">

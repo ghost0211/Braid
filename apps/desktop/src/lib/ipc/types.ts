@@ -1,6 +1,7 @@
 import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
+  AdvanceWorkflowStageInput,
   AttachmentImageData,
   Comparison,
   ComparisonId,
@@ -8,6 +9,7 @@ import type {
   CreateComparisonInput,
   CreateScheduleInput,
   CreateTaskInput,
+  CreateWorkflowRunInput,
   DiagnosticsDirTarget,
   DiagnosticsPaths,
   DiscardComparisonInput,
@@ -63,6 +65,7 @@ import type {
   VoiceProbeResult,
   VoiceTranscribeInput,
   VoiceTranscribeResult,
+  WorkflowRun,
   Workspace,
   WorkspaceId,
   WorkspaceOpenTarget,
@@ -350,4 +353,8 @@ export interface BraidApi {
   taskCliResumeInfo(taskId: TaskId): Promise<TaskCliResumeInfo>;
   taskDetachForCli(taskId: TaskId): Promise<TaskCliResumeInfo>;
   taskOpenInExternalTerminal(taskId: TaskId): Promise<void>;
+  workflowList(): Promise<WorkflowRun[]>;
+  workflowCreate(input: CreateWorkflowRunInput): Promise<WorkflowRun>;
+  workflowAdvance(input: AdvanceWorkflowStageInput): Promise<WorkflowRun>;
+  workflowDelete(workflowId: string): Promise<void>;
 }
