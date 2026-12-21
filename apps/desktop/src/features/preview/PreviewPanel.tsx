@@ -2,19 +2,24 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  Code2,
   Copy,
   ExternalLink,
   Globe,
   Info,
   Maximize2,
   Monitor,
+  MousePointerClick,
+  Plus,
   RotateCw,
+  ShieldAlert,
   Smartphone,
   Tablet,
   X,
 } from "lucide-react";
 import {
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
   useId,
@@ -31,12 +36,29 @@ import {
   toast,
 } from "../../components/ui";
 import { type MessageKey, useI18n } from "../../i18n";
+import { useDraftsStore } from "../../stores/drafts";
+import { useProvidersStore } from "../../stores/providers";
 import { useTranscriptItems } from "../../stores/transcript";
 import {
   type RightPanelPayload,
   useSelectedTask,
   useUiStore,
 } from "../../stores/ui";
+import {
+  appendPickedElementToDraft,
+  attachSameOriginPicker,
+  PICKED_STYLE_KEYS,
+  type PickedElementInfo,
+  type PickedElementPreviewImage,
+} from "./element-picker";
+import {
+  getAccessibleSameOriginDocument,
+  getBridgeScriptSnippet,
+  getViteBridgePluginSnippet,
+  type InspectorChannelStatus,
+  postBridgeCommand,
+  validateBridgeMessageEvent,
+} from "./inspector-bridge";
 import {
   extractLocalPreviewUrls,
   formatPreviewChipLabel,
@@ -238,6 +260,17 @@ export function PreviewPanel() {
     null,
   );
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [pickerActive, setPickerActive] = useState(false);
+  const [sameOriginReady, setSameOriginReady] = useState(false);
+  const [bridgeConnectedUrl, setBridgeConnectedUrl] = useState<string | null>(
+    null,
+  );
+  const [pickedElement, setPickedElement] = useState<PickedElementInfo | null>(
+    null,
+  );
+  const [pickedNote, setPickedNote] = useState("");
+  const pickerActiveRef = useRef(pickerActive);
+  pickerActiveRef.current = pickerActive;
 
   const currentUrl =
     navState.taskId === taskId &&
@@ -250,11 +283,23 @@ export function PreviewPanel() {
     () => (currentUrl ? normalizePreviewUrl(currentUrl) : null),
     [currentUrl],
   );
+  const isLocalUrl = Boolean(
+    currentNormalized?.ok && currentNormalized.isLocal,
+  );
   const isExternalSite = Boolean(
     currentNormalized?.ok && !currentNormalized.isLocal,
   );
+  const canUsePicker = Boolean(currentUrl && isLocalUrl);
   const showEmbedNotice =
     Boolean(currentUrl) && isExternalSite && dismissedNoticeUrl !== currentUrl;
+
+  const channelStatus: InspectorChannelStatus = useMemo(() => {
+    if (!currentUrl) return "idle";
+    if (!isLocalUrl) return "disabled-external";
+    if (sameOriginReady) return "same-origin";
+    if (bridgeConnectedUrl === currentUrl) return "bridge-connected";
+    return "cross-origin";
+  }, [currentUrl, isLocalUrl, sameOriginReady, bridgeConnectedUrl]);
 
   const detectedUrls = useMemo(
     () => extractLocalPreviewUrls(transcriptItems),
@@ -331,6 +376,11 @@ export function PreviewPanel() {
     setLoadError(false);
     setDismissedNoticeUrl(null);
     setLoading(Boolean(activeUrl));
+    setPickerActive(false);
+    setSameOriginReady(false);
+    setBridgeConnectedUrl(null);
+    setPickedElement(null);
+    setPickedNote("");
   }, [taskId, workspaceId]);
 
   // React to explicit openRightPanel("preview", { url }) requests.
@@ -380,6 +430,123 @@ export function PreviewPanel() {
       iframe.removeEventListener("error", handleIframeError);
     };
   }, [currentUrl, navState.reloadKey]);
+
+  const probeInspectorChannel = useCallback(() => {
+    if (!currentUrl || !isLocalUrl) {
+      setSameOriginReady(false);
+      return;
+    }
+    const doc = getAccessibleSameOriginDocument(iframeRef.current, currentUrl);
+    if (doc) {
+      setSameOriginReady(true);
+    } else {
+      setSameOriginReady(false);
+      postBridgeCommand(iframeRef.current, currentUrl, "ping");
+    }
+  }, [currentUrl, isLocalUrl]);
+
+  // Reset picker state and re-probe channel when the navigated page or reloadKey changes.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally reset on reloadKey changes too.
+  useEffect(() => {
+    setPickerActive(false);
+    setBridgeConnectedUrl(null);
+    setPickedElement(null);
+    setPickedNote("");
+    probeInspectorChannel();
+  }, [currentUrl, isLocalUrl, navState.reloadKey, probeInspectorChannel]);
+
+  // Listen for strictly validated postMessage events from local dev page bridge scripts.
+  useEffect(() => {
+    if (!currentUrl || !isLocalUrl) return;
+
+    const handleBridgeMessage = (event: MessageEvent) => {
+      const checked = validateBridgeMessageEvent(event, {
+        expectedSource: iframeRef.current?.contentWindow ?? null,
+        expectedUrl: currentUrl,
+      });
+      if (!checked.ok) return;
+
+      if (checked.message.type === "ready") {
+        setBridgeConnectedUrl(currentUrl);
+        if (pickerActiveRef.current) {
+          postBridgeCommand(iframeRef.current, currentUrl, "start");
+        }
+        return;
+      }
+
+      if (checked.message.type === "cancelled") {
+        setPickerActive(false);
+        return;
+      }
+
+      if (checked.message.type === "picked") {
+        setBridgeConnectedUrl(currentUrl);
+        setPickerActive(false);
+        setPickedElement(checked.message.payload);
+        setPickedNote("");
+      }
+    };
+
+    window.addEventListener("message", handleBridgeMessage);
+    return () => {
+      window.removeEventListener("message", handleBridgeMessage);
+    };
+  }, [currentUrl, isLocalUrl]);
+
+  // Manage active element picking across same-origin direct mode and cross-origin postMessage bridge.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rebind when reloadKey remounts the iframe.
+  useEffect(() => {
+    if (!pickerActive) return;
+    if (!currentUrl || !isLocalUrl) {
+      setPickerActive(false);
+      return;
+    }
+
+    const handleHostKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setPickerActive(false);
+      }
+    };
+    window.addEventListener("keydown", handleHostKeyDown, true);
+
+    const doc = getAccessibleSameOriginDocument(iframeRef.current, currentUrl);
+    if (doc) {
+      setSameOriginReady(true);
+      const detach = attachSameOriginPicker(doc, {
+        pageUrl: currentUrl,
+        onPick: (picked) => {
+          setPickedElement(picked);
+          setPickedNote("");
+          setPickerActive(false);
+        },
+        onPreviewImage: (
+          selector: string,
+          previewImage: PickedElementPreviewImage,
+        ) => {
+          setPickedElement((prev) =>
+            prev && prev.selector === selector
+              ? { ...prev, previewImage }
+              : prev,
+          );
+        },
+        onCancel: () => {
+          setPickerActive(false);
+        },
+      });
+      return () => {
+        detach();
+        window.removeEventListener("keydown", handleHostKeyDown, true);
+      };
+    }
+
+    postBridgeCommand(iframeRef.current, currentUrl, "start");
+    return () => {
+      postBridgeCommand(iframeRef.current, currentUrl, "stop");
+      window.removeEventListener("keydown", handleHostKeyDown, true);
+    };
+  }, [pickerActive, currentUrl, isLocalUrl, navState.reloadKey]);
 
   const canGoBack = navState.taskId === taskId && navState.index > 0;
   const canGoForward =
@@ -447,6 +614,155 @@ export function PreviewPanel() {
       );
     }
   };
+
+  const handleTogglePicker = () => {
+    if (!canUsePicker || !currentUrl) return;
+    if (pickerActive) {
+      setPickerActive(false);
+      return;
+    }
+    const doc = getAccessibleSameOriginDocument(iframeRef.current, currentUrl);
+    if (doc) {
+      setSameOriginReady(true);
+    } else if (bridgeConnectedUrl !== currentUrl) {
+      postBridgeCommand(iframeRef.current, currentUrl, "ping");
+      toast(tr("preview.picker.crossOriginToast"));
+    }
+    setPickedElement(null);
+    setPickedNote("");
+    setPickerActive(true);
+  };
+
+  const handleCopyBridgeSnippet = async (kind: "script" | "vite") => {
+    const snippet =
+      kind === "script"
+        ? getBridgeScriptSnippet()
+        : getViteBridgePluginSnippet();
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard");
+      }
+      await navigator.clipboard.writeText(snippet);
+      toast(
+        tr(
+          kind === "script"
+            ? "preview.picker.scriptCopied"
+            : "preview.picker.vitePluginCopied",
+        ),
+      );
+    } catch {
+      toast(tr("common.copyFailed"), "error");
+    }
+  };
+
+  const handleAddToDraft = () => {
+    if (!pickedElement || !taskId) return;
+    const providerInfo = task?.provider
+      ? useProvidersStore
+          .getState()
+          .providers.find((item) => item.id === task.provider)
+      : undefined;
+    const includeImage = providerInfo
+      ? providerInfo.capabilities.images === true
+      : true;
+
+    let imageAttached = false;
+    let imageSkippedByLimit = false;
+    useDraftsStore.getState().update(taskId, (current) => {
+      const appended = appendPickedElementToDraft(
+        current,
+        pickedElement,
+        pickedNote,
+        { includeImage },
+      );
+      imageAttached = appended.imageAttached;
+      imageSkippedByLimit = appended.imageSkippedByLimit;
+      return appended.draft;
+    });
+
+    if (imageSkippedByLimit) {
+      toast(tr("preview.picker.addedImageLimitToast"));
+    } else if (imageAttached) {
+      toast(tr("preview.picker.addedWithImageToast"));
+    } else {
+      toast(tr("preview.picker.addedToast"));
+    }
+    setPickedElement(null);
+    setPickedNote("");
+    setPickerActive(false);
+  };
+
+  const handlePickedNoteKeyDown = (
+    event: ReactKeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setPickedElement(null);
+      setPickedNote("");
+      return;
+    }
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      handleAddToDraft();
+    }
+  };
+
+  const pickerAriaLabel = !currentUrl
+    ? tr("preview.picker.disabledEmpty")
+    : !isLocalUrl
+      ? tr("preview.picker.disabledExternal")
+      : pickerActive
+        ? tr("preview.picker.toggleActive")
+        : tr("preview.picker.toggle");
+
+  const pickerTooltip = !currentUrl
+    ? tr("preview.picker.disabledEmpty")
+    : !isLocalUrl
+      ? tr("preview.picker.externalHint")
+      : pickerActive
+        ? tr("preview.picker.toggleActive")
+        : tr("preview.picker.toggle");
+
+  const channelStatusText = useMemo(() => {
+    switch (channelStatus) {
+      case "disabled-external":
+        return tr("preview.picker.externalHint");
+      case "same-origin":
+        return tr(
+          pickerActive
+            ? "preview.picker.status.sameOriginPicking"
+            : "preview.picker.status.sameOrigin",
+        );
+      case "bridge-connected":
+        return tr(
+          pickerActive
+            ? "preview.picker.status.bridgePicking"
+            : "preview.picker.status.bridgeConnected",
+        );
+      case "cross-origin":
+        return tr(
+          pickerActive
+            ? "preview.picker.status.crossOriginPicking"
+            : "preview.picker.status.crossOrigin",
+        );
+      default:
+        return "";
+    }
+  }, [channelStatus, pickerActive, tr]);
+
+  const pickedStyleChips = useMemo(() => {
+    if (!pickedElement) return [];
+    const chips: Array<{ key: string; value: string }> = [];
+    for (const key of PICKED_STYLE_KEYS) {
+      const value = pickedElement.computedStyles[key]?.trim();
+      if (value) {
+        chips.push({ key, value });
+        if (chips.length >= 8) break;
+      }
+    }
+    return chips;
+  }, [pickedElement]);
 
   const errorText = useMemo(() => {
     if (!urlError) return null;
@@ -543,6 +859,21 @@ export function PreviewPanel() {
         </form>
 
         <div className="preview-action-group">
+          <Tooltip content={pickerTooltip}>
+            <span className="preview-picker-trigger-wrap">
+              <Button
+                variant="ghost"
+                className="ui-icon-button preview-tool-btn preview-picker-btn"
+                aria-label={pickerAriaLabel}
+                aria-pressed={pickerActive}
+                disabled={!canUsePicker}
+                title={pickerTooltip}
+                onClick={handleTogglePicker}
+              >
+                <MousePointerClick size={13} aria-hidden="true" />
+              </Button>
+            </span>
+          </Tooltip>
           <IconButton
             label={tr("preview.nav.copyUrl")}
             className="preview-tool-btn"
@@ -597,6 +928,66 @@ export function PreviewPanel() {
           {rulerText}
         </span>
       </div>
+
+      {currentUrl && channelStatus !== "idle" && (
+        <section
+          className="preview-picker-bar"
+          data-testid="preview-picker-bar"
+          data-channel={channelStatus}
+          data-picking={pickerActive || undefined}
+          aria-label={tr("preview.picker.statusAria")}
+        >
+          <span className="preview-picker-status">
+            {channelStatus === "disabled-external" ? (
+              <ShieldAlert
+                size={12}
+                className="preview-picker-status-icon"
+                aria-hidden="true"
+              />
+            ) : (
+              <span
+                className="preview-picker-status-dot"
+                data-channel={channelStatus}
+                aria-hidden="true"
+              />
+            )}
+            <span className="preview-picker-status-text">
+              {channelStatusText}
+            </span>
+          </span>
+
+          <div className="preview-picker-bar-actions">
+            {channelStatus === "cross-origin" && (
+              <>
+                <Button
+                  className="preview-picker-bar-btn"
+                  onClick={() => void handleCopyBridgeSnippet("script")}
+                >
+                  <Copy size={11} aria-hidden="true" />
+                  {tr("preview.picker.copyScript")}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="preview-picker-bar-btn"
+                  onClick={() => void handleCopyBridgeSnippet("vite")}
+                >
+                  <Code2 size={11} aria-hidden="true" />
+                  {tr("preview.picker.copyVitePlugin")}
+                </Button>
+              </>
+            )}
+            {pickerActive && (
+              <Button
+                variant="ghost"
+                className="preview-picker-bar-btn"
+                onClick={() => setPickerActive(false)}
+              >
+                {tr("preview.picker.cancel")}
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
 
       {currentUrl && detectedUrls.length > 0 && (
         <section
@@ -715,7 +1106,10 @@ export function PreviewPanel() {
                 data-reload-key={navState.reloadKey}
                 sandbox={PREVIEW_IFRAME_SANDBOX}
                 referrerPolicy="no-referrer"
-                onLoad={() => setLoading(false)}
+                onLoad={() => {
+                  setLoading(false);
+                  probeInspectorChannel();
+                }}
               />
             </div>
 
@@ -781,6 +1175,136 @@ export function PreviewPanel() {
           </div>
         )}
       </div>
+
+      {pickedElement && (
+        <section
+          className="preview-picked-card"
+          data-testid="preview-picked-card"
+          aria-label={tr("preview.picker.cardAria")}
+        >
+          <div className="preview-picked-header">
+            <div className="preview-picked-identity">
+              <span className="preview-picked-tag">
+                {`<${pickedElement.tagName}>`}
+              </span>
+              <code
+                className="preview-picked-selector"
+                title={pickedElement.selector}
+              >
+                {pickedElement.selector}
+              </code>
+            </div>
+            <div className="preview-picked-header-actions">
+              <span className="preview-picked-bounds">
+                {tr("preview.picker.bounds", {
+                  width: pickedElement.boundingRect.width,
+                  height: pickedElement.boundingRect.height,
+                  x: pickedElement.boundingRect.x,
+                  y: pickedElement.boundingRect.y,
+                })}
+              </span>
+              <IconButton
+                label={tr("preview.picker.repick")}
+                className="preview-picked-icon-btn"
+                disabled={!canUsePicker}
+                onClick={() => {
+                  setPickedElement(null);
+                  setPickedNote("");
+                  setPickerActive(true);
+                }}
+              >
+                <MousePointerClick size={12} aria-hidden="true" />
+              </IconButton>
+              <IconButton
+                label={tr("preview.picker.dismissCard")}
+                className="preview-picked-icon-btn"
+                onClick={() => {
+                  setPickedElement(null);
+                  setPickedNote("");
+                }}
+              >
+                <X size={12} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </div>
+
+          {(pickedElement.previewImage || pickedElement.textSummary) && (
+            <div className="preview-picked-summary-row">
+              {pickedElement.previewImage && (
+                <img
+                  className="preview-picked-thumb"
+                  src={`data:${pickedElement.previewImage.mimeType};base64,${pickedElement.previewImage.dataBase64}`}
+                  alt={tr("preview.picker.thumbnailAlt")}
+                />
+              )}
+              {pickedElement.textSummary && (
+                <p className="preview-picked-text">
+                  {pickedElement.textSummary}
+                </p>
+              )}
+            </div>
+          )}
+
+          {pickedStyleChips.length > 0 && (
+            <div className="preview-picked-styles">
+              {pickedStyleChips.map(({ key, value }) => (
+                <span key={key} className="preview-picked-style-chip">
+                  {key}: {value}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {pickedElement.outerHtml && (
+            <details className="preview-picked-html-details">
+              <summary className="preview-picked-html-summary">
+                {tr("preview.picker.htmlSummary")}
+              </summary>
+              <pre className="preview-picked-html-code">
+                <code>{pickedElement.outerHtml}</code>
+              </pre>
+            </details>
+          )}
+
+          <textarea
+            className="preview-picked-note"
+            rows={2}
+            aria-label={tr("preview.picker.noteAria")}
+            placeholder={tr("preview.picker.notePlaceholder")}
+            value={pickedNote}
+            onChange={(event) => setPickedNote(event.target.value)}
+            onKeyDown={handlePickedNoteKeyDown}
+          />
+
+          <div className="preview-picked-footer">
+            <span className="preview-picked-hint">
+              {tr("preview.picker.draftOnlyHint")}
+            </span>
+            <div className="preview-picked-footer-actions">
+              <Button
+                variant="ghost"
+                className="preview-picked-action-btn"
+                onClick={() => {
+                  setPickedElement(null);
+                  setPickedNote("");
+                }}
+              >
+                {tr("common.cancel")}
+              </Button>
+              <Button
+                variant="primary"
+                className="preview-picked-action-btn"
+                disabled={!taskId}
+                title={taskId ? undefined : tr("preview.picker.noTaskTooltip")}
+                onClick={handleAddToDraft}
+              >
+                <Plus size={12} aria-hidden="true" />
+                {tr("preview.picker.addToDraft")}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )}
     </section>
   );
 }
