@@ -9,12 +9,18 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Tabs, TooltipProvider } from "../components/ui";
+import { api } from "../lib/ipc";
 import { createSeedState } from "../lib/ipc/mock/seed";
 import { useProvidersStore } from "../stores/providers";
 import { useSettingsStore } from "../stores/settings";
 import { useTasksStore } from "../stores/tasks";
+import {
+  applySequentialEvents,
+  createTranscriptState,
+  useTranscriptStore,
+} from "../stores/transcript";
 import { type RightTab, useUiStore } from "../stores/ui";
-import { useWorkspacesStore } from "../stores/workspaces";
+import { SCRATCH_WORKSPACE_ID, useWorkspacesStore } from "../stores/workspaces";
 import { AppShell } from "./AppShell";
 import {
   computeVisibleRightTabs,
@@ -256,6 +262,9 @@ describe("RightPanelTabs interactive overflow behavior", () => {
         if (this.classList.contains("ui-icon-button")) {
           return makeRect(28, 26);
         }
+        if (this.classList.contains("conversation-scroll")) {
+          return makeRect(800, 600);
+        }
         return makeRect(0, 0);
       },
     );
@@ -453,5 +462,185 @@ describe("RightPanelTabs interactive overflow behavior", () => {
         within(rightPanel).getByRole("textbox", { name: "预览地址栏" }),
       ).toBeTruthy();
     });
+  });
+
+  test("scratch task opens right panel on linked document click without Changes tab and toggles cleanly", async () => {
+    const seed = createSeedState();
+    const scratchTask = {
+      ...seed.tasks[0],
+      id: "task-scratch-link-e2e",
+      workspaceId: SCRATCH_WORKSPACE_ID,
+      title: "Custom Git Management Tool Proposal",
+      cwd: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\scratch",
+      worktree: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+      lastEventSeq: 2,
+    };
+
+    useWorkspacesStore.setState({
+      workspaces: structuredClone(seed.workspaces),
+      activeWorkspaceId: seed.workspaces[0]?.id ?? null,
+    });
+    useTasksStore.setState({
+      tasks: [...structuredClone(seed.tasks), scratchTask],
+      ready: true,
+    });
+    await useProvidersStore.getState().load();
+
+    const prevTranscripts = useTranscriptStore.getState().tasks;
+    const origClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "clientHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        return 600;
+      },
+    });
+    const events = [
+      {
+        taskId: scratchTask.id,
+        seq: 1,
+        ts: Date.now(),
+        turnId: "turn-1",
+        event: {
+          type: "messageDelta" as const,
+          itemId: "msg-scratch-link",
+          text: "技术方案和命名建议已写好，见 [git-client-proposal.md](git-client-proposal.md)。",
+        },
+      },
+      {
+        taskId: scratchTask.id,
+        seq: 2,
+        ts: Date.now(),
+        turnId: "turn-1",
+        event: {
+          type: "messageDone" as const,
+          itemId: "msg-scratch-link",
+        },
+      },
+    ];
+    const folded = applySequentialEvents(
+      createTranscriptState(scratchTask.id),
+      events,
+    );
+    useTranscriptStore.setState((state) => ({
+      tasks: {
+        ...state.tasks,
+        [scratchTask.id]: {
+          ...folded,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+      },
+    }));
+
+    const proposalMd = "# Tine 技术方案\n\n基于 Tauri 2 + Rust。";
+    const fileReadSpy = vi
+      .spyOn(api, "fileRead")
+      .mockImplementation(async (_taskId, path) => {
+        if (path === "git-client-proposal.md") {
+          return {
+            path,
+            size: proposalMd.length,
+            binary: false,
+            text: proposalMd,
+          };
+        }
+        throw { code: "not_found", message: `File '${path}' not found` };
+      });
+    vi.spyOn(api, "taskEvents").mockResolvedValue(events);
+    vi.spyOn(api, "diffTask").mockResolvedValue([]);
+
+    useUiStore.setState({
+      view: "main",
+      selectedTaskId: scratchTask.id,
+      rightPanelOpen: false,
+      rightTab: "changes",
+      rightPanelPayload: undefined,
+    });
+
+    toolbarWidth = 520;
+    try {
+      render(
+        <TooltipProvider>
+          <AppShell ipc="mock" />
+        </TooltipProvider>,
+      );
+
+      expect(
+        screen.queryByRole("complementary", { name: "任务详情" }),
+      ).toBeNull();
+
+      // Clicking a linked markdown document inside the scratch reply opens Files in the right panel.
+      const linkBtn = await screen.findByRole("button", {
+        name: "git-client-proposal.md",
+      });
+      fireEvent.click(linkBtn);
+
+      const rightPanel = await screen.findByRole("complementary", {
+        name: "任务详情",
+      });
+      expect(
+        within(rightPanel).queryByRole("tab", { name: "变更" }),
+      ).toBeNull();
+      expect(
+        within(rightPanel).getByRole("tab", { name: "产物" }),
+      ).toBeTruthy();
+      expect(
+        within(rightPanel).getByRole("tab", { name: "文件" }),
+      ).toBeTruthy();
+      expect(
+        await within(rightPanel).findByRole("heading", {
+          name: "Tine 技术方案",
+        }),
+      ).toBeTruthy();
+      expect(fileReadSpy).toHaveBeenCalledWith(
+        scratchTask.id,
+        "git-client-proposal.md",
+      );
+
+      // Closing and reopening with rightTab reset to "changes" maps to "artifacts" on scratch tasks.
+      fireEvent.click(
+        within(rightPanel).getByRole("button", { name: "关闭右面板" }),
+      );
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("complementary", { name: "任务详情" }),
+        ).toBeNull();
+      });
+
+      act(() => {
+        useUiStore.setState({
+          rightTab: "changes",
+          rightPanelPayload: undefined,
+        });
+      });
+      fireEvent.click(screen.getByRole("button", { name: "切换右面板" }));
+
+      const reopened = await screen.findByRole("complementary", {
+        name: "任务详情",
+      });
+      expect(within(reopened).queryByRole("tab", { name: "变更" })).toBeNull();
+      expect(
+        within(reopened)
+          .getByRole("tab", { name: "产物" })
+          .getAttribute("aria-selected"),
+      ).toBe("true");
+    } finally {
+      if (origClientHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "clientHeight",
+          origClientHeight,
+        );
+      } else {
+        delete (HTMLElement.prototype as { clientHeight?: number })
+          .clientHeight;
+      }
+      useTranscriptStore.setState({ tasks: prevTranscripts });
+    }
   });
 });

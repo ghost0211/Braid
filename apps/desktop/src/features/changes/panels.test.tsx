@@ -16,8 +16,16 @@ import { useProvidersStore } from "../../stores/providers";
 import { useReviewCommentsStore } from "../../stores/review-comments";
 import { useSettingsStore } from "../../stores/settings";
 import { useTasksStore } from "../../stores/tasks";
+import {
+  applySequentialEvents,
+  createTranscriptState,
+  useTranscriptStore,
+} from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
-import { useWorkspacesStore } from "../../stores/workspaces";
+import {
+  SCRATCH_WORKSPACE_ID,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
 import { PlanPanel } from "../plan";
 import { ChangesPanel, FilesPanel, InfoPanel } from "./index";
 
@@ -1280,5 +1288,187 @@ describe("WP-20 Right Panel", () => {
         document.querySelector(".code-viewer .cm-content")?.textContent,
       ).toContain("export const b = 2;");
     });
+  });
+
+  test("FilesPanel supports scratch tasks: resolves bare links to approved transcript artifacts, populates scratch file picker, and supports remote SSH scratch browsing", async () => {
+    const prevTasks = useTasksStore.getState().tasks;
+    const prevTranscripts = useTranscriptStore.getState().tasks;
+    const scratchTaskId = "task-scratch-files-test";
+    const remoteScratchTaskId = "task-scratch-ssh-files-test";
+    const brainArtifactPath =
+      "C:/Users/demo/.gemini/antigravity-cli/brain/conv-1/git-client-proposal.md";
+    const proposalMd = "# Tine Git Client Proposal\n\n技术方案已就绪。";
+
+    const baseTask = prevTasks[0];
+    if (!baseTask) throw new Error("missing seed task");
+
+    const scratchTask: Task = {
+      ...baseTask,
+      id: scratchTaskId,
+      workspaceId: SCRATCH_WORKSPACE_ID,
+      title: "Custom Git Management Tool Proposal",
+      provider: "agy",
+      cwd: "C:\\Users\\demo\\AppData\\Roaming\\Braid\\scratch",
+      worktree: null,
+      diffStats: { files: 0, additions: 0, deletions: 0 },
+    };
+
+    const remoteScratchTask: Task = {
+      ...scratchTask,
+      id: remoteScratchTaskId,
+      title: "Remote Scratch Chat",
+      provider: "ssh:host-1:codex",
+      cwd: "/home/dev/.braid/scratch",
+    };
+
+    useTasksStore.getState().upsert(scratchTask);
+    useTasksStore.getState().upsert(remoteScratchTask);
+    const foldedScratch = applySequentialEvents(
+      createTranscriptState(scratchTaskId),
+      [
+        {
+          taskId: scratchTaskId,
+          seq: 1,
+          ts: 1,
+          turnId: "turn-1",
+          event: {
+            type: "toolCallStarted",
+            itemId: "tool-write-1",
+            kind: "edit",
+            title: "write_to_file",
+            input: { TargetFile: brainArtifactPath },
+            locations: [{ path: brainArtifactPath, line: null }],
+          },
+        },
+        {
+          taskId: scratchTaskId,
+          seq: 2,
+          ts: 2,
+          turnId: "turn-1",
+          event: {
+            type: "toolCallUpdated",
+            itemId: "tool-write-1",
+            status: "completed",
+            title: null,
+            output: null,
+            locations: null,
+          },
+        },
+        {
+          taskId: scratchTaskId,
+          seq: 3,
+          ts: 3,
+          turnId: "turn-1",
+          event: {
+            type: "messageDelta",
+            itemId: "msg-1",
+            text: "技术方案已写好，见 [git-client-proposal.md](git-client-proposal.md)。",
+          },
+        },
+        {
+          taskId: scratchTaskId,
+          seq: 4,
+          ts: 4,
+          turnId: "turn-1",
+          event: {
+            type: "messageDone",
+            itemId: "msg-1",
+          },
+        },
+      ],
+    );
+    useTranscriptStore.setState((state) => ({
+      tasks: {
+        ...state.tasks,
+        [scratchTaskId]: {
+          ...foldedScratch,
+          loading: false,
+          ready: true,
+          error: null,
+        },
+      },
+    }));
+
+    const searchSpy = vi.spyOn(api, "workspaceSearchFiles");
+    const fileReadSpy = vi
+      .spyOn(api, "fileRead")
+      .mockImplementation(async (_taskId, path) => {
+        if (path === brainArtifactPath) {
+          return {
+            path,
+            size: proposalMd.length,
+            binary: false,
+            text: proposalMd,
+          };
+        }
+        throw { code: "not_found", message: `File '${path}' not found` };
+      });
+    const sshListSpy = vi.spyOn(api, "sshListDir").mockResolvedValue([
+      {
+        name: "remote-note.md",
+        path: "/home/dev/.braid/scratch/remote-note.md",
+        isDir: false,
+      },
+    ]);
+
+    try {
+      // 1. Bare filename clicked in a scratch chat auto-resolves to the approved artifact path.
+      act(() => {
+        useUiStore.getState().selectTask(scratchTaskId);
+        useUiStore
+          .getState()
+          .openRightPanel("files", { path: "git-client-proposal.md" });
+      });
+
+      const { rerender } = renderWithUi(<FilesPanel />);
+      expect(
+        await screen.findByRole("heading", {
+          name: "Tine Git Client Proposal",
+        }),
+      ).toBeTruthy();
+      expect(fileReadSpy).toHaveBeenCalledWith(
+        scratchTaskId,
+        brainArtifactPath,
+      );
+      expect(searchSpy).not.toHaveBeenCalled();
+
+      // 2. Clicking browse opens the scratch picker populated from transcript files.
+      fireEvent.click(screen.getByRole("button", { name: "浏览" }));
+      const pickerList = await screen.findByRole("list", {
+        name: "工作区文件列表",
+      });
+      expect(
+        within(pickerList).getByRole("button", {
+          name: new RegExp(
+            brainArtifactPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+          ),
+        }),
+      ).toBeTruthy();
+
+      // 3. Remote SSH scratch task uses sshListDir on its remote scratch cwd.
+      act(() => {
+        useUiStore.getState().selectTask(remoteScratchTaskId);
+        useUiStore.getState().openRightPanel("files");
+      });
+      rerender(
+        <TooltipProvider>
+          <FilesPanel />
+        </TooltipProvider>,
+      );
+
+      const remoteList = await screen.findByRole("list", {
+        name: "远端工作区文件列表",
+      });
+      expect(
+        within(remoteList).getByRole("button", { name: "remote-note.md" }),
+      ).toBeTruthy();
+      expect(sshListSpy).toHaveBeenCalledWith(
+        "host-1",
+        "/home/dev/.braid/scratch",
+      );
+    } finally {
+      useTasksStore.setState({ tasks: prevTasks });
+      useTranscriptStore.setState({ tasks: prevTranscripts });
+    }
   });
 });

@@ -15,6 +15,15 @@ export const RIGHT_PANEL_TABS = [
   "info",
 ] as const satisfies readonly RightTab[];
 
+export const SCRATCH_RIGHT_PANEL_TABS = [
+  "artifacts",
+  "plan",
+  "files",
+  "preview",
+  "terminal",
+  "info",
+] as const satisfies readonly RightTab[];
+
 const RIGHT_TAB_LABEL_KEYS: Record<RightTab, MessageKey> = {
   changes: "rightPanel.tab.changes",
   artifacts: "rightPanel.tab.artifacts",

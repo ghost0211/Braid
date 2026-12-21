@@ -850,32 +850,19 @@ const AgentRow = memo(function AgentRow({
   item,
   showActions,
   taskId,
-  workspaceId,
   cwd,
   openFiles,
+  openExternal,
 }: {
   item: TranscriptAgentItem;
   showActions: boolean;
   taskId: string;
-  workspaceId: string;
   cwd: string;
   openFiles: (path: string) => void;
+  openExternal: (path: string) => void;
 }) {
   const { locale, t: tr } = useI18n();
   const [forking, setForking] = useState(false);
-  const openExternal = useCallback(() => {
-    if (isScratchWorkspace(workspaceId)) return;
-    void api
-      .workspaceOpenExternal(workspaceId, "editor")
-      .catch((error: unknown) =>
-        toast(
-          tr("conversation.header.openEditorFailed", {
-            error: errorText(error),
-          }),
-          "error",
-        ),
-      );
-  }, [workspaceId, tr]);
 
   async function fork() {
     if (forking) return;
@@ -1878,9 +1865,9 @@ const SingleItemRow = memo(
             item={item}
             showActions={showAgentActions}
             taskId={task.id}
-            workspaceId={task.workspaceId}
             cwd={task.cwd}
             openFiles={openFiles}
+            openExternal={openExternal}
           />
         );
       case "reasoning":
@@ -2426,23 +2413,27 @@ export function ConversationView({
 
   const openFiles = useCallback(
     (path: string) => {
-      if (isScratch) return;
       useUiStore.getState().openRightPanel("files", {
         path: task?.cwd ? relativeWorkspacePath(task.cwd, path) : path,
       });
     },
-    [isScratch, task?.cwd],
+    [task?.cwd],
   );
   const openChanges = useCallback(
     (path: string) => {
-      if (isScratch) return;
+      if (isScratch) {
+        useUiStore.getState().openRightPanel("files", {
+          path: task?.cwd ? relativeWorkspacePath(task.cwd, path) : path,
+        });
+        return;
+      }
       useUiStore.getState().openRightPanel("changes", { path });
     },
-    [isScratch],
+    [isScratch, task?.cwd],
   );
   const openExternal = useCallback(
     (path: string) => {
-      if (!task?.id || isScratch) return;
+      if (!task?.id) return;
       void api
         .taskOpenFile(task.id, relativeWorkspacePath(task.cwd, path), "editor")
         .catch((error: unknown) =>
@@ -2454,7 +2445,7 @@ export function ConversationView({
           ),
         );
     },
-    [isScratch, task?.id, task?.cwd, tr],
+    [task?.id, task?.cwd, tr],
   );
 
   const hasItems = (items?.length ?? 0) > 0;

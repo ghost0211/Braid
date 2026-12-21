@@ -559,7 +559,9 @@ impl WorkspaceService {
         path: Option<&str>,
         target: FileOpenTarget,
     ) -> Result<Option<PathBuf>> {
-        if self.get(&task.workspace_id).await?.ssh_host_id.is_some() {
+        if self.get(&task.workspace_id).await?.ssh_host_id.is_some()
+            || crate::ssh::provider_host(&task.provider).is_some()
+        {
             return Err(BraidError::new(
                 BraidError::NOT_IMPLEMENTED,
                 "请在 SSH 主机上打开远端文件",

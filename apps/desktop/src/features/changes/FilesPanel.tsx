@@ -30,14 +30,22 @@ import {
   normalizeReviewPath,
   type ReviewComment,
 } from "../../stores/review-comments";
-import { useTranscriptStore } from "../../stores/transcript";
-import { useSelectedTask, useUiStore } from "../../stores/ui";
-import { useWorkspacesStore } from "../../stores/workspaces";
 import {
+  type TranscriptItem,
+  useTranscriptStore,
+} from "../../stores/transcript";
+import { useSelectedTask, useUiStore } from "../../stores/ui";
+import {
+  isScratchWorkspace,
+  useWorkspacesStore,
+} from "../../stores/workspaces";
+import {
+  extractPathsFromMarkdown,
   normalizeArtifactPath,
   resolveRelativeArtifactPath,
 } from "../artifacts/artifacts";
 import { relativeWorkspacePath } from "../conversation/rows";
+import { parseRemoteProviderId } from "../settings/provider-meta";
 import {
   FileCommentsList,
   InlineCommentBar,
@@ -72,14 +80,44 @@ function pathLeaf(filePath: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
 
-function collectTranscriptMatchingPaths(
-  taskId: string,
-  taskCwd: string,
-  bareFilename: string,
-): string[] {
-  const items = useTranscriptStore.getState().tasks[taskId]?.items;
-  if (!items || items.length === 0) return [];
-  const target = bareFilename.toLowerCase();
+const TOOL_INPUT_PATH_KEYS = [
+  "path",
+  "Path",
+  "filePath",
+  "file_path",
+  "targetFile",
+  "TargetFile",
+  "absolutePath",
+  "AbsolutePath",
+  "file",
+  "filename",
+] as const;
+
+function extractToolInputPaths(input: unknown): string[] {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+  const record = input as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of TOOL_INPUT_PATH_KEYS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      out.push(value.trim());
+    }
+  }
+  return out;
+}
+
+function isRelativeWorkspaceSubpath(path: string): boolean {
+  return (
+    Boolean(path) &&
+    path !== "." &&
+    path !== ".." &&
+    !path.startsWith("../") &&
+    !path.startsWith("/") &&
+    !/^[A-Za-z]:\//.test(path)
+  );
+}
+
+function collectTranscriptRawPaths(items: readonly TranscriptItem[]): string[] {
   const rawCandidates: string[] = [];
 
   for (const item of items) {
@@ -89,7 +127,11 @@ function collectTranscriptMatchingPaths(
       for (const loc of item.locations) {
         rawCandidates.push(loc.path);
       }
+      rawCandidates.push(...extractToolInputPaths(item.input));
     } else if (item.kind === "agent") {
+      for (const candidate of extractPathsFromMarkdown(item.text)) {
+        rawCandidates.push(candidate);
+      }
       for (const match of item.text.matchAll(/`([^`\r\n]+)`/g)) {
         const candidate = match[1].trim();
         if (/[\\/]/.test(candidate)) rawCandidates.push(candidate);
@@ -97,26 +139,85 @@ function collectTranscriptMatchingPaths(
     }
   }
 
+  return rawCandidates;
+}
+
+function resolveTranscriptCandidate(
+  taskCwd: string,
+  raw: string,
+  requireSubdir: boolean,
+): string | null {
+  const rel = relativeWorkspacePath(taskCwd, raw);
+  if (
+    isRelativeWorkspaceSubpath(rel) &&
+    (!requireSubdir || rel.includes("/"))
+  ) {
+    return rel;
+  }
+  const approvedArtifact = normalizeArtifactPath(raw, taskCwd);
+  if (approvedArtifact && (!requireSubdir || approvedArtifact.includes("/"))) {
+    return approvedArtifact;
+  }
+  return null;
+}
+
+function collectTranscriptMatchingPaths(
+  taskId: string,
+  taskCwd: string,
+  bareFilename: string,
+): string[] {
+  const items = useTranscriptStore.getState().tasks[taskId]?.items;
+  if (!items || items.length === 0) return [];
+  const target = bareFilename.toLowerCase();
+  const rawCandidates = collectTranscriptRawPaths(items);
+
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of rawCandidates) {
-    const rel = relativeWorkspacePath(taskCwd, raw);
-    if (
-      !rel ||
-      rel.startsWith("../") ||
-      rel.startsWith("/") ||
-      /^[A-Za-z]:\//.test(rel) ||
-      !rel.includes("/")
-    ) {
-      continue;
-    }
-    if (pathLeaf(rel).toLowerCase() !== target) continue;
-    const key = rel.toLowerCase();
+    const candidate = resolveTranscriptCandidate(taskCwd, raw, true);
+    if (!candidate) continue;
+    if (pathLeaf(candidate).toLowerCase() !== target) continue;
+    const key = candidate.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
-      out.push(rel);
+      out.push(candidate);
     }
   }
+  return out;
+}
+
+function collectScratchTranscriptFiles(
+  items: readonly TranscriptItem[] | undefined,
+  taskCwd: string,
+): string[] {
+  if (!items || items.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (candidate: string | null) => {
+    if (!candidate) return;
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(candidate);
+  };
+
+  for (const item of items) {
+    if (item.kind === "file") {
+      push(resolveTranscriptCandidate(taskCwd, item.path, false));
+    } else if (item.kind === "tool") {
+      for (const loc of item.locations) {
+        push(resolveTranscriptCandidate(taskCwd, loc.path, false));
+      }
+      for (const raw of extractToolInputPaths(item.input)) {
+        push(resolveTranscriptCandidate(taskCwd, raw, false));
+      }
+    } else if (item.kind === "agent") {
+      for (const raw of extractPathsFromMarkdown(item.text)) {
+        push(normalizeArtifactPath(raw, taskCwd));
+      }
+    }
+  }
+
   return out;
 }
 
@@ -138,15 +239,29 @@ function TaskFilesPanel({ task }: { task: Task }) {
   const rightTab = useUiStore((s) => s.rightTab);
   const payload = useUiStore((s) => s.rightPanelPayload);
 
-  const sshHostId = useWorkspacesStore(
+  const workspaceSshHostId = useWorkspacesStore(
     (state) =>
       state.workspaces.find(({ id }) => id === task.workspaceId)?.sshHostId,
+  );
+  const sshHostId =
+    workspaceSshHostId ?? parseRemoteProviderId(task.provider)?.hostId;
+  const isScratch = isScratchWorkspace(task.workspaceId);
+  const transcriptItems = useTranscriptStore(
+    (state) => state.tasks[task.id]?.items,
   );
   const [directory, setDirectory] = useState(task.cwd);
   const [remoteEntries, setRemoteEntries] = useState<RemoteDirEntry[]>([]);
   const [browseError, setBrowseError] = useState("");
   const [activePath, setActivePath] = useState<string | null>(null);
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
+  const scratchFiles = useMemo(
+    () =>
+      isScratch && !sshHostId
+        ? collectScratchTranscriptFiles(transcriptItems, task.cwd)
+        : [],
+    [isScratch, sshHostId, transcriptItems, task.cwd],
+  );
+  const pickerFiles = isScratch && !sshHostId ? scratchFiles : workspaceFiles;
   const [showPicker, setShowPicker] = useState(false);
   const [result, setResult] = useState<FileReadResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -166,10 +281,10 @@ function TaskFilesPanel({ task }: { task: Task }) {
       setActivePath(payload.path);
       setShowPicker(false);
     }
-  }, [rightTab, payload?.path]);
+  }, [rightTab, payload]);
 
   useEffect(() => {
-    if (sshHostId) return;
+    if (sshHostId || isScratch) return;
     let cancelled = false;
     void api
       .workspaceSearchFiles(task.workspaceId, "", 50)
@@ -182,7 +297,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [sshHostId, task.workspaceId]);
+  }, [sshHostId, isScratch, task.workspaceId]);
 
   useEffect(() => {
     if (!sshHostId) return;
@@ -246,20 +361,23 @@ function TaskFilesPanel({ task }: { task: Task }) {
             bare,
           );
           let searchMatches: string[] = [];
-          try {
-            const searched = await api.workspaceSearchFiles(
-              task.workspaceId,
-              bare,
-              25,
-            );
-            searchMatches = searched
-              .map((p) => p.replace(/\\/g, "/"))
-              .filter(
-                (p) =>
-                  p.includes("/") && pathLeaf(p).toLowerCase() === targetLower,
+          if (!isScratch && !sshHostId) {
+            try {
+              const searched = await api.workspaceSearchFiles(
+                task.workspaceId,
+                bare,
+                25,
               );
-          } catch {
-            searchMatches = [];
+              searchMatches = searched
+                .map((p) => p.replace(/\\/g, "/"))
+                .filter(
+                  (p) =>
+                    p.includes("/") &&
+                    pathLeaf(p).toLowerCase() === targetLower,
+                );
+            } catch {
+              searchMatches = [];
+            }
           }
           if (cancelled) return;
 
@@ -292,7 +410,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
     return () => {
       cancelled = true;
     };
-  }, [task.id, task.cwd, task.workspaceId, activePath]);
+  }, [task.id, task.cwd, task.workspaceId, activePath, isScratch, sshHostId]);
 
   const segments = useMemo(() => {
     if (!activePath) return [];
@@ -415,7 +533,7 @@ function TaskFilesPanel({ task }: { task: Task }) {
             </button>
           </fieldset>
         )}
-        {(sshHostId || workspaceFiles.length > 0) && (
+        {(sshHostId || pickerFiles.length > 0) && (
           <IconButton
             label={showPicker ? t("files.backToPreview") : t("files.browse")}
             onClick={() => setShowPicker((prev) => !prev)}
@@ -494,12 +612,12 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 </li>
               ))}
             </ul>
-          ) : workspaceFiles.length > 0 ? (
+          ) : pickerFiles.length > 0 ? (
             <ul
               className="files-picker-list"
               aria-label={t("files.localListAria")}
             >
-              {workspaceFiles.map((filePath) => {
+              {pickerFiles.map((filePath) => {
                 const count =
                   commentCounts.get(normalizeReviewPath(filePath)) ?? 0;
                 return (

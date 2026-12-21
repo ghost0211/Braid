@@ -721,25 +721,23 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
           </DropdownMenu.Content>
         </DropdownMenu.Root>
 
-        {!isScratch && (
-          <IconButton
-            label={
-              hasChanges
-                ? tr("conversation.header.toggleRightPanelWithChanges", {
-                    count: task.diffStats.files,
-                  })
-                : tr("conversation.header.toggleRightPanel")
-            }
-            className="conversation-head-icon"
-            data-active={rightPanelOpen || undefined}
-            onClick={toggleRightPanel}
-          >
-            <PanelRight size={16} aria-hidden="true" />
-            {hasChanges && (
-              <span className="conversation-head-dot" aria-hidden="true" />
-            )}
-          </IconButton>
-        )}
+        <IconButton
+          label={
+            !isScratch && hasChanges
+              ? tr("conversation.header.toggleRightPanelWithChanges", {
+                  count: task.diffStats.files,
+                })
+              : tr("conversation.header.toggleRightPanel")
+          }
+          className="conversation-head-icon"
+          data-active={rightPanelOpen || undefined}
+          onClick={toggleRightPanel}
+        >
+          <PanelRight size={16} aria-hidden="true" />
+          {!isScratch && hasChanges && (
+            <span className="conversation-head-dot" aria-hidden="true" />
+          )}
+        </IconButton>
 
         {!isScratch && (
           <IconButton

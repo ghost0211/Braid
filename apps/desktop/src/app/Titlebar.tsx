@@ -443,7 +443,7 @@ export function Titlebar() {
   const isScratch = selectedTask
     ? isScratchWorkspace(selectedTask.workspaceId)
     : false;
-  const canToggleRightPanel = Boolean(selectedTask) && !isScratch;
+  const canToggleRightPanel = Boolean(selectedTask);
   const hasTaskDiff = Boolean(
     selectedTask &&
       (selectedTask.diffStats.files > 0 ||

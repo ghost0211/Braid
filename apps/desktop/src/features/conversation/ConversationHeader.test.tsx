@@ -188,7 +188,7 @@ describe("ConversationHeader minimalist WP-36 layout", () => {
     });
   });
 
-  test("omits worktree link for normal project tasks and hides right panel / review icons for scratch tasks", () => {
+  test("omits worktree link for normal project tasks and keeps right panel toggle while hiding Git review icons for scratch tasks", () => {
     const normalTask = makeTask({
       id: "task-header-plain",
       cwd: "D:\\proj\\Braid",
@@ -228,7 +228,7 @@ describe("ConversationHeader minimalist WP-36 layout", () => {
     );
 
     expect(screen.getByRole("button", { name: "更多任务操作" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /切换右面板/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /切换右面板/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /全屏审阅/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Worktree 分支/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /当前分支/ })).toBeNull();

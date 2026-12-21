@@ -67,7 +67,11 @@ import { isScratchWorkspace } from "../stores/workspaces";
 import { newTask, reportError } from "./actions";
 import { isNarrowViewport, RIGHT_DRAWER_BREAKPOINT } from "./breakpoints";
 import { registerCommand } from "./commands";
-import { RIGHT_PANEL_TABS, RightPanelTabs } from "./RightPanelTabs";
+import {
+  RIGHT_PANEL_TABS,
+  RightPanelTabs,
+  SCRATCH_RIGHT_PANEL_TABS,
+} from "./RightPanelTabs";
 import { Titlebar } from "./Titlebar";
 import "./app-shell-polish.css";
 
@@ -300,10 +304,8 @@ function AppIconRail({
         const current = ui.selectedTaskId
           ? tasks.find((item) => item.id === ui.selectedTaskId)
           : undefined;
-        if (!current || isScratchWorkspace(current.workspaceId)) {
-          const fallbackTask = tasks.find(
-            (item) => !item.archived && !isScratchWorkspace(item.workspaceId),
-          );
+        if (!current) {
+          const fallbackTask = tasks.find((item) => !item.archived);
           if (fallbackTask) {
             ui.selectTask(fallbackTask.id);
           } else {
@@ -614,9 +616,12 @@ function Conversation() {
   );
 }
 
-function RightPanel() {
+function RightPanel({ isScratch }: { isScratch: boolean }) {
   const t = useT();
   const { rightTab, openRightPanel, toggleRightPanel } = useUiStore();
+  const tabs = isScratch ? SCRATCH_RIGHT_PANEL_TABS : RIGHT_PANEL_TABS;
+  const activeTab: RightTab =
+    isScratch && rightTab === "changes" ? "artifacts" : rightTab;
   return (
     <aside
       id="braid-right-panel"
@@ -624,17 +629,17 @@ function RightPanel() {
       aria-label={t("shell.rightPanel")}
     >
       <Tabs.Root
-        value={rightTab}
+        value={activeTab}
         onValueChange={(tab) => openRightPanel(tab as RightTab)}
         className="right-tabs"
       >
         <RightPanelTabs
-          tabs={RIGHT_PANEL_TABS}
-          activeTab={rightTab}
+          tabs={tabs}
+          activeTab={activeTab}
           onSelectTab={(tab) => openRightPanel(tab)}
           onClosePanel={toggleRightPanel}
         />
-        {RIGHT_PANEL_TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Content = rightContent[tab];
           return (
             <Tabs.Content className="right-tab-content" key={tab} value={tab}>
@@ -725,8 +730,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   const isCompare = view === "compare";
   const task = useSelectedTask();
   const isScratch = task ? isScratchWorkspace(task.workspaceId) : false;
-  const showRight =
-    view === "main" && Boolean(task) && !isScratch && rightPanelOpen;
+  const showRight = view === "main" && Boolean(task) && rightPanelOpen;
   const wideAutoCollapsed =
     isSidebarAutoCollapsedForView(view, width) && !wideViewSidebarExpanded;
   const showDesktopSidebar = isDesktopSidebarVisible(
@@ -888,7 +892,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
                   max={maxPanel}
                   onResize={handlePanelResize}
                 />
-                <RightPanel />
+                <RightPanel isScratch={isScratch} />
               </div>
             </>
           )}
