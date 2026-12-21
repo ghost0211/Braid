@@ -55,6 +55,10 @@ import {
   promptError,
 } from "../composer/prompt";
 import {
+  mergeUploadedFileCache,
+  prepareDraftForSshHost,
+} from "../composer/ssh-attachments";
+import {
   parseRemoteProviderId,
   useProviderConfigsStore,
 } from "../settings/provider-meta";
@@ -392,12 +396,19 @@ export function CompareLauncher() {
 
   async function handleSubmit(nextDraft: PromptDraft) {
     if (creatingRef.current || slots.length < 2) return;
-    const initialPrompt = buildPrompt(nextDraft);
-    if (initialPrompt.length === 0) return;
+    if (buildPrompt(nextDraft).length === 0) return;
     creatingRef.current = true;
     setPending(true);
     setError("");
+    let prepared = nextDraft;
     try {
+      prepared = await prepareDraftForSshHost(nextDraft, sshHostId, {
+        onProgress: (updated) => {
+          prepared = updated;
+        },
+      });
+      const initialPrompt = buildPrompt(prepared);
+      if (initialPrompt.length === 0) return;
       const comparison = await createComparison({
         workspaceId: workspace?.id ?? "",
         approvalPolicy: approval,
@@ -413,6 +424,13 @@ export function CompareLauncher() {
       useDraftsStore.getState().clear(draftId, nextDraft);
       selectComparison(comparison.id);
     } catch (failure) {
+      if (prepared !== nextDraft) {
+        useDraftsStore
+          .getState()
+          .update(draftId, (current) =>
+            mergeUploadedFileCache(current, prepared),
+          );
+      }
       setError(
         t("compare.launcher.createError", { error: promptError(failure) }),
       );

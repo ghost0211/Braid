@@ -147,7 +147,27 @@ function sanitizeDraft(draft: unknown): PromptDraft | null {
         !file.path
       )
         return null;
-      files.push({ id: file.id, name: file.name, path: file.path });
+      const sanitizedFile: NonNullable<PromptDraft["files"]>[number] = {
+        id: file.id,
+        name: file.name,
+        path: file.path,
+      };
+      if (file.source === "local" || file.source === "workspace") {
+        sanitizedFile.source = file.source;
+      }
+      if (typeof file.localPath === "string" && file.localPath) {
+        sanitizedFile.localPath = file.localPath;
+      }
+      if (typeof file.uploadedHostId === "string" && file.uploadedHostId) {
+        sanitizedFile.uploadedHostId = file.uploadedHostId;
+      }
+      if (
+        typeof file.uploadedRemotePath === "string" &&
+        file.uploadedRemotePath
+      ) {
+        sanitizedFile.uploadedRemotePath = file.uploadedRemotePath;
+      }
+      files.push(sanitizedFile);
     }
   }
 

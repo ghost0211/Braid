@@ -538,6 +538,9 @@ async function imageForClipboard(image: UserImage): Promise<Blob> {
   }
 }
 
+const REMOTE_UPLOADED_ATTACHMENT_RE =
+  /^\/(?:[^/\0]+\/)*\.braid\/attachments\/[0-9A-HJKMNP-TV-Z]{26}\/[^/\0]+$/;
+
 function UserAttachment({
   path,
   cwd,
@@ -550,11 +553,22 @@ function UserAttachment({
   const tr = useT();
   const normalized = attachmentPath(path, cwd);
   const workspacePath = cwd ? relativePath(normalized) : undefined;
+  const remoteUploadedPath = REMOTE_UPLOADED_ATTACHMENT_RE.test(
+    path.trim().replace(/\\/g, "/"),
+  )
+    ? path.trim().replace(/\\/g, "/")
+    : undefined;
   async function open(event: MouseEvent<HTMLButtonElement>) {
     if (workspacePath) {
       if (event.ctrlKey || event.metaKey) openExternal(workspacePath);
       else
         useUiStore.getState().openRightPanel("files", { path: workspacePath });
+      return;
+    }
+    if (remoteUploadedPath) {
+      useUiStore
+        .getState()
+        .openRightPanel("files", { path: remoteUploadedPath });
       return;
     }
     try {
