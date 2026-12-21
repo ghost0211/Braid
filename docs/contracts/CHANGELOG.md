@@ -539,3 +539,20 @@
   - `skin_read_asset(skinId: string, relativePath: string) -> SkinAssetData`（TS：`skinReadAsset`）
   - `skin_open_dir() -> ()`（TS：`skinOpenDir`）
 - **影响的工作包**：WP-121（及下游 WP-122 皮肤工坊与商店）、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `skins.rs` 与 `core.rs` 代理）、Tauri 桌面宿主（`commands/skins.rs`、`state.rs`）与前端 `lib/ipc`、`stores/skins.ts`、`features/skins/**`、`styles/tokens.css`、`app/{AppShell.tsx, Titlebar.tsx}`、`features/settings/AppearanceSection.tsx`、`features/terminal/xterm.ts`、`components/markdown/{Markdown.tsx, highlight.ts}`、`components/ui/status.tsx` 及 `i18n`。均为向后兼容追加。
+
+## v1.45 · 2026-12-21 · WP-122 可视化皮肤工坊与在线社区皮肤商店（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/skin_store.rs`（不触碰 `ipc.rs` 与 `events.rs`），为静态社区皮肤商店源管理、按需目录拉取与 SHA-256 强制校验安装提供 DTO 与 4 个桌面 IPC 命令；零 SQLite 表结构迁移（源配置持久化于独立 KV key `"skin_registry_sources"` 并同步 `SkinSettings.registryUrls`），零新增外部依赖，严禁后台静默轮询。
+
+- **动机**：在 WP-121 皮肤包引擎之上补齐「可视化皮肤工坊（Theme Studio）」与「在线社区皮肤商店」；商店支持官方静态 GitHub `registry.json` 与自定义 `https://` 静态源管理，仅在用户切入「发现皮肤」或手动点击「刷新」时请求；下载链接与重定向强制限制 `https://`、索引 `<= 2 MiB`、皮肤包流式下载 `<= 25 MiB`、强制校验 64 位 SHA-256 摘要并在不匹配时立即拒绝且清理临时文件，通过后无缝复用 `BraidCore::skin_install_archive_bytes` 完成验包、SVG 清洗与 CSS 校验安全落盘。
+- **新增 DTO（`crates/braid-protocol/src/skin_store.rs` → `@braid/protocol-ts`）**：
+  - `SkinRegistrySource { id, name, url, enabled, builtin }`
+  - `RemoteSkinEntry { id, name, author?, version, description?, tags, previewSwatches, previewImageUrl?, downloadUrl, sha256, sizeBytes?, minAppVersion?, registryId, installedVersion?, updateAvailable }`
+  - `SkinRegistrySourceError { sourceId, sourceName, url, message }`
+  - `SkinRegistryCatalog { fetchedAt, sources, entries, errors }`
+- **新增 IPC Commands**：
+  - `skin_registry_list_sources() -> SkinRegistrySource[]`（TS：`skinRegistryListSources`）
+  - `skin_registry_save_sources(sources: SkinRegistrySource[]) -> SkinRegistrySource[]`（TS：`skinRegistrySaveSources`）
+  - `skin_registry_fetch(sourceId?: string | null) -> SkinRegistryCatalog`（TS：`skinRegistryFetch`）
+  - `skin_registry_install(registryId: string, skinId: string) -> SkinSummary`（TS：`skinRegistryInstall`）
+- **影响的工作包**：WP-122、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `skin_store.rs` 与 `core.rs` 代理）、Tauri 桌面宿主（`commands/skin_store.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/skins/**` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

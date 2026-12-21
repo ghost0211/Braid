@@ -291,6 +291,13 @@ export const tauriApi: BraidApi = {
   skinReadAsset: (skinId, relativePath) =>
     invoke("skin_read_asset", { skinId, relativePath }),
   skinOpenDir: () => invoke("skin_open_dir"),
+  skinRegistryListSources: () => invoke("skin_registry_list_sources"),
+  skinRegistrySaveSources: (sources) =>
+    invoke("skin_registry_save_sources", { sources }),
+  skinRegistryFetch: (sourceId) =>
+    invoke("skin_registry_fetch", { sourceId: sourceId ?? null }),
+  skinRegistryInstall: (registryId, skinId) =>
+    invoke("skin_registry_install", { registryId, skinId }),
 };
 
 interface TauriDebugWindow extends Window {

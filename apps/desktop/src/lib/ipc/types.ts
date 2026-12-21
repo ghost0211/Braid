@@ -54,6 +54,8 @@ import type {
   Settings,
   SkinAssetData,
   SkinDetail,
+  SkinRegistryCatalog,
+  SkinRegistrySource,
   SkinSettings,
   SkinSummary,
   SlashCommand,
@@ -384,4 +386,10 @@ export interface BraidApi {
   skinDelete(skinId: string): Promise<void>;
   skinReadAsset(skinId: string, relativePath: string): Promise<SkinAssetData>;
   skinOpenDir(): Promise<void>;
+  skinRegistryListSources(): Promise<SkinRegistrySource[]>;
+  skinRegistrySaveSources(
+    sources: SkinRegistrySource[],
+  ): Promise<SkinRegistrySource[]>;
+  skinRegistryFetch(sourceId?: string | null): Promise<SkinRegistryCatalog>;
+  skinRegistryInstall(registryId: string, skinId: string): Promise<SkinSummary>;
 }
