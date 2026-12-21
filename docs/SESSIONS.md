@@ -44,6 +44,7 @@
 | v0.6.0-W3 | 4（并行） | WP-113、WP-114、WP-115、WP-116 | 已全部合入本地 `main` 并通过全量 `pnpm check`（70 文件 585 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.38` / `v1.39` / `v1.40`） |
 | v0.6.0-W4 | 4（并行） | WP-117、WP-118、WP-119、WP-120 | 已全部合入本地 `main` 并通过全量 `pnpm check`（73 文件 616 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.41` / `v1.42` / `v1.43`） |
 | v0.6.0-Skins | 2（串行） | WP-121 → WP-122 | 全部合入本地 `main` 并通过全量 `pnpm check`（75 文件 627 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.44` / `v1.45`） |
+| v0.6.2-Polish | 4（并行） | WP-123、WP-124、WP-125、WP-126 | 四路零业务源码冲突并行：`v0.6.1` 后实机高频痛点修复（SSH 文档自动上传契约 `v1.46`、额度空档核验忽略、长会话发送卡顿根治、六大工作区视觉风格统一与看板表格排版修复） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -160,6 +161,10 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-120 | `/home/chentao/projects/Braid-wp120` | `wp/120-quality-telemetry` |
 | WP-121 | `/home/chentao/projects/Braid-wp121` | `wp/121-skin-engine` |
 | WP-122 | `/home/chentao/projects/Braid-wp122` | `wp/122-skin-studio-store` |
+| WP-123 | `/home/chentao/projects/Braid-wp123` | `wp/123-ssh-doc-upload` |
+| WP-124 | `/home/chentao/projects/Braid-wp124` | `wp/124-usage-gap-filter` |
+| WP-125 | `/home/chentao/projects/Braid-wp125` | `wp/125-long-session-perf` |
+| WP-126 | `/home/chentao/projects/Braid-wp126` | `wp/126-unified-workspace-chrome` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2814,4 +2819,96 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.45；CSS 严守 styles/tokens.css 变量，双语与无障碍门禁全绿。
 - 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
 - 完成后补全 Rust 本地 TcpListener 离线集成测试（零外网依赖）与前端 skin-studio-store.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-122.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+---
+
+## 37. `v0.6.2-Polish` 体验精修与性能根治提示词（4 路独立 worktree 并行，零业务文件冲突）
+
+四个会话互不依赖，可直接分别在对应 worktree 中打开新会话粘贴发送：
+
+### WP-123 SSH 远程会话本地文档自动上传与受控预览（工作区 `/home/chentao/projects/Braid-wp123`）
+
+```text
+你负责 Braid 项目的工作包 WP-123（SSH 远程会话本地文档自动上传与受控预览：1. 契约兼容追加 v1.46 新增 IPC 命令 ssh_upload_attachment(sshHostId, localPath) -> string，在 braid-git/ssh.rs 通过现有 SSH stdin 流式上传本机非图片文档至远端隔离目录 $HOME/.braid/attachments/<ulid>/<safe_filename> 并支持在 diff.rs / ssh.rs 对该目录做受控只读 file_read 预览；2. 前端 PromptEditor 标注本机选取/拖入文档 source="local" 与 @ 工作区补全 source="workspace"，在 queue.ts 与 NewTaskView.tsx 发送前自动识别 SSH 项目及 SSH 无项目自由会话、上传本机文档并改写 FileRef.path 为远端规范路径且缓存防重试重复上传）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp123），分支 wp/123-ssh-doc-upload，已基于最新 main（v1.45）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/tasks/WP-123-ssh-doc-upload.md。
+2. 查看关键源码：
+   - Rust：crates/braid-git/src/ssh.rs、crates/braid-core/src/{core.rs, diff.rs}、apps/desktop/src-tauri/src/commands/{ssh.rs, mod.rs}
+   - 前端：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/composer/{prompt.ts, attachments.ts, PromptEditor.tsx, NewTaskView.tsx}、apps/desktop/src/stores/queue.ts
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 Composer.tsx、ConversationView.tsx、CompareLauncher.tsx、braid-protocol/**、braid-store/**、session.rs、question.rs、features/{usage,board,compare,workflows,schedules}/**、docs/STATUS.md 及依赖文件。
+- 安全与跨平台红线：严禁上传本机符号链接/目录/超过 20 MiB 文件；严禁污染远端 Git 工作区或触碰 .ssh/.git/凭据文件；支持二进制与文本文件及中文/空格/Windows 路径；全部 Rust 单测必须在 Ubuntu 与 Windows 双端 CI 通过。
+- 契约变更在 docs/contracts/CHANGELOG.md 末尾记录 v1.46；双语 i18n 仅追加 composer.sshUpload.* 分区。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 离线假 SSH 测试与前端 ssh-attachments.test.ts，运行完整 pnpm check 全绿，编写 docs/handoff/WP-123.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-124 额度周期空档真实用量核验与可忽略管理（工作区 `/home/chentao/projects/Braid-wp124`）
+
+```text
+你负责 Braid 项目的工作包 WP-124（纯前端：修复用量统计页周期空档误报——对 detectCycleGaps 产出的候选空档通过既有纯本地 estimateCycleTokens 与 observedCycleQuota 进行并发证据核验，自动过滤 totalTokens === 0 && turnCount === 0 && observedQuota === null 的纯空闲停用时段，在有效空档条上展示本地核验证据摘要，并新增持久化「忽略」与「恢复已忽略空档」功能）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp124），分支 wp/124-usage-gap-filter，已基于最新 main，零契约变更、零 Rust 改动、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-124-usage-gap-filter.md。
+2. 查看关键源码：
+   - apps/desktop/src/features/usage/{quota-cycle-rollover.ts, quota-cycle-rollover.test.ts, QuotaCycleSections.tsx}
+   - apps/desktop/src/stores/usage-analytics.ts（只读了解 estimateCycleTokens / observedCycleQuota 接口）
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：只修改/新增 apps/desktop/src/features/usage/{quota-cycle-rollover.ts, quota-cycle-rollover.test.ts, QuotaCycleSections.tsx, quota-cycle-gaps.css, QuotaCycleSections.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 usage.cycle.gap.* 分区）与 docs/handoff/WP-124.md。
+- 严禁触碰 UsageDashboardView.tsx、usage-dashboard.css（由 WP-126 独占）、任何 Rust/协议/IPC/store 文件及 docs/STATUS.md。
+- 零轮询与防闪烁红线：仅调用本地只读接口，绝不发起任何 CLI/网络额度拉取；核验完成前不得先闪出未核验假空档；样式 100% 仅用 styles/tokens.css 变量，双语与无障碍门禁全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 quota-cycle-rollover.test.ts 与 QuotaCycleSections.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-124.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-125 长会话发送卡顿根治与流式主线程减负（工作区 `/home/chentao/projects/Braid-wp125`）
+
+```text
+你负责 Braid 项目的工作包 WP-125（长会话 120+ 轮发送卡顿根治与流式主线程减负：1. 后端在 braid-store/events.rs 新增按 type 精准查询 trailing_question_events_after_last_turn 彻底替换 find_persisted_pending_prompt_questions 扫描 2000 行全量 JSON/Base64 截图反序列化，并新增 prepare_turn 将 turns.insert + events.append(TurnStarted) + tasks.update_runtime(Starting) 合并为单次原子 SQLite 事务、去掉 prompt_locked 到 persist_prepared_prompt 的重复 event_bus.flush()；2. 前端将 transcript.ts 归约器改为写时拷贝，为 artifacts.ts 的 extractPathsFromMarkdown / collectArtifacts 与 turn-timeline.ts 的 plainPreview 增加按消息缓存，收窄 ConversationHeader 与 Composer 对 transcript 的宽订阅消除流式无效重渲染）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp125），分支 wp/125-long-session-perf，已基于最新 main，零契约变更、零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md、docs/tasks/WP-125-long-session-perf.md。
+2. 查看关键源码：
+   - Rust：crates/braid-store/src/{events.rs, tasks.rs}、crates/braid-core/src/{question.rs, session.rs}、crates/braid-core/tests/instant_prompt.rs
+   - 前端：apps/desktop/src/stores/transcript.ts、apps/desktop/src/features/artifacts/artifacts.ts、apps/desktop/src/features/conversation/{ConversationView.tsx, ConversationHeader.tsx, PlanArtifactBanner.tsx, turn-timeline.ts}、apps/desktop/src/features/composer/Composer.tsx
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：绝不修改 braid-protocol/**、braid-git/**、core.rs、diff.rs、event_bus.rs、lib/ipc/**、queue.ts、PromptEditor.tsx、NewTaskView.tsx、features/{usage,board,compare,workflows,schedules}/**、styles/**、components/ui/**、i18n/**、docs/STATUS.md 及依赖文件。
+- 正确性与并发安全红线：trailing_question_events_after_last_turn 必须与原 2000 窗口语义 100% 等价（含 BlockingRpc 覆盖同 item_id PromptReply 与无 turnStarted 兜底）且第一步绝对不读取 payload 列；prepare_turn 必须在单事务内保持 turns/events/search_documents/tasks 一致；transcript.ts 写时拷贝必须保持 React/Zustand 不可变引用语义。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Rust 正确性+大载荷性能回归单测与前端不可变/缓存单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-125.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-126 六大工作区视觉风格统一与看板表格排版修复（工作区 `/home/chentao/projects/Braid-wp126`）
+
+```text
+你负责 Braid 项目的工作包 WP-126（纯前端 UI 精修：1. 统一全部 6 个主工作区侧边栏标题与主操作按钮样式——消除聊天/对比+协作/定时任务 3 套按钮割裂；2. 抽离共享 44px 固定顶栏组件 WorkspaceHeader 对齐聊天页 ConversationHeader 规范，并统一落地至看板、多 Agent 对比、跨 Agent 协作、定时任务、用量统计 5 个工作区，统一表单/引导页内容宽 840px 与顶栏层级，去掉定时任务孤立的居中超大 Hero；3. 修复看板紧凑表格「状态」列竖排折行（待/查/看）与最右侧「操作」列被滚动条裁切 2 处排版 Bug）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp126），分支 wp/126-unified-workspace-chrome，已基于最新 main，零契约变更、零 Rust 改动、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-126-unified-workspace-chrome.md。
+2. 查看关键源码：
+   - apps/desktop/src/components/ui/{SecondarySidebar.tsx, SecondarySidebar.css, index.ts}、apps/desktop/src/styles/shell.css
+   - apps/desktop/src/features/board/{BoardView.tsx, board.css, BoardView.test.tsx}
+   - apps/desktop/src/features/compare/{CompareSidebar.tsx, CompareLauncher.tsx, CompareView.tsx, compare.css}
+   - apps/desktop/src/features/workflows/{WorkflowsView.tsx, WorkflowLauncher.tsx, workflows.css}
+   - apps/desktop/src/features/schedules/{ScheduleSidebar.tsx, SchedulesView.tsx, schedules.css}
+   - apps/desktop/src/features/usage/{UsageDashboardView.tsx, usage-dashboard.css}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：严禁触碰 QuotaCycleSections.tsx、quota-cycle-rollover.ts（由 WP-124 独占）、features/{conversation,composer}/**、stores/**、styles/tokens.css、任何 Rust/协议/IPC 文件及 docs/STATUS.md。
+- 设计系统与测试兼容红线：所有样式 100% 仅使用 styles/tokens.css 变量（零硬编码色值），深浅双主题与皮肤毛玻璃自然兼容；保留既有 ARIA 角色、label 与测试语义，确保 tokens.test.ts、i18n.test.ts、a11y.test.tsx、BoardView/compare/workflows/schedules/UsageDashboardView/App 测试全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 WorkspaceHeader 与看板表格防换行/防裁切及统一侧栏样式单测，运行完整 pnpm check 全绿，编写 docs/handoff/WP-126.md，向我汇报分支名、验收摘要与遗留问题。
 ```

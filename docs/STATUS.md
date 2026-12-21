@@ -4,7 +4,7 @@
 > 状态：未开始 / 进行中 / 待合并 / 已合并 / 阻塞
 
 ## 当前阶段
-`v0.5.9` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿），本地 `main` 已完成 **WP-52（macOS 桌面端）**、**WP-95-ios（原生 SwiftUI iOS 客户端，Build 5 对齐 0.5.9）**、**`v1.33` 额度周期防覆盖/空档补录与无项目 SSH 远程 Agent**、**无项目会话右面板与链接文档预览修复**、**`v0.6.0` 四轮共 16 个工作包（`WP-105 ~ WP-120`，契约 `v1.34 ~ v1.43`）** 以及 **自定义可安装皮肤系统全套（`WP-121 ~ WP-122`，契约 `v1.44 ~ v1.45`）** 全部合入并通过全量 `pnpm check`（75 前端测试文件 627 用例 + Rust 全 workspace 与 CI 空环境回归）。零破坏性变更、零新增 SQLite 迁移，已具备发布 `v0.6.0` 的全部基线条件。
+`v0.6.1` 已发布（Windows Release 与 Ubuntu/Windows 双端 CI 均全绿，当前 `main` 已包含 `WP-105 ~ WP-122` 全套能力及跨平台 CI 修复）。现开启 **`v0.6.2-Polish` 体验精修与性能根治波次（4 路零业务文件冲突并行：`WP-123 ~ WP-126`）**：SSH 远程会话本机文档自动上传与受控预览（契约 `v1.46`）、额度周期空档真实用量核验与可忽略、长会话发送卡顿根治与流式主线程减负、以及六大工作区视觉风格统一与看板表格排版修复。
 
 WP-38 摘要：生成高清 Braid 编织图标组（512/256/128/32 PNG + 7 帧 ICO）；配置 Windows NSIS 每用户安装包（本机实测产出 7.73 MiB 安装包，Release 版冒烟无 mock 泄漏）；新增 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 与 `docs/release.md`。
 
@@ -125,6 +125,10 @@ SP-01 结论已同步：ADR-001 改为默认共享进程池；WP-12、WP-13 任�
 | WP-120 | Agent 使用质量统计与基于实绩的任务推荐 | v0.6.0-W4 | 已合并 | wp/120-quality-telemetry | 兼容追加契约 `v1.43`（零迁移，独立 `telemetry.rs`）：SQLite 只读 7 项本地质量指标、`<3` 低样本诚实标识、零后台轮询与新建任务克制推荐条 |
 | WP-121 | 自定义皮肤包引擎、本地安装/导出与全链路渲染 | v0.6.0-Skins | 已合并 | wp/121-skin-engine | 兼容追加契约 `v1.44`（零迁移，复用 `Cargo.lock` 既有 `zip`/`base64`/`sha2`，独立 `skins.rs`）：`.braid-skin` ZIP/`.braid-theme.json`/目录安全验包与 `$DATA_DIR/themes/` 管理、背景图/毛玻璃/自定义字体/图标插槽/受控 `custom.css` 全链路联动、`xterm`/Shiki/CodeMirror 同步与 5 套内置预设 |
 | WP-122 | 可视化皮肤工坊与在线社区皮肤商店 | v0.6.0-Skins | 已合并 | wp/122-skin-studio-store | 兼容追加契约 `v1.45`（零迁移，独立 `skin_store.rs`）：6 标签可视化皮肤工坊（调色/对比度/背景/字体/19 图标插槽/受控 CSS 实时预览与取消无损还原）+ 静态仓库按需浏览（零轮询）、HTTPS 限制与恒定时间 SHA-256 强制校验安全安装 |
+| WP-123 | SSH 远程会话本地文档自动上传与受控预览 | v0.6.2-Polish | 进行中 | wp/123-ssh-doc-upload | 兼容追加契约 `v1.46`（零迁移、零新增依赖）：本机附件流式上传至 `$HOME/.braid/attachments/<ulid>/<safe_name>` 并自动改写 `FileRef.path`，保留 `@` 远端引用，支持受控 `file_read` 预览 |
+| WP-124 | 额度周期空档真实用量核验与可忽略管理 | v0.6.2-Polish | 进行中 | wp/124-usage-gap-filter | 纯前端、零契约变更：基于本地 `estimateCycleTokens` + `observedCycleQuota` 过滤 0 用量空闲误报，展示核验证据并支持持久化忽略与恢复 |
+| WP-125 | 长会话发送卡顿根治与流式主线程减负 | v0.6.2-Polish | 进行中 | wp/125-long-session-perf | 零契约变更、零迁移：精准 SQL 消除 `find_persisted_pending_prompt_questions` 2000 行全量 JSON 解析、合并 `prepare_turn` 单事务去重 flush、前端写时拷贝与正则缓存/精准订阅 |
+| WP-126 | 六大工作区视觉风格统一与看板表格排版修复 | v0.6.2-Polish | 进行中 | wp/126-unified-workspace-chrome | 纯前端、零契约变更：统一侧栏头部与主操作条、新增共享 44px `WorkspaceHeader` 落地看板/对比/协作/定时任务/用量统计 5 页、修复看板表格状态列竖排折行与操作列裁切 |
 
 ## Backlog
 （联调中发现、暂不处理的问题）
