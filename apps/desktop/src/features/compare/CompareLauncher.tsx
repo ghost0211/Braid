@@ -6,6 +6,7 @@ import type {
 } from "@braid/protocol-ts";
 import {
   Check,
+  Columns2,
   Folder,
   FolderPlus,
   Info,
@@ -24,6 +25,7 @@ import {
   ScrollArea,
   Select,
   Switch,
+  WorkspaceHeader,
 } from "../../components/ui";
 import { useT } from "../../i18n";
 import { useCompareStore } from "../../stores/compare";
@@ -421,277 +423,285 @@ export function CompareLauncher() {
   }
 
   return (
-    <ScrollArea className="compare-launcher-scroll">
-      <div className="compare-launcher">
-        <header className="compare-launcher-head">
-          <h1 className="compare-launcher-title">
-            {t("compare.launcher.title")}
-          </h1>
-          <p className="compare-launcher-subtitle">
-            {t("compare.launcher.subtitle")}
-          </p>
-        </header>
+    <div className="compare-launcher-page">
+      <WorkspaceHeader
+        icon={<Columns2 size={16} aria-hidden="true" />}
+        title={t("compare.title")}
+      />
+      <ScrollArea className="compare-launcher-scroll">
+        <div className="compare-launcher">
+          <div className="compare-launcher-head">
+            <h2 className="compare-launcher-title">
+              {t("compare.launcher.title")}
+            </h2>
+            <p className="compare-launcher-subtitle">
+              {t("compare.launcher.subtitle")}
+            </p>
+          </div>
 
-        <section
-          className="compare-launcher-card"
-          aria-label={t("compare.launcher.workspaceAria")}
-        >
-          <div className="compare-launcher-row">
-            <div className="compare-launcher-controls">
+          <section
+            className="compare-launcher-card"
+            aria-label={t("compare.launcher.workspaceAria")}
+          >
+            <div className="compare-launcher-row">
+              <div className="compare-launcher-controls">
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      className="ui-button"
+                      aria-label={t("compare.launcher.selectProject")}
+                      disabled={pending}
+                    >
+                      {sshHostId ? (
+                        <Server size={14} aria-hidden="true" />
+                      ) : workspace ? (
+                        <Folder size={14} aria-hidden="true" />
+                      ) : (
+                        <MessageSquare size={14} aria-hidden="true" />
+                      )}
+                      <span>
+                        {workspace
+                          ? workspace.name
+                          : t("compare.launcher.noProject")}
+                      </span>
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Content align="start">
+                    <DropdownMenu.Item
+                      className="ui-menu-item"
+                      onSelect={() => handleWorkspaceChange(null)}
+                    >
+                      <MessageSquare size={14} aria-hidden="true" />
+                      <span>{t("compare.launcher.noProject")}</span>
+                      {workspace === null && (
+                        <Check
+                          size={14}
+                          className="prompt-menu-check"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenu.Item>
+                    {selectableWorkspaces.length > 0 && (
+                      <>
+                        <DropdownMenu.Separator className="ui-menu-separator" />
+                        <DropdownMenu.Label className="ui-menu-label">
+                          {t("compare.launcher.projectDirs")}
+                        </DropdownMenu.Label>
+                        {selectableWorkspaces.map((ws) => (
+                          <DropdownMenu.Item
+                            key={ws.id}
+                            className="ui-menu-item"
+                            title={ws.path}
+                            onSelect={() => handleWorkspaceChange(ws.id)}
+                          >
+                            {ws.sshHostId ? (
+                              <Server size={14} aria-hidden="true" />
+                            ) : (
+                              <Folder size={14} aria-hidden="true" />
+                            )}
+                            <span>{ws.name}</span>
+                            {workspace?.id === ws.id && (
+                              <Check
+                                size={14}
+                                className="prompt-menu-check"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </DropdownMenu.Item>
+                        ))}
+                      </>
+                    )}
+                    <DropdownMenu.Separator className="ui-menu-separator" />
+                    <DropdownMenu.Item
+                      className="ui-menu-item"
+                      onSelect={() => {
+                        void addWorkspace().catch(reportError);
+                      }}
+                    >
+                      <FolderPlus size={14} aria-hidden="true" />
+                      {t("titlebar.file.addProject")}
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Root>
+
+                {workspace?.isGit && (
+                  <>
+                    <div className="prompt-worktree">
+                      <Switch
+                        aria-label={t("compare.launcher.worktreeAria")}
+                        checked={effectiveUseWorktree}
+                        disabled={pending}
+                        onCheckedChange={(checked) => {
+                          setUseWorktree(checked);
+                          if (!checked) setBaseBranch(null);
+                        }}
+                      />
+                      <span>{t("compare.launcher.worktreeLabel")}</span>
+                    </div>
+
+                    {effectiveUseWorktree && (
+                      <BranchPicker
+                        workspace={workspace}
+                        worktree={effectiveUseWorktree}
+                        baseBranch={baseBranch}
+                        onBaseBranchChange={setBaseBranch}
+                        disabled={pending}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
                   <button
                     type="button"
-                    className="ui-button"
-                    aria-label={t("compare.launcher.selectProject")}
+                    className="prompt-ghost-trigger prompt-policy-label"
+                    data-policy={approval}
+                    aria-label={t("compare.launcher.approvalAria")}
                     disabled={pending}
                   >
-                    {sshHostId ? (
-                      <Server size={14} aria-hidden="true" />
-                    ) : workspace ? (
-                      <Folder size={14} aria-hidden="true" />
-                    ) : (
-                      <MessageSquare size={14} aria-hidden="true" />
+                    {approval === "fullAuto" && (
+                      <span className="prompt-policy-dot" aria-hidden="true" />
                     )}
-                    <span>
-                      {workspace
-                        ? workspace.name
-                        : t("compare.launcher.noProject")}
-                    </span>
+                    {approvalLabels[approval]}
                   </button>
                 </DropdownMenu.Trigger>
-                <DropdownMenu.Content align="start">
-                  <DropdownMenu.Item
-                    className="ui-menu-item"
-                    onSelect={() => handleWorkspaceChange(null)}
-                  >
-                    <MessageSquare size={14} aria-hidden="true" />
-                    <span>{t("compare.launcher.noProject")}</span>
-                    {workspace === null && (
-                      <Check
-                        size={14}
-                        className="prompt-menu-check"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </DropdownMenu.Item>
-                  {selectableWorkspaces.length > 0 && (
-                    <>
-                      <DropdownMenu.Separator className="ui-menu-separator" />
-                      <DropdownMenu.Label className="ui-menu-label">
-                        {t("compare.launcher.projectDirs")}
-                      </DropdownMenu.Label>
-                      {selectableWorkspaces.map((ws) => (
-                        <DropdownMenu.Item
-                          key={ws.id}
-                          className="ui-menu-item"
-                          title={ws.path}
-                          onSelect={() => handleWorkspaceChange(ws.id)}
-                        >
-                          {ws.sshHostId ? (
-                            <Server size={14} aria-hidden="true" />
-                          ) : (
-                            <Folder size={14} aria-hidden="true" />
-                          )}
-                          <span>{ws.name}</span>
-                          {workspace?.id === ws.id && (
-                            <Check
-                              size={14}
-                              className="prompt-menu-check"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </DropdownMenu.Item>
-                      ))}
-                    </>
-                  )}
-                  <DropdownMenu.Separator className="ui-menu-separator" />
-                  <DropdownMenu.Item
-                    className="ui-menu-item"
-                    onSelect={() => {
-                      void addWorkspace().catch(reportError);
-                    }}
-                  >
-                    <FolderPlus size={14} aria-hidden="true" />
-                    {t("titlebar.file.addProject")}
-                  </DropdownMenu.Item>
+                <DropdownMenu.Content align="end">
+                  <DropdownMenu.Label className="ui-menu-label">
+                    {t("compare.launcher.approvalLabel")}
+                  </DropdownMenu.Label>
+                  {approvalOptions.map((option) => (
+                    <DropdownMenu.Item
+                      key={option.value}
+                      className="ui-menu-item"
+                      data-danger={option.value === "fullAuto" || undefined}
+                      onSelect={() => setApproval(option.value)}
+                    >
+                      <span>{option.label}</span>
+                      {option.value === approval && (
+                        <Check
+                          size={14}
+                          className="prompt-menu-check"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </DropdownMenu.Item>
+                  ))}
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
-
-              {workspace?.isGit && (
-                <>
-                  <div className="prompt-worktree">
-                    <Switch
-                      aria-label={t("compare.launcher.worktreeAria")}
-                      checked={effectiveUseWorktree}
-                      disabled={pending}
-                      onCheckedChange={(checked) => {
-                        setUseWorktree(checked);
-                        if (!checked) setBaseBranch(null);
-                      }}
-                    />
-                    <span>{t("compare.launcher.worktreeLabel")}</span>
-                  </div>
-
-                  {effectiveUseWorktree && (
-                    <BranchPicker
-                      workspace={workspace}
-                      worktree={effectiveUseWorktree}
-                      baseBranch={baseBranch}
-                      onBaseBranchChange={setBaseBranch}
-                      disabled={pending}
-                    />
-                  )}
-                </>
-              )}
             </div>
 
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
-                <button
-                  type="button"
-                  className="prompt-ghost-trigger prompt-policy-label"
-                  data-policy={approval}
-                  aria-label={t("compare.launcher.approvalAria")}
-                  disabled={pending}
-                >
-                  {approval === "fullAuto" && (
-                    <span className="prompt-policy-dot" aria-hidden="true" />
-                  )}
-                  {approvalLabels[approval]}
-                </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Content align="end">
-                <DropdownMenu.Label className="ui-menu-label">
-                  {t("compare.launcher.approvalLabel")}
-                </DropdownMenu.Label>
-                {approvalOptions.map((option) => (
-                  <DropdownMenu.Item
-                    key={option.value}
-                    className="ui-menu-item"
-                    data-danger={option.value === "fullAuto" || undefined}
-                    onSelect={() => setApproval(option.value)}
-                  >
-                    <span>{option.label}</span>
-                    {option.value === approval && (
-                      <Check
-                        size={14}
-                        className="prompt-menu-check"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </DropdownMenu.Item>
-                ))}
-              </DropdownMenu.Content>
-            </DropdownMenu.Root>
-          </div>
-
-          <div className="compare-launcher-note">
-            <Info size={13} aria-hidden="true" />
-            <span>
-              {effectiveUseWorktree
-                ? t("compare.launcher.worktreeNote")
-                : t("compare.launcher.textOnlyNote")}
-            </span>
-          </div>
-        </section>
-
-        <section
-          className="compare-launcher-card"
-          aria-label={t("compare.launcher.candidatesAria")}
-        >
-          <div className="compare-launcher-section-head">
-            <div>
-              <span className="compare-launcher-label">
-                {t("compare.launcher.candidatesHeading", {
-                  count: slots.length,
-                })}
+            <div className="compare-launcher-note">
+              <Info size={13} aria-hidden="true" />
+              <span>
+                {effectiveUseWorktree
+                  ? t("compare.launcher.worktreeNote")
+                  : t("compare.launcher.textOnlyNote")}
               </span>
-              <div className="compare-launcher-hint">
-                {t("compare.launcher.candidatesHint")}
+            </div>
+          </section>
+
+          <section
+            className="compare-launcher-card"
+            aria-label={t("compare.launcher.candidatesAria")}
+          >
+            <div className="compare-launcher-section-head">
+              <div>
+                <span className="compare-launcher-label">
+                  {t("compare.launcher.candidatesHeading", {
+                    count: slots.length,
+                  })}
+                </span>
+                <div className="compare-launcher-hint">
+                  {t("compare.launcher.candidatesHint")}
+                </div>
               </div>
+              <Button
+                variant="ghost"
+                disabled={
+                  pending || slots.length >= 4 || readyProviders.length === 0
+                }
+                onClick={handleAddCandidate}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{t("compare.launcher.addCandidate")}</span>
+              </Button>
             </div>
-            <Button
-              variant="ghost"
-              disabled={
-                pending || slots.length >= 4 || readyProviders.length === 0
+
+            {readyProviders.length === 0 ? (
+              <div className="compare-launcher-error" role="status">
+                {sshHostId
+                  ? t("compare.launcher.noSshAgents")
+                  : t("compare.launcher.noProviders")}
+              </div>
+            ) : (
+              <div className="compare-candidates-list">
+                {slots.map((slot, index) => (
+                  <CompareCandidateRow
+                    key={slot.key}
+                    index={index}
+                    slot={slot}
+                    readyProviders={readyProviders}
+                    canRemove={slots.length > 2}
+                    disabled={pending}
+                    onChange={(next) =>
+                      setSlots((prev) =>
+                        prev.map((item) =>
+                          item.key === slot.key ? next : item,
+                        ),
+                      )
+                    }
+                    onRemove={() =>
+                      setSlots((prev) =>
+                        prev.length > 2
+                          ? prev.filter((item) => item.key !== slot.key)
+                          : prev,
+                      )
+                    }
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section
+            className="compare-launcher-prompt"
+            aria-label={t("compare.launcher.promptAria")}
+          >
+            <PromptEditor
+              kind="new"
+              label={t("compare.launcher.promptLabel")}
+              placeholder={
+                workspace
+                  ? t("compare.launcher.promptPlaceholderWorkspace", {
+                      count: slots.length,
+                    })
+                  : t("compare.launcher.promptPlaceholderScratch", {
+                      count: slots.length,
+                    })
               }
-              onClick={handleAddCandidate}
-            >
-              <Plus size={14} aria-hidden="true" />
-              <span>{t("compare.launcher.addCandidate")}</span>
-            </Button>
-          </div>
-
-          {readyProviders.length === 0 ? (
-            <div className="compare-launcher-error" role="status">
-              {sshHostId
-                ? t("compare.launcher.noSshAgents")
-                : t("compare.launcher.noProviders")}
-            </div>
-          ) : (
-            <div className="compare-candidates-list">
-              {slots.map((slot, index) => (
-                <CompareCandidateRow
-                  key={slot.key}
-                  index={index}
-                  slot={slot}
-                  readyProviders={readyProviders}
-                  canRemove={slots.length > 2}
-                  disabled={pending}
-                  onChange={(next) =>
-                    setSlots((prev) =>
-                      prev.map((item) => (item.key === slot.key ? next : item)),
-                    )
-                  }
-                  onRemove={() =>
-                    setSlots((prev) =>
-                      prev.length > 2
-                        ? prev.filter((item) => item.key !== slot.key)
-                        : prev,
-                    )
-                  }
-                />
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section
-          className="compare-launcher-prompt"
-          aria-label={t("compare.launcher.promptAria")}
-        >
-          <PromptEditor
-            kind="new"
-            label={t("compare.launcher.promptLabel")}
-            placeholder={
-              workspace
-                ? t("compare.launcher.promptPlaceholderWorkspace", {
-                    count: slots.length,
-                  })
-                : t("compare.launcher.promptPlaceholderScratch", {
-                    count: slots.length,
-                  })
-            }
-            submitLabel={t("compare.launcher.submit")}
-            sending={pending}
-            workspaceId={workspace?.id ?? null}
-            imageSupport={anyImageSupport}
-            draft={draft}
-            update={(change) =>
-              useDraftsStore.getState().update(draftId, change)
-            }
-            disabled={readyProviders.length === 0 || slots.length < 2}
-            readOnly={pending}
-            onSubmit={(next) => void handleSubmit(next)}
-          />
-          {error && (
-            <div className="compare-launcher-error" role="alert">
-              {error}
-            </div>
-          )}
-        </section>
-      </div>
-    </ScrollArea>
+              submitLabel={t("compare.launcher.submit")}
+              sending={pending}
+              workspaceId={workspace?.id ?? null}
+              imageSupport={anyImageSupport}
+              draft={draft}
+              update={(change) =>
+                useDraftsStore.getState().update(draftId, change)
+              }
+              disabled={readyProviders.length === 0 || slots.length < 2}
+              readOnly={pending}
+              onSubmit={(next) => void handleSubmit(next)}
+            />
+            {error && (
+              <div className="compare-launcher-error" role="alert">
+                {error}
+              </div>
+            )}
+          </section>
+        </div>
+      </ScrollArea>
+    </div>
   );
 }

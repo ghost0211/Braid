@@ -10,11 +10,13 @@ import {
   Button,
   Chip,
   Dialog,
+  IconButton,
   Input,
   ProviderDot,
   Skeleton,
   Switch,
   toast,
+  WorkspaceHeader,
 } from "../../components/ui";
 import { formatDateTime, formatNumber, useI18n } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
@@ -701,18 +703,14 @@ export function UsageDashboardView() {
 
   return (
     <div className="usage-dashboard">
-      <header className="usage-header">
-        <div className="usage-header-top">
-          <div className="usage-header-title">
-            <div className="usage-title-row">
-              <BarChart3 size={20} aria-hidden="true" />
-              <h1>{t("usage.dashboard.title")}</h1>
-            </div>
-            <p className="usage-subtitle">{t("usage.dashboard.subtitle")}</p>
-          </div>
-
-          <div className="usage-header-actions">
+      <WorkspaceHeader
+        className="usage-header"
+        icon={<BarChart3 size={16} aria-hidden="true" />}
+        title={t("usage.dashboard.title")}
+        actions={
+          <>
             <Button
+              variant="ghost"
               disabled={syncingQuota || syncingAllCycles}
               onClick={() => void handleSyncQuota()}
             >
@@ -731,516 +729,542 @@ export function UsageDashboardView() {
                   : t("usage.dashboard.action.syncQuota")}
               </span>
             </Button>
-            <Button variant="primary" onClick={() => openAddCycle()}>
-              <Plus size={14} aria-hidden="true" />
-              <span>{t("usage.dashboard.action.addCycle")}</span>
-            </Button>
             <Button onClick={() => openAddSubscription(null)}>
-              <Plus size={14} aria-hidden="true" />
+              <Plus size={13} aria-hidden="true" />
               <span>{t("usage.dashboard.action.addSubscription")}</span>
             </Button>
-            <Button
+            <Button variant="primary" onClick={() => openAddCycle()}>
+              <Plus size={13} aria-hidden="true" />
+              <span>{t("usage.dashboard.action.addCycle")}</span>
+            </Button>
+            <span className="usage-header-divider" aria-hidden="true" />
+            <IconButton
+              label={t("usage.dashboard.action.copyMarkdown")}
               disabled={!report}
               onClick={() => void handleCopyMarkdown()}
             >
-              <Copy size={13} aria-hidden="true" />
-              <span>{t("usage.dashboard.action.copyMarkdown")}</span>
-            </Button>
-            <Button disabled={!report} onClick={handleExportCsv}>
-              <Download size={13} aria-hidden="true" />
-              <span>{t("usage.dashboard.action.exportCsv")}</span>
-            </Button>
-          </div>
-        </div>
+              <Copy size={14} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              label={t("usage.dashboard.action.exportCsv")}
+              disabled={!report}
+              onClick={handleExportCsv}
+            >
+              <Download size={14} aria-hidden="true" />
+            </IconButton>
+          </>
+        }
+      />
 
-        <div className="usage-toolbar">
-          <fieldset
-            className="usage-range-group"
-            aria-label={t("usage.dashboard.rangeAria")}
-          >
-            {rangeButtons.map((btn) => (
+      <div className="usage-scroll">
+        <div className="usage-body">
+          <p className="usage-subtitle">{t("usage.dashboard.subtitle")}</p>
+
+          <div className="usage-toolbar">
+            <fieldset
+              className="usage-range-group"
+              aria-label={t("usage.dashboard.rangeAria")}
+            >
+              {rangeButtons.map((btn) => (
+                <button
+                  key={btn.id}
+                  type="button"
+                  className="usage-range-btn"
+                  aria-pressed={preset === btn.id}
+                  data-active={preset === btn.id || undefined}
+                  onClick={() => void setPreset(btn.id)}
+                >
+                  {btn.label}
+                </button>
+              ))}
               <button
-                key={btn.id}
                 type="button"
                 className="usage-range-btn"
-                aria-pressed={preset === btn.id}
-                data-active={preset === btn.id || undefined}
-                onClick={() => void setPreset(btn.id)}
+                aria-pressed={preset === "custom"}
+                data-active={preset === "custom" || undefined}
+                onClick={() =>
+                  void setCustomRange(customStartDate, customEndDate)
+                }
               >
-                {btn.label}
+                {t("usage.dashboard.range.custom")}
               </button>
-            ))}
-            <button
-              type="button"
-              className="usage-range-btn"
-              aria-pressed={preset === "custom"}
-              data-active={preset === "custom" || undefined}
-              onClick={() =>
-                void setCustomRange(customStartDate, customEndDate)
-              }
-            >
-              {t("usage.dashboard.range.custom")}
-            </button>
-          </fieldset>
+            </fieldset>
 
-          {preset === "custom" && (
-            <div className="usage-custom-dates">
-              <Input
-                type="date"
-                aria-label={t("usage.dashboard.range.startDate")}
-                value={customStartDate}
-                onChange={(event) =>
-                  void setCustomRange(event.target.value, customEndDate)
-                }
-              />
-              <span className="usage-date-sep" aria-hidden="true">
-                ~
-              </span>
-              <Input
-                type="date"
-                aria-label={t("usage.dashboard.range.endDate")}
-                value={customEndDate}
-                onChange={(event) =>
-                  void setCustomRange(customStartDate, event.target.value)
-                }
-              />
-            </div>
-          )}
+            {preset === "custom" && (
+              <div className="usage-custom-dates">
+                <Input
+                  type="date"
+                  aria-label={t("usage.dashboard.range.startDate")}
+                  value={customStartDate}
+                  onChange={(event) =>
+                    void setCustomRange(event.target.value, customEndDate)
+                  }
+                />
+                <span className="usage-date-sep" aria-hidden="true">
+                  ~
+                </span>
+                <Input
+                  type="date"
+                  aria-label={t("usage.dashboard.range.endDate")}
+                  value={customEndDate}
+                  onChange={(event) =>
+                    void setCustomRange(customStartDate, event.target.value)
+                  }
+                />
+              </div>
+            )}
 
-          <div className="usage-toggles">
-            <div className="usage-toggle-item">
-              <Switch
-                id="usage-toggle-external"
-                checked={includeExternalLogs}
-                aria-label={t("usage.dashboard.toggle.externalLogs")}
-                onCheckedChange={(checked) =>
-                  void setIncludeExternalLogs(checked)
-                }
-              />
-              <label htmlFor="usage-toggle-external">
-                {t("usage.dashboard.toggle.externalLogs")}
-              </label>
-            </div>
-            <div className="usage-toggle-item">
-              <Switch
-                id="usage-toggle-merge"
-                checked={mergeRemoteProviders}
-                aria-label={t("usage.dashboard.toggle.mergeRemote")}
-                onCheckedChange={(checked) =>
-                  void setMergeRemoteProviders(checked)
-                }
-              />
-              <label htmlFor="usage-toggle-merge">
-                {t("usage.dashboard.toggle.mergeRemote")}
-              </label>
+            <div className="usage-toggles">
+              <div className="usage-toggle-item">
+                <Switch
+                  id="usage-toggle-external"
+                  checked={includeExternalLogs}
+                  aria-label={t("usage.dashboard.toggle.externalLogs")}
+                  onCheckedChange={(checked) =>
+                    void setIncludeExternalLogs(checked)
+                  }
+                />
+                <label htmlFor="usage-toggle-external">
+                  {t("usage.dashboard.toggle.externalLogs")}
+                </label>
+              </div>
+              <div className="usage-toggle-item">
+                <Switch
+                  id="usage-toggle-merge"
+                  checked={mergeRemoteProviders}
+                  aria-label={t("usage.dashboard.toggle.mergeRemote")}
+                  onCheckedChange={(checked) =>
+                    void setMergeRemoteProviders(checked)
+                  }
+                />
+                <label htmlFor="usage-toggle-merge">
+                  {t("usage.dashboard.toggle.mergeRemote")}
+                </label>
+              </div>
             </div>
           </div>
-        </div>
-      </header>
 
-      {error && !loading && (
-        <div className="usage-error-banner" role="alert">
-          <span>{t("usage.dashboard.errorLoad", { error })}</span>
-          <Button onClick={() => void loadReport()}>{t("common.retry")}</Button>
-        </div>
-      )}
-
-      {loading && !report ? (
-        <div
-          className="usage-loading"
-          role="status"
-          aria-label={t("common.loading")}
-        >
-          <Skeleton />
-          <Skeleton />
-          <Skeleton />
-        </div>
-      ) : (
-        <div className="usage-content">
-          {report && (
-            <>
-              <section className="usage-meta">
-                <span>
-                  {t("usage.dashboard.meta.period", {
-                    start: reportStartDate,
-                    end: reportEndDate,
-                  })}
-                </span>
-                <span className="usage-meta-dot" aria-hidden="true">
-                  ·
-                </span>
-                <span>
-                  {t("usage.dashboard.meta.generatedAt", {
-                    time: generatedLabel,
-                  })}
-                </span>
-                <span className="usage-meta-method">
-                  {t("usage.dashboard.meta.methodology")}
-                </span>
-              </section>
-
-              <section
-                className="usage-kpi-grid"
-                aria-label={t("usage.dashboard.title")}
-              >
-                <article className="usage-kpi-card">
-                  <span className="usage-kpi-label">
-                    {t("usage.dashboard.kpi.totalTokens")}
-                  </span>
-                  <strong className="usage-kpi-value">
-                    {formatTokens(report.totals.totalTokens)}
-                  </strong>
-                  <span className="usage-kpi-sub">
-                    {t("usage.dashboard.kpi.tokenBreakdown", {
-                      input: formatTokens(report.totals.inputTokens),
-                      cached: formatTokens(report.totals.cachedTokens),
-                      output: formatTokens(report.totals.outputTokens),
-                    })}
-                  </span>
-                </article>
-
-                <article className="usage-kpi-card">
-                  <span className="usage-kpi-label">
-                    {t("usage.dashboard.kpi.cacheHitRate")}
-                  </span>
-                  <strong className="usage-kpi-value">
-                    {cacheHitRate !== null
-                      ? `${cacheHitRate.toFixed(1)}%`
-                      : "—"}
-                  </strong>
-                  <span className="usage-kpi-sub">
-                    {t("usage.dashboard.kpi.cacheHitDetail", {
-                      cached: formatTokens(report.totals.cachedTokens),
-                      input: formatTokens(report.totals.inputTokens),
-                    })}
-                  </span>
-                </article>
-
-                <article className="usage-kpi-card">
-                  <span className="usage-kpi-label">
-                    {t("usage.dashboard.kpi.turnsAndDays")}
-                  </span>
-                  <strong className="usage-kpi-value">
-                    {formatNumber(report.totals.turnCount, undefined, locale)}
-                  </strong>
-                  <span className="usage-kpi-sub">
-                    {t("usage.dashboard.kpi.turnsDetail", {
-                      turns: formatNumber(
-                        report.totals.turnCount,
-                        undefined,
-                        locale,
-                      ),
-                      tasks: formatNumber(
-                        report.totals.taskCount,
-                        undefined,
-                        locale,
-                      ),
-                      days: formatNumber(
-                        report.totals.activeDays,
-                        undefined,
-                        locale,
-                      ),
-                    })}
-                  </span>
-                </article>
-
-                <article className="usage-kpi-card">
-                  <span className="usage-kpi-label">
-                    {t("usage.dashboard.kpi.tracked")}
-                  </span>
-                  <strong className="usage-kpi-value">
-                    {formatNumber(enabledSubCount, undefined, locale)}
-                  </strong>
-                  <span className="usage-kpi-sub">
-                    {t("usage.dashboard.kpi.trackedDetail", {
-                      active: currentCycles.length,
-                      archived: historyCycles.length,
-                    })}
-                  </span>
-                </article>
-              </section>
-            </>
+          {error && !loading && (
+            <div className="usage-error-banner" role="alert">
+              <span>{t("usage.dashboard.errorLoad", { error })}</span>
+              <Button onClick={() => void loadReport()}>
+                {t("common.retry")}
+              </Button>
+            </div>
           )}
 
-          <CurrentCyclesSection
-            cycles={currentCycles}
-            subscriptions={subscriptions}
-            liveUsage={usageByProvider}
-            nowMs={nowMs}
-            syncingAll={syncingQuota || syncingAllCycles}
-            syncingCycleIds={syncingCycleIds}
-            onAddCycle={openAddCycle}
-            onAddSubscription={() => openAddSubscription(null)}
-            onEditSubscription={openEditSubscription}
-            onDeleteSubscription={(sub) => void handleDeleteSubscription(sub)}
-            onEditCycle={openEditCycle}
-            onArchiveCycle={setArchiveTarget}
-            onDeleteCycle={setDeleteTarget}
-            onSyncCycle={(record) => void handleSyncCycle(record)}
-            onSyncAllCycles={() => void syncAllCurrentCycles(false)}
-          />
+          {loading && !report ? (
+            <div
+              className="usage-loading"
+              role="status"
+              aria-label={t("common.loading")}
+            >
+              <Skeleton />
+              <Skeleton />
+              <Skeleton />
+            </div>
+          ) : (
+            <div className="usage-content">
+              {report && (
+                <>
+                  <section className="usage-meta">
+                    <span>
+                      {t("usage.dashboard.meta.period", {
+                        start: reportStartDate,
+                        end: reportEndDate,
+                      })}
+                    </span>
+                    <span className="usage-meta-dot" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>
+                      {t("usage.dashboard.meta.generatedAt", {
+                        time: generatedLabel,
+                      })}
+                    </span>
+                    <span className="usage-meta-method">
+                      {t("usage.dashboard.meta.methodology")}
+                    </span>
+                  </section>
 
-          <HistoryCyclesSection
-            cycles={historyCycles}
-            subscriptions={subscriptions}
-            gaps={cycleGaps}
-            onBackfillGap={openBackfillGap}
-            onAddHistory={openAddHistory}
-            onEditCycle={openEditCycle}
-            onDeleteCycle={setDeleteTarget}
-          />
+                  <section
+                    className="usage-kpi-grid"
+                    aria-label={t("usage.dashboard.title")}
+                  >
+                    <article className="usage-kpi-card">
+                      <span className="usage-kpi-label">
+                        {t("usage.dashboard.kpi.totalTokens")}
+                      </span>
+                      <strong className="usage-kpi-value">
+                        {formatTokens(report.totals.totalTokens)}
+                      </strong>
+                      <span className="usage-kpi-sub">
+                        {t("usage.dashboard.kpi.tokenBreakdown", {
+                          input: formatTokens(report.totals.inputTokens),
+                          cached: formatTokens(report.totals.cachedTokens),
+                          output: formatTokens(report.totals.outputTokens),
+                        })}
+                      </span>
+                    </article>
 
-          {report && (
-            <>
-              <section className="usage-section">
-                <div className="usage-section-head">
-                  <div>
-                    <h2>{t("usage.dashboard.section.dailyTrend")}</h2>
-                    <p>{t("usage.dashboard.section.dailyTrendHint")}</p>
-                  </div>
-                </div>
-                <div className="usage-panel-card">
-                  <DailyStackedChart
-                    daily={report.daily}
-                    providersOrder={providersOrder}
-                  />
-                </div>
-              </section>
+                    <article className="usage-kpi-card">
+                      <span className="usage-kpi-label">
+                        {t("usage.dashboard.kpi.cacheHitRate")}
+                      </span>
+                      <strong className="usage-kpi-value">
+                        {cacheHitRate !== null
+                          ? `${cacheHitRate.toFixed(1)}%`
+                          : "—"}
+                      </strong>
+                      <span className="usage-kpi-sub">
+                        {t("usage.dashboard.kpi.cacheHitDetail", {
+                          cached: formatTokens(report.totals.cachedTokens),
+                          input: formatTokens(report.totals.inputTokens),
+                        })}
+                      </span>
+                    </article>
 
-              <div className="usage-tables-grid">
-                <section className="usage-section">
-                  <div className="usage-section-head">
-                    <h2>{t("usage.dashboard.section.models")}</h2>
-                  </div>
-                  <div className="usage-panel-card usage-table-scroll">
-                    {report.byModel.length === 0 ? (
-                      <div className="usage-table-empty">
-                        {t("usage.dashboard.table.empty")}
-                      </div>
-                    ) : (
-                      <table className="usage-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">
-                              {t("usage.dashboard.table.model")}
-                            </th>
-                            <th scope="col">
-                              {t("usage.dashboard.table.provider")}
-                            </th>
-                            <th scope="col">
-                              {t("usage.dashboard.table.share")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.input")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.cached")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.output")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.total")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.cacheHit")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.turns")}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {report.byModel.map((row) => {
-                            const share =
-                              (row.totals.totalTokens / totalTokensForShare) *
-                              100;
-                            const hit = computeCacheHitRate(
-                              row.totals.inputTokens,
-                              row.totals.cachedTokens,
-                            );
-                            return (
-                              <tr key={`${row.provider}:${row.model}`}>
-                                <td
-                                  className="usage-cell-model"
-                                  title={row.model}
-                                >
-                                  {row.model}
-                                </td>
-                                <td className="usage-cell-provider">
-                                  <ProviderDot provider={row.provider} />
-                                  <span>
-                                    {formatProviderName(row.provider)}
-                                  </span>
-                                </td>
-                                <td className="usage-cell-share">
-                                  <div className="usage-share-bar">
-                                    <span
-                                      className="usage-share-fill"
-                                      style={{
-                                        width: `${Math.min(100, Math.max(2, share))}%`,
-                                        background: providerColorVar(
-                                          row.provider,
-                                        ),
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="usage-share-pct">
-                                    {share.toFixed(1)}%
-                                  </span>
-                                </td>
-                                <td className="usage-num">
-                                  {formatTokens(row.totals.inputTokens)}
-                                </td>
-                                <td className="usage-num">
-                                  {formatTokens(row.totals.cachedTokens)}
-                                </td>
-                                <td className="usage-num">
-                                  {formatTokens(row.totals.outputTokens)}
-                                </td>
-                                <td className="usage-num usage-num--strong">
-                                  {formatTokens(row.totals.totalTokens)}
-                                </td>
-                                <td className="usage-num">
-                                  {hit !== null ? `${hit.toFixed(0)}%` : "—"}
-                                </td>
-                                <td className="usage-num">
-                                  {formatNumber(
-                                    row.totals.turnCount,
-                                    undefined,
-                                    locale,
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                </section>
-
-                <section className="usage-section">
-                  <div className="usage-section-head">
-                    <h2>{t("usage.dashboard.section.workspaces")}</h2>
-                  </div>
-                  <div className="usage-panel-card usage-table-scroll">
-                    {report.byWorkspace.length === 0 ? (
-                      <div className="usage-table-empty">
-                        {t("usage.dashboard.table.empty")}
-                      </div>
-                    ) : (
-                      <table className="usage-table">
-                        <thead>
-                          <tr>
-                            <th scope="col">
-                              {t("usage.dashboard.table.workspace")}
-                            </th>
-                            <th scope="col">
-                              {t("usage.dashboard.table.share")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.input")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.output")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.total")}
-                            </th>
-                            <th scope="col" className="usage-num">
-                              {t("usage.dashboard.table.turns")}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {report.byWorkspace.map((row) => {
-                            const share =
-                              (row.totals.totalTokens / totalTokensForShare) *
-                              100;
-                            return (
-                              <tr key={row.workspaceId}>
-                                <td
-                                  className="usage-cell-workspace"
-                                  title={row.workspaceName}
-                                >
-                                  {row.workspaceName}
-                                </td>
-                                <td className="usage-cell-share">
-                                  <div className="usage-share-bar">
-                                    <span
-                                      className="usage-share-fill"
-                                      style={{
-                                        width: `${Math.min(100, Math.max(2, share))}%`,
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="usage-share-pct">
-                                    {share.toFixed(1)}%
-                                  </span>
-                                </td>
-                                <td className="usage-num">
-                                  {formatTokens(row.totals.inputTokens)}
-                                </td>
-                                <td className="usage-num">
-                                  {formatTokens(row.totals.outputTokens)}
-                                </td>
-                                <td className="usage-num usage-num--strong">
-                                  {formatTokens(row.totals.totalTokens)}
-                                </td>
-                                <td className="usage-num">
-                                  {formatNumber(
-                                    row.totals.turnCount,
-                                    undefined,
-                                    locale,
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                </section>
-              </div>
-
-              <footer className="usage-sources-footer">
-                <span className="usage-sources-title">
-                  {t("usage.dashboard.section.sources")}
-                </span>
-                <ul className="usage-sources-list">
-                  {report.sources.map((src) => (
-                    <li key={src.source} className="usage-source-item">
-                      <span>
-                        {t("usage.dashboard.source.item", {
-                          name: formatSourceLabel(src.source, locale),
-                          turns: formatNumber(src.turnCount, undefined, locale),
-                          sessions: formatNumber(
-                            src.sessionCount,
+                    <article className="usage-kpi-card">
+                      <span className="usage-kpi-label">
+                        {t("usage.dashboard.kpi.turnsAndDays")}
+                      </span>
+                      <strong className="usage-kpi-value">
+                        {formatNumber(
+                          report.totals.turnCount,
+                          undefined,
+                          locale,
+                        )}
+                      </strong>
+                      <span className="usage-kpi-sub">
+                        {t("usage.dashboard.kpi.turnsDetail", {
+                          turns: formatNumber(
+                            report.totals.turnCount,
                             undefined,
                             locale,
                           ),
-                          tokens: formatTokens(src.totalTokens),
+                          tasks: formatNumber(
+                            report.totals.taskCount,
+                            undefined,
+                            locale,
+                          ),
+                          days: formatNumber(
+                            report.totals.activeDays,
+                            undefined,
+                            locale,
+                          ),
                         })}
                       </span>
-                      {src.deduplicatedSessions > 0 && (
-                        <Chip className="usage-dedup-chip">
-                          {t("usage.dashboard.source.dedup", {
-                            count: src.deduplicatedSessions,
-                          })}
-                        </Chip>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </footer>
-            </>
-          )}
+                    </article>
 
-          <QualityTelemetrySection />
+                    <article className="usage-kpi-card">
+                      <span className="usage-kpi-label">
+                        {t("usage.dashboard.kpi.tracked")}
+                      </span>
+                      <strong className="usage-kpi-value">
+                        {formatNumber(enabledSubCount, undefined, locale)}
+                      </strong>
+                      <span className="usage-kpi-sub">
+                        {t("usage.dashboard.kpi.trackedDetail", {
+                          active: currentCycles.length,
+                          archived: historyCycles.length,
+                        })}
+                      </span>
+                    </article>
+                  </section>
+                </>
+              )}
+
+              <CurrentCyclesSection
+                cycles={currentCycles}
+                subscriptions={subscriptions}
+                liveUsage={usageByProvider}
+                nowMs={nowMs}
+                syncingAll={syncingQuota || syncingAllCycles}
+                syncingCycleIds={syncingCycleIds}
+                onAddCycle={openAddCycle}
+                onAddSubscription={() => openAddSubscription(null)}
+                onEditSubscription={openEditSubscription}
+                onDeleteSubscription={(sub) =>
+                  void handleDeleteSubscription(sub)
+                }
+                onEditCycle={openEditCycle}
+                onArchiveCycle={setArchiveTarget}
+                onDeleteCycle={setDeleteTarget}
+                onSyncCycle={(record) => void handleSyncCycle(record)}
+                onSyncAllCycles={() => void syncAllCurrentCycles(false)}
+              />
+
+              <HistoryCyclesSection
+                cycles={historyCycles}
+                subscriptions={subscriptions}
+                gaps={cycleGaps}
+                onBackfillGap={openBackfillGap}
+                onAddHistory={openAddHistory}
+                onEditCycle={openEditCycle}
+                onDeleteCycle={setDeleteTarget}
+              />
+
+              {report && (
+                <>
+                  <section className="usage-section">
+                    <div className="usage-section-head">
+                      <div>
+                        <h2>{t("usage.dashboard.section.dailyTrend")}</h2>
+                        <p>{t("usage.dashboard.section.dailyTrendHint")}</p>
+                      </div>
+                    </div>
+                    <div className="usage-panel-card">
+                      <DailyStackedChart
+                        daily={report.daily}
+                        providersOrder={providersOrder}
+                      />
+                    </div>
+                  </section>
+
+                  <div className="usage-tables-grid">
+                    <section className="usage-section">
+                      <div className="usage-section-head">
+                        <h2>{t("usage.dashboard.section.models")}</h2>
+                      </div>
+                      <div className="usage-panel-card usage-table-scroll">
+                        {report.byModel.length === 0 ? (
+                          <div className="usage-table-empty">
+                            {t("usage.dashboard.table.empty")}
+                          </div>
+                        ) : (
+                          <table className="usage-table">
+                            <thead>
+                              <tr>
+                                <th scope="col">
+                                  {t("usage.dashboard.table.model")}
+                                </th>
+                                <th scope="col">
+                                  {t("usage.dashboard.table.provider")}
+                                </th>
+                                <th scope="col">
+                                  {t("usage.dashboard.table.share")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.input")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.cached")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.output")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.total")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.cacheHit")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.turns")}
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {report.byModel.map((row) => {
+                                const share =
+                                  (row.totals.totalTokens /
+                                    totalTokensForShare) *
+                                  100;
+                                const hit = computeCacheHitRate(
+                                  row.totals.inputTokens,
+                                  row.totals.cachedTokens,
+                                );
+                                return (
+                                  <tr key={`${row.provider}:${row.model}`}>
+                                    <td
+                                      className="usage-cell-model"
+                                      title={row.model}
+                                    >
+                                      {row.model}
+                                    </td>
+                                    <td className="usage-cell-provider">
+                                      <ProviderDot provider={row.provider} />
+                                      <span>
+                                        {formatProviderName(row.provider)}
+                                      </span>
+                                    </td>
+                                    <td className="usage-cell-share">
+                                      <div className="usage-share-bar">
+                                        <span
+                                          className="usage-share-fill"
+                                          style={{
+                                            width: `${Math.min(100, Math.max(2, share))}%`,
+                                            background: providerColorVar(
+                                              row.provider,
+                                            ),
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="usage-share-pct">
+                                        {share.toFixed(1)}%
+                                      </span>
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatTokens(row.totals.inputTokens)}
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatTokens(row.totals.cachedTokens)}
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatTokens(row.totals.outputTokens)}
+                                    </td>
+                                    <td className="usage-num usage-num--strong">
+                                      {formatTokens(row.totals.totalTokens)}
+                                    </td>
+                                    <td className="usage-num">
+                                      {hit !== null
+                                        ? `${hit.toFixed(0)}%`
+                                        : "—"}
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatNumber(
+                                        row.totals.turnCount,
+                                        undefined,
+                                        locale,
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </section>
+
+                    <section className="usage-section">
+                      <div className="usage-section-head">
+                        <h2>{t("usage.dashboard.section.workspaces")}</h2>
+                      </div>
+                      <div className="usage-panel-card usage-table-scroll">
+                        {report.byWorkspace.length === 0 ? (
+                          <div className="usage-table-empty">
+                            {t("usage.dashboard.table.empty")}
+                          </div>
+                        ) : (
+                          <table className="usage-table">
+                            <thead>
+                              <tr>
+                                <th scope="col">
+                                  {t("usage.dashboard.table.workspace")}
+                                </th>
+                                <th scope="col">
+                                  {t("usage.dashboard.table.share")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.input")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.output")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.total")}
+                                </th>
+                                <th scope="col" className="usage-num">
+                                  {t("usage.dashboard.table.turns")}
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {report.byWorkspace.map((row) => {
+                                const share =
+                                  (row.totals.totalTokens /
+                                    totalTokensForShare) *
+                                  100;
+                                return (
+                                  <tr key={row.workspaceId}>
+                                    <td
+                                      className="usage-cell-workspace"
+                                      title={row.workspaceName}
+                                    >
+                                      {row.workspaceName}
+                                    </td>
+                                    <td className="usage-cell-share">
+                                      <div className="usage-share-bar">
+                                        <span
+                                          className="usage-share-fill"
+                                          style={{
+                                            width: `${Math.min(100, Math.max(2, share))}%`,
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="usage-share-pct">
+                                        {share.toFixed(1)}%
+                                      </span>
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatTokens(row.totals.inputTokens)}
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatTokens(row.totals.outputTokens)}
+                                    </td>
+                                    <td className="usage-num usage-num--strong">
+                                      {formatTokens(row.totals.totalTokens)}
+                                    </td>
+                                    <td className="usage-num">
+                                      {formatNumber(
+                                        row.totals.turnCount,
+                                        undefined,
+                                        locale,
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+
+                  <footer className="usage-sources-footer">
+                    <span className="usage-sources-title">
+                      {t("usage.dashboard.section.sources")}
+                    </span>
+                    <ul className="usage-sources-list">
+                      {report.sources.map((src) => (
+                        <li key={src.source} className="usage-source-item">
+                          <span>
+                            {t("usage.dashboard.source.item", {
+                              name: formatSourceLabel(src.source, locale),
+                              turns: formatNumber(
+                                src.turnCount,
+                                undefined,
+                                locale,
+                              ),
+                              sessions: formatNumber(
+                                src.sessionCount,
+                                undefined,
+                                locale,
+                              ),
+                              tokens: formatTokens(src.totalTokens),
+                            })}
+                          </span>
+                          {src.deduplicatedSessions > 0 && (
+                            <Chip className="usage-dedup-chip">
+                              {t("usage.dashboard.source.dedup", {
+                                count: src.deduplicatedSessions,
+                              })}
+                            </Chip>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </footer>
+                </>
+              )}
+
+              <QualityTelemetrySection />
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       <SubscriptionDialog
         open={subDialogOpen}

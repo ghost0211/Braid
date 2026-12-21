@@ -5,7 +5,7 @@ import type {
   WorkflowStageSpec,
   WorkflowTemplateKind,
 } from "@braid/protocol-ts";
-import { ArrowRight, Layers, Play, ShieldCheck, Sparkles } from "lucide-react";
+import { ArrowRight, Layers, Play, ShieldCheck, Workflow } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { reportError } from "../../app/actions";
 import {
@@ -16,6 +16,7 @@ import {
   Select,
   Textarea,
   toast,
+  WorkspaceHeader,
 } from "../../components/ui";
 import { useT } from "../../i18n";
 import { useProvidersStore } from "../../stores/providers";
@@ -371,196 +372,207 @@ export function WorkflowLauncher() {
   }
 
   return (
-    <ScrollArea className="workflows-scroll">
-      <div className="workflow-launcher">
-        <header className="workflow-launcher-header">
-          <div className="workflow-launcher-heading">
-            <Sparkles size={18} aria-hidden="true" />
-            <h1>{t("workflows.launcher.title")}</h1>
-          </div>
-          <p className="workflow-launcher-subtitle">
-            {t("workflows.launcher.subtitle")}
-          </p>
-        </header>
-
-        <section
-          className="workflow-section"
-          aria-labelledby="workflow-choose-template-heading"
-        >
-          <h2
-            id="workflow-choose-template-heading"
-            className="workflow-section-title"
-          >
-            {t("workflows.launcher.chooseTemplate")}
-          </h2>
-          <div className="workflow-template-grid">
-            {WORKFLOW_TEMPLATES.map((item) => {
-              const selected = item.kind === template;
-              return (
-                <button
-                  key={item.kind}
-                  type="button"
-                  className="workflow-template-card"
-                  data-selected={selected || undefined}
-                  aria-pressed={selected}
-                  onClick={() => handleSelectTemplate(item.kind)}
-                >
-                  <div className="workflow-template-card-top">
-                    <span className="workflow-template-card-name">
-                      {t(item.nameKey)}
-                    </span>
-                    <span className="workflow-chip workflow-chip--accent">
-                      {t(item.badgeKey)}
-                    </span>
-                  </div>
-                  <p className="workflow-template-card-desc">
-                    {t(item.taglineKey)}
-                  </p>
-                  <div className="workflow-template-card-flow">
-                    {item.stages.map((st, stIdx) => (
-                      <span key={st.id} className="workflow-template-flow-item">
-                        {stIdx > 0 && (
-                          <ArrowRight
-                            size={11}
-                            className="workflow-flow-arrow"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="workflow-template-flow-pill">
-                          {t(st.titleKey)}
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="workflow-section workflow-form-grid">
-          <div className="workflow-field">
-            <label htmlFor="workflow-workspace-select">
-              {t("workflows.launcher.workspaceLabel")}
-            </label>
-            <Select
-              id="workflow-workspace-select"
-              label={t("workflows.launcher.workspaceAria")}
-              value={workspaceId}
-              options={workspaceOptions}
-              disabled={submitting}
-              onValueChange={(nextWs) => setWorkspaceId(nextWs)}
-            />
-          </div>
-
-          <div className="workflow-field">
-            <label htmlFor="workflow-approval-select">
-              {t("workflows.launcher.approvalLabel")}
-            </label>
-            <Select
-              id="workflow-approval-select"
-              label={t("workflows.launcher.approvalAria")}
-              value={approvalPolicy}
-              options={policyOptions}
-              disabled={submitting}
-              onValueChange={(next) =>
-                setApprovalPolicy(next as ApprovalPolicy)
-              }
-            />
-          </div>
-
-          <div className="workflow-field workflow-field--full">
-            <label htmlFor="workflow-title-input">
-              {t("workflows.launcher.titleLabel")}
-            </label>
-            <Input
-              id="workflow-title-input"
-              value={title}
-              disabled={submitting}
-              placeholder={t("workflows.launcher.titlePlaceholder")}
-              onChange={(event) => setTitle(event.target.value)}
-            />
-          </div>
-
-          <div className="workflow-field workflow-field--full">
-            <label htmlFor="workflow-goal-input">
-              {t("workflows.launcher.goalLabel")}
-            </label>
-            <Textarea
-              id="workflow-goal-input"
-              rows={3}
-              value={goal}
-              disabled={submitting}
-              placeholder={t("workflows.launcher.goalPlaceholder")}
-              onChange={(event) => setGoal(event.target.value)}
-            />
-          </div>
-        </section>
-
-        <section
-          className="workflow-section"
-          aria-labelledby="workflow-stages-heading"
-        >
-          <div className="workflow-section-head">
-            <h2 id="workflow-stages-heading" className="workflow-section-title">
-              <Layers size={14} aria-hidden="true" />
-              <span>{t("workflows.launcher.stagesTitle")}</span>
+    <div className="workflows-page">
+      <WorkspaceHeader
+        icon={<Workflow size={16} aria-hidden="true" />}
+        title={t("workflows.title")}
+      />
+      <ScrollArea className="workflows-scroll">
+        <div className="workflow-launcher">
+          <div className="workflow-launcher-header">
+            <h2 className="workflow-launcher-title">
+              {t("workflows.launcher.title")}
             </h2>
-            <span className="workflow-readonly-hint">
-              <ShieldCheck size={13} aria-hidden="true" />
-              <span>{t("workflows.launcher.readOnlyHint")}</span>
-            </span>
+            <p className="workflow-launcher-subtitle">
+              {t("workflows.launcher.subtitle")}
+            </p>
           </div>
 
-          {readyProviders.length === 0 ? (
-            <div className="workflow-warning-banner" role="alert">
-              {t("workflows.launcher.noReadyProviders")}
-            </div>
-          ) : (
-            <div className="workflow-stage-assign-list">
-              {stages.map((stage, idx) => {
-                const defStage = templateDef.stages.find(
-                  (item) => item.id === stage.id,
-                );
-                const roleLabel = defStage
-                  ? t(defStage.roleLabelKey)
-                  : stage.role;
+          <section
+            className="workflow-section"
+            aria-labelledby="workflow-choose-template-heading"
+          >
+            <h2
+              id="workflow-choose-template-heading"
+              className="workflow-section-title"
+            >
+              {t("workflows.launcher.chooseTemplate")}
+            </h2>
+            <div className="workflow-template-grid">
+              {WORKFLOW_TEMPLATES.map((item) => {
+                const selected = item.kind === template;
                 return (
-                  <StageAssignmentRow
-                    key={stage.id}
-                    index={idx}
-                    stage={stage}
-                    roleLabel={roleLabel}
-                    readOnly={defStage?.readOnly ?? false}
-                    readyProviders={readyProviders}
-                    disabled={submitting}
-                    onChange={(next) =>
-                      setStages((prev) =>
-                        prev.map((item, i) => (i === idx ? next : item)),
-                      )
-                    }
-                  />
+                  <button
+                    key={item.kind}
+                    type="button"
+                    className="workflow-template-card"
+                    data-selected={selected || undefined}
+                    aria-pressed={selected}
+                    onClick={() => handleSelectTemplate(item.kind)}
+                  >
+                    <div className="workflow-template-card-top">
+                      <span className="workflow-template-card-name">
+                        {t(item.nameKey)}
+                      </span>
+                      <span className="workflow-chip workflow-chip--accent">
+                        {t(item.badgeKey)}
+                      </span>
+                    </div>
+                    <p className="workflow-template-card-desc">
+                      {t(item.taglineKey)}
+                    </p>
+                    <div className="workflow-template-card-flow">
+                      {item.stages.map((st, stIdx) => (
+                        <span
+                          key={st.id}
+                          className="workflow-template-flow-item"
+                        >
+                          {stIdx > 0 && (
+                            <ArrowRight
+                              size={11}
+                              className="workflow-flow-arrow"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="workflow-template-flow-pill">
+                            {t(st.titleKey)}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </button>
                 );
               })}
             </div>
-          )}
-        </section>
+          </section>
 
-        <footer className="workflow-launcher-footer">
-          <Button
-            variant="primary"
-            disabled={!canSubmit}
-            onClick={() => void handleLaunch()}
+          <section className="workflow-section workflow-form-grid">
+            <div className="workflow-field">
+              <label htmlFor="workflow-workspace-select">
+                {t("workflows.launcher.workspaceLabel")}
+              </label>
+              <Select
+                id="workflow-workspace-select"
+                label={t("workflows.launcher.workspaceAria")}
+                value={workspaceId}
+                options={workspaceOptions}
+                disabled={submitting}
+                onValueChange={(nextWs) => setWorkspaceId(nextWs)}
+              />
+            </div>
+
+            <div className="workflow-field">
+              <label htmlFor="workflow-approval-select">
+                {t("workflows.launcher.approvalLabel")}
+              </label>
+              <Select
+                id="workflow-approval-select"
+                label={t("workflows.launcher.approvalAria")}
+                value={approvalPolicy}
+                options={policyOptions}
+                disabled={submitting}
+                onValueChange={(next) =>
+                  setApprovalPolicy(next as ApprovalPolicy)
+                }
+              />
+            </div>
+
+            <div className="workflow-field workflow-field--full">
+              <label htmlFor="workflow-title-input">
+                {t("workflows.launcher.titleLabel")}
+              </label>
+              <Input
+                id="workflow-title-input"
+                value={title}
+                disabled={submitting}
+                placeholder={t("workflows.launcher.titlePlaceholder")}
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </div>
+
+            <div className="workflow-field workflow-field--full">
+              <label htmlFor="workflow-goal-input">
+                {t("workflows.launcher.goalLabel")}
+              </label>
+              <Textarea
+                id="workflow-goal-input"
+                rows={3}
+                value={goal}
+                disabled={submitting}
+                placeholder={t("workflows.launcher.goalPlaceholder")}
+                onChange={(event) => setGoal(event.target.value)}
+              />
+            </div>
+          </section>
+
+          <section
+            className="workflow-section"
+            aria-labelledby="workflow-stages-heading"
           >
-            <Play size={14} aria-hidden="true" />
-            <span>
-              {submitting
-                ? t("workflows.launcher.launching")
-                : t("workflows.launcher.launch")}
-            </span>
-          </Button>
-        </footer>
-      </div>
-    </ScrollArea>
+            <div className="workflow-section-head">
+              <h2
+                id="workflow-stages-heading"
+                className="workflow-section-title"
+              >
+                <Layers size={14} aria-hidden="true" />
+                <span>{t("workflows.launcher.stagesTitle")}</span>
+              </h2>
+              <span className="workflow-readonly-hint">
+                <ShieldCheck size={13} aria-hidden="true" />
+                <span>{t("workflows.launcher.readOnlyHint")}</span>
+              </span>
+            </div>
+
+            {readyProviders.length === 0 ? (
+              <div className="workflow-warning-banner" role="alert">
+                {t("workflows.launcher.noReadyProviders")}
+              </div>
+            ) : (
+              <div className="workflow-stage-assign-list">
+                {stages.map((stage, idx) => {
+                  const defStage = templateDef.stages.find(
+                    (item) => item.id === stage.id,
+                  );
+                  const roleLabel = defStage
+                    ? t(defStage.roleLabelKey)
+                    : stage.role;
+                  return (
+                    <StageAssignmentRow
+                      key={stage.id}
+                      index={idx}
+                      stage={stage}
+                      roleLabel={roleLabel}
+                      readOnly={defStage?.readOnly ?? false}
+                      readyProviders={readyProviders}
+                      disabled={submitting}
+                      onChange={(next) =>
+                        setStages((prev) =>
+                          prev.map((item, i) => (i === idx ? next : item)),
+                        )
+                      }
+                    />
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <footer className="workflow-launcher-footer">
+            <Button
+              variant="primary"
+              disabled={!canSubmit}
+              onClick={() => void handleLaunch()}
+            >
+              <Play size={14} aria-hidden="true" />
+              <span>
+                {submitting
+                  ? t("workflows.launcher.launching")
+                  : t("workflows.launcher.launch")}
+              </span>
+            </Button>
+          </footer>
+        </div>
+      </ScrollArea>
+    </div>
   );
 }

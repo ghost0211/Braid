@@ -31,3 +31,7 @@ export {
 } from "./SecondarySidebar";
 export { ProviderDot, StatusIcon, taskStatusLabels } from "./status";
 export { ToastViewport, toast } from "./toast";
+export {
+  WorkspaceHeader,
+  type WorkspaceHeaderProps,
+} from "./WorkspaceHeader";

@@ -5,43 +5,79 @@
   min-height: 0;
 }
 
-.board-header {
-  display: flex;
+.board-filter-select-wrap {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
 }
 
-.board-header h1 {
-  margin: 0 8px 0 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.board-header select {
-  min-height: var(--row-height);
-  max-width: 180px;
-  padding-inline: 8px;
-  background: var(--bg-elevated);
+.board-filter-select {
+  appearance: none;
+  height: 28px;
+  min-width: 112px;
+  max-width: 176px;
+  padding: 0 26px 0 9px;
+  background: var(--bg-subtle);
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
   color: var(--text-primary);
   font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast),
+    border-color var(--motion-fast);
+}
+
+.board-filter-select:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.board-filter-select:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.board-filter-select-chevron {
+  position: absolute;
+  right: 8px;
+  color: var(--text-secondary);
+  pointer-events: none;
 }
 
 .board-layout {
-  display: flex;
-  gap: 4px;
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
   margin: 0;
-  padding: 0;
+  padding: 2px;
 }
 
-.board-layout button[aria-pressed="true"] {
-  background: var(--bg-selected);
-  border-color: var(--accent);
+.board-layout .ui-button {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.board-layout .ui-button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.board-layout .ui-button[aria-pressed="true"] {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-frame);
 }
 
 .board-empty-state {
@@ -234,11 +270,17 @@
 }
 
 .board-card-top,
-.board-card-footer,
-.board-row-status {
+.board-card-footer {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.board-row-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .board-card-top,
@@ -345,7 +387,9 @@
 
 .board-table-scroll {
   flex: 1;
+  min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .board-table {
@@ -355,30 +399,89 @@
 
 .board-table th,
 .board-table td {
-  padding: 5px 10px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   text-align: start;
+  vertical-align: middle;
 }
 
 .board-table th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--bg-panel);
   color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.board-table td:nth-child(2),
+.board-table th:first-child,
+.board-table td:first-child,
+.board-col-status {
+  width: 1%;
+  min-width: 92px;
+  padding-inline-start: 16px;
+  white-space: nowrap;
+}
+
+.board-table td:nth-child(2) {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.board-table td:nth-child(2) .board-open {
+  max-width: 240px;
+}
+
+.board-table td:nth-child(3) {
+  min-width: 112px;
+  max-width: 184px;
+}
+
+.board-table td:nth-child(3) .board-provider {
+  max-width: 184px;
+}
+
 .board-table td:nth-child(4) {
-  min-width: 140px;
-  max-width: 260px;
+  min-width: 132px;
+  max-width: 224px;
+}
+
+.board-table td:nth-child(4) .board-progress {
+  max-width: 224px;
+}
+
+.board-table th:nth-child(5),
+.board-table td:nth-child(5),
+.board-table th:nth-child(6),
+.board-table td:nth-child(6) {
+  width: 1%;
+  white-space: nowrap;
+}
+
+.board-table th:last-child,
+.board-table td:last-child,
+.board-col-actions,
+.board-row-actions {
+  width: 1%;
+  min-width: 96px;
+  padding-inline-end: 20px;
+  text-align: end;
+  white-space: nowrap;
 }
 
 .board-table tbody tr:hover {
-  background: var(--bg-panel);
+  background: var(--bg-hover);
 }
 
 .board-row-actions .board-approval {
   min-width: 200px;
   margin-bottom: 4px;
+  text-align: start;
+  white-space: normal;
+}
+
+:root[data-skin-glass="true"] .board-table th {
+  background: var(--bg-elevated);
 }

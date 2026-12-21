@@ -213,3 +213,61 @@ test("renders overall empty-state guidance with quick new chat action and horizo
   scrollWidthSpy.mockRestore();
   clientWidthSpy.mockRestore();
 });
+
+test("uses shared WorkspaceHeader and enforces compact table anti-wrap status and anti-clip actions layout", async () => {
+  await Promise.all([
+    useTasksStore.getState().load(),
+    useWorkspacesStore.getState().load(),
+    useProvidersStore.getState().load(),
+    useSettingsStore.getState().save({ defaultBoardView: "table" }),
+  ]);
+
+  const { container } = render(<BoardView />);
+  const header = container.querySelector("header.ui-workspace-header");
+  expect(header).not.toBeNull();
+  expect(
+    within(header as HTMLElement).getByRole("heading", {
+      level: 1,
+      name: "看板",
+    }).id,
+  ).toBe("board-title");
+  expect(header?.querySelector(".ui-workspace-header-icon svg")).not.toBeNull();
+
+  const table = screen.getByRole("table");
+  const statusHeader = within(table).getByRole("columnheader", {
+    name: "状态",
+  });
+  const actionsHeader = within(table).getByRole("columnheader", {
+    name: "操作",
+  });
+  expect(statusHeader.classList.contains("board-col-status")).toBe(true);
+  expect(actionsHeader.classList.contains("board-col-actions")).toBe(true);
+  expect(table.querySelectorAll("td.board-col-status").length).toBeGreaterThan(
+    0,
+  );
+  expect(table.querySelectorAll("td.board-row-actions").length).toBeGreaterThan(
+    0,
+  );
+
+  // Verify CSS layout rules preventing vertical wrapping in status column and scrollbar clipping in actions column.
+  const readLocalText = async (relativePath: string) => {
+    const modName = "node:fs";
+    const fsMod = (await import(/* @vite-ignore */ modName)) as {
+      readFileSync(url: URL, encoding: string): string;
+    };
+    return fsMod.readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  };
+  const css = await readLocalText("./board.css");
+  expect(css).toMatch(/\.board-row-status\s*\{[^}]*white-space:\s*nowrap;/);
+  const statusMinWidth = css.match(
+    /\.board-col-status\s*\{[^}]*min-width:\s*(\d+)px;[^}]*white-space:\s*nowrap;/,
+  );
+  expect(statusMinWidth).not.toBeNull();
+  expect(Number(statusMinWidth?.[1])).toBeGreaterThanOrEqual(84);
+  expect(css).toMatch(
+    /\.board-table-scroll\s*\{[^}]*scrollbar-gutter:\s*stable;/,
+  );
+  expect(css).toMatch(
+    /\.board-row-actions\s*\{[^}]*min-width:\s*\d+px;[^}]*padding-inline-end:\s*\d+px;[^}]*text-align:\s*end;[^}]*white-space:\s*nowrap;/,
+  );
+});
