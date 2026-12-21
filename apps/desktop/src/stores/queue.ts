@@ -8,19 +8,18 @@ import {
   promptError,
 } from "../features/composer/prompt";
 import { api } from "../lib/ipc";
+import {
+  type QueuedPrompt,
+  restoreQueues,
+  syncQueue,
+  type TaskQueue,
+} from "./queue-storage";
 import { useTasksStore } from "./tasks";
 
-export interface QueuedPrompt {
-  id: string;
-  draft: PromptDraft;
-}
+export type { QueuedPrompt } from "./queue-storage";
 
-interface TaskQueue {
-  items: readonly QueuedPrompt[];
-  editingId?: string;
-  sendingId?: string;
-  error?: string;
-}
+const RECEIPT_TIMEOUT_MS = 60_000;
+const RECEIPT_TIMEOUT = Symbol("queue-receipt-timeout");
 
 interface QueueState {
   queues: Partial<Record<TaskId, TaskQueue>>;
@@ -31,6 +30,8 @@ interface QueueState {
   endEdit: (taskId: TaskId, draft?: PromptDraft) => void;
   remove: (taskId: TaskId, id: string) => void;
   retry: (taskId: TaskId) => void;
+  resume: (taskId: TaskId) => void;
+  discard: (taskId: TaskId) => void;
 }
 
 function currentTask(taskId: TaskId) {
@@ -47,14 +48,15 @@ export function canPrompt(status: Task["status"]): boolean {
   );
 }
 
-/** Pending prompts, shared by all task views for the lifetime of the shell. */
+/** Durable pending prompts shared by task views. A restored queue starts paused. */
 export const useQueueStore = create<QueueState>((set, get) => {
   const acceptedAfter = new Map<TaskId, number>();
 
   function write(taskId: TaskId, queue?: TaskQueue) {
     set(({ queues }) => {
       const next = { ...queues };
-      if (queue?.items.length) next[taskId] = queue;
+      const updated = syncQueue(taskId, queues[taskId], queue);
+      if (updated) next[taskId] = updated;
       else delete next[taskId];
       return { queues: next };
     });
@@ -69,7 +71,8 @@ export const useQueueStore = create<QueueState>((set, get) => {
       task.archived ||
       !queue ||
       !head ||
-      queue.error ||
+      queue.error !== undefined ||
+      queue.paused ||
       queue.sendingId ||
       get().direct[taskId] ||
       queue.editingId === head.id ||
@@ -80,14 +83,41 @@ export const useQueueStore = create<QueueState>((set, get) => {
 
     write(taskId, { ...queue, sendingId: head.id });
     let error: string | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await api.taskPrompt(taskId, buildPrompt(head.draft));
+      const timeout = new Promise<typeof RECEIPT_TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(RECEIPT_TIMEOUT), RECEIPT_TIMEOUT_MS);
+      });
+      const receipt = await Promise.race([
+        api.taskPrompt(taskId, buildPrompt(head.draft)),
+        timeout,
+      ]);
+      if (receipt === RECEIPT_TIMEOUT) {
+        // A late response must not consume a newer attempt or unlock the next message.
+        const latest = get().queues[taskId];
+        if (latest?.sendingId === head.id) {
+          if (currentTask(taskId)?.archived) write(taskId);
+          else
+            write(taskId, {
+              ...latest,
+              sendingId: undefined,
+              paused: "unconfirmed",
+            });
+        }
+        return;
+      }
     } catch (failure) {
       error = promptError(failure);
+    } finally {
+      clearTimeout(timer);
     }
 
     const latest = get().queues[taskId];
     if (latest?.sendingId !== head.id) return;
+    if (currentTask(taskId)?.archived) {
+      write(taskId);
+      return;
+    }
     // The IPC response may arrive before the task update. Hold the next send
     // until the task is eligible and its event sequence has advanced.
     if (error === undefined) acceptedAfter.set(taskId, task.lastEventSeq);
@@ -100,28 +130,62 @@ export const useQueueStore = create<QueueState>((set, get) => {
     if (error === undefined) void dispatch(taskId);
   }
 
-  useTasksStore.subscribe(({ tasks }, previous) => {
-    if (tasks === previous.tasks) return;
+  useTasksStore.subscribe(({ tasks, ready }, previous) => {
+    if (tasks === previous.tasks && ready === previous.ready) return;
     const live = new Map(tasks.map((task) => [task.id, task]));
+    const previousById = new Map(previous.tasks.map((task) => [task.id, task]));
     for (const [taskId, seq] of acceptedAfter) {
       const task = live.get(taskId);
       if (
         !task ||
+        task.archived ||
         (canPrompt(task.status) && task.lastEventSeq > seq) ||
-        task.lastEventSeq <
-          (previous.tasks.find(({ id }) => id === taskId)?.lastEventSeq ?? 0)
+        task.lastEventSeq < (previousById.get(taskId)?.lastEventSeq ?? 0)
       )
         acceptedAfter.delete(taskId);
     }
     for (const taskId of Object.keys(get().queues)) {
       const task = live.get(taskId);
-      if (!task) write(taskId);
-      else if (task.status === "idle") void dispatch(task.id);
+      if (!task) {
+        // Startup events can upsert one task before taskList has returned the others.
+        if (ready) write(taskId);
+        continue;
+      }
+      const queue = get().queues[taskId];
+      if (!queue) continue;
+      if (task.archived) {
+        if (!queue.sendingId) write(taskId);
+        continue;
+      }
+      const previousTask = previousById.get(taskId);
+      if (
+        !queue.paused &&
+        canPrompt(task.status) &&
+        task.status !== "idle" &&
+        previousTask?.status !== task.status
+      ) {
+        write(taskId, { ...queue, paused: "interrupted" });
+      } else if (task.status === "idle") {
+        void dispatch(task.id);
+      }
     }
   });
 
+  const queues = restoreQueues();
+  const { tasks, ready } = useTasksStore.getState();
+  if (ready) {
+    const active = new Set(
+      tasks.filter((task) => !task.archived).map((task) => task.id),
+    );
+    for (const id of Object.keys(queues)) {
+      if (!active.has(id)) {
+        syncQueue(id, queues[id]);
+        delete queues[id];
+      }
+    }
+  }
   return {
-    queues: {},
+    queues,
     direct: {},
     sendDirect: async (taskId, draft) => {
       const task = currentTask(taskId);
@@ -153,25 +217,38 @@ export const useQueueStore = create<QueueState>((set, get) => {
       const task = currentTask(taskId);
       if (!task || task.archived || !hasPrompt(draft)) return false;
       const queue = get().queues[taskId];
-      const item = { id: ulid(), draft };
       const pending = queue?.items ?? [];
-      const resume = task.status === "failed" && !queue?.sendingId;
-      write(taskId, {
-        ...queue,
-        error: resume ? undefined : queue?.error,
-        items: resume ? [item, ...pending] : [...pending, item],
-      });
+      const item: QueuedPrompt = {
+        id: ulid(),
+        draft,
+        order: (pending.at(-1)?.order ?? -1) + 1,
+        createdAt: Date.now(),
+      };
+      write(taskId, { ...queue, items: [...pending, item] });
+      // A draft and its queued copy can temporarily exceed the WebView's quota.
+      // Retry once after the composer has cleared the accepted draft.
+      if (get().queues[taskId]?.items.at(-1)?.memoryOnly) {
+        queueMicrotask(() => {
+          const current = get().queues[taskId];
+          if (current?.items.some((i) => i.id === item.id && i.memoryOnly))
+            write(taskId, current);
+        });
+      }
       void dispatch(taskId, true);
       return true;
     },
     beginEdit: (taskId, id) => {
       const queue = get().queues[taskId];
+      const task = currentTask(taskId);
       if (
-        !queue?.editingId &&
-        queue?.sendingId !== id &&
-        queue?.items.some((item) => item.id === id)
+        !task ||
+        task.archived ||
+        queue?.editingId ||
+        queue?.sendingId === id ||
+        !queue?.items.some((item) => item.id === id)
       )
-        write(taskId, { ...queue, editingId: id });
+        return;
+      write(taskId, { ...queue, editingId: id });
     },
     endEdit: (taskId, draft) => {
       const queue = get().queues[taskId];
@@ -184,10 +261,6 @@ export const useQueueStore = create<QueueState>((set, get) => {
               item.id === queue.editingId ? { ...item, draft } : item,
             )
           : queue.items,
-        error:
-          draft && queue.items[0]?.id === queue.editingId
-            ? undefined
-            : queue.error,
       });
       void dispatch(taskId);
     },
@@ -199,15 +272,45 @@ export const useQueueStore = create<QueueState>((set, get) => {
         items: queue.items.filter((item) => item.id !== id),
         editingId: queue.editingId === id ? undefined : queue.editingId,
         error: queue.items[0]?.id === id ? undefined : queue.error,
+        paused:
+          queue.paused === "unconfirmed" && queue.items[0]?.id === id
+            ? "restored"
+            : queue.paused,
       });
       void dispatch(taskId);
     },
     retry: (taskId) => {
       const queue = get().queues[taskId];
       const task = currentTask(taskId);
-      if (!queue?.error || !task || !canPrompt(task.status)) return;
-      write(taskId, { ...queue, error: undefined });
+      if (
+        queue?.error === undefined ||
+        !task ||
+        task.archived ||
+        !canPrompt(task.status) ||
+        queue.editingId ||
+        queue.sendingId
+      )
+        return;
+      write(taskId, { ...queue, error: undefined, paused: undefined });
       void dispatch(taskId, true);
+    },
+    resume: (taskId) => {
+      const queue = get().queues[taskId];
+      const task = currentTask(taskId);
+      if (
+        !queue?.paused ||
+        !task ||
+        task.archived ||
+        queue.editingId ||
+        queue.sendingId
+      )
+        return;
+      write(taskId, { ...queue, paused: undefined });
+      void dispatch(taskId, true);
+    },
+    discard: (taskId) => {
+      const queue = get().queues[taskId];
+      if (queue?.paused && !queue.sendingId) write(taskId);
     },
   };
 });

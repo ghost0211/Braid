@@ -6,10 +6,12 @@ import type {
   Task,
 } from "@braid/protocol-ts";
 import {
+  AlertCircle,
   AlertTriangle,
   Check,
   Clock3,
   HelpCircle,
+  LoaderCircle,
   Pencil,
   X,
 } from "lucide-react";
@@ -18,6 +20,7 @@ import {
   Button,
   DropdownMenu,
   IconButton,
+  Kbd,
   Tooltip,
   toast,
 } from "../../components/ui";
@@ -71,12 +74,22 @@ interface QueueEditorProps {
   commands: readonly SlashCommand[];
 }
 
+function focusMainComposerInput() {
+  document
+    .querySelector<HTMLTextAreaElement>("[data-braid-composer-input]")
+    ?.focus();
+}
+
 function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
   const t = useT();
   const [draft, setDraft] = useState(item.draft);
   const workspaceId = isScratchWorkspace(task.workspaceId)
     ? null
     : task.workspaceId;
+  const finishEdit = (next?: PromptDraft) => {
+    useQueueStore.getState().endEdit(task.id, next);
+    focusMainComposerInput();
+  };
   return (
     <PromptEditor
       label={t("composer.task.editQueued")}
@@ -88,15 +101,13 @@ function QueueEditor({ item, task, imageSupport, commands }: QueueEditorProps) {
       commands={commands}
       draft={draft}
       update={setDraft}
+      onCancel={() => finishEdit()}
       controls={
-        <Button
-          variant="ghost"
-          onClick={() => useQueueStore.getState().endEdit(task.id)}
-        >
+        <Button variant="ghost" onClick={() => finishEdit()}>
           {t("composer.task.cancelEdit")}
         </Button>
       }
-      onSubmit={(next) => useQueueStore.getState().endEdit(task.id, next)}
+      onSubmit={(next) => finishEdit(next)}
     />
   );
 }
@@ -216,6 +227,16 @@ function TaskComposer({ task }: { task: Task }) {
     !queue?.sendingId &&
     !sendingDirect;
   const editing = queue?.items.find(({ id }) => id === queue.editingId);
+  let latestEditable: QueuedPrompt | undefined;
+  if (!editing && editable && queue) {
+    for (let index = queue.items.length - 1; index >= 0; --index) {
+      const candidate = queue.items[index];
+      if (candidate.id !== queue.sendingId) {
+        latestEditable = candidate;
+        break;
+      }
+    }
+  }
   const canSwitchModel =
     Boolean(provider?.capabilities.setModel) &&
     models.length > 0 &&
@@ -390,54 +411,136 @@ function TaskComposer({ task }: { task: Task }) {
           <div className="prompt-queue-heading">
             <Clock3 size={14} aria-hidden="true" />{" "}
             {t("composer.task.queuedHeading", { count: queue.items.length })}
+            {latestEditable && <Kbd>Alt+↑</Kbd>}
           </div>
           <ul>
-            {queue.items.map((item, index) => (
-              <li key={item.id}>
-                <span
-                  className="prompt-queue-preview"
-                  title={item.draft.text.trim()}
-                >
-                  {item.draft.text.trim() ||
-                    [...item.draft.images, ...(item.draft.files ?? [])]
-                      .map(({ name }) => name)
-                      .join(locale === "zh-CN" ? "、" : ", ")}
-                </span>
-                {queue.sendingId === item.id ? (
-                  <span>{t("composer.task.sending")}</span>
-                ) : (
-                  <>
-                    <IconButton
-                      label={t("composer.task.editQueuedAria", {
-                        index: index + 1,
-                      })}
-                      disabled={Boolean(editing)}
-                      onClick={() =>
-                        useQueueStore.getState().beginEdit(task.id, item.id)
-                      }
-                    >
-                      <Pencil size={13} aria-hidden="true" />
-                    </IconButton>
-                    <IconButton
-                      label={t("composer.task.removeQueuedAria", {
-                        index: index + 1,
-                      })}
-                      onClick={() =>
-                        useQueueStore.getState().remove(task.id, item.id)
-                      }
-                    >
-                      <X size={14} aria-hidden="true" />
-                    </IconButton>
-                  </>
-                )}
-              </li>
-            ))}
+            {queue.items.map((item, index) => {
+              const preview = [
+                item.draft.text.trim(),
+                [...(item.draft.files ?? []), ...item.draft.images]
+                  .map(({ name }) => name)
+                  .join(locale === "zh-CN" ? "、" : ", "),
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const itemState =
+                queue.sendingId === item.id
+                  ? "sending"
+                  : index === 0 && queue.error !== undefined
+                    ? "failed"
+                    : queue.paused
+                      ? "needs-confirm"
+                      : "waiting";
+              return (
+                <li key={item.id}>
+                  <span className="prompt-queue-preview" title={preview}>
+                    {preview}
+                  </span>
+                  {item.memoryOnly && (
+                    <span className="prompt-queue-warning">
+                      {t("composer.task.memoryOnly")}
+                    </span>
+                  )}
+                  <span className="prompt-queue-state" data-state={itemState}>
+                    {itemState === "sending" ? (
+                      <LoaderCircle
+                        size={12}
+                        className="prompt-queue-spinner"
+                        aria-hidden="true"
+                      />
+                    ) : itemState === "failed" ? (
+                      <AlertCircle size={12} aria-hidden="true" />
+                    ) : itemState === "needs-confirm" ? (
+                      <AlertTriangle size={12} aria-hidden="true" />
+                    ) : (
+                      <Clock3 size={12} aria-hidden="true" />
+                    )}
+                    {itemState === "sending"
+                      ? t("composer.task.sending")
+                      : itemState === "failed"
+                        ? t("composer.task.queueFailed")
+                        : itemState === "needs-confirm"
+                          ? t("composer.task.queuePaused")
+                          : t("composer.task.queueWaiting")}
+                  </span>
+                  {itemState !== "sending" && (
+                    <>
+                      <IconButton
+                        label={t("composer.task.editQueuedAria", {
+                          index: index + 1,
+                        })}
+                        disabled={Boolean(editing) || task.archived}
+                        onClick={() =>
+                          useQueueStore.getState().beginEdit(task.id, item.id)
+                        }
+                      >
+                        <Pencil size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={t("composer.task.removeQueuedAria", {
+                          index: index + 1,
+                        })}
+                        onClick={() =>
+                          useQueueStore.getState().remove(task.id, item.id)
+                        }
+                      >
+                        <X size={14} aria-hidden="true" />
+                      </IconButton>
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ul>
-          {queue.error && (
+          {queue.items.some((item) => item.memoryOnly) && (
+            <div role="status" className="prompt-queue-warning">
+              {t("composer.task.storageUnavailable")}
+            </div>
+          )}
+          {queue.paused && !queue.sendingId && queue.error === undefined && (
+            <div className="prompt-queue-recovery">
+              <span role="status">
+                {queue.paused === "unconfirmed"
+                  ? t("composer.task.unconfirmed")
+                  : queue.paused === "interrupted"
+                    ? t("composer.task.queueInterrupted")
+                    : t("composer.task.queueRestored")}
+              </span>
+              <Button
+                variant="ghost"
+                disabled={Boolean(editing)}
+                onClick={() => useQueueStore.getState().discard(task.id)}
+              >
+                {t("composer.task.discardQueue")}
+              </Button>
+              <Button
+                disabled={
+                  task.archived || Boolean(editing) || hasPendingPromptQuestion
+                }
+                onClick={() => useQueueStore.getState().resume(task.id)}
+              >
+                {queue.paused === "unconfirmed"
+                  ? t("composer.task.resendQueue")
+                  : t("composer.task.resumeQueue")}
+              </Button>
+            </div>
+          )}
+          {queue.error !== undefined && (
             <div className="prompt-queue-error" role="status">
               <span>
                 {t("composer.task.sendFailed", { error: queue.error })}
               </span>
+              {queue.items[0] && (
+                <Button
+                  variant="ghost"
+                  disabled={Boolean(editing)}
+                  onClick={() =>
+                    useQueueStore.getState().remove(task.id, queue.items[0].id)
+                  }
+                >
+                  {t("composer.task.discardFailed")}
+                </Button>
+              )}
               <Button
                 disabled={!canSend || task.archived || Boolean(editing)}
                 onClick={() => useQueueStore.getState().retry(task.id)}
@@ -551,6 +654,12 @@ function TaskComposer({ task }: { task: Task }) {
         commandsPending={commandsPending}
         history={promptHistory}
         historyKey={task.id}
+        onEditLatest={
+          latestEditable
+            ? () =>
+                useQueueStore.getState().beginEdit(task.id, latestEditable.id)
+            : undefined
+        }
         disabled={!editable || changingModel || changingPolicy || sendingDirect}
         onSteer={
           visibleTurn && steerableTurn === visibleTurn ? steer : undefined

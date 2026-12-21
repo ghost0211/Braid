@@ -63,6 +63,8 @@ interface PromptEditorProps {
   history?: readonly string[];
   /** Scope identifier (e.g. taskId or draftId); changing it resets history navigation state. */
   historyKey?: string;
+  onEditLatest?: () => void;
+  onCancel?: () => void;
   kind: "task" | "new" | "edit";
   label: string;
   placeholder?: string;
@@ -129,6 +131,8 @@ export function PromptEditor({
   commandsPending = false,
   history,
   historyKey,
+  onEditLatest,
+  onCancel,
   kind,
   label,
   placeholder,
@@ -427,6 +431,20 @@ export function PromptEditor({
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || composing)
       return;
+    if (
+      onEditLatest &&
+      !disabled &&
+      !readOnly &&
+      event.key === "ArrowUp" &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      if (!event.repeat) onEditLatest();
+      return;
+    }
     const modified =
       event.ctrlKey || event.altKey || event.metaKey || event.shiftKey;
     if (!modified && expanded) {
@@ -449,6 +467,11 @@ export function PromptEditor({
         if (!event.repeat) choose(options[selected]);
         return;
       }
+    }
+    if (!modified && !expanded && onCancel && event.key === "Escape") {
+      event.preventDefault();
+      if (!event.repeat) onCancel();
+      return;
     }
     if (
       !modified &&

@@ -1396,6 +1396,20 @@ export const zhCN = {
   "composer.task.steerAccepted": "已接收本轮追加 · {text}",
   "composer.task.steerFailed":
     "未确认追加成功，草稿已保留。重试前请核对会话。{error}",
+  "composer.task.memoryOnly": "仅内存",
+  "composer.task.queueFailed": "发送失败",
+  "composer.task.queuePaused": "待确认",
+  "composer.task.queueWaiting": "等待发送",
+  "composer.task.storageUnavailable":
+    "本地存储不可用、空间不足或单条附件超限，标记「仅内存」的消息在关闭后会丢失。",
+  "composer.task.unconfirmed":
+    "首条消息可能已送达。请核对会话记录，已送达则移除该条。",
+  "composer.task.queueInterrupted": "会话已中断，确认后继续按顺序发送。",
+  "composer.task.queueRestored": "已恢复队列，确认后按顺序发送。",
+  "composer.task.discardQueue": "放弃全部",
+  "composer.task.discardFailed": "放弃此条",
+  "composer.task.resendQueue": "重发并继续",
+  "composer.task.resumeQueue": "恢复发送",
   "composer.task.sending": "发送中…",
   "composer.task.editQueuedAria": "编辑第 {index} 条排队消息",
   "composer.task.removeQueuedAria": "删除第 {index} 条排队消息",
