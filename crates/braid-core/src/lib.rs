@@ -42,6 +42,7 @@ pub use session::SessionManager;
 pub use workspace::WorkspaceService;
 pub use worktree::{PreparedWorktree, WorktreeService};
 
+pub mod skin_store;
 pub mod skins;
 pub mod ssh;
 pub mod telemetry;

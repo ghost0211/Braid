@@ -1971,6 +1971,42 @@ impl BraidCore {
     ) -> Result<braid_protocol::SkinAssetData> {
         crate::skins::read_skin_asset(&self.store, skin_id, relative_path).await
     }
+
+    // -------------------------------------------------------------------------
+    // Online Community Skin Store (IPC v1.45 — WP-122)
+    // -------------------------------------------------------------------------
+
+    /// Lists all configured skin registry sources (official built-in + custom HTTPS sources).
+    pub async fn skin_registry_list_sources(
+        &self,
+    ) -> Result<Vec<braid_protocol::SkinRegistrySource>> {
+        crate::skin_store::list_registry_sources(&self.store).await
+    }
+
+    /// Validates (HTTPS-only) and persists configured skin registry sources.
+    pub async fn skin_registry_save_sources(
+        &self,
+        sources: Vec<braid_protocol::SkinRegistrySource>,
+    ) -> Result<Vec<braid_protocol::SkinRegistrySource>> {
+        crate::skin_store::save_registry_sources(&self.store, sources).await
+    }
+
+    /// Fetches remote skin catalogs on demand (zero background polling) and marks installed updates.
+    pub async fn skin_registry_fetch(
+        &self,
+        source_id: Option<&str>,
+    ) -> Result<braid_protocol::SkinRegistryCatalog> {
+        crate::skin_store::fetch_registry_catalog(&self.store, source_id).await
+    }
+
+    /// Streams, SHA-256-verifies, and safely installs a remote `.braid-skin` package via WP-121.
+    pub async fn skin_registry_install(
+        &self,
+        registry_id: &str,
+        skin_id: &str,
+    ) -> Result<braid_protocol::SkinSummary> {
+        crate::skin_store::install_from_registry(&self.store, registry_id, skin_id).await
+    }
 }
 
 #[cfg(test)]

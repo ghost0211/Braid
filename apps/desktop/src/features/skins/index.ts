@@ -1,10 +1,17 @@
 export {
   ALLOWED_CSS_TOKENS,
   ALLOWED_SHIKI_THEMES,
+  type CustomCssIssueCode,
+  type CustomCssValidationIssue,
   computeSkinContrastWarnings,
   contrastRatioHex,
   filterSafeTokens,
+  inspectCustomCssIssues,
   isSafeTokenValue,
+  isValidSkinId,
+  MAX_FONT_BYTES,
+  MAX_IMAGE_BYTES,
+  MAX_SVG_CSS_BYTES,
   normalizeSafeAssetPath,
   parseHexRgb,
   parseSafeSvgElement,
@@ -20,6 +27,7 @@ export {
 export {
   ACTIVE_SKIN_STYLE_ID,
   type AppliedSkinRuntimeState,
+  applySkinPreview,
   applySkinRuntime,
   bindSkinThemeSync,
   getActiveSkinBlobCount,
@@ -27,9 +35,20 @@ export {
   reapplyActiveSkinForThemeChange,
   teardownSkinRuntime,
 } from "./runtime";
+export { SkinDiscoverPanel } from "./SkinDiscoverPanel";
 export {
   providerToSkinIconSlot,
   SkinIcon,
   type SkinIconProps,
 } from "./SkinIcon";
+export {
+  SkinRegistryDialog,
+  type SkinRegistryDialogProps,
+} from "./SkinRegistryDialog";
+export {
+  ALL_SKIN_ICON_SLOTS,
+  SkinStudioDialog,
+  type SkinStudioDialogProps,
+  type SkinStudioMode,
+} from "./SkinStudioDialog";
 export { SkinsSection } from "./SkinsSection";

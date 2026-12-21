@@ -18,6 +18,7 @@ mod review;
 mod schedules;
 mod search;
 mod settings;
+mod skin_store;
 mod skins;
 mod ssh;
 mod task;
@@ -177,5 +178,9 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         skins::skin_delete,
         skins::skin_read_asset,
         skins::skin_open_dir,
+        skin_store::skin_registry_list_sources,
+        skin_store::skin_registry_save_sources,
+        skin_store::skin_registry_fetch,
+        skin_store::skin_registry_install,
     ])
 }
