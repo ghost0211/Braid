@@ -1,4 +1,8 @@
-import type { TaskEventEnvelope, TokenUsage } from "@braid/protocol-ts";
+import type {
+  ProviderCapabilities,
+  TaskEventEnvelope,
+  TokenUsage,
+} from "@braid/protocol-ts";
 import { Copy, FolderSearch } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -11,6 +15,16 @@ import {
   toast,
 } from "../../components/ui";
 import { t, useI18n } from "../../i18n";
+import {
+  type ControlErrorNotice,
+  type EffortResetDeferredNotice,
+  type FieldFailureNotice,
+  formatConfigWarning,
+  formatEffortMapping,
+  type ParsedEffortMapping,
+  parseConfigWarning,
+  parseEffortMapping,
+} from "../../i18n/configNotice";
 import { api, isMockApi } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useSelectedTask } from "../../stores/ui";
@@ -28,7 +42,42 @@ interface LiveContextSnapshot {
   instructionsTokens: number | null;
 }
 
-interface TokenMetricsState {
+const capabilityKeys = [
+  "loadSession",
+  "setModel",
+  "setMode",
+  "images",
+  "slashCommands",
+  "plan",
+  "usage",
+] as const satisfies readonly (keyof ProviderCapabilities)[];
+
+interface SessionWarnings {
+  model: FieldFailureNotice | null;
+  mode: FieldFailureNotice | null;
+  effort: FieldFailureNotice | EffortResetDeferredNotice | null;
+  general: ControlErrorNotice | null;
+}
+
+interface SessionSnapshot {
+  id: string;
+  model: string | null;
+  mode: string | null;
+  effortMapping: ParsedEffortMapping | null;
+  warnings: SessionWarnings;
+}
+
+function emptyWarnings(): SessionWarnings {
+  return {
+    model: null,
+    mode: null,
+    effort: null,
+    general: null,
+  };
+}
+
+interface InfoState {
+  session: SessionSnapshot | null;
   completedInput: number;
   completedOutput: number;
   completedCached: number;
@@ -55,8 +104,9 @@ const approvalLabels: Record<string, string> = {
 
 const EVENT_PAGE_SIZE = 1000;
 
-function createEmptyMetrics(): TokenMetricsState {
+function emptyInfo(): InfoState {
   return {
+    session: null,
     completedInput: 0,
     completedOutput: 0,
     completedCached: 0,
@@ -76,10 +126,90 @@ function formatPercentInteger(percent: number): string {
 }
 
 function applyInfoEvent(
-  acc: TokenMetricsState,
+  acc: InfoState,
   envelope: TaskEventEnvelope,
-): TokenMetricsState {
+): InfoState {
   const { event } = envelope;
+  if (event.type === "sessionStarted") {
+    return {
+      ...acc,
+      session: {
+        id: event.providerSessionId,
+        model: event.currentModel,
+        mode: event.currentMode,
+        effortMapping: null,
+        warnings: emptyWarnings(),
+      },
+    };
+  }
+
+  const session = acc.session;
+  if (session && event.type === "modelChanged") {
+    return {
+      ...acc,
+      session: {
+        ...session,
+        model: event.model,
+        effortMapping: null,
+        warnings: { ...session.warnings, model: null, effort: null },
+      },
+    };
+  }
+  if (session && event.type === "modeChanged") {
+    return {
+      ...acc,
+      session: {
+        ...session,
+        mode: event.mode,
+        warnings: { ...session.warnings, mode: null },
+      },
+    };
+  }
+  if (session && event.type === "notice") {
+    if (event.level === "warning") {
+      const warning = parseConfigWarning(event.message);
+      if (warning) {
+        if (warning.kind === "fieldFailure") {
+          return {
+            ...acc,
+            session: {
+              ...session,
+              warnings: { ...session.warnings, [warning.field]: warning },
+            },
+          };
+        }
+        if (warning.kind === "effortResetDeferred") {
+          return {
+            ...acc,
+            session: {
+              ...session,
+              effortMapping: null,
+              warnings: { ...session.warnings, effort: warning },
+            },
+          };
+        }
+        return {
+          ...acc,
+          session: {
+            ...session,
+            warnings: { ...session.warnings, general: warning },
+          },
+        };
+      }
+    }
+    const mapping = parseEffortMapping(event.message);
+    if (mapping) {
+      return {
+        ...acc,
+        session: {
+          ...session,
+          effortMapping: mapping,
+          warnings: { ...session.warnings, effort: null },
+        },
+      };
+    }
+  }
+
   if (event.type === "turnStarted") {
     return {
       ...acc,
@@ -170,7 +300,7 @@ export function InfoPanel() {
   const task = useSelectedTask();
   const providers = useProvidersStore((s) => s.providers);
   const [rawLogPath, setRawLogPath] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState<TokenMetricsState>(createEmptyMetrics);
+  const [metrics, setMetrics] = useState<InfoState>(emptyInfo);
 
   const taskId = task?.id ?? null;
 
@@ -194,7 +324,7 @@ export function InfoPanel() {
   }, [taskId]);
 
   useEffect(() => {
-    setMetrics(createEmptyMetrics());
+    setMetrics(emptyInfo());
     if (!taskId) return;
 
     let cancelled = false;
@@ -211,6 +341,10 @@ export function InfoPanel() {
       if (env.seq <= maxSeq) return;
       maxSeq = env.seq;
       if (
+        env.event.type === "sessionStarted" ||
+        env.event.type === "modelChanged" ||
+        env.event.type === "modeChanged" ||
+        env.event.type === "notice" ||
         env.event.type === "turnStarted" ||
         env.event.type === "contextUpdated" ||
         env.event.type === "turnCompleted"
@@ -220,7 +354,7 @@ export function InfoPanel() {
     });
 
     void (async () => {
-      let acc = createEmptyMetrics();
+      let acc = emptyInfo();
       let afterSeq = 0;
       while (!cancelled) {
         const page = await api.taskEvents(taskId, afterSeq, EVENT_PAGE_SIZE);
@@ -263,6 +397,81 @@ export function InfoPanel() {
       </div>
     );
   }
+
+  const session =
+    metrics.session?.id === task.providerSessionId ? metrics.session : null;
+  const isLiveSession =
+    session !== null &&
+    task.status !== "disconnected" &&
+    task.status !== "failed";
+  const confirmedModel = isLiveSession ? session.model : null;
+  const confirmedMode = isLiveSession ? session.mode : null;
+  const displayModel = confirmedModel ?? task.model ?? tr("common.default");
+  const displayMode = confirmedMode ?? task.mode ?? tr("common.default");
+  const modelPreferenceDiffers =
+    confirmedModel !== null &&
+    task.model !== null &&
+    confirmedModel !== task.model;
+  const modePreferenceDiffers =
+    confirmedMode !== null && task.mode !== null && confirmedMode !== task.mode;
+  const historicalModelReport =
+    !isLiveSession && session?.model && session.model !== task.model
+      ? session.model
+      : null;
+  const historicalModeReport =
+    !isLiveSession && session?.mode && session.mode !== task.mode
+      ? session.mode
+      : null;
+
+  const capabilities =
+    providerInfo?.status === "ready"
+      ? capabilityKeys.filter((key) => providerInfo.capabilities[key])
+      : [];
+  const effortKey = task.effort?.toLowerCase() ?? "default";
+  const activeEffortMapping =
+    isLiveSession && session?.effortMapping?.requested === effortKey
+      ? session.effortMapping
+      : null;
+  const rawEffortWarning = session?.warnings.effort ?? null;
+  const activeEffortWarning =
+    rawEffortWarning?.kind === "effortResetDeferred"
+      ? effortKey === "default"
+        ? rawEffortWarning
+        : null
+      : rawEffortWarning;
+  const effortStatusState = activeEffortWarning
+    ? "warning"
+    : activeEffortMapping
+      ? "mapped"
+      : "unverified";
+  const effortStatusLabel = activeEffortWarning
+    ? tr("info.status.degraded")
+    : activeEffortMapping
+      ? tr("info.status.mapped")
+      : tr("info.status.unverified");
+  const modelWarning = session?.warnings.model ?? null;
+  const modeWarning = session?.warnings.mode ?? null;
+  const generalWarning = session?.warnings.general ?? null;
+  const modelStatusState = modelWarning
+    ? "warning"
+    : confirmedModel !== null
+      ? "confirmed"
+      : "unverified";
+  const modelStatusLabel = modelWarning
+    ? tr("info.status.degraded")
+    : confirmedModel !== null
+      ? tr("info.status.confirmed")
+      : tr("info.status.unverified");
+  const modeStatusState = modeWarning
+    ? "warning"
+    : confirmedMode !== null
+      ? "confirmed"
+      : "unverified";
+  const modeStatusLabel = modeWarning
+    ? tr("info.status.degraded")
+    : confirmedMode !== null
+      ? tr("info.status.confirmed")
+      : tr("info.status.unverified");
 
   const contextSnapshot =
     metrics.context !== null && metrics.context.contextWindow > 0
@@ -316,25 +525,125 @@ export function InfoPanel() {
           <TaskLineage task={task} inInfo />
           <div className="info-row">
             <dt className="info-label">Provider</dt>
-            <dd className="info-value">
+            <dd className="info-value info-wrap">
               <ProviderDot provider={task.provider} />
               <span>{providerInfo?.displayName ?? task.provider}</span>
-              <Chip>
-                {task.mode ?? tr("common.default")} ·{" "}
+              {providerInfo?.version && <code>{providerInfo.version}</code>}
+              <Chip
+                className={
+                  task.approvalPolicy === "fullAuto"
+                    ? "info-badge-danger"
+                    : undefined
+                }
+              >
                 {approvalLabels[task.approvalPolicy] ?? task.approvalPolicy}
               </Chip>
-              {task.approvalPolicy === "fullAuto" && (
-                <Chip className="info-badge-danger">
-                  {tr("approval.policy.fullAuto")}
-                </Chip>
-              )}
             </dd>
+            {capabilities.length > 0 && (
+              <dd className="info-secondary">
+                {tr("info.capabilities")} ·{" "}
+                {capabilities
+                  .map((key) => tr(`info.capability.${key}`))
+                  .join(" / ")}
+              </dd>
+            )}
           </div>
 
           <div className="info-row">
-            <dt className="info-label">{tr("info.model")}</dt>
-            <dd className="info-value">
-              <code>{task.model ?? tr("common.default")}</code>
+            <dt className="info-label">{tr("info.runtimeConfig")}</dt>
+            <dd className="info-config-list">
+              <div className="info-config-item">
+                <div className="info-config-header">
+                  <span className="info-config-name">{tr("info.model")}</span>
+                  <code>{displayModel}</code>
+                  <span
+                    className="info-status-badge"
+                    data-state={modelStatusState}
+                  >
+                    {modelStatusLabel}
+                  </span>
+                </div>
+                {modelPreferenceDiffers && (
+                  <div className="info-secondary">
+                    {tr("info.taskPreference")} · {task.model}
+                  </div>
+                )}
+                {historicalModelReport && (
+                  <div className="info-secondary">
+                    {tr("info.lastSessionReport")} · {historicalModelReport}
+                  </div>
+                )}
+                {modelWarning && (
+                  <div className="info-config-warning" role="status">
+                    <strong>{tr("info.configWarning")}</strong>
+                    <span>{formatConfigWarning(modelWarning, tr)}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="info-config-item">
+                <div className="info-config-header">
+                  <span className="info-config-name">{tr("info.mode")}</span>
+                  <Chip>{displayMode}</Chip>
+                  <span
+                    className="info-status-badge"
+                    data-state={modeStatusState}
+                  >
+                    {modeStatusLabel}
+                  </span>
+                </div>
+                {modePreferenceDiffers && (
+                  <div className="info-secondary">
+                    {tr("info.taskPreference")} · {task.mode}
+                  </div>
+                )}
+                {historicalModeReport && (
+                  <div className="info-secondary">
+                    {tr("info.lastSessionReport")} · {historicalModeReport}
+                  </div>
+                )}
+                {modeWarning && (
+                  <div className="info-config-warning" role="status">
+                    <strong>{tr("info.configWarning")}</strong>
+                    <span>{formatConfigWarning(modeWarning, tr)}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="info-config-item">
+                <div className="info-config-header">
+                  <span className="info-config-name">{tr("info.effort")}</span>
+                  <strong>
+                    {task.effort
+                      ? tr(`effort.${task.effort}`)
+                      : tr("common.default")}
+                  </strong>
+                  <span
+                    className="info-status-badge"
+                    data-state={effortStatusState}
+                  >
+                    {effortStatusLabel}
+                  </span>
+                </div>
+                {activeEffortMapping && (
+                  <div className="info-secondary">
+                    {formatEffortMapping(activeEffortMapping, tr)}
+                  </div>
+                )}
+                {activeEffortWarning && (
+                  <div className="info-config-warning" role="status">
+                    <strong>{tr("info.configWarning")}</strong>
+                    <span>{formatConfigWarning(activeEffortWarning, tr)}</span>
+                  </div>
+                )}
+              </div>
+
+              {generalWarning && (
+                <div className="info-config-warning" role="status">
+                  <strong>{tr("info.configWarning")}</strong>
+                  <span>{formatConfigWarning(generalWarning, tr)}</span>
+                </div>
+              )}
             </dd>
           </div>
 

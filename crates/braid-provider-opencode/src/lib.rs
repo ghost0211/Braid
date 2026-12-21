@@ -406,6 +406,33 @@ fn effort_option_metadata(
     }
 }
 
+// Keep the requested tier as the task preference. Show the actual translation,
+// favoring the ACP response over the submitted value when available.
+fn report_effort_mapping(
+    conn: &AcpConnection,
+    session_id: &str,
+    effort: Option<&Effort>,
+    submitted: &str,
+    response: &[SessionConfigOption],
+) {
+    let requested = match effort {
+        Some(Effort::Medium) => "medium",
+        Some(Effort::XHigh) => "xhigh",
+        _ => effort_to_opencode_value(effort, None),
+    };
+    let observed = find_config_option(response, "thought_level")
+        .and_then(SessionConfigOption::current_value_str)
+        .filter(|v| !v.is_empty())
+        .unwrap_or(submitted);
+    if !requested.eq_ignore_ascii_case(observed) {
+        conn.emit_notice(
+            session_id,
+            NoticeLevel::Info,
+            format!("OpenCode · effort {requested} → {observed}"),
+        );
+    }
+}
+
 #[async_trait]
 impl AcpFlavor for OpenCodeFlavor {
     fn id(&self) -> ProviderId {
@@ -583,6 +610,13 @@ impl AcpFlavor for OpenCodeFlavor {
                 .await
             {
                 Ok(res) => {
+                    report_effort_mapping(
+                        conn,
+                        session_id,
+                        spec.effort.as_ref(),
+                        target_effort,
+                        &res.config_options,
+                    );
                     if !res.config_options.is_empty() {
                         config_options = res.config_options;
                     }
@@ -663,7 +697,17 @@ impl AcpFlavor for OpenCodeFlavor {
                 }
                 Ok(())
             }
-            Err(_) => conn.set_model(session_id, trimmed).await,
+            Err(_) => {
+                if let Err(err) = conn.set_model(session_id, trimmed).await {
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!("设置 OpenCode 模型 `{trimmed}` 失败，已保持当前模型：{err}"),
+                    );
+                    return Err(err);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -679,7 +723,17 @@ impl AcpFlavor for OpenCodeFlavor {
             .await
         {
             Ok(_) => Ok(()),
-            Err(_) => conn.set_mode(session_id, trimmed).await,
+            Err(_) => {
+                if let Err(err) = conn.set_mode(session_id, trimmed).await {
+                    conn.emit_notice(
+                        session_id,
+                        NoticeLevel::Warning,
+                        format!("设置 OpenCode 模式 `{trimmed}` 失败，已保持当前模式：{err}"),
+                    );
+                    return Err(err);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -698,9 +752,28 @@ impl AcpFlavor for OpenCodeFlavor {
             effort = %value,
             "Updating OpenCode session effort"
         );
-        conn.set_config_option(session_id, &effort_config_id, value)
+        let response = match conn
+            .set_config_option(session_id, &effort_config_id, value)
             .await
-            .map(|_| ())
+        {
+            Ok(res) => res,
+            Err(err) => {
+                conn.emit_notice(
+                    session_id,
+                    NoticeLevel::Warning,
+                    format!("设置 OpenCode 思考强度 `{value}` 失败，已保持当前强度：{err}"),
+                );
+                return Err(err);
+            }
+        };
+        report_effort_mapping(
+            conn,
+            session_id,
+            effort.as_ref(),
+            value,
+            &response.config_options,
+        );
+        Ok(())
     }
 }
 

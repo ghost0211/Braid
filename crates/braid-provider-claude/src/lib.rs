@@ -56,8 +56,8 @@ use crate::mapper::{
 };
 use crate::models::{
     build_claude_models, claude_permission_mode, convert_claude_commands,
-    convert_slash_command_names, default_claude_modes, effort_to_max_thinking_tokens,
-    normalize_mode,
+    convert_slash_command_names, default_claude_modes, effort_to_claude_flag,
+    effort_to_max_thinking_tokens, normalize_mode,
 };
 use crate::probe::{
     INSTALL_GUIDANCE, fetch_claude_commands, fetch_claude_models, probe_claude,
@@ -1015,31 +1015,51 @@ impl ProviderSession for ClaudeSession {
             fields.insert("model".into(), Value::String(trimmed.to_string()));
         }
 
-        let resp_val = transport
+        let resp_val = match transport
             .control_request("set_model", fields, Some(CONTROL_TIMEOUT))
             .await
-            .map_err(BraidError::from)?;
+        {
+            Ok(val) => val,
+            Err(err) => {
+                let braid_err = BraidError::from(err);
+                let mut state = self.shared.lock();
+                let turn_id = state.active_turn_id.clone();
+                state.emit(
+                    turn_id,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "设置 Claude Code 模型 `{trimmed}` 失败，已保持当前模型：{braid_err}"
+                        ),
+                    },
+                );
+                return Err(braid_err);
+            }
+        };
 
         let resolved_model = resp_val
             .as_ref()
-            .and_then(|v| v.get("model"))
+            .and_then(|v| {
+                v.get("model")
+                    .or_else(|| v.get("resolvedModel"))
+                    .or_else(|| v.get("resolved_model"))
+            })
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+            .unwrap_or(trimmed)
+            .to_owned();
 
-        self.runtime.lock().model_id = Some(trimmed.to_string());
+        self.runtime.lock().model_id = Some(resolved_model.clone());
         {
             let mut state = self.shared.lock();
-            state.current_model = Some(trimmed.to_string());
-            state
-                .mapper
-                .set_active_model(resolved_model.as_deref().or(Some(trimmed)));
+            state.current_model = Some(resolved_model.clone());
+            state.mapper.set_active_model(Some(&resolved_model));
             let turn_id = state.active_turn_id.clone();
             state.emit(
                 turn_id,
                 TaskEvent::ModelChanged {
-                    model: trimmed.to_string(),
+                    model: resolved_model,
                 },
             );
         }
@@ -1058,17 +1078,46 @@ impl ProviderSession for ClaudeSession {
         let mut fields = Map::new();
         fields.insert("mode".into(), Value::String(wire_mode.to_string()));
 
-        transport
+        let resp_val = match transport
             .control_request("set_permission_mode", fields, Some(CONTROL_TIMEOUT))
             .await
-            .map_err(BraidError::from)?;
+        {
+            Ok(val) => val,
+            Err(err) => {
+                let braid_err = BraidError::from(err);
+                let mut state = self.shared.lock();
+                let turn_id = state.active_turn_id.clone();
+                state.emit(
+                    turn_id,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "设置 Claude Code 模式 `{target_mode}` 失败，已保持当前模式：{braid_err}"
+                        ),
+                    },
+                );
+                return Err(braid_err);
+            }
+        };
 
-        self.runtime.lock().mode = target_mode.clone();
+        let confirmed_mode = resp_val
+            .as_ref()
+            .and_then(|v| v.get("mode"))
+            .and_then(Value::as_str)
+            .map(|m| normalize_mode(Some(m)).to_string())
+            .unwrap_or(target_mode);
+
+        self.runtime.lock().mode = confirmed_mode.clone();
         {
             let mut state = self.shared.lock();
-            state.current_mode = target_mode.clone();
+            state.current_mode = confirmed_mode.clone();
             let turn_id = state.active_turn_id.clone();
-            state.emit(turn_id, TaskEvent::ModeChanged { mode: target_mode });
+            state.emit(
+                turn_id,
+                TaskEvent::ModeChanged {
+                    mode: confirmed_mode,
+                },
+            );
         }
 
         Ok(())
@@ -1077,30 +1126,51 @@ impl ProviderSession for ClaudeSession {
     async fn set_effort(&self, effort: Option<Effort>) -> Result<()> {
         let transport = self.active_transport()?;
         let mut fields = Map::new();
-        match effort.as_ref() {
-            Some(eff) => {
-                fields.insert(
-                    "max_thinking_tokens".into(),
-                    Value::from(effort_to_max_thinking_tokens(eff)),
-                );
-            }
-            None => {
-                fields.insert("max_thinking_tokens".into(), Value::Null);
-            }
-        }
-
-        if let Err(err) = transport
+        let requested = effort.as_ref().map_or("default", effort_to_claude_flag);
+        let budget = Value::from(effort.as_ref().map(effort_to_max_thinking_tokens));
+        fields.insert("max_thinking_tokens".into(), budget.clone());
+        let resp_val = match transport
             .control_request("set_max_thinking_tokens", fields, Some(CONTROL_TIMEOUT))
             .await
         {
-            debug!(
-                effort = ?effort,
-                error = %err,
-                "Claude `set_max_thinking_tokens` returned error; keeping recorded effort"
-            );
-        }
+            Ok(val) => val,
+            Err(err) => {
+                let braid_err = BraidError::from(err);
+                let mut state = self.shared.lock();
+                let turn_id = state.active_turn_id.clone();
+                state.emit(
+                    turn_id,
+                    TaskEvent::Notice {
+                        level: NoticeLevel::Warning,
+                        message: format!(
+                            "设置 Claude Code 思考强度 `{requested}` 失败，已保持当前强度：{braid_err}"
+                        ),
+                    },
+                );
+                return Err(braid_err);
+            }
+        };
 
+        let confirmed_budget = resp_val
+            .as_ref()
+            .and_then(|v| v.get("max_thinking_tokens"))
+            .cloned()
+            .unwrap_or(budget);
+
+        // Live changes adjust a token budget, whereas a new session gets --effort.
+        // Acknowledge the mapping only after Claude accepts the control request.
         self.runtime.lock().effort = effort;
+        let mut state = self.shared.lock();
+        let turn_id = state.active_turn_id.clone();
+        state.emit(
+            turn_id,
+            TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: format!(
+                    "Claude Code · effort {requested} → max_thinking_tokens={confirmed_budget}"
+                ),
+            },
+        );
         Ok(())
     }
 

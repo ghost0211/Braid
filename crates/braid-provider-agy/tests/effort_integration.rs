@@ -98,8 +98,32 @@ fn run_fake_agy_acp_server() {
             "session/set_config_option" => {
                 let config_id = params["configId"].as_str().unwrap_or("");
                 let value = params["value"].as_str().unwrap_or("");
+                if (config_id == "thought_level" && value == "max")
+                    || (config_id == "model" && value == "bad-model")
+                    || (config_id == "mode" && value == "bad-mode")
+                {
+                    if let Some(id) = id {
+                        send(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {
+                                    "code": -32602,
+                                    "message": format!("unsupported {config_id}: {value}")
+                                }
+                            }),
+                        );
+                    }
+                    continue;
+                }
                 if config_id == "thought_level" {
-                    thought_level = value.to_string();
+                    // Simulate agy silently clamping `medium` to `high`.
+                    thought_level = if value == "medium" {
+                        "high".to_string()
+                    } else {
+                        value.to_string()
+                    };
                 }
                 if let Some(id) = id {
                     send(
@@ -116,6 +140,50 @@ fn run_fake_agy_acp_server() {
                                 }]
                             }
                         }),
+                    );
+                }
+            }
+            "session/set_model" => {
+                let model_id = params["modelId"].as_str().unwrap_or("");
+                if model_id == "bad-model" {
+                    if let Some(id) = id {
+                        send(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "unsupported model: bad-model" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(id) = id {
+                    send(
+                        &mut out,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+                    );
+                }
+            }
+            "session/set_mode" => {
+                let mode_id = params["modeId"].as_str().unwrap_or("");
+                if mode_id == "bad-mode" {
+                    if let Some(id) = id {
+                        send(
+                            &mut out,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32602, "message": "unsupported mode: bad-mode" }
+                            }),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(id) = id {
+                    send(
+                        &mut out,
+                        &json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
                     );
                 }
             }
@@ -228,9 +296,31 @@ fn main() {
             .await
             .unwrap();
 
+        // Rejected effort/model/mode must propagate errors AND emit recognizable warning notices.
+        let effort_err = session.set_effort(Some(Effort::Max)).await.unwrap_err();
+        assert!(
+            effort_err
+                .message
+                .contains("unsupported thought_level: max"),
+            "{effort_err:?}"
+        );
+        let model_err = session.set_model("bad-model").await.unwrap_err();
+        assert!(
+            model_err.message.contains("unsupported model: bad-model"),
+            "{model_err:?}"
+        );
+        let mode_err = session.set_mode("bad-mode").await.unwrap_err();
+        assert!(
+            mode_err.message.contains("unsupported mode: bad-mode"),
+            "{mode_err:?}"
+        );
+
+        // Silent clamping (`medium` -> `high`) must emit a structured mapping notice.
+        session.set_effort(Some(Effort::Medium)).await.unwrap();
+
         // Update effort via ProviderSession::set_effort -> session/set_config_option("thought_level", "xhigh").
         session.set_effort(Some(Effort::XHigh)).await.unwrap();
-        // Setting None must succeed without error.
+        // Setting None must succeed without error while emitting a deferred-reset warning.
         session.set_effort(None).await.unwrap();
 
         session
@@ -243,6 +333,11 @@ fn main() {
             .await
             .unwrap();
 
+        let mut saw_effort_reject = false;
+        let mut saw_model_reject = false;
+        let mut saw_mode_reject = false;
+        let mut saw_clamped_mapping = false;
+        let mut saw_deferred_reset = false;
         let mut saw_xhigh = false;
         let mut saw_context = false;
         let mut saw_calibrated_usage = false;
@@ -254,6 +349,33 @@ fn main() {
                 .expect("timeout waiting for turn")
                 .expect("sink open");
             match msg.event {
+                TaskEvent::Notice { level, message } => {
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message.contains("设置 agy 思考强度 `max` 失败")
+                    {
+                        saw_effort_reject = true;
+                    }
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message.contains("设置 agy 模型 `bad-model` 失败")
+                    {
+                        saw_model_reject = true;
+                    }
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message.contains("设置 agy 模式 `bad-mode` 失败")
+                    {
+                        saw_mode_reject = true;
+                    }
+                    if level == braid_protocol::NoticeLevel::Info
+                        && message == "agy · effort medium → high"
+                    {
+                        saw_clamped_mapping = true;
+                    }
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message == "agy · effort default → unchanged"
+                    {
+                        saw_deferred_reset = true;
+                    }
+                }
                 TaskEvent::MessageDelta { text, .. } if text == "thought_level=xhigh" => {
                     saw_xhigh = true;
                 }
@@ -275,8 +397,28 @@ fn main() {
             }
         }
         assert!(
+            saw_effort_reject,
+            "Rejected agy set_effort must emit warning notice"
+        );
+        assert!(
+            saw_model_reject,
+            "Rejected agy set_model must emit warning notice"
+        );
+        assert!(
+            saw_mode_reject,
+            "Rejected agy set_mode must emit warning notice"
+        );
+        assert!(
+            saw_clamped_mapping,
+            "Clamped agy thought_level must emit structured mapping notice"
+        );
+        assert!(
             saw_xhigh,
             "AgyFlavor::set_effort must send thought_level=xhigh"
+        );
+        assert!(
+            saw_deferred_reset,
+            "Unsupported reset must not silently succeed"
         );
         assert!(saw_context, "usage_update must produce ContextUpdated");
         assert!(

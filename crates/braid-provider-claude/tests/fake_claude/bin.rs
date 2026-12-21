@@ -333,10 +333,33 @@ fn handle_control_request(
             );
         }
         "set_model" => {
-            let next = frame
-                .pointer("/request/model")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
+            match std::env::var("FAKE_CLAUDE_MODEL_ERROR").as_deref() {
+                Ok("reject") => {
+                    emit(
+                        stdout,
+                        &json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "error",
+                                "request_id": request_id,
+                                "error": "model rejected"
+                            }
+                        }),
+                    );
+                    return;
+                }
+                Ok("timeout") => return,
+                _ => {}
+            }
+            let next = std::env::var("FAKE_CLAUDE_RESOLVED_MODEL")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    frame
+                        .pointer("/request/model")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
                 .unwrap_or_else(|| "claude-sonnet-4-5".to_string());
             state.model = next.clone();
             emit(
@@ -352,6 +375,24 @@ fn handle_control_request(
             );
         }
         "set_permission_mode" => {
+            match std::env::var("FAKE_CLAUDE_MODE_ERROR").as_deref() {
+                Ok("reject") => {
+                    emit(
+                        stdout,
+                        &json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "error",
+                                "request_id": request_id,
+                                "error": "mode rejected"
+                            }
+                        }),
+                    );
+                    return;
+                }
+                Ok("timeout") => return,
+                _ => {}
+            }
             let next = frame
                 .pointer("/request/mode")
                 .and_then(Value::as_str)
@@ -381,6 +422,24 @@ fn handle_control_request(
             );
         }
         "set_max_thinking_tokens" => {
+            match std::env::var("FAKE_CLAUDE_EFFORT_ERROR").as_deref() {
+                Ok("reject") => {
+                    emit(
+                        stdout,
+                        &json!({
+                            "type": "control_response",
+                            "response": {
+                                "subtype": "error",
+                                "request_id": request_id,
+                                "error": "budget rejected"
+                            }
+                        }),
+                    );
+                    return;
+                }
+                Ok("timeout") => return,
+                _ => {}
+            }
             state.max_thinking_tokens = frame
                 .pointer("/request/max_thinking_tokens")
                 .and_then(Value::as_u64);

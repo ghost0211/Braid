@@ -414,6 +414,12 @@ async fn full_session_lifecycle_streaming_tools_plan_approvals_cancel_controls_r
             _ => None,
         })
         .collect();
+    assert!(
+        t6_events
+            .iter()
+            .any(|event| matches!(event, TaskEvent::Notice {message, ..}
+        if message == "Claude Code · effort high → max_thinking_tokens=20000"))
+    );
     assert!(echo_reply.contains("model=opus"), "{echo_reply}");
     assert!(echo_reply.contains("mode=plan"), "{echo_reply}");
     assert!(echo_reply.contains("thinking=Some(20000)"), "{echo_reply}");
@@ -672,4 +678,224 @@ async fn ask_user_question_control_request_roundtrips_answers_and_dismiss() {
     assert!(reply2.contains("CLAUDE_ASK=deny"), "{reply2}");
 
     provider.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn live_effort_errors_propagate_and_model_switches_report_resolved_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (cause, detail) in [("reject", "budget rejected"), ("timeout", "timed out")] {
+        let provider = ClaudeProvider::with_config(
+            ClaudeConfig::new()
+                .with_executable(fake_claude_bin())
+                .with_env(vec![("FAKE_CLAUDE_EFFORT_ERROR".into(), cause.into())]),
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = provider
+            .start(
+                make_spec(tmp.path().to_owned(), tmp.path().join("live.jsonl")),
+                EventSink::new("task-claude-int".into(), tx),
+            )
+            .await
+            .unwrap();
+        let response = session.set_effort(Some(Effort::High));
+        let error = if cause == "timeout" {
+            tokio::time::pause();
+            let (result, _) =
+                tokio::join!(biased; response, tokio::time::advance(Duration::from_secs(21)));
+            tokio::time::resume();
+            result
+        } else {
+            response.await
+        }
+        .unwrap_err();
+        assert!(error.message.contains(detail), "{error:?}");
+
+        session.set_model("default").await.unwrap();
+        let mut resolved = None;
+        let mut saw_warning = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg.event {
+                TaskEvent::Notice { level, message } => {
+                    assert!(!message.contains("max_thinking_tokens="));
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message.contains("设置 Claude Code 思考强度 `high` 失败")
+                        && message.contains(detail)
+                    {
+                        saw_warning = true;
+                    }
+                }
+                TaskEvent::ModelChanged { model } => resolved = Some(model),
+                _ => {}
+            }
+        }
+        assert!(
+            saw_warning,
+            "rejected/timed-out set_effort must emit warning notice ({cause})"
+        );
+        assert_eq!(resolved.as_deref(), Some("claude-sonnet-4-5"));
+
+        // Verify local/CLI thinking state was not polluted by the failed set_effort.
+        session
+            .prompt(
+                format!("turn-check-{cause}"),
+                vec![ContentBlock::Text {
+                    text: "echo-session".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let events = recv_until_turn_completed(&mut rx).await;
+        let echo: String = events
+            .iter()
+            .filter_map(|e| match e {
+                TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(echo.contains("thinking=None"), "{echo}");
+        session.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn live_model_and_mode_errors_preserve_state_and_honor_cli_resolved_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (cause, detail) in [("reject", "model rejected"), ("timeout", "timed out")] {
+        let provider = ClaudeProvider::with_config(
+            ClaudeConfig::new()
+                .with_executable(fake_claude_bin())
+                .with_env(vec![("FAKE_CLAUDE_MODEL_ERROR".into(), cause.into())]),
+        );
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = provider
+            .start(
+                make_spec(tmp.path().to_owned(), tmp.path().join("model-err.jsonl")),
+                EventSink::new("task-claude-model-err".into(), tx),
+            )
+            .await
+            .unwrap();
+        while rx.try_recv().is_ok() {}
+
+        let response = session.set_model("opus");
+        let error = if cause == "timeout" {
+            tokio::time::pause();
+            let (result, _) =
+                tokio::join!(biased; response, tokio::time::advance(Duration::from_secs(21)));
+            tokio::time::resume();
+            result
+        } else {
+            response.await
+        }
+        .unwrap_err();
+        assert!(error.message.contains(detail), "{error:?}");
+
+        let mut saw_model_changed = false;
+        let mut saw_warning = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg.event {
+                TaskEvent::ModelChanged { .. } => saw_model_changed = true,
+                TaskEvent::Notice { level, message }
+                    if level == braid_protocol::NoticeLevel::Warning
+                        && message.contains("设置 Claude Code 模型 `opus` 失败")
+                        && message.contains(detail) =>
+                {
+                    saw_warning = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            !saw_model_changed,
+            "failed set_model must never emit ModelChanged ({cause})"
+        );
+        assert!(
+            saw_warning,
+            "failed set_model must emit recognizable warning notice ({cause})"
+        );
+
+        session
+            .prompt(
+                format!("turn-model-{cause}"),
+                vec![ContentBlock::Text {
+                    text: "echo-session".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let events = recv_until_turn_completed(&mut rx).await;
+        let echo: String = events
+            .iter()
+            .filter_map(|e| match e {
+                TaskEvent::MessageDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(echo.contains("model=claude-sonnet-4-5"), "{echo}");
+        session.shutdown().await.unwrap();
+    }
+
+    // Mode rejection must neither emit ModeChanged nor poison local mode tracking
+    // (so a subsequent retry with the same mode still reaches the CLI), and
+    // set_model with CLI alias resolution must report the CLI-confirmed model ID.
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![
+                ("FAKE_CLAUDE_MODE_ERROR".into(), "reject".into()),
+                (
+                    "FAKE_CLAUDE_RESOLVED_MODEL".into(),
+                    "claude-opus-4-5".into(),
+                ),
+            ]),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_owned(), tmp.path().join("mode-err.jsonl")),
+            EventSink::new("task-claude-mode-err".into(), tx),
+        )
+        .await
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+
+    let mode_err = session.set_mode("plan").await.unwrap_err();
+    assert!(mode_err.message.contains("mode rejected"), "{mode_err:?}");
+    // Retrying `set_mode("plan")` must still fail (proving local runtime.mode was NOT overwritten to "plan").
+    let mode_err_retry = session.set_mode("plan").await.unwrap_err();
+    assert!(
+        mode_err_retry.message.contains("mode rejected"),
+        "{mode_err_retry:?}"
+    );
+
+    session.set_model("opus").await.unwrap();
+    session.set_effort(None).await.unwrap();
+
+    let mut resolved = None;
+    let mut saw_mode_changed = false;
+    let mut saw_mode_warning = false;
+    let mut saw_default_budget = false;
+    while let Ok(msg) = rx.try_recv() {
+        match msg.event {
+            TaskEvent::ModeChanged { .. } => saw_mode_changed = true,
+            TaskEvent::ModelChanged { model } => resolved = Some(model),
+            TaskEvent::Notice { level, message } => {
+                if level == braid_protocol::NoticeLevel::Warning
+                    && message.contains("设置 Claude Code 模式 `plan` 失败")
+                {
+                    saw_mode_warning = true;
+                }
+                if level == braid_protocol::NoticeLevel::Info
+                    && message == "Claude Code · effort default → max_thinking_tokens=null"
+                {
+                    saw_default_budget = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(!saw_mode_changed);
+    assert!(saw_mode_warning);
+    assert_eq!(resolved.as_deref(), Some("claude-opus-4-5"));
+    assert!(saw_default_budget);
+    session.shutdown().await.unwrap();
 }
