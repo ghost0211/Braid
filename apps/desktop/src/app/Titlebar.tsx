@@ -22,6 +22,7 @@ import { t, useT } from "../i18n";
 import { api, isMockApi } from "../lib/ipc";
 import { isMac, platformShortcut, shortcutLabel } from "../lib/platform";
 import { useApprovalsStore } from "../stores/approvals";
+import { useSkinsStore } from "../stores/skins";
 import {
   isDesktopSidebarVisible,
   useSelectedTask,
@@ -532,6 +533,15 @@ export function Titlebar() {
     toggleRightPanel();
   }
 
+  async function handleRestoreDefaultSkin() {
+    try {
+      await useSkinsStore.getState().restoreDefault();
+      toast(tr("skins.toast.restoredDefault"));
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
   function handleEditSelect(command: EditCommand) {
     skipEditCloseFocusRef.current = true;
     const captured = editContextRef.current;
@@ -580,6 +590,10 @@ export function Titlebar() {
         run: () => setView("review"),
       },
       { text: tr("titlebar.view.palette"), run: () => setPaletteOpen(true) },
+      {
+        text: tr("titlebar.view.resetSkin"),
+        run: () => handleRestoreDefaultSkin(),
+      },
     ],
     help: [
       {
@@ -720,6 +734,13 @@ export function Titlebar() {
       >
         <span>{tr("titlebar.view.palette")}</span>
         <MenuShortcut>Ctrl+K</MenuShortcut>
+      </DropdownMenu.Item>
+      <DropdownMenu.Separator className="ui-menu-separator" />
+      <DropdownMenu.Item
+        className="ui-menu-item"
+        onSelect={() => void handleRestoreDefaultSkin()}
+      >
+        <span>{tr("titlebar.view.resetSkin")}</span>
       </DropdownMenu.Item>
     </>
   );

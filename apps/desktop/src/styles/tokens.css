@@ -81,6 +81,30 @@
   --easing-standard: ease-out;
   --motion-fast: var(--duration-fast) var(--easing-standard);
   --motion-standard: var(--duration-standard) var(--easing-standard);
+  --skin-bg-app-image: none;
+  --skin-bg-app-size: cover;
+  --skin-bg-app-position: center;
+  --skin-bg-app-repeat: no-repeat;
+  --skin-bg-app-opacity: 0;
+  --skin-bg-app-blur: 0px;
+  --skin-bg-app-scrim-opacity: 0;
+  --skin-bg-sidebar-image: none;
+  --skin-bg-sidebar-size: cover;
+  --skin-bg-sidebar-position: center;
+  --skin-bg-sidebar-repeat: no-repeat;
+  --skin-bg-sidebar-opacity: 0;
+  --skin-bg-sidebar-blur: 0px;
+  --skin-bg-sidebar-scrim-opacity: 0;
+  --skin-bg-conversation-image: none;
+  --skin-bg-conversation-size: cover;
+  --skin-bg-conversation-position: center;
+  --skin-bg-conversation-repeat: no-repeat;
+  --skin-bg-conversation-opacity: 0;
+  --skin-bg-conversation-blur: 0px;
+  --skin-bg-conversation-scrim-opacity: 0;
+  --skin-panel-opacity: 1;
+  --skin-panel-blur: 0px;
+  --icon-stroke-width: 1.75;
 }
 
 :root[data-theme="light"] {

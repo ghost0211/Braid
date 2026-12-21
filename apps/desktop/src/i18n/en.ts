@@ -3650,4 +3650,75 @@ export const en: Record<MessageKey, string> = {
   "telemetry.banner.useProvider": "Use",
   "telemetry.banner.dismiss": "Dismiss suggestion",
   "telemetry.banner.quotaTight": "Quota tight",
+
+  // Custom Skin Engine (WP-121)
+  "titlebar.view.resetSkin": "Restore Default Skin",
+  "skins.sectionTitle": "Skin Library",
+  "skins.sectionDesc":
+    "Switch built-in curated presets or install portable skin packages (.braid-skin / .zip / .braid-theme.json) with dark/light palettes, wallpapers, frosted panels, custom fonts, and icon slots",
+  "skins.safeModeBanner":
+    "Started in Safe Skin Mode (BRAID_SAFE_SKIN=1): default skin is enforced and custom CSS is disabled.",
+  "skins.action.importFile": "Import Package",
+  "skins.action.importJson": "Paste JSON",
+  "skins.action.openDir": "Open Themes Folder",
+  "skins.action.restoreDefault": "Restore Default Skin",
+  "skins.action.export": "Export",
+  "skins.action.delete": "Uninstall",
+  "skins.action.exportAria": "Export skin {name}",
+  "skins.action.deleteAria": "Uninstall skin {name}",
+  "skins.badge.active": "Active",
+  "skins.badge.builtin": "Built-in",
+  "skins.badge.polarityDual": "Dark & Light",
+  "skins.badge.polarityDark": "Dark only",
+  "skins.badge.polarityLight": "Light only",
+  "skins.badge.background": "Wallpaper",
+  "skins.badge.fonts": "Fonts",
+  "skins.badge.icons": "Icons",
+  "skins.badge.customCss": "Custom CSS",
+  "skins.badge.contrastWarn": "Low contrast ({count} < 4.5:1)",
+  "skins.customCss.label": "Allow skin custom CSS",
+  "skins.customCss.desc":
+    "Disabled by default. When enabled, loads validated custom.css from the active skin package (@import and external URLs are always blocked).",
+  "skins.customCss.aria": "Allow skin custom CSS",
+  "skins.importDialog.title": "Paste Skin JSON",
+  "skins.importDialog.desc":
+    "Paste a schemaVersion: 1 .braid-theme.json manifest. All tokens and safety rules are validated before installing.",
+  "skins.importDialog.placeholder":
+    '{\n  "schemaVersion": 1,\n  "id": "my-theme",\n  "name": "My Theme",\n  "variants": { "dark": { "--bg-app": "#12151f", "--accent": "#7aa2f7" } }\n}',
+  "skins.importDialog.textareaAria": "Skin JSON content",
+  "skins.importDialog.cancel": "Cancel",
+  "skins.importDialog.submit": "Validate & Install",
+  "skins.importDialog.submitting": "Installing…",
+  "skins.importDialog.emptyError": "Paste a skin JSON manifest first.",
+  "skins.toast.applied": 'Applied skin "{name}"',
+  "skins.toast.restoredDefault": "Restored default skin",
+  "skins.toast.installed": 'Installed skin "{name}"',
+  "skins.toast.exported": "Exported skin to {path}",
+  "skins.toast.deleted": 'Uninstalled skin "{name}"',
+  "skins.toast.mockOpenDir":
+    "Mock mode: local themes are stored under $BRAID_DATA_DIR/themes/",
+  "skins.dialog.importTitle":
+    "Select Skin Package (.braid-skin / .zip / .json)",
+  "skins.dialog.exportDirTitle": "Select Export Folder",
+  "skins.prompt.exportPath":
+    "Enter export file path or destination folder (.braid-skin)",
+  "skins.lockedPolarityHint":
+    "Active single-polarity skin locks {polarity} mode",
+  "skins.polarity.dark": "Dark",
+  "skins.polarity.light": "Light",
+  "skins.preset.default.name": "Braid Default",
+  "skins.preset.default.desc":
+    "High-contrast minimalist default palette aligned 1:1 with tokens.css",
+  "skins.preset.catppuccin.name": "Catppuccin",
+  "skins.preset.catppuccin.desc":
+    "Soothing pastel palette with Mocha dark and Latte light variants",
+  "skins.preset.tokyo-night.name": "Tokyo Night",
+  "skins.preset.tokyo-night.desc":
+    "Crisp indigo Storm dark and Tokyo Day light variants",
+  "skins.preset.nord.name": "Nord",
+  "skins.preset.nord.desc":
+    "Arctic Polar Night dark and Snow Storm light variants",
+  "skins.preset.rose-pine.name": "Rosé Pine",
+  "skins.preset.rose-pine.desc":
+    "Warm natural pine tones with Main dark and Dawn light variants",
 };

@@ -36,6 +36,8 @@ import { ImportSessionsDialog } from "../features/import-sessions/ImportSessions
 import { PlanPanel } from "../features/plan";
 import { SettingsNav } from "../features/settings/SettingsNav";
 import { Sidebar } from "../features/sidebar";
+import { SkinIcon } from "../features/skins/SkinIcon";
+import "../features/skins/skins.css";
 import { UpdaterHost, useUpdaterStore } from "../features/updater";
 import { AccountQuotaRing } from "../features/usage/ProviderUsageIndicator";
 import { useProviderUsageRefresh } from "../features/usage/useProviderUsageRefresh";
@@ -56,6 +58,7 @@ import {
   systemTheme,
   useSettingsStore,
 } from "../stores/settings";
+import { bindSkins } from "../stores/skins";
 import { useTasksStore } from "../stores/tasks";
 import {
   isDesktopSidebarVisible,
@@ -403,10 +406,11 @@ function AppIconRail({
               }
             }}
           >
-            <Home
+            <SkinIcon
+              slot="navNewChat"
+              fallbackIcon={Home}
               size={17}
-              strokeWidth={isChatView ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={isChatView ? 2.1 : undefined}
             />
           </button>
         </Tooltip>
@@ -427,10 +431,11 @@ function AppIconRail({
             data-active={view === "board" || undefined}
             onClick={() => setView("board")}
           >
-            <LayoutGrid
+            <SkinIcon
+              slot="navBoard"
+              fallbackIcon={LayoutGrid}
               size={17}
-              strokeWidth={view === "board" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "board" ? 2.1 : undefined}
             />
             {runningCount > 0 && (
               <span
@@ -470,10 +475,11 @@ function AppIconRail({
               }
             }}
           >
-            <Columns2
+            <SkinIcon
+              slot="navCompare"
+              fallbackIcon={Columns2}
               size={17}
-              strokeWidth={view === "compare" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "compare" ? 2.1 : undefined}
             />
             {compareHasApproval ? (
               <span
@@ -511,10 +517,11 @@ function AppIconRail({
               }
             }}
           >
-            <Workflow
+            <SkinIcon
+              slot="navWorkflows"
+              fallbackIcon={Workflow}
               size={17}
-              strokeWidth={view === "workflows" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "workflows" ? 2.1 : undefined}
             />
             {workflowsHasRunning && (
               <span
@@ -540,10 +547,11 @@ function AppIconRail({
               }
             }}
           >
-            <CalendarClock
+            <SkinIcon
+              slot="navSchedules"
+              fallbackIcon={CalendarClock}
               size={17}
-              strokeWidth={view === "schedules" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "schedules" ? 2.1 : undefined}
             />
           </button>
         </Tooltip>
@@ -557,10 +565,11 @@ function AppIconRail({
             data-active={view === "usage" || undefined}
             onClick={() => setView("usage")}
           >
-            <BarChart3
+            <SkinIcon
+              slot="navUsage"
+              fallbackIcon={BarChart3}
               size={17}
-              strokeWidth={view === "usage" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "usage" ? 2.1 : undefined}
             />
           </button>
         </Tooltip>
@@ -592,10 +601,11 @@ function AppIconRail({
                 data-count={pendingCount}
                 data-active={railInboxOpen || undefined}
               >
-                <Inbox
+                <SkinIcon
+                  slot="navApprovals"
+                  fallbackIcon={Inbox}
                   size={17}
-                  strokeWidth={railInboxOpen ? 2.1 : 1.75}
-                  aria-hidden="true"
+                  strokeWidth={railInboxOpen ? 2.1 : undefined}
                 />
                 {pendingCount > 0 && (
                   <span
@@ -633,10 +643,11 @@ function AppIconRail({
               }
             }}
           >
-            <Settings
+            <SkinIcon
+              slot="navSettings"
+              fallbackIcon={Settings}
               size={17}
-              strokeWidth={view === "settings" ? 2.1 : 1.75}
-              aria-hidden="true"
+              strokeWidth={view === "settings" ? 2.1 : undefined}
             />
           </button>
         </Tooltip>
@@ -735,6 +746,7 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
   useEffect(() => {
     const store = useSchedulesStore.getState();
     const disconnect = store.connect();
+    const disconnectSkins = bindSkins();
     void store.load().catch(() => undefined);
     void useCompareStore
       .getState()
@@ -744,7 +756,10 @@ export function AppShell({ ipc }: { ipc: "tauri" | "mock" }) {
       .getState()
       .load()
       .catch(() => undefined);
-    return disconnect;
+    return () => {
+      disconnectSkins();
+      disconnect();
+    };
   }, []);
 
   useEffect(() => {

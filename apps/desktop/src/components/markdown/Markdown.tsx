@@ -25,24 +25,46 @@ import "./markdown.css";
 const plugins = [remarkGfm];
 const COLLAPSE_AFTER_LINES = 25;
 
-function readDocumentTheme(): MarkdownTheme {
-  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+function readDocumentThemeState(): {
+  theme: MarkdownTheme;
+  codeTheme: string | null;
+} {
+  return {
+    theme:
+      document.documentElement.dataset.theme === "light" ? "light" : "dark",
+    codeTheme: document.documentElement.dataset.skinCodeTheme || null,
+  };
 }
 
-function useDocumentTheme(): MarkdownTheme {
-  const [theme, setTheme] = useState(readDocumentTheme);
+function useDocumentTheme(): {
+  theme: MarkdownTheme;
+  codeTheme: string | null;
+} {
+  const [state, setState] = useState(readDocumentThemeState);
 
   useEffect(() => {
-    const update = () => setTheme(readDocumentTheme());
+    const update = () => {
+      const next = readDocumentThemeState();
+      setState((prev) =>
+        prev.theme === next.theme && prev.codeTheme === next.codeTheme
+          ? prev
+          : next,
+      );
+    };
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme"],
+      attributeFilter: [
+        "data-theme",
+        "data-skin",
+        "data-skin-rev",
+        "data-skin-code-theme",
+      ],
     });
     return () => observer.disconnect();
   }, []);
 
-  return theme;
+  return state;
 }
 
 function nodeText(node: ReactNode): string {
@@ -74,7 +96,7 @@ function CodeBlock({
   language: string | null;
 }) {
   const tr = useT();
-  const theme = useDocumentTheme();
+  const { theme, codeTheme } = useDocumentTheme();
   const [expanded, setExpanded] = useState(false);
   const [html, setHtml] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
@@ -85,7 +107,7 @@ function CodeBlock({
   useEffect(() => {
     let cancelled = false;
     setHtml(null);
-    void highlightCode(code, language, theme)
+    void highlightCode(code, language, theme, codeTheme)
       .then((result) => {
         if (!cancelled) setHtml(result);
       })
@@ -95,7 +117,7 @@ function CodeBlock({
     return () => {
       cancelled = true;
     };
-  }, [code, language, theme]);
+  }, [code, codeTheme, language, theme]);
 
   useLayoutEffect(() => {
     const root = highlightedRef.current;

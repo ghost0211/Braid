@@ -279,6 +279,18 @@ export const tauriApi: BraidApi = {
   workflowAdvance: (input) => invoke("workflow_advance", { input }),
   workflowDelete: (workflowId) => invoke("workflow_delete", { workflowId }),
   agentQualityReport: (query) => invoke("agent_quality_report", { query }),
+  skinList: () => invoke("skin_list"),
+  skinGet: (skinId) => invoke("skin_get", { skinId }),
+  skinSettingsGet: () => invoke("skin_settings_get"),
+  skinSettingsSet: (settings) => invoke("skin_settings_set", { settings }),
+  skinInstallFromPath: (path) => invoke("skin_install_from_path", { path }),
+  skinInstallFromJson: (json) => invoke("skin_install_from_json", { json }),
+  skinSaveCustom: (input) => invoke("skin_save_custom", { input }),
+  skinExport: (skinId, destPath) => invoke("skin_export", { skinId, destPath }),
+  skinDelete: (skinId) => invoke("skin_delete", { skinId }),
+  skinReadAsset: (skinId, relativePath) =>
+    invoke("skin_read_asset", { skinId, relativePath }),
+  skinOpenDir: () => invoke("skin_open_dir"),
 };
 
 interface TauriDebugWindow extends Window {

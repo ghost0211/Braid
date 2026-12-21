@@ -10,6 +10,7 @@ import { reportError } from "../../app/actions";
 import { Button } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
+import { SkinsSection } from "../skins";
 
 const themeOptions: readonly {
   value: Theme;
@@ -458,6 +459,8 @@ export function AppearanceSection() {
             </p>
           </section>
         </div>
+
+        <SkinsSection />
       </div>
     </section>
   );

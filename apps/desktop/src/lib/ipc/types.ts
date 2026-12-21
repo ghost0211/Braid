@@ -47,10 +47,15 @@ import type {
   RemoteGatewayDevice,
   RemoteGatewayPairingTicket,
   RemoteGatewayStatus,
+  SaveCustomSkinInput,
   ScheduledTask,
   ScheduledTaskRun,
   SearchHit,
   Settings,
+  SkinAssetData,
+  SkinDetail,
+  SkinSettings,
+  SkinSummary,
   SlashCommand,
   SshHostConfig,
   SshTestResult,
@@ -368,4 +373,15 @@ export interface BraidApi {
   workflowAdvance(input: AdvanceWorkflowStageInput): Promise<WorkflowRun>;
   workflowDelete(workflowId: string): Promise<void>;
   agentQualityReport(query: AgentQualityQuery): Promise<AgentQualityReport>;
+  skinList(): Promise<SkinSummary[]>;
+  skinGet(skinId: string): Promise<SkinDetail>;
+  skinSettingsGet(): Promise<SkinSettings>;
+  skinSettingsSet(settings: SkinSettings): Promise<SkinSettings>;
+  skinInstallFromPath(path: string): Promise<SkinSummary>;
+  skinInstallFromJson(json: string): Promise<SkinSummary>;
+  skinSaveCustom(input: SaveCustomSkinInput): Promise<SkinSummary>;
+  skinExport(skinId: string, destPath: string): Promise<string>;
+  skinDelete(skinId: string): Promise<void>;
+  skinReadAsset(skinId: string, relativePath: string): Promise<SkinAssetData>;
+  skinOpenDir(): Promise<void>;
 }
