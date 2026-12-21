@@ -16,9 +16,8 @@ use braid_protocol::{
     ProviderConfig, ProviderInfo, ProviderInventory, ProviderStatus, ProviderUpdateInfo,
     ProviderUpdateResult, ProviderUsage, QuestionAnswer, ScheduledTask, ScheduledTaskRun, Settings,
     SlashCommand, StartIndependentReviewInput, Task, TaskCliResumeInfo, TaskEventEnvelope,
-    TaskFilter, TaskId,
-    TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace, WorkspaceOpenTarget,
-    WorkspacePatch, WorktreePruneResult,
+    TaskFilter, TaskId, TaskPatch, TaskStatus, TurnId, UpdateSchedulePatch, Workspace,
+    WorkspaceOpenTarget, WorkspacePatch, WorktreePruneResult,
 };
 use braid_store::Store;
 use parking_lot::{Mutex, RwLock};

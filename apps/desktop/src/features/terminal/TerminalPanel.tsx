@@ -58,7 +58,8 @@ export function TerminalPanel() {
       state.workspaces.find((workspace) => workspace.id === task?.workspaceId)
         ?.sshHostId,
   );
-  const sshRemote = Boolean(sshHostId);
+  const sshRemote =
+    Boolean(sshHostId) || Boolean(task?.provider.startsWith("ssh:"));
   const entry = useTerminalStore((state) =>
     taskId ? state.byTask[taskId] : undefined,
   );
