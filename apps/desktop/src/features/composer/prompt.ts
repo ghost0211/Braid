@@ -8,10 +8,16 @@ export interface ImageAttachment {
   dataBase64: string;
 }
 
+export type FileAttachmentSource = "local" | "workspace";
+
 export interface FileAttachment {
   id: string;
   path: string;
   name: string;
+  source?: FileAttachmentSource;
+  localPath?: string;
+  uploadedRemotePath?: string;
+  uploadedHostId?: string;
 }
 
 export interface PromptDraft {

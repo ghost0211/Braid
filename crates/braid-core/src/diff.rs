@@ -201,6 +201,35 @@ pub(crate) async fn restore_turn_files(git: &Git, cwd: &Path, turns: &[Turn]) ->
     .map_err(map_git_error)
 }
 
+async fn read_remote_file(
+    ssh: &braid_git::ssh::Ssh,
+    cwd: &str,
+    path: &str,
+) -> Result<FileReadResult> {
+    if let Ok(relative) = remote_file_relative(cwd, path) {
+        return ssh
+            .read_file(cwd, &relative)
+            .await
+            .map_err(crate::ssh::map_ssh_error)?
+            .ok_or_else(|| {
+                BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
+            });
+    }
+    if braid_git::ssh::is_remote_attachment_path(path) {
+        return ssh
+            .read_attachment_file(path)
+            .await
+            .map_err(crate::ssh::map_ssh_error)?
+            .ok_or_else(|| {
+                BraidError::new(BraidError::NOT_FOUND, format!("远端附件不存在：{path}"))
+            });
+    }
+    Err(BraidError::new(
+        BraidError::INVALID_PATH,
+        "文件路径必须位于远端工作区内。",
+    ))
+}
+
 /// Provides Git status, turn/task diffs, file previews and workspace-confined reverts.
 pub struct DiffService {
     store: Store,
@@ -515,20 +544,14 @@ impl DiffService {
         })
     }
 
-    /// Reads a file in the task workspace or a controlled local artifact directory for preview.
+    /// Reads a file in the task workspace, controlled local artifact directory,
+    /// or controlled remote SSH attachment directory for preview.
     pub async fn file_read(&self, task_id: &str, path: &str) -> Result<FileReadResult> {
         let task = self.get_task(task_id).await?;
         if let WorkspaceBackend::Remote(ssh) =
             WorkspaceBackend::for_task(&self.store, &task).await?
         {
-            let relative = remote_file_relative(&task.cwd, path)?;
-            return ssh
-                .read_file(&task.cwd, &relative)
-                .await
-                .map_err(crate::ssh::map_ssh_error)?
-                .ok_or_else(|| {
-                    BraidError::new(BraidError::NOT_FOUND, format!("远端文件不存在：{path}"))
-                });
+            return read_remote_file(&ssh, &task.cwd, path).await;
         }
         let resolved = resolve_readonly_task_or_artifact_path(Path::new(&task.cwd), path).await?;
 
@@ -1271,5 +1294,201 @@ mod tests {
         assert_eq!(escape.code, BraidError::INVALID_PATH);
 
         core.shutdown().await;
+    }
+
+    fn sample_ssh_host_config() -> braid_protocol::SshHostConfig {
+        braid_protocol::SshHostConfig {
+            id: "dev".into(),
+            name: "Dev Host".into(),
+            host: "dev.example".into(),
+            port: Some(22),
+            user: Some("alice".into()),
+            identity_file: None,
+            extra_ssh_args: vec![],
+            default_remote_root: Some("/home/alice".into()),
+            agy_command: None,
+            codex_command: None,
+            opencode_command: None,
+            pi_command: None,
+            enabled: true,
+            claude_command: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_file_read_rejects_escapes_and_protected_paths_before_ssh() {
+        let ssh = braid_git::ssh::Ssh::with_executable(
+            sample_ssh_host_config(),
+            PathBuf::from("nonexistent-ssh-bin"),
+        )
+        .expect("ssh");
+        let cwd = "/home/alice/project";
+        for forbidden in [
+            "../.ssh/id_rsa",
+            "/home/alice/.ssh/id_rsa",
+            "/home/alice/.braid/attachments/../../.ssh/id_rsa",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/../secret.md",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/auth.json",
+            "/home/alice/.braid/attachments/01JABCDEFGHJKMNPQRSTVWXYZ0/.env",
+            "/etc/passwd",
+        ] {
+            let err = read_remote_file(&ssh, cwd, forbidden)
+                .await
+                .expect_err("forbidden path must be rejected");
+            assert_eq!(
+                err.code,
+                BraidError::INVALID_PATH,
+                "expected INVALID_PATH for {forbidden}, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn core_ssh_upload_attachment_checks_host_state_and_local_guards() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open_in(dir.path().join("data"))
+            .await
+            .expect("open store");
+        let core = BraidCore::new(store.clone()).await;
+
+        // Missing host -> NOT_FOUND
+        let err = core
+            .ssh_upload_attachment("missing-host", "spec.md")
+            .await
+            .expect_err("missing host");
+        assert_eq!(err.code, BraidError::NOT_FOUND);
+
+        // Disabled host -> CONFLICT
+        let mut disabled = sample_ssh_host_config();
+        disabled.id = "disabled-host".into();
+        disabled.enabled = false;
+        store.ssh_hosts().save(&disabled).await.unwrap();
+        let err = core
+            .ssh_upload_attachment("disabled-host", "spec.md")
+            .await
+            .expect_err("disabled host");
+        assert_eq!(err.code, BraidError::CONFLICT);
+
+        // Enabled host + missing local file -> INVALID_PATH
+        let enabled = sample_ssh_host_config();
+        store.ssh_hosts().save(&enabled).await.unwrap();
+        let missing = dir.path().join("nope.md");
+        let err = core
+            .ssh_upload_attachment(&enabled.id, missing.to_str().unwrap())
+            .await
+            .expect_err("missing local file");
+        assert_eq!(err.code, BraidError::INVALID_PATH);
+
+        core.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_file_read_allows_uploaded_attachments_and_rejects_escapes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote_home = dir.path().join("remote home");
+        let remote_workspace = remote_home.join("repo");
+        let remote_scratch = remote_home.join(".braid/scratch");
+        let remote_ssh = remote_home.join(".ssh");
+        std::fs::create_dir_all(&remote_workspace).unwrap();
+        std::fs::create_dir_all(&remote_scratch).unwrap();
+        std::fs::create_dir_all(&remote_ssh).unwrap();
+        std::fs::write(remote_workspace.join("README.md"), "# Repo\n").unwrap();
+        std::fs::write(remote_ssh.join("id_rsa"), "SECRET-KEY").unwrap();
+
+        let shim = dir.path().join("fake-ssh.sh");
+        let quoted_home = braid_git::ssh::posix_quote(remote_home.to_str().unwrap());
+        let script = format!(
+            r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--" ]; then shift; break; fi
+    shift
+done
+remote_cmd=$2
+export HOME={quoted_home}
+exec /bin/sh -c "$remote_cmd"
+"#
+        );
+        std::fs::write(&shim, script).unwrap();
+        let mut perms = std::fs::metadata(&shim).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&shim, perms).unwrap();
+
+        let ssh = braid_git::ssh::Ssh::with_executable(sample_ssh_host_config(), shim).unwrap();
+
+        // Upload a local Markdown doc and a binary doc
+        let local_md = dir.path().join("需求 说明.md");
+        std::fs::write(&local_md, "# 远端受控预览\n正文内容\n").unwrap();
+        let remote_md = ssh.upload_attachment(&local_md).await.expect("upload md");
+
+        let local_bin = dir.path().join("archive.bin");
+        std::fs::write(&local_bin, [0x00, 0x01, 0x02, 0xff]).unwrap();
+        let remote_bin = ssh.upload_attachment(&local_bin).await.expect("upload bin");
+
+        // Workspace directory remains clean (no uploaded files pollute Git workspace)
+        let ws_entries: Vec<_> = std::fs::read_dir(&remote_workspace)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(ws_entries, vec!["README.md"]);
+
+        let ws_cwd = std::fs::canonicalize(&remote_workspace)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let scratch_cwd = std::fs::canonicalize(&remote_scratch)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. Workspace files remain readable
+        let readme = read_remote_file(&ssh, &ws_cwd, "README.md")
+            .await
+            .expect("read workspace README");
+        assert_eq!(readme.text.as_deref(), Some("# Repo\n"));
+
+        // 2. Uploaded attachment is readable from both remote project and scratch sessions
+        let preview_from_ws = read_remote_file(&ssh, &ws_cwd, &remote_md)
+            .await
+            .expect("preview uploaded attachment from workspace task");
+        assert!(!preview_from_ws.binary);
+        assert_eq!(
+            preview_from_ws.text.as_deref(),
+            Some("# 远端受控预览\n正文内容\n")
+        );
+
+        let preview_from_scratch = read_remote_file(&ssh, &scratch_cwd, &remote_md)
+            .await
+            .expect("preview uploaded attachment from scratch task");
+        assert_eq!(
+            preview_from_scratch.text.as_deref(),
+            Some("# 远端受控预览\n正文内容\n")
+        );
+
+        // 3. Binary uploaded attachment detected as binary
+        let bin_preview = read_remote_file(&ssh, &ws_cwd, &remote_bin)
+            .await
+            .expect("preview binary attachment");
+        assert!(bin_preview.binary);
+        assert_eq!(bin_preview.text, None);
+
+        // 4. Symlink placed inside attachment directory pointing to .ssh/id_rsa is blocked
+        let attachment_dir = Path::new(&remote_md).parent().unwrap();
+        let evil_link = attachment_dir.join("evil.md");
+        std::os::unix::fs::symlink(remote_ssh.join("id_rsa"), &evil_link).unwrap();
+        let err = read_remote_file(&ssh, &ws_cwd, evil_link.to_str().unwrap())
+            .await
+            .expect_err("symlink escape must be rejected");
+        assert_eq!(err.code, BraidError::INVALID_PATH);
+
+        // 5. Missing file inside attachment directory returns NOT_FOUND
+        let missing = attachment_dir.join("does-not-exist.md");
+        let err = read_remote_file(&ssh, &ws_cwd, missing.to_str().unwrap())
+            .await
+            .expect_err("missing attachment must return NOT_FOUND");
+        assert_eq!(err.code, BraidError::NOT_FOUND);
     }
 }

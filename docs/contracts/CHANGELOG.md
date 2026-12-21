@@ -556,3 +556,14 @@
   - `skin_registry_fetch(sourceId?: string | null) -> SkinRegistryCatalog`（TS：`skinRegistryFetch`）
   - `skin_registry_install(registryId: string, skinId: string) -> SkinSummary`（TS：`skinRegistryInstall`）
 - **影响的工作包**：WP-122、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `skin_store.rs` 与 `core.rs` 代理）、Tauri 桌面宿主（`commands/skin_store.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/skins/**` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.46 · 2026-12-21 · WP-123 SSH 远程会话本地文档自动上传与受控预览（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，兼容追加 1 条桌面 IPC 命令，用于在 SSH 远程项目与 SSH 无项目自由会话发送前将本机选取/拖入的非图片文档流式上传至远端隔离目录，并放行远端该隔离目录的受控只读 `file_read` 预览；零 DTO 改动、零 SQLite 迁移、零新增第三方依赖，不修改或删除任何既有字段或命令语义。
+
+- **动机**：在 SSH 远程会话中，用户通过 `+ → 添加文件` 或拖入本机文档时，远端 Agent 无法读取客户端本机路径；本变更通过既有 OpenSSH `stdin` 流式写入远端 `$HOME/.braid/attachments/<ulid>/<safe_filename>`（目录 `0700`、文件 `0600`，不污染远端 Git 工作区），并在发送前自动将 `source: "local"` 附件的 `FileRef.path` 改写为远端规范路径，同时保持 `@` 工作区补全引用的 `source: "workspace"` 路径原样不变。
+- **新增 IPC Command**：
+  - `ssh_upload_attachment(sshHostId: string, localPath: string) -> string`（TS：`sshUploadAttachment`，校验本机非符号链接/非目录/大小 `<= 20 MiB` 与安全路径后流式上传并返回远端规范绝对 POSIX 路径；Mock 返回 `/home/mock/.braid/attachments/mock/<basename>`）。
+- **只读预览行为兼容扩展**：
+  - `file_read` 在 SSH 远程任务上兼容放行当前主机 `$HOME/.braid/attachments/<ulid>/<file>` 常规附件的受控只读预览（拒绝 `..`、符号链接、隐藏文件与 `.ssh`/凭据路径，沿用既有 `2 MiB` 预览截断与二进制检测）。
+- **影响的工作包**：WP-123、`braid-git`（`ssh.rs`）、`braid-core`（`core.rs`、`diff.rs`）、Tauri 桌面宿主（`commands/ssh.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/composer/{prompt,attachments,PromptEditor,NewTaskView,ssh-attachments}.ts(x)`、`stores/queue.ts` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

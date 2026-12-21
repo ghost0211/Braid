@@ -78,6 +78,8 @@ export const tauriApi: BraidApi = {
     invoke("ssh_list_dir", { sshHostId, remotePath }),
   sshCreateDir: (sshHostId, remotePath) =>
     invoke("ssh_create_dir", { sshHostId, remotePath }),
+  sshUploadAttachment: (sshHostId, localPath) =>
+    invoke("ssh_upload_attachment", { sshHostId, localPath }),
   workspaceAddRemote: (sshHostId, remotePath, name) =>
     invoke("workspace_add_remote", { sshHostId, remotePath, name }),
 

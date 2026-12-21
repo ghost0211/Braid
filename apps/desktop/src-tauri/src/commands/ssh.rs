@@ -111,6 +111,19 @@ pub(super) async fn ssh_create_dir(
 }
 
 #[tauri::command]
+pub(super) async fn ssh_upload_attachment(
+    state: State<'_, Arc<AppState>>,
+    ssh_host_id: String,
+    local_path: String,
+) -> Result<String> {
+    let _route = state.lock_ssh_routing().await;
+    state
+        .core()
+        .ssh_upload_attachment(&ssh_host_id, &local_path)
+        .await
+}
+
+#[tauri::command]
 pub(super) async fn workspace_add_remote(
     state: State<'_, Arc<AppState>>,
     ssh_host_id: String,

@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import {
   type FileAttachment,
+  type FileAttachmentSource,
   type ImageAttachment,
   relativePath,
 } from "./prompt";
@@ -25,12 +26,17 @@ export function attachmentPath(path: string, cwd?: string): string {
   return relative ?? normalized;
 }
 
-export function fileAttachment(path: string, cwd?: string): FileAttachment {
+export function fileAttachment(
+  path: string,
+  cwd?: string,
+  source?: FileAttachmentSource,
+): FileAttachment {
   const normalized = attachmentPath(path, cwd);
   return {
     id: ulid(),
     path: normalized,
     name: normalized.split("/").at(-1) || normalized,
+    ...(source ? { source } : {}),
   };
 }
 
@@ -82,7 +88,7 @@ export async function readNativeAttachment(
   | { image: ImageAttachment; file?: never }
 > {
   if (!/\.(png|jpe?g|webp|gif|bmp)$/i.test(path))
-    return { file: fileAttachment(path, cwd) };
+    return { file: fileAttachment(path, cwd, "local") };
   if (!imageSupport)
     throw new Error(t("composer.editor.imagesUnsupportedShort"));
   return { image: { id: ulid(), ...(await api.attachmentReadImage(path)) } };

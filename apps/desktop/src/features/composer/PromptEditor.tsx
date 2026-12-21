@@ -171,11 +171,14 @@ export function PromptEditor({
   const listId = useId();
   const noticeId = useId();
   const isScratch = isScratchWorkspace(workspaceId);
-  const workspacePath = useWorkspacesStore(
-    (state) =>
-      state.workspaces.find((workspace) => workspace.id === workspaceId)?.path,
+  const workspace = useWorkspacesStore((state) =>
+    state.workspaces.find((item) => item.id === workspaceId),
   );
+  const workspacePath = workspace?.path;
+  const isRemoteWorkspace = Boolean(workspace?.sshHostId);
   const attachmentRoot = isScratch ? undefined : (cwd ?? workspacePath);
+  const localAttachmentRoot =
+    isScratch || isRemoteWorkspace ? undefined : attachmentRoot;
   const trigger =
     focused && !dismissed && !readOnly && !composing
       ? suggestionAt(draft.text, caret)
@@ -252,7 +255,7 @@ export function PromptEditor({
     try {
       const paths = await pickFilePaths();
       appendAttachments(
-        paths.map((path) => fileAttachment(path, attachmentRoot)),
+        paths.map((path) => fileAttachment(path, localAttachmentRoot, "local")),
       );
       setNotice("");
     } catch (failure) {
@@ -272,13 +275,17 @@ export function PromptEditor({
     const results = await Promise.allSettled(
       files.map(async (file) => {
         if (typeof file === "string")
-          return readNativeAttachment(file, imageSupport, attachmentRoot);
+          return readNativeAttachment(file, imageSupport, localAttachmentRoot);
         if (!file.type.startsWith("image/")) {
           if (isScratch || !workspaceId) {
             throw new Error(t("composer.editor.pickLocalFileHint"));
           }
           return {
-            file: fileAttachment(await droppedFilePath(workspaceId, file)),
+            file: fileAttachment(
+              await droppedFilePath(workspaceId, file),
+              undefined,
+              "local",
+            ),
           };
         }
         if (!imageSupport)
@@ -383,7 +390,7 @@ export function PromptEditor({
     if (trigger.kind === "file") {
       nextSelection.current = trigger.start;
       appendAttachments(
-        [fileAttachment(option.value, attachmentRoot)],
+        [fileAttachment(option.value, attachmentRoot, "workspace")],
         [],
         trigger,
       );
