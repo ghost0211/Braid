@@ -1554,6 +1554,8 @@ export const zhCN = {
   "composer.attachments.readImageFailed": "无法读取图片 {name}",
   "composer.attachments.ambiguousDrop":
     "无法唯一定位 {name}，请用 @ 选择项目文件",
+  "composer.sshUpload.uploading": "正在上传本地附件到远程主机…",
+  "composer.sshUpload.failed": "无法上传附件「{name}」到远程主机：{error}",
   "composer.suggestions.searchError": "无法搜索项目文件",
   "composer.modelPicker.defaultAria": "选择模型与思考档位",
   "composer.modelPicker.notReady": "未就绪",

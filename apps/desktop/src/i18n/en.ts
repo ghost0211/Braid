@@ -1646,6 +1646,9 @@ export const en: Record<MessageKey, string> = {
   "composer.attachments.readImageFailed": "Could not read image {name}",
   "composer.attachments.ambiguousDrop":
     "Could not uniquely locate {name}. Use @ to pick a project file.",
+  "composer.sshUpload.uploading": "Uploading local attachments to remote host…",
+  "composer.sshUpload.failed":
+    'Could not upload attachment "{name}" to remote host: {error}',
   "composer.suggestions.searchError": "Could not search project files",
   "composer.modelPicker.defaultAria": "Select model and reasoning effort",
   "composer.modelPicker.notReady": "Not ready",

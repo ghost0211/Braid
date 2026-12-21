@@ -7,7 +7,15 @@ import {
   type PromptDraft,
   promptError,
 } from "../features/composer/prompt";
+import {
+  hasPendingSshLocalAttachments,
+  mergeUploadedFileCache,
+  prepareDraftForSshHost,
+  resolveDraftPathsSync,
+  resolveTaskSshHostId,
+} from "../features/composer/ssh-attachments";
 import { api } from "../lib/ipc";
+import { useDraftsStore } from "./drafts";
 import {
   type QueuedPrompt,
   restoreQueues,
@@ -15,6 +23,7 @@ import {
   type TaskQueue,
 } from "./queue-storage";
 import { useTasksStore } from "./tasks";
+import { useWorkspacesStore } from "./workspaces";
 
 export type { QueuedPrompt } from "./queue-storage";
 
@@ -84,12 +93,46 @@ export const useQueueStore = create<QueueState>((set, get) => {
     write(taskId, { ...queue, sendingId: head.id });
     let error: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let preparedDraft = head.draft;
+    let draftChanged = false;
     try {
+      const sshHostId = resolveTaskSshHostId(
+        task.workspaceId,
+        task.provider,
+        useWorkspacesStore.getState().workspaces,
+      );
+      if (hasPendingSshLocalAttachments(head.draft, sshHostId)) {
+        preparedDraft = await prepareDraftForSshHost(head.draft, sshHostId, {
+          onProgress: (updated) => {
+            preparedDraft = updated;
+            draftChanged = true;
+            const current = get().queues[taskId];
+            if (current?.sendingId === head.id) {
+              write(taskId, {
+                ...current,
+                items: current.items.map((item) =>
+                  item.id === head.id ? { ...item, draft: updated } : item,
+                ),
+              });
+            }
+          },
+        });
+        const afterUpload = get().queues[taskId];
+        if (
+          afterUpload?.sendingId !== head.id ||
+          currentTask(taskId)?.archived
+        ) {
+          if (currentTask(taskId)?.archived) write(taskId);
+          return;
+        }
+      } else {
+        preparedDraft = resolveDraftPathsSync(head.draft, sshHostId);
+      }
       const timeout = new Promise<typeof RECEIPT_TIMEOUT>((resolve) => {
         timer = setTimeout(() => resolve(RECEIPT_TIMEOUT), RECEIPT_TIMEOUT_MS);
       });
       const receipt = await Promise.race([
-        api.taskPrompt(taskId, buildPrompt(head.draft)),
+        api.taskPrompt(taskId, buildPrompt(preparedDraft)),
         timeout,
       ]);
       if (receipt === RECEIPT_TIMEOUT) {
@@ -121,9 +164,17 @@ export const useQueueStore = create<QueueState>((set, get) => {
     // The IPC response may arrive before the task update. Hold the next send
     // until the task is eligible and its event sequence has advanced.
     if (error === undefined) acceptedAfter.set(taskId, task.lastEventSeq);
+    const updatedItems =
+      error === undefined
+        ? latest.items.slice(1)
+        : draftChanged
+          ? latest.items.map((item) =>
+              item.id === head.id ? { ...item, draft: preparedDraft } : item,
+            )
+          : latest.items;
     write(taskId, {
       ...latest,
-      items: error === undefined ? latest.items.slice(1) : latest.items,
+      items: updatedItems,
       sendingId: undefined,
       error,
     });
@@ -200,10 +251,34 @@ export const useQueueStore = create<QueueState>((set, get) => {
       )
         return false;
       set(({ direct }) => ({ direct: { ...direct, [taskId]: true } }));
+      let prepared = draft;
       try {
-        await api.taskPrompt(taskId, buildPrompt(draft));
+        const sshHostId = resolveTaskSshHostId(
+          task.workspaceId,
+          task.provider,
+          useWorkspacesStore.getState().workspaces,
+        );
+        if (hasPendingSshLocalAttachments(draft, sshHostId)) {
+          prepared = await prepareDraftForSshHost(draft, sshHostId, {
+            onProgress: (updated) => {
+              prepared = updated;
+            },
+          });
+        } else {
+          prepared = resolveDraftPathsSync(draft, sshHostId);
+        }
+        await api.taskPrompt(taskId, buildPrompt(prepared));
         acceptedAfter.set(taskId, task.lastEventSeq);
         return true;
+      } catch (failure) {
+        if (prepared !== draft) {
+          useDraftsStore
+            .getState()
+            .update(taskId, (current) =>
+              mergeUploadedFileCache(current, prepared),
+            );
+        }
+        throw failure;
       } finally {
         set(({ direct }) => {
           const next = { ...direct };

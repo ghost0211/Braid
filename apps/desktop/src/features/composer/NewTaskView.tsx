@@ -50,9 +50,17 @@ import { PromptEditor } from "./PromptEditor";
 import {
   buildPrompt,
   emptyDraft,
+  hasPrompt,
   type PromptDraft,
   promptError,
 } from "./prompt";
+import {
+  hasPendingSshLocalAttachments,
+  mergeUploadedFileCache,
+  prepareDraftForSshHost,
+  resolveDraftPathsSync,
+  resolveTaskSshHostId,
+} from "./ssh-attachments";
 import {
   VoiceInputButton,
   type VoiceSelectionSnapshot,
@@ -201,6 +209,7 @@ export function NewTaskView() {
 
   const creating = useRef(false);
   const [pending, setPending] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [providerId, setProviderId] = useState<string>();
@@ -307,14 +316,33 @@ export function NewTaskView() {
 
   async function submit(next: PromptDraft, keepOpen: boolean) {
     if (!provider || creating.current) return;
-    const initialPrompt = buildPrompt(next);
-    if (!initialPrompt.length) return;
+    if (!hasPrompt(next)) return;
     creating.current = true;
     setPending(true);
     setError("");
     const before = useUiStore.getState();
     const targetWorkspaceId = workspace?.id ?? "";
+    const targetSshHostId = resolveTaskSshHostId(
+      workspace?.id,
+      provider.id,
+      workspaces,
+    );
+    let prepared = next;
+    const needsUpload = hasPendingSshLocalAttachments(next, targetSshHostId);
+    if (needsUpload) setUploading(true);
     try {
+      if (needsUpload) {
+        prepared = await prepareDraftForSshHost(next, targetSshHostId, {
+          onProgress: (updated) => {
+            prepared = updated;
+          },
+        });
+        setUploading(false);
+      } else {
+        prepared = resolveDraftPathsSync(next, targetSshHostId);
+      }
+      const initialPrompt = buildPrompt(prepared);
+      if (!initialPrompt.length) return;
       const useWorktree = Boolean(
         worktreeEnabled && workspace?.isGit && worktree,
       );
@@ -342,11 +370,19 @@ export function NewTaskView() {
       )
         ui.selectTask(task.id);
     } catch (failure) {
+      if (prepared !== next) {
+        useDraftsStore
+          .getState()
+          .update(draftId, (current) =>
+            mergeUploadedFileCache(current, prepared),
+          );
+      }
       setError(
         t("composer.newTask.createError", { error: promptError(failure) }),
       );
     } finally {
       creating.current = false;
+      setUploading(false);
       setPending(false);
     }
   }
@@ -660,7 +696,9 @@ export function NewTaskView() {
         {(pending || error || !provider || modelListFailed) && (
           <div className="prompt-feedback" role="status">
             {pending
-              ? t("composer.newTask.creating")
+              ? uploading
+                ? t("composer.sshUpload.uploading")
+                : t("composer.newTask.creating")
               : error ||
                 (!provider
                   ? sshHostId
