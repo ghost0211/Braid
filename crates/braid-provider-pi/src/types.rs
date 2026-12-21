@@ -135,6 +135,14 @@ pub struct PiCycleModelData {
     pub is_scoped: bool,
 }
 
+/// Optional nested input metadata on a Pi slash command entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiCommandInput {
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
 /// Single command entry returned by `get_commands`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +153,36 @@ pub struct PiCommandInfo {
     pub description: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default, alias = "input_hint")]
+    pub input_hint: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+    #[serde(default, alias = "argument_hint")]
+    pub argument_hint: Option<String>,
+    #[serde(default)]
+    pub usage: Option<String>,
+    #[serde(default)]
+    pub input: Option<PiCommandInput>,
+    #[serde(default)]
+    pub location: Option<String>,
+}
+
+impl PiCommandInfo {
+    /// Returns the first non-empty argument hint across supported Pi command metadata fields.
+    pub fn effective_input_hint(&self) -> Option<String> {
+        [
+            self.input_hint.as_deref(),
+            self.input.as_ref().and_then(|i| i.hint.as_deref()),
+            self.hint.as_deref(),
+            self.argument_hint.as_deref(),
+            self.usage.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(ToString::to_string)
+    }
 }
 
 /// Payload of `get_commands` response `data`.
@@ -263,4 +301,25 @@ pub struct PiExtensionUiRequest {
     pub widget_lines: Option<Vec<String>>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(default, alias = "extension_name")]
+    pub extension_name: Option<String>,
+    #[serde(default)]
+    pub extension: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+impl PiExtensionUiRequest {
+    /// Returns the optional extension identifier/source attached to this UI request.
+    pub fn effective_extension_source(&self) -> Option<&str> {
+        [
+            self.extension_name.as_deref(),
+            self.extension.as_deref(),
+            self.source.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+    }
 }

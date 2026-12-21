@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 const FAKE_ENV: &str = "BRAID_OPENCODE_FAKE_CLI";
 const FAKE_MODE_ENV: &str = "BRAID_OPENCODE_FAKE_MODE";
 const FAKE_HISTORY_CWD_ENV: &str = "BRAID_OPENCODE_FAKE_HISTORY_CWD";
+const FAKE_WP112_ENV: &str = "BRAID_OPENCODE_FAKE_WP112";
 
 fn normalize_path_for_compare(path: &Path) -> String {
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -61,6 +62,10 @@ fn run_fake_cli() {
                 println!("opencode/big-pickle");
                 println!("opencode/deepseek-v4.1-flash-free");
                 println!("opencode/flint-40b-free");
+                if std::env::var_os(FAKE_WP112_ENV).is_some() {
+                    println!("openai/gpt-5.3-codex");
+                    println!("local/fast-chat");
+                }
             }
         },
         Some("acp") => {
@@ -88,6 +93,76 @@ struct ServerState {
 }
 
 fn build_config_options(state: &ServerState) -> Value {
+    if std::env::var_os(FAKE_WP112_ENV).is_some() {
+        let mut opts = vec![json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": state.model,
+            "options": [
+                { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+                { "value": "opencode/deepseek-v4.1-flash-free", "name": "OpenCode / DeepSeek V4.1 Flash Free" },
+                { "value": "opencode/flint-40b-free", "name": "OpenCode / Flint 40B Free" },
+                { "value": "openai/gpt-5.3-codex", "name": "OpenAI / GPT 5.3 Codex" },
+                { "value": "local/fast-chat", "name": "Local / Fast Chat" }
+            ]
+        })];
+
+        match state.model.as_str() {
+            "openai/gpt-5.3-codex" => {
+                // Model supports `variant` with [low, medium, high, xhigh, default] (no `max`).
+                opts.push(json!({
+                    "id": "variant",
+                    "name": "Reasoning Variant",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": state.effort,
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "medium", "name": "Medium" },
+                        { "value": "high", "name": "High" },
+                        { "value": "xhigh", "name": "XHigh" },
+                        { "value": "default", "name": "Default" }
+                    ]
+                }));
+            }
+            "local/fast-chat" => {
+                // Non-reasoning model omits effort/variant configOption completely.
+            }
+            _ => {
+                opts.push(json!({
+                    "id": "effort",
+                    "name": "Effort",
+                    "category": "thought_level",
+                    "type": "select",
+                    "currentValue": state.effort,
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "high", "name": "High" },
+                        { "value": "max", "name": "Max" },
+                        { "value": "default", "name": "Default" }
+                    ]
+                }));
+            }
+        }
+
+        opts.push(json!({
+            "id": "agent",
+            "name": "Agent",
+            "category": "mode",
+            "type": "select",
+            "currentValue": state.mode,
+            "options": [
+                { "value": "build", "name": "Build", "description": "Default build agent." },
+                { "value": "plan", "name": "Plan", "description": "Read-only planning agent." },
+                { "value": "security-reviewer", "name": "Security Reviewer", "description": "Custom project security audit agent." },
+                { "value": "docs-writer", "name": "Docs Writer", "description": "Custom documentation agent." }
+            ]
+        }));
+        return Value::Array(opts);
+    }
+
     json!([
         {
             "id": "model",
@@ -287,9 +362,18 @@ fn run_fake_acp_server() {
                 let cfg = {
                     let mut st = state.lock().unwrap();
                     match config_id {
-                        "model" => st.model = value.to_string(),
-                        "effort" => st.effort = value.to_string(),
-                        "mode" => st.mode = value.to_string(),
+                        "model" => {
+                            st.model = value.to_string();
+                            if std::env::var_os(FAKE_WP112_ENV).is_some() {
+                                if st.model == "openai/gpt-5.3-codex" && st.effort == "max" {
+                                    st.effort = "xhigh".into();
+                                } else if st.model == "local/fast-chat" {
+                                    st.effort = "default".into();
+                                }
+                            }
+                        }
+                        "effort" | "variant" => st.effort = value.to_string(),
+                        "mode" | "agent" => st.mode = value.to_string(),
                         _ => {}
                     }
                     build_config_options(&st)
@@ -694,6 +778,42 @@ fn run_fake_acp_server() {
                             );
                         }
                         return;
+                    }
+
+                    if prompt_text.contains("TRIGGER_COMPACTION") {
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "compaction_start",
+                                        "reason": "overflow",
+                                        "tokensBefore": 140000
+                                    }
+                                }
+                            }),
+                        );
+                        send_json(
+                            &out_clone,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": sid,
+                                    "update": {
+                                        "sessionUpdate": "compaction_end",
+                                        "result": {
+                                            "tokensBefore": 140000,
+                                            "tokensAfter": 28000,
+                                            "summary": "Kept active refactor context"
+                                        }
+                                    }
+                                }
+                            }),
+                        );
                     }
 
                     // Thought stream
@@ -1525,5 +1645,145 @@ fn main() {
         )));
 
         provider.shutdown_pool().await;
+
+        // 11. WP-112: Custom project agents (`id: "agent"`), dynamic per-model efforts on
+        //     `set_model` with structured WP-106 degradation notices, and compaction notices.
+        let wp112_provider = opencode_provider_with_config(
+            OpenCodeConfig::new().with_executable(&exe).with_env(vec![
+                (FAKE_ENV.into(), "1".into()),
+                (FAKE_MODE_ENV.into(), "ready".into()),
+                (FAKE_WP112_ENV.into(), "1".into()),
+            ]),
+            AcpPoolConfig {
+                process_mode: ProcessMode::Shared,
+                idle_timeout: Duration::from_secs(10),
+                request_timeout: Duration::from_secs(10),
+                shutdown_grace: Duration::from_secs(2),
+                process_log_dir: Some(dir.path().join("proc-logs-wp112")),
+            },
+        );
+        let _ = wp112_provider.list_models().await.unwrap();
+
+        let (tx_w, mut rx_w) = mpsc::unbounded_channel();
+        let wp112_spec = SessionSpec {
+            task_id: "opencode-wp112".into(),
+            cwd: workspace_dir.clone(),
+            model: Some("opencode/big-pickle".into()),
+            mode: Some("security-reviewer".into()),
+            effort: Some(Effort::Max),
+            approval_policy: ApprovalPolicy::Ask,
+            extra_args: vec![],
+            env: vec![],
+            raw_log_path: dir.path().join("raw-wp112.jsonl"),
+        };
+        let wp112_session = wp112_provider
+            .start(
+                wp112_spec,
+                EventSink::new("opencode-wp112".into(), tx_w),
+            )
+            .await
+            .unwrap();
+
+        let wp112_startup = drain_until(&mut rx_w, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::SessionStarted { .. })
+        })
+        .await;
+        // All 4 modes (including custom `security-reviewer` and `docs-writer`) must pass through verbatim.
+        assert!(wp112_startup.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::SessionStarted {
+                current_mode: Some(mode),
+                modes,
+                ..
+            } if mode == "security-reviewer"
+                && modes.len() == 4
+                && modes.iter().any(|item| item.id == "security-reviewer")
+                && modes.iter().any(|item| item.id == "docs-writer")
+        )));
+        let cached_modes = wp112_provider.flavor().cached_modes().unwrap();
+        assert_eq!(cached_modes.len(), 4);
+        assert!(cached_modes.iter().any(|m| m.id == "security-reviewer"));
+
+        // Runtime switch to another custom agent mode via `id: "agent"` configOption.
+        wp112_session.set_mode("docs-writer").await.unwrap();
+
+        // Switch model from `big-pickle` (effort=max) -> `openai/gpt-5.3-codex` (variant=[low, medium, high, xhigh], clamps max -> xhigh).
+        wp112_session
+            .set_model("openai/gpt-5.3-codex")
+            .await
+            .unwrap();
+        let after_codex_models = wp112_provider.list_models().await.unwrap();
+        assert_eq!(
+            after_codex_models
+                .iter()
+                .find(|m| m.id == "openai/gpt-5.3-codex")
+                .unwrap()
+                .efforts,
+            vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+        );
+        assert_eq!(
+            after_codex_models
+                .iter()
+                .find(|m| m.id == "opencode/big-pickle")
+                .unwrap()
+                .efforts,
+            vec![Effort::Low, Effort::High, Effort::Max]
+        );
+
+        // Switch model from `openai/gpt-5.3-codex` (effort=xhigh) -> `local/fast-chat` (no effort option -> drops to [] & emits degradation notice).
+        wp112_session.set_model("local/fast-chat").await.unwrap();
+        let after_fast_models = wp112_provider.list_models().await.unwrap();
+        assert!(
+            after_fast_models
+                .iter()
+                .find(|m| m.id == "local/fast-chat")
+                .unwrap()
+                .efforts
+                .is_empty()
+        );
+
+        // Prompt triggering compaction updates -> verify structured degradation notices + compaction notices + custom mode!
+        wp112_session
+            .prompt(
+                "turn-wp112-compact".into(),
+                vec![ContentBlock::Text {
+                    text: "TRIGGER_COMPACTION".into(),
+                }],
+            )
+            .await
+            .unwrap();
+        let wp112_events = drain_until(&mut rx_w, Duration::from_secs(5), |ev| {
+            matches!(ev, TaskEvent::TurnCompleted { .. })
+        })
+        .await;
+        assert!(wp112_events.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message == "OpenCode · effort max → xhigh"
+        )));
+        assert!(wp112_events.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message == "OpenCode · effort xhigh → default"
+        )));
+        assert!(wp112_events.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message.contains("OpenCode 上下文超限") && message.contains("140000")
+        )));
+        assert!(wp112_events.iter().any(|m| matches!(
+            &m.event,
+            TaskEvent::Notice { level: NoticeLevel::Info, message }
+                if message.contains("140000")
+                    && message.contains("28000")
+                    && message.contains("Kept active refactor context")
+        )));
+        assert_eq!(
+            collect_text(&wp112_events),
+            "model=local/fast-chat;effort=default;mode=docs-writer;perm=none"
+        );
+
+        wp112_session.shutdown().await.unwrap();
+        wp112_provider.shutdown_pool().await;
     });
 }

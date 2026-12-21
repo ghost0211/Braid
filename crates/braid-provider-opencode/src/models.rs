@@ -10,7 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use braid_acp::types::SessionConfigOption;
-use braid_protocol::{Effort, ModelInfo};
+use braid_protocol::{Effort, ModeInfo, ModelInfo, NoticeLevel, TaskEvent};
+use serde_json::Value;
 
 /// Default reasoning effort tiers advertised by OpenCode `session/new` (`low`, `high`, `max`).
 pub const DEFAULT_OPENCODE_EFFORTS: &[Effort] = &[Effort::Low, Effort::High, Effort::Max];
@@ -19,37 +20,136 @@ pub const DEFAULT_OPENCODE_EFFORTS: &[Effort] = &[Effort::Low, Effort::High, Eff
 /// accepted by `opencode acp`.
 ///
 /// OpenCode v2.4.5 advertises `[low, high, max, default]` under `configId = "effort"`.
-/// When `available_values` is supplied from live `configOptions`, `Medium` and `XHigh`
-/// use exact matches if the model advertises them, otherwise degrading cleanly to
-/// `"high"` and `"max"` respectively.
+/// When `available_values` is supplied from live `configOptions`, exact matches are preferred
+/// and unsupported tiers degrade cleanly to the closest supported value (or `"default"`).
 pub fn effort_to_opencode_value(
     effort: Option<&Effort>,
     available_values: Option<&[String]>,
 ) -> &'static str {
-    let has = |candidate: &str| {
-        available_values.is_some_and(|vals| vals.iter().any(|v| v.eq_ignore_ascii_case(candidate)))
+    let vals = available_values.filter(|v| !v.is_empty());
+    let pick_first = |candidates: &[&'static str], fallback: &'static str| -> &'static str {
+        match vals {
+            Some(available) => candidates
+                .iter()
+                .copied()
+                .find(|cand| available.iter().any(|v| v.eq_ignore_ascii_case(cand)))
+                .unwrap_or(fallback),
+            None => fallback,
+        }
     };
 
     match effort {
         None => "default",
-        Some(Effort::Low) => "low",
-        Some(Effort::Medium) => {
-            if has("medium") {
-                "medium"
-            } else {
-                "high"
-            }
+        Some(Effort::Low) => {
+            pick_first(&["low", "medium", "high", "xhigh", "max", "default"], "low")
         }
-        Some(Effort::High) => "high",
+        Some(Effort::Medium) => pick_first(
+            &["medium", "high", "low", "xhigh", "max", "default"],
+            "high",
+        ),
+        Some(Effort::High) => pick_first(
+            &["high", "medium", "xhigh", "max", "low", "default"],
+            "high",
+        ),
         Some(Effort::XHigh) => {
-            if has("xhigh") {
-                "xhigh"
-            } else {
-                "max"
-            }
+            pick_first(&["xhigh", "max", "high", "medium", "low", "default"], "max")
         }
-        Some(Effort::Max) => "max",
+        Some(Effort::Max) => {
+            pick_first(&["max", "xhigh", "high", "medium", "low", "default"], "max")
+        }
     }
+}
+
+/// Finds the mode / custom-agent option in ACP `configOptions`.
+///
+/// Matches `category == "mode"` or `id == "mode"` first, falling back to
+/// `id == "agent"` or `category == "agent"`.
+pub fn find_mode_config_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
+    options
+        .iter()
+        .find(|opt| {
+            opt.effective_category().eq_ignore_ascii_case("mode")
+                || opt.id.eq_ignore_ascii_case("mode")
+        })
+        .or_else(|| {
+            options.iter().find(|opt| {
+                opt.id.eq_ignore_ascii_case("agent")
+                    || opt.effective_category().eq_ignore_ascii_case("agent")
+            })
+        })
+}
+
+/// Finds the reasoning effort / variant option in ACP `configOptions`.
+///
+/// Matches `category == "thought_level"` first, falling back to `id` / `category`
+/// matching `"effort"`, `"variant"`, or `"reasoning_effort"`.
+pub fn find_effort_config_option(options: &[SessionConfigOption]) -> Option<&SessionConfigOption> {
+    options
+        .iter()
+        .find(|opt| {
+            opt.effective_category()
+                .eq_ignore_ascii_case("thought_level")
+        })
+        .or_else(|| {
+            options.iter().find(|opt| {
+                opt.id.eq_ignore_ascii_case("effort")
+                    || opt.id.eq_ignore_ascii_case("variant")
+                    || opt.id.eq_ignore_ascii_case("reasoning_effort")
+                    || opt.category.as_deref().is_some_and(|c| {
+                        c.eq_ignore_ascii_case("variant") || c.eq_ignore_ascii_case("effort")
+                    })
+            })
+        })
+}
+
+/// Extracts Braid [`Effort`] values from a single `thought_level` / `variant` config option.
+pub fn efforts_from_config_option(opt: &SessionConfigOption) -> Vec<Effort> {
+    let mut parsed: Vec<Effort> = Vec::new();
+    for choice in opt.flat_options() {
+        if let Some(effort) = parse_opencode_effort(&choice.value)
+            && !parsed.contains(&effort)
+        {
+            parsed.push(effort);
+        }
+    }
+    parsed
+}
+
+/// Extracts all [`ModeInfo`] entries (including project-custom agents) from ACP `configOptions`
+/// without pruning or restricting mode identifiers.
+pub fn modes_from_config_options(config_options: &[SessionConfigOption]) -> Option<Vec<ModeInfo>> {
+    let mode_opt = find_mode_config_option(config_options)?;
+    let choices = mode_opt.flat_options();
+    if choices.is_empty() {
+        return None;
+    }
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(choices.len());
+    for choice in choices {
+        let id = choice.value.trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let display_name = if choice.name.trim().is_empty() {
+            id.to_string()
+        } else {
+            choice.name.trim().to_string()
+        };
+        let description = choice
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        out.push(ModeInfo {
+            id: id.to_string(),
+            display_name,
+            description,
+        });
+    }
+
+    (!out.is_empty()).then_some(out)
 }
 
 /// Parses an OpenCode `effort` (`thought_level`) option value into a Braid [`Effort`].
@@ -287,20 +387,8 @@ pub fn models_from_config_options(
     }
 
     let current = model_opt.current_value_str();
-    let efforts = config_options
-        .iter()
-        .find(|opt| opt.effective_category() == "thought_level")
-        .map(|opt| {
-            let mut parsed: Vec<Effort> = Vec::new();
-            for choice in opt.flat_options() {
-                if let Some(effort) = parse_opencode_effort(&choice.value)
-                    && !parsed.contains(&effort)
-                {
-                    parsed.push(effort);
-                }
-            }
-            parsed
-        })
+    let efforts = find_effort_config_option(config_options)
+        .map(efforts_from_config_option)
         .unwrap_or_else(|| DEFAULT_OPENCODE_EFFORTS.to_vec());
 
     let mut seen = HashSet::new();
@@ -330,6 +418,112 @@ pub fn models_from_config_options(
     (!out.is_empty()).then_some(out)
 }
 
+/// Synchronizes cached [`ModelInfo`] entries with live ACP `configOptions`, preserving
+/// previously observed per-model effort lists for untouched models while updating the
+/// active model's exact supported `efforts` (including `[]` when a model drops effort support).
+pub fn sync_models_with_config_options(
+    existing: Option<&[ModelInfo]>,
+    config_options: &[SessionConfigOption],
+    active_model_hint: Option<&str>,
+) -> Option<Vec<ModelInfo>> {
+    let effort_opt = find_effort_config_option(config_options);
+    let observed_efforts = effort_opt.map(efforts_from_config_option);
+
+    if let Some(mut acp_models) = models_from_config_options(config_options) {
+        let active_id = active_model_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| {
+                config_options
+                    .iter()
+                    .find(|opt| opt.effective_category() == "model")
+                    .and_then(|opt| opt.current_value_str().map(ToString::to_string))
+            });
+
+        // When `set_model` returned a `configOptions` snapshot with no effort option at all,
+        // treat the newly selected model as having no reasoning effort tiers.
+        let active_efforts = match (&observed_efforts, active_model_hint) {
+            (Some(effs), _) => Some(effs.clone()),
+            (None, Some(_)) => Some(Vec::new()),
+            (None, None) => None,
+        };
+
+        let Some(existing) = existing else {
+            if let (Some(target), Some(effs)) = (active_id.as_deref(), active_efforts.as_ref()) {
+                for model in &mut acp_models {
+                    if model.id == target {
+                        model.efforts = effs.clone();
+                        model.is_default = true;
+                    } else {
+                        model.is_default = false;
+                    }
+                }
+            }
+            return Some(acp_models);
+        };
+
+        let existing_by_id: HashMap<&str, &ModelInfo> =
+            existing.iter().map(|m| (m.id.as_str(), m)).collect();
+        let mut merged = Vec::with_capacity(acp_models.len().max(existing.len()));
+        let mut seen = HashSet::new();
+
+        for mut model in acp_models {
+            if !seen.insert(model.id.clone()) {
+                continue;
+            }
+            let is_active = active_id.as_deref() == Some(model.id.as_str());
+            if is_active {
+                if let Some(effs) = active_efforts.as_ref() {
+                    model.efforts = effs.clone();
+                }
+                model.is_default = true;
+            } else {
+                if let Some(prev) = existing_by_id.get(model.id.as_str()) {
+                    model.efforts = prev.efforts.clone();
+                }
+                if active_id.is_some() {
+                    model.is_default = false;
+                }
+            }
+            merged.push(model);
+        }
+        for old in existing {
+            if seen.insert(old.id.clone()) {
+                let mut copy = old.clone();
+                let is_active = active_id.as_deref() == Some(copy.id.as_str());
+                if is_active && let Some(effs) = active_efforts.as_ref() {
+                    copy.efforts = effs.clone();
+                }
+                copy.is_default = is_active;
+                merged.push(copy);
+            }
+        }
+        if !merged.is_empty() && !merged.iter().any(|m| m.is_default) {
+            merged[0].is_default = true;
+        }
+        return Some(merged);
+    }
+
+    // `configOptions` omitted the `model` option (e.g., partial update after `set_model`),
+    // so update the active model's efforts in-place on the existing catalog.
+    let target = active_model_hint.map(str::trim).filter(|s| !s.is_empty())?;
+    let existing = existing?;
+    let next_efforts = observed_efforts.unwrap_or_default();
+    let mut updated = existing.to_vec();
+    let mut matched = false;
+    for model in &mut updated {
+        if model.id == target {
+            model.efforts = next_efforts.clone();
+            model.is_default = true;
+            matched = true;
+        } else {
+            model.is_default = false;
+        }
+    }
+    matched.then_some(updated)
+}
+
 /// Merges richer live ACP `configOptions` metadata into an existing cached model list.
 ///
 /// Preserves full vendor display names, active `is_default`, and live `efforts` from
@@ -339,29 +533,230 @@ pub fn merge_models_with_config_options(
     existing: Option<&[ModelInfo]>,
     config_options: &[SessionConfigOption],
 ) -> Option<Vec<ModelInfo>> {
-    let acp_models = models_from_config_options(config_options)?;
-    let Some(existing) = existing else {
-        return Some(acp_models);
+    sync_models_with_config_options(existing, config_options, None)
+}
+
+/// Maps OpenCode ACP context compaction updates in `session/update` payloads into
+/// user-facing [`TaskEvent::Notice`] events.
+pub fn map_compaction_update(update: &Value) -> Vec<TaskEvent> {
+    let kind = update
+        .get("sessionUpdate")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let meta_compaction = update.pointer("/_meta/compaction");
+    let phase = resolve_compaction_phase(&kind, update, meta_compaction);
+    let Some(phase) = phase else {
+        return Vec::new();
     };
 
-    let by_id: HashMap<&str, &ModelInfo> = acp_models.iter().map(|m| (m.id.as_str(), m)).collect();
-    let mut merged = Vec::with_capacity(acp_models.len().max(existing.len()));
-    let mut seen = HashSet::new();
+    let payload = meta_compaction.filter(|v| v.is_object()).unwrap_or(update);
+    match phase {
+        CompactionPhase::Start => {
+            let reason_raw = first_str(payload, &["reason", "trigger", "cause"])
+                .or_else(|| first_str(update, &["reason", "trigger", "cause"]));
+            let base = match reason_raw.map(str::to_ascii_lowercase).as_deref() {
+                Some("overflow") => "上下文超限，正在自动压缩…".to_string(),
+                Some("threshold") => "上下文达到阈值，正在自动压缩…".to_string(),
+                Some("manual") => "正在手动压缩会话上下文…".to_string(),
+                Some("auto") => "正在自动压缩会话上下文…".to_string(),
+                Some(_) => format!(
+                    "正在压缩会话上下文（原因：{}）…",
+                    reason_raw.unwrap_or_default()
+                ),
+                None => "正在压缩会话上下文…".to_string(),
+            };
+            let tokens_hint = first_u64(payload, &["tokensBefore", "tokens_before", "tokens"])
+                .or_else(|| first_u64(update, &["tokensBefore", "tokens_before", "tokens"]))
+                .filter(|&n| n > 0)
+                .map(|n| format!("（当前约 {n} tokens）"))
+                .unwrap_or_default();
+            vec![TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message: format!("OpenCode {base}{tokens_hint}"),
+            }]
+        }
+        CompactionPhase::Aborted => vec![TaskEvent::Notice {
+            level: NoticeLevel::Info,
+            message: "OpenCode 上下文压缩已取消。".to_string(),
+        }],
+        CompactionPhase::Failed => {
+            let err = first_str(
+                payload,
+                &["errorMessage", "error_message", "error", "message"],
+            )
+            .or_else(|| {
+                first_str(
+                    update,
+                    &["errorMessage", "error_message", "error", "message"],
+                )
+            })
+            .unwrap_or("未知错误");
+            vec![TaskEvent::Notice {
+                level: NoticeLevel::Warning,
+                message: format!("OpenCode 上下文压缩失败：{err}"),
+            }]
+        }
+        CompactionPhase::Completed => {
+            let result_obj = payload.get("result").or_else(|| update.get("result"));
+            let tokens_before = result_obj
+                .and_then(|r| first_u64(r, &["tokensBefore", "tokens_before", "beforeTokens"]))
+                .or_else(|| first_u64(payload, &["tokensBefore", "tokens_before", "beforeTokens"]))
+                .or_else(|| first_u64(update, &["tokensBefore", "tokens_before", "beforeTokens"]));
+            let tokens_after = result_obj
+                .and_then(|r| first_u64(r, &["tokensAfter", "tokens_after", "afterTokens"]))
+                .or_else(|| first_u64(payload, &["tokensAfter", "tokens_after", "afterTokens"]))
+                .or_else(|| first_u64(update, &["tokensAfter", "tokens_after", "afterTokens"]));
+            let summary = result_obj
+                .and_then(|r| first_str(r, &["summary", "message"]))
+                .or_else(|| first_str(payload, &["summary", "message"]))
+                .or_else(|| first_str(update, &["summary", "message"]))
+                .map(|s| truncate_chars(s, 120));
 
-    for model in &acp_models {
-        if seen.insert(model.id.clone()) {
-            merged.push(model.clone());
+            let token_detail = match (tokens_before, tokens_after) {
+                (Some(before), Some(after)) => {
+                    format!("（压缩前 {before} → 压缩后 {after} tokens）")
+                }
+                (Some(before), None) => format!("（压缩前 {before} tokens）"),
+                (None, Some(after)) => format!("（压缩后 {after} tokens）"),
+                (None, None) => String::new(),
+            };
+            let message = match summary {
+                Some(excerpt) => format!("OpenCode 上下文压缩完成{token_detail}：{excerpt}"),
+                None => format!("OpenCode 上下文压缩完成{token_detail}。"),
+            };
+            vec![TaskEvent::Notice {
+                level: NoticeLevel::Info,
+                message,
+            }]
         }
     }
-    for old in existing {
-        if !by_id.contains_key(old.id.as_str()) && seen.insert(old.id.clone()) {
-            let mut copy = old.clone();
-            copy.is_default = false;
-            merged.push(copy);
-        }
-    }
+}
 
-    Some(merged)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompactionPhase {
+    Start,
+    Completed,
+    Aborted,
+    Failed,
+}
+
+fn resolve_compaction_phase(
+    kind: &str,
+    update: &Value,
+    meta_compaction: Option<&Value>,
+) -> Option<CompactionPhase> {
+    match kind {
+        "compaction_start"
+        | "auto_compaction_start"
+        | "context_compaction_start"
+        | "session_compaction_start"
+        | "compacting" => Some(CompactionPhase::Start),
+        "compaction_end"
+        | "auto_compaction_end"
+        | "context_compaction_end"
+        | "session_compaction_end"
+        | "compacted"
+        | "session_compacted" => Some(classify_compaction_terminal(update)),
+        "compaction" | "compaction_update" | "context_compaction" | "session_compaction" => {
+            classify_compaction_status(update).or_else(|| {
+                if update.get("aborted").and_then(Value::as_bool) == Some(true)
+                    || update.get("cancelled").and_then(Value::as_bool) == Some(true)
+                {
+                    Some(CompactionPhase::Aborted)
+                } else if first_str(update, &["errorMessage", "error_message", "error"]).is_some() {
+                    Some(CompactionPhase::Failed)
+                } else {
+                    Some(CompactionPhase::Start)
+                }
+            })
+        }
+        "session_status" | "status_update" | "session_info_update" => {
+            if let Some(meta_obj) = meta_compaction.filter(|v| v.is_object()) {
+                return classify_compaction_status(meta_obj);
+            }
+            if update.get("compacting").and_then(Value::as_bool) == Some(true)
+                || update.pointer("/_meta/compacting").and_then(Value::as_bool) == Some(true)
+            {
+                return Some(CompactionPhase::Start);
+            }
+            if update.get("compacted").and_then(Value::as_bool) == Some(true)
+                || update.pointer("/_meta/compacted").and_then(Value::as_bool) == Some(true)
+            {
+                return Some(classify_compaction_terminal(update));
+            }
+            let status_text = update
+                .get("status")
+                .and_then(|v| v.as_str().or_else(|| v.get("type").and_then(Value::as_str)))
+                .or_else(|| update.get("state").and_then(Value::as_str))
+                .map(|s| s.trim().to_ascii_lowercase());
+            match status_text.as_deref() {
+                Some("compacting") => Some(CompactionPhase::Start),
+                Some("compacted") => Some(classify_compaction_terminal(update)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn classify_compaction_terminal(val: &Value) -> CompactionPhase {
+    if val.get("aborted").and_then(Value::as_bool) == Some(true)
+        || val.get("cancelled").and_then(Value::as_bool) == Some(true)
+    {
+        return CompactionPhase::Aborted;
+    }
+    if first_str(val, &["errorMessage", "error_message", "error"]).is_some() {
+        return CompactionPhase::Failed;
+    }
+    CompactionPhase::Completed
+}
+
+fn classify_compaction_status(val: &Value) -> Option<CompactionPhase> {
+    let raw = val
+        .get("status")
+        .and_then(|v| v.as_str().or_else(|| v.get("type").and_then(Value::as_str)))
+        .or_else(|| val.get("phase").and_then(Value::as_str))
+        .or_else(|| val.get("state").and_then(Value::as_str))
+        .or_else(|| val.get("event").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())?;
+    match raw.as_str() {
+        "start" | "started" | "running" | "in_progress" | "in-progress" | "compacting" => {
+            Some(CompactionPhase::Start)
+        }
+        "end" | "ended" | "done" | "complete" | "completed" | "finished" | "compacted" => {
+            Some(classify_compaction_terminal(val))
+        }
+        "aborted" | "cancelled" | "canceled" => Some(CompactionPhase::Aborted),
+        "failed" | "error" => Some(CompactionPhase::Failed),
+        _ => None,
+    }
+}
+
+fn first_str<'a>(val: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| val.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn first_u64(val: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter()
+        .find_map(|k| val.get(*k).and_then(Value::as_u64))
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let single_line = s.replace(['\r', '\n'], " ");
+    let mut out = String::new();
+    for (idx, ch) in single_line.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -559,5 +954,254 @@ warning: deprecated flag
                 .any(|m| m.id == "opencode/deepseek-v4.1-flash-free" && m.is_default)
         );
         assert!(saw_commands && saw_thought && saw_message);
+    }
+
+    #[test]
+    fn extracts_custom_agent_modes_from_mode_and_agent_config_options() {
+        let mode_opts: Vec<SessionConfigOption> = serde_json::from_value(json!([
+            {
+                "id": "mode",
+                "category": "mode",
+                "currentValue": "security-reviewer",
+                "options": [
+                    { "value": "build", "name": "Build", "description": "Default build agent" },
+                    { "value": "plan", "name": "Plan", "description": "Read-only planner" },
+                    { "value": "security-reviewer", "name": "Security Reviewer", "description": "Audits auth & crypto" },
+                    { "value": "docs-writer", "name": "" }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let modes = modes_from_config_options(&mode_opts).unwrap();
+        assert_eq!(modes.len(), 4);
+        assert_eq!(modes[2].id, "security-reviewer");
+        assert_eq!(modes[2].display_name, "Security Reviewer");
+        assert_eq!(
+            modes[2].description.as_deref(),
+            Some("Audits auth & crypto")
+        );
+        assert_eq!(modes[3].id, "docs-writer");
+        assert_eq!(modes[3].display_name, "docs-writer");
+
+        let agent_opts: Vec<SessionConfigOption> = serde_json::from_value(json!([
+            {
+                "id": "agent",
+                "currentValue": "custom-architect",
+                "options": [
+                    {
+                        "group": "project",
+                        "name": "Project Agents",
+                        "options": [
+                            { "value": "custom-architect", "name": "Architect" },
+                            { "value": "qa-runner", "name": "QA Runner" }
+                        ]
+                    }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let agent_modes = modes_from_config_options(&agent_opts).unwrap();
+        assert_eq!(agent_modes.len(), 2);
+        assert_eq!(agent_modes[0].id, "custom-architect");
+        assert_eq!(agent_modes[0].display_name, "Architect");
+        assert_eq!(agent_modes[1].id, "qa-runner");
+    }
+
+    #[test]
+    fn syncs_per_model_efforts_on_switch_without_clobbering_other_models() {
+        let initial = vec![
+            ModelInfo {
+                id: "opencode/big-pickle".into(),
+                display_name: "OpenCode / Big Pickle".into(),
+                efforts: vec![Effort::Low, Effort::High, Effort::Max],
+                is_default: true,
+            },
+            ModelInfo {
+                id: "openai/gpt-5.3-codex".into(),
+                display_name: "OpenAI / GPT 5.3 Codex".into(),
+                efforts: vec![Effort::Low, Effort::High, Effort::Max],
+                is_default: false,
+            },
+            ModelInfo {
+                id: "local/fast-chat".into(),
+                display_name: "Local / Fast Chat".into(),
+                efforts: vec![Effort::Low, Effort::High, Effort::Max],
+                is_default: false,
+            },
+        ];
+
+        // 1. Switch to `openai/gpt-5.3-codex` advertising `id = "variant"` with [low, medium, high, xhigh].
+        let variant_opts: Vec<SessionConfigOption> = serde_json::from_value(json!([
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "openai/gpt-5.3-codex",
+                "options": [
+                    { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+                    { "value": "openai/gpt-5.3-codex", "name": "OpenAI / GPT 5.3 Codex" },
+                    { "value": "local/fast-chat", "name": "Local / Fast Chat" }
+                ]
+            },
+            {
+                "id": "variant",
+                "currentValue": "high",
+                "options": [
+                    { "value": "low", "name": "Low" },
+                    { "value": "medium", "name": "Medium" },
+                    { "value": "high", "name": "High" },
+                    { "value": "xhigh", "name": "XHigh" },
+                    { "value": "default", "name": "Default" }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let after_codex = sync_models_with_config_options(
+            Some(&initial),
+            &variant_opts,
+            Some("openai/gpt-5.3-codex"),
+        )
+        .unwrap();
+        assert_eq!(
+            after_codex
+                .iter()
+                .find(|m| m.id == "opencode/big-pickle")
+                .unwrap()
+                .efforts,
+            vec![Effort::Low, Effort::High, Effort::Max]
+        );
+        let codex = after_codex
+            .iter()
+            .find(|m| m.id == "openai/gpt-5.3-codex")
+            .unwrap();
+        assert!(codex.is_default);
+        assert_eq!(
+            codex.efforts,
+            vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+        );
+
+        // 2. Switch to non-reasoning `local/fast-chat` whose configOptions omits effort/variant.
+        let no_effort_opts: Vec<SessionConfigOption> = serde_json::from_value(json!([
+            {
+                "id": "model",
+                "category": "model",
+                "currentValue": "local/fast-chat",
+                "options": [
+                    { "value": "opencode/big-pickle", "name": "OpenCode / Big Pickle" },
+                    { "value": "openai/gpt-5.3-codex", "name": "OpenAI / GPT 5.3 Codex" },
+                    { "value": "local/fast-chat", "name": "Local / Fast Chat" }
+                ]
+            }
+        ]))
+        .unwrap();
+
+        let after_fast = sync_models_with_config_options(
+            Some(&after_codex),
+            &no_effort_opts,
+            Some("local/fast-chat"),
+        )
+        .unwrap();
+        assert!(
+            after_fast
+                .iter()
+                .find(|m| m.id == "local/fast-chat")
+                .unwrap()
+                .efforts
+                .is_empty()
+        );
+        // Previously observed efforts for `openai/gpt-5.3-codex` remain intact.
+        assert_eq!(
+            after_fast
+                .iter()
+                .find(|m| m.id == "openai/gpt-5.3-codex")
+                .unwrap()
+                .efforts,
+            vec![Effort::Low, Effort::Medium, Effort::High, Effort::XHigh]
+        );
+
+        // 3. Effort degradation clamps unsupported `Max` to closest supported tier `"high"`.
+        let narrow = vec!["low".to_string(), "high".to_string(), "default".to_string()];
+        assert_eq!(
+            effort_to_opencode_value(Some(&Effort::Max), Some(&narrow)),
+            "high"
+        );
+        assert_eq!(
+            effort_to_opencode_value(Some(&Effort::XHigh), Some(&narrow)),
+            "high"
+        );
+        let default_only = vec!["default".to_string()];
+        assert_eq!(
+            effort_to_opencode_value(Some(&Effort::High), Some(&default_only)),
+            "default"
+        );
+    }
+
+    #[test]
+    fn maps_opencode_compaction_updates_and_ignores_regular_updates() {
+        let start = map_compaction_update(&json!({
+            "sessionUpdate": "compaction_start",
+            "reason": "overflow",
+            "tokensBefore": 160000
+        }));
+        assert!(matches!(
+            &start[..],
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }]
+                if message.contains("OpenCode") && message.contains("上下文超限") && message.contains("160000")
+        ));
+
+        let done = map_compaction_update(&json!({
+            "sessionUpdate": "compaction_end",
+            "result": {
+                "tokensBefore": 160000,
+                "tokensAfter": 32000,
+                "summary": "Preserved pending migration checklist"
+            }
+        }));
+        assert!(matches!(
+            &done[..],
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }]
+                if message.contains("160000")
+                    && message.contains("32000")
+                    && message.contains("Preserved pending migration checklist")
+        ));
+
+        let status_compacting = map_compaction_update(&json!({
+            "sessionUpdate": "session_status",
+            "status": { "type": "compacting" }
+        }));
+        assert!(matches!(
+            &status_compacting[..],
+            [TaskEvent::Notice { level: NoticeLevel::Info, message }]
+                if message.contains("OpenCode 正在压缩会话上下文")
+        ));
+
+        let failed = map_compaction_update(&json!({
+            "sessionUpdate": "compaction_update",
+            "status": "failed",
+            "error": "rate limited"
+        }));
+        assert!(matches!(
+            &failed[..],
+            [TaskEvent::Notice { level: NoticeLevel::Warning, message }]
+                if message.contains("压缩失败") && message.contains("rate limited")
+        ));
+
+        // Regular non-compaction updates must emit nothing.
+        assert!(
+            map_compaction_update(&json!({
+                "sessionUpdate": "session_info_update",
+                "title": "Normal title update"
+            }))
+            .is_empty()
+        );
+        assert!(
+            map_compaction_update(&json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "hello" }
+            }))
+            .is_empty()
+        );
     }
 }

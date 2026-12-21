@@ -946,7 +946,14 @@ async fn initialize_live_session(
             let parsed = serde_json::from_value::<PiCommandsData>(val).unwrap_or_default();
             convert_pi_commands(&parsed.commands)
         }
-        _ => Vec::new(),
+        Ok(None) => convert_pi_commands(&[]),
+        Err(err) => {
+            debug!(
+                error = %err,
+                "get_commands during session startup failed; falling back to built-in commands"
+            );
+            convert_pi_commands(&[])
+        }
     };
 
     let models = {

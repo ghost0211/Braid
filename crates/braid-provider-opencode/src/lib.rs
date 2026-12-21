@@ -30,12 +30,19 @@ use braid_acp::{AcpConnection, AcpFlavor, AcpLaunch, AcpPoolConfig, AcpProcessPo
 use braid_core::error::Result;
 use braid_core::provider::SessionSpec;
 use braid_core::ssh::Ssh;
-use braid_protocol::{Effort, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, SlashCommand};
+use braid_protocol::{
+    Effort, ModeInfo, ModelInfo, NoticeLevel, ProviderId, ProviderInfo, SlashCommand, TaskEvent,
+};
 use parking_lot::{Mutex, RwLock};
+use serde_json::Value;
 use tracing::{debug, warn};
 
 use crate::launch::build_launch;
-use crate::models::{effort_to_opencode_value, merge_models_with_config_options};
+use crate::models::{
+    effort_to_opencode_value, find_effort_config_option, find_mode_config_option,
+    map_compaction_update, modes_from_config_options, parse_opencode_effort,
+    sync_models_with_config_options,
+};
 use crate::probe::{fetch_opencode_models, find_opencode_executable, probe_opencode};
 
 /// Stable Braid provider identifier for OpenCode CLI.
@@ -178,6 +185,7 @@ pub struct OpenCodeFlavor {
     display_name: String,
     config: RwLock<OpenCodeConfig>,
     cached_models: Mutex<Option<CachedModels>>,
+    cached_modes: Mutex<Option<Vec<ModeInfo>>>,
     cached_commands: Mutex<OpenCodeCommandCache>,
 }
 
@@ -200,6 +208,7 @@ impl OpenCodeFlavor {
             display_name: config.display_name(),
             config: RwLock::new(config),
             cached_models: Mutex::new(None),
+            cached_modes: Mutex::new(None),
             cached_commands: Mutex::new(OpenCodeCommandCache::default()),
         }
     }
@@ -209,10 +218,11 @@ impl OpenCodeFlavor {
         self.config.read().clone()
     }
 
-    /// Replaces this flavor's runtime configuration and clears cached models and commands.
+    /// Replaces this flavor's runtime configuration and clears cached models, modes, and commands.
     pub fn set_config(&self, config: OpenCodeConfig) {
         *self.config.write() = config;
         self.clear_model_cache();
+        self.clear_mode_cache();
         self.clear_command_cache();
     }
 
@@ -225,9 +235,20 @@ impl OpenCodeFlavor {
             .map(|entry| entry.models.clone())
     }
 
+    /// Returns the most recently observed ACP modes (including project-custom agents),
+    /// or `None` before any live session has advertised modes.
+    pub fn cached_modes(&self) -> Option<Vec<ModeInfo>> {
+        self.cached_modes.lock().clone()
+    }
+
     /// Clears the in-memory model cache so the next `list_models` re-queries `opencode models`.
     pub fn clear_model_cache(&self) {
         *self.cached_models.lock() = None;
+    }
+
+    /// Clears the in-memory mode cache.
+    pub fn clear_mode_cache(&self) {
+        *self.cached_modes.lock() = None;
     }
 
     /// Clears the in-memory slash command cache.
@@ -244,12 +265,27 @@ impl OpenCodeFlavor {
         });
     }
 
-    /// Enriches the cached model list with richer display names, default selection, and
-    /// effort tiers observed from a live ACP `session/new` or `session/set_config_option`.
+    /// Enriches the cached model list and observed custom modes from live ACP
+    /// `session/new`, `session/set_config_option`, or `config_option_update` payloads.
     pub fn enrich_models_from_config_options(&self, config_options: &[SessionConfigOption]) {
+        self.sync_from_config_options(config_options, None);
+    }
+
+    /// Synchronizes cached models (including the active model's dynamic effort tiers)
+    /// and cached modes (including project-custom agents) from live ACP `configOptions`.
+    pub fn sync_from_config_options(
+        &self,
+        config_options: &[SessionConfigOption],
+        active_model_hint: Option<&str>,
+    ) {
+        if let Some(modes) = modes_from_config_options(config_options) {
+            *self.cached_modes.lock() = Some(modes);
+        }
         let mut guard = self.cached_models.lock();
         let existing = guard.as_ref().map(|entry| entry.models.as_slice());
-        if let Some(merged) = merge_models_with_config_options(existing, config_options) {
+        if let Some(merged) =
+            sync_models_with_config_options(existing, config_options, active_model_hint)
+        {
             *guard = Some(CachedModels {
                 models: merged,
                 fetched_at: Instant::now(),
@@ -389,7 +425,7 @@ fn find_config_option<'a>(
 fn effort_option_metadata(
     options: &[SessionConfigOption],
 ) -> (String, Option<String>, Option<Vec<String>>) {
-    match find_config_option(options, "thought_level") {
+    match find_effort_config_option(options) {
         Some(opt) => {
             let values: Vec<String> = opt
                 .flat_options()
@@ -420,7 +456,7 @@ fn report_effort_mapping(
         Some(Effort::XHigh) => "xhigh",
         _ => effort_to_opencode_value(effort, None),
     };
-    let observed = find_config_option(response, "thought_level")
+    let observed = find_effort_config_option(response)
         .and_then(SessionConfigOption::current_value_str)
         .filter(|v| !v.is_empty())
         .unwrap_or(submitted);
@@ -430,6 +466,55 @@ fn report_effort_mapping(
             NoticeLevel::Info,
             format!("OpenCode · effort {requested} → {observed}"),
         );
+    }
+}
+
+fn report_effort_degradation_after_model_switch(
+    conn: &AcpConnection,
+    session_id: &str,
+    previous_effort: Option<&str>,
+    response: &[SessionConfigOption],
+) {
+    let Some(prev) = previous_effort
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))
+    else {
+        return;
+    };
+
+    let Some(next_opt) = find_effort_config_option(response) else {
+        conn.emit_notice(
+            session_id,
+            NoticeLevel::Info,
+            format!("OpenCode · effort {prev} → default"),
+        );
+        return;
+    };
+
+    let available: Vec<String> = next_opt
+        .flat_options()
+        .into_iter()
+        .map(|choice| choice.value.clone())
+        .collect();
+    let observed = next_opt
+        .current_value_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let still_supported = available.iter().any(|v| v.eq_ignore_ascii_case(prev));
+
+    if !still_supported || observed.is_some_and(|obs| !obs.eq_ignore_ascii_case(prev)) {
+        let degraded = observed
+            .filter(|obs| !obs.eq_ignore_ascii_case(prev))
+            .unwrap_or_else(|| {
+                effort_to_opencode_value(parse_opencode_effort(prev).as_ref(), Some(&available))
+            });
+        if !prev.eq_ignore_ascii_case(degraded) {
+            conn.emit_notice(
+                session_id,
+                NoticeLevel::Info,
+                format!("OpenCode · effort {prev} → {degraded}"),
+            );
+        }
     }
 }
 
@@ -544,7 +629,7 @@ impl AcpFlavor for OpenCodeFlavor {
         spec: &SessionSpec,
     ) -> Result<()> {
         let mut config_options = conn.session_config_options(session_id);
-        self.enrich_models_from_config_options(&config_options);
+        self.sync_from_config_options(&config_options, None);
 
         // 1. Model selection.
         if let Some(model) = spec
@@ -568,7 +653,7 @@ impl AcpFlavor for OpenCodeFlavor {
             {
                 Ok(res) => {
                     if !res.config_options.is_empty() {
-                        self.enrich_models_from_config_options(&res.config_options);
+                        self.sync_from_config_options(&res.config_options, Some(model));
                         config_options = res.config_options;
                     }
                 }
@@ -591,13 +676,20 @@ impl AcpFlavor for OpenCodeFlavor {
             }
         }
 
-        // 2. Reasoning effort (`thought_level` / `effort`).
+        // 2. Reasoning effort (`thought_level` / `variant` / `effort`).
         let (effort_config_id, current_effort, available_efforts) =
             effort_option_metadata(&config_options);
+        let has_effort_option = find_effort_config_option(&config_options).is_some();
         let target_effort =
             effort_to_opencode_value(spec.effort.as_ref(), available_efforts.as_deref());
-        let should_apply_effort =
-            spec.effort.is_some() || current_effort.as_deref() != Some(target_effort);
+        let should_apply_effort = if !has_effort_option && !config_options.is_empty() {
+            if spec.effort.is_some() {
+                report_effort_mapping(conn, session_id, spec.effort.as_ref(), "default", &[]);
+            }
+            false
+        } else {
+            spec.effort.is_some() || current_effort.as_deref() != Some(target_effort)
+        };
         if should_apply_effort {
             debug!(
                 session_id = %session_id,
@@ -618,6 +710,7 @@ impl AcpFlavor for OpenCodeFlavor {
                         &res.config_options,
                     );
                     if !res.config_options.is_empty() {
+                        self.sync_from_config_options(&res.config_options, spec.model.as_deref());
                         config_options = res.config_options;
                     }
                 }
@@ -640,14 +733,19 @@ impl AcpFlavor for OpenCodeFlavor {
             }
         }
 
-        // 3. Session mode (`build` / `plan`).
+        // 3. Session mode / custom project agent (`build` / `plan` / custom agents).
         let target_mode = target_mode_for_spec(spec);
-        let mode_opt = find_config_option(&config_options, "mode");
+        let mode_opt = find_mode_config_option(&config_options);
         let mode_config_id = mode_opt
             .map(|opt| opt.id.clone())
             .unwrap_or_else(|| "mode".to_string());
-        let current_mode = mode_opt.and_then(|opt| opt.current_value_str());
-        let should_apply_mode = spec.mode.is_some() || current_mode != Some(target_mode);
+        let current_mode = mode_opt
+            .and_then(|opt| opt.current_value_str())
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        // Preserve any non-empty server/project default mode when `spec.mode` is omitted;
+        // always apply explicit modes (including project-custom agents) verbatim.
+        let should_apply_mode = spec.mode.is_some() || current_mode.is_none();
         if should_apply_mode {
             debug!(
                 session_id = %session_id,
@@ -655,25 +753,33 @@ impl AcpFlavor for OpenCodeFlavor {
                 mode = %target_mode,
                 "Configuring OpenCode session mode"
             );
-            if let Err(err) = conn
+            match conn
                 .set_config_option(session_id, &mode_config_id, target_mode)
                 .await
-                && let Err(fallback_err) = conn.set_mode(session_id, target_mode).await
             {
-                warn!(
-                    session_id = %session_id,
-                    mode = %target_mode,
-                    error = %err,
-                    fallback_error = %fallback_err,
-                    "Failed to configure OpenCode mode; degrading to Notice"
-                );
-                conn.emit_notice(
-                    session_id,
-                    NoticeLevel::Warning,
-                    format!(
-                        "设置 OpenCode 模式 `{target_mode}` 失败，已保持默认模式：{fallback_err}"
-                    ),
-                );
+                Ok(res) => {
+                    if !res.config_options.is_empty() {
+                        self.sync_from_config_options(&res.config_options, None);
+                    }
+                }
+                Err(err) => {
+                    if let Err(fallback_err) = conn.set_mode(session_id, target_mode).await {
+                        warn!(
+                            session_id = %session_id,
+                            mode = %target_mode,
+                            error = %err,
+                            fallback_error = %fallback_err,
+                            "Failed to configure OpenCode mode; degrading to Notice"
+                        );
+                        conn.emit_notice(
+                            session_id,
+                            NoticeLevel::Warning,
+                            format!(
+                                "设置 OpenCode 模式 `{target_mode}` 失败，已保持默认模式：{fallback_err}"
+                            ),
+                        );
+                    }
+                }
             }
         }
 
@@ -683,6 +789,9 @@ impl AcpFlavor for OpenCodeFlavor {
     async fn set_model(&self, conn: &AcpConnection, session_id: &str, model: &str) -> Result<()> {
         let trimmed = model.trim();
         let config_options = conn.session_config_options(session_id);
+        let previous_effort = find_effort_config_option(&config_options)
+            .and_then(SessionConfigOption::current_value_str)
+            .map(str::to_owned);
         let model_config_id = find_config_option(&config_options, "model")
             .map(|opt| opt.id.clone())
             .unwrap_or_else(|| "model".to_string());
@@ -693,7 +802,13 @@ impl AcpFlavor for OpenCodeFlavor {
         {
             Ok(res) => {
                 if !res.config_options.is_empty() {
-                    self.enrich_models_from_config_options(&res.config_options);
+                    self.sync_from_config_options(&res.config_options, Some(trimmed));
+                    report_effort_degradation_after_model_switch(
+                        conn,
+                        session_id,
+                        previous_effort.as_deref(),
+                        &res.config_options,
+                    );
                 }
                 Ok(())
             }
@@ -714,7 +829,7 @@ impl AcpFlavor for OpenCodeFlavor {
     async fn set_mode(&self, conn: &AcpConnection, session_id: &str, mode: &str) -> Result<()> {
         let trimmed = mode.trim();
         let config_options = conn.session_config_options(session_id);
-        let mode_config_id = find_config_option(&config_options, "mode")
+        let mode_config_id = find_mode_config_option(&config_options)
             .map(|opt| opt.id.clone())
             .unwrap_or_else(|| "mode".to_string());
 
@@ -722,7 +837,12 @@ impl AcpFlavor for OpenCodeFlavor {
             .set_config_option(session_id, &mode_config_id, trimmed)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(res) => {
+                if !res.config_options.is_empty() {
+                    self.sync_from_config_options(&res.config_options, None);
+                }
+                Ok(())
+            }
             Err(_) => {
                 if let Err(err) = conn.set_mode(session_id, trimmed).await {
                     conn.emit_notice(
@@ -745,6 +865,12 @@ impl AcpFlavor for OpenCodeFlavor {
     ) -> Result<()> {
         let config_options = conn.session_config_options(session_id);
         let (effort_config_id, _, available_efforts) = effort_option_metadata(&config_options);
+        if find_effort_config_option(&config_options).is_none() && !config_options.is_empty() {
+            if effort.is_some() {
+                report_effort_mapping(conn, session_id, effort.as_ref(), "default", &[]);
+            }
+            return Ok(());
+        }
         let value = effort_to_opencode_value(effort.as_ref(), available_efforts.as_deref());
         debug!(
             session_id = %session_id,
@@ -766,6 +892,9 @@ impl AcpFlavor for OpenCodeFlavor {
                 return Err(err);
             }
         };
+        if !response.config_options.is_empty() {
+            self.sync_from_config_options(&response.config_options, None);
+        }
         report_effort_mapping(
             conn,
             session_id,
@@ -774,6 +903,29 @@ impl AcpFlavor for OpenCodeFlavor {
             &response.config_options,
         );
         Ok(())
+    }
+
+    fn extra_mapping(&self, update: &Value) -> Vec<TaskEvent> {
+        let mut events = Vec::new();
+        if update.get("sessionUpdate").and_then(Value::as_str) == Some("config_option_update")
+            && let Some(raw_opts) = update.get("configOptions")
+            && let Ok(opts) = serde_json::from_value::<Vec<SessionConfigOption>>(raw_opts.clone())
+        {
+            self.sync_from_config_options(&opts, None);
+            if let Some(mode_opt) = find_mode_config_option(&opts)
+                && !mode_opt.effective_category().eq_ignore_ascii_case("mode")
+                && let Some(mode) = mode_opt
+                    .current_value_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                events.push(TaskEvent::ModeChanged {
+                    mode: mode.to_string(),
+                });
+            }
+        }
+        events.extend(map_compaction_update(update));
+        events
     }
 }
 
