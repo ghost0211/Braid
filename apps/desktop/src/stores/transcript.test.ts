@@ -1243,4 +1243,264 @@ describe("transcript store resetTask atomic offscreen reload", () => {
     expect(await mockApi.taskSteeringTurn(agyTask.id)).toBeNull();
     await mockApi.taskCancel(agyTask.id);
   });
+
+  test("copy-on-write preserves immutability and reuses unchanged references on streaming deltas", () => {
+    const seedEvents: TaskEventEnvelope[] = [];
+    let seq = 0;
+    const push = (event: TaskEvent, turnId: string | null) => {
+      seq += 1;
+      seedEvents.push(envelope(seq, event, turnId));
+    };
+
+    push(
+      {
+        type: "sessionStarted",
+        providerSessionId: "sess-cow",
+        models: [
+          {
+            id: "m1",
+            displayName: "Model 1",
+            efforts: [],
+            isDefault: true,
+          },
+        ],
+        modes: [{ id: "default", displayName: "Default", description: null }],
+        currentModel: "m1",
+        currentMode: "default",
+      },
+      null,
+    );
+    push(
+      {
+        type: "commandsAvailable",
+        commands: [
+          { name: "compact", description: "Compact", inputHint: null },
+        ],
+      },
+      null,
+    );
+
+    // Seed 120 completed turns plus an active 121st turn with an existing streaming message.
+    for (let i = 1; i <= 120; i += 1) {
+      const turnId = `turn-${i}`;
+      push(
+        {
+          type: "turnStarted",
+          turnId,
+          content: [{ text: { text: `Prompt ${i}` } }],
+        },
+        turnId,
+      );
+      push(
+        {
+          type: "toolCallStarted",
+          itemId: `tool-${i}`,
+          kind: "read",
+          title: `Read file-${i}.ts`,
+          input: { path: `src/file-${i}.ts` },
+          locations: [{ path: `src/file-${i}.ts`, line: 1 }],
+        },
+        turnId,
+      );
+      push(
+        {
+          type: "toolCallUpdated",
+          itemId: `tool-${i}`,
+          status: "completed",
+          title: null,
+          output: { text: { text: "ok" } },
+          locations: null,
+        },
+        turnId,
+      );
+      push(
+        {
+          type: "messageDelta",
+          itemId: `msg-${i}`,
+          text: `Reply ${i}`,
+        },
+        turnId,
+      );
+      push(
+        {
+          type: "turnCompleted",
+          turnId,
+          stopReason: "endTurn",
+          usage: { input: 100, output: 50, cached: 10, reasoning: 0 },
+          durationMs: 250,
+        },
+        turnId,
+      );
+    }
+
+    push(
+      {
+        type: "turnStarted",
+        turnId: "turn-121",
+        content: [{ text: { text: "Prompt 121" } }],
+      },
+      "turn-121",
+    );
+    push(
+      {
+        type: "reasoningDelta",
+        itemId: "reason-121",
+        text: "Thinking",
+      },
+      "turn-121",
+    );
+    push(
+      {
+        type: "messageDelta",
+        itemId: "msg-121",
+        text: "Streaming ",
+      },
+      "turn-121",
+    );
+
+    const before = applySequentialEvents(
+      createTranscriptState(TASK_ID),
+      seedEvents,
+    );
+    const beforeItemsLen = before.items.length;
+    const beforeAgent = before.items[beforeItemsLen - 1];
+    expect(beforeAgent.kind).toBe("agent");
+    expect(before.userPromptHistory).toHaveLength(121);
+    expect(before.turns).toHaveLength(121);
+
+    // Updating an existing messageDelta must NOT mutate `before` and must reuse
+    // `index`, `toolByRawItemId`, `childToolParent`, `turns`, `userPromptHistory`,
+    // `availableCommands`, `latestPlan`, `pendingPermissions`, `pendingQuestions`,
+    // `session`, `contextWindow`, `tokenTotals`, and all untouched historical items.
+    const afterDelta = reduce(
+      before,
+      envelope(
+        before.lastSeq + 1,
+        {
+          type: "messageDelta",
+          itemId: "msg-121",
+          text: "more text",
+        },
+        "turn-121",
+      ),
+    );
+
+    expect(afterDelta).not.toBe(before);
+    expect(afterDelta.items).not.toBe(before.items);
+    expect(afterDelta.items[beforeItemsLen - 1]).not.toBe(beforeAgent);
+    expect(beforeAgent.kind === "agent" ? beforeAgent.text : "").toBe(
+      "Streaming ",
+    );
+    const afterAgent = afterDelta.items[beforeItemsLen - 1];
+    expect(afterAgent.kind === "agent" ? afterAgent.text : "").toBe(
+      "Streaming more text",
+    );
+    expect(before.lastSeq).toBe(seq);
+    expect(afterDelta.lastSeq).toBe(seq + 1);
+
+    // Historical item references are preserved verbatim.
+    expect(afterDelta.items[0]).toBe(before.items[0]);
+    expect(afterDelta.items[beforeItemsLen - 2]).toBe(
+      before.items[beforeItemsLen - 2],
+    );
+
+    // Unchanged dictionaries/arrays/objects keep exact reference identity.
+    expect(afterDelta.index).toBe(before.index);
+    expect(afterDelta.toolByRawItemId).toBe(before.toolByRawItemId);
+    expect(afterDelta.childToolParent).toBe(before.childToolParent);
+    expect(afterDelta.turns).toBe(before.turns);
+    expect(afterDelta.userPromptHistory).toBe(before.userPromptHistory);
+    expect(afterDelta.availableCommands).toBe(before.availableCommands);
+    expect(afterDelta.latestPlan).toBe(before.latestPlan);
+    expect(afterDelta.pendingPermissions).toBe(before.pendingPermissions);
+    expect(afterDelta.pendingQuestions).toBe(before.pendingQuestions);
+    expect(afterDelta.session).toBe(before.session);
+    expect(afterDelta.contextWindow).toBe(before.contextWindow);
+    expect(afterDelta.tokenTotals).toBe(before.tokenTotals);
+
+    // Updating an existing reasoningDelta also preserves `index` and unrelated collections.
+    const afterReasoning = reduce(
+      afterDelta,
+      envelope(
+        afterDelta.lastSeq + 1,
+        {
+          type: "reasoningDelta",
+          itemId: "reason-121",
+          text: " harder",
+        },
+        "turn-121",
+      ),
+    );
+    expect(afterReasoning.index).toBe(afterDelta.index);
+    expect(afterReasoning.toolByRawItemId).toBe(afterDelta.toolByRawItemId);
+    expect(afterReasoning.turns).toBe(afterDelta.turns);
+    expect(afterReasoning.userPromptHistory).toBe(afterDelta.userPromptHistory);
+
+    // Appending a brand-new item clones `index` without mutating the old index,
+    // while still reusing `toolByRawItemId`, `turns`, and `userPromptHistory`.
+    const afterNewItem = reduce(
+      afterReasoning,
+      envelope(
+        afterReasoning.lastSeq + 1,
+        {
+          type: "messageDelta",
+          itemId: "msg-121-second",
+          text: "Second bubble",
+        },
+        "turn-121",
+      ),
+    );
+    expect(afterNewItem.index).not.toBe(afterReasoning.index);
+    expect(
+      afterReasoning.index["agent:turn-121:msg-121-second"],
+    ).toBeUndefined();
+    expect(afterNewItem.index["agent:turn-121:msg-121-second"]).toBe(
+      afterReasoning.items.length,
+    );
+    expect(afterNewItem.toolByRawItemId).toBe(afterReasoning.toolByRawItemId);
+    expect(afterNewItem.turns).toBe(afterReasoning.turns);
+    expect(afterNewItem.userPromptHistory).toBe(
+      afterReasoning.userPromptHistory,
+    );
+
+    // Duplicate prompt text does not allocate a new userPromptHistory array.
+    const afterDupPrompt = reduce(
+      afterNewItem,
+      envelope(
+        afterNewItem.lastSeq + 1,
+        {
+          type: "turnStarted",
+          turnId: "turn-122",
+          content: [{ text: { text: "Prompt 121" } }],
+        },
+        "turn-122",
+      ),
+    );
+    expect(afterDupPrompt.userPromptHistory).toBe(
+      afterNewItem.userPromptHistory,
+    );
+    expect(afterDupPrompt.turns).not.toBe(afterNewItem.turns);
+    expect(afterNewItem.turns).toHaveLength(121);
+    expect(afterDupPrompt.turns).toHaveLength(122);
+
+    // Distinct prompt text clones userPromptHistory immutably.
+    const afterDistinctPrompt = reduce(
+      afterDupPrompt,
+      envelope(
+        afterDupPrompt.lastSeq + 1,
+        {
+          type: "turnStarted",
+          turnId: "turn-123",
+          content: [{ text: { text: "Prompt 123" } }],
+        },
+        "turn-123",
+      ),
+    );
+    expect(afterDistinctPrompt.userPromptHistory).not.toBe(
+      afterDupPrompt.userPromptHistory,
+    );
+    expect(afterDupPrompt.userPromptHistory).toHaveLength(121);
+    expect(afterDistinctPrompt.userPromptHistory).toHaveLength(122);
+    expect(afterDistinctPrompt.userPromptHistory.at(-1)).toBe("Prompt 123");
+  });
 });

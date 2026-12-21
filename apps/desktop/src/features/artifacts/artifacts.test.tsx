@@ -1080,3 +1080,116 @@ describe("WP-111 plan review, diff, walkthrough screenshots, and conversation ba
     });
   });
 });
+
+describe("WP-125 artifact extraction caching & 120-turn consistency", () => {
+  test("extractPathsFromMarkdown cache returns defensive copies and stays consistent", () => {
+    const markdown =
+      "Updated [spec](docs/spec.md), `assets/hero.png`, and docs/notes.md";
+    const first = extractPathsFromMarkdown(markdown);
+    expect(first).toEqual(["docs/spec.md", "assets/hero.png", "docs/notes.md"]);
+
+    // Mutating the caller's array must never corrupt subsequent cached reads.
+    first.push("corrupted.md");
+    first[0] = "mutated.md";
+
+    const second = extractPathsFromMarkdown(markdown);
+    expect(second).toEqual([
+      "docs/spec.md",
+      "assets/hero.png",
+      "docs/notes.md",
+    ]);
+  });
+
+  test("collectArtifacts stays consistent across 120 finalized turns and streaming tail updates", () => {
+    const items: TranscriptItem[] = [];
+    let seq = 0;
+    for (let i = 1; i <= 120; i += 1) {
+      seq += 1;
+      items.push({
+        id: `user:t-${i}`,
+        kind: "user",
+        seq,
+        ts: 1_000_000 + seq * 100,
+        turnId: `t-${i}`,
+        content: [{ text: { text: `Check turn ${i}` } }],
+      });
+      seq += 1;
+      items.push({
+        id: `tool:t-${i}:read`,
+        kind: "tool",
+        seq,
+        ts: 1_000_000 + seq * 100,
+        turnId: `t-${i}`,
+        itemId: `read-${i}`,
+        toolKind: "read",
+        title: `Read docs/turn-${i}.md`,
+        input: { path: `docs/turn-${i}.md` },
+        locations: [],
+        status: "completed",
+        output: null,
+        children: [],
+      });
+      seq += 1;
+      items.push({
+        id: `agent:t-${i}:msg`,
+        kind: "agent",
+        seq,
+        ts: 1_000_000 + seq * 100,
+        turnId: `t-${i}`,
+        itemId: `msg-${i}`,
+        streaming: false,
+        text: `Summary for turn ${i}: see [report](docs/report-${i}.md) and \`images/chart-${i}.png\`.`,
+      });
+    }
+
+    const baseArtifacts = collectArtifacts({
+      diffs: [],
+      items,
+      taskCwd: "/repo/Braid",
+    });
+    expect(baseArtifacts).toHaveLength(360);
+
+    // Simulate incremental streaming deltas on turn 121 while all 120 prior items keep references.
+    let currentItems = [
+      ...items,
+      {
+        id: "agent:t-121:msg",
+        kind: "agent" as const,
+        seq: seq + 1,
+        ts: 2_000_000,
+        turnId: "t-121",
+        itemId: "msg-121",
+        streaming: true,
+        text: "Drafting final findings...",
+      },
+    ];
+    let latest = collectArtifacts({
+      diffs: [],
+      items: currentItems,
+      taskCwd: "/repo/Braid",
+    });
+    expect(latest).toHaveLength(360);
+
+    // New path appears mid-stream -> cache misses for the new streaming item and picks it up.
+    currentItems = [
+      ...items,
+      {
+        id: "agent:t-121:msg",
+        kind: "agent" as const,
+        seq: seq + 2,
+        ts: 2_000_100,
+        turnId: "t-121",
+        itemId: "msg-121",
+        streaming: true,
+        text: "Drafting final findings in [final.md](docs/final-121.md)!",
+      },
+    ];
+    latest = collectArtifacts({
+      diffs: [],
+      items: currentItems,
+      taskCwd: "/repo/Braid",
+    });
+    expect(latest).toHaveLength(361);
+    expect(latest[0]?.path).toBe("docs/final-121.md");
+  });
+});

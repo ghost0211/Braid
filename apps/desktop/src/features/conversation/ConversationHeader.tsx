@@ -39,7 +39,11 @@ import { t, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useProvidersStore } from "../../stores/providers";
 import { useTasksStore } from "../../stores/tasks";
-import { useTranscript, useTranscriptStore } from "../../stores/transcript";
+import {
+  useIsImportedTranscript,
+  useTranscriptSession,
+  useTranscriptStore,
+} from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import {
   isScratchWorkspace,
@@ -148,7 +152,8 @@ function errorText(error: unknown): string {
 export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   const tr = useT();
   const task = useHeaderTask(taskId);
-  const transcript = useTranscript(task?.id, task?.lastEventSeq);
+  const session = useTranscriptSession(task?.id, task?.lastEventSeq);
+  const imported = useIsImportedTranscript(task?.id);
   const providerInfo = useProvidersStore((state) =>
     state.providers.find((provider) => provider.id === task?.provider),
   );
@@ -217,13 +222,6 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
       ["agy", "codex", "claude", "opencode", "kimi"].includes(task.provider) &&
       !workspace?.sshHostId,
   );
-  const imported = transcript?.items.some(
-    (item) =>
-      item.kind === "notice" &&
-      // Matches persisted backend import notice format (protocol text, not UI label).
-      item.message.startsWith("\u5df2\u4ece ") &&
-      item.message.includes(" \u5bfc\u5165\u5386\u53f2\u4f1a\u8bdd"),
-  );
   const autoSyncId =
     canSyncSource &&
     imported &&
@@ -267,7 +265,6 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
   if (!task) return null;
 
   const isScratch = isScratchWorkspace(task.workspaceId);
-  const session = transcript?.session;
   const modes = session?.modes.length
     ? session.modes
     : [fallbackMode(task)].filter((mode): mode is ModeInfo => Boolean(mode));

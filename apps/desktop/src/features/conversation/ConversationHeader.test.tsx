@@ -1,17 +1,20 @@
 import type { Task } from "@braid/protocol-ts";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
 import { useTasksStore } from "../../stores/tasks";
 import {
   createTranscriptState,
+  reduce,
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
@@ -853,5 +856,95 @@ describe("WP-114 ConversationHeader native CLI resume menu and sync-back shortcu
         .getByRole("menuitem", { name: "复制会话 ID" })
         .getAttribute("aria-disabled"),
     ).toBe("true");
+  });
+
+  test("WP-125 does not re-render ConversationHeader on streaming transcript deltas", () => {
+    const task = makeTask({
+      id: "task-header-no-stream-rerender",
+      status: "running",
+      mode: null,
+    });
+    useTasksStore.getState().upsert(task);
+    silenceTranscriptLoads();
+
+    let state = createTranscriptState(task.id);
+    state = reduce(state, {
+      taskId: task.id,
+      seq: 1,
+      ts: 1_000,
+      turnId: null,
+      event: {
+        type: "sessionStarted",
+        providerSessionId: "sess-stream",
+        models: [],
+        modes: [
+          { id: "default", displayName: "Default", description: null },
+          { id: "plan", displayName: "Plan", description: null },
+        ],
+        currentModel: null,
+        currentMode: "default",
+      },
+    });
+    state = reduce(state, {
+      taskId: task.id,
+      seq: 2,
+      ts: 1_001,
+      turnId: "t-1",
+      event: {
+        type: "turnStarted",
+        turnId: "t-1",
+        content: [{ text: { text: "hello" } }],
+      },
+    });
+    useTranscriptStore.setState({
+      tasks: { [task.id]: { ...state, ready: true } },
+    });
+
+    const onRender = vi.fn();
+    render(
+      <TooltipProvider>
+        <Profiler id="header" onRender={onRender}>
+          <ConversationHeader taskId={task.id} />
+        </Profiler>
+      </TooltipProvider>,
+    );
+    const rendersAfterMount = onRender.mock.calls.length;
+
+    // Stream 20 messageDelta & reasoningDelta updates -> 0 additional renders.
+    act(() => {
+      for (let i = 0; i < 20; i += 1) {
+        const current = useTranscriptStore.getState().tasks[task.id];
+        const next = reduce(current, {
+          taskId: task.id,
+          seq: current.lastSeq + 1,
+          ts: 2_000 + i,
+          turnId: "t-1",
+          event:
+            i % 2 === 0
+              ? { type: "messageDelta", itemId: "m-1", text: `chunk-${i} ` }
+              : { type: "reasoningDelta", itemId: "r-1", text: `think-${i} ` },
+        });
+        useTranscriptStore.setState((store) => ({
+          tasks: { ...store.tasks, [task.id]: { ...next, ready: true } },
+        }));
+      }
+    });
+    expect(onRender.mock.calls.length).toBe(rendersAfterMount);
+
+    // Actual session mode change DOES trigger a re-render.
+    act(() => {
+      const current = useTranscriptStore.getState().tasks[task.id];
+      const next = reduce(current, {
+        taskId: task.id,
+        seq: current.lastSeq + 1,
+        ts: 3_000,
+        turnId: "t-1",
+        event: { type: "modeChanged", mode: "plan" },
+      });
+      useTranscriptStore.setState((store) => ({
+        tasks: { ...store.tasks, [task.id]: { ...next, ready: true } },
+      }));
+    });
+    expect(onRender.mock.calls.length).toBeGreaterThan(rendersAfterMount);
   });
 });

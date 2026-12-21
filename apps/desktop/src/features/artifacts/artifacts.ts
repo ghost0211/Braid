@@ -1,6 +1,10 @@
 import type { FileChangeKind, FileDiffSummary } from "@braid/protocol-ts";
 import { t } from "../../i18n";
-import type { TranscriptItem } from "../../stores/transcript";
+import type {
+  TranscriptAgentItem,
+  TranscriptItem,
+  TranscriptToolItem,
+} from "../../stores/transcript";
 
 export type ArtifactKind = "markdown" | "image";
 export type ArtifactFilter = "all" | ArtifactKind;
@@ -295,9 +299,20 @@ export function resolveRelativeArtifactPath(
   return joined;
 }
 
-/** Extracts candidate Markdown/image file paths referenced inside an Agent Markdown message. */
-export function extractPathsFromMarkdown(text: string): string[] {
-  if (!text) return [];
+const EMPTY_PATHS: readonly string[] = [];
+const MAX_MARKDOWN_PATH_CACHE = 512;
+const MAX_MARKDOWN_CACHE_TEXT_LEN = 65_536;
+const markdownPathsLruCache = new Map<string, readonly string[]>();
+const agentItemPathsCache = new WeakMap<
+  TranscriptAgentItem,
+  { text: string; paths: readonly string[] }
+>();
+const toolItemInputPathsCache = new WeakMap<
+  TranscriptToolItem,
+  { input: unknown; paths: readonly string[] }
+>();
+
+function computePathsFromMarkdown(text: string): readonly string[] {
   const masked = text.replace(REMOTE_URL_RE, (match) =>
     " ".repeat(match.length),
   );
@@ -330,12 +345,49 @@ export function extractPathsFromMarkdown(text: string): string[] {
     if (value) candidates.push(value);
   }
 
-  return candidates;
+  return candidates.length > 0 ? candidates : EMPTY_PATHS;
 }
 
-function extractToolInputPaths(input: unknown): string[] {
+function extractPathsFromMarkdownCached(text: string): readonly string[] {
+  if (!text) return EMPTY_PATHS;
+  const cached = markdownPathsLruCache.get(text);
+  if (cached !== undefined) {
+    markdownPathsLruCache.delete(text);
+    markdownPathsLruCache.set(text, cached);
+    return cached;
+  }
+  const result = computePathsFromMarkdown(text);
+  if (text.length <= MAX_MARKDOWN_CACHE_TEXT_LEN) {
+    if (markdownPathsLruCache.size >= MAX_MARKDOWN_PATH_CACHE) {
+      const oldestKey = markdownPathsLruCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        markdownPathsLruCache.delete(oldestKey);
+      }
+    }
+    markdownPathsLruCache.set(text, result);
+  }
+  return result;
+}
+
+function extractAgentItemPaths(item: TranscriptAgentItem): readonly string[] {
+  const cached = agentItemPathsCache.get(item);
+  if (cached && cached.text === item.text) {
+    return cached.paths;
+  }
+  const paths = extractPathsFromMarkdownCached(item.text);
+  agentItemPathsCache.set(item, { text: item.text, paths });
+  return paths;
+}
+
+/** Extracts candidate Markdown/image file paths referenced inside an Agent Markdown message. */
+export function extractPathsFromMarkdown(text: string): string[] {
+  const paths = extractPathsFromMarkdownCached(text);
+  return paths.length > 0 ? [...paths] : [];
+}
+
+function extractToolInputPaths(input: unknown): readonly string[] {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return [];
+    return EMPTY_PATHS;
   }
   const record = input as Record<string, unknown>;
   const results: string[] = [];
@@ -345,7 +397,19 @@ function extractToolInputPaths(input: unknown): string[] {
       results.push(value);
     }
   }
-  return results;
+  return results.length > 0 ? results : EMPTY_PATHS;
+}
+
+function extractToolItemInputPaths(
+  item: TranscriptToolItem,
+): readonly string[] {
+  const cached = toolItemInputPathsCache.get(item);
+  if (cached && cached.input === item.input) {
+    return cached.paths;
+  }
+  const paths = extractToolInputPaths(item.input);
+  toolItemInputPathsCache.set(item, { input: item.input, paths });
+  return paths;
 }
 
 export function splitArtifactPath(path: string): {
@@ -564,7 +628,7 @@ export function collectArtifacts({
             ts: item.ts,
           });
         }
-        for (const candidate of extractToolInputPaths(item.input)) {
+        for (const candidate of extractToolItemInputPaths(item)) {
           upsertTranscriptFile(candidate, "tool", {
             seq: item.seq,
             ts: item.ts,
@@ -573,7 +637,7 @@ export function collectArtifacts({
         break;
       }
       case "agent": {
-        for (const candidate of extractPathsFromMarkdown(item.text)) {
+        for (const candidate of extractAgentItemPaths(item)) {
           upsertTranscriptFile(candidate, "message", {
             seq: item.seq,
             ts: item.ts,

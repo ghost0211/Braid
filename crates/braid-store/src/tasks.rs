@@ -242,7 +242,7 @@ fn snapshot_from_row(row: &Row<'_>) -> rusqlite::Result<TaskSnapshot> {
     })
 }
 
-fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
+pub(crate) fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get("id")?,
         workspace_id: row.get("workspace_id")?,

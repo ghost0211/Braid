@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "../../App";
 import { bindShortcuts } from "../../app/shortcuts";
@@ -27,6 +28,7 @@ import { useTasksStore } from "../../stores/tasks";
 import {
   applySequentialEvents,
   createTranscriptState,
+  reduce,
   useTranscriptStore,
 } from "../../stores/transcript";
 import { useUiStore } from "../../stores/ui";
@@ -2840,4 +2842,129 @@ test("renders unconfirmed recovery, memory-only warning, and failed-item discard
   } finally {
     send.mockRestore();
   }
+});
+
+test("WP-125 Composer avoids re-rendering on streaming deltas while keeping ArrowUp prompt history up to date", async () => {
+  await useProvidersStore.getState().load();
+  const task: Task = {
+    id: "task-composer-stream-perf",
+    workspaceId: SCRATCH_WORKSPACE_ID,
+    title: "长会话流式减负",
+    provider: "agy",
+    model: null,
+    mode: null,
+    effort: null,
+    approvalPolicy: "ask",
+    status: "running",
+    unread: false,
+    cwd: "/tmp/scratch",
+    worktree: null,
+    providerSessionId: "sess-stream",
+    diffStats: { files: 0, additions: 0, deletions: 0 },
+    pinned: false,
+    archived: false,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    lastEventSeq: 0,
+  };
+  vi.spyOn(api, "taskEvents").mockResolvedValue([]);
+  vi.spyOn(api, "taskSteeringTurn").mockResolvedValue(null);
+
+  let state = createTranscriptState(task.id);
+  for (let i = 1; i <= 120; i += 1) {
+    state = reduce(state, {
+      taskId: task.id,
+      seq: state.lastSeq + 1,
+      ts: 1_000 + i * 10,
+      turnId: `t-${i}`,
+      event: {
+        type: "turnStarted",
+        turnId: `t-${i}`,
+        content: [{ text: { text: `历史提问 ${i}` } }],
+      },
+    });
+    state = reduce(state, {
+      taskId: task.id,
+      seq: state.lastSeq + 1,
+      ts: 1_005 + i * 10,
+      turnId: `t-${i}`,
+      event: {
+        type: "messageDelta",
+        itemId: `m-${i}`,
+        text: `历史回复 ${i}`,
+      },
+    });
+  }
+  useTasksStore.setState({ tasks: [task], ready: true });
+  useUiStore.getState().selectTask(task.id);
+  useTranscriptStore.setState({
+    tasks: { [task.id]: { ...state, ready: true } },
+  });
+
+  const onRender = vi.fn();
+  render(
+    <TooltipProvider>
+      <Profiler id="composer" onRender={onRender}>
+        <Composer />
+      </Profiler>
+    </TooltipProvider>,
+  );
+
+  // Wait for initial async probes (e.g. taskSteeringTurn / provider models) to settle.
+  await waitFor(() =>
+    expect(screen.getByRole("textbox", { name: "继续输入" })).toBeTruthy(),
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  const rendersBeforeStream = onRender.mock.calls.length;
+
+  // Stream 20 deltas on the active 120th turn -> Composer must NOT re-render.
+  act(() => {
+    for (let i = 0; i < 20; i += 1) {
+      const current = useTranscriptStore.getState().tasks[task.id];
+      const next = reduce(current, {
+        taskId: task.id,
+        seq: current.lastSeq + 1,
+        ts: 5_000 + i,
+        turnId: "t-120",
+        event:
+          i % 2 === 0
+            ? { type: "messageDelta", itemId: "m-120", text: `delta-${i} ` }
+            : { type: "reasoningDelta", itemId: "r-120", text: `think-${i} ` },
+      });
+      useTranscriptStore.setState((store) => ({
+        tasks: { ...store.tasks, [task.id]: { ...next, ready: true } },
+      }));
+    }
+  });
+  expect(onRender.mock.calls.length).toBe(rendersBeforeStream);
+
+  // Appending a new user turn updates userPromptHistory so ArrowUp navigates to it immediately.
+  act(() => {
+    const current = useTranscriptStore.getState().tasks[task.id];
+    const next = reduce(current, {
+      taskId: task.id,
+      seq: current.lastSeq + 1,
+      ts: 6_000,
+      turnId: "t-121",
+      event: {
+        type: "turnStarted",
+        turnId: "t-121",
+        content: [{ text: { text: "第 121 轮最新提问" } }],
+      },
+    });
+    useTranscriptStore.setState((store) => ({
+      tasks: { ...store.tasks, [task.id]: { ...next, ready: true } },
+    }));
+  });
+
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", {
+    name: "继续输入",
+  });
+  input.setSelectionRange(0, 0);
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("第 121 轮最新提问");
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  expect(input.value).toBe("历史提问 120");
 });

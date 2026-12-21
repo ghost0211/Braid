@@ -1490,7 +1490,7 @@ impl SessionManager {
             .try_acquire_or_enqueue(queued_entry.clone())
             .await?;
         if let Err(err) = self
-            .persist_prepared_prompt(&mut task, &turn_id, &content)
+            .persist_prepared_prompt(&mut task, &turn_id, &content, false)
             .await
         {
             match outcome {
@@ -1541,50 +1541,28 @@ impl SessionManager {
         task: &mut Task,
         turn_id: &str,
         content: &[ContentBlock],
+        flush_event_bus: bool,
     ) -> Result<()> {
         self.maybe_apply_prompt_fallback_title(task, content)
             .await?;
-        // Flush prior incremental events so the pre-written TurnStarted gets a strictly
-        // monotonic seq and is immediately visible to task_events readers.
-        self.event_bus.flush().await;
+        if flush_event_bus {
+            // Flush prior incremental events so the pre-written TurnStarted gets a strictly
+            // monotonic seq and is immediately visible to task_events readers.
+            self.event_bus.flush().await;
+        }
         let started_at = now_ms();
-        let turn = self
-            .store
-            .turns()
-            .insert(&task.id, turn_id, started_at)
-            .await
-            .map_err(map_store_error)?;
-        let saved = self
+        let (turn, envelope, updated) = match self
             .store
             .events()
-            .append(
-                &task.id,
-                vec![(
-                    Some(turn_id.to_owned()),
-                    TaskEvent::TurnStarted {
-                        turn_id: turn_id.to_owned(),
-                        content: content.to_vec(),
-                    },
-                    started_at,
-                )],
-            )
-            .await;
-        let envelope = match saved {
-            Ok(mut envelopes) => envelopes.pop().expect("one saved prompt event"),
+            .prepare_turn(&task.id, turn_id, content.to_vec(), started_at)
+            .await
+        {
+            Ok(prepared) => prepared,
             Err(error) => {
                 report_persistence_failure(&self.event_bus, &task.id, "turn start", &error).await;
-                finish_interrupted_turn(
-                    &self.store,
-                    &self.event_bus,
-                    &task.id,
-                    turn_id,
-                    StopReason::Error,
-                )
-                .await;
                 return Err(map_store_error(error));
             }
         };
-        task.last_event_seq = envelope.seq;
         self.event_bus.note_turn_started(
             &task.id,
             turn_id.to_owned(),
@@ -1593,19 +1571,6 @@ impl SessionManager {
         );
         self.event_bus
             .broadcast_prepared_turn(envelope, turn_id.to_owned());
-        let updated = self
-            .store
-            .tasks()
-            .update_runtime(
-                &task.id,
-                TaskRuntimePatch {
-                    status: Some(TaskStatus::Starting),
-                    unread: Some(false),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(map_store_error)?;
         *task = updated.clone();
         self.event_bus.broadcast_task_updated(updated);
         Ok(())

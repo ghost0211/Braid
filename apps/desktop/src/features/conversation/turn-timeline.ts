@@ -1,5 +1,9 @@
 import type { ContentBlock } from "@braid/protocol-ts";
 import { formatClockTime, getLocale, type Locale, t } from "../../i18n";
+import type {
+  TranscriptAgentItem,
+  TranscriptUserItem,
+} from "../../stores/transcript";
 import type { ConversationRow } from "./rows";
 
 export interface TurnAnchor {
@@ -34,8 +38,27 @@ export function userMessageText(content: readonly ContentBlock[]): string {
     .join("\n");
 }
 
-function plainPreview(markdown: string): string {
-  return markdown
+const MAX_PLAIN_PREVIEW_CACHE = 512;
+const MAX_PLAIN_PREVIEW_TEXT_LEN = 65_536;
+const plainPreviewLruCache = new Map<string, string>();
+const agentPreviewCache = new WeakMap<
+  TranscriptAgentItem,
+  { text: string; preview: string }
+>();
+const userAnchorTextCache = new WeakMap<
+  TranscriptUserItem,
+  { content: readonly ContentBlock[]; locale: Locale; text: string }
+>();
+
+export function plainPreview(markdown: string): string {
+  if (!markdown) return "";
+  const cached = plainPreviewLruCache.get(markdown);
+  if (cached !== undefined) {
+    plainPreviewLruCache.delete(markdown);
+    plainPreviewLruCache.set(markdown, cached);
+    return cached;
+  }
+  const preview = markdown
     .replace(/^```[^\n]*/gm, "")
     .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/^\s*(?:[>#]+|[-*+]\s|\d+\.\s)\s*/gm, "")
@@ -43,6 +66,53 @@ function plainPreview(markdown: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 360);
+  if (markdown.length <= MAX_PLAIN_PREVIEW_TEXT_LEN) {
+    if (plainPreviewLruCache.size >= MAX_PLAIN_PREVIEW_CACHE) {
+      const oldestKey = plainPreviewLruCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        plainPreviewLruCache.delete(oldestKey);
+      }
+    }
+    plainPreviewLruCache.set(markdown, preview);
+  }
+  return preview;
+}
+
+function cachedAgentPreview(item: TranscriptAgentItem): string {
+  const cached = agentPreviewCache.get(item);
+  if (cached && cached.text === item.text) {
+    return cached.preview;
+  }
+  const preview = plainPreview(item.text);
+  agentPreviewCache.set(item, { text: item.text, preview });
+  return preview;
+}
+
+function cachedUserAnchorText(
+  item: TranscriptUserItem,
+  locale: Locale,
+): string {
+  const cached = userAnchorTextCache.get(item);
+  if (cached && cached.content === item.content && cached.locale === locale) {
+    return cached.text;
+  }
+  const text = userMessageText(item.content).trim();
+  const attachments = item.content.flatMap((block) =>
+    "fileRef" in block
+      ? [block.fileRef.path]
+      : "image" in block
+        ? [t("conversation.timeline.image", undefined, locale)]
+        : [],
+  );
+  const resolved =
+    [text, ...attachments].filter(Boolean).join(" ") ||
+    t("conversation.timeline.emptyMessage", undefined, locale);
+  userAnchorTextCache.set(item, {
+    content: item.content,
+    locale,
+    text: resolved,
+  });
+  return resolved;
 }
 
 /** Locates each prompt using the current virtual row layout. */
@@ -50,33 +120,25 @@ export function extractTurnAnchors(
   rows: readonly ConversationRow[],
   locale?: Locale,
 ): TurnAnchor[] {
+  const resolvedLocale = locale ?? getLocale();
   const turns: TurnAnchor[] = [];
   for (const [rowIndex, row] of rows.entries()) {
     if (row.kind !== "item") continue;
     const item = row.items[0];
     if (item?.kind === "user") {
-      const text = userMessageText(item.content).trim();
-      const attachments = item.content.flatMap((block) =>
-        "fileRef" in block
-          ? [block.fileRef.path]
-          : "image" in block
-            ? [t("conversation.timeline.image", undefined, locale)]
-            : [],
-      );
       turns.push({
         turnNumber: turns.length + 1,
         rowIndex,
         itemId: item.id,
         ts: item.ts,
-        userText:
-          [text, ...attachments].filter(Boolean).join(" ") ||
-          t("conversation.timeline.emptyMessage", undefined, locale),
+        userText: cachedUserAnchorText(item, resolvedLocale),
         agentPreview: "",
       });
     } else if (item?.kind === "agent") {
       const turn = turns.at(-1);
-      if (turn && !turn.agentPreview)
-        turn.agentPreview = plainPreview(item.text);
+      if (turn && !turn.agentPreview) {
+        turn.agentPreview = cachedAgentPreview(item);
+      }
     }
   }
   return turns;
