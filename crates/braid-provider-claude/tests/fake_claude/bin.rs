@@ -903,6 +903,37 @@ fn handle_user_turn<R: BufRead>(
         return;
     }
 
+    if text.contains("emit-rate-limit") {
+        emit(
+            stdout,
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed",
+                    "rateLimitType": "five_hour",
+                    "utilization": 0.42,
+                    "resetsAt": 1_796_400_000
+                },
+                "session_id": state.session_id
+            }),
+        );
+        emit(
+            stdout,
+            &json!({
+                "type": "rate_limit_event",
+                "rate_limit_info": {
+                    "status": "allowed_warning",
+                    "rateLimitType": "seven_day",
+                    "used_percent": 68.5,
+                    "resets_at": 1_796_900_000
+                },
+                "session_id": state.session_id
+            }),
+        );
+        emit_streamed_text_and_result(stdout, &msg_id, state, None, "已推送限额事件。");
+        return;
+    }
+
     if text.contains("echo-session") {
         let reply = format!(
             "sid={}|fork={}|model={}|mode={}|thinking={:?}",

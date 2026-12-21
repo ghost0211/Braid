@@ -89,6 +89,7 @@ async fn probe_covers_official_deepseek_not_logged_in_and_models_refresh() {
     assert!(info.capabilities.load_session);
     assert!(info.capabilities.plan);
     assert!(info.capabilities.slash_commands);
+    assert!(info.capabilities.usage);
 
     // Probe handshake must pass `--no-session-persistence`.
     let logged = std::fs::read_to_string(&argv_log).unwrap();
@@ -897,5 +898,74 @@ async fn live_model_and_mode_errors_preserve_state_and_honor_cli_resolved_model(
     assert!(saw_mode_warning);
     assert_eq!(resolved.as_deref(), Some("claude-opus-4-5"));
     assert!(saw_default_budget);
+    session.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn rate_limit_events_emit_usage_updated_and_populate_cached_usage_without_polling() {
+    let tmp = tempfile::tempdir().unwrap();
+    let provider = ClaudeProvider::with_config(
+        ClaudeConfig::new()
+            .with_executable(fake_claude_bin())
+            .with_env(vec![("FAKE_CLAUDE_AUTH_MODE".into(), "official".into())]),
+    );
+
+    // Before observing any live stream `rate_limit_event`, `usage()` returns `None` without polling.
+    assert!(provider.usage().await.unwrap().is_none());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = provider
+        .start(
+            make_spec(tmp.path().to_owned(), tmp.path().join("raw-usage.jsonl")),
+            EventSink::new("task-claude-usage".into(), tx),
+        )
+        .await
+        .unwrap();
+    while rx.try_recv().is_ok() {}
+
+    session
+        .prompt(
+            "turn-rate-limit".into(),
+            vec![ContentBlock::Text {
+                text: "emit-rate-limit".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    let events = recv_until_turn_completed(&mut rx).await;
+    let usage_events: Vec<_> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            TaskEvent::UsageUpdated { usage } => Some(usage),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        usage_events.len(),
+        2,
+        "expected two progressive UsageUpdated events"
+    );
+    assert_eq!(usage_events[0].items.len(), 1);
+    assert_eq!(usage_events[0].items[0].label, "5h 限额");
+    assert_eq!(usage_events[0].items[0].used_percent, Some(42.0));
+    assert_eq!(usage_events[0].items[0].resets_at, Some(1_796_400_000_000));
+
+    let latest = usage_events.last().unwrap();
+    assert_eq!(latest.items.len(), 2);
+    assert_eq!(latest.items[0].label, "5h 限额");
+    assert_eq!(latest.items[0].used_percent, Some(42.0));
+    assert_eq!(latest.items[1].label, "7d 限额");
+    assert_eq!(latest.items[1].used_percent, Some(68.5));
+    assert_eq!(latest.items[1].resets_at, Some(1_796_900_000_000));
+
+    // `Provider::usage()` serves the cached in-memory snapshot.
+    let snapshot = provider
+        .usage()
+        .await
+        .unwrap()
+        .expect("cached usage snapshot");
+    assert_eq!(snapshot.items, latest.items);
+
     session.shutdown().await.unwrap();
 }
