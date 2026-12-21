@@ -1,6 +1,8 @@
 import type {
   AdoptComparisonInput,
   AdoptComparisonResult,
+  AgentQualityQuery,
+  AgentQualityReport,
   AttachmentImageData,
   Comparison,
   ComparisonId,
@@ -350,4 +352,5 @@ export interface BraidApi {
   taskCliResumeInfo(taskId: TaskId): Promise<TaskCliResumeInfo>;
   taskDetachForCli(taskId: TaskId): Promise<TaskCliResumeInfo>;
   taskOpenInExternalTerminal(taskId: TaskId): Promise<void>;
+  agentQualityReport(query: AgentQualityQuery): Promise<AgentQualityReport>;
 }

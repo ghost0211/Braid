@@ -267,6 +267,7 @@ export const tauriApi: BraidApi = {
   taskDetachForCli: (taskId) => invoke("task_detach_for_cli", { taskId }),
   taskOpenInExternalTerminal: (taskId) =>
     invoke("task_open_in_external_terminal", { taskId }),
+  agentQualityReport: (query) => invoke("agent_quality_report", { query }),
 };
 
 interface TauriDebugWindow extends Window {

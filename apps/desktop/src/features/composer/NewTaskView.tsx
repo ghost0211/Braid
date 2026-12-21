@@ -36,6 +36,7 @@ import {
 } from "../settings/provider-meta";
 import "../compare/compare.css";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
+import { AgentRecommendationBanner } from "./AgentRecommendationBanner";
 import { BranchPicker } from "./BranchPicker";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -649,6 +650,13 @@ export function NewTaskView() {
             <span>{t("nav.compareFull")}</span>
           </button>
         </div>
+        <AgentRecommendationBanner
+          workspaceId={workspace?.id ?? null}
+          availableProviders={ready}
+          currentProviderId={provider?.id}
+          disabled={pending}
+          onSelectProvider={handleSelectProvider}
+        />
         {(pending || error || !provider || modelListFailed) && (
           <div className="prompt-feedback" role="status">
             {pending

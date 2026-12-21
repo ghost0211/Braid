@@ -24,6 +24,7 @@ import {
   useUsageAnalyticsStore,
 } from "../../stores/usage-analytics";
 import { computeCacheHitRate, formatTokens } from "./ContextWindowRing";
+import { QualityTelemetrySection } from "./QualityTelemetrySection";
 import { QuotaCycleDialog } from "./QuotaCycleDialog";
 import {
   ArchiveCycleDialog,
@@ -1236,6 +1237,8 @@ export function UsageDashboardView() {
               </footer>
             </>
           )}
+
+          <QualityTelemetrySection />
         </div>
       )}
 
