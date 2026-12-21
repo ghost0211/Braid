@@ -82,6 +82,7 @@ const IMAGE_EXTENSIONS = new Set([
 
 const TOOL_INPUT_PATH_KEYS = [
   "path",
+  "Path",
   "filePath",
   "file_path",
   "targetFile",
@@ -302,25 +303,29 @@ export function extractPathsFromMarkdown(text: string): string[] {
   );
   const candidates: string[] = [];
 
-  for (const match of masked.matchAll(MARKDOWN_LINK_RE)) {
-    const angleDest = match[1];
-    const bareDest = match[2];
-    if (angleDest) {
-      candidates.push(angleDest.trim());
-    } else if (bareDest) {
-      const cleaned = bareDest.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "").trim();
-      if (cleaned) candidates.push(cleaned);
-    }
-  }
+  const withoutLinks = masked.replace(
+    MARKDOWN_LINK_RE,
+    (match, angleDest?: string, bareDest?: string) => {
+      if (angleDest) {
+        candidates.push(angleDest.trim());
+      } else if (bareDest) {
+        const cleaned = bareDest
+          .replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "")
+          .trim();
+        if (cleaned) candidates.push(cleaned);
+      }
+      return " ".repeat(match.length);
+    },
+  );
 
-  for (const match of masked.matchAll(INLINE_CODE_RE)) {
+  for (const match of withoutLinks.matchAll(INLINE_CODE_RE)) {
     const value = match[1]?.trim();
     if (value && classifyArtifactPath(value)) {
       candidates.push(value);
     }
   }
 
-  for (const match of masked.matchAll(BARE_PATH_RE)) {
+  for (const match of withoutLinks.matchAll(BARE_PATH_RE)) {
     const value = match[1]?.trim();
     if (value) candidates.push(value);
   }

@@ -110,6 +110,7 @@ import {
   clearFindDomHighlights,
   useFindTextHighlight,
 } from "./find";
+import { PlanArtifactBanner } from "./PlanArtifactBanner";
 import { QuestionCard } from "./QuestionCard";
 import {
   buildConversationRows,
@@ -3161,6 +3162,9 @@ export function ConversationView({
       data-compact={compact || undefined}
       data-disconnected={task.status === "disconnected"}
     >
+      {!compact && !isScratch && (
+        <PlanArtifactBanner task={task} items={items} />
+      )}
       <div className="conversation-scroll-wrap">
         <div
           ref={scrollRef}
