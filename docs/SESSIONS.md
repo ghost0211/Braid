@@ -40,6 +40,7 @@
 | v0.5.0-W1 | 4（零冲突并行） | WP-98、WP-99、WP-100、WP-101 | 已全部零冲突合入 `main` 并通过全量 `pnpm check`（55 文件 426 前端用例 + 538 Rust 用例） |
 | v0.5.0-W2 | 3（并行） | WP-102、WP-103、WP-104 | 已全部合入 `main` 并通过全量 `pnpm check`（58 文件 450 前端用例 + 575 Rust 用例；契约 `v1.30` / `v1.31`） |
 | v0.6.0-W1 | 4（并行） | WP-105、WP-106、WP-107、WP-108 | 已全部合入本地 `main` 并通过全量 `pnpm check`（61 文件 511 前端用例 + Rust 全 workspace 与 CI 空环境回归；契约 `v1.34` / `v1.35`） |
+| v0.6.0-W2 | 4（并行） | WP-109、WP-110、WP-111、WP-112 | 进行中（Ubuntu 独立 worktree：`Braid-wp109` ~ `Braid-wp112`，四路业务源码零交集；契约预留 `v1.36` / `v1.37`） |
 
 建议同时运行的开发会话不超过 5 个，否则合并与审阅跟不上。agy 与 Codex 桌面版可以混用来分摊配额，任务卡对工具没有要求。
 
@@ -142,6 +143,10 @@ git worktree add ..\Braid-wp15 -b wp/15-shell main
 | WP-106 | `/home/chentao/projects/Braid-wp106` | `wp/106-effective-config` |
 | WP-107 | `/home/chentao/projects/Braid-wp107` | `wp/107-queue` |
 | WP-108 | `/home/chentao/projects/Braid-wp108` | `wp/108-acp-extras` |
+| WP-109 | `/home/chentao/projects/Braid-wp109` | `wp/109-claude-parity` |
+| WP-110 | `/home/chentao/projects/Braid-wp110` | `wp/110-codex-fork-review` |
+| WP-111 | `/home/chentao/projects/Braid-wp111` | `wp/111-agy-plan-review` |
+| WP-112 | `/home/chentao/projects/Braid-wp112` | `wp/112-pi-opencode-picker` |
 
 每个 worktree 有独立的 `node_modules` 和 Rust `target`，首次构建较慢，也较占磁盘。
 
@@ -2475,4 +2480,95 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 - 严禁修改 docs/STATUS.md、Composer/队列及与本包无关的 Provider。
 - 不要推送远端、不要合并 main、不要打 tag。
 - 运行完整 pnpm check 全绿，编写 docs/handoff/WP-108.md（记录真机版本验证限制），在本分支提交后向我汇报分支名、验收摘要与遗留问题。
+```
+
+---
+
+## v0.6.0-W2 Agent 专项原生能力增强四路并行（WP-109 / WP-110 / WP-111 / WP-112）
+
+> 已基于最新 `main`（含 `v1.35` 与 WP-105~108）创建四个专用 Ubuntu git worktree，四包在全部业务源码文件 100% 零交集（WP-111 与 WP-112 零契约变更，WP-109 预留 `v1.36` 仅改 `ipc.rs` SSH 字段，WP-110 预留 `v1.37` 新增独立 `review.rs` 协议模块），可同时并行开发。
+
+### WP-109 Claude Code 历史导入、限额解析与 SSH 远程支持（工作区 `/home/chentao/projects/Braid-wp109`）
+
+```text
+你负责 Braid 项目的工作包 WP-109（Claude Code 能力补齐：1. 契约兼容追加 v1.36 贯通 SSH 远程 ssh:<host>:claude 注册、探测与设置页卡片；2. 解析 stream-json 的 rate_limit_event 实时推送 UsageUpdated 并缓存 usage() 快照；3. 只读扫描本机 ~/.claude/projects/*/*.jsonl 实现外部历史会话导入、增量同步与 --resume 续聊）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp109），分支 wp/109-claude-parity，已基于最新 main（v1.35）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-109-claude-parity.md。
+2. 查看关键源码：
+   - Rust：crates/braid-provider-claude/src/{lib.rs, launch.rs, probe.rs, mapper.rs}、crates/braid-protocol/src/ipc.rs、crates/braid-store/src/ssh_hosts.rs、crates/braid-core/src/ssh.rs、apps/desktop/src-tauri/src/state.rs（参照现有 Pi/OpenCode SSH 接入模式）
+   - 前端：apps/desktop/src/features/settings/{SshHostsSection.tsx, ProvidersSection.tsx, provider-meta.ts}、apps/desktop/src/features/import-sessions/ImportSessionsContent.tsx、apps/desktop/src/features/conversation/ConversationHeader.tsx、apps/desktop/src/lib/ipc/{mock.ts, mock/seed.ts}
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界；严禁修改 docs/STATUS.md、Cargo.toml、Cargo.lock、package.json、pnpm-lock.yaml、braid-protocol/src/events.rs、braid-acp/**、braid-core/src/{session.rs, core.rs} 及其他 Provider crate。
+- 安全红线：严禁读取任何 ~/.claude/.credentials* 等凭据/token 文件；限额快照仅来自流式会话被动下发的 rate_limit_event，严禁增加后台轮询；SSH 诊断摘要继续脱敏。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.36。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全离线单测与前端测试（覆盖中文/空格路径与畸形 JSONL 容错），运行完整 pnpm check 全绿，编写 docs/handoff/WP-109.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-110 Codex 原生 `thread/fork` 分叉与独立代码审阅工作流（工作区 `/home/chentao/projects/Braid-wp110`）
+
+```text
+你负责 Braid 项目的工作包 WP-110（1. 为 braid-provider-codex 实现原生 thread/fork 分叉与旧版 CLI -32601 平滑降级；2. 契约兼容追加 v1.37 新增独立协议模块 review.rs 与 task_start_independent_review 命令，在 ChangesPanel 支持一键请 Codex 独立审阅任意 Agent 的当前代码改动，并支持在审阅结果中勾选/编辑意见一键回传原任务修复）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp110），分支 wp/110-codex-fork-review，已基于最新 main（v1.35）。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/02-architecture.md（第 10 节契约流程）、docs/03-ui-design.md、docs/tasks/WP-110-codex-fork-review.md。
+2. 查看关键源码：
+   - Rust：crates/braid-provider-codex/src/{lib.rs, pool.rs, types.rs}、crates/braid-provider-codex/tests/{fake_codex/bin.rs, pool_and_protocol.rs}、crates/braid-core/src/{handoff.rs, core.rs, lib.rs}、crates/braid-protocol/src/{lib.rs, bin/export-types.rs}、apps/desktop/src-tauri/src/commands/mod.rs
+   - 前端：apps/desktop/src/lib/ipc/{types.ts, tauri.ts, mock.ts}、apps/desktop/src/features/changes/ChangesPanel.tsx
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：契约结构体放独立新建的 crates/braid-protocol/src/review.rs，不修改 ipc.rs 和 events.rs；Rust 编排逻辑放独立新建的 crates/braid-core/src/review.rs 与 commands/review.rs；不修改 state.rs、InfoPanel.tsx、docs/STATUS.md、依赖文件及其他 Provider crate。
+- 独立审阅必须校验同主机约束并复用源任务工作目录（不中断、不污染源任务事件）；回传原任务修复时若源任务正在运行必须安全写入草稿并提示，绝不强打断运行中任务。
+- 协议变更走 pnpm gen:types 并在 docs/contracts/CHANGELOG.md 末尾记录 v1.37；新增 CSS 严格使用 styles/tokens.css 变量。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Codex 假进程测试、braid-core 编排测试与 independent-review.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-110.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-111 Antigravity 实施计划与产物审阅增强（工作区 `/home/chentao/projects/Braid-wp111`）
+
+```text
+你负责 Braid 项目的工作包 WP-111（纯前端：增强 ArtifactsPanel 识别并置顶 implementation_plan.md / task.md / walkthrough.md 三类产物，解析 task.md 复选框进度，维护计划多版本快照与行级 Diff 对比，支持对计划段落添加批注并一键「批准实施」或「按批注修改计划」，聚合 Walkthrough 关联截图与产物轮次定位，并在会话顶部提供紧凑的 PlanArtifactBanner 快捷入口）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp111），分支 wp/111-agy-plan-review，已基于最新 main（v1.35），零契约变更、零 Rust 改动、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-111-agy-plan-review.md。
+2. 查看关键源码：
+   - apps/desktop/src/features/artifacts/{artifacts.ts, ArtifactsPanel.tsx, artifacts.css, artifacts.test.tsx}
+   - apps/desktop/src/features/conversation/ConversationView.tsx（仅用于了解挂载轻量 banner 与滚动定位到 seq 的方式，严禁改动滚动跟随状态机与 Ctrl+F）
+   - apps/desktop/src/styles/tokens.css
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：只修改/新增 apps/desktop/src/features/artifacts/**、apps/desktop/src/features/conversation/{PlanArtifactBanner.tsx, plan-artifact.css, ConversationView.tsx（最小化挂载）}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 artifacts.plan.* 分区）与 docs/handoff/WP-111.md。
+- 严禁修改任何 Rust/协议/IPC/store/依赖文件、ConversationHeader.tsx、docs/STATUS.md 及其他 feature 目录。
+- 安全与体验要求：批准实施/按批注修改在会话空闲时发送、运行中安全写入输入框草稿不强打断；发送失败保留批注；所有颜色/字号/圆角严格使用 styles/tokens.css 变量，双语与无障碍门禁（i18n.test.ts、tokens.test.ts、a11y.test.tsx）全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 plan-artifacts.test.ts 与 artifacts.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-111.md，向我汇报分支名、验收摘要与遗留问题。
+```
+
+### WP-112 Pi Agent & OpenCode 原生能力增强 + 模型选择器升级（工作区 `/home/chentao/projects/Braid-wp112`）
+
+```text
+你负责 Braid 项目的工作包 WP-112（1. Pi Agent 增强自动重试次数/倒计时、压缩提示、扩展命令来源与参数 hint 及扩展确认审批区分；2. OpenCode 完整透传项目自定义 Agent/Mode、切换模型后动态同步可用思考档位与压缩提示；3. 升级 ModelEffortPicker 增加按 Provider 持久化的模型收藏/最近 5 个/按模型记忆思考强度、模型搜索、按供应商分组与一键切回上一模型）。
+当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp112），分支 wp/112-pi-opencode-picker，已基于最新 main（v1.35），零契约变更、零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
+
+开工前：
+1. 阅读 AGENTS.md、docs/03-ui-design.md、docs/tasks/WP-112-pi-opencode-picker.md。
+2. 查看关键源码：
+   - Rust：crates/braid-provider-pi/src/{mapper.rs, models.rs, lib.rs}、crates/braid-provider-opencode/src/{lib.rs, models.rs}
+   - 前端：apps/desktop/src/features/composer/ModelEffortPicker.tsx、apps/desktop/src/features/composer/composer.css、apps/desktop/src/styles/tokens.css
+3. 读完任务卡和相关源码后直接连续推进实现，无需停下来等确认。
+
+规则与红线：
+- 严格守住任务卡第 2 节文件边界：只修改 crates/braid-provider-pi/**、crates/braid-provider-opencode/**、新增 apps/desktop/src/stores/model-prefs{.ts,.test.ts}、修改/新增 apps/desktop/src/features/composer/{ModelEffortPicker.tsx, model-picker.css, ModelEffortPicker.test.tsx}、apps/desktop/src/i18n/{zh-CN.ts, en.ts}（仅 composer.modelPicker.* 分区）与 docs/handoff/WP-112.md。
+- 严禁修改 Composer.tsx、PromptEditor.tsx、NewTaskView.tsx、braid-protocol、braid-core、braid-acp、其他 Provider crate、docs/STATUS.md 及依赖文件。
+- ModelEffortPicker 必须保持原有 props 与滑条行为 100% 向后兼容，保证既有 composer.test.tsx 全部零回归；model-picker.css 严格使用 styles/tokens.css 变量，双语与无障碍门禁全绿。
+- 不要推送远端、不要合并 main、不要打 tag；按阶段在本分支提交。
+- 完成后补全 Pi/OpenCode 离线测试、model-prefs.test.ts 与 ModelEffortPicker.test.tsx，运行完整 pnpm check 全绿，编写 docs/handoff/WP-112.md，向我汇报分支名、验收摘要与遗留问题。
 ```
