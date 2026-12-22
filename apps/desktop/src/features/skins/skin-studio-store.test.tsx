@@ -662,4 +662,159 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     await screen.findByTestId("skin-discover-panel");
     assertAllIconButtonsAccessible(container);
   });
+
+  test("Theme Studio effects/motion block live-previews attributes, enforces GIF header checks, and Cancel restores Catppuccin losslessly", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("catppuccin");
+    });
+    expect(document.documentElement.dataset.skin).toBe("catppuccin");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "新建皮肤" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "动效与样式" }));
+
+    const pickOption = async (label: string, optionName: string) => {
+      const trigger = within(dialog).getByRole("combobox", { name: label });
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("option", { name: optionName }));
+    };
+
+    await pickOption("会话运行指示动效", "星芒闪烁（sparkle）");
+    await pickOption("左侧 Dock 栏风格", "微光描边高亮（glow）");
+    await pickOption("项目文件夹样式", "圆角胶囊头（badge）");
+    await pickOption("动态背景预设", "花瓣飘落（petals）");
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.skinRunningEffect).toBe(
+        "sparkle",
+      );
+      expect(document.documentElement.dataset.skinDockStyle).toBe("glow");
+      expect(document.documentElement.dataset.skinFolderStyle).toBe("badge");
+      expect(document.documentElement.dataset.skinBgMotion).toBe("petals");
+    });
+
+    fireEvent.change(within(dialog).getByLabelText("动态背景强度"), {
+      target: { value: "0.8" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("动态背景速度"), {
+      target: { value: "1.5" },
+    });
+    await waitFor(() => {
+      expect(useSkinsStore.getState().backgroundMotion).toEqual({
+        kind: "petals",
+        intensity: 0.8,
+        speed: 1.5,
+      });
+    });
+
+    fireEvent.click(within(dialog).getByRole("tab", { name: "图标插槽" }));
+    const uploadInput = within(dialog).getByTestId(
+      "icon-upload-input-statusRunning",
+    ) as HTMLInputElement;
+    expect(uploadInput.accept).toContain(".gif");
+
+    fireEvent.change(uploadInput, {
+      target: {
+        files: [new File(["NOTGIF"], "forged.gif", { type: "image/gif" })],
+      },
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert").textContent).toContain(
+        "GIF87a/GIF89a",
+      );
+    });
+
+    const validGif = Uint8Array.from(
+      "GIF89a\x01\x00\x01\x00\x00\x00\x00;",
+      (c) => c.charCodeAt(0),
+    );
+    fireEvent.change(uploadInput, {
+      target: {
+        files: [new File([validGif], "pulse.gif", { type: "image/gif" })],
+      },
+    });
+    await waitFor(() => {
+      expect(
+        within(dialog).getByText("assets/icons/statusRunning.gif"),
+      ).toBeTruthy();
+      expect(useSkinsStore.getState().iconAssets.statusRunning?.kind).toBe(
+        "image",
+      );
+    });
+
+    const createdUrls = createObjectURLSpy.mock.results.map(
+      (result) => result.value as string,
+    );
+    expect(createdUrls.length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.documentElement.dataset.skin).toBe("catppuccin");
+      expect(
+        document.documentElement.dataset.skinRunningEffect,
+      ).toBeUndefined();
+      expect(document.documentElement.dataset.skinDockStyle).toBeUndefined();
+      expect(document.documentElement.dataset.skinFolderStyle).toBeUndefined();
+      expect(document.documentElement.dataset.skinBgMotion).toBeUndefined();
+      expect(useSkinsStore.getState().backgroundMotion).toBeNull();
+      expect(useSkinsStore.getState().iconAssets.statusRunning).toBeUndefined();
+      expect(getActiveSkinBlobCount()).toBe(0);
+      expect(
+        document.getElementById(ACTIVE_SKIN_STYLE_ID)?.textContent,
+      ).toContain("--bg-app: #11111b;");
+    });
+    for (const url of createdUrls) {
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith(url);
+    }
+  });
+
+  test("Community Skin Store opens a large preview modal with effect summary and one-click install while staying zero-polling", async () => {
+    const fetchSpy = vi.spyOn(api, "skinRegistryFetch");
+    const installSpy = vi.spyOn(api, "skinRegistryInstall");
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("tab", { name: "发现皮肤" }));
+    const discoverPanel = await screen.findByTestId("skin-discover-panel");
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(
+      within(discoverPanel).getByRole("button", {
+        name: "查看皮肤「Midnight Sakura」大图预览",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Midnight Sakura")).toBeTruthy();
+    expect(within(dialog).getByText("花瓣飘落（petals）")).toBeTruthy();
+    expect(within(dialog).getByText("动态背景动效")).toBeTruthy();
+    expect(
+      dialog.querySelector(".skin-store-preview-large-swatches"),
+    ).not.toBeNull();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "安装" }));
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith("official", "midnight-sakura");
+      expect(within(dialog).getByRole("button", { name: "应用" })).toBeTruthy();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
 });
