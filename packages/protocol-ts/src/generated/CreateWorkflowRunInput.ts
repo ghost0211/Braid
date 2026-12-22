@@ -14,4 +14,8 @@ templateId?: string | null,
 /**
  * Optional custom template display name snapshotted on the workflow run (v1.47).
  */
-templateName?: string | null, title?: string | null, workspaceId: string, goal: string, stages: Array<WorkflowStageSpec>, approvalPolicy?: ApprovalPolicy | null, };
+templateName?: string | null, title?: string | null, workspaceId: string, goal: string, stages: Array<WorkflowStageSpec>, approvalPolicy?: ApprovalPolicy | null, 
+/**
+ * Optional existing idle task ID bound directly as the completed first entry stage (v1.50).
+ */
+sourceTaskId?: string | null, };

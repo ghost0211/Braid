@@ -5,4 +5,12 @@ import type { WorkflowStageStatus } from "./WorkflowStageStatus.js";
 /**
  * Runtime state of a workflow stage synchronized with its underlying Braid task.
  */
-export type WorkflowStageState = { spec: WorkflowStageSpec, status: WorkflowStageStatus, taskId?: string | null, startedAt?: number | null, completedAt?: number | null, summaryExcerpt?: string | null, error?: string | null, runCount: number, };
+export type WorkflowStageState = { spec: WorkflowStageSpec, status: WorkflowStageStatus, taskId?: string | null, startedAt?: number | null, completedAt?: number | null, summaryExcerpt?: string | null, error?: string | null, runCount: number, 
+/**
+ * Pass/fail status of the last explicit `braid.json` `scripts.check` run on this stage (v1.50).
+ */
+checkPassed?: boolean | null, 
+/**
+ * Truncated redacted summary/output of the last explicit stage verification run (v1.50).
+ */
+checkSummary?: string | null, };
