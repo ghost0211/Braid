@@ -354,6 +354,13 @@ fn ensure_official_source_present(raw: Vec<SkinRegistrySource>) -> Vec<SkinRegis
     for item in raw {
         if item.id == OFFICIAL_REGISTRY_ID {
             official.enabled = item.enabled;
+        } else if item.url.trim().trim_end_matches('/')
+            == OFFICIAL_REGISTRY_URL.trim_end_matches('/')
+        {
+            // Drop legacy custom entries that now duplicate the built-in official URL
+            // (e.g. users who manually added `ghost0211/Braid/main/marketplace/registry.json`
+            // before upgrading from v0.6.2).
+            continue;
         } else {
             customs.push(SkinRegistrySource {
                 builtin: false,
@@ -2067,5 +2074,38 @@ mod tests {
             }
         }
         server.abort();
+    }
+
+    #[test]
+    fn ensure_official_source_deduplicates_custom_matching_official_url() {
+        let legacy = vec![
+            SkinRegistrySource {
+                id: OFFICIAL_REGISTRY_ID.to_owned(),
+                name: OFFICIAL_REGISTRY_NAME.to_owned(),
+                url: "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json"
+                    .to_owned(),
+                enabled: true,
+                builtin: true,
+            },
+            SkinRegistrySource {
+                id: "custom-1".to_owned(),
+                name: "皮肤源1".to_owned(),
+                url: OFFICIAL_REGISTRY_URL.to_owned(),
+                enabled: true,
+                builtin: false,
+            },
+            SkinRegistrySource {
+                id: "team".to_owned(),
+                name: "Team".to_owned(),
+                url: "https://example.com/team/registry.json".to_owned(),
+                enabled: true,
+                builtin: false,
+            },
+        ];
+        let normalized = ensure_official_source_present(legacy);
+        assert_eq!(normalized.len(), 2);
+        assert_eq!(normalized[0].id, OFFICIAL_REGISTRY_ID);
+        assert_eq!(normalized[0].url, OFFICIAL_REGISTRY_URL);
+        assert_eq!(normalized[1].id, "team");
     }
 }
