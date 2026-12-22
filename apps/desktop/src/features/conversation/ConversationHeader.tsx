@@ -655,9 +655,7 @@ export function ConversationHeader({ taskId }: { taskId?: string } = {}) {
             </span>
           </button>
         )}
-        {task.provider === "minimax" && (
-          <SideQuestion key={task.id} task={task} />
-        )}
+        {!task.archived && <SideQuestion key={task.id} task={task} />}
         <DropdownMenu.Root
           onOpenChange={(open) => {
             if (open) loadResumeInfo();

@@ -3286,18 +3286,37 @@ export const en: Record<MessageKey, string> = {
   "settings.voice.saveFailed": "Failed to save voice settings: {error}",
   "settings.voice.probeFailed": "Failed to check voice readiness: {error}",
 
-  // Side question (MiniMax /btw)
+  // Side question (universal /btw)
   "sideQuestion.title": "Side question",
   "sideQuestion.hint":
-    "Ask about the last completed reply without interrupting the task or adding to its history. This may use additional quota.",
+    "Ask independently outside the main task without interrupting active turns or polluting history. Non-native providers run in an isolated read-only ephemeral session.",
+  "sideQuestion.starting":
+    "Session is still starting. Wait a moment before asking a side question.",
   "sideQuestion.offline":
-    "Send a message in the main session and wait for the first reply.",
+    "This session is hibernated or offline and will answer via an isolated read-only ephemeral session.",
   "sideQuestion.question": "Question",
+  "sideQuestion.placeholder":
+    "Ask a side question (Ctrl+Enter to send), or type /btw <question> in the composer",
   "sideQuestion.send": "Ask separately",
   "sideQuestion.pending": "Waiting…",
-  "sideQuestion.unsupported":
-    "This version of MiniMax Code does not support side questions. Update the CLI.",
+  "sideQuestion.pendingLabel": "Answering side question…",
+  "sideQuestion.unsupported": "This agent does not support side questions.",
   "sideQuestion.noReply": "Wait for the first reply to finish before asking.",
+  "sideQuestion.mode.native": "Native",
+  "sideQuestion.mode.isolated": "Isolated read-only (may use extra quota)",
+  "sideQuestion.providerLabel": "Answer agent",
+  "sideQuestion.providerFollow": "Follow current session ({provider})",
+  "sideQuestion.modelLabel": "Answer model",
+  "sideQuestion.modelDefault": "Default model",
+  "sideQuestion.historyCount": "{count}/10",
+  "sideQuestion.copyAnswer": "Copy answer",
+  "sideQuestion.copied": "Answer copied",
+  "sideQuestion.copyFailed": "Failed to copy",
+  "sideQuestion.clearHistory": "Clear history",
+  "sideQuestion.providerUnavailable":
+    "Selected agent is currently unavailable. Check its status or choose another agent.",
+  "sideQuestion.durationMs": "{ms}ms",
+  "sideQuestion.durationSec": "{sec}s",
 
   // Unified Action Inbox & Attention Center (WP-115)
   "approvals.inbox.urgentCount": "{count} urgent",

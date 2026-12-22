@@ -54,6 +54,8 @@ import type {
   ScheduledTaskRun,
   SearchHit,
   Settings,
+  SideQuestionInput,
+  SideQuestionResult,
   SkinAssetData,
   SkinDetail,
   SkinRegistryCatalog,
@@ -198,6 +200,8 @@ export interface BraidApi {
   taskFork(taskId: TaskId, upToSeq?: number): Promise<Task>;
   /** Asks an isolated question without starting a main turn. */
   taskSideQuestion(taskId: TaskId, question: string): Promise<string>;
+  /** Asks a universal side question via native channel or read-only isolated session (v1.49). */
+  taskSideQuestionV2(input: SideQuestionInput): Promise<SideQuestionResult>;
   taskHandoffPreview(taskId: TaskId): Promise<HandoffPreview>;
   taskHandoff(input: HandoffTaskInput): Promise<Task>;
   taskEvents(

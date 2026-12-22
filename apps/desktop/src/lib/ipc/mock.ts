@@ -55,6 +55,8 @@ import type {
   ScheduledTask,
   ScheduledTaskRun,
   Settings,
+  SideQuestionInput,
+  SideQuestionResult,
   SkinAssetData,
   SkinDetail,
   SkinManifest,
@@ -4060,6 +4062,83 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       )
         throw makeError("conflict", "No live session or invalid question");
       return `MiniMax Code · /btw · ${question.trim()}`;
+    },
+
+    taskSideQuestionV2: async (
+      input: SideQuestionInput,
+    ): Promise<SideQuestionResult> => {
+      const trimmed = input.question.trim();
+      if (!trimmed || [...trimmed].length > 4096) {
+        throw makeError("conflict", "Expected a question of 1–4096 characters");
+      }
+      const task = requireTask(input.taskId);
+      if (task.archived) {
+        throw makeError(
+          "conflict",
+          "Archived task does not support side questions",
+        );
+      }
+      if (task.status === "starting") {
+        throw makeError("conflict", "Session is still starting");
+      }
+
+      const requestedProvider = input.provider?.trim() || null;
+      const requestedModel = input.model?.trim() || null;
+      const targetProvider = requestedProvider ?? task.provider;
+      const targetModel =
+        requestedModel ??
+        (targetProvider === task.provider ? task.model : null);
+
+      const isScratch = isScratchWorkspaceId(task.workspaceId);
+      if (!isScratch) {
+        const ws = requireWorkspace(task.workspaceId);
+        const wsHost =
+          ws.sshHostId ?? parseRemoteProviderId(task.provider)?.hostId ?? null;
+        const targetHost =
+          parseRemoteProviderId(targetProvider)?.hostId ?? null;
+        if (
+          targetHost !== wsHost ||
+          (targetProvider.startsWith("ssh:") && targetHost === null)
+        ) {
+          throw makeError("conflict", "请选择与工作区位于同一主机的 Agent。");
+        }
+      } else if (
+        targetProvider.startsWith("ssh:") &&
+        parseRemoteProviderId(targetProvider) === null
+      ) {
+        throw makeError("conflict", "请选择有效的本地或 SSH 远程 Agent。");
+      }
+
+      const switchingProvider = Boolean(
+        requestedProvider && requestedProvider !== task.provider,
+      );
+      const switchingModel = Boolean(
+        requestedModel && requestedModel !== task.model,
+      );
+      const canUseNative =
+        !switchingProvider &&
+        !switchingModel &&
+        task.provider === "minimax" &&
+        Boolean(task.providerSessionId) &&
+        ["idle", "running", "awaitingApproval"].includes(task.status);
+
+      if (canUseNative) {
+        return {
+          answer: `MiniMax Code · /btw · ${trimmed}`,
+          mode: "native",
+          provider: task.provider,
+          model: task.model,
+          durationMs: 180,
+        };
+      }
+
+      return {
+        answer: `**${targetProvider}** 只读旁路回答（基于任务「${task.title}」快照）：\n\n已收到问题：「${trimmed}」。当前主会话不会被中断或修改。`,
+        mode: "isolated",
+        provider: targetProvider,
+        model: targetModel,
+        durationMs: 420,
+      };
     },
 
     taskHandoffPreview: async (taskId) => {

@@ -1,4 +1,4 @@
-import type { Task } from "@braid/protocol-ts";
+import type { SideQuestionResult, Task } from "@braid/protocol-ts";
 import {
   act,
   cleanup,
@@ -11,6 +11,9 @@ import { Profiler } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { TooltipProvider } from "../../components/ui";
 import { api } from "../../lib/ipc";
+import { useDraftsStore } from "../../stores/drafts";
+import { useProvidersStore } from "../../stores/providers";
+import { useQueueStore } from "../../stores/queue";
 import { useTasksStore } from "../../stores/tasks";
 import {
   createTranscriptState,
@@ -22,8 +25,10 @@ import {
   SCRATCH_WORKSPACE_ID,
   useWorkspacesStore,
 } from "../../stores/workspaces";
+import { Composer } from "../composer/Composer";
 import { resetTerminalStore, useTerminalStore } from "../terminal/store";
 import { ConversationHeader } from "./ConversationHeader";
+import { parseBtwCommand, resetSideQuestionStore } from "./SideQuestion";
 
 const toastMock = vi.hoisted(() => vi.fn());
 vi.mock("../../components/ui", async (importOriginal) => {
@@ -66,8 +71,16 @@ afterEach(() => {
   vi.restoreAllMocks();
   toastMock.mockClear();
   resetTerminalStore();
+  resetSideQuestionStore();
+  useDraftsStore.setState({ drafts: {} });
+  useQueueStore.setState({ queues: {}, direct: {} });
+  useProvidersStore.setState(useProvidersStore.getInitialState());
   useTranscriptStore.setState({ tasks: {} });
-  useUiStore.setState({ rightPanelOpen: false, rightTab: "changes" });
+  useUiStore.setState({
+    rightPanelOpen: false,
+    rightTab: "changes",
+    selectedTaskId: null,
+  });
   useWorkspacesStore.setState(useWorkspacesStore.getInitialState());
 });
 
@@ -520,42 +533,80 @@ describe("ConversationHeader manual source sync", () => {
   });
 });
 
-describe("ConversationHeader MiniMax side question", () => {
-  test("hides the side question button for non-MiniMax providers", () => {
+describe("WP-131 universal /btw side question and Composer interception", () => {
+  test("exposes the side question trigger for all non-archived providers and hides it when archived", () => {
     silenceTranscriptLoads();
-    for (const provider of ["agy", "codex", "kimi"] as const) {
-      const task = makeTask({ id: `non-btw-${provider}`, provider });
+    for (const provider of [
+      "agy",
+      "codex",
+      "claude",
+      "minimax",
+      "opencode",
+      "pi",
+      "kimi",
+      "acp:custom-bot",
+    ] as const) {
+      const task = makeTask({ id: `btw-all-${provider}`, provider });
       useTasksStore.getState().upsert(task);
       const { unmount } = render(
         <TooltipProvider>
           <ConversationHeader taskId={task.id} />
         </TooltipProvider>,
       );
-      expect(screen.queryByRole("button", { name: "旁路提问" })).toBeNull();
+      expect(screen.getByRole("button", { name: "旁路提问" })).toBeTruthy();
       unmount();
     }
+
+    const archived = makeTask({
+      id: "btw-archived-task",
+      provider: "codex",
+      archived: true,
+    });
+    useTasksStore.getState().upsert(archived);
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={archived.id} />
+      </TooltipProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "旁路提问" })).toBeNull();
   });
 
-  test("MiniMax asks independently, preserves failed questions, handles no-reply/unsupported errors, and leaves primary turn untouched", async () => {
+  test("renders native & isolated mode badges, Markdown, multi-item history, copy, clear, and error preservation", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
     const task = makeTask({
       id: "btw-test-main",
       provider: "minimax",
+      model: "MiniMax-M1",
       status: "running",
     });
     useTasksStore.getState().upsert(task);
     silenceTranscriptLoads();
     const primary = vi.spyOn(api, "taskPrompt");
-    const ask = vi
-      .spyOn(api, "taskSideQuestion")
-      .mockRejectedValueOnce({
-        code: "not_implemented",
-        message: "unsupported",
-      })
+    const askV2 = vi
+      .spyOn(api, "taskSideQuestionV2")
       .mockRejectedValueOnce({
         code: "internal",
         message: "No settled reply yet",
       })
-      .mockResolvedValueOnce("独立答复");
+      .mockResolvedValueOnce({
+        answer: "原生回答：复用 `Pool` 连接。",
+        mode: "native",
+        provider: "minimax",
+        model: "MiniMax-M1",
+        durationMs: 145,
+      })
+      .mockResolvedValueOnce({
+        answer: "**隔离回答**：查看 `src/auth.ts`。",
+        mode: "isolated",
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        durationMs: 1250,
+      });
 
     render(
       <TooltipProvider>
@@ -567,40 +618,58 @@ describe("ConversationHeader MiniMax side question", () => {
     const question = await screen.findByRole("textbox", { name: "独立问题" });
     fireEvent.change(question, { target: { value: "  当前进度？  " } });
 
-    // Old CLI without mcode/session/btw -> explicit guidance, question text preserved.
-    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
-    expect((await screen.findByRole("alert")).textContent).toContain(
-      "不支持旁路提问",
-    );
-    expect((question as HTMLTextAreaElement).value).toBe("  当前进度？  ");
-
-    // No settled reply yet -> localized hint, question text preserved.
+    // Error preserves draft text and displays localized message.
     fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
       "首次回复完成",
     );
     expect((question as HTMLTextAreaElement).value).toBe("  当前进度？  ");
 
-    // Retry succeeds -> renders independent answer without touching primary prompt or transcript.
+    // 1st success: Native badge + Markdown inline code.
     fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
-    expect(await screen.findByRole("status")).toBeDefined();
-    expect(screen.getByText("独立答复")).toBeDefined();
-    expect(ask).toHaveBeenLastCalledWith(task.id, "当前进度？");
+    expect(await screen.findByText("原生旁路")).toBeTruthy();
+    expect(screen.getByText("Pool")).toBeTruthy();
+    expect(askV2).toHaveBeenLastCalledWith({
+      taskId: task.id,
+      question: "当前进度？",
+      provider: null,
+      model: null,
+    });
+    expect((question as HTMLTextAreaElement).value).toBe("");
+
+    // 2nd success: Isolated badge + bold Markdown + 2/10 history counter.
+    fireEvent.change(question, { target: { value: "auth 在哪定义的？" } });
+    fireEvent.click(screen.getByRole("button", { name: "单独提问" }));
+    expect(
+      await screen.findByText("隔离只读（可能产生少量额外用量）"),
+    ).toBeTruthy();
+    expect(screen.getByText("隔离回答")).toBeTruthy();
+    expect(screen.getByText("2/10")).toBeTruthy();
     expect(primary).not.toHaveBeenCalled();
     expect(useTranscriptStore.getState().tasks[task.id]?.items ?? []).toEqual(
       [],
     );
 
-    // Clear resets both answer and draft.
+    // One-click copy copies the Markdown answer text.
+    const copyButtons = screen.getAllByRole("button", { name: "复制回答" });
+    fireEvent.click(copyButtons[0]);
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        "**隔离回答**：查看 `src/auth.ts`。",
+      ),
+    );
+    expect(toastMock).toHaveBeenCalledWith("已复制回答");
+
+    // Clear resets both history and draft.
     fireEvent.click(screen.getByRole("button", { name: "清除" }));
-    expect(screen.queryByText("独立答复")).toBeNull();
-    expect((question as HTMLTextAreaElement).value).toBe("");
+    expect(screen.queryByText("原生旁路")).toBeNull();
+    expect(screen.queryByText("隔离回答")).toBeNull();
   });
 
   test("preserves an in-flight side question reply across switching tasks and returning", async () => {
-    const minimaxTask = makeTask({
-      id: "btw-switch-minimax",
-      provider: "minimax",
+    const claudeTask = makeTask({
+      id: "btw-switch-claude",
+      provider: "claude",
       status: "running",
     });
     const otherTask = makeTask({
@@ -608,19 +677,19 @@ describe("ConversationHeader MiniMax side question", () => {
       provider: "agy",
       status: "idle",
     });
-    useTasksStore.getState().upsert(minimaxTask);
+    useTasksStore.getState().upsert(claudeTask);
     useTasksStore.getState().upsert(otherTask);
     silenceTranscriptLoads();
 
-    let resolveReply: (value: string) => void = () => {};
-    const pendingPromise = new Promise<string>((resolve) => {
+    let resolveReply: (value: SideQuestionResult) => void = () => {};
+    const pendingPromise = new Promise<SideQuestionResult>((resolve) => {
       resolveReply = resolve;
     });
-    vi.spyOn(api, "taskSideQuestion").mockReturnValueOnce(pendingPromise);
+    vi.spyOn(api, "taskSideQuestionV2").mockReturnValueOnce(pendingPromise);
 
     const { rerender } = render(
       <TooltipProvider>
-        <ConversationHeader taskId={minimaxTask.id} />
+        <ConversationHeader taskId={claudeTask.id} />
       </TooltipProvider>,
     );
 
@@ -639,30 +708,42 @@ describe("ConversationHeader MiniMax side question", () => {
         <ConversationHeader taskId={otherTask.id} />
       </TooltipProvider>,
     );
-    expect(screen.queryByRole("button", { name: "旁路提问" })).toBeNull();
+    expect(screen.getByRole("button", { name: "旁路提问" })).toBeTruthy();
 
     // Resolve the reply while the user is viewing another task.
-    resolveReply("切回后仍在的独立回答");
+    resolveReply({
+      answer: "切回后仍在的独立回答",
+      mode: "isolated",
+      provider: "claude",
+      model: null,
+      durationMs: 300,
+    });
     await Promise.resolve();
 
-    // Switch back to the MiniMax task and reopen the popover: the reply must be preserved.
+    // Switch back to the Claude task: the reply is preserved in history.
     rerender(
       <TooltipProvider>
-        <ConversationHeader taskId={minimaxTask.id} />
+        <ConversationHeader taskId={claudeTask.id} />
       </TooltipProvider>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
     expect(await screen.findByText("切回后仍在的独立回答")).toBeDefined();
   });
 
-  test("disables asking when the MiniMax session is offline", async () => {
+  test("allows hibernated/disconnected sessions to ask via isolated mode", async () => {
     const offlineTask = makeTask({
       id: "btw-offline-task",
-      provider: "minimax",
+      provider: "codex",
       status: "disconnected",
     });
     useTasksStore.getState().upsert(offlineTask);
     silenceTranscriptLoads();
+    const askV2 = vi.spyOn(api, "taskSideQuestionV2").mockResolvedValueOnce({
+      answer: "休眠会话已通过隔离只读临时会话回答。",
+      mode: "isolated",
+      provider: "codex",
+      model: null,
+      durationMs: 510,
+    });
 
     render(
       <TooltipProvider>
@@ -672,15 +753,277 @@ describe("ConversationHeader MiniMax side question", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
     expect(
-      await screen.findByText("请先在主会话发送消息并等待首次回复完成。"),
+      await screen.findByText(
+        "当前会话已休眠或离线，将自动通过隔离只读临时会话回答。",
+      ),
     ).toBeDefined();
     fireEvent.change(screen.getByRole("textbox", { name: "独立问题" }), {
       target: { value: "离线能问吗" },
     });
+    const submitBtn = screen.getByRole("button", {
+      name: "单独提问",
+    }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(false);
+    fireEvent.click(submitBtn);
+
     expect(
-      (screen.getByRole("button", { name: "单独提问" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+      await screen.findByText("休眠会话已通过隔离只读临时会话回答。"),
+    ).toBeTruthy();
+    expect(askV2).toHaveBeenCalledWith({
+      taskId: offlineTask.id,
+      question: "离线能问吗",
+      provider: null,
+      model: null,
+    });
+  });
+
+  test("Composer intercepts /btw <question> during a running turn without queueing or interrupting", async () => {
+    expect(parseBtwCommand("/btw 为什么选这个方案")).toEqual({
+      question: "为什么选这个方案",
+    });
+    expect(parseBtwCommand("/btw")).toEqual({ question: "" });
+    expect(parseBtwCommand("/btwx foo")).toBeNull();
+
+    const runningTask = makeTask({
+      id: "btw-composer-running",
+      provider: "agy",
+      status: "running",
+    });
+    useTasksStore.getState().upsert(runningTask);
+    useUiStore.setState({ selectedTaskId: runningTask.id });
+    useProvidersStore.setState({
+      providers: [
+        {
+          id: "agy",
+          displayName: "Antigravity",
+          status: "ready",
+          version: "1.0.0",
+          executable: "agy",
+          capabilities: {
+            loadSession: true,
+            setModel: true,
+            setMode: true,
+            images: true,
+            slashCommands: true,
+            plan: true,
+            usage: true,
+          },
+          statusDetail: null,
+        },
+      ],
+    });
+    silenceTranscriptLoads();
+    vi.spyOn(api, "providerCommands").mockResolvedValue([]);
+    vi.spyOn(api, "providerModels").mockResolvedValue([]);
+    vi.spyOn(api, "taskSteeringTurn").mockResolvedValue(null);
+    const promptSpy = vi.spyOn(api, "taskPrompt");
+    const cancelSpy = vi.spyOn(api, "taskCancel");
+    const askV2 = vi.spyOn(api, "taskSideQuestionV2").mockResolvedValueOnce({
+      answer: "方案 A 锁粒度更小且无需迁移。",
+      mode: "isolated",
+      provider: "agy",
+      model: "gemini-4-neon",
+      durationMs: 360,
+    });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={runningTask.id} />
+        <Composer />
+      </TooltipProvider>,
+    );
+
+    const composerInput = screen.getByRole("textbox", { name: "继续输入" });
+    fireEvent.change(composerInput, {
+      target: { value: "/btw 为什么选这个方案" },
+    });
+    fireEvent.keyDown(composerInput, { key: "Enter" });
+
+    // Popover opens automatically and renders the isolated answer.
+    expect(
+      await screen.findByText("方案 A 锁粒度更小且无需迁移。"),
+    ).toBeTruthy();
+    expect(screen.getByText("隔离只读（可能产生少量额外用量）")).toBeTruthy();
+    expect(askV2).toHaveBeenCalledWith({
+      taskId: runningTask.id,
+      question: "为什么选这个方案",
+      provider: null,
+      model: null,
+    });
+
+    // Main turn was NEVER interrupted, NEVER prompted, and queue stayed completely empty!
+    expect(promptSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(useQueueStore.getState().queues[runningTask.id]).toBeUndefined();
+    expect((composerInput as HTMLTextAreaElement).value).toBe("");
+
+    // Bare `/btw` opens the popover and focuses its textarea without calling IPC.
+    fireEvent.change(composerInput, { target: { value: "/btw" } });
+    fireEvent.keyDown(composerInput, { key: "Enter" });
+    expect(askV2).toHaveBeenCalledTimes(1);
+    expect(
+      await screen.findByRole("textbox", { name: "独立问题" }),
+    ).toBeTruthy();
+    expect(useQueueStore.getState().queues[runningTask.id]).toBeUndefined();
+  });
+
+  test("supports switching answer agent/model, enforces 10-item history cap, and purges state when task is deleted", async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    const task = makeTask({
+      id: "btw-switch-agent",
+      workspaceId: "ws-local",
+      provider: "agy",
+      status: "idle",
+    });
+    useWorkspacesStore.setState({
+      workspaces: [
+        {
+          id: "ws-local",
+          name: "Local Repo",
+          path: "D:\\proj\\local",
+          sshHostId: null,
+          defaultProvider: null,
+          isGit: true,
+          pinned: false,
+          archived: false,
+          createdAt: 1,
+        },
+      ],
+    });
+    useTasksStore.getState().upsert(task);
+    useProvidersStore.setState({
+      providers: [
+        {
+          id: "agy",
+          displayName: "Antigravity",
+          status: "ready",
+          version: "1.0.0",
+          executable: "agy",
+          capabilities: {
+            loadSession: true,
+            setModel: true,
+            setMode: true,
+            images: true,
+            slashCommands: true,
+            plan: true,
+            usage: true,
+          },
+          statusDetail: null,
+        },
+        {
+          id: "codex",
+          displayName: "Codex",
+          status: "ready",
+          version: "1.0.0",
+          executable: "codex",
+          capabilities: {
+            loadSession: true,
+            setModel: true,
+            setMode: true,
+            images: true,
+            slashCommands: true,
+            plan: true,
+            usage: true,
+          },
+          statusDetail: null,
+        },
+        {
+          id: "ssh:remote-a:codex",
+          displayName: "Remote Codex",
+          status: "ready",
+          version: "1.0.0",
+          executable: "codex",
+          capabilities: {
+            loadSession: true,
+            setModel: true,
+            setMode: true,
+            images: false,
+            slashCommands: true,
+            plan: true,
+            usage: false,
+          },
+          statusDetail: null,
+        },
+      ],
+      modelsByProvider: {
+        agy: [],
+        codex: [
+          {
+            id: "gpt-5.3-codex",
+            displayName: "GPT-5.3 Codex",
+            efforts: [],
+            isDefault: true,
+          },
+        ],
+      },
+    });
+    silenceTranscriptLoads();
+
+    let callNum = 0;
+    const askV2 = vi
+      .spyOn(api, "taskSideQuestionV2")
+      .mockImplementation(async (input) => {
+        callNum += 1;
+        return {
+          answer: `答复-${callNum}`,
+          mode: "isolated",
+          provider: input.provider ?? task.provider,
+          model: input.model ?? null,
+          durationMs: 210,
+        };
+      });
+
+    render(
+      <TooltipProvider>
+        <ConversationHeader taskId={task.id} />
+      </TooltipProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "旁路提问" }));
+
+    // Provider selector offers same-host Codex and hides cross-host SSH Remote Codex.
+    const providerSelect = await screen.findByRole("combobox", {
+      name: "答疑 Agent",
+    });
+    fireEvent.keyDown(providerSelect, { key: "Enter" });
+    expect(await screen.findByRole("option", { name: "Codex" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Remote Codex" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Codex" }));
+
+    const modelSelect = await screen.findByRole("combobox", {
+      name: "答疑模型",
+    });
+    fireEvent.keyDown(modelSelect, { key: "Enter" });
+    fireEvent.click(
+      await screen.findByRole("option", { name: "GPT-5.3 Codex" }),
+    );
+
+    const question = screen.getByRole("textbox", { name: "独立问题" });
+    const askBtn = screen.getByRole("button", { name: "单独提问" });
+
+    // Submit 11 questions to verify provider/model forwarding and 10-entry cap.
+    for (let i = 1; i <= 11; i += 1) {
+      fireEvent.change(question, { target: { value: `问题-${i}` } });
+      fireEvent.click(askBtn);
+      await screen.findByText(`答复-${i}`);
+    }
+
+    expect(askV2).toHaveBeenNthCalledWith(1, {
+      taskId: task.id,
+      question: "问题-1",
+      provider: "codex",
+      model: "gpt-5.3-codex",
+    });
+    expect(screen.getByText("10/10")).toBeTruthy();
+    expect(screen.getByText("答复-11")).toBeTruthy();
+    expect(screen.getByText("答复-2")).toBeTruthy();
+    expect(screen.queryByText("答复-1")).toBeNull();
+
+    // Deleting the task from useTasksStore automatically purges its side-question memory.
+    act(() => {
+      useTasksStore.setState({ tasks: [] });
+    });
+    expect(screen.queryByText("答复-11")).toBeNull();
   });
 });
 
