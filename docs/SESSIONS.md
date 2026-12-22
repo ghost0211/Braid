@@ -2928,7 +2928,7 @@ WP-46（SSH 远程 Agent 与完整远程工作区）已合入 `main` 并全绿�
 ### WP-129 皮肤引擎进阶表达力（工作区 `/home/chentao/projects/Braid-wp129`）
 
 ```text
-你负责 Braid 项目的工作包 WP-129（皮肤引擎进阶表达力：1. 会话执行中 6 种动效 spinner/pulse/orbit/wave/beam/sparkle + statusRunning 图标插槽；2. 项目文件夹 4 种样式与 4 枚自定义图标插槽 folderClosed/folderOpen/folderRemote/folderScheduled；3. 左侧 Dock 栏 5 种风格与补齐底部 navThemeToggle/navQuota 实现 10 槽全量自定义图标；4. 零脚本 GPU 动态背景 aurora/particles/petals/grid/ripples 与安全 .gif 动图放行；5. 可视化皮肤工坊动效/样式编辑实时预览与社区商店大图预览弹窗）。
+你负责 Braid 项目的工作包 WP-129（皮肤引擎进阶表达力：1. 会话执行中 6 种动效 spinner/pulse/orbit/wave/beam/sparkle + statusRunning 图标插槽；2. 项目文件夹 4 种样式与 4 枚自定义图标插槽 folderClosed/folderOpen/folderRemote/folderScheduled；3. 左侧 Dock 栏 5 种风格与补齐底部 navThemeToggle/navQuota 实现 10 槽全量自定义图标；4. 零脚本 GPU 动态背景 aurora/particles/petals/grid/ripples 与安全 .gif 动图放行；5. 已安装皮肤卡片视觉缩略图——SkinSummary 新增 previewAsset，对齐「发现皮肤」卡片展示真实背景图缩略图，无图内置皮肤展示同高度迷你配色预览图并保留 5 色色条；6. 可视化皮肤工坊动效/样式编辑实时预览与社区商店大图预览弹窗）。
 当前工作区是该工作包专用的 git worktree（/home/chentao/projects/Braid-wp129），分支 wp/129-skin-expressive，已基于最新 main，兼容追加契约 v1.48（仅修改独立模块 crates/braid-protocol/src/skins.rs 与 export-types.rs），零 SQLite 迁移、零新增依赖。请不要自动派生子代理。
 
 开工前：
