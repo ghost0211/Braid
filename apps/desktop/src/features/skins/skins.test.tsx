@@ -1004,4 +1004,98 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       expect(revokeObjectURLSpy).toHaveBeenCalledWith(previewUrl);
     });
   });
+
+  test("installed skins paginate 9 per page, lazily read thumbnails only for the visible page, filter cleanly, and clamp after delete", async () => {
+    // 5 built-in presets + 5 custom skins = 10 installed skins (page 1: 9, page 2: 1)
+    for (let i = 1; i <= 5; i += 1) {
+      await act(async () => {
+        await useSkinsStore
+          .getState()
+          .saveCustom(makeRichSkinInput(`paged-skin-${i}`));
+      });
+    }
+
+    const readSpy = vi.spyOn(api, "skinReadAsset");
+    render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    const pagination = screen.getByTestId("skins-installed-pagination");
+    expect(pagination.textContent).toContain("第 1 / 2 页");
+    expect(document.querySelectorAll("li.skin-card").length).toBe(9);
+    // Page 2 skin (#5) is NOT rendered and must NOT trigger skinReadAsset yet.
+    expect(document.querySelector('[data-skin-id="paged-skin-5"]')).toBeNull();
+    await waitFor(() => {
+      expect(readSpy).toHaveBeenCalledWith(
+        "paged-skin-4",
+        "assets/bg/wall.png",
+      );
+    });
+    expect(readSpy).not.toHaveBeenCalledWith(
+      "paged-skin-5",
+      "assets/bg/wall.png",
+    );
+
+    // Flip to page 2 -> renders the 10th skin and lazily loads its thumbnail.
+    fireEvent.click(within(pagination).getByRole("button", { name: "下一页" }));
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-skin-id="paged-skin-5"]'),
+      ).not.toBeNull();
+      expect(readSpy).toHaveBeenCalledWith(
+        "paged-skin-5",
+        "assets/bg/wall.png",
+      );
+    });
+    expect(document.querySelectorAll("li.skin-card").length).toBe(1);
+
+    // Flip back to page 1 -> cached thumbnail for paged-skin-4 is reused without extra reads.
+    const readsBeforeBack = readSpy.mock.calls.filter(
+      ([id]) => id === "paged-skin-4",
+    ).length;
+    fireEvent.click(within(pagination).getByRole("button", { name: "上一页" }));
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-skin-id="paged-skin-4"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      readSpy.mock.calls.filter(([id]) => id === "paged-skin-4").length,
+    ).toBe(readsBeforeBack);
+
+    // Source filter ("自定义") shows all 5 custom skins on 1 page and hides pagination.
+    fireEvent.click(screen.getByRole("button", { name: "自定义" }));
+    expect(document.querySelectorAll("li.skin-card").length).toBe(5);
+    expect(screen.queryByTestId("skins-installed-pagination")).toBeNull();
+
+    // Search filters down cleanly and resets page when switching back to All.
+    fireEvent.change(screen.getByLabelText("搜索已安装皮肤"), {
+      target: { value: "paged-skin-5" },
+    });
+    expect(document.querySelectorAll("li.skin-card").length).toBe(1);
+    fireEvent.change(screen.getByLabelText("搜索已安装皮肤"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "全部" }));
+
+    // Go to page 2 and delete the sole skin on page 2 -> automatically snaps back to page 1 (9 skins, pagination hidden).
+    fireEvent.click(
+      within(screen.getByTestId("skins-installed-pagination")).getByRole(
+        "button",
+        { name: "下一页" },
+      ),
+    );
+    const page2Card = document.querySelector(
+      '[data-skin-id="paged-skin-5"]',
+    ) as HTMLElement;
+    fireEvent.click(
+      within(page2Card).getByRole("button", { name: /卸载皮肤/ }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("skins-installed-pagination")).toBeNull();
+      expect(document.querySelectorAll("li.skin-card").length).toBe(9);
+    });
+  });
 });

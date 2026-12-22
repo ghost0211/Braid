@@ -497,9 +497,36 @@ describe("WP-122 Visual Theme Studio & Online Community Skin Store", () => {
     await waitFor(() => {
       expect(saveSourcesSpy).toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    // 15 official + 1 custom source skin = 16 entries -> 9 on page 1, 7 on page 2
+    const discoverPagination = within(discoverPanel).getByTestId(
+      "skins-discover-pagination",
+    );
+    expect(discoverPagination.textContent).toContain("第 1 / 2 页");
+    expect(discoverPanel.querySelectorAll("li.skin-card--remote").length).toBe(
+      9,
+    );
+    fireEvent.click(
+      within(discoverPagination).getByRole("button", { name: "下一页" }),
+    );
+    await waitFor(() => {
       expect(
         within(discoverPanel).getByText("Team Skins Featured"),
       ).toBeTruthy();
+      expect(
+        discoverPanel.querySelectorAll("li.skin-card--remote").length,
+      ).toBe(7);
+    });
+    // Searching resets back to page 1 and hides pagination when results fit one page.
+    fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
+      target: { value: "Team Skins" },
+    });
+    expect(within(discoverPanel).getByText("Team Skins Featured")).toBeTruthy();
+    expect(
+      within(discoverPanel).queryByTestId("skins-discover-pagination"),
+    ).toBeNull();
+    fireEvent.change(within(discoverPanel).getByLabelText("搜索社区皮肤"), {
+      target: { value: "" },
     });
 
     // Explicit Refresh triggers another fetch & displays source-level errors gracefully

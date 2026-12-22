@@ -4253,4 +4253,21 @@ export const en: Record<MessageKey, string> = {
   "skins.store.sources.save": "Save Sources",
   "skins.store.sources.saving": "Saving…",
   "skins.store.sources.toastSaved": "Saved skin registry sources",
+  "skins.installed.searchPlaceholder":
+    "Search installed skins by name, author, or tag…",
+  "skins.installed.searchAria": "Search installed skins",
+  "skins.installed.filterGroupAria": "Filter installed skins by source",
+  "skins.installed.filter.all": "All",
+  "skins.installed.filter.builtin": "Built-in",
+  "skins.installed.filter.custom": "Custom",
+  "skins.installed.empty": "No installed skins match the current filter",
+  "skins.pagination.installedAria": "Installed skins pagination",
+  "skins.pagination.discoverAria": "Discover skins pagination",
+  "skins.pagination.summary":
+    "Page {page} of {pages} · Showing {from}–{to} of {total}",
+  "skins.pagination.first": "First page",
+  "skins.pagination.prev": "Previous page",
+  "skins.pagination.next": "Next page",
+  "skins.pagination.last": "Last page",
+  "skins.pagination.pageAria": "Page {page}",
 };

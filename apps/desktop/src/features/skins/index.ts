@@ -53,6 +53,13 @@ export {
   type SkinIconProps,
 } from "./SkinIcon";
 export {
+  paginateSkins,
+  SKIN_PAGE_SIZE,
+  SkinPagination,
+  type SkinPaginationProps,
+  type SkinPaginationSlice,
+} from "./SkinPagination";
+export {
   SkinRegistryDialog,
   type SkinRegistryDialogProps,
 } from "./SkinRegistryDialog";

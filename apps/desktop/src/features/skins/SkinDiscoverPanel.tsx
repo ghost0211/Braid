@@ -21,6 +21,11 @@ import {
 import { type MessageKey, useT } from "../../i18n";
 import { api } from "../../lib/ipc";
 import { useSkinsStore } from "../../stores/skins";
+import {
+  paginateSkins,
+  SKIN_PAGE_SIZE,
+  SkinPagination,
+} from "./SkinPagination";
 import { SkinRegistryDialog } from "./SkinRegistryDialog";
 
 const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
@@ -108,6 +113,7 @@ export function SkinDiscoverPanel() {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState<DiscoverTagFilter>("all");
+  const [page, setPage] = useState(1);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
   const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false);
   const [previewKey, setPreviewKey] = useState<string | null>(null);
@@ -117,6 +123,7 @@ export function SkinDiscoverPanel() {
     try {
       const next = await api.skinRegistryFetch();
       setCatalog(next);
+      setPage(1);
     } catch (error) {
       reportError(error);
     } finally {
@@ -147,6 +154,11 @@ export function SkinDiscoverPanel() {
       return hay.includes(q);
     });
   }, [catalog, query, tagFilter]);
+
+  const pageView = useMemo(
+    () => paginateSkins(filteredEntries, page, SKIN_PAGE_SIZE),
+    [filteredEntries, page],
+  );
 
   const handleInstallOrUpdate = async (entry: RemoteSkinEntry) => {
     const key = `${entry.registryId}:${entry.id}`;
@@ -247,7 +259,10 @@ export function SkinDiscoverPanel() {
             aria-label={t("skins.store.searchAria")}
             placeholder={t("skins.store.searchPlaceholder")}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setPage(1);
+            }}
           />
         </div>
         <div className="skins-discover-actions">
@@ -279,7 +294,10 @@ export function SkinDiscoverPanel() {
             className="skin-filter-chip"
             aria-pressed={tagFilter === tag}
             data-active={tagFilter === tag || undefined}
-            onClick={() => setTagFilter(tag)}
+            onClick={() => {
+              setTagFilter(tag);
+              setPage(1);
+            }}
           >
             {t(`skins.store.filter.${tag}` as MessageKey)}
           </button>
@@ -316,134 +334,148 @@ export function SkinDiscoverPanel() {
         <div className="skins-discover-empty">
           {t("skins.store.emptyNoSources")}
         </div>
-      ) : filteredEntries.length === 0 ? (
+      ) : pageView.total === 0 ? (
         <div className="skins-discover-empty">{t("skins.store.empty")}</div>
       ) : (
-        <ul className="skins-grid" aria-label={t("skins.store.tab.discover")}>
-          {filteredEntries.map((entry) => {
-            const entryKey = `${entry.registryId}:${entry.id}`;
-            const busy = installingKey === entryKey;
-            const sizeLabel = formatBytesCompact(entry.sizeBytes);
-            const shortSha = `${entry.sha256.slice(0, 8)}…`;
+        <>
+          <ul className="skins-grid" aria-label={t("skins.store.tab.discover")}>
+            {pageView.items.map((entry) => {
+              const entryKey = `${entry.registryId}:${entry.id}`;
+              const busy = installingKey === entryKey;
+              const sizeLabel = formatBytesCompact(entry.sizeBytes);
+              const shortSha = `${entry.sha256.slice(0, 8)}…`;
 
-            return (
-              <li
-                key={entryKey}
-                className="skin-card skin-card--remote"
-                data-remote-skin-id={entry.id}
-              >
-                <button
-                  type="button"
-                  className="skin-remote-open"
-                  aria-label={t("skins.store.preview.openAria", {
-                    name: entry.name,
-                  })}
-                  onClick={() => setPreviewKey(entryKey)}
+              return (
+                <li
+                  key={entryKey}
+                  className="skin-card skin-card--remote"
+                  data-remote-skin-id={entry.id}
                 >
-                  {isSafeHttpsPreviewUrl(entry.previewImageUrl) ? (
-                    <img
-                      src={entry.previewImageUrl}
-                      alt={entry.name}
-                      className="skin-remote-preview-img"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <div className="skin-swatches" aria-hidden="true">
-                      {entry.previewSwatches.slice(0, 5).map((color, pos) => (
-                        <span
-                          key={`${entry.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
-                          className="skin-swatch"
-                          style={{ backgroundColor: color }}
-                        />
+                  <button
+                    type="button"
+                    className="skin-remote-open"
+                    aria-label={t("skins.store.preview.openAria", {
+                      name: entry.name,
+                    })}
+                    onClick={() => setPreviewKey(entryKey)}
+                  >
+                    {isSafeHttpsPreviewUrl(entry.previewImageUrl) ? (
+                      <img
+                        src={entry.previewImageUrl}
+                        alt={entry.name}
+                        className="skin-remote-preview-img"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="skin-swatches" aria-hidden="true">
+                        {entry.previewSwatches.slice(0, 5).map((color, pos) => (
+                          <span
+                            key={`${entry.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
+                            className="skin-swatch"
+                            style={{ backgroundColor: color }}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="skin-card-head">
+                      <span className="skin-card-name">{entry.name}</span>
+                      <span className="skin-card-version">
+                        v{entry.version}
+                      </span>
+                    </div>
+
+                    {entry.description && (
+                      <p className="skin-card-desc">{entry.description}</p>
+                    )}
+
+                    <div className="skin-card-badges">
+                      <span
+                        className="skin-badge skin-badge--ok"
+                        title={entry.sha256}
+                        data-testid={`remote-sha-${entry.id}`}
+                      >
+                        <ShieldCheck size={11} aria-hidden="true" />
+                        {t("skins.store.shaVerified", { hash: shortSha })}
+                      </span>
+                      {sizeLabel && (
+                        <span className="skin-badge">{sizeLabel}</span>
+                      )}
+                      {entry.installedVersion && (
+                        <span className="skin-badge">
+                          {t("skins.store.installedVersion", {
+                            version: entry.installedVersion,
+                          })}
+                        </span>
+                      )}
+                      {entry.tags.map((tag) => (
+                        <span key={tag} className="skin-badge">
+                          {tag}
+                        </span>
                       ))}
                     </div>
-                  )}
+                  </button>
 
-                  <div className="skin-card-head">
-                    <span className="skin-card-name">{entry.name}</span>
-                    <span className="skin-card-version">v{entry.version}</span>
-                  </div>
-
-                  {entry.description && (
-                    <p className="skin-card-desc">{entry.description}</p>
-                  )}
-
-                  <div className="skin-card-badges">
-                    <span
-                      className="skin-badge skin-badge--ok"
-                      title={entry.sha256}
-                      data-testid={`remote-sha-${entry.id}`}
-                    >
-                      <ShieldCheck size={11} aria-hidden="true" />
-                      {t("skins.store.shaVerified", { hash: shortSha })}
+                  <div className="skin-card-footer">
+                    <span className="skin-card-author">
+                      {entry.author ?? entry.registryId}
                     </span>
-                    {sizeLabel && (
-                      <span className="skin-badge">{sizeLabel}</span>
-                    )}
-                    {entry.installedVersion && (
-                      <span className="skin-badge">
-                        {t("skins.store.installedVersion", {
-                          version: entry.installedVersion,
-                        })}
-                      </span>
-                    )}
-                    {entry.tags.map((tag) => (
-                      <span key={tag} className="skin-badge">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </button>
-
-                <div className="skin-card-footer">
-                  <span className="skin-card-author">
-                    {entry.author ?? entry.registryId}
-                  </span>
-                  <div className="skin-card-actions">
-                    {entry.updateAvailable ? (
-                      <Button
-                        variant="primary"
-                        disabled={busy}
-                        onClick={() => void handleInstallOrUpdate(entry)}
-                      >
-                        <ArrowUpCircle size={13} aria-hidden="true" />
-                        {busy
-                          ? t("skins.store.action.installing")
-                          : t("skins.store.action.update", {
-                              version: entry.version,
-                            })}
-                      </Button>
-                    ) : entry.installedVersion ? (
-                      <>
-                        <span className="skin-badge skin-badge--active">
-                          <Check size={11} aria-hidden="true" />
-                          {t("skins.store.action.installed")}
-                        </span>
+                    <div className="skin-card-actions">
+                      {entry.updateAvailable ? (
                         <Button
-                          variant="ghost"
-                          onClick={() => void handleApplyInstalled(entry)}
+                          variant="primary"
+                          disabled={busy}
+                          onClick={() => void handleInstallOrUpdate(entry)}
                         >
-                          {t("skins.store.action.apply")}
+                          <ArrowUpCircle size={13} aria-hidden="true" />
+                          {busy
+                            ? t("skins.store.action.installing")
+                            : t("skins.store.action.update", {
+                                version: entry.version,
+                              })}
                         </Button>
-                      </>
-                    ) : (
-                      <Button
-                        variant="primary"
-                        disabled={busy}
-                        onClick={() => void handleInstallOrUpdate(entry)}
-                      >
-                        <Download size={13} aria-hidden="true" />
-                        {busy
-                          ? t("skins.store.action.installing")
-                          : t("skins.store.action.install")}
-                      </Button>
-                    )}
+                      ) : entry.installedVersion ? (
+                        <>
+                          <span className="skin-badge skin-badge--active">
+                            <Check size={11} aria-hidden="true" />
+                            {t("skins.store.action.installed")}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            onClick={() => void handleApplyInstalled(entry)}
+                          >
+                            {t("skins.store.action.apply")}
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          variant="primary"
+                          disabled={busy}
+                          onClick={() => void handleInstallOrUpdate(entry)}
+                        >
+                          <Download size={13} aria-hidden="true" />
+                          {busy
+                            ? t("skins.store.action.installing")
+                            : t("skins.store.action.install")}
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                </li>
+              );
+            })}
+          </ul>
+          <SkinPagination
+            page={pageView.page}
+            pages={pageView.pages}
+            from={pageView.from}
+            to={pageView.to}
+            total={pageView.total}
+            ariaLabel={t("skins.pagination.discoverAria")}
+            testId="skins-discover-pagination"
+            onPageChange={setPage}
+          />
+        </>
       )}
 
       <Dialog.Root
