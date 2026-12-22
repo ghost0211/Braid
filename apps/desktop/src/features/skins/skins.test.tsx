@@ -544,4 +544,38 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
       document.documentElement.style.removeProperty("--font-mono");
     }
   });
+
+  test("skins.css passes frosted glass and conversation wallpapers through inner view surfaces", async () => {
+    const fsName = "node:fs";
+    const pathName = "node:path";
+    const urlName = "node:url";
+    const fsMod = (await import(/* @vite-ignore */ fsName)) as {
+      readFileSync(path: string, encoding: string): string;
+    };
+    const pathMod = (await import(/* @vite-ignore */ pathName)) as {
+      dirname(p: string): string;
+      join(...parts: string[]): string;
+    };
+    const urlMod = (await import(/* @vite-ignore */ urlName)) as {
+      fileURLToPath(url: string): string;
+    };
+    const skinsCss = fsMod.readFileSync(
+      pathMod.join(
+        pathMod.dirname(urlMod.fileURLToPath(import.meta.url)),
+        "skins.css",
+      ),
+      "utf8",
+    );
+    expect(skinsCss).toContain(
+      ':root[data-skin-glass="true"] .conversation-view',
+    );
+    expect(skinsCss).toContain(':root[data-skin-glass="true"] .settings-page');
+    expect(skinsCss).toContain(
+      ':root[data-skin-glass="true"] .artifacts-panel',
+    );
+    expect(skinsCss).toContain(':root[data-skin-glass="true"] .preview-panel');
+    expect(skinsCss).toContain(
+      ':root[data-skin-bg-conversation="true"] .conversation-view',
+    );
+  });
 });

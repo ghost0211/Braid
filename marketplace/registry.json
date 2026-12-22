@@ -7,7 +7,7 @@
       "id": "midnight-sakura",
       "name": "Midnight Sakura",
       "author": "Braid Community",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "description": "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
       "tags": [
         "dark",
@@ -23,9 +23,9 @@
         "#4ade80"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/midnight-sakura.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-1.2.0.braid-skin",
-      "sha256": "3edcdbbcbf2b1d11c586ecedcd34df122eb214978c1853c7fbdf0d644b712fd7",
-      "sizeBytes": 61378,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/midnight-sakura-1.2.1.braid-skin",
+      "sha256": "0dbc96ba40a028922d1097e4ded6b67e3c560aa48fc674d5e631e691e1601dec",
+      "sizeBytes": 61380,
       "minAppVersion": "0.6.0"
     },
     {
@@ -79,7 +79,7 @@
       "id": "evergreen-mist",
       "name": "Evergreen Mist",
       "author": "Studio Moss",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Misty pine-forest palette with soft mint light shafts, frosted glass panels, and botanical icon glyphs.",
       "tags": [
         "dark",
@@ -97,16 +97,16 @@
         "#7dd3fc"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/evergreen-mist.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-1.0.0.braid-skin",
-      "sha256": "347006d6d8929ad1798f1d74cf18878e01d801a042e34b17de8f7be8b3f2028f",
-      "sizeBytes": 20261,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/evergreen-mist-1.0.1.braid-skin",
+      "sha256": "1bd1bd95b5a72c3d0f9051ce708ee46eca4698bc76b9d4616d8b02af9400e0ed",
+      "sizeBytes": 20262,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "terracotta-dusk",
       "name": "Terracotta Dusk",
       "author": "Atelier Sienna",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Warm desert-dusk tones, sun-baked dunes wallpaper, and rounded editorial typography.",
       "tags": [
         "dark",
@@ -123,8 +123,8 @@
         "#8fd694"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/terracotta-dusk.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-1.0.0.braid-skin",
-      "sha256": "82fdaa70083df3dfc7649aecb5cfa3b0ee414e905ee24d08074efe5599dec698",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/terracotta-dusk-1.0.1.braid-skin",
+      "sha256": "9026acf3262e19e8b43b278ed65d704dfda1734ef3ac921cb1b025ceb7e8bf41",
       "sizeBytes": 43610,
       "minAppVersion": "0.6.0"
     },
@@ -132,7 +132,7 @@
       "id": "ink-wash",
       "name": "Ink Wash",
       "author": "Studio Sumi",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Rice-paper and sumi-ink aesthetic with brush-drawn icons, serif typography, and subtle cinnabar accents.",
       "tags": [
         "dark",
@@ -149,16 +149,16 @@
         "#7fc08b"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ink-wash.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-1.0.0.braid-skin",
-      "sha256": "87cdd18e5f675a5737351638ded70d0986a2b9a83700ccaeae2c66cddf3f63cf",
-      "sizeBytes": 78062,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ink-wash-1.0.1.braid-skin",
+      "sha256": "bee42ca7f0e762962ad45dfafec40fb661f973b551ee0f44900bfc82af58885b",
+      "sizeBytes": 78063,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "neon-arcade",
       "name": "Neon Arcade",
       "author": "Neon Forge",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
       "tags": [
         "dark",
@@ -174,16 +174,16 @@
         "#f472b6"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/neon-arcade.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-1.0.0.braid-skin",
-      "sha256": "afe40909cced323b701b2642e8849d2a24216be90e9b67ebde6533164d82c2f1",
-      "sizeBytes": 29089,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/neon-arcade-1.0.1.braid-skin",
+      "sha256": "1d324566a0e6e31af504a28ad1a1ca4bf8f264cc34058b51c66db44433b35699",
+      "sizeBytes": 29088,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "ocean-abyss",
       "name": "Ocean Abyss",
       "author": "Tidal Studio",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Deep-sea teal workspace with caustic light rays, glass panels, and calm high-contrast code colors.",
       "tags": [
         "dark",
@@ -200,16 +200,16 @@
         "#38bdf8"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/ocean-abyss.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-1.0.0.braid-skin",
-      "sha256": "7662ba0c9826bf134b9b2971d804683ed56ffc348b9c059932bdb57c7f322dfc",
-      "sizeBytes": 37894,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/ocean-abyss-1.0.1.braid-skin",
+      "sha256": "8c24c6ee4a171f4356a6e6db8329db48203988496e566b64263a9bcaa85c6e1f",
+      "sizeBytes": 37895,
       "minAppVersion": "0.6.0"
     },
     {
       "id": "espresso-latte",
       "name": "Espresso Latte",
       "author": "Roast & Co.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Cozy café palette with woven linen texture, caramel accents, and warm rounded surfaces.",
       "tags": [
         "dark",
@@ -227,9 +227,9 @@
         "#9ad6a2"
       ],
       "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/espresso-latte.png",
-      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-1.0.0.braid-skin",
-      "sha256": "211b613cf0a47cbc2f84ffd3003d5391134004af75fe6b364f92756626c65817",
-      "sizeBytes": 36611,
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/espresso-latte-1.0.1.braid-skin",
+      "sha256": "b0b2b13af7cb41389ee11ed753ffc498c47676f373e37bee8980a047ac191a0c",
+      "sizeBytes": 36610,
       "minAppVersion": "0.6.0"
     }
   ]

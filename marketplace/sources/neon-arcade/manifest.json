@@ -3,7 +3,7 @@
   "id": "neon-arcade",
   "name": "Neon Arcade",
   "author": "Neon Forge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Synthwave arcade night with neon grid horizon, vivid cyan-magenta accents, and pixel-art icon glyphs.",
   "tags": [
     "dark",
@@ -74,12 +74,12 @@
       "asset": "assets/backgrounds/neon-arcade.png",
       "fit": "cover",
       "position": "center bottom",
-      "opacity": 0.62,
+      "opacity": 0.9,
       "blurPx": 0,
-      "scrimOpacity": 0.55
+      "scrimOpacity": 0.16
     },
-    "panelOpacity": 0.84,
-    "panelBlurPx": 16
+    "panelOpacity": 0.64,
+    "panelBlurPx": 6
   },
   "fonts": [],
   "icons": {

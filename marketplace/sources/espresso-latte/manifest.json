@@ -3,7 +3,7 @@
   "id": "espresso-latte",
   "name": "Espresso Latte",
   "author": "Roast & Co.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Cozy café palette with woven linen texture, caramel accents, and warm rounded surfaces.",
   "tags": [
     "dark",
@@ -123,11 +123,11 @@
       "asset": "assets/backgrounds/espresso-latte-tile.png",
       "fit": "tile",
       "position": "top left",
-      "opacity": 0.35,
+      "opacity": 0.65,
       "blurPx": 0,
-      "scrimOpacity": 0.45
+      "scrimOpacity": 0.22
     },
-    "panelOpacity": 0.92,
+    "panelOpacity": 0.76,
     "panelBlurPx": 4
   },
   "fonts": [],

@@ -72,6 +72,12 @@
   opacity: var(--skin-bg-sidebar-scrim-opacity);
 }
 
+:root[data-skin-bg-app="true"][data-theme="light"] .titlebar,
+:root[data-skin-bg-app="true"][data-theme="light"] .app-rail,
+:root[data-skin-bg-app="true"][data-theme="light"] .sidebar {
+  background: color-mix(in srgb, var(--bg-app) 58%, transparent);
+}
+
 :root[data-skin-bg-conversation="true"] .conversation-content {
   position: relative;
   isolation: isolate;
@@ -112,7 +118,19 @@
   -webkit-backdrop-filter: blur(var(--skin-panel-blur));
 }
 
-:root[data-skin-glass="true"] .conversation-composer {
+:root[data-skin-glass="true"] .conversation-view,
+:root[data-skin-glass="true"] .conversation-composer,
+:root[data-skin-glass="true"] .settings-page,
+:root[data-skin-glass="true"] .settings-compact-bar,
+:root[data-skin-glass="true"] .artifacts-panel,
+:root[data-skin-glass="true"] .artifacts-empty,
+:root[data-skin-glass="true"] .artifacts-plan-header,
+:root[data-skin-glass="true"] .artifacts-plan-versions,
+:root[data-skin-glass="true"] .preview-panel,
+:root[data-skin-glass="true"] .preview-toolbar,
+:root[data-skin-glass="true"] .preview-detected-bar,
+:root[data-skin-glass="true"] .terminal-toolbar,
+:root[data-skin-bg-conversation="true"] .conversation-view {
   background: transparent;
 }
 

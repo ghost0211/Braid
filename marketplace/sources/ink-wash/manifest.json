@@ -3,7 +3,7 @@
   "id": "ink-wash",
   "name": "Ink Wash",
   "author": "Studio Sumi",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Rice-paper and sumi-ink aesthetic with brush-drawn icons, serif typography, and subtle cinnabar accents.",
   "tags": [
     "dark",
@@ -122,11 +122,11 @@
       "asset": "assets/backgrounds/ink-wash.png",
       "fit": "cover",
       "position": "center",
-      "opacity": 0.5,
+      "opacity": 0.82,
       "blurPx": 0,
-      "scrimOpacity": 0.58
+      "scrimOpacity": 0.2
     },
-    "panelOpacity": 0.88,
+    "panelOpacity": 0.72,
     "panelBlurPx": 6
   },
   "fonts": [],

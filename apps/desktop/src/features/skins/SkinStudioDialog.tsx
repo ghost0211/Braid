@@ -815,11 +815,21 @@ export function SkinStudioDialog({
           asset: relativePath,
           fit: current?.fit ?? "cover",
           position: current?.position ?? "center",
-          opacity: current?.opacity ?? 0.4,
+          opacity: current?.opacity ?? 0.8,
           blurPx: current?.blurPx ?? 0,
-          scrimOpacity: current?.scrimOpacity ?? 0.5,
+          scrimOpacity: current?.scrimOpacity ?? 0.25,
         };
-        if (layerKey === "app") return { ...prev, bgApp: nextLayer };
+        if (layerKey === "app") {
+          return {
+            ...prev,
+            bgApp: nextLayer,
+            panelOpacity: prev.panelOpacity >= 0.99 ? 0.72 : prev.panelOpacity,
+            panelBlurPx:
+              prev.panelOpacity >= 0.99 && prev.panelBlurPx === 0
+                ? 8
+                : prev.panelBlurPx,
+          };
+        }
         if (layerKey === "sidebar") return { ...prev, bgSidebar: nextLayer };
         return { ...prev, bgConversation: nextLayer };
       });
