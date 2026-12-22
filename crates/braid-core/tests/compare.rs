@@ -442,7 +442,7 @@ async fn validates_creation_and_rolls_back_when_second_candidate_fails() {
         .unwrap_err();
     assert_eq!(err.code, BraidError::CONFLICT);
 
-    // > 4 candidates rejected.
+    // > 8 candidates rejected.
     let err = core
         .compare_create(CreateComparisonInput {
             workspace_id: ws.id.clone(),
@@ -451,7 +451,7 @@ async fn validates_creation_and_rolls_back_when_second_candidate_fails() {
             use_worktree: true,
             base_branch: None,
             initial_prompt: vec![ContentBlock::Text { text: "hi".into() }],
-            candidates: (0..5)
+            candidates: (0..9)
                 .map(|_| CompareCandidateInput {
                     provider: "agent-a".into(),
                     model: None,
@@ -464,6 +464,7 @@ async fn validates_creation_and_rolls_back_when_second_candidate_fails() {
         .await
         .unwrap_err();
     assert_eq!(err.code, BraidError::CONFLICT);
+    assert!(err.message.contains("8"));
 
     // Non-Git workspace rejects use_worktree = true, accepts use_worktree = false.
     let plain_dir = temp.path().join("非 git 目录");
@@ -584,6 +585,192 @@ async fn validates_creation_and_rolls_back_when_second_candidate_fails() {
     assert!(!text_cmp.use_worktree);
     assert_eq!(text_cmp.base_branch, None);
     assert_eq!(text_cmp.entries.len(), 2);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn creates_six_candidates_from_same_baseline_and_supports_eight_candidate_cap() {
+    let (_temp, repo_dir, core) = setup_core().await;
+    core.register_provider(Arc::new(ScriptedWriterProvider::new(
+        "agent-a",
+        "Agent A",
+        "src/six.txt",
+        "six candidates\n",
+    )));
+
+    let ws = core
+        .workspace_add(repo_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let head_commit = git_stdout(&repo_dir, &["rev-parse", "HEAD"]);
+    let head_branch = git_stdout(&repo_dir, &["branch", "--show-current"]);
+    let mut rx = core.subscribe();
+
+    let cmp = core
+        .compare_create(CreateComparisonInput {
+            workspace_id: ws.id.clone(),
+            title: Some("六候选并发对比".into()),
+            approval_policy: ApprovalPolicy::Ask,
+            use_worktree: true,
+            base_branch: None,
+            initial_prompt: vec![ContentBlock::Text {
+                text: "用同一基线并行验证六个模型".into(),
+            }],
+            candidates: (0..6)
+                .map(|index| CompareCandidateInput {
+                    provider: "agent-a".into(),
+                    model: Some(format!("model-{index}")),
+                    mode: None,
+                    effort: None,
+                    label: None,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(cmp.entries.len(), 6);
+    assert_eq!(cmp.status, ComparisonStatus::Active);
+    assert_eq!(cmp.base_branch.as_deref(), Some(head_branch.as_str()));
+
+    let mut worktree_paths = std::collections::HashSet::new();
+    let mut worktree_branches = std::collections::HashSet::new();
+    for (index, entry) in cmp.entries.iter().enumerate() {
+        assert_eq!(entry.position, index as u32);
+        assert!(entry.label.contains(&format!("model-{index}")));
+        wait_for_status(&core, &mut rx, &entry.task_id, TaskStatus::Idle).await;
+        let task = core.task_get(&entry.task_id).await.unwrap();
+        let wt = task.worktree.as_ref().expect("candidate worktree exists");
+        assert_eq!(wt.base_commit, head_commit);
+        assert_eq!(wt.base_branch, head_branch);
+        assert!(worktree_paths.insert(wt.path.clone()));
+        assert!(worktree_branches.insert(wt.branch.clone()));
+        assert!(Path::new(&wt.path).join("src/six.txt").exists());
+    }
+    assert_eq!(worktree_paths.len(), 6);
+    assert_eq!(worktree_branches.len(), 6);
+
+    // Exactly 8 candidates is still allowed; 9 is rejected before creating any task.
+    let eight = core
+        .compare_create(CreateComparisonInput {
+            workspace_id: ws.id.clone(),
+            title: Some("八候选上限对比".into()),
+            approval_policy: ApprovalPolicy::Ask,
+            use_worktree: false,
+            base_branch: None,
+            initial_prompt: vec![ContentBlock::Text {
+                text: "验证八个候选上限".into(),
+            }],
+            candidates: (0..8)
+                .map(|index| CompareCandidateInput {
+                    provider: "agent-a".into(),
+                    model: Some(format!("model-{index}")),
+                    mode: None,
+                    effort: None,
+                    label: None,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(eight.entries.len(), 8);
+
+    let err = core
+        .compare_create(CreateComparisonInput {
+            workspace_id: ws.id,
+            title: Some("超限对比".into()),
+            approval_policy: ApprovalPolicy::Ask,
+            use_worktree: false,
+            base_branch: None,
+            initial_prompt: vec![ContentBlock::Text {
+                text: "不应创建九个候选".into(),
+            }],
+            candidates: (0..9)
+                .map(|index| CompareCandidateInput {
+                    provider: "agent-a".into(),
+                    model: Some(format!("model-{index}")),
+                    mode: None,
+                    effort: None,
+                    label: None,
+                })
+                .collect(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, BraidError::CONFLICT);
+    assert!(err.message.contains("8"));
+    assert_eq!(core.compare_list().await.unwrap().len(), 2);
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn rolls_back_all_created_candidates_when_mid_six_candidate_create_fails() {
+    let (_temp, repo_dir, core) = setup_core().await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    core.register_provider(Arc::new(ScriptedWriterProvider::new(
+        "agent-a",
+        "Agent A",
+        "src/rollback.txt",
+        "rollback\n",
+    )));
+    core.register_provider(Arc::new(ScriptedWriterProvider {
+        id: "mock".into(),
+        name: "Mock Agent".into(),
+        target_rel: "src/mock.txt".into(),
+        content: "mock\n".into(),
+        hang_on_prompt: None,
+        update_gate: Some((Arc::clone(&entered), Arc::clone(&release))),
+    }));
+
+    let ws = core
+        .workspace_add(repo_dir.to_str().unwrap())
+        .await
+        .unwrap();
+    let core_for_update = Arc::clone(&core);
+    let update_handle = tokio::spawn(async move { core_for_update.provider_update("mock").await });
+    timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("provider_update entered");
+
+    // Candidates 1-3 succeed and allocate worktrees; candidate 4 fails because the
+    // provider activity lock is held exclusively; candidates 5-6 are never reached.
+    let candidates: Vec<CompareCandidateInput> = (0..6)
+        .map(|index| CompareCandidateInput {
+            provider: if index == 3 { "mock" } else { "agent-a" }.into(),
+            model: Some(format!("model-{index}")),
+            mode: None,
+            effort: None,
+            label: None,
+        })
+        .collect();
+    let err = core
+        .compare_create(CreateComparisonInput {
+            workspace_id: ws.id,
+            title: Some("六候选中途失败回滚".into()),
+            approval_policy: ApprovalPolicy::Ask,
+            use_worktree: true,
+            base_branch: None,
+            initial_prompt: vec![ContentBlock::Text {
+                text: "验证中途失败时全量回滚".into(),
+            }],
+            candidates,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, BraidError::CONFLICT);
+
+    release.notify_one();
+    update_handle.await.unwrap().unwrap();
+
+    // All previously created tasks, worktrees, and branches must be rolled back.
+    assert!(core.task_list(None).await.unwrap().is_empty());
+    assert!(core.compare_list().await.unwrap().is_empty());
+    assert!(list_braid_branches(&repo_dir).is_empty());
+    let wt_list = git_stdout(&repo_dir, &["worktree", "list", "--porcelain"]);
+    assert_eq!(wt_list.matches("worktree ").count(), 1);
+
     core.shutdown().await;
 }
 

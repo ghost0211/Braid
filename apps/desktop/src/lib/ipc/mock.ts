@@ -5606,10 +5606,10 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
     },
 
     compareCreate: async (input: CreateComparisonInput) => {
-      if (input.candidates.length < 2 || input.candidates.length > 4) {
+      if (input.candidates.length < 2 || input.candidates.length > 8) {
         throw makeError(
           "conflict",
-          "对比至少需要 2 个候选方案，最多支持 4 个。",
+          "对比至少需要 2 个候选方案，最多支持 8 个。",
         );
       }
       if (input.initialPrompt.length === 0) {

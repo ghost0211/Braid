@@ -24,7 +24,7 @@ use crate::workspace_backend::WorkspaceBackend;
 use crate::worktree::WorktreeService;
 
 const MIN_CANDIDATES: usize = 2;
-const MAX_CANDIDATES: usize = 4;
+const MAX_CANDIDATES: usize = 8;
 const DEFAULT_COMPARISON_TITLE: &str = "多 Agent 对比";
 const PROMPT_PREVIEW_MAX_CHARS: usize = 280;
 
@@ -91,13 +91,13 @@ impl CompareService {
     }
 
     /// Pre-validates candidates and workspace, locks a common Git baseline when `use_worktree`
-    /// is enabled, launches 2..=4 candidate tasks, and rolls back previously created candidates
+    /// is enabled, launches 2..=8 candidate tasks, and rolls back previously created candidates
     /// if any candidate fails to create.
     pub async fn create(&self, input: CreateComparisonInput) -> Result<Comparison> {
         if !(MIN_CANDIDATES..=MAX_CANDIDATES).contains(&input.candidates.len()) {
             return Err(BraidError::new(
                 BraidError::CONFLICT,
-                "对比至少需要 2 个候选方案，最多支持 4 个。",
+                "对比至少需要 2 个候选方案，最多支持 8 个。",
             ));
         }
 
@@ -647,5 +647,56 @@ fn derive_slot_label(
         format!("{provider_display_name} · {model}")
     } else {
         format!("{provider_display_name} #{}", index + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(
+        provider: &str,
+        model: Option<&str>,
+        label: Option<&str>,
+    ) -> CompareCandidateInput {
+        CompareCandidateInput {
+            provider: provider.to_owned(),
+            model: model.map(str::to_owned),
+            mode: None,
+            effort: None,
+            label: label.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn candidate_bounds_allow_two_to_eight() {
+        assert_eq!(MIN_CANDIDATES, 2);
+        assert_eq!(MAX_CANDIDATES, 8);
+        assert!((MIN_CANDIDATES..=MAX_CANDIDATES).contains(&2));
+        assert!((MIN_CANDIDATES..=MAX_CANDIDATES).contains(&6));
+        assert!((MIN_CANDIDATES..=MAX_CANDIDATES).contains(&8));
+        assert!(!(MIN_CANDIDATES..=MAX_CANDIDATES).contains(&1));
+        assert!(!(MIN_CANDIDATES..=MAX_CANDIDATES).contains(&9));
+    }
+
+    #[test]
+    fn slot_labels_prefer_explicit_then_model_for_duplicate_providers() {
+        let explicit = candidate("agy", Some("gemini-4-neon"), Some(" 方案甲 "));
+        assert_eq!(
+            derive_slot_label(&explicit, "Antigravity (agy)", true, 0),
+            "方案甲"
+        );
+
+        let duplicate = candidate("agy", Some("gemini-4-carbon"), None);
+        assert_eq!(
+            derive_slot_label(&duplicate, "Antigravity (agy)", true, 1),
+            "Antigravity (agy) · gemini-4-carbon"
+        );
+
+        let single = candidate("codex", Some("gpt-5.3-codex"), None);
+        assert_eq!(derive_slot_label(&single, "Codex", false, 2), "Codex");
+
+        let bare_duplicate = candidate("pi", None, None);
+        assert_eq!(derive_slot_label(&bare_duplicate, "Pi", true, 3), "Pi #4");
     }
 }
