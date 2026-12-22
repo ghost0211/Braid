@@ -1018,7 +1018,15 @@ function ArtifactDetailView({
           ) : (
             <ScrollArea className="artifacts-md-scroll">
               <div className="artifacts-md-content">
-                <Markdown onOpenFile={handleOpenMarkdownRef}>
+                <Markdown
+                  imageContext={{
+                    taskId: task.id,
+                    cwd: task.cwd,
+                    workspaceId: task.workspaceId,
+                    basePath: artifact.path,
+                  }}
+                  onOpenFile={handleOpenMarkdownRef}
+                >
                   {result.text}
                 </Markdown>
               </div>

@@ -249,6 +249,13 @@ export const zhCN = {
   "md.mermaidAlt": "Mermaid 图表",
   "md.renderingDiagram": "正在渲染图表…",
   "md.ctrlClickEditor": "{path}（Ctrl+点击在编辑器中打开）",
+  "md.imageLoading": "正在加载图片…",
+  "md.imageLoadFailed": "无法加载图片",
+  "md.imageOversized": "图片超过内联预览上限（{size}）",
+  "md.imagePreviewAria": "放大查看图片 {name}",
+  "md.imageOpenInPanel": "在右侧打开",
+  "md.imageRetry": "重新加载图片",
+  "md.imageFallbackAlt": "图片",
 
   // Stores & transcript
   "store.approval.toast": "需要审批 · {taskTitle}：{title}",

@@ -944,6 +944,8 @@ const AgentRow = memo(function AgentRow({
   showActions,
   taskId,
   cwd,
+  workspaceId,
+  onResize,
   openFiles,
   openExternal,
 }: {
@@ -951,6 +953,8 @@ const AgentRow = memo(function AgentRow({
   showActions: boolean;
   taskId: string;
   cwd: string;
+  workspaceId: string | null;
+  onResize?: () => void;
   openFiles: (path: string) => void;
   openExternal: (path: string) => void;
 }) {
@@ -978,6 +982,8 @@ const AgentRow = memo(function AgentRow({
   return (
     <article className="conversation-agent" data-streaming={item.streaming}>
       <Markdown
+        imageContext={{ taskId, cwd, workspaceId }}
+        onImageLoad={onResize}
         onOpenFile={(path) => openFiles(relativeWorkspacePath(cwd, path))}
         onOpenExternal={openExternal}
       >
@@ -1969,6 +1975,10 @@ const SingleItemRow = memo(
             showActions={showAgentActions}
             taskId={task.id}
             cwd={task.cwd}
+            workspaceId={
+              isScratchWorkspace(task.workspaceId) ? null : task.workspaceId
+            }
+            onResize={onResize ? () => onResize(null, false) : undefined}
             openFiles={openFiles}
             openExternal={openExternal}
           />
@@ -1987,7 +1997,11 @@ const SingleItemRow = memo(
           return (
             <SubagentCard
               item={item}
+              taskId={task.id}
               cwd={task.cwd}
+              workspaceId={
+                isScratchWorkspace(task.workspaceId) ? null : task.workspaceId
+              }
               defaultExpanded={defaultExpanded}
               resetKey={resetKey}
               focusRequest={focusRequest}

@@ -580,7 +580,16 @@ export function SideQuestion({ task }: { task: Task }) {
                   className="side-question-entry-answer"
                   role={index === 0 ? "status" : undefined}
                 >
-                  <Markdown compact>{entry.answer}</Markdown>
+                  <Markdown
+                    compact
+                    imageContext={{
+                      taskId: id,
+                      cwd: task.cwd,
+                      workspaceId: isScratch ? null : task.workspaceId,
+                    }}
+                  >
+                    {entry.answer}
+                  </Markdown>
                 </div>
               </article>
             ))}

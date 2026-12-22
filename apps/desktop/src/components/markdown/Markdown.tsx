@@ -1,4 +1,13 @@
-import { Check, ChevronDown, Copy, FileText, LoaderCircle } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  FileText,
+  ImageOff,
+  LoaderCircle,
+  RefreshCw,
+} from "lucide-react";
 import {
   Children,
   isValidElement,
@@ -18,8 +27,17 @@ import remarkGfm from "remark-gfm";
 import { openWebLink } from "../../features/preview/url";
 import { t, useT } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
-import { IconButton, Skeleton, toast } from "../ui";
+import { Button, Dialog, IconButton, Skeleton, toast } from "../ui";
 import { highlightCode, type MarkdownTheme } from "./highlight";
+import {
+  formatMarkdownImageBytes,
+  getCachedMarkdownImage,
+  isSafeImageDataUrl,
+  type LoadedMarkdownImage,
+  loadMarkdownImage,
+  type MarkdownImageContext,
+  resolveMarkdownImageTarget,
+} from "./markdown-images";
 import "./markdown.css";
 
 const plugins = [remarkGfm];
@@ -471,6 +489,14 @@ function transformMarkdownUrl(url: string, key: string): string {
   ) {
     return url;
   }
+  if (
+    key === "src" &&
+    (/^file:/i.test(url) ||
+      /^[A-Za-z]:[\\/]/.test(url) ||
+      isSafeImageDataUrl(url))
+  ) {
+    return url;
+  }
   return defaultUrlTransform(url);
 }
 
@@ -549,11 +575,214 @@ function PathButton({
   );
 }
 
+function MarkdownImage({
+  src,
+  alt,
+  title,
+  imageContext,
+  onOpenFile,
+  onImageLoad,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+  imageContext?: MarkdownImageContext;
+  onOpenFile?: (path: string) => void;
+  onImageLoad?: () => void;
+}) {
+  const tr = useT();
+  const target = useMemo(
+    () => resolveMarkdownImageTarget(src, imageContext),
+    [src, imageContext],
+  );
+  const taskId = imageContext?.taskId;
+  const localPath = target.kind === "local" ? target.path : null;
+
+  const [reloadTick, setReloadTick] = useState(0);
+  const [failedDirectSrc, setFailedDirectSrc] = useState<string | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [localState, setLocalState] = useState<LoadedMarkdownImage | null>(
+    () =>
+      taskId && localPath ? getCachedMarkdownImage(taskId, localPath) : null,
+  );
+  const directFailed =
+    target.kind === "direct" && failedDirectSrc === target.url;
+
+  useEffect(() => {
+    if (!taskId || !localPath || !imageContext) {
+      setLocalState(null);
+      return;
+    }
+    const force = reloadTick > 0;
+    if (!force) {
+      const cached = getCachedMarkdownImage(taskId, localPath);
+      if (cached) {
+        setLocalState(cached);
+        return;
+      }
+    }
+    let cancelled = false;
+    setLocalState(null);
+    void loadMarkdownImage(localPath, imageContext, force).then((loaded) => {
+      if (!cancelled) setLocalState(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [imageContext, localPath, reloadTick, taskId]);
+
+  const displayName =
+    alt?.trim() ||
+    (localPath ? basenameFromPath(localPath) : "") ||
+    tr("md.imageFallbackAlt");
+
+  const renderLightboxImage = (
+    imgSrc: string,
+    openPath: string | null,
+    handleError?: () => void,
+  ) => (
+    <span className="md-image-wrap">
+      <Dialog.Root open={lightboxOpen} onOpenChange={setLightboxOpen}>
+        <Dialog.Trigger asChild>
+          <button
+            type="button"
+            className="md-image-trigger"
+            aria-label={tr("md.imagePreviewAria", { name: displayName })}
+            title={title || alt || openPath || undefined}
+          >
+            <img
+              className="md-image"
+              src={imgSrc}
+              alt={alt ?? displayName}
+              loading="lazy"
+              onLoad={onImageLoad}
+              onError={handleError}
+            />
+          </button>
+        </Dialog.Trigger>
+        <Dialog.Content
+          className="md-image-lightbox"
+          aria-describedby={undefined}
+        >
+          <Dialog.Title className="md-image-lightbox-title">
+            {displayName}
+          </Dialog.Title>
+          <img
+            className="md-image-lightbox-img"
+            src={imgSrc}
+            alt={alt ?? displayName}
+          />
+          {openPath && onOpenFile && (
+            <div className="md-image-lightbox-actions">
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setLightboxOpen(false);
+                  onOpenFile(openPath);
+                }}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                {tr("md.imageOpenInPanel")}
+              </Button>
+            </div>
+          )}
+        </Dialog.Content>
+      </Dialog.Root>
+    </span>
+  );
+
+  if (target.kind === "direct" && !directFailed) {
+    return renderLightboxImage(target.url, null, () =>
+      setFailedDirectSrc(target.url),
+    );
+  }
+
+  if (target.kind === "local" && taskId) {
+    if (!localState) {
+      return (
+        <span className="md-image-status" role="status">
+          <LoaderCircle
+            size={13}
+            className="md-image-spinner"
+            aria-hidden="true"
+          />
+          <span className="md-image-status-label">
+            {alt?.trim() || tr("md.imageLoading")}
+          </span>
+        </span>
+      );
+    }
+    if (localState.status === "loaded") {
+      return renderLightboxImage(localState.dataUrl, localState.resolvedPath);
+    }
+
+    const reason =
+      localState.status === "oversized"
+        ? tr("md.imageOversized", {
+            size: formatMarkdownImageBytes(localState.size),
+          })
+        : tr("md.imageLoadFailed");
+
+    return (
+      <span className="md-image-fallback">
+        <ImageOff size={14} aria-hidden="true" />
+        {onOpenFile ? (
+          <button
+            type="button"
+            className="md-image-fallback-link"
+            onClick={() => onOpenFile(localState.resolvedPath)}
+          >
+            {displayName}
+          </button>
+        ) : (
+          <span className="md-image-fallback-name">{displayName}</span>
+        )}
+        <span className="md-image-fallback-reason">{reason}</span>
+        <button
+          type="button"
+          className="md-image-fallback-retry"
+          aria-label={tr("md.imageRetry")}
+          title={tr("md.imageRetry")}
+          onClick={() => setReloadTick((value) => value + 1)}
+        >
+          <RefreshCw size={12} aria-hidden="true" />
+        </button>
+      </span>
+    );
+  }
+
+  // Fallback when direct URL failed, src was sanitized/invalid, or no task imageContext is available.
+  const openablePath = target.kind === "local" ? target.path : null;
+  return (
+    <span className="md-image-fallback">
+      <ImageOff size={14} aria-hidden="true" />
+      {openablePath && onOpenFile ? (
+        <button
+          type="button"
+          className="md-image-fallback-link"
+          onClick={() => onOpenFile(openablePath)}
+        >
+          {displayName}
+        </button>
+      ) : (
+        <span className="md-image-fallback-name">{displayName}</span>
+      )}
+      <span className="md-image-fallback-reason">
+        {tr("md.imageLoadFailed")}
+      </span>
+    </span>
+  );
+}
+
 export interface MarkdownProps {
   children: string;
   className?: string;
   onOpenFile?: (path: string) => void;
   onOpenExternal?: (path: string) => void;
+  /** Task context enabling controlled local/SSH workspace & artifact image rendering in `<img>`. */
+  imageContext?: MarkdownImageContext;
+  /** Invoked when an inline image finishes loading so virtualized containers can re-measure height. */
+  onImageLoad?: () => void;
   /** Compact mode is used by reasoning and tool output previews. */
   compact?: boolean;
 }
@@ -564,19 +793,52 @@ export function Markdown({
   className,
   onOpenFile,
   onOpenExternal,
+  imageContext,
+  onImageLoad,
   compact = false,
 }: MarkdownProps) {
   const processedChildren = useMemo(
     () => preprocessMarkdownDirectives(children),
     [children],
   );
+  const imgTaskId = imageContext?.taskId;
+  const imgCwd = imageContext?.cwd;
+  const imgWorkspaceId = imageContext?.workspaceId;
+  const imgBasePath = imageContext?.basePath;
+  const stableImageContext = useMemo<MarkdownImageContext | undefined>(
+    () =>
+      imgTaskId
+        ? {
+            taskId: imgTaskId,
+            cwd: imgCwd,
+            workspaceId: imgWorkspaceId,
+            basePath: imgBasePath,
+          }
+        : undefined,
+    [imgBasePath, imgCwd, imgTaskId, imgWorkspaceId],
+  );
+  const onImageLoadRef = useRef(onImageLoad);
+  onImageLoadRef.current = onImageLoad;
 
   const components = useMemo<Components>(() => {
     const open = (path: string) => onOpenFile?.(path);
+    const notifyImageLoad = () => onImageLoadRef.current?.();
     return {
       pre({ children: preChildren }) {
         const fence = extractFence(preChildren);
         return <CodeBlock code={fence.code} language={fence.language} />;
+      },
+      img({ src, alt, title }) {
+        return (
+          <MarkdownImage
+            src={src}
+            alt={alt}
+            title={title}
+            imageContext={stableImageContext}
+            onOpenFile={onOpenFile}
+            onImageLoad={notifyImageLoad}
+          />
+        );
       },
       code({ className: codeClassName, children: codeChildren, ...props }) {
         const text = nodeText(codeChildren);
@@ -669,7 +931,7 @@ export function Markdown({
         );
       },
     };
-  }, [onOpenExternal, onOpenFile]);
+  }, [onOpenExternal, onOpenFile, stableImageContext]);
 
   return (
     <div

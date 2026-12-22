@@ -438,7 +438,9 @@ function SubagentChildStep({
 /** Dedicated collapsible card presenting a delegated subagent run and its nested child steps. */
 export function SubagentCard({
   item,
+  taskId,
   cwd,
+  workspaceId,
   defaultExpanded = false,
   resetKey,
   focusRequest,
@@ -446,7 +448,9 @@ export function SubagentCard({
   openExternal,
 }: {
   item: TranscriptToolItem;
+  taskId?: string;
   cwd: string;
+  workspaceId?: string | null;
   defaultExpanded?: boolean;
   resetKey?: ConversationDensity;
   focusRequest?: number;
@@ -618,6 +622,9 @@ export function SubagentCard({
                 <div className="conversation-subagent-result">
                   <Markdown
                     compact
+                    imageContext={
+                      taskId ? { taskId, cwd, workspaceId } : undefined
+                    }
                     onOpenFile={(path) =>
                       openFiles(relativeWorkspacePath(cwd, path))
                     }

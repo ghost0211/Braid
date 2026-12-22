@@ -772,6 +772,12 @@ function TaskFilesPanel({ task }: { task: Task }) {
                 <ScrollArea className="files-md-scroll">
                   <div className="files-md-content">
                     <Markdown
+                      imageContext={{
+                        taskId: task.id,
+                        cwd: task.cwd,
+                        workspaceId: isScratch ? null : task.workspaceId,
+                        basePath: activePath,
+                      }}
                       onOpenFile={handleOpenMarkdownRef}
                       onOpenExternal={
                         sshHostId ? undefined : handleOpenMarkdownExternal

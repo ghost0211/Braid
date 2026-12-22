@@ -254,6 +254,13 @@ export const en: Record<MessageKey, string> = {
   "md.mermaidAlt": "Mermaid diagram",
   "md.renderingDiagram": "Rendering diagram…",
   "md.ctrlClickEditor": "{path} (Ctrl+Click to open in editor)",
+  "md.imageLoading": "Loading image…",
+  "md.imageLoadFailed": "Failed to load image",
+  "md.imageOversized": "Image exceeds inline preview limit ({size})",
+  "md.imagePreviewAria": "Zoom image {name}",
+  "md.imageOpenInPanel": "Open in panel",
+  "md.imageRetry": "Retry loading image",
+  "md.imageFallbackAlt": "Image",
 
   // Stores & transcript
   "store.approval.toast": "Approval needed · {taskTitle}: {title}",
