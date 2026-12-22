@@ -1891,8 +1891,8 @@ mod tests {
             .as_array_mut()
             .expect("registry skins array");
         assert!(
-            entries.len() >= 9,
-            "marketplace should ship at least 9 curated skins (found {})",
+            entries.len() >= 15,
+            "marketplace should ship at least 15 curated skins (found {})",
             entries.len()
         );
         for entry in entries.iter_mut() {

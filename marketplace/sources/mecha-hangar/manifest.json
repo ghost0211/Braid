@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "id": "mecha-hangar",
+  "name": "Mecha Hangar",
+  "author": "Iron Frame",
+  "version": "1.0.0",
+  "description": "Industrial mecha hangar with HUD grid overlays, hazard amber accents, and angular cockpit surfaces.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts"
+  ],
+  "previewSwatches": [
+    "#0c1117",
+    "#151d28",
+    "#e9f1f8",
+    "#ffb020",
+    "#38d6ff"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#0c1117",
+      "--bg-rail": "#0c1117",
+      "--bg-sidebar": "#10161f",
+      "--bg-panel": "#151d28",
+      "--bg-elevated": "#1c2634",
+      "--bg-subtle": "#202c3c",
+      "--bg-hover": "#28374a",
+      "--bg-selected": "#32455c",
+      "--border": "#29384a",
+      "--border-subtle": "rgba(196, 225, 255, 0.07)",
+      "--border-strong": "#445b76",
+      "--text-primary": "#e9f1f8",
+      "--text-secondary": "#b7c8d9",
+      "--text-tertiary": "#95abc0",
+      "--accent": "#ffb020",
+      "--text-on-accent": "#1a0f00",
+      "--bg-send": "#e9f1f8",
+      "--text-on-send": "#0c1117",
+      "--status-running": "#38d6ff",
+      "--status-approval": "#ffd166",
+      "--status-approval-text": "#ffd166",
+      "--status-approval-bg": "rgba(255, 209, 102, 0.14)",
+      "--status-approval-bg-hover": "rgba(255, 209, 102, 0.22)",
+      "--status-done": "#5ce08f",
+      "--status-error": "#ff6b6b",
+      "--diff-add-bg": "rgba(92, 224, 143, 0.16)",
+      "--diff-del-bg": "rgba(255, 107, 107, 0.18)",
+      "--bg-code": "#080c11",
+      "--text-code": "#dfeaf5",
+      "--p-agy": "#79a8ff",
+      "--p-codex": "#5cd6b0",
+      "--p-claude": "#f08f72",
+      "--p-opencode": "#63d7ea",
+      "--p-pi": "#ffb020",
+      "--p-kimi": "#9b9bff",
+      "--p-minimax": "#ff7a7a",
+      "--p-acp": "#b8a6ff",
+      "--font-sans": "\"Bahnschrift\", \"Segoe UI Variable Display\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"Cascadia Code\", \"JetBrains Mono\", Consolas, monospace",
+      "--radius-chip": "2px",
+      "--radius-control": "4px",
+      "--radius-panel": "4px",
+      "--radius-frame": "6px",
+      "--radius-composer": "8px",
+      "--radius-pill": "4px"
+    }
+  },
+  "codeTheme": {
+    "dark": "vesper"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/mecha-hangar.png",
+      "fit": "cover",
+      "position": "center",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.18
+    },
+    "panelOpacity": 0.64,
+    "panelBlurPx": 8
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/mecha-crest.svg",
+    "navWorkflows": "assets/icons/mecha-reticle.svg",
+    "composerSend": "assets/icons/mecha-send.svg",
+    "emptyStateEmblem": "assets/icons/mecha-hazard.svg"
+  },
+  "iconStrokeWidth": 2,
+  "customCssPath": null
+}

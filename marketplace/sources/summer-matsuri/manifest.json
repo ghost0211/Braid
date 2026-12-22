@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "id": "summer-matsuri",
+  "name": "Summer Matsuri",
+  "author": "Yoi Studio",
+  "version": "1.0.0",
+  "description": "Night festival fireworks, glowing paper lanterns, and warm yakisoba-stand amber over deep indigo.",
+  "tags": [
+    "dark",
+    "background",
+    "glass",
+    "icons",
+    "fonts"
+  ],
+  "previewSwatches": [
+    "#0e1124",
+    "#181d38",
+    "#fff3e8",
+    "#ff8a5c",
+    "#ffd166"
+  ],
+  "variants": {
+    "dark": {
+      "--bg-app": "#0e1124",
+      "--bg-rail": "#0e1124",
+      "--bg-sidebar": "#12162c",
+      "--bg-panel": "#181d38",
+      "--bg-elevated": "#202647",
+      "--bg-subtle": "#242b4f",
+      "--bg-hover": "#2d3560",
+      "--bg-selected": "#384173",
+      "--border": "#2b3259",
+      "--border-subtle": "rgba(255, 226, 200, 0.07)",
+      "--border-strong": "#485084",
+      "--text-primary": "#fff3e8",
+      "--text-secondary": "#f0d7c4",
+      "--text-tertiary": "#d0b5a3",
+      "--accent": "#ff8a5c",
+      "--text-on-accent": "#2a0d05",
+      "--bg-send": "#ffe0c2",
+      "--text-on-send": "#1f0f0a",
+      "--status-running": "#7dd3fc",
+      "--status-approval": "#ffd166",
+      "--status-approval-text": "#ffd166",
+      "--status-approval-bg": "rgba(255, 209, 102, 0.14)",
+      "--status-approval-bg-hover": "rgba(255, 209, 102, 0.22)",
+      "--status-done": "#86e0a8",
+      "--status-error": "#ff7a7a",
+      "--diff-add-bg": "rgba(134, 224, 168, 0.16)",
+      "--diff-del-bg": "rgba(255, 122, 122, 0.18)",
+      "--bg-code": "#0a0d1c",
+      "--text-code": "#f4e4d4",
+      "--p-agy": "#8fa8ff",
+      "--p-codex": "#66e0c2",
+      "--p-claude": "#ff9e87",
+      "--p-opencode": "#6fdcf2",
+      "--p-pi": "#ffd166",
+      "--p-kimi": "#b0a2ff",
+      "--p-minimax": "#ff7a90",
+      "--p-acp": "#f29bdd",
+      "--font-sans": "\"Avenir Next\", \"Segoe UI Variable Text\", \"PingFang SC\", sans-serif",
+      "--font-mono": "\"JetBrains Mono\", Consolas, monospace",
+      "--radius-chip": "6px",
+      "--radius-control": "10px",
+      "--radius-panel": "12px",
+      "--radius-frame": "14px",
+      "--radius-composer": "18px",
+      "--radius-pill": "999px"
+    }
+  },
+  "codeTheme": {
+    "dark": "solarized-dark"
+  },
+  "background": {
+    "app": {
+      "asset": "assets/backgrounds/summer-matsuri.png",
+      "fit": "cover",
+      "position": "center bottom",
+      "opacity": 0.9,
+      "blurPx": 0,
+      "scrimOpacity": 0.16
+    },
+    "panelOpacity": 0.66,
+    "panelBlurPx": 9
+  },
+  "fonts": [],
+  "icons": {
+    "appLogo": "assets/icons/fan.svg",
+    "navNewChat": "assets/icons/firework.svg",
+    "navWorkflows": "assets/icons/fan.svg",
+    "composerSend": "assets/icons/matsuri-send.svg",
+    "emptyStateEmblem": "assets/icons/lantern.svg"
+  },
+  "iconStrokeWidth": 1.8,
+  "customCssPath": null
+}

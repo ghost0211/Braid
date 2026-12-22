@@ -23,6 +23,12 @@ Official static catalog consumed by Braid's online community skin store
 | `neon-arcade` | Synthwave arcade night | Dark | Neon grid wallpaper, pixel invader emblem, vivid cyan/magenta |
 | `ocean-abyss` | Deep sea with caustic light rays | Dark + Light | Ocean wallpaper, glass panels, calm code colors |
 | `espresso-latte` | Cozy café linen | Dark + Light | Tiling woven texture, caramel accents, coffee-cup emblem |
+| `starlight-idol` | Anime concert stage with spotlight beams | Dark + Light | Sparkling stage wallpaper, idol star/mic/send icons, frosted glass |
+| `haru-academy` | Anime after-school classroom window | Dark + Light | Sky/window and cherry-blossom wallpaper, ribbon/book icons |
+| `prism-wish` | Magical-girl pastel dream sky | Dark + Light | Crescent moon, magic circle and rainbow-arc wallpaper, wand/heart icons |
+| `mecha-hangar` | Mecha anime industrial hangar | Dark | HUD reticle, hazard stripes and mecha silhouette wallpaper, angular radii |
+| `summer-matsuri` | Anime night festival fireworks | Dark | Firework bursts, paper lantern garland and stall silhouettes, fan/lantern icons |
+| `manga-panel` | Monochrome manga paper screentone | Light | Halftone screentone, speed lines and cinnabar disc wallpaper, ink comic icons |
 
 ## Layout
 

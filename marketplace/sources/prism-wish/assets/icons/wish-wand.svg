@@ -1,0 +1,5 @@
+<svg viewBox="0 0 24 24" fill="none">
+  <path d="M4 20L14.5 9.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+  <path d="M16 3l1.6 4.1L22 8.7l-4.4 1.6L16 14.5l-1.6-4.2L10 8.7l4.4-1.6L16 3z" fill="#ffd166"/>
+  <path d="M7 5l.8 2.2L10 8l-2.2.8L7 11l-.8-2.2L4 8l2.2-.8L7 5z" fill="#ff8fd0"/>
+</svg>

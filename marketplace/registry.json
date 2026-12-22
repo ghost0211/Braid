@@ -231,6 +231,165 @@
       "sha256": "b0b2b13af7cb41389ee11ed753ffc498c47676f373e37bee8980a047ac191a0c",
       "sizeBytes": 36610,
       "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "starlight-idol",
+      "name": "Starlight Idol",
+      "author": "Aster Stage",
+      "version": "1.0.0",
+      "description": "Starlight concert stage with glowing spotlight beams, pastel neon accents, and sparkling idol emblem.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#100a24",
+        "#1b1238",
+        "#f7efff",
+        "#ff6fb5",
+        "#ffd166"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/starlight-idol.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/starlight-idol-1.0.0.braid-skin",
+      "sha256": "f33f649d48b39a9510f7c9d55a1ed47ab56ee97ee46196cfc02193feb08fc9b5",
+      "sizeBytes": 189978,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "haru-academy",
+      "name": "Haru Academy",
+      "author": "Studio Sora",
+      "version": "1.0.0",
+      "description": "After-school sky and cherry-blossom classroom nostalgia with crisp ribbon icons and soft rounded surfaces.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#10182b",
+        "#18243d",
+        "#eaf2ff",
+        "#f4a6c2",
+        "#7cc4ff"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/haru-academy.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/haru-academy-1.0.0.braid-skin",
+      "sha256": "9a8f4655e9b8651e8c6715fdde644002947f2068bb12af212ca5ad7e8f61e819",
+      "sizeBytes": 81423,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "prism-wish",
+      "name": "Prism Wish",
+      "author": "Lumina Atelier",
+      "version": "1.0.0",
+      "description": "Dreamy magical-girl pastel sky with prism sparkles, moonlit wishes, and wand-and-heart icon slots.",
+      "tags": [
+        "dark",
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#211238",
+        "#301a4f",
+        "#fff0ff",
+        "#ffd166",
+        "#ff8fd0"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/prism-wish.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/prism-wish-1.0.0.braid-skin",
+      "sha256": "5ee4e3c582f0d1794b46ab72b204db2665e1b5277f077b2cbb40cec8a305a9a4",
+      "sizeBytes": 103500,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "mecha-hangar",
+      "name": "Mecha Hangar",
+      "author": "Iron Frame",
+      "version": "1.0.0",
+      "description": "Industrial mecha hangar with HUD grid overlays, hazard amber accents, and angular cockpit surfaces.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#0c1117",
+        "#151d28",
+        "#e9f1f8",
+        "#ffb020",
+        "#38d6ff"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/mecha-hangar.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/mecha-hangar-1.0.0.braid-skin",
+      "sha256": "d9dff1cc6e57c8604cc601280460f811ae8f4ada929a74b914e569f6a4e038ef",
+      "sizeBytes": 75703,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "summer-matsuri",
+      "name": "Summer Matsuri",
+      "author": "Yoi Studio",
+      "version": "1.0.0",
+      "description": "Night festival fireworks, glowing paper lanterns, and warm yakisoba-stand amber over deep indigo.",
+      "tags": [
+        "dark",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#0e1124",
+        "#181d38",
+        "#fff3e8",
+        "#ff8a5c",
+        "#ffd166"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/summer-matsuri.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/summer-matsuri-1.0.0.braid-skin",
+      "sha256": "e48eb32f67b56a05898e74e80af17fd863ec729c452e030490b3ec918d3ce82a",
+      "sizeBytes": 162006,
+      "minAppVersion": "0.6.0"
+    },
+    {
+      "id": "manga-panel",
+      "name": "Manga Panel",
+      "author": "Ink Panel",
+      "version": "1.0.0",
+      "description": "Monochrome manga paper with screentone halftone wallpaper, ink speed-line icons, and cinnabar-red focus rings.",
+      "tags": [
+        "light",
+        "background",
+        "glass",
+        "icons",
+        "fonts"
+      ],
+      "previewSwatches": [
+        "#f7f4ec",
+        "#fffdf8",
+        "#17161a",
+        "#d62828",
+        "#45434c"
+      ],
+      "previewImageUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/manga-panel.png",
+      "downloadUrl": "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/manga-panel-1.0.0.braid-skin",
+      "sha256": "2509630153145631ff681cc806755551ede4f6bb660e29e53f4ca8983ced7445",
+      "sizeBytes": 63647,
+      "minAppVersion": "0.6.0"
     }
   ]
 }
