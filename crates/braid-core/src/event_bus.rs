@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use braid_git::Git;
@@ -13,7 +14,7 @@ use braid_protocol::{
 };
 use braid_store::{EventInput, Store, TaskRuntimePatch};
 use parking_lot::{Mutex, RwLock};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -76,6 +77,47 @@ pub(crate) struct TaskTrackingMeta {
 pub(crate) type SessionMap = Arc<RwLock<HashMap<TaskId, Arc<dyn ProviderSession>>>>;
 /// Shared per-task metadata map.
 pub(crate) type TaskMetaMap = Arc<Mutex<HashMap<TaskId, TaskTrackingMeta>>>;
+type PendingSnapshotMap = Arc<Mutex<HashMap<TaskId, Vec<(u64, watch::Receiver<bool>)>>>>;
+
+static NEXT_SNAPSHOT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// RAII guard tracking an in-flight background Git snapshot (`baseline_tree` or `end_tree`)
+/// for a task so destructive operations like `edit_and_resend(revert_files = true)` can wait
+/// for snapshot persistence without blocking normal turn completion.
+pub(crate) struct PendingSnapshotGuard {
+    map: PendingSnapshotMap,
+    task_id: TaskId,
+    id: u64,
+    done_tx: watch::Sender<bool>,
+}
+
+impl Drop for PendingSnapshotGuard {
+    fn drop(&mut self) {
+        let _ = self.done_tx.send(true);
+        let mut map = self.map.lock();
+        if let Some(entries) = map.get_mut(&self.task_id) {
+            entries.retain(|(entry_id, _)| *entry_id != self.id);
+            if entries.is_empty() {
+                map.remove(&self.task_id);
+            }
+        }
+    }
+}
+
+fn register_pending_snapshot(map: &PendingSnapshotMap, task_id: &str) -> PendingSnapshotGuard {
+    let id = NEXT_SNAPSHOT_ID.fetch_add(1, Ordering::Relaxed);
+    let (done_tx, done_rx) = watch::channel(false);
+    map.lock()
+        .entry(task_id.to_owned())
+        .or_default()
+        .push((id, done_rx));
+    PendingSnapshotGuard {
+        map: Arc::clone(map),
+        task_id: task_id.to_owned(),
+        id,
+        done_tx,
+    }
+}
 
 enum BusCommand {
     PublishImmediate {
@@ -134,6 +176,7 @@ pub struct EventBus {
     cmd_tx: mpsc::UnboundedSender<BusCommand>,
     broadcast_tx: broadcast::Sender<CoreEvent>,
     task_meta: TaskMetaMap,
+    pending_snapshots: PendingSnapshotMap,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -156,6 +199,7 @@ impl EventBus {
         let (sink_tx, sink_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let task_meta: TaskMetaMap = Arc::new(Mutex::new(HashMap::new()));
+        let pending_snapshots: PendingSnapshotMap = Arc::new(Mutex::new(HashMap::new()));
 
         let worker_ctx = WorkerContext {
             store,
@@ -169,6 +213,7 @@ impl EventBus {
             auto_retry_tx,
             broadcast_tx: broadcast_tx.clone(),
             task_meta: Arc::clone(&task_meta),
+            pending_snapshots: Arc::clone(&pending_snapshots),
             delta_window,
             pending_deltas: HashMap::new(),
         };
@@ -180,6 +225,7 @@ impl EventBus {
             cmd_tx,
             broadcast_tx,
             task_meta,
+            pending_snapshots,
             worker: Mutex::new(Some(handle)),
         }
     }
@@ -368,6 +414,29 @@ impl EventBus {
         }
     }
 
+    /// Registers an in-flight background Git snapshot for `task_id`.
+    pub(crate) fn track_pending_snapshot(&self, task_id: &str) -> PendingSnapshotGuard {
+        register_pending_snapshot(&self.pending_snapshots, task_id)
+    }
+
+    /// Waits for all in-flight background Git snapshots for `task_id` to finish persisting.
+    pub(crate) async fn wait_pending_snapshots(&self, task_id: &str) {
+        loop {
+            let receivers: Vec<watch::Receiver<bool>> = {
+                let map = self.pending_snapshots.lock();
+                match map.get(task_id) {
+                    Some(entries) if !entries.is_empty() => {
+                        entries.iter().map(|(_, rx)| rx.clone()).collect()
+                    }
+                    _ => return,
+                }
+            };
+            for mut rx in receivers {
+                let _ = rx.wait_for(|done| *done).await;
+            }
+        }
+    }
+
     /// Gracefully flushes remaining events and stops the background worker task.
     pub async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
@@ -393,6 +462,7 @@ struct WorkerContext {
     auto_retry_tx: Option<mpsc::UnboundedSender<TaskId>>,
     broadcast_tx: broadcast::Sender<CoreEvent>,
     task_meta: TaskMetaMap,
+    pending_snapshots: PendingSnapshotMap,
     delta_window: Duration,
     pending_deltas: HashMap<TaskId, PendingDelta>,
 }
@@ -1310,8 +1380,10 @@ impl WorkerContext {
         let cwd = std::path::PathBuf::from(&task.cwd);
         let turn_id_owned = turn_id.to_owned();
         let (fast_tx, fast_rx) = oneshot::channel::<Option<DiffStats>>();
+        let snapshot_guard = register_pending_snapshot(&self.pending_snapshots, &task.id);
 
         tokio::spawn(async move {
+            let _snapshot_guard = snapshot_guard;
             let (end_tree, summaries) = match git
                 .snapshot_and_diff_summary(&cwd, first_baseline.as_ref())
                 .await
@@ -1767,6 +1839,38 @@ mod tests {
         .unwrap();
         let after_explicit = store.tasks().get("task-title").await.unwrap().unwrap();
         assert_eq!(after_explicit.title, "用户手动标题");
+
+        bus.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn wait_pending_snapshots_blocks_until_background_guard_drops() {
+        let (_dir, _store, bus) = setup_event_bus().await;
+        let bus = Arc::new(bus);
+
+        // No pending snapshots returns immediately.
+        tokio::time::timeout(
+            Duration::from_millis(100),
+            bus.wait_pending_snapshots("task-snap"),
+        )
+        .await
+        .expect("empty pending snapshot list should return immediately");
+
+        let guard = bus.track_pending_snapshot("task-snap");
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let completed_worker = Arc::clone(&completed);
+        tokio::spawn(async move {
+            let _guard = guard;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            completed_worker.store(true, Ordering::Release);
+        });
+
+        bus.wait_pending_snapshots("task-snap").await;
+        assert!(
+            completed.load(Ordering::Acquire),
+            "wait_pending_snapshots must wait until the guard finishes and drops"
+        );
+        assert!(bus.pending_snapshots.lock().is_empty());
 
         bus.shutdown().await;
     }

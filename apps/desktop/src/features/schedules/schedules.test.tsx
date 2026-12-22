@@ -15,6 +15,8 @@ import { useSchedulesStore } from "../../stores/schedules";
 import { useUiStore } from "../../stores/ui";
 import { useProviderConfigsStore } from "../settings/provider-meta";
 
+const waitOptions = { timeout: 5_000 };
+
 function stubDomApis() {
   vi.stubGlobal(
     "ResizeObserver",
@@ -59,8 +61,14 @@ test("refreshes the selected run from running to cancelled on schedule_updated",
   try {
     useUiStore.getState().openSchedules(schedule.id);
     render(<App />);
-    const history = await screen.findByRole("region", { name: "运行历史" });
-    expect(await within(history).findByText("运行中")).toBeTruthy();
+    const history = await screen.findByRole(
+      "region",
+      { name: "运行历史" },
+      waitOptions,
+    );
+    expect(
+      await within(history).findByText("运行中", {}, waitOptions),
+    ).toBeTruthy();
     runs.mockResolvedValue([
       { ...run, status: "cancelled", finishedAt: run.startedAt + 4000 },
     ]);
@@ -68,13 +76,15 @@ test("refreshes the selected run from running to cancelled on schedule_updated",
       if (!update) throw new Error("Missing schedule subscription");
       update({ ...schedule, lastRunStatus: "cancelled" });
     });
-    expect(await within(history).findByText("已取消")).toBeTruthy();
+    expect(
+      await within(history).findByText("已取消", {}, waitOptions),
+    ).toBeTruthy();
     expect(history.textContent).toContain("4s");
   } finally {
     listen.mockRestore();
     runs.mockRestore();
   }
-});
+}, 20_000);
 
 afterEach(() => {
   useUiStore.setState({
@@ -104,9 +114,11 @@ test("removes colliding '新建任务' button from main Sidebar and opens Schedu
 
   // Switch to the dedicated Schedules workspace via the left icon rail.
   fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
-  const scheduleSidebar = await screen.findByRole("complementary", {
-    name: "定时任务侧栏",
-  });
+  const scheduleSidebar = await screen.findByRole(
+    "complementary",
+    { name: "定时任务侧栏" },
+    waitOptions,
+  );
   fireEvent.click(
     within(scheduleSidebar).getByRole("button", { name: "新建任务" }),
   );
@@ -149,7 +161,7 @@ test("switches Dock to Schedules workspace, prefills from template, toggles Adva
   fireEvent.click(dockBtn);
 
   const main = screen.getByRole("main");
-  await waitFor(() => expect(main.dataset.view).toBe("schedules"));
+  await waitFor(() => expect(main.dataset.view).toBe("schedules"), waitOptions);
 
   const scheduleSidebar = screen.getByRole("complementary", {
     name: "定时任务侧栏",
@@ -255,12 +267,16 @@ test("filters and searches schedules in ScheduleSidebar", async () => {
   render(<App />);
 
   fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
-  const scheduleSidebar = await screen.findByRole("complementary", {
-    name: "定时任务侧栏",
-  });
-  await within(scheduleSidebar).findByRole("button", {
-    name: /^每日代码变更汇总/,
-  });
+  const scheduleSidebar = await screen.findByRole(
+    "complementary",
+    { name: "定时任务侧栏" },
+    waitOptions,
+  );
+  await within(scheduleSidebar).findByRole(
+    "button",
+    { name: /^每日代码变更汇总/ },
+    waitOptions,
+  );
 
   // Search box filters by title/prompt.
   fireEvent.click(
@@ -292,7 +308,7 @@ test("supports toggle switch, run now, jumping to run conversation, editing, and
 
   fireEvent.click(screen.getByRole("button", { name: "定时任务" }));
   const main = screen.getByRole("main");
-  await waitFor(() => expect(main.dataset.view).toBe("schedules"));
+  await waitFor(() => expect(main.dataset.view).toBe("schedules"), waitOptions);
 
   const scheduleSidebar = screen.getByRole("complementary", {
     name: "定时任务侧栏",

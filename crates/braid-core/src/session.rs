@@ -327,6 +327,9 @@ impl SessionManager {
         let lock = self.task_lock(task_id);
         let _guard = lock.lock().await;
         self.event_bus.flush().await;
+        if input.revert_files {
+            self.event_bus.wait_pending_snapshots(task_id).await;
+        }
         let source = self.get_task(task_id).await?;
         if task_is_active(&source.status) || source.archived {
             return Err(BraidError::new(
@@ -3339,7 +3342,11 @@ impl SessionManager {
             .await
             .ok()
             .is_some_and(|turns| turns.iter().any(|turn| turn.baseline_tree.is_some()));
-        let wait_limit = if has_prior_baseline {
+        let is_ssh = matches!(
+            backend,
+            crate::workspace_backend::WorkspaceBackend::Remote(_)
+        );
+        let wait_limit = if has_prior_baseline && is_ssh {
             BASELINE_FOLLOWUP_FAST_WAIT
         } else {
             BASELINE_INITIAL_FAST_WAIT
@@ -3350,8 +3357,10 @@ impl SessionManager {
         let cwd = PathBuf::from(&task.cwd);
         let turn_id_owned = turn_id.to_owned();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let snapshot_guard = self.event_bus.track_pending_snapshot(&task.id);
 
         tokio::spawn(async move {
+            let _snapshot_guard = snapshot_guard;
             match git.snapshot(&cwd).await {
                 Ok(baseline) => {
                     if let Err(err) = store
