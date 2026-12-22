@@ -7,6 +7,8 @@ import type {
   DiscardComparisonInput,
 } from "@braid/protocol-ts";
 import { create } from "zustand";
+import { clearCompareArenaPrefs } from "../features/compare/compare-layout";
+import { clearCompareNotes } from "../features/compare/compare-notes";
 import { api } from "../lib/ipc";
 import { useTasksStore } from "./tasks";
 import { useUiStore } from "./ui";
@@ -99,6 +101,8 @@ export const useCompareStore = create<CompareState>((set) => {
 
     remove: async (comparisonId, deleteTasks = false) => {
       await api.compareDelete(comparisonId, deleteTasks);
+      clearCompareNotes(comparisonId);
+      clearCompareArenaPrefs(comparisonId);
       set((state) => ({
         comparisons: state.comparisons.filter(
           (item) => item.id !== comparisonId,

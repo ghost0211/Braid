@@ -1,6 +1,7 @@
 import type {
   ApprovalPolicy,
   Effort,
+  ModelInfo,
   ProviderId,
   ProviderInfo,
 } from "@braid/protocol-ts";
@@ -10,8 +11,10 @@ import {
   Folder,
   FolderPlus,
   Info,
+  Layers,
   MessageSquare,
   Plus,
+  Search,
   Server,
   Trash2,
 } from "lucide-react";
@@ -19,8 +22,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { addWorkspace, reportError } from "../../app/actions";
 import {
   Button,
+  Dialog,
+  DialogFooter,
   DropdownMenu,
   IconButton,
+  Input,
   ProviderDot,
   ScrollArea,
   Select,
@@ -69,10 +75,12 @@ interface CandidateSlot {
   provider: ProviderId;
   model: string | null;
   effort: Effort | null;
+  label: string | null;
 }
 
 const DEFAULT_MODEL_VALUE = "__default__";
 const DEFAULT_EFFORT_VALUE = "__default__";
+const MAX_CANDIDATES = 8;
 
 interface CandidateRowProps {
   index: number;
@@ -168,6 +176,7 @@ function CompareCandidateRow({
             provider: nextProvider,
             model: null,
             effort: null,
+            label: null,
           })
         }
       />
@@ -183,6 +192,7 @@ function CompareCandidateRow({
             ...slot,
             model: nextModel === DEFAULT_MODEL_VALUE ? null : nextModel,
             effort: alignEffortForModel(slot.effort, picked),
+            label: null,
           });
         }}
       />
@@ -241,17 +251,19 @@ function buildDefaultSlots(
       provider: first.id,
       model: null,
       effort: defaultEffort,
+      label: null,
     },
     {
       key: nextSlotKey(),
       provider: second.id,
       model: null,
       effort: defaultEffort,
+      label: null,
     },
   ];
 }
 
-/** Form for launching a new 2..=4 candidate multi-agent comparison. */
+/** Form for launching a new 2..=8 candidate multi-agent comparison. */
 export function CompareLauncher() {
   const t = useT();
   const workspaces = useWorkspacesStore((state) => state.workspaces);
@@ -286,6 +298,7 @@ export function CompareLauncher() {
   const [slots, setSlots] = useState<CandidateSlot[]>([]);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [batchOpen, setBatchOpen] = useState(false);
   const creatingRef = useRef(false);
 
   const workspace = workspaces.find((ws) => ws.id === workspaceId) ?? null;
@@ -379,7 +392,7 @@ export function CompareLauncher() {
   }
 
   function handleAddCandidate() {
-    if (slots.length >= 4 || readyProviders.length === 0) return;
+    if (slots.length >= MAX_CANDIDATES || readyProviders.length === 0) return;
     const used = new Set(slots.map((slot) => slot.provider));
     const nextProvider =
       readyProviders.find((p) => !used.has(p.id)) ?? readyProviders[0];
@@ -390,8 +403,27 @@ export function CompareLauncher() {
         provider: nextProvider.id,
         model: null,
         effort: settings.defaultEffort,
+        label: null,
       },
     ]);
+  }
+
+  function handleBatchAppend(
+    provider: ProviderId,
+    models: readonly ModelInfo[],
+  ) {
+    setSlots((prev) => {
+      const capacity = Math.max(0, MAX_CANDIDATES - prev.length);
+      if (capacity === 0) return prev;
+      const appended = models.slice(0, capacity).map((model) => ({
+        key: nextSlotKey(),
+        provider,
+        model: model.id,
+        effort: alignEffortForModel(settings.defaultEffort, model),
+        label: model.displayName,
+      }));
+      return [...prev, ...appended];
+    });
   }
 
   async function handleSubmit(nextDraft: PromptDraft) {
@@ -419,6 +451,7 @@ export function CompareLauncher() {
           provider: slot.provider,
           model: slot.model,
           effort: slot.effort,
+          label: slot.label,
         })),
       });
       useDraftsStore.getState().clear(draftId, nextDraft);
@@ -636,16 +669,32 @@ export function CompareLauncher() {
                   {t("compare.launcher.candidatesHint")}
                 </div>
               </div>
-              <Button
-                variant="ghost"
-                disabled={
-                  pending || slots.length >= 4 || readyProviders.length === 0
-                }
-                onClick={handleAddCandidate}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>{t("compare.launcher.addCandidate")}</span>
-              </Button>
+              <div className="compare-launcher-candidate-actions">
+                <Button
+                  variant="ghost"
+                  disabled={
+                    pending ||
+                    slots.length >= MAX_CANDIDATES ||
+                    readyProviders.length === 0
+                  }
+                  onClick={() => setBatchOpen(true)}
+                >
+                  <Layers size={14} aria-hidden="true" />
+                  <span>{t("compare.launcher.batchSelect")}</span>
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={
+                    pending ||
+                    slots.length >= MAX_CANDIDATES ||
+                    readyProviders.length === 0
+                  }
+                  onClick={handleAddCandidate}
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{t("compare.launcher.addCandidate")}</span>
+                </Button>
+              </div>
             </div>
 
             {readyProviders.length === 0 ? (
@@ -720,6 +769,222 @@ export function CompareLauncher() {
           </section>
         </div>
       </ScrollArea>
+
+      <BatchModelDialog
+        open={batchOpen}
+        onOpenChange={(open) => {
+          if (!pending) setBatchOpen(open);
+        }}
+        readyProviders={readyProviders}
+        initialProviderId={
+          slots[0]?.provider ?? readyProviders[0]?.id ?? "mock"
+        }
+        remainingSlots={MAX_CANDIDATES - slots.length}
+        onAppend={handleBatchAppend}
+      />
     </div>
+  );
+}
+
+interface BatchModelDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  readyProviders: readonly ProviderInfo[];
+  initialProviderId: ProviderId;
+  remainingSlots: number;
+  onAppend: (provider: ProviderId, models: readonly ModelInfo[]) => void;
+}
+
+function BatchModelDialog({
+  open,
+  onOpenChange,
+  readyProviders,
+  initialProviderId,
+  remainingSlots,
+  onAppend,
+}: BatchModelDialogProps) {
+  const t = useT();
+  const [providerId, setProviderId] = useState<ProviderId>(initialProviderId);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [query, setQuery] = useState("");
+  const { models } = useProviderModels(providerId);
+  const loading = useProvidersStore((state) =>
+    Boolean(state.loadingModels[providerId]),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setProviderId(initialProviderId);
+    setSelectedIds(new Set());
+    setQuery("");
+  }, [open, initialProviderId]);
+
+  const providerOptions = useMemo(
+    () =>
+      readyProviders.map((provider) => ({
+        value: provider.id,
+        label: providerLabel(provider),
+      })),
+    [readyProviders],
+  );
+
+  const filteredModels = useMemo(() => {
+    const keyword = query.trim().toLocaleLowerCase();
+    if (!keyword) return models;
+    return models.filter(
+      (model) =>
+        model.displayName.toLocaleLowerCase().includes(keyword) ||
+        model.id.toLocaleLowerCase().includes(keyword),
+    );
+  }, [models, query]);
+
+  const capacity = Math.max(0, remainingSlots);
+  const selectedModels = useMemo(
+    () => models.filter((model) => selectedIds.has(model.id)),
+    [models, selectedIds],
+  );
+
+  function toggleModel(modelId: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(modelId)) {
+        next.delete(modelId);
+      } else if (next.size < capacity) {
+        next.add(modelId);
+      }
+      return next;
+    });
+  }
+
+  function handleConfirm() {
+    if (selectedModels.length === 0 || capacity === 0) return;
+    onAppend(providerId, selectedModels.slice(0, capacity));
+    onOpenChange(false);
+  }
+
+  return (
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        onOpenChange(next);
+      }}
+    >
+      <Dialog.Content size="md">
+        <Dialog.Title className="ui-dialog-title">
+          {t("compare.launcher.batchDialogTitle")}
+        </Dialog.Title>
+        <Dialog.Description className="ui-dialog-description">
+          {t("compare.launcher.batchDialogDesc")}
+        </Dialog.Description>
+
+        <div className="compare-batch-dialog">
+          <div className="compare-dialog-field">
+            <span className="compare-dialog-field-label">
+              {t("compare.launcher.batchProviderLabel")}
+            </span>
+            <Select
+              label={t("compare.launcher.batchProviderLabel")}
+              value={providerId}
+              disabled={readyProviders.length === 0}
+              options={providerOptions}
+              onValueChange={(nextProvider) => {
+                setProviderId(nextProvider);
+                setSelectedIds(new Set());
+                setQuery("");
+              }}
+            />
+          </div>
+
+          <div className="compare-batch-search">
+            <Search size={14} aria-hidden="true" />
+            <Input
+              aria-label={t("compare.launcher.batchSearchLabel")}
+              placeholder={t("compare.launcher.batchSearchPlaceholder")}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+
+          <div className="compare-batch-status">
+            <span>
+              {capacity === 0
+                ? t("compare.launcher.batchFull")
+                : t("compare.launcher.batchRemaining", { count: capacity })}
+            </span>
+            <span>
+              {t("compare.launcher.batchSelected", {
+                count: selectedModels.length,
+              })}
+            </span>
+          </div>
+
+          <fieldset
+            className="compare-batch-model-list"
+            aria-label={t("compare.launcher.batchProviderLabel")}
+          >
+            {loading && filteredModels.length === 0 ? (
+              <div className="compare-batch-empty" role="status">
+                {t("compare.launcher.batchLoadingModels")}
+              </div>
+            ) : filteredModels.length === 0 ? (
+              <div className="compare-batch-empty" role="status">
+                {t("compare.launcher.batchNoModels")}
+              </div>
+            ) : (
+              filteredModels.map((model) => {
+                const checked = selectedIds.has(model.id);
+                const atCapacity =
+                  !checked && selectedModels.length >= capacity;
+                return (
+                  <label
+                    key={model.id}
+                    className="compare-batch-model-row"
+                    data-selected={checked || undefined}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={model.displayName}
+                      checked={checked}
+                      disabled={capacity === 0 || atCapacity}
+                      onChange={() => toggleModel(model.id)}
+                    />
+                    <span className="compare-batch-model-copy">
+                      <span className="compare-batch-model-name">
+                        {model.displayName}
+                      </span>
+                      <span className="compare-batch-model-id">{model.id}</span>
+                    </span>
+                  </label>
+                );
+              })
+            )}
+          </fieldset>
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="ghost"
+            disabled={selectedModels.length === 0}
+            onClick={() => setSelectedIds(new Set())}
+          >
+            {t("compare.launcher.batchClearSelection")}
+          </Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={selectedModels.length === 0 || capacity === 0}
+            onClick={handleConfirm}
+          >
+            {t("compare.launcher.batchConfirm", {
+              count: selectedModels.length,
+            })}
+          </Button>
+        </DialogFooter>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }
