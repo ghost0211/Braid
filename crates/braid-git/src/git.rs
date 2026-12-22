@@ -157,6 +157,12 @@ impl Git {
     /// Writes the working tree, including untracked but not ignored files, to a
     /// tree object using a private temporary index.
     pub async fn snapshot(&self, dir: &Path) -> Result<TreeId> {
+        if let Some(ssh) = &self.ssh {
+            return self
+                .snapshot_and_diff_remote(ssh, dir, None)
+                .await
+                .map(|(tree, _)| tree);
+        }
         let root = self.repo_root(dir).await?;
         self.snapshot_root(&root).await
     }

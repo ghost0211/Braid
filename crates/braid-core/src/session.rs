@@ -6,6 +6,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 
 use braid_git::Git;
 use braid_protocol::{
@@ -39,6 +40,11 @@ use crate::workspace::{
 use crate::worktree::WorktreeService;
 
 const DEFAULT_TASK_TITLE: &str = "新任务";
+/// Fast-path wait for Turn 1's initial Git baseline before dispatching the prompt.
+const BASELINE_INITIAL_FAST_WAIT: Duration = Duration::from_millis(1500);
+/// Fast-path wait for follow-up turns (which already have a Turn 1 baseline) so large
+/// Windows/SSH repos never delay sending follow-up prompts by 5–15 seconds.
+const BASELINE_FOLLOWUP_FAST_WAIT: Duration = Duration::from_millis(300);
 
 /// Manages task persistence, per-task provider sessions, turn creation, and approval responses.
 pub struct SessionManager {
@@ -3307,32 +3313,73 @@ impl SessionManager {
         Ok(turn_id)
     }
 
-    /// Captures and persists a turn's baseline tree without blocking the prompt caller.
+    /// Captures and persists a turn's baseline tree with a bounded grace wait so large
+    /// Windows/SSH repos never stall follow-up prompt dispatch for many seconds.
     async fn snapshot_turn_baseline(&self, task: &Task, turn_id: &str) {
-        if let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await
-            && (task.worktree.is_some() || workspace.is_git)
-            && let Ok(backend) =
-                crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
-                    .await
-            && let Ok(git) = backend.git(self.git.as_ref())
-        {
-            let cwd = Path::new(&task.cwd);
-            match git.snapshot(cwd).await {
+        let Ok(Some(workspace)) = self.store.workspaces().get(&task.workspace_id).await else {
+            return;
+        };
+        if task.worktree.is_none() && !workspace.is_git {
+            return;
+        }
+        let Ok(backend) =
+            crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
+                .await
+        else {
+            return;
+        };
+        let Ok(git) = backend.git(self.git.as_ref()) else {
+            return;
+        };
+
+        let has_prior_baseline = self
+            .store
+            .turns()
+            .list_by_task(&task.id)
+            .await
+            .ok()
+            .is_some_and(|turns| turns.iter().any(|turn| turn.baseline_tree.is_some()));
+        let wait_limit = if has_prior_baseline {
+            BASELINE_FOLLOWUP_FAST_WAIT
+        } else {
+            BASELINE_INITIAL_FAST_WAIT
+        };
+
+        let store = self.store.clone();
+        let task_id = task.id.clone();
+        let cwd = PathBuf::from(&task.cwd);
+        let turn_id_owned = turn_id.to_owned();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+
+        tokio::spawn(async move {
+            match git.snapshot(&cwd).await {
                 Ok(baseline) => {
-                    if let Err(err) = self
-                        .store
+                    if let Err(err) = store
                         .turns()
-                        .set_trees(turn_id, Some(&baseline), None)
+                        .set_trees(&turn_id_owned, Some(&baseline), None)
                         .await
                     {
-                        warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist baseline_tree");
+                        warn!(
+                            task_id = %task_id,
+                            turn_id = %turn_id_owned,
+                            error = %err,
+                            "Failed to persist baseline_tree"
+                        );
                     }
                 }
                 Err(err) => {
-                    warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot baseline_tree");
+                    warn!(
+                        task_id = %task_id,
+                        turn_id = %turn_id_owned,
+                        error = %err,
+                        "Failed to snapshot baseline_tree"
+                    );
                 }
             }
-        }
+            let _ = done_tx.send(());
+        });
+
+        let _ = tokio::time::timeout(wait_limit, done_rx).await;
     }
 
     async fn build_session_spec(&self, task: &Task) -> Result<SessionSpec> {
