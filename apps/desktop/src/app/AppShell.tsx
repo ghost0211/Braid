@@ -58,7 +58,7 @@ import {
   systemTheme,
   useSettingsStore,
 } from "../stores/settings";
-import { bindSkins } from "../stores/skins";
+import { bindSkins, useSkinsStore } from "../stores/skins";
 import { useTasksStore } from "../stores/tasks";
 import {
   isDesktopSidebarVisible,
@@ -205,19 +205,38 @@ function windowWidth() {
 function RailThemeToggle() {
   const t = useT();
   const theme = useSettingsStore((state) => state.settings.theme);
+  const lockedPolarity = useSkinsStore((state) => state.lockedPolarity);
   const osTheme = useSyncExternalStore(subscribeSystemTheme, systemTheme);
   const nextTheme =
     (theme === "system" ? osTheme : theme) === "dark" ? "light" : "dark";
+  const lockedLabel =
+    lockedPolarity === "dark"
+      ? t("nav.themeLockedDark")
+      : lockedPolarity === "light"
+        ? t("nav.themeLockedLight")
+        : null;
   const label =
-    nextTheme === "light"
+    lockedLabel ??
+    (nextTheme === "light"
       ? t("nav.switchLightTheme")
-      : t("nav.switchDarkTheme");
-  const Icon = nextTheme === "light" ? Sun : Moon;
+      : t("nav.switchDarkTheme"));
+  const Icon =
+    lockedPolarity === "dark"
+      ? Moon
+      : lockedPolarity === "light"
+        ? Sun
+        : nextTheme === "light"
+          ? Sun
+          : Moon;
 
   return (
     <Tooltip
       content={
-        theme === "system" ? t("nav.switchThemeSystemSuffix", { label }) : label
+        lockedLabel
+          ? lockedLabel
+          : theme === "system"
+            ? t("nav.switchThemeSystemSuffix", { label })
+            : label
       }
       side="right"
     >
@@ -225,7 +244,13 @@ function RailThemeToggle() {
         type="button"
         className="app-rail-btn"
         aria-label={label}
+        aria-disabled={lockedPolarity !== null || undefined}
+        data-locked={lockedPolarity !== null ? "true" : undefined}
         onClick={() => {
+          if (lockedLabel) {
+            toast(lockedLabel);
+            return;
+          }
           void useSettingsStore
             .getState()
             .setTheme(nextTheme)

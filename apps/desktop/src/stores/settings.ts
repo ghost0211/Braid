@@ -261,7 +261,13 @@ export function bindAppearance() {
     const { theme, density, fontSize, locale } =
       useSettingsStore.getState().settings;
     const root = document.documentElement;
-    root.dataset.theme = theme === "system" ? systemTheme() : theme;
+    const locked = root.dataset.skinLockedTheme;
+    root.dataset.theme =
+      locked === "dark" || locked === "light"
+        ? locked
+        : theme === "system"
+          ? systemTheme()
+          : theme;
     root.dataset.density = density;
     root.lang = normalizeLocale(locale);
     root.style.setProperty("--font-size", `${fontSize}px`);

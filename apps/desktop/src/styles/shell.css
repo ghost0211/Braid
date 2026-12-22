@@ -273,6 +273,16 @@
   color: var(--text-primary);
 }
 
+.app-rail-btn[data-locked="true"] {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.app-rail-btn[data-locked="true"]:hover {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
 .app-rail-dot {
   position: absolute;
   top: 6px;

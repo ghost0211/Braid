@@ -137,6 +137,10 @@ export const en: Record<MessageKey, string> = {
   "nav.switchLightTheme": "Switch to light theme",
   "nav.switchDarkTheme": "Switch to dark theme",
   "nav.switchThemeSystemSuffix": "{label} (following system)",
+  "nav.themeLockedDark":
+    "Current skin is dark-only (switch to a dual-polarity or default skin to toggle theme)",
+  "nav.themeLockedLight":
+    "Current skin is light-only (switch to a dual-polarity or default skin to toggle theme)",
   "shell.loadingTask": "Loading task",
   "shell.rightPanel": "Task details",
   "shell.rightPanelTabs": "Task detail tabs",
@@ -414,6 +418,10 @@ export const en: Record<MessageKey, string> = {
   "settings.appearance.theme": "Theme",
   "settings.appearance.themeDesc":
     "Controls the global color palette and code block syntax theme.",
+  "settings.appearance.themeLockedDark":
+    "Locked to dark mode by the active single-polarity skin. Switch to a dual-polarity or default skin to change.",
+  "settings.appearance.themeLockedLight":
+    "Locked to light mode by the active single-polarity skin. Switch to a dual-polarity or default skin to change.",
   "settings.appearance.themeDarkDesc": "Low-glare dark interface (default)",
   "settings.appearance.themeLightDesc": "Bright high-contrast light interface",
   "settings.appearance.themeSystemDesc":

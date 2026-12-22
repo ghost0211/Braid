@@ -534,6 +534,16 @@
   border-color: var(--border-strong);
 }
 
+.settings-segment[data-disabled="true"] {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.settings-segment[data-disabled="true"]:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+}
+
 .settings-segment[data-active="true"] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--bg-panel));

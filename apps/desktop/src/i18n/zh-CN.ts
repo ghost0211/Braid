@@ -134,6 +134,10 @@ export const zhCN = {
   "nav.switchLightTheme": "切换至浅色主题",
   "nav.switchDarkTheme": "切换至深色主题",
   "nav.switchThemeSystemSuffix": "{label}（当前跟随系统）",
+  "nav.themeLockedDark":
+    "当前皮肤仅支持深色模式（切换双极性或默认皮肤后可切浅色）",
+  "nav.themeLockedLight":
+    "当前皮肤仅支持浅色模式（切换双极性或默认皮肤后可切深色）",
   "shell.loadingTask": "加载任务",
   "shell.rightPanel": "任务详情",
   "shell.rightPanelTabs": "任务详情选项卡",
@@ -400,6 +404,10 @@ export const zhCN = {
   "settings.appearance.subtitle": "修改后立即应用到当前窗口，无需重启。",
   "settings.appearance.theme": "主题",
   "settings.appearance.themeDesc": "控制全局色板与代码块配色。",
+  "settings.appearance.themeLockedDark":
+    "当前单极性皮肤已锁定深色模式，切换双极性或默认皮肤后可更改。",
+  "settings.appearance.themeLockedLight":
+    "当前单极性皮肤已锁定浅色模式，切换双极性或默认皮肤后可更改。",
   "settings.appearance.themeDarkDesc": "低眩光深色界面（默认）",
   "settings.appearance.themeLightDesc": "明亮高对比浅色界面",
   "settings.appearance.themeSystemDesc": "随操作系统主题自动切换",

@@ -10,6 +10,7 @@ import { reportError } from "../../app/actions";
 import { Button } from "../../components/ui";
 import { type MessageKey, useT } from "../../i18n";
 import { useSettingsStore } from "../../stores/settings";
+import { useSkinsStore } from "../../stores/skins";
 import { SkinsSection } from "../skins";
 
 const themeOptions: readonly {
@@ -120,6 +121,7 @@ const fontSizePresets = [12, 13, 14, 15, 16] as const;
 export function AppearanceSection() {
   const t = useT();
   const settings = useSettingsStore((state) => state.settings);
+  const lockedPolarity = useSkinsStore((state) => state.lockedPolarity);
   const setTheme = useSettingsStore((state) => state.setTheme);
   const setDensity = useSettingsStore((state) => state.setDensity);
   const setConversationDensity = useSettingsStore(
@@ -152,7 +154,11 @@ export function AppearanceSection() {
               {t("settings.appearance.theme")}
             </span>
             <span className="settings-row-desc">
-              {t("settings.appearance.themeDesc")}
+              {lockedPolarity === "dark"
+                ? t("settings.appearance.themeLockedDark")
+                : lockedPolarity === "light"
+                  ? t("settings.appearance.themeLockedLight")
+                  : t("settings.appearance.themeDesc")}
             </span>
           </div>
           <div
@@ -162,12 +168,16 @@ export function AppearanceSection() {
           >
             {themeOptions.map((option) => {
               const Icon = option.icon;
-              const active = settings.theme === option.value;
+              const locked = lockedPolarity !== null;
+              const active = locked
+                ? option.value === lockedPolarity
+                : settings.theme === option.value;
               return (
                 <label
                   key={option.value}
                   className="settings-segment"
                   data-active={active}
+                  data-disabled={locked || undefined}
                 >
                   <input
                     type="radio"
@@ -175,7 +185,9 @@ export function AppearanceSection() {
                     name="appearance-theme"
                     value={option.value}
                     checked={active}
+                    disabled={locked}
                     onChange={() => {
+                      if (locked) return;
                       void setTheme(option.value).catch(reportError);
                     }}
                   />

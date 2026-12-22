@@ -1,7 +1,9 @@
+import { toast } from "../components/ui";
 import { groupTasks } from "../features/sidebar/task-groups";
-import { zhCN } from "../i18n";
+import { t, zhCN } from "../i18n";
 import { isMac, platformShortcut } from "../lib/platform";
 import { useSettingsStore } from "../stores/settings";
+import { useSkinsStore } from "../stores/skins";
 import { useTasksStore } from "../stores/tasks";
 import { useUiStore } from "../stores/ui";
 import { useWorkspacesStore } from "../stores/workspaces";
@@ -211,21 +213,48 @@ function registerShellCommands() {
       title: zhCN["command.themeDark"],
       titleKey: "command.themeDark",
       keywords: ["dark theme"],
-      run: () => settings.setTheme("dark"),
+      run: () => {
+        const locked = useSkinsStore.getState().lockedPolarity;
+        if (locked && locked !== "dark") {
+          toast(t("nav.themeLockedLight"));
+          return;
+        }
+        return settings.setTheme("dark");
+      },
     }),
     registerCommand({
       id: "shell.theme-light",
       title: zhCN["command.themeLight"],
       titleKey: "command.themeLight",
       keywords: ["light theme"],
-      run: () => settings.setTheme("light"),
+      run: () => {
+        const locked = useSkinsStore.getState().lockedPolarity;
+        if (locked && locked !== "light") {
+          toast(t("nav.themeLockedDark"));
+          return;
+        }
+        return settings.setTheme("light");
+      },
     }),
     registerCommand({
       id: "shell.theme-system",
       title: zhCN["command.themeSystem"],
       titleKey: "command.themeSystem",
       keywords: ["system theme"],
-      run: () => settings.setTheme("system"),
+      run: () => {
+        const locked = useSkinsStore.getState().lockedPolarity;
+        if (locked) {
+          toast(
+            t(
+              locked === "dark"
+                ? "nav.themeLockedDark"
+                : "nav.themeLockedLight",
+            ),
+          );
+          return;
+        }
+        return settings.setTheme("system");
+      },
     }),
     registerCommand({
       id: "shell.density-compact",

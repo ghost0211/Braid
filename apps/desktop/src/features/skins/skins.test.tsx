@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { Settings as SettingsIcon } from "lucide-react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { AppShell } from "../../app/AppShell";
 import { Titlebar } from "../../app/Titlebar";
 import { resolveShikiThemeId } from "../../components/markdown/highlight";
 import {
@@ -577,5 +578,84 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(skinsCss).toContain(
       ':root[data-skin-bg-conversation="true"] .conversation-view',
     );
+  });
+
+  test("single-polarity dark skin locks data-theme against other setting saves, AppearanceSection radios, and bottom-left RailThemeToggle", async () => {
+    const darkOnlyJson = JSON.stringify({
+      schemaVersion: 1,
+      id: "dark-only-guard",
+      name: "Dark Only Guard",
+      version: "1.0.0",
+      variants: {
+        dark: {
+          "--bg-app": "#090414",
+          "--bg-panel": "#140a2a",
+          "--text-primary": "#f3e9ff",
+          "--accent": "#22d3ee",
+        },
+      },
+    });
+    await act(async () => {
+      await useSkinsStore.getState().installFromJson(darkOnlyJson);
+      await useSkinsStore.getState().selectSkin("dark-only-guard");
+    });
+
+    expect(useSkinsStore.getState().lockedPolarity).toBe("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.dataset.skinLockedTheme).toBe("dark");
+
+    // Saving theme="light" or an unrelated setting like fontSize MUST NOT clobber data-theme!
+    await act(async () => {
+      await useSettingsStore.getState().setTheme("light");
+      await useSettingsStore.getState().save({ fontSize: 15 });
+    });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    // AppearanceSection disables theme radios and surfaces the locked notice.
+    const appearanceView = render(
+      <TooltipProvider delayDuration={0}>
+        <AppearanceSection />
+      </TooltipProvider>,
+    );
+    expect(
+      appearanceView.getByText(
+        "当前单极性皮肤已锁定深色模式，切换双极性或默认皮肤后可更改。",
+      ),
+    ).toBeTruthy();
+    const lightRadio = appearanceView.getByDisplayValue(
+      "light",
+    ) as HTMLInputElement;
+    const darkRadio = appearanceView.getByDisplayValue(
+      "dark",
+    ) as HTMLInputElement;
+    expect(lightRadio.disabled).toBe(true);
+    expect(darkRadio.disabled).toBe(true);
+    expect(darkRadio.checked).toBe(true);
+    appearanceView.unmount();
+
+    // AppShell bottom-left RailThemeToggle renders locked and refuses to invoke setTheme.
+    const setThemeSpy = vi.spyOn(useSettingsStore.getState(), "setTheme");
+    const shell = render(
+      <TooltipProvider delayDuration={0}>
+        <AppShell ipc="mock" />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    const lockedBtn = await shell.findByRole("button", {
+      name: "当前皮肤仅支持深色模式（切换双极性或默认皮肤后可切浅色）",
+    });
+    expect(lockedBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(lockedBtn.getAttribute("data-locked")).toBe("true");
+    fireEvent.click(lockedBtn);
+    expect(setThemeSpy).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    // Switching back to default skin unlocks theme polarity cleanly.
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("default");
+    });
+    expect(useSkinsStore.getState().lockedPolarity).toBeNull();
+    expect(document.documentElement.dataset.skinLockedTheme).toBeUndefined();
+    setThemeSpy.mockRestore();
   });
 });
