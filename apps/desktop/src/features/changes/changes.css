@@ -143,11 +143,23 @@
   color: var(--text-tertiary);
 }
 
+.changes-file-scroll {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 210px;
+}
+
+.changes-file-scroll .ui-scroll-viewport {
+  flex: 0 1 auto;
+  height: auto;
+  max-height: inherit;
+}
+
 .changes-file-list {
   list-style: none;
   margin: 0;
-  max-height: 210px;
-  overflow-y: auto;
   padding: 4px 0;
 }
 
@@ -461,8 +473,16 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  min-width: 0;
+}
+
+.files-picker-scroll {
+  flex: 1;
+  min-height: 0;
+}
+
+.files-picker-scroll .ui-scroll-viewport {
   padding: 8px 10px;
-  gap: 8px;
 }
 
 .files-picker-list {
@@ -471,7 +491,6 @@
   padding: 0;
   display: grid;
   gap: 2px;
-  overflow-y: auto;
 }
 
 .files-picker-item {
@@ -547,14 +566,26 @@
   color: var(--accent);
 }
 
+.file-comments-scroll {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 148px;
+}
+
+.file-comments-scroll .ui-scroll-viewport {
+  flex: 0 1 auto;
+  height: auto;
+  max-height: inherit;
+}
+
 .file-comments-list {
   list-style: none;
   margin: 0;
   padding: 0 10px 8px;
   display: grid;
   gap: 6px;
-  max-height: 148px;
-  overflow-y: auto;
 }
 
 .file-comments-item {
@@ -694,6 +725,18 @@
 .info-panel-scroll {
   flex: 1;
   min-height: 0;
+}
+
+:where(
+    .changes-file-scroll,
+    .files-picker-scroll,
+    .file-comments-scroll,
+    .info-panel-scroll
+  )
+  :where(.ui-scroll-viewport)
+  > div {
+  table-layout: fixed;
+  width: 100%;
 }
 
 .info-list {

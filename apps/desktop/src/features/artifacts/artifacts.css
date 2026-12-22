@@ -95,6 +95,11 @@
   min-height: 0;
 }
 
+.artifacts-scroll .ui-scroll-viewport > div {
+  table-layout: fixed;
+  width: 100%;
+}
+
 .artifacts-list {
   list-style: none;
   margin: 0;
@@ -978,6 +983,11 @@
   gap: 8px;
   overflow-x: auto;
   padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.artifacts-walkthrough-strip-list::-webkit-scrollbar {
+  display: none;
 }
 
 .artifacts-walkthrough-thumb-btn {
@@ -1124,17 +1134,34 @@
   gap: 6px;
 }
 
+.plan-review-notes-scroll {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 168px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.plan-review-notes-scroll .ui-scroll-viewport {
+  flex: 0 1 auto;
+  height: auto;
+  max-height: inherit;
+}
+
+.plan-review-notes-scroll .ui-scroll-viewport > div {
+  table-layout: fixed;
+  width: 100%;
+}
+
 .plan-review-notes-list {
   list-style: none;
   margin: 0;
   padding: 6px 10px;
-  max-height: 168px;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
 }
 
 .plan-review-note-item {
@@ -1240,6 +1267,11 @@
   overflow-x: auto;
   border-bottom: 1px solid var(--border-subtle);
   flex: none;
+  scrollbar-width: none;
+}
+
+.artifacts-sheet-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .artifacts-sheet-tab {

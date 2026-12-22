@@ -1139,6 +1139,73 @@
   outline-offset: -2px;
 }
 
+/* Auto-hiding slim scrollbars across all native/embedded right-panel scrollers
+   (CodeMirror, DiffViewer, table/source/image viewers, preview, etc.). Low
+   specificity via :where() keeps Radix ScrollArea viewports and intentionally
+   scrollbar-free strips hidden. */
+:where(.right-panel, .right-panel *)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+:where(.right-panel, .right-panel *)::-webkit-scrollbar-track,
+:where(.right-panel, .right-panel *)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:where(.right-panel, .right-panel *)::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+
+:where(.right-panel, .right-panel *):hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+}
+
+:where(.right-panel, .right-panel *)::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-secondary) 72%, transparent);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  :where(
+    .right-panel .right-tab-content,
+    .right-panel .cm-scroller,
+    .right-panel .diff-viewer,
+    .right-panel .diff-viewer .cm-mergeViewEditor,
+    .right-panel .artifacts-table-scroll,
+    .right-panel .artifacts-source,
+    .right-panel .artifacts-image-stage,
+    .right-panel .changes-unified-preview,
+    .right-panel .changes-project,
+    .right-panel .project-output,
+    .right-panel .preview-stage,
+    .right-panel .preview-picked-card,
+    .right-panel .preview-picked-html-code
+  ) {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  :where(
+    .right-panel .right-tab-content,
+    .right-panel .cm-scroller,
+    .right-panel .diff-viewer,
+    .right-panel .diff-viewer .cm-mergeViewEditor,
+    .right-panel .artifacts-table-scroll,
+    .right-panel .artifacts-source,
+    .right-panel .artifacts-image-stage,
+    .right-panel .changes-unified-preview,
+    .right-panel .changes-project,
+    .right-panel .project-output,
+    .right-panel .preview-stage,
+    .right-panel .preview-picked-card,
+    .right-panel .preview-picked-html-code
+  ):hover {
+    scrollbar-color: color-mix(in srgb, var(--text-tertiary) 55%, transparent)
+      transparent;
+  }
+}
+
 .shell-backdrop {
   position: absolute;
   inset: 0;

@@ -23,6 +23,7 @@ import {
   Button,
   EmptyState,
   IconButton,
+  ScrollArea,
   Select,
   Skeleton,
   toast,
@@ -558,108 +559,116 @@ function TaskChangesPanel({ task }: { task: Task }) {
         <EmptyState title={tr("changes.empty")} />
       ) : (
         <>
-          <ul
-            className="changes-file-list"
-            aria-label={tr("changes.fileListAria")}
-          >
-            {summaries.map((item) => {
-              const kind = formatChangeKind(item.change);
-              const isSelected =
-                selectedPath !== null &&
-                normalizePath(item.path) === normalizePath(selectedPath);
-              const pathTitle = kind.from
-                ? `${kind.from} → ${item.path}`
-                : item.path;
-              const commentCount =
-                commentCounts.get(normalizePath(item.path)) ?? 0;
-              return (
-                <li
-                  key={item.path}
-                  className="changes-file-row"
-                  data-selected={isSelected}
-                >
-                  <button
-                    type="button"
-                    className="changes-file-select"
-                    aria-current={isSelected ? "true" : undefined}
-                    title={pathTitle}
-                    onClick={() => setSelectedPath(item.path)}
+          <ScrollArea className="changes-file-scroll">
+            <ul
+              className="changes-file-list"
+              aria-label={tr("changes.fileListAria")}
+            >
+              {summaries.map((item) => {
+                const kind = formatChangeKind(item.change);
+                const isSelected =
+                  selectedPath !== null &&
+                  normalizePath(item.path) === normalizePath(selectedPath);
+                const pathTitle = kind.from
+                  ? `${kind.from} → ${item.path}`
+                  : item.path;
+                const commentCount =
+                  commentCounts.get(normalizePath(item.path)) ?? 0;
+                return (
+                  <li
+                    key={item.path}
+                    className="changes-file-row"
+                    data-selected={isSelected}
                   >
-                    <span
-                      className="changes-kind"
-                      data-kind={kind.letter}
-                      aria-hidden="true"
+                    <button
+                      type="button"
+                      className="changes-file-select"
+                      aria-current={isSelected ? "true" : undefined}
+                      title={pathTitle}
+                      onClick={() => setSelectedPath(item.path)}
                     >
-                      {kind.letter}
-                    </span>
-                    <span className="sr-only">{kind.label}</span>
-                    <span className="changes-file-path">{item.path}</span>
-                    {commentCount > 0 && (
                       <span
-                        className="changes-comment-badge"
-                        title={tr("changes.commentFileCountAria", {
-                          count: commentCount,
-                        })}
+                        className="changes-kind"
+                        data-kind={kind.letter}
+                        aria-hidden="true"
                       >
-                        <MessageSquare size={10} aria-hidden="true" />
-                        <span>{commentCount}</span>
-                        <span className="sr-only">
-                          {tr("changes.commentFileCountAria", {
+                        {kind.letter}
+                      </span>
+                      <span className="sr-only">{kind.label}</span>
+                      <span className="changes-file-path">{item.path}</span>
+                      {commentCount > 0 && (
+                        <span
+                          className="changes-comment-badge"
+                          title={tr("changes.commentFileCountAria", {
                             count: commentCount,
                           })}
+                        >
+                          <MessageSquare size={10} aria-hidden="true" />
+                          <span>{commentCount}</span>
+                          <span className="sr-only">
+                            {tr("changes.commentFileCountAria", {
+                              count: commentCount,
+                            })}
+                          </span>
                         </span>
-                      </span>
-                    )}
-                    <span className="changes-file-stats">
-                      {item.binary ? (
-                        <span>{tr("common.binary")}</span>
-                      ) : (
-                        <>
-                          {item.additions > 0 && (
-                            <span className="diff-add">+{item.additions}</span>
-                          )}
-                          {item.deletions > 0 && (
-                            <span className="diff-del">−{item.deletions}</span>
-                          )}
-                        </>
                       )}
-                    </span>
-                  </button>
-                  <div className="changes-file-hover">
-                    <IconButton
-                      label={tr("common.openInExplorer")}
-                      onClick={() => openFile(item.path, "explorer")}
-                    >
-                      <FolderSearch size={13} aria-hidden="true" />
-                    </IconButton>
-                    <IconButton
-                      label={tr("common.openInEditor")}
-                      onClick={() => openFile(item.path, "editor")}
-                    >
-                      <ArrowUpRight size={13} aria-hidden="true" />
-                    </IconButton>
-                    <IconButton
-                      label={
-                        revertDisabledTooltip
-                          ? tr("changes.revertFileDisabled", {
-                              reason: revertDisabledTooltip,
-                            })
-                          : tr("changes.revertFile")
-                      }
-                      title={revertDisabledTooltip ?? tr("changes.revertFile")}
-                      disabled={revertBlocked}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setRevertTarget(item);
-                      }}
-                    >
-                      <RotateCcw size={13} aria-hidden="true" />
-                    </IconButton>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                      <span className="changes-file-stats">
+                        {item.binary ? (
+                          <span>{tr("common.binary")}</span>
+                        ) : (
+                          <>
+                            {item.additions > 0 && (
+                              <span className="diff-add">
+                                +{item.additions}
+                              </span>
+                            )}
+                            {item.deletions > 0 && (
+                              <span className="diff-del">
+                                −{item.deletions}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </span>
+                    </button>
+                    <div className="changes-file-hover">
+                      <IconButton
+                        label={tr("common.openInExplorer")}
+                        onClick={() => openFile(item.path, "explorer")}
+                      >
+                        <FolderSearch size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={tr("common.openInEditor")}
+                        onClick={() => openFile(item.path, "editor")}
+                      >
+                        <ArrowUpRight size={13} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={
+                          revertDisabledTooltip
+                            ? tr("changes.revertFileDisabled", {
+                                reason: revertDisabledTooltip,
+                              })
+                            : tr("changes.revertFile")
+                        }
+                        title={
+                          revertDisabledTooltip ?? tr("changes.revertFile")
+                        }
+                        disabled={revertBlocked}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setRevertTarget(item);
+                        }}
+                      >
+                        <RotateCcw size={13} aria-hidden="true" />
+                      </IconButton>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </ScrollArea>
 
           <div className="changes-diff-pane">
             {selectedPath && (

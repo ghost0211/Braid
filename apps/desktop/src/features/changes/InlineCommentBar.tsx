@@ -18,7 +18,7 @@ import type {
   CodeLineCommentSummary,
   CodeLineSelection,
 } from "../../components/code";
-import { Button, IconButton, Textarea } from "../../components/ui";
+import { Button, IconButton, ScrollArea, Textarea } from "../../components/ui";
 import { useT } from "../../i18n";
 import {
   countCommentsByFile,
@@ -344,46 +344,48 @@ export function FileCommentsList({
       </button>
 
       {expanded && (
-        <ul className="file-comments-list">
-          {sorted.map((comment) => {
-            const range = formatLineRange(comment.startLine, comment.endLine);
-            const isEditing = editingId === comment.id;
-            return (
-              <li
-                key={comment.id}
-                className="file-comments-item"
-                data-editing={isEditing || undefined}
-              >
-                <div className="file-comments-item-meta">
-                  <code className="file-comments-range">{range}</code>
-                  {comment.side !== "file" && (
-                    <span
-                      className="inline-comment-side"
-                      data-side={comment.side}
-                    >
-                      {sideLabel(comment.side)}
+        <ScrollArea className="file-comments-scroll">
+          <ul className="file-comments-list">
+            {sorted.map((comment) => {
+              const range = formatLineRange(comment.startLine, comment.endLine);
+              const isEditing = editingId === comment.id;
+              return (
+                <li
+                  key={comment.id}
+                  className="file-comments-item"
+                  data-editing={isEditing || undefined}
+                >
+                  <div className="file-comments-item-meta">
+                    <code className="file-comments-range">{range}</code>
+                    {comment.side !== "file" && (
+                      <span
+                        className="inline-comment-side"
+                        data-side={comment.side}
+                      >
+                        {sideLabel(comment.side)}
+                      </span>
+                    )}
+                    <span className="file-comments-item-actions">
+                      <IconButton
+                        label={t("changes.commentEditAria")}
+                        onClick={() => onEdit(comment)}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </IconButton>
+                      <IconButton
+                        label={t("changes.commentDeleteAria")}
+                        onClick={() => onDelete(comment)}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                      </IconButton>
                     </span>
-                  )}
-                  <span className="file-comments-item-actions">
-                    <IconButton
-                      label={t("changes.commentEditAria")}
-                      onClick={() => onEdit(comment)}
-                    >
-                      <Pencil size={12} aria-hidden="true" />
-                    </IconButton>
-                    <IconButton
-                      label={t("changes.commentDeleteAria")}
-                      onClick={() => onDelete(comment)}
-                    >
-                      <Trash2 size={12} aria-hidden="true" />
-                    </IconButton>
-                  </span>
-                </div>
-                <p className="file-comments-body">{comment.body}</p>
-              </li>
-            );
-          })}
-        </ul>
+                  </div>
+                  <p className="file-comments-body">{comment.body}</p>
+                </li>
+              );
+            })}
+          </ul>
+        </ScrollArea>
       )}
     </section>
   );

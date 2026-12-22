@@ -408,19 +408,42 @@ pre {
 .ui-scroll-viewport {
   width: 100%;
   height: 100%;
+  scrollbar-width: none;
+}
+.ui-scroll-viewport::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .ui-scrollbar {
   display: flex;
-  width: 7px;
-  padding: 1px;
+  padding: 2px;
   user-select: none;
   touch-action: none;
+  transition: opacity var(--motion-standard);
+}
+.ui-scrollbar[data-orientation="vertical"] {
+  width: 9px;
+}
+.ui-scrollbar[data-orientation="horizontal"] {
+  flex-direction: column;
+  height: 9px;
+}
+.ui-scrollbar[data-state="hidden"] {
+  opacity: 0;
+}
+.ui-scrollbar[data-state="visible"] {
+  opacity: 1;
 }
 .ui-scroll-thumb {
+  position: relative;
   flex: 1;
   border-radius: var(--radius-pill);
-  background: var(--text-tertiary);
-  opacity: 0.7;
+  background: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
+  transition: background-color var(--motion-fast);
+}
+.ui-scrollbar:hover .ui-scroll-thumb {
+  background: color-mix(in srgb, var(--text-secondary) 72%, transparent);
 }
 
 .ui-resize-handle {

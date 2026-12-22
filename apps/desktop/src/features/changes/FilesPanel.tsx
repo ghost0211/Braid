@@ -562,90 +562,100 @@ function TaskFilesPanel({ task }: { task: Task }) {
       {showPicker || !activePath ? (
         <div className="files-picker">
           {sshHostId ? (
-            <ul
-              className="files-picker-list"
-              aria-label={t("files.remoteListAria")}
-            >
-              {browseError && <li role="alert">{browseError}</li>}
-              {directory !== task.cwd && (
-                <li>
-                  <button
-                    type="button"
-                    className="files-picker-item"
-                    onClick={() =>
-                      setDirectory(
-                        directory.slice(0, directory.lastIndexOf("/")) || "/",
-                      )
-                    }
-                  >
-                    <ArrowUp size={13} aria-hidden="true" />
-                    <span>{t("sidebar.remote.parentDir")}</span>
-                  </button>
-                </li>
-              )}
-              {remoteEntries.map((entry) => (
-                <li key={entry.path}>
-                  <button
-                    type="button"
-                    className="files-picker-item"
-                    onClick={() => {
-                      if (entry.isDir) {
-                        setDirectory(entry.path);
-                        setRemoteEntries([]);
-                      } else {
-                        setActivePath(
-                          entry.path.slice(
-                            task.cwd.length + (task.cwd === "/" ? 0 : 1),
-                          ),
-                        );
-                        setShowPicker(false);
+            <ScrollArea className="files-picker-scroll">
+              <ul
+                className="files-picker-list"
+                aria-label={t("files.remoteListAria")}
+              >
+                {browseError && <li role="alert">{browseError}</li>}
+                {directory !== task.cwd && (
+                  <li>
+                    <button
+                      type="button"
+                      className="files-picker-item"
+                      onClick={() =>
+                        setDirectory(
+                          directory.slice(0, directory.lastIndexOf("/")) || "/",
+                        )
                       }
-                    }}
-                  >
-                    {entry.isDir ? (
-                      <FolderOpen size={13} aria-hidden="true" />
-                    ) : (
-                      <FileCode2 size={13} aria-hidden="true" />
-                    )}
-                    <span>{entry.name}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : pickerFiles.length > 0 ? (
-            <ul
-              className="files-picker-list"
-              aria-label={t("files.localListAria")}
-            >
-              {pickerFiles.map((filePath) => {
-                const count =
-                  commentCounts.get(normalizeReviewPath(filePath)) ?? 0;
-                return (
-                  <li key={filePath}>
+                    >
+                      <ArrowUp size={13} aria-hidden="true" />
+                      <span className="files-picker-item-path">
+                        {t("sidebar.remote.parentDir")}
+                      </span>
+                    </button>
+                  </li>
+                )}
+                {remoteEntries.map((entry) => (
+                  <li key={entry.path}>
                     <button
                       type="button"
                       className="files-picker-item"
                       onClick={() => {
-                        setActivePath(filePath);
-                        setShowPicker(false);
+                        if (entry.isDir) {
+                          setDirectory(entry.path);
+                          setRemoteEntries([]);
+                        } else {
+                          setActivePath(
+                            entry.path.slice(
+                              task.cwd.length + (task.cwd === "/" ? 0 : 1),
+                            ),
+                          );
+                          setShowPicker(false);
+                        }
                       }}
                     >
-                      <FileCode2 size={13} aria-hidden="true" />
-                      <span className="files-picker-item-path">{filePath}</span>
-                      {count > 0 && (
-                        <span className="changes-comment-badge">
-                          <MessageSquare size={10} aria-hidden="true" />
-                          <span>{count}</span>
-                          <span className="sr-only">
-                            {t("changes.commentFileCountAria", { count })}
-                          </span>
-                        </span>
+                      {entry.isDir ? (
+                        <FolderOpen size={13} aria-hidden="true" />
+                      ) : (
+                        <FileCode2 size={13} aria-hidden="true" />
                       )}
+                      <span className="files-picker-item-path">
+                        {entry.name}
+                      </span>
                     </button>
                   </li>
-                );
-              })}
-            </ul>
+                ))}
+              </ul>
+            </ScrollArea>
+          ) : pickerFiles.length > 0 ? (
+            <ScrollArea className="files-picker-scroll">
+              <ul
+                className="files-picker-list"
+                aria-label={t("files.localListAria")}
+              >
+                {pickerFiles.map((filePath) => {
+                  const count =
+                    commentCounts.get(normalizeReviewPath(filePath)) ?? 0;
+                  return (
+                    <li key={filePath}>
+                      <button
+                        type="button"
+                        className="files-picker-item"
+                        onClick={() => {
+                          setActivePath(filePath);
+                          setShowPicker(false);
+                        }}
+                      >
+                        <FileCode2 size={13} aria-hidden="true" />
+                        <span className="files-picker-item-path">
+                          {filePath}
+                        </span>
+                        {count > 0 && (
+                          <span className="changes-comment-badge">
+                            <MessageSquare size={10} aria-hidden="true" />
+                            <span>{count}</span>
+                            <span className="sr-only">
+                              {t("changes.commentFileCountAria", { count })}
+                            </span>
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </ScrollArea>
           ) : (
             <EmptyState
               icon={<FileCode2 size={22} aria-hidden="true" />}

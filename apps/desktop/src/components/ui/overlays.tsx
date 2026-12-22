@@ -190,8 +190,12 @@ export function Select({
 export function ScrollArea({
   children,
   className,
+  scrollbars = "vertical",
   ...props
-}: ComponentProps<typeof RadixScrollArea.Root> & { children: ReactNode }) {
+}: ComponentProps<typeof RadixScrollArea.Root> & {
+  children: ReactNode;
+  scrollbars?: "vertical" | "both";
+}) {
   return (
     <RadixScrollArea.Root {...props} className={clsx("ui-scroll", className)}>
       <RadixScrollArea.Viewport className="ui-scroll-viewport">
@@ -203,6 +207,17 @@ export function ScrollArea({
       >
         <RadixScrollArea.Thumb className="ui-scroll-thumb" />
       </RadixScrollArea.Scrollbar>
+      {scrollbars === "both" && (
+        <>
+          <RadixScrollArea.Scrollbar
+            className="ui-scrollbar"
+            orientation="horizontal"
+          >
+            <RadixScrollArea.Thumb className="ui-scroll-thumb" />
+          </RadixScrollArea.Scrollbar>
+          <RadixScrollArea.Corner />
+        </>
+      )}
     </RadixScrollArea.Root>
   );
 }

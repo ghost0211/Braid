@@ -1462,6 +1462,10 @@ describe("WP-20 Right Panel", () => {
       expect(
         within(remoteList).getByRole("button", { name: "remote-note.md" }),
       ).toBeTruthy();
+      expect(remoteList.closest(".files-picker-scroll.ui-scroll")).toBeTruthy();
+      expect(
+        remoteList.closest("[data-radix-scroll-area-viewport]"),
+      ).toBeTruthy();
       expect(sshListSpy).toHaveBeenCalledWith(
         "host-1",
         "/home/dev/.braid/scratch",
@@ -1470,5 +1474,66 @@ describe("WP-20 Right Panel", () => {
       useTasksStore.setState({ tasks: prevTasks });
       useTranscriptStore.setState({ tasks: prevTranscripts });
     }
+  });
+
+  test("Right panel uses auto-hiding ScrollArea and unified auto-hiding scrollbars", async () => {
+    act(() => {
+      useUiStore.getState().selectTask("task-idle-unread");
+      useUiStore.getState().openRightPanel("files");
+    });
+
+    const { unmount } = renderWithUi(<FilesPanel />);
+    const localPickerList = await screen.findByRole("list", {
+      name: "工作区文件列表",
+    });
+    expect(
+      localPickerList.closest(".files-picker-scroll.ui-scroll"),
+    ).toBeTruthy();
+    expect(
+      localPickerList.closest("[data-radix-scroll-area-viewport]"),
+    ).toBeTruthy();
+    unmount();
+
+    act(() => {
+      useUiStore.getState().openRightPanel("changes");
+    });
+    renderWithUi(<ChangesPanel />);
+    const changesList = await screen.findByRole("list", {
+      name: "改动文件列表",
+    });
+    expect(changesList.closest(".changes-file-scroll.ui-scroll")).toBeTruthy();
+    expect(
+      changesList.closest("[data-radix-scroll-area-viewport]"),
+    ).toBeTruthy();
+
+    const readLocalText = async (relativePath: string) => {
+      const fsModuleName = "node:fs";
+      const fsMod = (await import(/* @vite-ignore */ fsModuleName)) as {
+        readFileSync(url: URL, encoding: string): string;
+      };
+      return fsMod.readFileSync(new URL(relativePath, import.meta.url), "utf8");
+    };
+    const [shellCss, uiCss, planCss, terminalCss] = await Promise.all([
+      readLocalText("../../styles/shell.css"),
+      readLocalText("../../styles/ui.css"),
+      readLocalText("../plan/plan.css"),
+      readLocalText("../terminal/terminal.css"),
+    ]);
+
+    expect(uiCss).toMatch(
+      /\.ui-scroll-viewport::-webkit-scrollbar\s*\{[^}]*display:\s*none;/,
+    );
+    expect(shellCss).toMatch(
+      /:where\(\.right-panel,\s*\.right-panel \*\)::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*transparent;/,
+    );
+    expect(shellCss).toMatch(
+      /:where\(\.right-panel,\s*\.right-panel \*\):hover::-webkit-scrollbar-thumb/,
+    );
+    expect(planCss).toMatch(
+      /\.plan-scroll\s*\{[^}]*flex:\s*1;[^}]*min-height:\s*0;/,
+    );
+    expect(terminalCss).toMatch(
+      /\.terminal-xterm \.xterm-viewport::-webkit-scrollbar-thumb\s*\{[^}]*background:\s*transparent;/,
+    );
   });
 });

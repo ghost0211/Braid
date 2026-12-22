@@ -21,6 +21,7 @@ import {
   Button,
   IconButton,
   Input,
+  ScrollArea,
   Select,
   Textarea,
   toast,
@@ -431,45 +432,47 @@ export function PlanReviewToolbar({
       )}
 
       {listExpanded && annotations.length > 0 && (
-        <ul
-          className="plan-review-notes-list"
-          aria-label={tr("artifacts.plan.annotationsTitle")}
-        >
-          {annotations.map((item) => (
-            <li key={item.id} className="plan-review-note-item">
-              <div className="plan-review-note-head">
-                <span className="plan-review-note-section">
-                  {item.sectionHeading}
-                  {item.sectionLine ? ` · L${item.sectionLine}` : ""}
-                </span>
-                <span className="plan-review-note-btns">
-                  <IconButton
-                    label={tr("artifacts.plan.editAnnotation")}
-                    disabled={busy}
-                    onClick={() => openEditAnnotation(item)}
-                  >
-                    <Pencil size={12} aria-hidden="true" />
-                  </IconButton>
-                  <IconButton
-                    label={tr("artifacts.plan.deleteAnnotation")}
-                    disabled={busy}
-                    onClick={() =>
-                      removePlanAnnotation(task.id, artifactPath, item.id)
-                    }
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </IconButton>
-                </span>
-              </div>
-              {item.quote && (
-                <blockquote className="plan-review-note-quote">
-                  {item.quote}
-                </blockquote>
-              )}
-              <p className="plan-review-note-body">{item.comment}</p>
-            </li>
-          ))}
-        </ul>
+        <ScrollArea className="plan-review-notes-scroll">
+          <ul
+            className="plan-review-notes-list"
+            aria-label={tr("artifacts.plan.annotationsTitle")}
+          >
+            {annotations.map((item) => (
+              <li key={item.id} className="plan-review-note-item">
+                <div className="plan-review-note-head">
+                  <span className="plan-review-note-section">
+                    {item.sectionHeading}
+                    {item.sectionLine ? ` · L${item.sectionLine}` : ""}
+                  </span>
+                  <span className="plan-review-note-btns">
+                    <IconButton
+                      label={tr("artifacts.plan.editAnnotation")}
+                      disabled={busy}
+                      onClick={() => openEditAnnotation(item)}
+                    >
+                      <Pencil size={12} aria-hidden="true" />
+                    </IconButton>
+                    <IconButton
+                      label={tr("artifacts.plan.deleteAnnotation")}
+                      disabled={busy}
+                      onClick={() =>
+                        removePlanAnnotation(task.id, artifactPath, item.id)
+                      }
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </IconButton>
+                  </span>
+                </div>
+                {item.quote && (
+                  <blockquote className="plan-review-note-quote">
+                    {item.quote}
+                  </blockquote>
+                )}
+                <p className="plan-review-note-body">{item.comment}</p>
+              </li>
+            ))}
+          </ul>
+        </ScrollArea>
       )}
 
       <div className="plan-review-actions">
