@@ -3215,17 +3215,36 @@ export const zhCN = {
   "settings.voice.saveFailed": "保存语音配置失败：{error}",
   "settings.voice.probeFailed": "检测语音配置失败：{error}",
 
-  // Side question (MiniMax /btw)
+  // Side question (universal /btw)
   "sideQuestion.title": "旁路提问",
   "sideQuestion.hint":
-    "基于最近一次已完成的回复单独提问。不会打断主任务或写入会话，可能额外消耗额度。",
-  "sideQuestion.offline": "请先在主会话发送消息并等待首次回复完成。",
+    "在主任务之外独立提问，不打断运行中的轮次、不写入主会话历史；非原生通道将使用隔离只读临时会话。",
+  "sideQuestion.starting": "会话正在启动中，请稍后再发起旁路提问。",
+  "sideQuestion.offline":
+    "当前会话已休眠或离线，将自动通过隔离只读临时会话回答。",
   "sideQuestion.question": "独立问题",
+  "sideQuestion.placeholder":
+    "输入旁路问题（Ctrl+Enter 发送），或在主输入框键入 /btw <问题>",
   "sideQuestion.send": "单独提问",
   "sideQuestion.pending": "等待回答…",
-  "sideQuestion.unsupported":
-    "当前 MiniMax Code 版本不支持旁路提问。请更新 CLI。",
+  "sideQuestion.pendingLabel": "正在回答旁路问题…",
+  "sideQuestion.unsupported": "当前 Agent 不支持旁路提问。",
   "sideQuestion.noReply": "请等待主会话首次回复完成后再试。",
+  "sideQuestion.mode.native": "原生旁路",
+  "sideQuestion.mode.isolated": "隔离只读（可能产生少量额外用量）",
+  "sideQuestion.providerLabel": "答疑 Agent",
+  "sideQuestion.providerFollow": "跟随当前会话（{provider}）",
+  "sideQuestion.modelLabel": "答疑模型",
+  "sideQuestion.modelDefault": "默认模型",
+  "sideQuestion.historyCount": "{count}/10",
+  "sideQuestion.copyAnswer": "复制回答",
+  "sideQuestion.copied": "已复制回答",
+  "sideQuestion.copyFailed": "复制失败",
+  "sideQuestion.clearHistory": "清空记录",
+  "sideQuestion.providerUnavailable":
+    "所选答疑 Agent 当前不可用，请检查安装/登录状态或切换其他 Agent。",
+  "sideQuestion.durationMs": "{ms}ms",
+  "sideQuestion.durationSec": "{sec}s",
 
   // Unified Action Inbox & Attention Center (WP-115)
   "approvals.inbox.urgentCount": "{count} 紧急",

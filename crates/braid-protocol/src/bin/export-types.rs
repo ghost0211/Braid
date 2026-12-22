@@ -262,6 +262,9 @@ fn generate(out_dir: &Path) -> Result<(), Box<dyn Error>> {
         braid_protocol::RemoteSkinEntry,
         braid_protocol::SkinRegistrySourceError,
         braid_protocol::SkinRegistryCatalog,
+        braid_protocol::SideQuestionMode,
+        braid_protocol::SideQuestionInput,
+        braid_protocol::SideQuestionResult,
     );
 
     let mut index = String::from(GENERATED_HEADER);

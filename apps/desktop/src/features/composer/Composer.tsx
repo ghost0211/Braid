@@ -48,6 +48,10 @@ import {
 } from "../../stores/transcript";
 import { useSelectedTask, useUiStore } from "../../stores/ui";
 import { isScratchWorkspace } from "../../stores/workspaces";
+import {
+  parseBtwCommand,
+  triggerSideQuestion,
+} from "../conversation/SideQuestion";
 import { ContextWindowRing } from "../usage/ContextWindowRing";
 import { ModelEffortPicker } from "./ModelEffortPicker";
 import {
@@ -319,6 +323,15 @@ function TaskComposer({ task }: { task: Task }) {
   }
 
   async function submit(next: PromptDraft) {
+    if (!task.archived && next.images.length === 0 && !next.files?.length) {
+      const btw = parseBtwCommand(next.text);
+      if (btw) {
+        setError("");
+        useDraftsStore.getState().clear(task.id, next);
+        triggerSideQuestion(task.id, btw.question);
+        return;
+      }
+    }
     if (hasPendingPromptQuestion && next.images.length > 0) {
       setError(t("composer.question.imageBlocked"));
       return;

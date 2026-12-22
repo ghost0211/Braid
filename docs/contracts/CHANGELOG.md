@@ -599,3 +599,16 @@
   - 放行受控 `image/gif` 资产（单图仍 `<= 8 MiB`、总包体仍 `<= 25 MiB`），严格校验 `GIF87a` / `GIF89a` 文件头并拒绝伪造 `.gif`；图标插槽允许 `.svg` / `.png` / `.webp` / `.gif`。
   - 新增包内根级 `preview.{webp,png,jpg,jpeg,gif,svg}` 可选预览图校验与受限 `skin_read_asset` 读取（沿用路径穿越、symlink 与大小上限防护）。
 - **影响范围**：`crates/braid-protocol/src/{skins.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{skins.rs, skin_store.rs}`、前端 `stores/skins.ts`、`features/skins/**`、`features/sidebar/FolderIcons.tsx`、`components/ui/status.tsx`、`app/AppShell.tsx`、`i18n/{zh-CN,en}.ts` 及 `marketplace/**` 代表性样例。均为向后兼容追加，旧版客户端可继续安装与使用既有皮肤包。
+
+## v1.49 · 2026-12-22 · WP-131 全 Agent 通用 `/btw` 旁路提问（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，新增独立协议模块 `crates/braid-protocol/src/side_question.rs`（不触碰 `ipc.rs` 与 `events.rs`，零 SQLite 表结构迁移，零新增依赖），在保持既有 `task_side_question(taskId, question) -> String` 100% 向后兼容的前提下，兼容追加全 Agent 双轨旁路提问 DTO 与桌面 IPC 命令 `task_side_question_v2`。
+
+- **动机**：将 `/btw` 旁路提问从仅限 MiniMax 原生 `mcode/session/btw` 升级为全 Agent（Antigravity、Codex、Claude Code、OpenCode、Pi、Kimi、MiniMax、自定义 ACP 及 SSH 远程 Agent）通用能力；活跃且支持原生旁路的会话优先走原生通道，无原生能力、会话休眠断开或用户显式切换答疑 Agent/模型时无缝走隔离只读一次性临时会话（有界 `6,000` 字符上下文快照、强制 `ApprovalPolicy::Ask` 自动拒签审批、`90s` 超时与退出必 `shutdown()`），绝不阻塞主轮次或污染 SQLite 主会话历史。
+- **新增 DTO（`crates/braid-protocol/src/side_question.rs` → `@braid/protocol-ts`）**：
+  - `SideQuestionMode`（`"native" | "isolated"`）
+  - `SideQuestionInput { taskId, question, provider?, model? }`
+  - `SideQuestionResult { answer, mode, provider, model?, durationMs }`
+- **新增 IPC Command**：
+  - `task_side_question_v2(input: SideQuestionInput) -> SideQuestionResult`（TS：`taskSideQuestionV2`；保留 `task_side_question(taskId, question) -> String` 原样向后兼容）
+- **影响的工作包**：WP-131、协议层 `braid-protocol` / `@braid/protocol-ts`、`braid-core`（独立模块 `side_question.rs`、`session.rs` 只读辅助句柄、`core.rs` 薄代理）、Tauri 桌面宿主（`commands/side_question.rs`、`commands/mod.rs`）与前端 `lib/ipc/{types,tauri,mock}.ts`、`features/conversation/{SideQuestion.tsx, side-question.css, ConversationHeader.tsx}`、`features/composer/Composer.tsx` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。

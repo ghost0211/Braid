@@ -21,6 +21,7 @@ pub mod review;
 pub mod scheduler;
 pub mod schedules;
 pub mod session;
+pub mod side_question;
 mod support;
 mod sync_align;
 pub mod updater;

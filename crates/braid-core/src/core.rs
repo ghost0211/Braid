@@ -1324,6 +1324,48 @@ impl BraidCore {
         self.sessions.task_side_question(task_id, question).await
     }
 
+    /// Requests an independent `/btw` answer across all agents using the dual-track engine:
+    /// prefers native `side_question` on a live session and falls back to an isolated,
+    /// read-only disposable session without mutating the main turn or SQLite (v1.49).
+    pub async fn task_side_question_v2(
+        &self,
+        input: braid_protocol::SideQuestionInput,
+    ) -> Result<braid_protocol::SideQuestionResult> {
+        crate::side_question::ask_side_question(
+            crate::side_question::SideQuestionContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+                lifecycle: &self.lifecycle,
+            },
+            input,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn task_side_question_v2_with_timeout(
+        &self,
+        input: braid_protocol::SideQuestionInput,
+        timeout: Duration,
+    ) -> Result<braid_protocol::SideQuestionResult> {
+        crate::side_question::ask_side_question_with_timeout(
+            crate::side_question::SideQuestionContext {
+                store: &self.store,
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+                lifecycle: &self.lifecycle,
+            },
+            input,
+            timeout,
+        )
+        .await
+    }
+
     /// Generates an editable summary of the source task for a handoff.
     pub async fn task_handoff_preview(&self, task_id: &str) -> Result<HandoffPreview> {
         self.sessions.task_handoff_preview(task_id).await
