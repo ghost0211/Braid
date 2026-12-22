@@ -1,4 +1,4 @@
-//! Cross-agent collaboration workflow orchestration (contract v1.42 / v1.47).
+//! Cross-agent collaboration workflow orchestration (contract v1.42 / v1.47 / v1.50).
 //!
 //! Supports four built-in human-in-the-loop collaboration templates plus user-defined
 //! reusable custom templates:
@@ -12,6 +12,10 @@
 //! - Entry stages (those with empty `depends_on`) launch on `workflow_create`; all
 //!   subsequent stage transitions and continuous re-reviews MUST be explicitly triggered
 //!   by the user via `workflow_advance` (no unattended background loops).
+//! - Optional `source_task_id` binds an existing idle, non-archived, same-workspace task
+//!   directly as the completed first entry stage and NEVER sends a duplicate prompt to it.
+//! - Stage-level `braid.json` `scripts.check` verification runs ONLY on explicit user
+//!   invocation (`workflow_run_stage_check`) via [`crate::project_config::run`].
 //! - Advancing while any required upstream stage or the target stage is still running
 //!   returns [`BraidError::CONFLICT`].
 //! - Deleting a workflow record or custom template removes only the orchestration metadata
@@ -19,16 +23,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use braid_git::Git;
 use braid_protocol::{
     AdvanceWorkflowStageInput, ApprovalPolicy, ContentBlock, CreateTaskInput,
     CreateWorkflowRunInput, CustomWorkflowStageTemplate, CustomWorkflowTemplate, FileDiffSummary,
-    ProviderStatus, SaveCustomWorkflowTemplateInput, Task, TaskEvent, TaskStatus, WorkflowRun,
-    WorkflowRunStatus, WorkflowStageSpec, WorkflowStageState, WorkflowStageStatus,
-    WorkflowTemplateKind, Workspace,
+    PORTABLE_WORKFLOW_TEMPLATE_KIND, PORTABLE_WORKFLOW_TEMPLATE_SCHEMA_VERSION,
+    PortableWorkflowTemplate, ProjectScriptKind, ProviderStatus, SaveCustomWorkflowTemplateInput,
+    Task, TaskEvent, TaskStatus, WorkflowRun, WorkflowRunStatus, WorkflowStageSpec,
+    WorkflowStageState, WorkflowStageStatus, WorkflowTemplateKind, Workspace,
 };
 use braid_store::Store;
 use parking_lot::Mutex as SyncMutex;
@@ -40,6 +45,7 @@ use ulid::Ulid;
 use crate::diff::DiffService;
 use crate::error::{BraidError, Result};
 use crate::event_bus::EventBus;
+use crate::project_config;
 use crate::registry::ProviderRegistry;
 use crate::session::SessionManager;
 use crate::support::{map_store_error, now_ms};
@@ -53,11 +59,13 @@ pub const CUSTOM_WORKFLOW_TEMPLATES_STORAGE_KEY: &str = "custom_workflow_templat
 const MAX_WORKFLOW_RUNS: usize = 200;
 const MAX_CUSTOM_WORKFLOW_TEMPLATES: usize = 50;
 const MAX_WORKFLOW_STAGES: usize = 12;
+const MAX_IMPORT_TEMPLATE_JSON_BYTES: usize = 256 * 1024;
 const MAX_TEMPLATE_NAME_CHARS: usize = 80;
 const MAX_TEMPLATE_DESC_CHARS: usize = 400;
 const MAX_TEMPLATE_BADGE_CHARS: usize = 24;
 const MAX_STAGE_TITLE_CHARS: usize = 64;
 const MAX_SUMMARY_EXCERPT_CHARS: usize = 600;
+const MAX_CHECK_SUMMARY_CHARS: usize = 2_400;
 const MAX_ERROR_CHARS: usize = 320;
 const MAX_UPSTREAM_REPLY_CHARS: usize = 3_000;
 const MAX_DIFF_SECTION_CHARS: usize = 4_000;
@@ -102,6 +110,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请针对协作目标完成设计与代码实现，完成后简明总结关键修改与验证结果。".into(),
                 read_only: Some(false),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "review".into(),
@@ -114,6 +123,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 parallel_group: None,
                 prompt_template: "请作为独立代码审阅者执行只读代码审阅（严禁修改、格式化或提交任何文件），结合上游实现结论与代码改动逐条列出缺陷、风险与具体修复建议。".into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "fix".into(),
@@ -128,6 +138,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请结合上游审阅意见逐条修复问题并补充必要测试，完成后总结修复明细与验证结果。"
                         .into(),
                 read_only: Some(false),
+                use_worktree: None,
             },
         ],
         WorkflowTemplateKind::PlanImplementTest => vec![
@@ -142,6 +153,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 parallel_group: None,
                 prompt_template: "请分析协作目标与现有代码结构，输出清晰可执行的实施方案、模块划分与验收检查清单（此阶段仅做只读调研与规划，不要修改文件）。".into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "implement".into(),
@@ -155,6 +167,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 prompt_template:
                     "请严格依据上游规划方案实施代码修改，完成后汇报已落地变更与待测试点。".into(),
                 read_only: Some(false),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "test".into(),
@@ -169,6 +182,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请针对上游实现编写并运行测试与回归检查，核验边界条件并汇报测试结果与遗留风险。"
                         .into(),
                 read_only: Some(false),
+                use_worktree: None,
             },
         ],
         WorkflowTemplateKind::DualAnalyzeSynthesize => vec![
@@ -185,6 +199,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请独立分析协作目标，给出你的方案评估、关键权衡、潜在风险与推荐结论（只读分析，不要修改文件）。"
                         .into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "analyze_b".into(),
@@ -199,6 +214,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请独立分析协作目标，给出你的方案评估、关键权衡、潜在风险与推荐结论（只读分析，不要修改文件）。"
                         .into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "synthesize".into(),
@@ -213,6 +229,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请对比综合上游两位 Agent 的独立分析结论，指出共识与分歧，给出最终推荐决策与行动路线图。"
                         .into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
         ],
         WorkflowTemplateKind::DevContinuousReview => vec![
@@ -229,6 +246,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                     "请持续推进协作目标的开发实现；若收到上游审阅意见，请逐条响应修复并汇报最新改动。"
                         .into(),
                 read_only: Some(false),
+                use_worktree: None,
             },
             WorkflowStageSpec {
                 id: "review".into(),
@@ -241,6 +259,7 @@ pub fn default_stage_specs(template: WorkflowTemplateKind) -> Vec<WorkflowStageS
                 parallel_group: None,
                 prompt_template: "请针对主开发任务的最新代码改动执行只读复审（严禁修改文件），重点核对新增改动与上一轮意见的落实情况，列出仍需修复的问题。".into(),
                 read_only: Some(true),
+                use_worktree: None,
             },
         ],
         WorkflowTemplateKind::Custom => Vec::new(),
@@ -353,6 +372,97 @@ pub(crate) async fn delete_workflow_template(store: &Store, template_id: &str) -
     Ok(())
 }
 
+/// Exports a persisted custom collaboration template as portable formatted JSON (v1.50).
+/// Local private IDs and timestamps are stripped for clean cross-machine/team sharing.
+pub(crate) async fn export_workflow_template(store: &Store, template_id: &str) -> Result<String> {
+    let lock = workflow_lock_for(store);
+    let _guard = lock.lock().await;
+
+    let templates = load_templates(store).await?;
+    let template = templates
+        .into_iter()
+        .find(|item| item.id == template_id)
+        .ok_or_else(|| {
+            BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("自定义协作模板 '{template_id}' 不存在。"),
+            )
+        })?;
+
+    let portable = PortableWorkflowTemplate {
+        schema_version: PORTABLE_WORKFLOW_TEMPLATE_SCHEMA_VERSION,
+        kind: PORTABLE_WORKFLOW_TEMPLATE_KIND.to_owned(),
+        name: template.name,
+        description: template.description,
+        badge: template.badge,
+        stages: template.stages,
+    };
+    serde_json::to_string_pretty(&portable)
+        .map_err(|err| BraidError::new(BraidError::INTERNAL, err.to_string()))
+}
+
+/// Validates and imports a portable workflow template JSON document (v1.50).
+/// Reuses DAG acyclicity, stage count (`1..=12`), and template limit (`50`) guards,
+/// always allocates a fresh ULID, and NEVER overwrites an existing template.
+pub(crate) async fn import_workflow_template(
+    store: &Store,
+    raw_json: &str,
+) -> Result<CustomWorkflowTemplate> {
+    if raw_json.len() > MAX_IMPORT_TEMPLATE_JSON_BYTES {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "导入的协作模板 JSON 体积超过 256 KiB 上限。",
+        ));
+    }
+    let cleaned = raw_json.strip_prefix('\u{feff}').unwrap_or(raw_json).trim();
+    if cleaned.is_empty() {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            "请先粘贴或选择要导入的协作模板 JSON。",
+        ));
+    }
+
+    let payload: PortableWorkflowTemplate = serde_json::from_str(cleaned).map_err(|err| {
+        BraidError::new(
+            BraidError::CONFLICT,
+            format!("无法解析协作模板 JSON（请检查格式与必填字段）：{err}"),
+        )
+    })?;
+
+    if payload.kind.trim() != PORTABLE_WORKFLOW_TEMPLATE_KIND {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!(
+                "不支持的模板类型 '{}'（期望 \"{}\"）。",
+                payload.kind.trim(),
+                PORTABLE_WORKFLOW_TEMPLATE_KIND
+            ),
+        ));
+    }
+    if payload.schema_version != PORTABLE_WORKFLOW_TEMPLATE_SCHEMA_VERSION {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!(
+                "不支持的协作模板版本 schemaVersion={}（仅支持 v{}）。",
+                payload.schema_version, PORTABLE_WORKFLOW_TEMPLATE_SCHEMA_VERSION
+            ),
+        ));
+    }
+
+    // Passing `id: None` guarantees a fresh ULID and prevents overwriting any existing template.
+    save_workflow_template(
+        store,
+        SaveCustomWorkflowTemplateInput {
+            id: None,
+            name: payload.name,
+            description: payload.description,
+            badge: payload.badge,
+            stages: payload.stages,
+        },
+    )
+    .await
+}
+
 /// Lists all persisted workflow runs after synchronizing every stage against live task state.
 pub(crate) async fn list_workflows(ctx: WorkflowContext<'_>) -> Result<Vec<WorkflowRun>> {
     ctx.event_bus.flush().await;
@@ -373,12 +483,14 @@ pub(crate) async fn list_workflows(ctx: WorkflowContext<'_>) -> Result<Vec<Workf
     Ok(runs)
 }
 
-/// Validates workspace, goal, and stage providers, persists the workflow run, and
-/// launches all entry stages (those with empty `depends_on`) as real Braid tasks.
+/// Validates workspace, goal, optional `source_task_id`, and stage providers, persists
+/// the workflow run, and launches all non-reused entry stages as real Braid tasks.
 pub(crate) async fn create_workflow(
     ctx: WorkflowContext<'_>,
     input: CreateWorkflowRunInput,
 ) -> Result<WorkflowRun> {
+    ctx.event_bus.flush().await;
+
     let goal = input.goal.trim().to_owned();
     if goal.is_empty() {
         return Err(BraidError::new(
@@ -391,12 +503,62 @@ pub(crate) async fn create_workflow(
     let workspace = resolve_workspace_opt(ctx.store, &workspace_id).await?;
     let host_id = workspace.as_ref().and_then(|ws| ws.ssh_host_id.as_deref());
 
+    let source_task_id = input
+        .source_task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let source_task = match source_task_id.as_deref() {
+        Some(task_id) => {
+            let task = ctx
+                .store
+                .tasks()
+                .get(task_id)
+                .await
+                .map_err(map_store_error)?
+                .ok_or_else(|| {
+                    BraidError::new(
+                        BraidError::NOT_FOUND,
+                        format!("源会话任务 '{task_id}' 不存在。"),
+                    )
+                })?;
+            if task.archived {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "已归档的会话不能直接转入跨 Agent 协作流，请先取消归档。",
+                ));
+            }
+            if is_task_active(&task.status) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "源会话正在运行或等待审批，请等待本轮结束后再转入协作流。",
+                ));
+            }
+            if matches!(task.status, TaskStatus::Failed | TaskStatus::Cancelled) {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "源会话处于失败或已取消状态，请先完成有效轮次后再转入协作流。",
+                ));
+            }
+            if normalize_workspace_id(&task.workspace_id) != workspace_id {
+                return Err(BraidError::new(
+                    BraidError::CONFLICT,
+                    "源会话与目标协作工作区不一致，请选择源会话所属的工作区。",
+                ));
+            }
+            Some(task)
+        }
+        None => None,
+    };
+
     let specs = normalize_and_validate_stages(
         ctx.registry,
         input.template,
         input.stages,
         &workspace_id,
         host_id,
+        source_task.as_ref(),
     )
     .await?;
 
@@ -436,6 +598,8 @@ pub(crate) async fn create_workflow(
             summary_excerpt: None,
             error: None,
             run_count: 0,
+            check_passed: None,
+            check_summary: None,
         })
         .collect();
 
@@ -447,12 +611,32 @@ pub(crate) async fn create_workflow(
         .enumerate()
         .filter_map(|(idx, stage)| stage.spec.depends_on.is_empty().then_some(idx))
         .collect();
+    let reused_entry_idx = source_task
+        .as_ref()
+        .and_then(|_| entry_indices.first().copied());
 
     let mut created_task_ids: Vec<String> = Vec::with_capacity(entry_indices.len());
     for idx in entry_indices {
+        if Some(idx) == reused_entry_idx
+            && let Some(src) = source_task.as_ref()
+        {
+            let (summary_excerpt, _) =
+                extract_task_latest_reply_and_error(ctx.store, src, MAX_SUMMARY_EXCERPT_CHARS)
+                    .await?;
+            stages[idx].task_id = Some(src.id.clone());
+            stages[idx].status = WorkflowStageStatus::Completed;
+            stages[idx].started_at = Some(src.created_at);
+            stages[idx].completed_at = Some(src.updated_at);
+            stages[idx].summary_excerpt = summary_excerpt;
+            stages[idx].error = None;
+            stages[idx].run_count = 1;
+            continue;
+        }
+
         let spec = stages[idx].spec.clone();
         let prompt = build_entry_stage_prompt(&title, &goal, &spec, workspace.as_ref());
         let policy = effective_stage_policy(&spec, &base_policy);
+        let use_worktree = effective_stage_use_worktree(&spec, workspace.as_ref());
         let task_title = stage_task_title(&title, &spec.title);
         let created = ctx
             .sessions
@@ -463,7 +647,7 @@ pub(crate) async fn create_workflow(
                 mode: None,
                 effort: spec.effort.clone(),
                 approval_policy: policy,
-                use_worktree: false,
+                use_worktree,
                 base_branch: None,
                 title: Some(task_title),
                 initial_prompt: vec![ContentBlock::Text { text: prompt }],
@@ -479,7 +663,7 @@ pub(crate) async fn create_workflow(
                 stages[idx].run_count = 1;
             }
             Err(err) => {
-                // Roll back any entry tasks already created so failed workflow creation leaves no orphans.
+                // Roll back ONLY newly created entry tasks; never delete a reused source task.
                 for rollback_id in created_task_ids {
                     let _ = ctx.sessions.delete_task(&rollback_id).await;
                 }
@@ -488,6 +672,7 @@ pub(crate) async fn create_workflow(
         }
     }
 
+    let initial_status = compute_run_status(&stages);
     let mut run = WorkflowRun {
         id: workflow_id,
         template: input.template,
@@ -496,7 +681,7 @@ pub(crate) async fn create_workflow(
         title,
         workspace_id,
         goal,
-        status: WorkflowRunStatus::Active,
+        status: initial_status,
         stages,
         created_at: now,
         updated_at: now,
@@ -678,6 +863,7 @@ pub(crate) async fn advance_workflow(
             .map(|(_, task)| task.approval_policy.clone())
             .unwrap_or(ApprovalPolicy::Ask);
         let policy = effective_stage_policy(&target_stage.spec, &inherited_policy);
+        let use_worktree = effective_stage_use_worktree(&target_stage.spec, workspace.as_ref());
         let task_title = stage_task_title(&run_snapshot.title, &target_stage.spec.title);
         let created = ctx
             .sessions
@@ -688,7 +874,7 @@ pub(crate) async fn advance_workflow(
                 mode: None,
                 effort: target_stage.spec.effort.clone(),
                 approval_policy: policy,
-                use_worktree: false,
+                use_worktree,
                 base_branch: None,
                 title: Some(task_title),
                 initial_prompt: vec![ContentBlock::Text { text: prompt }],
@@ -704,6 +890,8 @@ pub(crate) async fn advance_workflow(
     stage.started_at = Some(now);
     stage.completed_at = None;
     stage.error = None;
+    stage.check_passed = None;
+    stage.check_summary = None;
     stage.run_count = next_run_number;
     run.status = WorkflowRunStatus::Active;
     run.updated_at = now;
@@ -712,6 +900,160 @@ pub(crate) async fn advance_workflow(
     sort_runs(&mut runs);
     save_runs(ctx.store, &runs).await?;
 
+    let _ = sync_workflow_run(ctx.store, &mut updated_run).await?;
+    Ok(updated_run)
+}
+
+/// Explicitly runs the project's validated `braid.json` `scripts.check` in a completed
+/// stage task's directory and persists `check_passed` / `check_summary` (v1.50).
+///
+/// Safety:
+/// - Never triggered automatically; called strictly on explicit user action.
+/// - Reuses [`crate::project_config::info`] + [`crate::project_config::run`] (single-command
+///   grammar, SHA-256 verification, managed process tree, timeout, secret redaction).
+pub(crate) async fn run_stage_check(
+    ctx: WorkflowContext<'_>,
+    workflow_id: &str,
+    stage_id: &str,
+) -> Result<WorkflowRun> {
+    ctx.event_bus.flush().await;
+
+    // Phase 1: Validate workflow, stage, task, workspace, and braid.json under lock.
+    let (root, cwd, sha256) = {
+        let lock = workflow_lock_for(ctx.store);
+        let _guard = lock.lock().await;
+
+        let mut runs = load_runs(ctx.store).await?;
+        let Some(run) = runs.iter_mut().find(|item| item.id == workflow_id) else {
+            return Err(BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("协作流水线 '{workflow_id}' 不存在。"),
+            ));
+        };
+        sync_workflow_run(ctx.store, run).await?;
+
+        let Some(stage) = run.stages.iter().find(|st| st.spec.id == stage_id) else {
+            return Err(BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("阶段 '{stage_id}' 不存在。"),
+            ));
+        };
+        let Some(task_id) = stage.task_id.as_deref() else {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!("阶段「{}」尚未启动，无法运行验收脚本。", stage.spec.title),
+            ));
+        };
+        if stage_is_running(ctx.store, stage).await? || stage.status == WorkflowStageStatus::Pending
+        {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "阶段「{}」仍在运行或尚未完成，请等待完成后再运行验收。",
+                    stage.spec.title
+                ),
+            ));
+        }
+
+        let task = ctx
+            .store
+            .tasks()
+            .get(task_id)
+            .await
+            .map_err(map_store_error)?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::NOT_FOUND,
+                    format!("阶段关联任务 '{task_id}' 不存在。"),
+                )
+            })?;
+        if is_task_active(&task.status) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                format!(
+                    "阶段「{}」关联任务仍在运行中，请等待本轮完成后再运行验收。",
+                    stage.spec.title
+                ),
+            ));
+        }
+
+        if is_scratch_workspace_id(&run.workspace_id) {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "纯文本协作没有关联本地项目目录，无法运行 braid.json 验收脚本。",
+            ));
+        }
+        let workspace = resolve_workspace_opt(ctx.store, &run.workspace_id)
+            .await?
+            .ok_or_else(|| {
+                BraidError::new(
+                    BraidError::CONFLICT,
+                    "仅本地项目支持运行 braid.json 阶段验收脚本。",
+                )
+            })?;
+        if workspace.ssh_host_id.is_some() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "SSH 远程项目暂不支持本地执行 braid.json 阶段验收脚本。",
+            ));
+        }
+
+        let mut root = PathBuf::from(&workspace.path);
+        if workspace.is_git
+            && let Some(git) = ctx.git
+            && let Ok(repo_root) = git.repo_root(&root).await
+        {
+            root = repo_root;
+        }
+        let cwd = validate_stage_task_cwd(&root, &task).await?;
+        let config = project_config::info(&root).await?.ok_or_else(|| {
+            BraidError::new(
+                BraidError::CONFLICT,
+                "项目根目录未配置 braid.json（请配置 scripts.check 后再运行阶段验收）。",
+            )
+        })?;
+        if config.check_command.is_none() {
+            return Err(BraidError::new(
+                BraidError::CONFLICT,
+                "项目 braid.json 未配置 scripts.check 验收脚本。",
+            ));
+        }
+        (root, cwd, config.sha256)
+    };
+
+    // Phase 2: Run the validated project check script outside the workflow storage lock.
+    let result = project_config::run(&root, &cwd, ProjectScriptKind::Check, &sha256).await?;
+    let passed = result.exit_code == 0;
+    let summary = format_stage_check_summary(result.exit_code, result.duration_ms, &result.output);
+
+    // Phase 3: Persist check result on the stage state.
+    let lock = workflow_lock_for(ctx.store);
+    let _guard = lock.lock().await;
+
+    let mut runs = load_runs(ctx.store).await?;
+    let Some(run_idx) = runs.iter().position(|item| item.id == workflow_id) else {
+        return Err(BraidError::new(
+            BraidError::NOT_FOUND,
+            format!("协作流水线 '{workflow_id}' 不存在。"),
+        ));
+    };
+    let now = now_ms();
+    {
+        let run = &mut runs[run_idx];
+        let Some(stage) = run.stages.iter_mut().find(|st| st.spec.id == stage_id) else {
+            return Err(BraidError::new(
+                BraidError::NOT_FOUND,
+                format!("阶段 '{stage_id}' 不存在。"),
+            ));
+        };
+        stage.check_passed = Some(passed);
+        stage.check_summary = Some(summary);
+        run.updated_at = now;
+    }
+
+    let mut updated_run = runs[run_idx].clone();
+    sort_runs(&mut runs);
+    save_runs(ctx.store, &runs).await?;
     let _ = sync_workflow_run(ctx.store, &mut updated_run).await?;
     Ok(updated_run)
 }
@@ -813,6 +1155,7 @@ async fn normalize_and_validate_stages(
     input_stages: Vec<WorkflowStageSpec>,
     workspace_id: &str,
     workspace_ssh_host: Option<&str>,
+    source_task: Option<&Task>,
 ) -> Result<Vec<WorkflowStageSpec>> {
     if input_stages.is_empty() {
         return Err(BraidError::new(
@@ -891,8 +1234,10 @@ async fn normalize_and_validate_stages(
         if spec.read_only.is_none() {
             spec.read_only = fallback.and_then(|def| def.read_only);
         }
+        if is_stage_read_only(&spec) && spec.use_worktree == Some(true) {
+            spec.use_worktree = Some(false);
+        }
 
-        validate_stage_provider(registry, &spec.provider, workspace_id, workspace_ssh_host).await?;
         normalized.push(spec);
     }
 
@@ -903,6 +1248,25 @@ async fn normalize_and_validate_stages(
             .map(|spec| (spec.id.as_str(), spec.depends_on.as_slice())),
         &seen_ids,
     )?;
+
+    let reused_entry_idx = source_task.and_then(|_| {
+        normalized
+            .iter()
+            .position(|spec| spec.depends_on.is_empty())
+    });
+    if let (Some(idx), Some(src)) = (reused_entry_idx, source_task) {
+        normalized[idx].provider = src.provider.clone();
+        normalized[idx].model = src.model.clone();
+        normalized[idx].effort = src.effort.clone();
+        normalized[idx].use_worktree = Some(src.worktree.is_some());
+    }
+
+    for (idx, spec) in normalized.iter().enumerate() {
+        if Some(idx) == reused_entry_idx {
+            continue;
+        }
+        validate_stage_provider(registry, &spec.provider, workspace_id, workspace_ssh_host).await?;
+    }
 
     Ok(normalized)
 }
@@ -976,6 +1340,9 @@ fn normalize_and_validate_custom_template_stages(
             .map(ToOwned::to_owned);
         stage.depends_on = dedup_non_empty_strings(stage.depends_on);
         stage.prompt_template = stage.prompt_template.trim().to_owned();
+        if stage.read_only && stage.use_worktree == Some(true) {
+            stage.use_worktree = Some(false);
+        }
         normalized.push(stage);
     }
 
@@ -1100,18 +1467,110 @@ fn is_read_only_role(role: &str) -> bool {
     )
 }
 
-fn effective_stage_policy(spec: &WorkflowStageSpec, base: &ApprovalPolicy) -> ApprovalPolicy {
+fn is_stage_read_only(spec: &WorkflowStageSpec) -> bool {
     match spec.read_only {
-        Some(true) => ApprovalPolicy::Ask,
-        Some(false) => base.clone(),
-        None => {
-            if is_read_only_role(&spec.role) {
-                ApprovalPolicy::Ask
-            } else {
-                base.clone()
-            }
-        }
+        Some(value) => value,
+        None => is_read_only_role(&spec.role),
     }
+}
+
+fn effective_stage_policy(spec: &WorkflowStageSpec, base: &ApprovalPolicy) -> ApprovalPolicy {
+    if is_stage_read_only(spec) {
+        ApprovalPolicy::Ask
+    } else {
+        base.clone()
+    }
+}
+
+fn effective_stage_use_worktree(spec: &WorkflowStageSpec, workspace: Option<&Workspace>) -> bool {
+    if is_stage_read_only(spec) {
+        return false;
+    }
+    if spec.use_worktree != Some(true) {
+        return false;
+    }
+    workspace.is_some_and(|ws| ws.is_git)
+}
+
+async fn validate_stage_task_cwd(root: &Path, task: &Task) -> Result<PathBuf> {
+    let allowed_base = task
+        .worktree
+        .as_ref()
+        .map(|wt| PathBuf::from(&wt.path))
+        .unwrap_or_else(|| root.to_path_buf());
+    let base_canon = tokio::fs::canonicalize(&allowed_base).await.map_err(|_| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            "阶段工作目录或 Worktree 不存在，无法运行验收脚本。",
+        )
+    })?;
+    let cwd_canon = tokio::fs::canonicalize(&task.cwd).await.map_err(|_| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            "阶段任务工作目录不存在，无法运行验收脚本。",
+        )
+    })?;
+    if !crate::support::path_starts_with(&cwd_canon, &base_canon) {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            "阶段任务工作目录超出项目或 Worktree 边界，已拒绝执行验收脚本。",
+        ));
+    }
+    Ok(crate::support::strip_windows_verbatim(cwd_canon))
+}
+
+fn format_stage_check_summary(exit_code: i32, duration_ms: u32, raw_output: &str) -> String {
+    let header = if exit_code == 0 {
+        format!("通过（exit 0，{duration_ms}ms）")
+    } else {
+        format!("未通过（exit {exit_code}，{duration_ms}ms）")
+    };
+    let clean = strip_ansi(raw_output);
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return header;
+    }
+    let body_budget = MAX_CHECK_SUMMARY_CHARS.saturating_sub(header.chars().count() + 1);
+    let body = truncate_tail_chars(trimmed, body_budget);
+    format!("{header}\n{body}")
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if matches!(chars.peek(), Some('[')) {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    const PREFIX: &str = "...(已截断)\n";
+    let prefix_len = PREFIX.chars().count();
+    if max_chars <= prefix_len {
+        return text.chars().skip(total - max_chars).collect();
+    }
+    let keep = max_chars - prefix_len;
+    let tail: String = text.chars().skip(total - keep).collect();
+    format!("{PREFIX}{tail}")
 }
 
 fn derive_workflow_title(
@@ -1345,9 +1804,12 @@ struct UpstreamContext {
     stage_title: String,
     provider: String,
     task_title: String,
+    worktree_branch: Option<String>,
     latest_reply: Option<String>,
     changed_files: Vec<FileDiffSummary>,
     diff_markdown: Option<String>,
+    check_passed: Option<bool>,
+    check_summary: Option<String>,
 }
 
 async fn collect_upstream_context(
@@ -1419,9 +1881,12 @@ async fn collect_upstream_context(
         stage_title: up_stage.spec.title.clone(),
         provider: up_stage.spec.provider.clone(),
         task_title: up_task.title.clone(),
+        worktree_branch: up_task.worktree.as_ref().map(|wt| wt.branch.clone()),
         latest_reply,
         changed_files,
         diff_markdown,
+        check_passed: up_stage.check_passed,
+        check_summary: up_stage.check_summary.clone(),
     }
 }
 
@@ -1490,12 +1955,42 @@ fn build_downstream_stage_prompt(
                 "### {}（Agent：{}，任务：{}）",
                 up.stage_title, up.provider, up.task_title
             );
+            if let Some(branch) = up.worktree_branch.as_deref() {
+                let _ = writeln!(out, "- 独立 Worktree 分支：`{branch}`");
+            }
             match up.latest_reply.as_deref() {
                 Some(reply) if !reply.trim().is_empty() => {
                     let _ = writeln!(out, "{reply}");
                 }
                 _ => {
                     let _ = writeln!(out, "（上游阶段暂无文字回复摘录。）");
+                }
+            }
+
+            if up.check_passed.is_some()
+                || up
+                    .check_summary
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+            {
+                let _ = writeln!(out);
+                let _ = writeln!(out, "#### 上游阶段自动验收结果（braid.json scripts.check）");
+                if let Some(passed) = up.check_passed {
+                    let _ = writeln!(
+                        out,
+                        "- 验收状态：{}",
+                        if passed { "通过" } else { "未通过" }
+                    );
+                }
+                if let Some(summary) = up
+                    .check_summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                {
+                    let _ = writeln!(out, "```text");
+                    let _ = writeln!(out, "{summary}");
+                    let _ = writeln!(out, "```");
                 }
             }
 
@@ -1654,6 +2149,12 @@ fn sanitize_loaded_run(run: &mut WorkflowRun) {
             let trimmed = err.trim();
             if !trimmed.is_empty() {
                 stage.error = Some(truncate_chars(trimmed, MAX_ERROR_CHARS));
+            }
+        }
+        if let Some(summary) = stage.check_summary.take() {
+            let trimmed = summary.trim();
+            if !trimmed.is_empty() {
+                stage.check_summary = Some(truncate_tail_chars(trimmed, MAX_CHECK_SUMMARY_CHARS));
             }
         }
     }
@@ -2001,6 +2502,7 @@ mod tests {
                     &["claude", "codex", "claude"],
                 ),
                 approval_policy: Some(ApprovalPolicy::AutoEdit),
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2137,6 +2639,7 @@ mod tests {
                     &["claude", "agy", "codex"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2190,6 +2693,7 @@ mod tests {
                     &["claude", "agy", "codex"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2249,6 +2753,7 @@ mod tests {
                     &["claude", "codex"],
                 ),
                 approval_policy: Some(ApprovalPolicy::Ask),
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2359,6 +2864,7 @@ mod tests {
                     &["claude", "codex", "pi"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap_err();
@@ -2378,6 +2884,7 @@ mod tests {
                     &["agy", "codex", "pi"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap_err();
@@ -2397,6 +2904,7 @@ mod tests {
                     &["claude", "ssh:prod:codex", "pi"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap_err();
@@ -2418,6 +2926,7 @@ mod tests {
                 goal: "实现指标汇总器".into(),
                 stages: specs,
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2530,6 +3039,7 @@ mod tests {
                     &["claude", "ssh:prod:codex"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap_err();
@@ -2549,6 +3059,7 @@ mod tests {
                     &["ssh:prod:claude", "ssh:prod:codex"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2623,6 +3134,7 @@ mod tests {
                     &["claude", "claude"],
                 ),
                 approval_policy: None,
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2671,6 +3183,7 @@ mod tests {
             depends_on: deps.into_iter().map(String::from).collect(),
             parallel_group: None,
             prompt_template: "按要求完成本阶段。".into(),
+            use_worktree: None,
         };
 
         assert_eq!(
@@ -2784,6 +3297,7 @@ mod tests {
                         depends_on: vec![],
                         parallel_group: Some("audit".into()),
                         prompt_template: "检查鉴权与输入校验漏洞。".into(),
+                        use_worktree: None,
                     },
                     CustomWorkflowStageTemplate {
                         id: "perf".into(),
@@ -2796,6 +3310,7 @@ mod tests {
                         depends_on: vec![],
                         parallel_group: Some("audit".into()),
                         prompt_template: "定位热点查询与锁竞争。".into(),
+                        use_worktree: None,
                     },
                     CustomWorkflowStageTemplate {
                         id: "patch".into(),
@@ -2808,6 +3323,7 @@ mod tests {
                         depends_on: vec!["sec".into(), "perf".into()],
                         parallel_group: None,
                         prompt_template: "综合上游审计结论落实修复。".into(),
+                        use_worktree: None,
                     },
                 ],
             })
@@ -2869,9 +3385,11 @@ mod tests {
                         parallel_group: stage.parallel_group.clone(),
                         prompt_template: stage.prompt_template.clone(),
                         read_only: Some(stage.read_only),
+                        use_worktree: stage.use_worktree,
                     })
                     .collect(),
                 approval_policy: Some(ApprovalPolicy::AutoEdit),
+                source_task_id: None,
             })
             .await
             .unwrap();
@@ -2932,6 +3450,533 @@ mod tests {
         assert_eq!(
             runs_after[0].template_name.as_deref(),
             Some("安全审计 + 性能分析 → 统一修复")
+        );
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn custom_workflow_template_export_import_roundtrip_and_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in(dir.path().join("store")).await.unwrap();
+        let core = BraidCore::with_git(store, None);
+
+        // Save an original template with worktree on write stage and conflicting worktree on read-only stage.
+        let original = core
+            .workflow_template_save(SaveCustomWorkflowTemplateInput {
+                id: None,
+                name: "需求实现 → 独立审计".into(),
+                description: "写操作阶段启用 Worktree，只读阶段强制关闭 Worktree".into(),
+                badge: Some("便携模板".into()),
+                stages: vec![
+                    CustomWorkflowStageTemplate {
+                        id: "dev".into(),
+                        role: "implementer".into(),
+                        title: "隔离开发".into(),
+                        read_only: false,
+                        default_provider: Some("claude".into()),
+                        default_model: Some("claude-sonnet".into()),
+                        default_effort: Some(Effort::High),
+                        depends_on: vec![],
+                        parallel_group: None,
+                        prompt_template: "在独立分支中实现功能。".into(),
+                        use_worktree: Some(true),
+                    },
+                    CustomWorkflowStageTemplate {
+                        id: "audit".into(),
+                        role: "reviewer".into(),
+                        title: "只读审计".into(),
+                        read_only: true,
+                        default_provider: Some("codex".into()),
+                        default_model: None,
+                        default_effort: None,
+                        depends_on: vec!["dev".into()],
+                        parallel_group: None,
+                        prompt_template: "只读审阅代码差异。".into(),
+                        use_worktree: Some(true),
+                    },
+                ],
+            })
+            .await
+            .unwrap();
+        // Read-only stage must normalize use_worktree to Some(false).
+        assert_eq!(original.stages[0].use_worktree, Some(true));
+        assert_eq!(original.stages[1].use_worktree, Some(false));
+
+        // Exporting nonexistent template returns NOT_FOUND.
+        assert_eq!(
+            core.workflow_template_export("missing-tpl")
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::NOT_FOUND
+        );
+
+        // Export strips local private id/timestamps and produces portable schema v1 JSON.
+        let exported = core.workflow_template_export(&original.id).await.unwrap();
+        let exported_val: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(exported_val["schemaVersion"], 1);
+        assert_eq!(exported_val["kind"], "braid-workflow-template");
+        assert!(exported_val.get("id").is_none());
+        assert!(exported_val.get("createdAt").is_none());
+        assert!(exported_val.get("updatedAt").is_none());
+        assert_eq!(exported_val["name"], "需求实现 → 独立审计");
+        assert_eq!(exported_val["stages"][0]["useWorktree"], true);
+
+        // Import round-trip allocates a brand-new ULID and NEVER overwrites the existing template.
+        let imported = core.workflow_template_import(&exported).await.unwrap();
+        assert_ne!(imported.id, original.id);
+        assert_eq!(imported.name, original.name);
+        assert_eq!(imported.description, original.description);
+        assert_eq!(imported.badge, original.badge);
+        assert_eq!(imported.stages, original.stages);
+        assert_eq!(core.workflow_template_list().await.unwrap().len(), 2);
+
+        // Even if incoming JSON contains an injected "id" matching original.id, import STILL allocates a new ULID.
+        let mut with_injected_id = exported_val.clone();
+        with_injected_id["id"] = serde_json::Value::String(original.id.clone());
+        let imported_again = core
+            .workflow_template_import(&serde_json::to_string(&with_injected_id).unwrap())
+            .await
+            .unwrap();
+        assert_ne!(imported_again.id, original.id);
+        assert_ne!(imported_again.id, imported.id);
+        assert_eq!(core.workflow_template_list().await.unwrap().len(), 3);
+
+        // Reject malformed JSON, unsupported kind/version, missing fields, cycles, and empty stages.
+        for bad_json in [
+            "",
+            "   ",
+            "{not-json",
+            r#"{"schemaVersion":1,"kind":"other-kind","name":"x","stages":[{"id":"s1","role":"custom","title":"S1"}]}"#,
+            r#"{"schemaVersion":99,"kind":"braid-workflow-template","name":"x","stages":[{"id":"s1","role":"custom","title":"S1"}]}"#,
+            r#"{"schemaVersion":1,"kind":"braid-workflow-template","name":"","stages":[{"id":"s1","role":"custom","title":"S1"}]}"#,
+            r#"{"schemaVersion":1,"kind":"braid-workflow-template","name":"无阶段","stages":[]}"#,
+            r#"{"schemaVersion":1,"kind":"braid-workflow-template","name":"缺标题","stages":[{"id":"s1","role":"custom","title":""}]}"#,
+            r#"{"schemaVersion":1,"kind":"braid-workflow-template","name":"自环","stages":[{"id":"s1","role":"custom","title":"S1","dependsOn":["s1"]}]}"#,
+            r#"{"schemaVersion":1,"kind":"braid-workflow-template","name":"环依赖","stages":[{"id":"s1","role":"custom","title":"S1","dependsOn":[]},{"id":"s2","role":"custom","title":"S2","dependsOn":["s3"]},{"id":"s3","role":"custom","title":"S3","dependsOn":["s2"]}]}"#,
+        ] {
+            let err = core.workflow_template_import(bad_json).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                BraidError::CONFLICT,
+                "expected CONFLICT for payload: {bad_json}"
+            );
+        }
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn source_task_id_reuses_completed_session_without_reprompting_and_enforces_guards() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let other_repo = dir.path().join("other-repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(&other_repo).unwrap();
+        init_git_repo(&repo);
+        init_git_repo(&other_repo);
+
+        let store = Store::open_in(dir.path().join("store")).await.unwrap();
+        let git = Git::detect().await.ok();
+        let core = BraidCore::with_git(store, git);
+
+        let claude = Arc::new(StubProvider::ready(
+            "claude",
+            "原会话已完成用户认证中间件重构并修改 src/auth.rs。",
+        ));
+        let codex = Arc::new(StubProvider::ready(
+            "codex",
+            "审阅完成：未发现回归缺陷，建议补充空 token 测试。",
+        ));
+        let holding = Arc::new(StubProvider::holding("agy"));
+        core.register_provider(claude.clone());
+        core.register_provider(codex.clone());
+        core.register_provider(holding.clone());
+
+        let ws = core.workspace_add(repo.to_str().unwrap()).await.unwrap();
+        let other_ws = core
+            .workspace_add(other_repo.to_str().unwrap())
+            .await
+            .unwrap();
+
+        // 1. Create a real completed task in `ws`.
+        let source_task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws.id.clone(),
+                provider: "claude".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::AutoEdit,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("认证中间件重构".into()),
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "请重构认证中间件".into(),
+                }],
+            })
+            .await
+            .unwrap();
+        wait_for_status(&core, &source_task.id, TaskStatus::Idle).await;
+        assert_eq!(claude.prompts.lock().len(), 1);
+
+        // Produce an uncommitted change so Stage 2 also receives git diff context.
+        fs::write(
+            repo.join("src/auth.rs"),
+            "pub fn verify(token: &str) -> bool { token.len() > 8 }\n",
+        )
+        .unwrap();
+
+        // 2. Guards: missing task, cross-workspace, archived, running task must all be rejected.
+        assert_eq!(
+            core.workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: None,
+                workspace_id: ws.id.clone(),
+                goal: "续接审阅".into(),
+                stages: assign_providers(
+                    WorkflowTemplateKind::ImplementReviewFix,
+                    &["claude", "codex", "claude"],
+                ),
+                approval_policy: None,
+                source_task_id: Some("missing-task".into()),
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::NOT_FOUND
+        );
+
+        // Cross-workspace rejected with CONFLICT.
+        assert_eq!(
+            core.workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: None,
+                workspace_id: other_ws.id.clone(),
+                goal: "跨工作区续接".into(),
+                stages: assign_providers(
+                    WorkflowTemplateKind::ImplementReviewFix,
+                    &["claude", "codex", "claude"],
+                ),
+                approval_policy: None,
+                source_task_id: Some(source_task.id.clone()),
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+
+        // Running task rejected with CONFLICT.
+        let running_task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws.id.clone(),
+                provider: "agy".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("运行中源任务".into()),
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "进行中".into(),
+                }],
+            })
+            .await
+            .unwrap();
+        wait_for_status(&core, &running_task.id, TaskStatus::Running).await;
+        assert_eq!(
+            core.workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: None,
+                workspace_id: ws.id.clone(),
+                goal: "运行中续接".into(),
+                stages: assign_providers(
+                    WorkflowTemplateKind::ImplementReviewFix,
+                    &["claude", "codex", "claude"],
+                ),
+                approval_policy: None,
+                source_task_id: Some(running_task.id.clone()),
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+
+        // Archived task rejected with CONFLICT.
+        let archived_task = core
+            .task_create(CreateTaskInput {
+                workspace_id: ws.id.clone(),
+                provider: "claude".into(),
+                model: None,
+                mode: None,
+                effort: None,
+                approval_policy: ApprovalPolicy::Ask,
+                use_worktree: false,
+                base_branch: None,
+                title: Some("已归档源任务".into()),
+                initial_prompt: vec![ContentBlock::Text {
+                    text: "已完成".into(),
+                }],
+            })
+            .await
+            .unwrap();
+        wait_for_status(&core, &archived_task.id, TaskStatus::Idle).await;
+        core.task_update(
+            &archived_task.id,
+            braid_protocol::TaskPatch {
+                title: None,
+                pinned: None,
+                archived: Some(true),
+                unread: None,
+                approval_policy: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            core.workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: None,
+                workspace_id: ws.id.clone(),
+                goal: "归档续接".into(),
+                stages: assign_providers(
+                    WorkflowTemplateKind::ImplementReviewFix,
+                    &["claude", "codex", "claude"],
+                ),
+                approval_policy: None,
+                source_task_id: Some(archived_task.id.clone()),
+            })
+            .await
+            .unwrap_err()
+            .code,
+            BraidError::CONFLICT
+        );
+
+        let prompts_before_promote = claude.prompts.lock().len();
+
+        // 3. Valid promote: Stage 1 directly reuses `source_task`, sends ZERO prompts to it,
+        //    marks Completed + runCount=1 + summary_excerpt, and immediately unlocks Stage 2.
+        let run = core
+            .workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: Some("认证重构续接审阅".into()),
+                workspace_id: ws.id.clone(),
+                goal: "审阅并完善认证中间件重构".into(),
+                stages: assign_providers(
+                    WorkflowTemplateKind::ImplementReviewFix,
+                    &["codex", "codex", "claude"],
+                ),
+                approval_policy: Some(ApprovalPolicy::AutoEdit),
+                source_task_id: Some(source_task.id.clone()),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            run.stages[0].task_id.as_deref(),
+            Some(source_task.id.as_str())
+        );
+        assert_eq!(run.stages[0].spec.provider, "claude");
+        assert_eq!(run.stages[0].status, WorkflowStageStatus::Completed);
+        assert_eq!(run.stages[0].run_count, 1);
+        assert!(
+            run.stages[0]
+                .summary_excerpt
+                .as_deref()
+                .unwrap_or("")
+                .contains("用户认证中间件重构")
+        );
+        assert_eq!(run.stages[1].status, WorkflowStageStatus::Pending);
+        assert!(run.stages[1].task_id.is_none());
+        // CRITICAL: no duplicate prompt was ever sent to original session.
+        assert_eq!(claude.prompts.lock().len(), prompts_before_promote);
+        assert!(codex.prompts.lock().is_empty());
+
+        // 4. Advance Stage 2 immediately: receives original session conclusion + git diff!
+        let after_review = core
+            .workflow_advance(AdvanceWorkflowStageInput {
+                workflow_id: run.id.clone(),
+                stage_id: "review".into(),
+                custom_prompt: None,
+            })
+            .await
+            .unwrap();
+        let review_task_id = after_review.stages[1].task_id.clone().unwrap();
+        wait_for_status(&core, &review_task_id, TaskStatus::Idle).await;
+
+        let review_prompts = codex.prompts.lock().clone();
+        assert_eq!(review_prompts.len(), 1);
+        assert!(review_prompts[0].text.contains("用户认证中间件重构"));
+        assert!(review_prompts[0].text.contains("src/auth.rs"));
+
+        core.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn stage_worktree_passthrough_and_explicit_stage_check_persist_and_inject_downstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+
+        // Configure a failing scripts.check first (valid single-command grammar, no shell operators).
+        #[cfg(unix)]
+        let failing_braid_json = r#"{"scripts":{"check":"cat missing_check_fixture.txt"}}"#;
+        #[cfg(windows)]
+        let failing_braid_json = r#"{"scripts":{"check":"exit /b 1"}}"#;
+        fs::write(repo.join("braid.json"), failing_braid_json).unwrap();
+        fs::write(repo.join("check_ok.txt"), "ALL_STAGE_TESTS_PASSED\n").unwrap();
+
+        let store_dir = dir.path().join("store");
+        let worktree_dir = dir.path().join("worktrees");
+        let store = Store::open_in(&store_dir).await.unwrap();
+        let git = Git::detect().await.ok();
+        let core = BraidCore::with_worktree_root(store, git.clone(), worktree_dir);
+
+        let claude = Arc::new(StubProvider::ready(
+            "claude",
+            "已在独立 Worktree 完成首阶段实现。",
+        ));
+        let codex = Arc::new(StubProvider::ready(
+            "codex",
+            "审阅已收到上游阶段验收失败日志。",
+        ));
+        core.register_provider(claude);
+        core.register_provider(codex.clone());
+
+        let ws = core.workspace_add(repo.to_str().unwrap()).await.unwrap();
+        let mut specs = assign_providers(
+            WorkflowTemplateKind::ImplementReviewFix,
+            &["claude", "codex", "claude"],
+        );
+        // Enable worktree on write stage 1; also set true on read-only stage 2 to verify guard forces false.
+        specs[0].use_worktree = Some(true);
+        specs[1].use_worktree = Some(true);
+
+        let run = core
+            .workflow_create(CreateWorkflowRunInput {
+                template: WorkflowTemplateKind::ImplementReviewFix,
+                template_id: None,
+                template_name: None,
+                title: Some("隔离 Worktree 与阶段验收".into()),
+                workspace_id: ws.id.clone(),
+                goal: "验证阶段 Worktree 隔离与显式自动验收注入".into(),
+                stages: specs,
+                approval_policy: Some(ApprovalPolicy::AutoEdit),
+                source_task_id: None,
+            })
+            .await
+            .unwrap();
+
+        let stage1_task_id = run.stages[0].task_id.clone().unwrap();
+        wait_for_status(&core, &stage1_task_id, TaskStatus::Idle).await;
+
+        let stage1_task = core.task_get(&stage1_task_id).await.unwrap();
+        if git.is_some() {
+            assert!(
+                stage1_task.worktree.is_some(),
+                "write stage with use_worktree=true must create an isolated Git worktree"
+            );
+        }
+        // Read-only stage 2 must have use_worktree normalized to false.
+        assert_eq!(run.stages[1].spec.use_worktree, Some(false));
+        // Stage check MUST NOT have run automatically!
+        assert_eq!(run.stages[0].check_passed, None);
+        assert_eq!(run.stages[0].check_summary, None);
+
+        // Pending stage 2 cannot run check yet.
+        assert_eq!(
+            core.workflow_run_stage_check(&run.id, "review")
+                .await
+                .unwrap_err()
+                .code,
+            BraidError::CONFLICT
+        );
+
+        // Explicitly run failing check on Stage 1.
+        let checked_fail = core
+            .workflow_run_stage_check(&run.id, "implement")
+            .await
+            .unwrap();
+        assert_eq!(checked_fail.stages[0].check_passed, Some(false));
+        let fail_summary = checked_fail.stages[0]
+            .check_summary
+            .as_deref()
+            .expect("check_summary persisted");
+        assert!(fail_summary.contains("未通过"));
+
+        // Persisted across workflow_list().
+        let listed = core.workflow_list().await.unwrap();
+        assert_eq!(listed[0].stages[0].check_passed, Some(false));
+        assert_eq!(
+            listed[0].stages[0].check_summary.as_deref(),
+            Some(fail_summary)
+        );
+
+        // Advance Stage 2 (read-only review): must NOT create a worktree, and MUST receive Stage 1 check result!
+        let after_review = core
+            .workflow_advance(AdvanceWorkflowStageInput {
+                workflow_id: run.id.clone(),
+                stage_id: "review".into(),
+                custom_prompt: None,
+            })
+            .await
+            .unwrap();
+        let review_task_id = after_review.stages[1].task_id.clone().unwrap();
+        wait_for_status(&core, &review_task_id, TaskStatus::Idle).await;
+
+        let review_task = core.task_get(&review_task_id).await.unwrap();
+        assert!(
+            review_task.worktree.is_none(),
+            "read-only stage must never create a Git worktree"
+        );
+        let review_prompts = codex.prompts.lock().clone();
+        assert_eq!(review_prompts.len(), 1);
+        assert!(review_prompts[0].text.contains("上游阶段自动验收结果"));
+        assert!(review_prompts[0].text.contains("未通过"));
+        if let Some(wt) = stage1_task.worktree.as_ref() {
+            assert!(review_prompts[0].text.contains(&wt.branch));
+        }
+
+        // Now update braid.json scripts.check to pass and re-run check on Stage 1 (note: copy check_ok.txt into cwd if worktree).
+        if let Some(wt) = stage1_task.worktree.as_ref() {
+            fs::write(
+                Path::new(&wt.path).join("check_ok.txt"),
+                "ALL_STAGE_TESTS_PASSED\n",
+            )
+            .unwrap();
+        }
+        #[cfg(unix)]
+        let passing_braid_json = r#"{"scripts":{"check":"cat check_ok.txt"}}"#;
+        #[cfg(windows)]
+        let passing_braid_json = r#"{"scripts":{"check":"type check_ok.txt"}}"#;
+        fs::write(repo.join("braid.json"), passing_braid_json).unwrap();
+
+        let checked_pass = core
+            .workflow_run_stage_check(&run.id, "implement")
+            .await
+            .unwrap();
+        assert_eq!(checked_pass.stages[0].check_passed, Some(true));
+        assert!(
+            checked_pass.stages[0]
+                .check_summary
+                .as_deref()
+                .unwrap_or("")
+                .contains("ALL_STAGE_TESTS_PASSED")
         );
 
         core.shutdown().await;

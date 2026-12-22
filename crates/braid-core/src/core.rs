@@ -1931,6 +1931,40 @@ impl BraidCore {
         crate::workflow::delete_workflow_template(&self.store, template_id).await
     }
 
+    /// Exports a user-defined collaboration template as portable formatted JSON (v1.50).
+    pub async fn workflow_template_export(&self, template_id: &str) -> Result<String> {
+        crate::workflow::export_workflow_template(&self.store, template_id).await
+    }
+
+    /// Validates and imports a portable workflow template JSON document with a fresh ULID (v1.50).
+    pub async fn workflow_template_import(
+        &self,
+        json: &str,
+    ) -> Result<braid_protocol::CustomWorkflowTemplate> {
+        crate::workflow::import_workflow_template(&self.store, json).await
+    }
+
+    /// Explicitly runs the project's `braid.json` `scripts.check` on a completed workflow stage (v1.50).
+    pub async fn workflow_run_stage_check(
+        &self,
+        workflow_id: &str,
+        stage_id: &str,
+    ) -> Result<braid_protocol::WorkflowRun> {
+        crate::workflow::run_stage_check(
+            crate::workflow::WorkflowContext {
+                store: &self.store,
+                git: self.git.as_ref(),
+                registry: &self.registry,
+                event_bus: &self.event_bus,
+                sessions: &self.sessions,
+                diffs: &self.diffs,
+            },
+            workflow_id,
+            stage_id,
+        )
+        .await
+    }
+
     /// Computes a read-only local Agent quality report without triggering background polling.
     pub async fn agent_quality_report(
         &self,
