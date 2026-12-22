@@ -15,6 +15,7 @@ import { Titlebar } from "../../app/Titlebar";
 import { resolveShikiThemeId } from "../../components/markdown/highlight";
 import {
   ProviderDot,
+  StatusIcon,
   ToastViewport,
   TooltipProvider,
 } from "../../components/ui";
@@ -22,13 +23,16 @@ import { api } from "../../lib/ipc";
 import { bindAppearance, useSettingsStore } from "../../stores/settings";
 import { bindSkins, useSkinsStore } from "../../stores/skins";
 import { AppearanceSection } from "../settings/AppearanceSection";
+import { ProjectFolderIcon } from "../sidebar/FolderIcons";
 import { readTerminalTheme } from "../terminal/xterm";
 import {
   ACTIVE_SKIN_STYLE_ID,
   computeSkinContrastWarnings,
   getActiveSkinBlobCount,
   parseSafeSvgElement,
+  SkinDynamicBackdrop,
   SkinIcon,
+  SkinsSection,
   sanitizeAndRewriteCustomCss,
 } from "./index";
 
@@ -657,5 +661,347 @@ describe("WP-121 Skin engine runtime, icons, security, and Appearance UI", () =>
     expect(useSkinsStore.getState().lockedPolarity).toBeNull();
     expect(document.documentElement.dataset.skinLockedTheme).toBeUndefined();
     setThemeSpy.mockRestore();
+  });
+
+  test("applies expressive effects attributes and renders SkinDynamicBackdrop with blur pause, reduced-motion degradation, and default cleanup", async () => {
+    let reduced = false;
+    const changeListeners = new Set<() => void>();
+    const mediaQuery = {
+      get matches() {
+        return reduced;
+      },
+      media: "(prefers-reduced-motion: reduce)",
+      addEventListener: (_event: string, listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeEventListener: (_event: string, listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+      addListener: (listener: () => void) => {
+        changeListeners.add(listener);
+      },
+      removeListener: (listener: () => void) => {
+        changeListeners.delete(listener);
+      },
+    } as unknown as MediaQueryList;
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn(() => mediaQuery),
+    );
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+
+    const input = makeRichSkinInput("expressive-runtime");
+    input.manifest.effects = {
+      runningEffect: "sparkle",
+      dockStyle: "glow",
+      folderStyle: "badge",
+    };
+    input.manifest.background = {
+      ...input.manifest.background,
+      motion: { kind: "petals", intensity: 0.6, speed: 1.2 },
+    };
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(input);
+    });
+    // Mock API does not mutate its manifest normalizer; inject v1.48 fields for runtime test.
+    const storedDetail = await api.skinGet("expressive-runtime");
+    storedDetail.manifest = {
+      ...storedDetail.manifest,
+      effects: input.manifest.effects,
+      background: input.manifest.background,
+    };
+    const originalSkinGet = api.skinGet.bind(api);
+    vi.spyOn(api, "skinGet").mockImplementation((skinId) =>
+      skinId === "expressive-runtime"
+        ? Promise.resolve(storedDetail)
+        : originalSkinGet(skinId),
+    );
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("expressive-runtime");
+    });
+    expect(document.documentElement.dataset.skinRunningEffect).toBe("sparkle");
+    expect(document.documentElement.dataset.skinDockStyle).toBe("glow");
+    expect(document.documentElement.dataset.skinFolderStyle).toBe("badge");
+    expect(useSkinsStore.getState().backgroundMotion).toEqual({
+      kind: "petals",
+      intensity: 0.6,
+      speed: 1.2,
+    });
+
+    render(<SkinDynamicBackdrop />);
+    const backdrop = screen.getByTestId("skin-dynamic-backdrop");
+    expect(backdrop.dataset.skinMotion).toBe("petals");
+    expect(backdrop.dataset.paused).toBeUndefined();
+    expect(backdrop.querySelectorAll(".skin-motion-petal").length).toBe(10);
+
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    expect(backdrop.dataset.paused).toBe("true");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(backdrop.dataset.paused).toBeUndefined();
+
+    reduced = true;
+    await act(async () => {
+      for (const listener of changeListeners) listener();
+    });
+    expect(backdrop.dataset.reducedMotion).toBe("true");
+    expect(backdrop.dataset.paused).toBe("true");
+
+    await act(async () => {
+      await useSkinsStore.getState().restoreDefault();
+    });
+    expect(document.documentElement.dataset.skinRunningEffect).toBeUndefined();
+    expect(document.documentElement.dataset.skinDockStyle).toBeUndefined();
+    expect(document.documentElement.dataset.skinFolderStyle).toBeUndefined();
+    expect(document.documentElement.dataset.skinBgMotion).toBeUndefined();
+    expect(screen.queryByTestId("skin-dynamic-backdrop")).toBeNull();
+  });
+
+  test("AppShell bottom dock theme toggle and account quota honor navThemeToggle/navQuota custom icon slots", async () => {
+    const input = makeRichSkinInput("dock-icon-pack");
+    input.manifest.icons = {
+      navThemeToggle: "assets/icons/theme.png",
+      navQuota: "assets/icons/quota.png",
+    };
+    input.assets = [
+      ...input.assets.filter(
+        (asset) => !asset.relativePath.startsWith("assets/icons/"),
+      ),
+      { relativePath: "assets/icons/theme.png", dataBase64: PNG_BASE64 },
+      { relativePath: "assets/icons/quota.png", dataBase64: PNG_BASE64 },
+    ];
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(input);
+      await useSkinsStore.getState().selectSkin("dock-icon-pack");
+    });
+    const shell = render(
+      <TooltipProvider delayDuration={0}>
+        <AppShell ipc="mock" />
+        <ToastViewport />
+      </TooltipProvider>,
+    );
+    await waitFor(() => {
+      expect(
+        shell.container.querySelectorAll(".app-rail-footer [data-skin-icon]")
+          .length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    shell.unmount();
+  });
+
+  test("ProjectFolderIcon renders custom folder slots and falls back to Lucide and clock glyphs", async () => {
+    const { rerender } = render(
+      <div>
+        <span data-testid="closed">
+          <ProjectFolderIcon expanded={false} />
+        </span>
+        <span data-testid="open">
+          <ProjectFolderIcon expanded />
+        </span>
+        <span data-testid="scheduled">
+          <ProjectFolderIcon expanded scheduled />
+        </span>
+        <span data-testid="remote">
+          <ProjectFolderIcon expanded={false} remote />
+        </span>
+      </div>,
+    );
+    expect(
+      screen
+        .getByTestId("closed")
+        .querySelector('svg[data-folder-icon="closed"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByTestId("open").querySelector('svg[data-folder-icon="open"]'),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByTestId("scheduled")
+        .querySelector('svg[data-folder-icon="open-clock"]'),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByTestId("remote")
+        .querySelector("[data-folder-slot]")
+        ?.getAttribute("data-folder-slot"),
+    ).toBe("folderRemote");
+
+    const input = makeRichSkinInput("folder-icon-pack");
+    input.manifest.icons = {
+      folderClosed: "assets/icons/folder.svg",
+      folderOpen: "assets/icons/folder.svg",
+      folderRemote: "assets/icons/folder.svg",
+      folderScheduled: "assets/icons/folder.svg",
+    };
+    input.assets.push({
+      relativePath: "assets/icons/folder.svg",
+      dataBase64: btoa(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h7l2 2h9v10H3z" stroke="currentColor"/></svg>',
+      ),
+    });
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(input);
+      await useSkinsStore.getState().selectSkin("folder-icon-pack");
+    });
+
+    rerender(
+      <div>
+        <span data-testid="closed">
+          <ProjectFolderIcon expanded={false} />
+        </span>
+        <span data-testid="open">
+          <ProjectFolderIcon expanded />
+        </span>
+        <span data-testid="scheduled">
+          <ProjectFolderIcon expanded scheduled />
+        </span>
+        <span data-testid="remote">
+          <ProjectFolderIcon expanded={false} remote />
+        </span>
+      </div>,
+    );
+    for (const slot of [
+      "folderClosed",
+      "folderOpen",
+      "folderScheduled",
+      "folderRemote",
+    ]) {
+      const host = document.querySelector(`[data-folder-slot="${slot}"]`);
+      expect(host, slot).not.toBeNull();
+      expect(host?.querySelector('[data-skin-icon="svg"] svg')).not.toBeNull();
+    }
+    expect(
+      screen
+        .getByTestId("closed")
+        .querySelector('svg[data-folder-icon="closed"]'),
+    ).toBeNull();
+  });
+
+  test("StatusIcon honors running effects and statusRunning custom icon slot", async () => {
+    const effectOnly = makeRichSkinInput("status-effect-only");
+    effectOnly.manifest.effects = {
+      runningEffect: "wave",
+      dockStyle: "indicator",
+      folderStyle: "tinted",
+    };
+    effectOnly.manifest.icons = {};
+    effectOnly.assets = effectOnly.assets.filter(
+      (asset) => !asset.relativePath.startsWith("assets/icons/"),
+    );
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(effectOnly);
+    });
+    const effectDetail = await api.skinGet("status-effect-only");
+    effectDetail.manifest = {
+      ...effectDetail.manifest,
+      effects: effectOnly.manifest.effects,
+    };
+    const patchDetails = new Map<string, typeof effectDetail>();
+    patchDetails.set("status-effect-only", effectDetail);
+    const originalSkinGet = api.skinGet.bind(api);
+    vi.spyOn(api, "skinGet").mockImplementation((skinId) => {
+      const patched = patchDetails.get(skinId);
+      return patched ? Promise.resolve(patched) : originalSkinGet(skinId);
+    });
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("status-effect-only");
+    });
+    expect(document.documentElement.dataset.skinRunningEffect).toBe("wave");
+
+    const { rerender } = render(<StatusIcon status="running" />);
+    const effectStatus = screen.getByRole("img", { name: "运行中" });
+    expect(effectStatus.dataset.runningEffect).toBe("wave");
+    expect(effectStatus.dataset.runningCustom).toBeUndefined();
+    expect(effectStatus.children[0]?.tagName).toBe("SPAN");
+    expect(effectStatus.querySelector(".skin-icon")).toBeNull();
+
+    const withIcon = makeRichSkinInput("status-icon-skin");
+    withIcon.manifest.effects = {
+      runningEffect: "orbit",
+      dockStyle: "pill",
+      folderStyle: "minimal",
+    };
+    withIcon.manifest.icons = {
+      statusRunning: "assets/icons/run.png",
+    };
+    withIcon.assets.push({
+      relativePath: "assets/icons/run.png",
+      dataBase64: PNG_BASE64,
+    });
+    await act(async () => {
+      await useSkinsStore.getState().saveCustom(withIcon);
+    });
+    const iconDetail = await api.skinGet("status-icon-skin");
+    iconDetail.manifest = {
+      ...iconDetail.manifest,
+      effects: withIcon.manifest.effects,
+      icons: withIcon.manifest.icons,
+    };
+    patchDetails.set("status-icon-skin", iconDetail);
+    await act(async () => {
+      await useSkinsStore.getState().selectSkin("status-icon-skin");
+    });
+    rerender(<StatusIcon status="running" />);
+    const iconStatus = screen.getByRole("img", { name: "运行中" });
+    expect(iconStatus.dataset.runningEffect).toBe("orbit");
+    expect(iconStatus.dataset.runningCustom).toBe("true");
+    expect(iconStatus.querySelector('[data-skin-icon="image"]')).not.toBeNull();
+  });
+
+  test("installed skin cards render lazy previewAsset thumbnails, built-in mini palette previews, and revoke cached Blob URLs on unmount", async () => {
+    const readSpy = vi.spyOn(api, "skinReadAsset");
+    await act(async () => {
+      await useSkinsStore
+        .getState()
+        .saveCustom(makeRichSkinInput("preview-card-skin"));
+    });
+
+    const view = render(
+      <TooltipProvider delayDuration={0}>
+        <SkinsSection />
+      </TooltipProvider>,
+    );
+
+    const catCard = view.container.querySelector(
+      '[data-skin-id="catppuccin"]',
+    ) as HTMLElement;
+    expect(catCard).not.toBeNull();
+    expect(
+      within(catCard).getByTestId("skin-card-preview-catppuccin").dataset
+        .previewKind,
+    ).toBe("swatches");
+    expect(catCard.querySelectorAll(".skin-swatches .skin-swatch").length).toBe(
+      5,
+    );
+
+    const customCard = view.container.querySelector(
+      '[data-skin-id="preview-card-skin"]',
+    ) as HTMLElement;
+    expect(customCard).not.toBeNull();
+    await waitFor(() => {
+      expect(
+        customCard.querySelector('[data-preview-kind="image"] img'),
+      ).not.toBeNull();
+    });
+    expect(readSpy).toHaveBeenCalledWith(
+      "preview-card-skin",
+      "assets/bg/wall.png",
+    );
+    const previewImg = customCard.querySelector(
+      '[data-preview-kind="image"] img',
+    ) as HTMLImageElement;
+    const previewUrl = previewImg.getAttribute("src") ?? "";
+    expect(previewUrl).toMatch(/^blob:braid-test\//);
+    expect(
+      customCard.querySelectorAll(".skin-swatches .skin-swatch").length,
+    ).toBeGreaterThanOrEqual(4);
+
+    view.unmount();
+    await waitFor(() => {
+      expect(revokeObjectURLSpy).toHaveBeenCalledWith(previewUrl);
+    });
   });
 });

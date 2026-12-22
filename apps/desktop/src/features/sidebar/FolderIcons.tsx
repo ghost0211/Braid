@@ -1,5 +1,8 @@
+import type { SkinIconSlot } from "@braid/protocol-ts";
 import { Folder, FolderClock, FolderOpen } from "lucide-react";
-import type { SVGProps } from "react";
+import { type SVGProps, useLayoutEffect, useRef, useState } from "react";
+import { useWorkspacesStore } from "../../stores/workspaces";
+import { SkinIcon } from "../skins/SkinIcon";
 
 interface FolderOpenClockProps extends SVGProps<SVGSVGElement> {
   size?: number;
@@ -45,19 +48,54 @@ export function FolderOpenClock({
 interface ProjectFolderIconProps {
   expanded: boolean;
   scheduled?: boolean;
+  remote?: boolean;
   size?: number;
   className?: string;
 }
 
-/** Renders the sidebar folder icon, switching to clock variants when active schedules exist. */
+function folderSlot(
+  expanded: boolean,
+  scheduled: boolean,
+  remote: boolean,
+): SkinIconSlot {
+  if (scheduled) return "folderScheduled";
+  if (remote) return "folderRemote";
+  return expanded ? "folderOpen" : "folderClosed";
+}
+
+/** Renders the sidebar folder icon with skin slot overrides and Lucide/clock fallbacks. */
 export function ProjectFolderIcon({
   expanded,
   scheduled = false,
+  remote = false,
   size = 14,
   className,
 }: ProjectFolderIconProps) {
-  if (scheduled) {
-    return expanded ? (
+  const hostRef = useRef<HTMLSpanElement>(null);
+  const [detectedRemote, setDetectedRemote] = useState(false);
+
+  useLayoutEffect(() => {
+    if (remote) {
+      setDetectedRemote(false);
+      return;
+    }
+    const host = hostRef.current?.closest<HTMLElement>("[data-workspace-id]");
+    const workspaceId = host?.dataset.workspaceId;
+    if (!workspaceId) {
+      setDetectedRemote(false);
+      return;
+    }
+    const workspace = useWorkspacesStore
+      .getState()
+      .workspaces.find((item) => item.id === workspaceId);
+    setDetectedRemote(Boolean(workspace?.sshHostId));
+  }, [remote]);
+
+  const isRemote = remote || detectedRemote;
+  const slot = folderSlot(expanded, scheduled, isRemote);
+
+  const fallback = scheduled ? (
+    expanded ? (
       <FolderOpenClock
         size={size}
         className={className}
@@ -71,15 +109,29 @@ export function ProjectFolderIcon({
         aria-hidden="true"
         data-folder-icon="clock"
       />
-    );
-  }
-  const Icon = expanded ? FolderOpen : Folder;
+    )
+  ) : (
+    (() => {
+      const Icon = expanded ? FolderOpen : Folder;
+      return (
+        <Icon
+          size={size}
+          className={className}
+          aria-hidden="true"
+          data-folder-icon={expanded ? "open" : "closed"}
+        />
+      );
+    })()
+  );
+
   return (
-    <Icon
-      size={size}
-      className={className}
-      aria-hidden="true"
-      data-folder-icon={expanded ? "open" : "closed"}
-    />
+    <span
+      ref={hostRef}
+      className={`project-folder-icon ${className ?? ""}`.trim()}
+      data-folder-slot={slot}
+      data-folder-remote={isRemote || undefined}
+    >
+      <SkinIcon slot={slot} fallback={fallback} size={size} />
+    </span>
   );
 }

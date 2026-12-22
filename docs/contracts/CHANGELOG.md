@@ -583,3 +583,19 @@
   - `workflow_template_save(input: SaveCustomWorkflowTemplateInput) -> CustomWorkflowTemplate`（TS：`workflowTemplateSave`，持久化于独立 KV key `"custom_workflow_templates"`，校验 DAG 无环、无自依赖、至少一个首阶段、阶段数 `1..=12`、模板上限 `50`）
   - `workflow_template_delete(templateId: string) -> ()`（TS：`workflowTemplateDelete`，仅移除模板定义，绝不删除历史流水线或关联任务）
 - **影响范围**：`crates/braid-protocol/src/workflow.rs`、`packages/protocol-ts`、`crates/braid-core/src/{workflow.rs, core.rs}`、`apps/desktop/src-tauri/src/commands/{workflow.rs, mod.rs}` 与前端 `lib/ipc/{types,tauri,mock}.ts`、`stores/workflows.ts`、`features/workflows/**` 及 `i18n/{zh-CN,en}.ts`。均为向后兼容追加。
+
+## v1.48 · 2026-12-22 · WP-129 皮肤引擎进阶表达力（兼容追加）
+
+依据 `02-architecture.md` 第 10 节流程，仅在独立模块 `crates/braid-protocol/src/skins.rs` 中向后兼容追加皮肤显式表达力 DTO 与可选字段（不触碰 `ipc.rs` 与 `events.rs`，零 SQLite 迁移，零新增 npm / Cargo 依赖）。
+
+- **动机**：在 WP-121～WP-128 的声明式皮肤包引擎、可视化皮肤工坊与社区市场基础之上，以零皮肤 JS 执行、零脚本 GPU 合成和 `prefers-reduced-motion` / 窗口失焦自动暂停为安全红线，扩展会话运行动效、项目文件夹与左侧 Dock 栏样式、受控动态背景与 `.gif` 动图、已安装皮肤卡片背景缩略图以及社区商店大图预览能力。
+- **扩展与新增 DTO（`crates/braid-protocol/src/skins.rs` → `@braid/protocol-ts`）**：
+  - `SkinIconSlot` 末尾兼容追加 7 个变体：`"statusRunning"`、`"navThemeToggle"`、`"navQuota"`、`"folderClosed"`、`"folderOpen"`、`"folderRemote"`、`"folderScheduled"`（左侧 Dock 栏 10 槽位与 4 枚文件夹插槽全覆盖）。
+  - 新增 `SkinRunningEffect`（`"spinner" | "pulse" | "orbit" | "wave" | "beam" | "sparkle"`）、`SkinFolderStyle`（`"default" | "tinted" | "badge" | "minimal"`）、`SkinDockStyle`（`"default" | "pill" | "indicator" | "glow" | "floating"`）与 `SkinEffectsConfig { runningEffect?, dockStyle?, folderStyle? }`。
+  - `SkinManifest` 末尾追加可选可空字段 `effects?: SkinEffectsConfig | null`；旧版无 `effects` 的 `schemaVersion: 1` manifest 完全兼容。
+  - 新增 `SkinBackgroundMotionKind`（`"none" | "aurora" | "particles" | "petals" | "grid" | "ripples"`）与 `SkinBackgroundMotion { kind, intensity?, speed? }`；`SkinBackgroundConfig` 末尾追加可选可空字段 `motion?: SkinBackgroundMotion | null`（Rust 校验 `intensity` `0.1..=1.0`、`speed` `0.25..=2.0`）。
+  - `SkinSummary` 末尾追加可选可空字段 `previewAsset?: string | null`，由 Rust 按 `background.app.asset` → `background.conversation.asset` → `background.sidebar.asset` → 包内 `preview.{webp,png,jpg,jpeg,gif,svg}` 优先级自动填充。
+- **安全与资产校验扩展（`crates/braid-core/src/skins.rs`）**：
+  - 放行受控 `image/gif` 资产（单图仍 `<= 8 MiB`、总包体仍 `<= 25 MiB`），严格校验 `GIF87a` / `GIF89a` 文件头并拒绝伪造 `.gif`；图标插槽允许 `.svg` / `.png` / `.webp` / `.gif`。
+  - 新增包内根级 `preview.{webp,png,jpg,jpeg,gif,svg}` 可选预览图校验与受限 `skin_read_asset` 读取（沿用路径穿越、symlink 与大小上限防护）。
+- **影响范围**：`crates/braid-protocol/src/{skins.rs, bin/export-types.rs}`、`packages/protocol-ts`、`crates/braid-core/src/{skins.rs, skin_store.rs}`、前端 `stores/skins.ts`、`features/skins/**`、`features/sidebar/FolderIcons.tsx`、`components/ui/status.tsx`、`app/AppShell.tsx`、`i18n/{zh-CN,en}.ts` 及 `marketplace/**` 代表性样例。均为向后兼容追加，旧版客户端可继续安装与使用既有皮肤包。

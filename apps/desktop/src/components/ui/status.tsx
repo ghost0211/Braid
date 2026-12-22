@@ -56,9 +56,14 @@ export function StatusIcon({
   unread?: boolean;
 }) {
   const tr = useT();
+  const customRunningIcon = useSkinsStore(
+    (state) => state.iconAssets.statusRunning,
+  );
+  const runningEffect = useSkinsStore((state) => state.runningEffect);
   const kind = status === "idle" && unread ? "unread" : status;
   const Glyph =
     kind === "running" || kind === "unread" ? null : statusGlyphs[kind];
+  const showCustomRunning = kind === "running" && Boolean(customRunningIcon);
   return (
     <span
       role="img"
@@ -69,8 +74,12 @@ export function StatusIcon({
       }
       className="ui-status"
       data-status={kind}
+      data-running-effect={kind === "running" ? runningEffect : undefined}
+      data-running-custom={showCustomRunning ? "true" : undefined}
     >
-      {Glyph ? (
+      {showCustomRunning ? (
+        <SkinIcon slot="statusRunning" size={13} />
+      ) : Glyph ? (
         <Glyph size={kind === "idle" ? 11 : 13} aria-hidden="true" />
       ) : (
         <span aria-hidden="true" />

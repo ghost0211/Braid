@@ -54,6 +54,34 @@ export function derivePreviewSwatches(manifest: SkinManifest): string[] {
     .filter((value): value is string => Boolean(value && parseHexRgb(value)));
 }
 
+const PREVIEW_ASSET_EXTENSIONS = [
+  "webp",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "svg",
+] as const;
+
+export function derivePreviewAsset(
+  manifest: SkinManifest,
+  assetFiles?: readonly string[],
+): string | null {
+  const bg = manifest.background;
+  const layerAsset =
+    bg?.app?.asset ?? bg?.conversation?.asset ?? bg?.sidebar?.asset;
+  if (layerAsset) return layerAsset;
+  if (!assetFiles || assetFiles.length === 0) return null;
+  const available = new Set(assetFiles);
+  for (const ext of PREVIEW_ASSET_EXTENSIONS) {
+    const root = `preview.${ext}`;
+    if (available.has(root)) return root;
+    const nested = `assets/preview.${ext}`;
+    if (available.has(nested)) return nested;
+  }
+  return null;
+}
+
 export function buildSkinSummary(
   manifest: SkinManifest,
   options: {
@@ -61,15 +89,18 @@ export function buildSkinSummary(
     hasCustomCss: boolean;
     installedAt?: number | null;
     sha256?: string | null;
+    assetFiles?: readonly string[];
   },
 ): SkinSummary {
   const warnings = computeSkinContrastWarnings(manifest.variants);
   const bg = manifest.background;
+  const hasMotion = Boolean(bg?.motion && bg.motion.kind !== "none");
   const hasBackground = Boolean(
     bg &&
       (bg.app ||
         bg.sidebar ||
         bg.conversation ||
+        hasMotion ||
         (typeof bg.panelOpacity === "number" && bg.panelOpacity < 0.999) ||
         (typeof bg.panelBlurPx === "number" && bg.panelBlurPx > 0)),
   );
@@ -92,6 +123,7 @@ export function buildSkinSummary(
     contrastWarningCount: warnings.length,
     installedAt: options.installedAt ?? null,
     sha256: options.sha256 ?? null,
+    previewAsset: derivePreviewAsset(manifest, options.assetFiles),
   };
 }
 

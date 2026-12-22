@@ -5,11 +5,15 @@ import type {
   SkinBackgroundConfig,
   SkinBackgroundFit,
   SkinBackgroundLayer,
+  SkinBackgroundMotionKind,
   SkinDetail,
+  SkinDockStyle,
+  SkinFolderStyle,
   SkinFontFace,
   SkinIconSlot,
   SkinManifest,
   SkinPolarity,
+  SkinRunningEffect,
   SkinSettings,
   SkinSummary,
 } from "@braid/protocol-ts";
@@ -59,6 +63,7 @@ import {
   MAX_FONT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_SVG_CSS_BYTES,
+  MAX_TOTAL_SKIN_BYTES,
   parseHexRgb,
 } from "./contrast";
 import { buildSkinSummary, isBuiltinSkinId } from "./presets";
@@ -74,11 +79,19 @@ export interface SkinStudioDialogProps {
   onSaved?: (summary: SkinSummary) => void;
 }
 
-type StudioTab = "basic" | "colors" | "background" | "fonts" | "icons" | "css";
+type StudioTab =
+  | "basic"
+  | "colors"
+  | "background"
+  | "effects"
+  | "fonts"
+  | "icons"
+  | "css";
 const STUDIO_TABS: readonly StudioTab[] = [
   "basic",
   "colors",
   "background",
+  "effects",
   "fonts",
   "icons",
   "css",
@@ -203,6 +216,13 @@ export const ALL_SKIN_ICON_SLOTS: readonly SkinIconSlot[] = [
   "providerAcp",
   "composerSend",
   "emptyStateEmblem",
+  "statusRunning",
+  "navThemeToggle",
+  "navQuota",
+  "folderClosed",
+  "folderOpen",
+  "folderRemote",
+  "folderScheduled",
 ] as const;
 
 const BG_LAYERS: ReadonlyArray<{ key: BgLayerKey; labelKey: MessageKey }> = [
@@ -235,6 +255,12 @@ interface StudioDraft {
   fonts: SkinFontFace[];
   icons: Partial<Record<SkinIconSlot, string>>;
   iconStrokeWidth: number | null;
+  runningEffect: SkinRunningEffect;
+  dockStyle: SkinDockStyle;
+  folderStyle: SkinFolderStyle;
+  motionKind: SkinBackgroundMotionKind;
+  motionIntensity: number;
+  motionSpeed: number;
   customCss: string;
 }
 
@@ -305,6 +331,12 @@ function createInitialDraft(
       fonts: [],
       icons: {},
       iconStrokeWidth: null,
+      runningEffect: "spinner",
+      dockStyle: "default",
+      folderStyle: "default",
+      motionKind: "none",
+      motionIntensity: 0.5,
+      motionSpeed: 1,
       customCss: "",
     };
   }
@@ -349,6 +381,12 @@ function createInitialDraft(
     fonts: m.fonts.map((f) => ({ ...f })),
     icons: { ...m.icons },
     iconStrokeWidth: m.iconStrokeWidth ?? null,
+    runningEffect: m.effects?.runningEffect ?? "spinner",
+    dockStyle: m.effects?.dockStyle ?? "default",
+    folderStyle: m.effects?.folderStyle ?? "default",
+    motionKind: m.background?.motion?.kind ?? "none",
+    motionIntensity: m.background?.motion?.intensity ?? 0.5,
+    motionSpeed: m.background?.motion?.speed ?? 1,
     customCss: baseDetail.customCss ?? "",
   };
 }
@@ -392,16 +430,37 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     .filter((v): v is string => Boolean(v && parseHexRgb(v)));
 
   const hasGlass = draft.panelOpacity < 0.999 || draft.panelBlurPx > 0;
+  const motion =
+    draft.motionKind !== "none"
+      ? {
+          kind: draft.motionKind,
+          intensity: draft.motionIntensity,
+          speed: draft.motionSpeed,
+        }
+      : null;
   const background: SkinBackgroundConfig | null =
-    draft.bgApp || draft.bgSidebar || draft.bgConversation || hasGlass
+    draft.bgApp || draft.bgSidebar || draft.bgConversation || hasGlass || motion
       ? {
           app: draft.bgApp,
           sidebar: draft.bgSidebar,
           conversation: draft.bgConversation,
           panelOpacity: hasGlass ? draft.panelOpacity : null,
           panelBlurPx: hasGlass ? draft.panelBlurPx : null,
+          motion,
         }
       : null;
+
+  const hasEffects =
+    draft.runningEffect !== "spinner" ||
+    draft.dockStyle !== "default" ||
+    draft.folderStyle !== "default";
+  const effects = hasEffects
+    ? {
+        runningEffect: draft.runningEffect,
+        dockStyle: draft.dockStyle,
+        folderStyle: draft.folderStyle,
+      }
+    : null;
 
   const codeTheme =
     draft.codeThemeDark || draft.codeThemeLight
@@ -438,30 +497,48 @@ function buildManifestFromDraft(draft: StudioDraft): SkinManifest {
     icons: cleanIcons,
     iconStrokeWidth: draft.iconStrokeWidth,
     customCssPath: draft.customCss.trim() ? "custom.css" : null,
+    effects,
   };
 }
 
-async function readFileAsBase64(file: File): Promise<string> {
-  const bytes = await (async () => {
-    if (typeof file.arrayBuffer === "function") {
-      return new Uint8Array(await file.arrayBuffer());
-    }
-    const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result as ArrayBuffer);
-      reader.onerror = () =>
-        reject(reader.error ?? new Error("Failed to read file"));
-      reader.readAsArrayBuffer(file);
-    });
-    return new Uint8Array(buf);
-  })();
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === "function") {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as ArrayBuffer);
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsArrayBuffer(file);
+  });
+  return new Uint8Array(buf);
+}
 
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+async function readFileAsBase64(file: File): Promise<string> {
+  return bytesToBase64(await readFileBytes(file));
+}
+
+function hasGifSignature(bytes: Uint8Array): boolean {
+  if (bytes.length < 6) return false;
+  const header = String.fromCharCode(
+    bytes[0],
+    bytes[1],
+    bytes[2],
+    bytes[3],
+    bytes[4],
+    bytes[5],
+  );
+  return header === "GIF87a" || header === "GIF89a";
 }
 
 function mimeFromExt(ext: string): string {
@@ -475,6 +552,8 @@ function mimeFromExt(ext: string): string {
       return "image/webp";
     case "avif":
       return "image/avif";
+    case "gif":
+      return "image/gif";
     case "svg":
       return "image/svg+xml";
     case "woff2":
@@ -669,6 +748,7 @@ export function SkinStudioDialog({
       summary: buildSkinSummary(previewManifest, {
         builtin: false,
         hasCustomCss: Boolean(safeCss),
+        assetFiles: [...availableAssets],
       }),
       manifest: previewManifest,
       customCss: safeCss,
@@ -773,7 +853,7 @@ export function SkinStudioDialog({
     setUploadError(null);
 
     const ext = fileExtLower(file.name);
-    if (!["png", "jpg", "jpeg", "webp", "avif", "svg"].includes(ext)) {
+    if (!["png", "jpg", "jpeg", "webp", "avif", "gif", "svg"].includes(ext)) {
       setUploadError(
         t("skins.studio.error.unsupportedFile", { name: file.name }),
       );
@@ -791,7 +871,12 @@ export function SkinStudioDialog({
     }
 
     try {
-      const dataBase64 = await readFileAsBase64(file);
+      const bytes = await readFileBytes(file);
+      if (ext === "gif" && !hasGifSignature(bytes)) {
+        setUploadError(t("skins.studio.error.invalidGif", { name: file.name }));
+        return;
+      }
+      const dataBase64 = bytesToBase64(bytes);
       const relativePath = `assets/bg/${layerKey}.${ext}`;
       const assetData: SkinAssetData = {
         relativePath,
@@ -937,7 +1022,7 @@ export function SkinStudioDialog({
     setUploadError(null);
 
     const ext = fileExtLower(file.name);
-    if (!["svg", "png", "webp"].includes(ext)) {
+    if (!["svg", "png", "webp", "gif"].includes(ext)) {
       setUploadError(
         t("skins.studio.error.unsupportedFile", { name: file.name }),
       );
@@ -955,7 +1040,12 @@ export function SkinStudioDialog({
     }
 
     try {
-      const dataBase64 = await readFileAsBase64(file);
+      const bytes = await readFileBytes(file);
+      if (ext === "gif" && !hasGifSignature(bytes)) {
+        setUploadError(t("skins.studio.error.invalidGif", { name: file.name }));
+        return;
+      }
+      const dataBase64 = bytesToBase64(bytes);
       const relativePath = `assets/icons/${slot}.${ext}`;
       const assetData: SkinAssetData = {
         relativePath,
@@ -1005,6 +1095,16 @@ export function SkinStudioDialog({
     if (cssIssues.length > 0) {
       setFormError(t("skins.studio.error.cssUnsafe"));
       setTab("css");
+      return null;
+    }
+
+    let inlineTotalBytes = 0;
+    for (const data of inlineAssets.values()) {
+      inlineTotalBytes += data.size;
+    }
+    if (inlineTotalBytes > MAX_TOTAL_SKIN_BYTES) {
+      setFormError(t("skins.studio.error.packageTooLarge"));
+      setTab("background");
       return null;
     }
 
@@ -1114,6 +1214,44 @@ export function SkinStudioDialog({
       { value: "contain", label: t("skins.studio.bg.fitContain") },
       { value: "tile", label: t("skins.studio.bg.fitTile") },
     ],
+    [t],
+  );
+
+  const runningEffectOptions = useMemo(
+    () =>
+      ["spinner", "pulse", "orbit", "wave", "beam", "sparkle"].map((value) => ({
+        value,
+        label: t(`skins.studio.effects.running.${value}` as MessageKey),
+      })),
+    [t],
+  );
+
+  const dockStyleOptions = useMemo(
+    () =>
+      ["default", "pill", "indicator", "glow", "floating"].map((value) => ({
+        value,
+        label: t(`skins.studio.effects.dock.${value}` as MessageKey),
+      })),
+    [t],
+  );
+
+  const folderStyleOptions = useMemo(
+    () =>
+      ["default", "tinted", "badge", "minimal"].map((value) => ({
+        value,
+        label: t(`skins.studio.effects.folder.${value}` as MessageKey),
+      })),
+    [t],
+  );
+
+  const motionKindOptions = useMemo(
+    () =>
+      ["none", "aurora", "particles", "petals", "grid", "ripples"].map(
+        (value) => ({
+          value,
+          label: t(`skins.studio.effects.motion.${value}` as MessageKey),
+        }),
+      ),
     [t],
   );
 
@@ -1689,7 +1827,7 @@ export function SkinStudioDialog({
                             <input
                               id={inputId}
                               type="file"
-                              accept=".png,.jpg,.jpeg,.webp,.avif,.svg"
+                              accept=".png,.jpg,.jpeg,.webp,.avif,.gif,.svg"
                               className="skin-hidden-file-input"
                               data-testid={`bg-upload-input-${key}`}
                               onChange={(event) =>
@@ -1828,6 +1966,140 @@ export function SkinStudioDialog({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {/* Tab: Effects & Style */}
+            {tab === "effects" && (
+              <div className="skin-studio-panel">
+                <section className="skin-studio-surface-box">
+                  <h4 className="skin-studio-group-title">
+                    <Sparkles size={14} aria-hidden="true" />
+                    {t("skins.studio.effects.runtimeTitle")}
+                  </h4>
+                  <p className="skin-studio-hint">
+                    {t("skins.studio.effects.runtimeHint")}
+                  </p>
+                  <div className="skin-studio-form-grid">
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.runningLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.runningLabel")}
+                        value={draft.runningEffect}
+                        options={runningEffectOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            runningEffect: value as SkinRunningEffect,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.dockLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.dockLabel")}
+                        value={draft.dockStyle}
+                        options={dockStyleOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            dockStyle: value as SkinDockStyle,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.folderLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.folderLabel")}
+                        value={draft.folderStyle}
+                        options={folderStyleOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            folderStyle: value as SkinFolderStyle,
+                          }))
+                        }
+                      />
+                    </div>
+                    <div className="skin-studio-field">
+                      <span className="skin-studio-label">
+                        {t("skins.studio.effects.motionLabel")}
+                      </span>
+                      <Select
+                        label={t("skins.studio.effects.motionLabel")}
+                        value={draft.motionKind}
+                        options={motionKindOptions}
+                        onValueChange={(value) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            motionKind: value as SkinBackgroundMotionKind,
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                </section>
+
+                <section className="skin-studio-surface-box">
+                  <h4 className="skin-studio-group-title">
+                    {t("skins.studio.effects.motionTitle")}
+                  </h4>
+                  <p className="skin-studio-hint">
+                    {t("skins.studio.effects.motionHint")}
+                  </p>
+                  <div className="skin-studio-sliders-grid">
+                    <label className="skin-studio-slider-row">
+                      <span>
+                        {t("skins.studio.effects.motionIntensity")}:{" "}
+                        <strong>
+                          {Math.round(draft.motionIntensity * 100)}%
+                        </strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={draft.motionIntensity}
+                        aria-label={t("skins.studio.effects.motionIntensity")}
+                        onChange={(event) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            motionIntensity: Number(event.target.value),
+                          }))
+                        }
+                      />
+                    </label>
+                    <label className="skin-studio-slider-row">
+                      <span>
+                        {t("skins.studio.effects.motionSpeed")}:{" "}
+                        <strong>{draft.motionSpeed.toFixed(2)}x</strong>
+                      </span>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={2}
+                        step={0.05}
+                        value={draft.motionSpeed}
+                        aria-label={t("skins.studio.effects.motionSpeed")}
+                        onChange={(event) =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            motionSpeed: Number(event.target.value),
+                          }))
+                        }
+                      />
+                    </label>
+                  </div>
+                </section>
               </div>
             )}
 
@@ -2008,6 +2280,9 @@ export function SkinStudioDialog({
                       </Button>
                     )}
                   </div>
+                  <p className="skin-studio-hint">
+                    {t("skins.studio.icons.formatHint")}
+                  </p>
                 </div>
 
                 <div className="skin-studio-icons-grid">
@@ -2054,7 +2329,7 @@ export function SkinStudioDialog({
                           <input
                             id={inputId}
                             type="file"
-                            accept=".svg,.png,.webp"
+                            accept=".svg,.png,.webp,.gif"
                             className="skin-hidden-file-input"
                             data-testid={`icon-upload-input-${slot}`}
                             onChange={(event) =>

@@ -1,8 +1,12 @@
 import type {
   SkinAssetData,
   SkinBackgroundLayer,
+  SkinBackgroundMotion,
   SkinDetail,
+  SkinDockStyle,
+  SkinFolderStyle,
   SkinIconSlot,
+  SkinRunningEffect,
 } from "@braid/protocol-ts";
 import { api } from "../../lib/ipc";
 import {
@@ -30,6 +34,59 @@ export interface AppliedSkinRuntimeState {
   codeTheme: string | null;
   iconAssets: Partial<Record<SkinIconSlot, ResolvedSkinIcon>>;
   iconStrokeWidth: number | null;
+  runningEffect: SkinRunningEffect;
+  dockStyle: SkinDockStyle;
+  folderStyle: SkinFolderStyle;
+  backgroundMotion: SkinBackgroundMotion | null;
+}
+
+const DEFAULT_RUNTIME_EFFECTS: Pick<
+  AppliedSkinRuntimeState,
+  "runningEffect" | "dockStyle" | "folderStyle"
+> = {
+  runningEffect: "spinner",
+  dockStyle: "default",
+  folderStyle: "default",
+};
+
+function clampNumber(
+  value: number | null | undefined,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function resolveBackgroundMotion(
+  motion: SkinBackgroundMotion | null | undefined,
+): SkinBackgroundMotion | null {
+  if (!motion || motion.kind === "none") return null;
+  return {
+    kind: motion.kind,
+    intensity: clampNumber(motion.intensity, 0.1, 1, 0.5),
+    speed: clampNumber(motion.speed, 0.25, 2, 1),
+  };
+}
+
+function buildAppliedState(
+  detail: SkinDetail | null,
+  base: Omit<
+    AppliedSkinRuntimeState,
+    "runningEffect" | "dockStyle" | "folderStyle" | "backgroundMotion"
+  >,
+): AppliedSkinRuntimeState {
+  const effects = detail?.manifest.effects;
+  const bg = detail?.manifest.background;
+  return {
+    ...base,
+    runningEffect:
+      effects?.runningEffect ?? DEFAULT_RUNTIME_EFFECTS.runningEffect,
+    dockStyle: effects?.dockStyle ?? DEFAULT_RUNTIME_EFFECTS.dockStyle,
+    folderStyle: effects?.folderStyle ?? DEFAULT_RUNTIME_EFFECTS.folderStyle,
+    backgroundMotion: resolveBackgroundMotion(bg?.motion),
+  };
 }
 
 interface LoadedSkinAssets {
@@ -89,6 +146,11 @@ function createAssetBlobUrl(asset: SkinAssetData): {
     svgMarkup = new TextDecoder("utf-8").decode(bytes);
   }
   return { url, svgMarkup };
+}
+
+/** Converts a validated skin asset payload into a temporary Blob URL for previews/icons. */
+export function skinAssetToObjectUrl(asset: SkinAssetData): string {
+  return createAssetBlobUrl(asset).url;
 }
 
 function collectReferencedAssetPaths(detail: SkinDetail): string[] {
@@ -180,6 +242,10 @@ function clearSkinDomAttributes(root: HTMLElement) {
   delete root.dataset.skinBgSidebar;
   delete root.dataset.skinBgConversation;
   delete root.dataset.skinGlass;
+  delete root.dataset.skinRunningEffect;
+  delete root.dataset.skinDockStyle;
+  delete root.dataset.skinFolderStyle;
+  delete root.dataset.skinBgMotion;
 }
 
 function buildResolvedIcons(
@@ -205,14 +271,14 @@ function buildResolvedIcons(
 function renderActiveSkinToDom(): AppliedSkinRuntimeState {
   const userTheme = resolveUserTheme();
   if (typeof document === "undefined") {
-    return {
+    return buildAppliedState(activeSkinDetail, {
       skinId: activeSkinDetail?.summary.id ?? "default",
       effectiveTheme: userTheme,
       lockedPolarity: null,
       codeTheme: null,
       iconAssets: {},
       iconStrokeWidth: null,
-    };
+    });
   }
 
   const root = document.documentElement;
@@ -227,14 +293,14 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     root.dataset.skin = "default";
     styleRevision += 1;
     root.dataset.skinRev = String(styleRevision);
-    return {
+    return buildAppliedState(null, {
       skinId: "default",
       effectiveTheme: userTheme,
       lockedPolarity: null,
       codeTheme: null,
       iconAssets: {},
       iconStrokeWidth: null,
-    };
+    });
   }
 
   const hasDark = Boolean(detail.manifest.variants.dark);
@@ -356,18 +422,33 @@ function renderActiveSkinToDom(): AppliedSkinRuntimeState {
     root.dataset.skinCodeTheme = resolvedCodeTheme;
   }
 
+  const effects = detail.manifest.effects;
+  if (effects?.runningEffect) {
+    root.dataset.skinRunningEffect = effects.runningEffect;
+  }
+  if (effects?.dockStyle) {
+    root.dataset.skinDockStyle = effects.dockStyle;
+  }
+  if (effects?.folderStyle) {
+    root.dataset.skinFolderStyle = effects.folderStyle;
+  }
+  const resolvedMotion = resolveBackgroundMotion(bg?.motion);
+  if (resolvedMotion) {
+    root.dataset.skinBgMotion = resolvedMotion.kind;
+  }
+
   root.dataset.skin = detail.summary.id;
   styleRevision += 1;
   root.dataset.skinRev = String(styleRevision);
 
-  return {
+  return buildAppliedState(detail, {
     skinId: detail.summary.id,
     effectiveTheme,
     lockedPolarity,
     codeTheme: resolvedCodeTheme,
     iconAssets: buildResolvedIcons(detail, activeAssets),
     iconStrokeWidth: detail.manifest.iconStrokeWidth ?? null,
-  };
+  });
 }
 
 /**

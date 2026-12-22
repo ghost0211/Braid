@@ -36,12 +36,105 @@ import { type MessageKey, useT } from "../../i18n";
 import { api, isMockApi } from "../../lib/ipc";
 import { useSkinsStore } from "../../stores/skins";
 import { isBuiltinSkinId } from "./presets";
+import {
+  clearSkinPreviewCache,
+  loadSkinPreviewUrl,
+  retainSkinPreviewCache,
+  skinPreviewCacheKey,
+} from "./preview-cache";
 import { SkinDiscoverPanel } from "./SkinDiscoverPanel";
 import { SkinStudioDialog, type SkinStudioMode } from "./SkinStudioDialog";
 import "./skins.css";
 
 const SWATCH_SLOT_NAMES = ["bg", "panel", "text", "accent", "status"] as const;
 type SkinsViewTab = "installed" | "discover";
+
+function useInstalledPreviewUrls(skins: SkinSummary[]) {
+  const [urls, setUrls] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    const entries: Array<{ skin: SkinSummary; key: string }> = [];
+    const validKeys = new Set<string>();
+    for (const skin of skins) {
+      const key = skinPreviewCacheKey(skin);
+      if (!key) continue;
+      validKeys.add(key);
+      entries.push({ skin, key });
+    }
+    retainSkinPreviewCache(validKeys);
+    setUrls((prev) => {
+      const next: Record<string, string> = {};
+      for (const key of validKeys) {
+        if (prev[key]) next[key] = prev[key];
+      }
+      return next;
+    });
+    for (const { skin, key } of entries) {
+      void loadSkinPreviewUrl(skin, key).then((url) => {
+        if (cancelled || !url) return;
+        setUrls((prev) => (prev[key] === url ? prev : { ...prev, [key]: url }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [skins]);
+
+  useEffect(() => {
+    return () => {
+      clearSkinPreviewCache();
+    };
+  }, []);
+
+  return urls;
+}
+
+function MiniPalettePreview({ skin }: { skin: SkinSummary }) {
+  const swatches = skin.previewSwatches;
+  const appBg = swatches[0] ?? "var(--bg-app)";
+  const panelBg = swatches[1] ?? "var(--bg-panel)";
+  const textPrimary = swatches[2] ?? "var(--text-primary)";
+  const accent = swatches[3] ?? "var(--accent)";
+  const status = swatches[4] ?? "var(--status-done)";
+  return (
+    <div
+      className="skin-card-preview skin-card-preview--palette"
+      data-testid={`skin-card-preview-${skin.id}`}
+      data-preview-kind="swatches"
+      aria-hidden="true"
+    >
+      <div className="skin-mini-window">
+        <div className="skin-mini-rail" style={{ backgroundColor: appBg }} />
+        <div className="skin-mini-sidebar" style={{ backgroundColor: appBg }}>
+          <span
+            className="skin-mini-sidebar-line"
+            style={{ backgroundColor: panelBg }}
+          />
+          <span
+            className="skin-mini-sidebar-line skin-mini-sidebar-line--short"
+            style={{ backgroundColor: panelBg }}
+          />
+        </div>
+        <div className="skin-mini-panel" style={{ backgroundColor: panelBg }}>
+          <span
+            className="skin-mini-text-line"
+            style={{ backgroundColor: textPrimary }}
+          />
+          <span
+            className="skin-mini-text-line skin-mini-text-line--short"
+            style={{ backgroundColor: textPrimary }}
+          />
+          <span
+            className="skin-mini-accent-bar"
+            style={{ backgroundColor: accent }}
+          />
+          <span className="skin-mini-dot" style={{ backgroundColor: status }} />
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function localizedSkinName(
   skin: SkinSummary,
@@ -92,6 +185,7 @@ export function SkinsSection() {
     null,
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrls = useInstalledPreviewUrls(skins);
 
   useEffect(() => {
     if (!ready) {
@@ -404,6 +498,10 @@ export function SkinsSection() {
                     : skin.polarity === "dark"
                       ? t("skins.badge.polarityDark")
                       : t("skins.badge.polarityLight");
+                const previewKey = skinPreviewCacheKey(skin);
+                const previewUrl = previewKey
+                  ? previewUrls[previewKey]
+                  : undefined;
 
                 return (
                   <li
@@ -419,14 +517,39 @@ export function SkinsSection() {
                       disabled={busySkinId === skin.id}
                       onClick={() => void handleSelectSkin(skin)}
                     >
-                      <div className="skin-swatches" aria-hidden="true">
-                        {skin.previewSwatches.slice(0, 5).map((color, pos) => (
-                          <span
-                            key={`${skin.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
-                            className="skin-swatch"
-                            style={{ backgroundColor: color }}
-                          />
-                        ))}
+                      <div className="skin-card-preview-wrap">
+                        {skin.previewAsset && previewUrl ? (
+                          <div
+                            className="skin-card-preview skin-card-preview--image"
+                            data-testid={`skin-card-preview-${skin.id}`}
+                            data-preview-kind="image"
+                            aria-hidden="true"
+                          >
+                            <img
+                              src={previewUrl}
+                              alt=""
+                              aria-hidden="true"
+                              className="skin-card-preview-img"
+                              loading="lazy"
+                            />
+                          </div>
+                        ) : (
+                          <MiniPalettePreview skin={skin} />
+                        )}
+                        <div
+                          className="skin-swatches skin-card-swatches"
+                          aria-hidden="true"
+                        >
+                          {skin.previewSwatches
+                            .slice(0, 5)
+                            .map((color, pos) => (
+                              <span
+                                key={`${skin.id}-${SWATCH_SLOT_NAMES[pos]}-${color}`}
+                                className="skin-swatch"
+                                style={{ backgroundColor: color }}
+                              />
+                            ))}
+                        </div>
                       </div>
                       <div className="skin-card-head">
                         <span className="skin-card-name">{displayName}</span>

@@ -25,7 +25,7 @@ fn default_scrim_opacity() -> f64 {
     0.45
 }
 
-/// Customizable icon slots that a skin package may override via sanitized `.svg`, `.png`, or `.webp` assets.
+/// Customizable icon slots that a skin package may override via sanitized `.svg`, `.png`, `.webp`, or `.gif` assets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SkinIconSlot {
@@ -67,6 +67,20 @@ pub enum SkinIconSlot {
     ComposerSend,
     /// Empty-state / landing decorative emblem.
     EmptyStateEmblem,
+    /// Running task status indicator glyph.
+    StatusRunning,
+    /// Left dock / rail bottom: theme toggle button.
+    NavThemeToggle,
+    /// Left dock / rail bottom: account quota button.
+    NavQuota,
+    /// Sidebar project folder: collapsed.
+    FolderClosed,
+    /// Sidebar project folder: expanded.
+    FolderOpen,
+    /// Sidebar project folder: remote SSH workspace.
+    FolderRemote,
+    /// Sidebar project folder: workspace with active schedules.
+    FolderScheduled,
 }
 
 /// Image sizing behavior for a skin background layer.
@@ -106,6 +120,42 @@ pub struct SkinBackgroundLayer {
     pub scrim_opacity: f64,
 }
 
+/// Built-in zero-script GPU dynamic background preset kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinBackgroundMotionKind {
+    /// No dynamic layer.
+    #[default]
+    None,
+    /// Soft drifting aurora ribbons.
+    Aurora,
+    /// Subtle floating light particles.
+    Particles,
+    /// Gently falling petals.
+    Petals,
+    /// Perspective neon grid drift.
+    Grid,
+    /// Expanding concentric ripples.
+    Ripples,
+}
+
+/// Optional zero-script GPU dynamic background layer configuration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinBackgroundMotion {
+    /// Dynamic backdrop preset kind.
+    #[serde(default)]
+    pub kind: SkinBackgroundMotionKind,
+    /// Effect intensity (`0.1..=1.0`, defaults to `0.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub intensity: Option<f64>,
+    /// Animation speed multiplier (`0.25..=2.0`, defaults to `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub speed: Option<f64>,
+}
+
 /// Optional background layers and frosted-glass panel settings for a skin.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -130,6 +180,79 @@ pub struct SkinBackgroundConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub panel_blur_px: Option<f64>,
+    /// Optional zero-script GPU dynamic background layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub motion: Option<SkinBackgroundMotion>,
+}
+
+/// Running indicator effect used during active agent execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinRunningEffect {
+    /// Classic rotating ring (default).
+    #[default]
+    Spinner,
+    /// Soft breathing glow.
+    Pulse,
+    /// Twin orbiting dots.
+    Orbit,
+    /// Rhythmic sound-wave bars.
+    Wave,
+    /// Sweeping light beam.
+    Beam,
+    /// Twinkling starbursts.
+    Sparkle,
+}
+
+/// Project folder visual treatment in the sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinFolderStyle {
+    /// Classic folder rows.
+    #[default]
+    Default,
+    /// Accent-tinted folder icons with a soft highlight.
+    Tinted,
+    /// Rounded capsule project headers.
+    Badge,
+    /// Minimal borderless folder rows.
+    Minimal,
+}
+
+/// Left dock / icon rail visual treatment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SkinDockStyle {
+    /// Classic rounded square highlight.
+    #[default]
+    Default,
+    /// Soft pill-shaped highlight.
+    Pill,
+    /// Left accent vertical indicator bar.
+    Indicator,
+    /// Glowing accent outline.
+    Glow,
+    /// Floating rounded island grouping.
+    Floating,
+}
+
+/// Optional expressive runtime effects for running indicators, folders, and the left dock.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinEffectsConfig {
+    /// Active task running indicator animation style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub running_effect: Option<SkinRunningEffect>,
+    /// Left dock icon rail style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub dock_style: Option<SkinDockStyle>,
+    /// Sidebar project folder style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub folder_style: Option<SkinFolderStyle>,
 }
 
 /// Optional Shiki syntax-highlighting theme IDs for dark and light modes.
@@ -231,6 +354,10 @@ pub struct SkinManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub custom_css_path: Option<String>,
+    /// Optional expressive effects for running indicators, folders, and the left dock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub effects: Option<SkinEffectsConfig>,
 }
 
 /// Supported theme polarity modes for a skin.
@@ -295,6 +422,10 @@ pub struct SkinSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub sha256: Option<String>,
+    /// Auto-selected preview/background asset path for installed skin cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub preview_asset: Option<String>,
 }
 
 /// Full inspected skin payload returned by `skin_get`.
@@ -434,6 +565,7 @@ mod tests {
                 conversation: None,
                 panel_opacity: Some(0.84),
                 panel_blur_px: Some(12.0),
+                motion: None,
             }),
             fonts: vec![SkinFontFace {
                 family: "Maple Mono".into(),
@@ -444,6 +576,11 @@ mod tests {
             icons,
             icon_stroke_width: Some(1.6),
             custom_css_path: Some("custom.css".into()),
+            effects: Some(SkinEffectsConfig {
+                running_effect: Some(SkinRunningEffect::Wave),
+                dock_style: Some(SkinDockStyle::Glow),
+                folder_style: Some(SkinFolderStyle::Badge),
+            }),
         };
 
         let val = serde_json::to_value(&manifest).expect("serialize manifest");
@@ -458,9 +595,46 @@ mod tests {
         assert_eq!(val["icons"]["providerCodex"], "assets/icons/codex.png");
         assert_eq!(val["iconStrokeWidth"], 1.6);
         assert_eq!(val["customCssPath"], "custom.css");
+        assert_eq!(val["effects"]["runningEffect"], "wave");
+        assert_eq!(val["effects"]["dockStyle"], "glow");
+        assert_eq!(val["effects"]["folderStyle"], "badge");
 
         let back: SkinManifest = serde_json::from_value(val).expect("deserialize manifest");
         assert_eq!(back, manifest);
+
+        // Backward compatibility: legacy manifest without `effects` or background `motion` still parses.
+        let legacy: SkinManifest = serde_json::from_str(
+            r##"{"schemaVersion":1,"id":"legacy","name":"Legacy","variants":{"dark":{"--bg-app":"#111316"}}}"##,
+        )
+        .expect("legacy manifest");
+        assert!(legacy.effects.is_none());
+        assert!(legacy.background.is_none());
+
+        let motion_json = serde_json::json!({
+            "kind": "petals",
+            "intensity": 0.75,
+            "speed": 1.5
+        });
+        let motion: SkinBackgroundMotion = serde_json::from_value(motion_json).unwrap();
+        assert_eq!(motion.kind, SkinBackgroundMotionKind::Petals);
+        assert_eq!(motion.intensity, Some(0.75));
+        assert_eq!(motion.speed, Some(1.5));
+        assert_eq!(
+            serde_json::to_value(SkinBackgroundMotionKind::Ripples).unwrap(),
+            "ripples"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinRunningEffect::Sparkle).unwrap(),
+            "sparkle"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinFolderStyle::Tinted).unwrap(),
+            "tinted"
+        );
+        assert_eq!(
+            serde_json::to_value(SkinDockStyle::Floating).unwrap(),
+            "floating"
+        );
 
         let asset = SkinAssetData {
             relative_path: "assets/icons/logo.svg".into(),

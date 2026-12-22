@@ -186,7 +186,7 @@ enum AssetKind {
 impl AssetKind {
     fn from_ext(ext: &str) -> Option<Self> {
         match ext {
-            "png" | "jpg" | "jpeg" | "webp" | "avif" => Some(Self::Image),
+            "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" => Some(Self::Image),
             "svg" => Some(Self::Svg),
             "woff2" | "ttf" | "otf" => Some(Self::Font),
             _ => None,
@@ -208,6 +208,7 @@ fn mime_for_ext(ext: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "webp" => Some("image/webp"),
         "avif" => Some("image/avif"),
+        "gif" => Some("image/gif"),
         "svg" => Some("image/svg+xml"),
         "woff2" => Some("font/woff2"),
         "ttf" => Some("font/ttf"),
@@ -536,7 +537,12 @@ pub async fn read_skin_asset(
     relative_path: &str,
 ) -> Result<SkinAssetData> {
     let skin_id = validate_skin_id(skin_id)?.to_owned();
-    let rel = validate_asset_relative_path(relative_path)?;
+    let trimmed_path = relative_path.trim();
+    let rel = if is_root_preview_path(trimmed_path) {
+        normalize_archive_entry_path(trimmed_path, false)?
+    } else {
+        validate_asset_relative_path(trimmed_path)?
+    };
     let themes_dir = themes_dir_for_store(store);
     let _guard = skin_lock_for(&themes_dir).lock_owned().await;
     tokio::task::spawn_blocking(move || read_skin_asset_sync(&themes_dir, &skin_id, &rel))
@@ -662,7 +668,18 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
     if assets_root.exists() {
         collect_installed_asset_paths(&skin_dir, &assets_root, &mut asset_files)?;
     }
+    for ext in PREVIEW_ASSET_EXTENSIONS {
+        let rel = format!("preview.{ext}");
+        let candidate = skin_dir.join(&rel);
+        if let Ok(meta) = fs::symlink_metadata(&candidate)
+            && meta.is_file()
+            && !meta.file_type().is_symlink()
+        {
+            asset_files.push(rel);
+        }
+    }
     asset_files.sort();
+    asset_files.dedup();
     let asset_set: HashSet<String> = asset_files.iter().cloned().collect();
 
     let (manifest, contrast_warnings) =
@@ -690,6 +707,7 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
         .ok()
         .and_then(|bytes| serde_json::from_slice::<InstalledSkinMeta>(&bytes).ok());
 
+    let preview_asset = select_preview_asset(&manifest, &asset_set);
     let summary = build_skin_summary(
         &manifest,
         false,
@@ -697,6 +715,7 @@ fn load_installed_detail_sync(themes_dir: &Path, skin_id: &str) -> Result<SkinDe
         &contrast_warnings,
         meta.as_ref().map(|m| m.installed_at),
         meta.map(|m| m.sha256),
+        preview_asset,
     );
 
     Ok(SkinDetail {
@@ -1034,6 +1053,25 @@ fn save_custom_skin_sync(themes_dir: &Path, input: SaveCustomSkinInput) -> Resul
 
     // Optionally preserve existing validated assets when editing an installed skin (WP-122 studio).
     if input.preserve_existing_assets {
+        let existing_skin_dir = themes_dir.join(&skin_id);
+        for ext in PREVIEW_ASSET_EXTENSIONS {
+            let rel = format!("preview.{ext}");
+            let candidate = existing_skin_dir.join(&rel);
+            if let Ok(meta) = fs::symlink_metadata(&candidate)
+                && meta.is_file()
+                && !meta.file_type().is_symlink()
+            {
+                let data = read_bounded_regular_file(&candidate, MAX_IMAGE_BYTES)?;
+                total_bytes = total_bytes.saturating_add(data.len());
+                if total_bytes > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                    return Err(BraidError::new(
+                        BraidError::CONFLICT,
+                        "Skin package exceeds total uncompressed limit of 25 MiB.",
+                    ));
+                }
+                files.insert(rel, data);
+            }
+        }
         let existing_assets_dir = themes_dir.join(&skin_id).join("assets");
         if existing_assets_dir.is_dir() {
             let mut existing_paths = Vec::new();
@@ -1176,6 +1214,18 @@ fn install_validated_files_sync(
             continue;
         }
 
+        if is_root_preview_path(&rel_path) {
+            let ext = file_extension_lower(&rel_path).ok_or_else(|| {
+                BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!("Unsupported preview asset '{rel_path}'."),
+                )
+            })?;
+            let cleaned = validate_preview_or_image_asset(&ext, bytes, &rel_path)?;
+            validated_assets.insert(rel_path, cleaned);
+            continue;
+        }
+
         // Every remaining file MUST be a strictly allowed media/font/SVG asset under `assets/`.
         let valid_rel = validate_asset_relative_path(&rel_path)?;
         let ext = file_extension_lower(&valid_rel).ok_or_else(|| {
@@ -1310,6 +1360,7 @@ fn install_validated_files_sync(
         let _ = fs::remove_dir_all(backup);
     }
 
+    let preview_asset = select_preview_asset(&manifest, &asset_set);
     Ok(build_skin_summary(
         &manifest,
         false,
@@ -1317,6 +1368,7 @@ fn install_validated_files_sync(
         &contrast_warnings,
         Some(installed_at),
         Some(sha256),
+        preview_asset,
     ))
 }
 
@@ -1759,12 +1811,95 @@ fn validate_custom_css_rel_path(raw: &str) -> Result<String> {
     Ok(normalized)
 }
 
+const PREVIEW_ASSET_EXTENSIONS: &[&str] = &["webp", "png", "jpg", "jpeg", "gif", "svg"];
+
+/// Root-level optional package preview asset (`preview.webp`, `preview.png`, ...).
+fn is_root_preview_path(path: &str) -> bool {
+    let Some((stem, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    stem.eq_ignore_ascii_case("preview")
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "webp" | "png" | "jpg" | "jpeg" | "gif" | "svg"
+        )
+}
+
+fn validate_preview_or_image_asset(ext: &str, bytes: Vec<u8>, rel: &str) -> Result<Vec<u8>> {
+    let kind = AssetKind::from_ext(ext).ok_or_else(|| {
+        BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Unsupported preview asset type '{rel}'."),
+        )
+    })?;
+    if kind != AssetKind::Image && kind != AssetKind::Svg {
+        return Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Preview asset '{rel}' must be an image."),
+        ));
+    }
+    if bytes.len() > kind.max_bytes() {
+        return Err(BraidError::new(
+            BraidError::CONFLICT,
+            format!("Asset '{rel}' exceeds size limit."),
+        ));
+    }
+    match kind {
+        AssetKind::Svg => {
+            let raw_svg = String::from_utf8(bytes).map_err(|_| {
+                BraidError::new(
+                    BraidError::INVALID_PATH,
+                    format!("SVG asset '{rel}' must be valid UTF-8."),
+                )
+            })?;
+            Ok(sanitize_svg(&raw_svg)?.into_bytes())
+        }
+        AssetKind::Image => {
+            validate_binary_magic(ext, &bytes, rel)?;
+            Ok(bytes)
+        }
+        AssetKind::Font => Err(BraidError::new(
+            BraidError::INVALID_PATH,
+            format!("Preview asset '{rel}' must be an image."),
+        )),
+    }
+}
+
+fn select_preview_asset(
+    manifest: &SkinManifest,
+    available_files: &HashSet<String>,
+) -> Option<String> {
+    if let Some(bg) = manifest.background.as_ref() {
+        if let Some(asset) = bg.app.as_ref().map(|layer| &layer.asset) {
+            return Some(asset.clone());
+        }
+        if let Some(asset) = bg.conversation.as_ref().map(|layer| &layer.asset) {
+            return Some(asset.clone());
+        }
+        if let Some(asset) = bg.sidebar.as_ref().map(|layer| &layer.asset) {
+            return Some(asset.clone());
+        }
+    }
+    for ext in PREVIEW_ASSET_EXTENSIONS {
+        let root = format!("preview.{ext}");
+        if available_files.contains(&root) {
+            return Some(root);
+        }
+        let nested = format!("assets/preview.{ext}");
+        if available_files.contains(&nested) {
+            return Some(nested);
+        }
+    }
+    None
+}
+
 fn validate_binary_magic(ext: &str, bytes: &[u8], rel: &str) -> Result<()> {
     let ok = match ext {
         "png" => bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n",
         "jpg" | "jpeg" => bytes.len() >= 3 && &bytes[..3] == b"\xff\xd8\xff",
         "webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
         "avif" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
+        "gif" => bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"),
         "woff2" => bytes.len() >= 4 && &bytes[..4] == b"wOF2",
         "ttf" => {
             bytes.len() >= 4
@@ -1930,6 +2065,15 @@ fn validate_and_normalize_manifest(
         if let Some(blur) = bg.panel_blur_px {
             validate_range(blur, 0.0, 24.0, "background.panelBlurPx")?;
         }
+        if let Some(motion) = bg.motion.take() {
+            if let Some(intensity) = motion.intensity {
+                validate_range(intensity, 0.1, 1.0, "background.motion.intensity")?;
+            }
+            if let Some(speed) = motion.speed {
+                validate_range(speed, 0.25, 2.0, "background.motion.speed")?;
+            }
+            bg.motion = Some(motion);
+        }
         manifest.background = Some(bg);
     }
 
@@ -1951,10 +2095,10 @@ fn validate_and_normalize_manifest(
     for (slot, raw_path) in std::mem::take(&mut manifest.icons) {
         let rel = validate_asset_relative_path(&raw_path)?;
         let ext = file_extension_lower(&rel).unwrap_or_default();
-        if !matches!(ext.as_str(), "svg" | "png" | "webp") {
+        if !matches!(ext.as_str(), "svg" | "png" | "webp" | "gif") {
             return Err(BraidError::new(
                 BraidError::INVALID_PATH,
-                format!("Icon slot asset '{rel}' must be .svg, .png, or .webp."),
+                format!("Icon slot asset '{rel}' must be .svg, .png, .webp, or .gif."),
             ));
         }
         if !available_assets.contains(&rel) {
@@ -2045,7 +2189,7 @@ fn validate_background_layer(
         return Err(BraidError::new(
             BraidError::INVALID_PATH,
             format!(
-                "background.{layer_name}.asset '{rel}' must be a raster image (.png/.jpg/.webp/.avif)."
+                "background.{layer_name}.asset '{rel}' must be a raster image (.png/.jpg/.webp/.avif/.gif)."
             ),
         ));
     }
@@ -3113,6 +3257,9 @@ fn has_background_config(bg: Option<&SkinBackgroundConfig>) -> bool {
             || cfg.conversation.is_some()
             || cfg.panel_opacity.is_some_and(|v| v < 0.999)
             || cfg.panel_blur_px.is_some_and(|v| v > 0.0)
+            || cfg.motion.as_ref().is_some_and(|motion| {
+                !matches!(motion.kind, braid_protocol::SkinBackgroundMotionKind::None)
+            })
     })
 }
 
@@ -3123,6 +3270,7 @@ fn build_skin_summary(
     warnings: &[SkinContrastWarning],
     installed_at: Option<i64>,
     sha256: Option<String>,
+    preview_asset: Option<String>,
 ) -> SkinSummary {
     SkinSummary {
         id: manifest.id.clone(),
@@ -3141,6 +3289,7 @@ fn build_skin_summary(
         contrast_warning_count: warnings.len() as u32,
         installed_at,
         sha256,
+        preview_asset,
     }
 }
 
@@ -3257,6 +3406,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         },
         "catppuccin" => SkinManifest {
             schema_version: 1,
@@ -3348,6 +3498,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         },
         "tokyo-night" => SkinManifest {
             schema_version: 1,
@@ -3439,6 +3590,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         },
         "nord" => SkinManifest {
             schema_version: 1,
@@ -3530,6 +3682,7 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         },
         "rose-pine" => SkinManifest {
             schema_version: 1,
@@ -3622,12 +3775,13 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
             icons: BTreeMap::new(),
             icon_stroke_width: None,
             custom_css_path: None,
+            effects: None,
         },
         _ => return None,
     };
 
     let contrast_warnings = compute_manifest_contrast_warnings(&manifest.variants);
-    let summary = build_skin_summary(&manifest, true, false, &contrast_warnings, None, None);
+    let summary = build_skin_summary(&manifest, true, false, &contrast_warnings, None, None, None);
     Some(SkinDetail {
         summary,
         manifest,
@@ -3640,7 +3794,10 @@ fn build_builtin_detail(id: &str) -> Option<SkinDetail> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use braid_protocol::{SkinAssetInput, SkinBackgroundFit, SkinIconSlot};
+    use braid_protocol::{
+        SkinAssetInput, SkinBackgroundFit, SkinBackgroundMotionKind, SkinDockStyle,
+        SkinFolderStyle, SkinIconSlot, SkinRunningEffect,
+    };
 
     fn minimal_png() -> Vec<u8> {
         // Minimal valid 1x1 PNG signature + header bytes.
@@ -3652,6 +3809,10 @@ mod tests {
 
     fn minimal_woff2() -> Vec<u8> {
         vec![b'w', b'O', b'F', b'2', 0, 1, 0, 0]
+    }
+
+    fn minimal_gif() -> Vec<u8> {
+        b"GIF89a\x01\x00\x01\x00\x00\x00\x00;".to_vec()
     }
 
     fn build_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -4030,6 +4191,7 @@ mod tests {
                         conversation: None,
                         panel_opacity: Some(0.9),
                         panel_blur_px: Some(8.0),
+                        motion: None,
                     }),
                     fonts: vec![],
                     icons: BTreeMap::from([(
@@ -4038,6 +4200,7 @@ mod tests {
                     )]),
                     icon_stroke_width: Some(1.8),
                     custom_css_path: None,
+                    effects: None,
                 },
                 custom_css: Some(".app-shell { letter-spacing: 0.01em; }".into()),
                 assets: vec![
@@ -4295,5 +4458,378 @@ mod tests {
         entry.read_to_string(&mut content).unwrap();
         let exported_manifest: SkinManifest = serde_json::from_str(&content).unwrap();
         assert_eq!(exported_manifest.id, "catppuccin");
+    }
+
+    #[tokio::test]
+    async fn expressive_effects_motion_gif_icon_slots_and_preview_asset_priority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+        let gif = minimal_gif();
+
+        let manifest: SkinManifest = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "id": "expressive-skin",
+            "name": "Expressive Skin",
+            "version": "1.0.0",
+            "variants": { "dark": { "--bg-app": "#101018", "--accent": "#38bdf8" } },
+            "background": {
+                "app": {
+                    "asset": "assets/bg/app.gif",
+                    "fit": "cover",
+                    "opacity": 0.7,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.2
+                },
+                "conversation": {
+                    "asset": "assets/bg/conv.png",
+                    "fit": "cover",
+                    "opacity": 0.5,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.2
+                },
+                "sidebar": {
+                    "asset": "assets/bg/side.png",
+                    "fit": "tile",
+                    "opacity": 0.4,
+                    "blurPx": 0,
+                    "scrimOpacity": 0.2
+                },
+                "motion": { "kind": "petals", "intensity": 0.65, "speed": 1.25 }
+            },
+            "icons": {
+                "statusRunning": "assets/icons/run.gif",
+                "navThemeToggle": "assets/icons/theme.png",
+                "navQuota": "assets/icons/quota.png",
+                "folderClosed": "assets/icons/folder.png",
+                "folderOpen": "assets/icons/folder.png",
+                "folderRemote": "assets/icons/folder.png",
+                "folderScheduled": "assets/icons/folder.png"
+            },
+            "effects": {
+                "runningEffect": "sparkle",
+                "dockStyle": "glow",
+                "folderStyle": "badge"
+            }
+        }))
+        .expect("parse expressive manifest");
+
+        let mut assets = vec![
+            SkinAssetInput {
+                relative_path: "assets/bg/app.gif".into(),
+                data_base64: BASE64_STANDARD.encode(&gif),
+            },
+            SkinAssetInput {
+                relative_path: "assets/bg/conv.png".into(),
+                data_base64: BASE64_STANDARD.encode(&png),
+            },
+            SkinAssetInput {
+                relative_path: "assets/bg/side.png".into(),
+                data_base64: BASE64_STANDARD.encode(&png),
+            },
+            SkinAssetInput {
+                relative_path: "assets/icons/run.gif".into(),
+                data_base64: BASE64_STANDARD.encode(&gif),
+            },
+        ];
+        for path in [
+            "assets/icons/theme.png",
+            "assets/icons/quota.png",
+            "assets/icons/folder.png",
+        ] {
+            assets.push(SkinAssetInput {
+                relative_path: path.into(),
+                data_base64: BASE64_STANDARD.encode(&png),
+            });
+        }
+
+        let installed = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: manifest.clone(),
+                custom_css: None,
+                assets,
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .expect("install expressive skin");
+        assert_eq!(
+            installed.preview_asset.as_deref(),
+            Some("assets/bg/app.gif")
+        );
+
+        let detail = get_skin(&store, "expressive-skin").await.unwrap();
+        let effects = detail.manifest.effects.as_ref().expect("effects persisted");
+        assert_eq!(effects.running_effect, Some(SkinRunningEffect::Sparkle));
+        assert_eq!(effects.dock_style, Some(SkinDockStyle::Glow));
+        assert_eq!(effects.folder_style, Some(SkinFolderStyle::Badge));
+        let motion = detail
+            .manifest
+            .background
+            .as_ref()
+            .and_then(|bg| bg.motion.as_ref())
+            .expect("motion persisted");
+        assert_eq!(motion.kind, SkinBackgroundMotionKind::Petals);
+        assert_eq!(motion.intensity, Some(0.65));
+        assert_eq!(motion.speed, Some(1.25));
+        assert_eq!(
+            detail
+                .manifest
+                .icons
+                .get(&SkinIconSlot::StatusRunning)
+                .map(String::as_str),
+            Some("assets/icons/run.gif")
+        );
+        assert_eq!(
+            detail
+                .manifest
+                .icons
+                .get(&SkinIconSlot::FolderScheduled)
+                .map(String::as_str),
+            Some("assets/icons/folder.png")
+        );
+
+        let gif_asset = read_skin_asset(&store, "expressive-skin", "assets/icons/run.gif")
+            .await
+            .expect("read gif icon");
+        assert_eq!(gif_asset.mime_type, "image/gif");
+        assert_eq!(gif_asset.size, gif.len() as u64);
+        let bg_gif = read_skin_asset(&store, "expressive-skin", "assets/bg/app.gif")
+            .await
+            .expect("read gif background");
+        assert_eq!(bg_gif.mime_type, "image/gif");
+
+        // Preview asset priority: app -> conversation -> sidebar.
+        // Install valid conversation-first skin with full assets.
+        let mut conv_manifest_val = manifest.clone();
+        conv_manifest_val.id = "conv-preview-2".into();
+        conv_manifest_val.background.as_mut().unwrap().app = None;
+        conv_manifest_val.icons.clear();
+        let conv_assets = vec![
+            SkinAssetInput {
+                relative_path: "assets/bg/conv.png".into(),
+                data_base64: BASE64_STANDARD.encode(&png),
+            },
+            SkinAssetInput {
+                relative_path: "assets/bg/side.png".into(),
+                data_base64: BASE64_STANDARD.encode(&png),
+            },
+        ];
+        let conv_summary = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: conv_manifest_val,
+                custom_css: None,
+                assets: conv_assets,
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            conv_summary.preview_asset.as_deref(),
+            Some("assets/bg/conv.png")
+        );
+
+        let mut side_manifest = manifest.clone();
+        side_manifest.id = "side-preview".into();
+        {
+            let bg = side_manifest.background.as_mut().unwrap();
+            bg.app = None;
+            bg.conversation = None;
+            bg.motion = None;
+        }
+        side_manifest.icons.clear();
+        side_manifest.effects = None;
+        let side_summary = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: side_manifest,
+                custom_css: None,
+                assets: vec![SkinAssetInput {
+                    relative_path: "assets/bg/side.png".into(),
+                    data_base64: BASE64_STANDARD.encode(&png),
+                }],
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            side_summary.preview_asset.as_deref(),
+            Some("assets/bg/side.png")
+        );
+
+        // Root-level preview.png fallback for a skin without background images.
+        let root_preview_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "preview-only",
+            "name": "Preview Only",
+            "variants": { "dark": { "--bg-app": "#111316" } }
+        })
+        .to_string();
+        let root_preview_zip = build_zip_bytes(&[
+            ("manifest.json", root_preview_manifest.as_bytes()),
+            ("preview.png", &png),
+        ]);
+        let root_preview_summary = install_skin_archive_bytes(&store, root_preview_zip)
+            .await
+            .expect("install root preview skin");
+        assert_eq!(
+            root_preview_summary.preview_asset.as_deref(),
+            Some("preview.png")
+        );
+        let preview_asset = read_skin_asset(&store, "preview-only", "preview.png")
+            .await
+            .expect("read root preview asset");
+        assert_eq!(preview_asset.mime_type, "image/png");
+
+        // Legacy skin without effects/motion installs cleanly with preview_asset None.
+        let legacy_summary = install_skin_from_json(
+            &store,
+            &serde_json::json!({
+                "schemaVersion": 1,
+                "id": "legacy-expressive",
+                "name": "Legacy Expressive",
+                "variants": { "dark": { "--bg-app": "#101010" } }
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(legacy_summary.preview_asset.is_none());
+        let legacy_detail = get_skin(&store, "legacy-expressive").await.unwrap();
+        assert!(legacy_detail.manifest.effects.is_none());
+    }
+
+    #[tokio::test]
+    async fn rejects_out_of_range_motion_fake_gif_and_invalid_icon_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open_in(tmp.path().join("store")).await.unwrap();
+        let png = minimal_png();
+        let gif = minimal_gif();
+
+        let base_manifest: SkinManifest = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "id": "motion-bounds",
+            "name": "Motion Bounds",
+            "variants": { "dark": { "--bg-app": "#111316" } }
+        }))
+        .unwrap();
+
+        for (intensity, speed, expect_field) in [
+            (Some(0.05), Some(1.0), "background.motion.intensity"),
+            (Some(1.01), Some(1.0), "background.motion.intensity"),
+            (Some(0.5), Some(0.2), "background.motion.speed"),
+            (Some(0.5), Some(2.1), "background.motion.speed"),
+        ] {
+            let mut manifest = base_manifest.clone();
+            manifest.background = Some(SkinBackgroundConfig {
+                motion: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "kind": "aurora",
+                        "intensity": intensity,
+                        "speed": speed
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            });
+            let err = save_custom_skin(
+                &store,
+                SaveCustomSkinInput {
+                    manifest,
+                    custom_css: None,
+                    assets: vec![],
+                    preserve_existing_assets: false,
+                },
+            )
+            .await
+            .expect_err("out-of-range motion must be rejected");
+            assert!(
+                err.message.contains(expect_field),
+                "expected {expect_field} error, got: {}",
+                err.message
+            );
+        }
+
+        // Valid GIF magic bytes pass, forged GIF header is rejected.
+        let mut gif_manifest = base_manifest.clone();
+        gif_manifest.id = "gif-ok".into();
+        let ok_summary = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: gif_manifest,
+                custom_css: None,
+                assets: vec![SkinAssetInput {
+                    relative_path: "assets/bg/ok.gif".into(),
+                    data_base64: BASE64_STANDARD.encode(&gif),
+                }],
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_summary.id, "gif-ok");
+
+        let mut fake_manifest = base_manifest.clone();
+        fake_manifest.id = "gif-fake".into();
+        let err = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: fake_manifest,
+                custom_css: None,
+                assets: vec![SkinAssetInput {
+                    relative_path: "assets/bg/fake.gif".into(),
+                    data_base64: BASE64_STANDARD.encode(b"GIF89x-not-a-gif"),
+                }],
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .expect_err("forged gif must be rejected");
+        assert!(err.message.contains("file signature"), "{}", err.message);
+
+        let mut icon_manifest = base_manifest.clone();
+        icon_manifest.id = "icon-avif".into();
+        icon_manifest.icons =
+            BTreeMap::from([(SkinIconSlot::StatusRunning, "assets/icons/run.avif".into())]);
+        let mut avif_bytes = vec![0u8; 16];
+        avif_bytes[4..8].copy_from_slice(b"ftyp");
+        let err = save_custom_skin(
+            &store,
+            SaveCustomSkinInput {
+                manifest: icon_manifest,
+                custom_css: None,
+                assets: vec![SkinAssetInput {
+                    relative_path: "assets/icons/run.avif".into(),
+                    data_base64: BASE64_STANDARD.encode(&avif_bytes),
+                }],
+                preserve_existing_assets: false,
+            },
+        )
+        .await
+        .expect_err("icon slot must reject non svg/png/webp/gif");
+        assert!(err.message.contains("Icon slot asset"), "{}", err.message);
+
+        // Root preview with forged GIF signature is rejected as well.
+        let preview_manifest = serde_json::json!({
+            "schemaVersion": 1,
+            "id": "preview-fake-gif",
+            "name": "Preview Fake Gif",
+            "variants": { "dark": { "--bg-app": "#111316" } }
+        })
+        .to_string();
+        let fake_preview_zip = build_zip_bytes(&[
+            ("manifest.json", preview_manifest.as_bytes()),
+            ("preview.gif", b"NOTGIF"),
+            ("assets/bg/ok.png", &png),
+        ]);
+        assert!(
+            install_skin_archive_bytes(&store, fake_preview_zip)
+                .await
+                .is_err()
+        );
     }
 }

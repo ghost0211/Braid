@@ -74,7 +74,7 @@ function SanitizedSvgIcon({
 
 /**
  * Renders a skin-overridable icon slot: sanitized inline SVG (supporting `currentColor`),
- * PNG/WebP bitmap asset via Blob URL, or the default fallback icon respecting `--icon-stroke-width`.
+ * PNG/WebP/GIF bitmap asset via Blob URL, or the default fallback icon respecting `--icon-stroke-width`.
  */
 export function SkinIcon({
   slot,
