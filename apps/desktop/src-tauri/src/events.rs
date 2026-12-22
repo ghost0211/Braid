@@ -69,8 +69,16 @@ pub(crate) fn spawn_event_bridge<R: Runtime>(app: AppHandle<R>, core: Arc<BraidC
                 Err(RecvError::Lagged(skipped)) => {
                     warn!(
                         skipped,
-                        "Tauri event bridge lagged behind BraidCore broadcast channel"
+                        "Tauri event bridge lagged behind BraidCore broadcast channel; resyncing task snapshots"
                     );
+                    if let Ok(snapshots) = core.store().tasks().list_with_activity(None).await {
+                        for snapshot in snapshots {
+                            if let Err(err) = app.emit(EVENT_TASK_UPDATED, &snapshot) {
+                                debug!(error = %err, "Failed to emit resynced braid://task-updated");
+                                break;
+                            }
+                        }
+                    }
                 }
                 Err(RecvError::Closed) => {
                     debug!("BraidCore broadcast channel closed; stopping event bridge");

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use braid_git::{DiffTarget, Git};
+use braid_git::Git;
 use braid_protocol::{
     DiffStats, ItemId, NoticeLevel, Notification, PendingApproval, PendingQuestion, ProviderInfo,
     QuestionItem, QuestionReplyMode, ScheduledTask, StopReason, Task, TaskEvent, TaskEventEnvelope,
@@ -32,6 +32,9 @@ use crate::workspace::is_scratch_workspace_id;
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 4096;
 /// Default delta coalescing window (40ms).
 pub const DEFAULT_DELTA_WINDOW: Duration = Duration::from_millis(40);
+/// Maximum time `handle_turn_completed` waits synchronously for Git end-tree snapshot + diff
+/// before immediately transitioning the task to `Idle` and letting the diff finish in background.
+const TURN_DIFF_FAST_WAIT: Duration = Duration::from_millis(300);
 /// Effective context window ceiling for Antigravity (`agy` and `ssh:*:agy`) sessions.
 pub const AGY_EFFECTIVE_CONTEXT_WINDOW: u64 = 512_000;
 
@@ -1186,8 +1189,13 @@ impl WorkerContext {
             return (None, None);
         };
 
-        // Snapshot end_tree and compute cumulative task DiffStats reusing end_tree (WP-19 guidance).
-        let diff_stats = self.snapshot_and_compute_diff(&task, turn_id).await;
+        // Kick off end_tree snapshot + cumulative DiffStats off the EventBus worker.
+        // Fast local repos finish well within 300ms and commit atomically with `Idle`;
+        // large Windows/SSH repos transition to `Idle` immediately after 300ms and push
+        // a follow-up `TaskUpdated` once the background snapshot finishes.
+        let diff_stats = self
+            .snapshot_and_compute_diff_nonblocking(&task, turn_id)
+            .await;
 
         // Apply fallback title after the first turn only if not already set on creation/prompt or by AI.
         let fallback_title = {
@@ -1238,7 +1246,7 @@ impl WorkerContext {
             }
         };
 
-        let updated = self
+        let updated = match self
             .store
             .tasks()
             .update_runtime(
@@ -1251,11 +1259,26 @@ impl WorkerContext {
                 },
             )
             .await
-            .ok();
+        {
+            Ok(task) => Some(task),
+            Err(err) => {
+                warn!(
+                    task_id = %task_id,
+                    turn_id = %turn_id,
+                    error = %err,
+                    "Failed to persist post-turn runtime status update"
+                );
+                None
+            }
+        };
         (updated, turn_crash)
     }
 
-    async fn snapshot_and_compute_diff(&self, task: &Task, turn_id: &str) -> Option<DiffStats> {
+    async fn snapshot_and_compute_diff_nonblocking(
+        &self,
+        task: &Task,
+        turn_id: &str,
+    ) -> Option<DiffStats> {
         let workspace = self
             .store
             .workspaces()
@@ -1273,48 +1296,88 @@ impl WorkerContext {
                 .git(self.git.as_ref())
                 .ok()?;
 
-        let cwd = Path::new(&task.cwd);
-        let end_tree = match git.snapshot(cwd).await {
-            Ok(tree) => tree,
-            Err(err) => {
-                warn!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to snapshot end_tree");
-                return None;
-            }
-        };
-
-        if let Err(err) = self
+        let first_baseline = self
             .store
             .turns()
-            .set_trees(turn_id, None, Some(&end_tree))
+            .list_by_task(&task.id)
             .await
-        {
-            debug!(task_id = %task.id, turn_id = %turn_id, error = %err, "Failed to persist end_tree");
-        }
+            .ok()
+            .and_then(|turns| turns.into_iter().find_map(|turn| turn.baseline_tree));
 
-        let turns = self.store.turns().list_by_task(&task.id).await.ok()?;
-        let first_baseline = turns.iter().find_map(|turn| turn.baseline_tree.as_ref())?;
+        let store = self.store.clone();
+        let broadcast_tx = self.broadcast_tx.clone();
+        let task_id = task.id.clone();
+        let cwd = std::path::PathBuf::from(&task.cwd);
+        let turn_id_owned = turn_id.to_owned();
+        let (fast_tx, fast_rx) = oneshot::channel::<Option<DiffStats>>();
 
-        match git
-            .diff_summary(cwd, first_baseline, DiffTarget::Tree(end_tree))
-            .await
-        {
-            Ok(summaries) => {
+        tokio::spawn(async move {
+            let (end_tree, summaries) = match git
+                .snapshot_and_diff_summary(&cwd, first_baseline.as_ref())
+                .await
+            {
+                Ok(pair) => pair,
+                Err(err) => {
+                    warn!(
+                        task_id = %task_id,
+                        turn_id = %turn_id_owned,
+                        error = %err,
+                        "Failed to snapshot end_tree and compute diff stats"
+                    );
+                    let _ = fast_tx.send(None);
+                    return;
+                }
+            };
+
+            if let Err(err) = store
+                .turns()
+                .set_trees(&turn_id_owned, None, Some(&end_tree))
+                .await
+            {
+                debug!(
+                    task_id = %task_id,
+                    turn_id = %turn_id_owned,
+                    error = %err,
+                    "Failed to persist end_tree"
+                );
+            }
+
+            let diff_stats = summaries.map(|items| {
                 let mut additions: u32 = 0;
                 let mut deletions: u32 = 0;
-                for item in &summaries {
+                for item in &items {
                     additions = additions.saturating_add(item.additions);
                     deletions = deletions.saturating_add(item.deletions);
                 }
-                Some(DiffStats {
-                    files: summaries.len() as u32,
+                DiffStats {
+                    files: items.len() as u32,
                     additions,
                     deletions,
-                })
+                }
+            });
+
+            if let Err(Some(stats)) = fast_tx.send(diff_stats) {
+                // `handle_turn_completed` already transitioned the task to Idle after
+                // `TURN_DIFF_FAST_WAIT`; publish only the refreshed diff stats now.
+                if let Ok(updated) = store
+                    .tasks()
+                    .update_runtime(
+                        &task_id,
+                        TaskRuntimePatch {
+                            diff_stats: Some(stats),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
+                    let _ = broadcast_tx.send(CoreEvent::TaskUpdated(updated));
+                }
             }
-            Err(err) => {
-                warn!(task_id = %task.id, error = %err, "Failed to compute cumulative diff stats");
-                None
-            }
+        });
+
+        match tokio::time::timeout(TURN_DIFF_FAST_WAIT, fast_rx).await {
+            Ok(Ok(stats)) => stats,
+            Ok(Err(_)) | Err(_) => None,
         }
     }
 

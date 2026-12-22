@@ -3,6 +3,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Output, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use braid_protocol::{FileDiff, FileDiffSummary, GitStatus};
@@ -34,6 +35,7 @@ pub struct Git {
 }
 
 const MAX_INLINE_DIFF_BYTES: u64 = 2 * 1024 * 1024;
+const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static RESTORE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -157,6 +159,28 @@ impl Git {
     pub async fn snapshot(&self, dir: &Path) -> Result<TreeId> {
         let root = self.repo_root(dir).await?;
         self.snapshot_root(&root).await
+    }
+
+    /// Snapshots the working tree and optionally computes a summary diff from `from`
+    /// in a single repository-root lookup (and a single SSH round-trip for remote repos).
+    pub async fn snapshot_and_diff_summary(
+        &self,
+        dir: &Path,
+        from: Option<&TreeId>,
+    ) -> Result<(TreeId, Option<Vec<FileDiffSummary>>)> {
+        if let Some(baseline) = from {
+            validate_tree_id(baseline)?;
+        }
+        if let Some(ssh) = &self.ssh {
+            return self.snapshot_and_diff_remote(ssh, dir, from).await;
+        }
+        let root = self.repo_root(dir).await?;
+        let end_tree = self.snapshot_root(&root).await?;
+        let summaries = match from {
+            Some(baseline) => Some(self.diff_summary_trees(&root, baseline, &end_tree).await?),
+            None => None,
+        };
+        Ok((end_tree, summaries))
     }
 
     /// Compares a previously written tree with another tree or the working tree.
@@ -631,13 +655,22 @@ impl Git {
         }
         let mut command = self.command(dir, index_file);
         command.args(args);
-        command.output().await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
-            } else {
-                GitError::Io(error)
-            }
-        })
+        tokio::time::timeout(LOCAL_GIT_TIMEOUT, command.output())
+            .await
+            .map_err(|_| GitError::Command {
+                command: format_args(args),
+                message: format!(
+                    "Git command timed out after {}s (check for stale .git/index.lock or oversized working tree)",
+                    LOCAL_GIT_TIMEOUT.as_secs()
+                ),
+            })?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
+                } else {
+                    GitError::Io(error)
+                }
+            })
     }
 
     pub(crate) async fn output_raw_os(
@@ -659,13 +692,22 @@ impl Git {
         }
         let mut command = self.command(dir, index_file);
         command.args(args);
-        command.output().await.map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
-            } else {
-                GitError::Io(error)
-            }
-        })
+        tokio::time::timeout(LOCAL_GIT_TIMEOUT, command.output())
+            .await
+            .map_err(|_| GitError::Command {
+                command: format_os_args(args),
+                message: format!(
+                    "Git command timed out after {}s (check for stale .git/index.lock or oversized working tree)",
+                    LOCAL_GIT_TIMEOUT.as_secs()
+                ),
+            })?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    GitError::NotInstalled(format!("{}: {error}", self.executable.display()))
+                } else {
+                    GitError::Io(error)
+                }
+            })
     }
 
     pub(crate) async fn output_checked(
@@ -740,6 +782,46 @@ impl Git {
             .to_owned();
         validate_tree_id(&tree)?;
         Ok(tree)
+    }
+
+    async fn snapshot_and_diff_remote(
+        &self,
+        ssh: &Ssh,
+        dir: &Path,
+        from: Option<&TreeId>,
+    ) -> Result<(TreeId, Option<Vec<FileDiffSummary>>)> {
+        let script = format!("{REMOTE_GIT}\n{REMOTE_SNAPSHOT_AND_DIFF}");
+        let dir_arg = path_text(dir)?;
+        let from_arg = from.map(String::as_str).unwrap_or("");
+        let bytes = ssh.checked_output(&script, &[dir_arg, from_arg]).await?;
+        let newline = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(bytes.len());
+        let tree = std::str::from_utf8(trim_line(&bytes[..newline]))
+            .map_err(|_| GitError::InvalidOutput("tree ID is not UTF-8".into()))?
+            .to_owned();
+        validate_tree_id(&tree)?;
+        let summaries = if from.is_some() {
+            let diff_bytes = if newline < bytes.len() {
+                &bytes[newline + 1..]
+            } else {
+                &[]
+            };
+            let (changes, mut stats) = parse_raw_numstat(diff_bytes)?;
+            Some(
+                changes
+                    .into_iter()
+                    .map(|change| {
+                        let stat = stats.remove(&change.path);
+                        summary_from_change(change, stat)
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok((tree, summaries))
     }
 
     async fn restore_remote(
@@ -854,6 +936,28 @@ if git_braid rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null; then
 fi
 git_braid add -A
 git_braid write-tree
+"#;
+
+const REMOTE_SNAPSHOT_AND_DIFF: &str = r#"
+set -e
+root=$(git_braid rev-parse --show-toplevel) || exit 46
+cd -P "$root" || exit 44
+tmp=$(mktemp -d /tmp/braid-idx-XXXXXXXX)
+trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+temp_path=$(cd -P "$tmp" && pwd -P)
+case "$temp_path/" in "${PWD%/}/"*) exit 45;; esac
+export GIT_INDEX_FILE="$tmp/index"
+if git_braid rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null; then
+    git_braid read-tree HEAD
+fi
+git_braid add -A
+tree=$(git_braid write-tree)
+printf '%s\n' "$tree"
+if [ -n "${1:-}" ]; then
+    unset GIT_INDEX_FILE
+    git_braid diff --no-ext-diff --no-textconv --no-color --ignore-submodules=none --find-renames --raw --numstat -z "$1" "$tree"
+fi
 "#;
 
 const REMOTE_RESTORE: &str = r#"
@@ -1214,5 +1318,42 @@ mod tests {
             validate_tree_id(&"g".repeat(40)),
             Err(GitError::InvalidTreeId(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_diff_summary_returns_end_tree_and_diff_in_one_call() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let git = Git::detect().await.expect("git installed");
+        let init = Command::new(git.executable())
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .await
+            .expect("git init");
+        assert!(init.success());
+
+        std::fs::write(dir.path().join("README.md"), "line1\n").unwrap();
+        let baseline = git.snapshot(dir.path()).await.expect("baseline snapshot");
+
+        std::fs::write(dir.path().join("README.md"), "line1\nline2\n").unwrap();
+        std::fs::write(dir.path().join("report.csv"), "a,b\n1,2\n").unwrap();
+
+        let (end_tree, summaries) = git
+            .snapshot_and_diff_summary(dir.path(), Some(&baseline))
+            .await
+            .expect("combined snapshot + diff");
+        assert_ne!(end_tree, baseline);
+        let summaries = summaries.expect("diff summaries present");
+        assert_eq!(summaries.len(), 2);
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.path == "README.md" && s.additions == 1)
+        );
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.path == "report.csv" && s.additions == 2)
+        );
     }
 }

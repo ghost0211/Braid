@@ -22,6 +22,7 @@ import { useEffect, useMemo } from "react";
 import { create } from "zustand";
 import { t } from "../i18n";
 import { api } from "../lib/ipc";
+import { useTasksStore } from "./tasks";
 
 interface TranscriptItemBase {
   /** Stable key used by both the reducer index and virtual rows. */
@@ -1330,7 +1331,40 @@ const inflight = new Map<string, Promise<void>>();
 const offscreenReloads = new Set<string>();
 const queuedCatchUp = new Set<string>();
 const generations = new Map<string, number>();
+const statusReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let connected = false;
+
+/**
+ * Self-healing fallback: if a task receives `turnCompleted` on the event stream
+ * while `useTasksStore` somehow missed `TaskUpdated` and still reports an active
+ * running state after a brief grace window, re-fetch the authoritative task row.
+ */
+function scheduleStatusReconcile(taskId: string): void {
+  if (statusReconcileTimers.has(taskId)) return;
+  const timer = setTimeout(() => {
+    statusReconcileTimers.delete(taskId);
+    const task = useTasksStore
+      .getState()
+      .tasks.find((item) => item.id === taskId);
+    if (
+      !task ||
+      (task.status !== "running" &&
+        task.status !== "starting" &&
+        task.status !== "awaitingApproval")
+    ) {
+      return;
+    }
+    void api
+      .taskGet(taskId)
+      .then((fresh) => {
+        if (fresh) {
+          useTasksStore.getState().upsert(fresh);
+        }
+      })
+      .catch(() => undefined);
+  }, 400);
+  statusReconcileTimers.set(taskId, timer);
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -1529,6 +1563,9 @@ function connect(): void {
           },
         },
       }));
+      if (envelope.event.type === "turnCompleted") {
+        scheduleStatusReconcile(envelope.taskId);
+      }
       return;
     }
 
