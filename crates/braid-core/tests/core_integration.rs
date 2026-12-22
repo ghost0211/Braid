@@ -820,7 +820,30 @@ async fn git_repo_tool_heavy_diffs_file_read_and_path_security() {
         .await
         .expect("create task");
 
-    let idle_task = wait_for_task_status(&mut rx, &task.id, TaskStatus::Idle, &mut statuses).await;
+    let mut idle_task =
+        wait_for_task_status(&mut rx, &task.id, TaskStatus::Idle, &mut statuses).await;
+
+    // Task cumulative diff_stats lands either atomically with `Idle` or on the
+    // follow-up `TaskUpdated` broadcast when Git exceeds the fast-wait window.
+    if idle_task.diff_stats.files == 0 {
+        idle_task = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match rx.recv().await {
+                    Ok(CoreEvent::TaskUpdated(updated))
+                        if updated.id == task.id && updated.diff_stats.files > 0 =>
+                    {
+                        return updated;
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        panic!("EventBus closed while waiting for background diff_stats update");
+                    }
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for background diff_stats update after TurnCompleted");
+    }
 
     // Task cumulative diff_stats should be updated automatically on TurnCompleted.
     assert_eq!(idle_task.diff_stats.files, 4);

@@ -33,9 +33,11 @@ use crate::workspace::is_scratch_workspace_id;
 pub const DEFAULT_BROADCAST_CAPACITY: usize = 4096;
 /// Default delta coalescing window (40ms).
 pub const DEFAULT_DELTA_WINDOW: Duration = Duration::from_millis(40);
-/// Maximum time `handle_turn_completed` waits synchronously for Git end-tree snapshot + diff
+/// Maximum time `handle_turn_completed` waits synchronously for local Git end-tree snapshot + diff
 /// before immediately transitioning the task to `Idle` and letting the diff finish in background.
-const TURN_DIFF_FAST_WAIT: Duration = Duration::from_millis(300);
+const TURN_DIFF_LOCAL_FAST_WAIT: Duration = Duration::from_millis(1500);
+/// Maximum synchronous wait for SSH remote Git end-tree snapshot + diff before transitioning to `Idle`.
+const TURN_DIFF_REMOTE_FAST_WAIT: Duration = Duration::from_millis(300);
 /// Effective context window ceiling for Antigravity (`agy` and `ssh:*:agy`) sessions.
 pub const AGY_EFFECTIVE_CONTEXT_WINDOW: u64 = 512_000;
 
@@ -1359,12 +1361,15 @@ impl WorkerContext {
         if task.worktree.is_none() && !workspace.is_git {
             return None;
         }
-        let git =
+        let backend =
             crate::workspace_backend::WorkspaceBackend::for_workspace(&self.store, &workspace)
                 .await
-                .ok()?
-                .git(self.git.as_ref())
                 .ok()?;
+        let wait_limit = match backend {
+            crate::workspace_backend::WorkspaceBackend::Local => TURN_DIFF_LOCAL_FAST_WAIT,
+            crate::workspace_backend::WorkspaceBackend::Remote(_) => TURN_DIFF_REMOTE_FAST_WAIT,
+        };
+        let git = backend.git(self.git.as_ref()).ok()?;
 
         let first_baseline = self
             .store
@@ -1430,7 +1435,7 @@ impl WorkerContext {
 
             if let Err(Some(stats)) = fast_tx.send(diff_stats) {
                 // `handle_turn_completed` already transitioned the task to Idle after
-                // `TURN_DIFF_FAST_WAIT`; publish only the refreshed diff stats now.
+                // the fast-wait window; publish only the refreshed diff stats now.
                 if let Ok(updated) = store
                     .tasks()
                     .update_runtime(
@@ -1447,7 +1452,7 @@ impl WorkerContext {
             }
         });
 
-        match tokio::time::timeout(TURN_DIFF_FAST_WAIT, fast_rx).await {
+        match tokio::time::timeout(wait_limit, fast_rx).await {
             Ok(Ok(stats)) => stats,
             Ok(Err(_)) | Err(_) => None,
         }
