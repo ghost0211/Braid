@@ -18,6 +18,7 @@ mod review;
 mod schedules;
 mod search;
 mod settings;
+mod side_question;
 mod skin_store;
 mod skins;
 mod ssh;
@@ -79,6 +80,7 @@ pub(crate) fn register<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         task::task_create,
         task::task_fork,
         task::task_side_question,
+        side_question::task_side_question_v2,
         task::task_handoff_preview,
         task::task_handoff,
         task::task_edit_and_resend,

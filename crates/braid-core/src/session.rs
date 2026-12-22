@@ -1149,6 +1149,19 @@ impl SessionManager {
         }
     }
 
+    /// Returns the live provider session handle matching `task.provider_session_id`
+    /// without acquiring the per-task turn lock.
+    pub(crate) fn active_session_for_side_question(
+        &self,
+        task: &Task,
+    ) -> Option<Arc<dyn crate::provider::ProviderSession>> {
+        self.sessions
+            .read()
+            .get(&task.id)
+            .cloned()
+            .filter(|s| Some(s.provider_session_id()) == task.provider_session_id.as_deref())
+    }
+
     /// Keeps the main turn, scheduler and transcript untouched, even on RPC failure.
     pub async fn task_side_question(&self, task_id: &str, question: &str) -> Result<String> {
         let question = question.trim();
@@ -1169,11 +1182,7 @@ impl SessionManager {
         }
         // Don't hold the task lock across a model call: approval and cancel must remain available.
         let session = self
-            .sessions
-            .read()
-            .get(task_id)
-            .cloned()
-            .filter(|s| Some(s.provider_session_id()) == task.provider_session_id.as_deref())
+            .active_session_for_side_question(&task)
             .ok_or_else(|| {
                 BraidError::new(BraidError::PROVIDER_UNAVAILABLE, "Session disconnected")
             })?;
