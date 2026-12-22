@@ -1,0 +1,4 @@
+/* Controlled custom.css (disabled by default; enable in Appearance settings). */
+::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}

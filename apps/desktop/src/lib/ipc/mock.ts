@@ -89,6 +89,7 @@ import type {
   WorktreePruneResult,
 } from "@braid/protocol-ts";
 import { ulid } from "ulid";
+import marketplaceMockCatalogRaw from "../../../../../marketplace/mock-catalog.json?raw";
 import {
   computeSkinContrastWarnings,
   filterSafeTokens,
@@ -117,6 +118,20 @@ export interface MockApiOptions {
   /** Playback speed multiplier (`> 0`). Defaults to `VITE_BRAID_MOCK_SPEED` or `1`. */
   speed?: number;
 }
+
+interface MockMarketplaceSkin {
+  entry: Omit<
+    RemoteSkinEntry,
+    "registryId" | "installedVersion" | "updateAvailable"
+  >;
+  manifest: SkinManifest;
+  customCss?: string | null;
+  assets?: SkinAssetData[];
+}
+
+const MOCK_OFFICIAL_SKINS: readonly MockMarketplaceSkin[] = (
+  JSON.parse(marketplaceMockCatalogRaw) as { skins: MockMarketplaceSkin[] }
+).skins;
 
 interface ActiveTurnControl {
   turnId: TurnId;
@@ -1052,7 +1067,7 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   const OFFICIAL_REGISTRY_ID = "official";
   const OFFICIAL_REGISTRY_URL =
-    "https://raw.githubusercontent.com/braid-dev/braid-skins/main/registry.json";
+    "https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/registry.json";
 
   let skinRegistrySources: SkinRegistrySource[] = [
     {
@@ -1061,254 +1076,6 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
       url: OFFICIAL_REGISTRY_URL,
       enabled: true,
       builtin: true,
-    },
-  ];
-
-  interface MockRemoteSkinBlueprint {
-    entry: Omit<
-      RemoteSkinEntry,
-      "registryId" | "installedVersion" | "updateAvailable"
-    >;
-    manifest: SkinManifest;
-  }
-
-  const MOCK_OFFICIAL_REMOTE_SKINS: readonly MockRemoteSkinBlueprint[] = [
-    {
-      entry: {
-        id: "midnight-sakura",
-        name: "Midnight Sakura",
-        author: "Braid Community",
-        version: "1.2.0",
-        description:
-          "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
-        tags: ["dark", "background", "glass"],
-        previewSwatches: [
-          "#14101c",
-          "#1d1729",
-          "#f3e8ff",
-          "#f472b6",
-          "#4ade80",
-        ],
-        previewImageUrl: null,
-        downloadUrl:
-          "https://raw.githubusercontent.com/braid-dev/braid-skins/main/packages/midnight-sakura-1.2.0.braid-skin",
-        sha256:
-          "4f9c2d1e8b7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d",
-        sizeBytes: 184_320,
-        minAppVersion: "0.5.9",
-      },
-      manifest: {
-        schemaVersion: 1,
-        id: "midnight-sakura",
-        name: "Midnight Sakura",
-        author: "Braid Community",
-        version: "1.2.0",
-        description:
-          "Soft plum dark workspace with subtle sakura glow and frosted glass accents.",
-        tags: ["dark", "background", "glass"],
-        previewSwatches: [
-          "#14101c",
-          "#1d1729",
-          "#f3e8ff",
-          "#f472b6",
-          "#4ade80",
-        ],
-        variants: {
-          dark: {
-            "--bg-app": "#14101c",
-            "--bg-rail": "#14101c",
-            "--bg-sidebar": "#14101c",
-            "--bg-panel": "#1d1729",
-            "--bg-elevated": "#251e34",
-            "--bg-subtle": "#2a223b",
-            "--bg-hover": "#312845",
-            "--bg-selected": "#3b3054",
-            "--border": "#332a47",
-            "--border-strong": "#493d64",
-            "--text-primary": "#f3e8ff",
-            "--text-secondary": "#d8c7ec",
-            "--text-tertiary": "#b5a0cf",
-            "--accent": "#f472b6",
-            "--text-on-accent": "#14101c",
-            "--bg-send": "#f3e8ff",
-            "--text-on-send": "#14101c",
-            "--bg-code": "#120e1a",
-            "--text-code": "#ecdfff",
-          },
-        },
-        codeTheme: { dark: "rose-pine" },
-        background: {
-          panelOpacity: 0.9,
-          panelBlurPx: 10,
-        },
-        fonts: [],
-        icons: {},
-        iconStrokeWidth: null,
-        customCssPath: null,
-      },
-    },
-    {
-      entry: {
-        id: "solar-paper",
-        name: "Solar Paper",
-        author: "Studio Kana",
-        version: "1.1.0",
-        description:
-          "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
-        tags: ["light", "fonts"],
-        previewSwatches: [
-          "#f7f3e8",
-          "#fffdf7",
-          "#24211b",
-          "#1d4ed8",
-          "#15803d",
-        ],
-        previewImageUrl: null,
-        downloadUrl:
-          "https://raw.githubusercontent.com/braid-dev/braid-skins/main/packages/solar-paper-1.1.0.braid-skin",
-        sha256:
-          "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b",
-        sizeBytes: 96_512,
-        minAppVersion: "0.5.9",
-      },
-      manifest: {
-        schemaVersion: 1,
-        id: "solar-paper",
-        name: "Solar Paper",
-        author: "Studio Kana",
-        version: "1.1.0",
-        description:
-          "Warm archival daylight palette with crisp editorial typography and high-contrast ink.",
-        tags: ["light", "fonts"],
-        previewSwatches: [
-          "#f7f3e8",
-          "#fffdf7",
-          "#24211b",
-          "#1d4ed8",
-          "#15803d",
-        ],
-        variants: {
-          light: {
-            "--bg-app": "#f7f3e8",
-            "--bg-rail": "#f7f3e8",
-            "--bg-sidebar": "#f7f3e8",
-            "--bg-panel": "#fffdf7",
-            "--bg-elevated": "#fffdf7",
-            "--bg-subtle": "#f1ead9",
-            "--bg-hover": "#ebe3cf",
-            "--bg-selected": "#e3d9c1",
-            "--border": "#dfd5bc",
-            "--border-strong": "#c8bc9f",
-            "--text-primary": "#24211b",
-            "--text-secondary": "#4c463b",
-            "--text-tertiary": "#625a4c",
-            "--accent": "#1d4ed8",
-            "--text-on-accent": "#ffffff",
-            "--bg-send": "#24211b",
-            "--text-on-send": "#fffdf7",
-            "--bg-code": "#f4efe2",
-            "--text-code": "#24211b",
-          },
-        },
-        codeTheme: { light: "solarized-light" },
-        background: null,
-        fonts: [],
-        icons: {},
-        iconStrokeWidth: null,
-        customCssPath: null,
-      },
-    },
-    {
-      entry: {
-        id: "cyber-glyphs",
-        name: "Cyber Glyphs",
-        author: "Neon Forge",
-        version: "2.0.0",
-        description:
-          "High-contrast dual dark/light skin featuring geometric icon styling and vivid cyan focus rings.",
-        tags: ["dark", "light", "icons"],
-        previewSwatches: [
-          "#0b111c",
-          "#121b2b",
-          "#e6f1ff",
-          "#06b6d4",
-          "#22c55e",
-        ],
-        previewImageUrl: null,
-        downloadUrl:
-          "https://raw.githubusercontent.com/braid-dev/braid-skins/main/packages/cyber-glyphs-2.0.0.braid-skin",
-        sha256:
-          "1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c",
-        sizeBytes: 312_400,
-        minAppVersion: "0.5.9",
-      },
-      manifest: {
-        schemaVersion: 1,
-        id: "cyber-glyphs",
-        name: "Cyber Glyphs",
-        author: "Neon Forge",
-        version: "2.0.0",
-        description:
-          "High-contrast dual dark/light skin featuring geometric icon styling and vivid cyan focus rings.",
-        tags: ["dark", "light", "icons"],
-        previewSwatches: [
-          "#0b111c",
-          "#121b2b",
-          "#e6f1ff",
-          "#06b6d4",
-          "#22c55e",
-        ],
-        variants: {
-          dark: {
-            "--bg-app": "#0b111c",
-            "--bg-rail": "#0b111c",
-            "--bg-sidebar": "#0b111c",
-            "--bg-panel": "#121b2b",
-            "--bg-elevated": "#172236",
-            "--bg-subtle": "#1b2840",
-            "--bg-hover": "#20304c",
-            "--bg-selected": "#263959",
-            "--border": "#22324d",
-            "--border-strong": "#32496e",
-            "--text-primary": "#e6f1ff",
-            "--text-secondary": "#b7cae6",
-            "--text-tertiary": "#95aed1",
-            "--accent": "#38bdf8",
-            "--text-on-accent": "#0b111c",
-            "--bg-send": "#e6f1ff",
-            "--text-on-send": "#0b111c",
-            "--bg-code": "#0c1421",
-            "--text-code": "#dcecff",
-          },
-          light: {
-            "--bg-app": "#f2f7fb",
-            "--bg-rail": "#f2f7fb",
-            "--bg-sidebar": "#f2f7fb",
-            "--bg-panel": "#ffffff",
-            "--bg-elevated": "#ffffff",
-            "--bg-subtle": "#e9f1f8",
-            "--bg-hover": "#e1ecf5",
-            "--bg-selected": "#d5e4f0",
-            "--border": "#d6e2ec",
-            "--border-strong": "#b8cad9",
-            "--text-primary": "#111b27",
-            "--text-secondary": "#384b61",
-            "--text-tertiary": "#4d6278",
-            "--accent": "#0284c7",
-            "--text-on-accent": "#ffffff",
-            "--bg-send": "#111b27",
-            "--text-on-send": "#ffffff",
-            "--bg-code": "#eff5fa",
-            "--text-code": "#111b27",
-          },
-        },
-        codeTheme: { dark: "tokyo-night", light: "github-light" },
-        background: null,
-        fonts: [],
-        icons: {},
-        iconStrokeWidth: 2.0,
-        customCssPath: null,
-      },
     },
   ];
 
@@ -1350,9 +1117,9 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
 
   function mockBlueprintsForSource(
     source: SkinRegistrySource,
-  ): readonly MockRemoteSkinBlueprint[] {
+  ): readonly MockMarketplaceSkin[] {
     if (source.id === OFFICIAL_REGISTRY_ID) {
-      return MOCK_OFFICIAL_REMOTE_SKINS;
+      return MOCK_OFFICIAL_SKINS;
     }
     const slug =
       source.id.replace(/[^a-z0-9_-]/g, "").slice(0, 24) || "community";
@@ -7452,12 +7219,16 @@ export function createMockApi(options?: MockApiOptions): BraidApi {
           `Skin '${skinId}' not found in registry '${registryId}'.`,
         );
       }
+      const assetMap = new Map<string, SkinAssetData>();
+      for (const asset of blueprint.assets ?? []) {
+        assetMap.set(asset.relativePath, structuredClone(asset));
+      }
       const detail = normalizeMockSkinManifest(
         structuredClone(blueprint.manifest),
-        new Set(),
-        null,
+        new Set(assetMap.keys()),
+        blueprint.customCss ?? null,
       );
-      installedSkins.set(detail.summary.id, { detail, assets: new Map() });
+      installedSkins.set(detail.summary.id, { detail, assets: assetMap });
       return structuredClone(detail.summary);
     },
   };

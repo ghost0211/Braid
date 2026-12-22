@@ -1,0 +1,64 @@
+# Braid Skin Marketplace
+
+Official static catalog consumed by Braid's online community skin store
+(`Settings -> Appearance -> Discover Skins`).
+
+- Official registry URL:
+  `https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/registry.json`
+- Package downloads:
+  `https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/packages/<id>-<version>.braid-skin`
+- Preview images:
+  `https://raw.githubusercontent.com/ghost0211/Braid/main/marketplace/previews/<id>.png`
+
+## Curated skins
+
+| ID | Style | Polarity | Highlights |
+|---|---|---|---|
+| `midnight-sakura` | Soft plum night with sakura glow | Dark | Sakura wallpaper, frosted glass, blossom emblem |
+| `solar-paper` | Warm archival daylight / editorial ink | Light | Serif typography stack, high-contrast ink |
+| `cyber-glyphs` | Geometric navy neon | Dark + Light | Hex icon slots, bold cyan strokes |
+| `evergreen-mist` | Misty pine forest with light shafts | Dark + Light | Forest wallpaper, frosted glass, botanical icons |
+| `terracotta-dusk` | Warm desert dunes at sunset | Dark + Light | Dune wallpaper, rounded editorial surfaces |
+| `ink-wash` | Rice paper and sumi ink | Dark + Light | Ink-mountain wallpaper, seal icons, serif typography, controlled `custom.css` |
+| `neon-arcade` | Synthwave arcade night | Dark | Neon grid wallpaper, pixel invader emblem, vivid cyan/magenta |
+| `ocean-abyss` | Deep sea with caustic light rays | Dark + Light | Ocean wallpaper, glass panels, calm code colors |
+| `espresso-latte` | Cozy café linen | Dark + Light | Tiling woven texture, caramel accents, coffee-cup emblem |
+
+## Layout
+
+```
+marketplace/
+├─ registry.json            # Generated static catalog (schemaVersion: 1)
+├─ mock-catalog.json        # Generated catalog + inlined assets for desktop mock API
+├─ previews/<id>.png        # Generated cards used by registry previewImageUrl
+├─ packages/<id>-<version>.braid-skin
+└─ sources/<id>/
+   ├─ manifest.json         # Canonical source manifest (schemaVersion: 1)
+   ├─ custom.css            # Optional controlled CSS (disabled by default in app)
+   └─ assets/...            # Wallpapers and SVG icon slots
+```
+
+## Rebuild
+
+Wallpaper/preview PNGs, `.braid-skin` archives, `registry.json`, and
+`mock-catalog.json` are generated deterministically (no external tooling or
+network access required):
+
+```bash
+node scripts/build-skin-marketplace.mjs
+```
+
+To publish the same catalog from a fork or mirror, override the base URL used in
+`downloadUrl` / `previewImageUrl`:
+
+```bash
+BRAID_SKINS_BASE_URL=https://raw.githubusercontent.com/<owner>/<repo>/main/marketplace \
+  node scripts/build-skin-marketplace.mjs
+```
+
+The build script validates token allowlists, WCAG AA contrast pairs
+(`>= 4.5:1`), Shiki theme names, asset references, and size limits before
+writing archives. `cargo test -p braid-core --lib bundled_marketplace_registry_installs_all_real_packages_end_to_end`
+then serves the generated catalog over loopback HTTP, verifies every SHA-256
+checksum, and installs all packages through the Rust skin engine (SVG
+sanitization, token/CSS validation, and asset reading included).

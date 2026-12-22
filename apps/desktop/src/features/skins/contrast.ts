@@ -551,6 +551,23 @@ const FORBIDDEN_SVG_ELEMENTS = new Set([
  * Client-side defense-in-depth SVG sanitizer producing a clean DOM `<svg>` element
  * (never injecting untrusted raw markup directly).
  */
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+
+function cloneElementInSvgNamespace(el: Element, doc: Document): Element {
+  const next = doc.createElementNS(SVG_NAMESPACE, el.localName || el.tagName);
+  for (const attr of Array.from(el.attributes)) {
+    next.setAttribute(attr.name, attr.value);
+  }
+  for (const child of Array.from(el.childNodes)) {
+    if (child.nodeType === 1) {
+      next.appendChild(cloneElementInSvgNamespace(child as Element, doc));
+    } else {
+      next.appendChild(child.cloneNode(true));
+    }
+  }
+  return next;
+}
+
 export function parseSafeSvgElement(rawSvg: string): SVGSVGElement | null {
   if (typeof DOMParser === "undefined") return null;
   if (!rawSvg || rawSvg.includes("\0")) return null;
@@ -618,5 +635,10 @@ export function parseSafeSvgElement(rawSvg: string): SVGSVGElement | null {
   };
 
   walk(root);
+  // Rust-sanitized SVG assets intentionally omit the external `xmlns` URL attribute;
+  // restore the SVG namespace before mounting into the HTML DOM so shapes actually render.
+  if (root.namespaceURI !== SVG_NAMESPACE) {
+    return cloneElementInSvgNamespace(root, doc) as unknown as SVGSVGElement;
+  }
   return root as unknown as SVGSVGElement;
 }
